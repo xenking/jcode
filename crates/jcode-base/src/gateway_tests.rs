@@ -176,3 +176,16 @@ fn the_harness_connection_limit_defaults_and_is_bounded() {
     assert_eq!(harness_connection_limit(40), 40);
     assert_eq!(harness_connection_limit(1_000_000), 256);
 }
+
+#[test]
+fn a_paired_device_never_receives_the_full_login_email() {
+    let history = r#"{"type":"history","provider_oauth_email":"someone.private@example.com","session_id":"s"}"#;
+    let masked = super::mask_identity(history);
+    assert!(!masked.contains("someone.private@example.com"), "{masked}");
+    let value: serde_json::Value = serde_json::from_str(&masked).unwrap();
+    assert_eq!(value["session_id"], "s");
+    assert!(value["provider_oauth_email"].as_str().unwrap().contains('@'));
+    // Events without the field pass through byte for byte.
+    let other = r#"{"type":"text_delta","text":"provider_oauth_email"}"#;
+    assert_eq!(super::mask_identity(other), other);
+}

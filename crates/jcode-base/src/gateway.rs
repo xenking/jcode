@@ -420,7 +420,7 @@ async fn handle_ws_connection(
             match bridge_reader.read_line(&mut line).await {
                 Ok(0) => break, // EOF
                 Ok(_) => {
-                    let trimmed = line.trim_end().to_string();
+                    let trimmed = mask_identity(line.trim_end());
                     if !trimmed.is_empty() {
                         let mut sink = sink_for_unix.lock().await;
                         if sink.send(Message::Text(trimmed)).await.is_err() {
@@ -472,6 +472,28 @@ async fn handle_ws_connection(
 
     logging::info(&format!("Gateway: {} disconnected", device_name));
     Ok(())
+}
+
+/// A server event as a paired device receives it: the login e-mail an attach
+/// reports is masked on the way out, as it is on every other page that names an
+/// account. Clients on this machine's own socket (the TUI matches the login by
+/// it for its usage meters) still get the whole value; it never leaves the
+/// machine unmasked.
+fn mask_identity(line: &str) -> String {
+    const FIELD: &str = "provider_oauth_email";
+    if !line.contains(FIELD) {
+        return line.to_owned();
+    }
+    let Ok(mut event) = serde_json::from_str::<serde_json::Value>(line) else {
+        return line.to_owned();
+    };
+    match event.get_mut(FIELD) {
+        Some(serde_json::Value::String(email)) => {
+            *email = crate::usage::mask_email(email);
+            event.to_string()
+        }
+        _ => line.to_owned(),
+    }
 }
 
 /// Finds the end of HTTP headers (`\r\n\r\n`), returning the offset of the
