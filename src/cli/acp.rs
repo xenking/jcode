@@ -1289,30 +1289,6 @@ async fn request_history(session: &DaemonSession) -> Result<ServerEvent> {
     }
 }
 
-async fn request_model_catalog(session: &DaemonSession) -> Result<ServerEvent> {
-    let id = session.next_id();
-    session
-        .send(&Request::GetModelCatalog {
-            id,
-            subscribe_usage_updates: false,
-        })
-        .await?;
-    loop {
-        match session.read_event().await? {
-            ServerEvent::Ack { .. } => {}
-            event @ ServerEvent::History { id: event_id, .. } if event_id == id => {
-                return Ok(event);
-            }
-            ServerEvent::Error {
-                id: event_id,
-                message,
-                ..
-            } if event_id == id => anyhow::bail!(message),
-            _ => {}
-        }
-    }
-}
-
 mod session_configuration;
 use session_configuration::*;
 

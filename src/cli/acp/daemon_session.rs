@@ -255,27 +255,44 @@ impl DaemonSession {
     }
 
     pub(super) async fn refresh_model_catalog(&self) -> Result<String> {
-        let ServerEvent::History {
-            provider_name,
-            provider_model,
-            available_models,
-            ..
-        } = request_model_catalog(self).await?
-        else {
-            unreachable!("request_model_catalog only returns history")
-        };
-        let mut state = self.ui_state.lock().await;
-        if provider_name.is_some() {
-            state.provider_name = provider_name;
+        let id = self.next_id();
+        self.send(&Request::GetModelCatalog {
+            id,
+            subscribe_usage_updates: false,
+        })
+        .await?;
+        loop {
+            match self.read_event().await? {
+                ServerEvent::History {
+                    id: event_id,
+                    provider_name,
+                    provider_model,
+                    available_models,
+                    ..
+                } if event_id == id => {
+                    let mut state = self.ui_state.lock().await;
+                    if provider_name.is_some() {
+                        state.provider_name = provider_name;
+                    }
+                    if provider_model.is_some() {
+                        state.model = provider_model;
+                    }
+                    state.available_models = available_models;
+                    return Ok(format_model_catalog(
+                        state.model.as_deref(),
+                        &state.available_models,
+                    ));
+                }
+                ServerEvent::Error {
+                    id: event_id,
+                    message,
+                    ..
+                } if event_id == id => {
+                    anyhow::bail!(message);
+                }
+                _ => {}
+            }
         }
-        if provider_model.is_some() {
-            state.model = provider_model;
-        }
-        state.available_models = available_models;
-        Ok(format_model_catalog(
-            state.model.as_deref(),
-            &state.available_models,
-        ))
     }
 
     pub(super) fn begin_prompt(&self) -> bool {
