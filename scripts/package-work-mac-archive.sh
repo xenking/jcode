@@ -109,11 +109,13 @@ Never disable Gatekeeper or SIP, and do not re-sign the app: the bundled \`jcode
 
 ## 5. Restart the daemon onto the new binary
 \`\`\`sh
-jcode server reload            # graceful, keeps sessions; use when a daemon is already running
-# first install / no daemon:  jcode server start
-pgrep -fl 'jcode.*serve'       # exactly ONE line, running .../versions/$cli_sha/jcode
+jcode server stop --force      # confirm first that no session is mid-turn: this drops live headless sessions
+jcode server start             # a first install with no daemon: just this line
+pgrep -fl 'jcode.*serve'       # exactly ONE line, running .../versions/$cli_sha/jcode, started just now
 \`\`\`
-\`jcode server stop --force\` drops live headless sessions: use it only when you know none matter.
+Stop and start the daemon: installing the new binary is not enough, and \`server reload\` is not what
+this step needs. The listing of this Mac's sessions on a paired Desktop only works against a daemon that
+was started by this build.
 
 ## 6. Login (credentials stay on this Mac)
 \`jcode login --provider claude\` (repeat per provider/label, e.g. a work Enterprise account), then
@@ -135,7 +137,7 @@ Follow \`docs/PAIRED_DESKTOP.md\` of the jcode repository; condensed:
    port = 7643
    harness_enabled = true
    \`\`\`
-2. Restart the daemon (\`jcode server reload\`), then \`curl --fail http://127.0.0.1:7643/health\`.
+2. Restart the daemon (\`jcode server stop --force && jcode server start\`), then \`curl --fail http://127.0.0.1:7643/health\`.
 3. Expose it only inside the tailnet: \`tailscale serve status\`, then
    \`tailscale serve --https=8443 http://127.0.0.1:7643\`. No Funnel, no disabled certificate checks.
 4. In a private terminal: \`jcode pair --harness\` → a short-lived one-use invite (a credential: do not paste it into
