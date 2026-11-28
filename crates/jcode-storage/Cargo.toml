@@ -16,7 +16,7 @@ serde_json = "1"
 [features]
 # Resolves an unset JCODE_HOME to a per-process temp home instead of ~/.jcode.
 # Enabled through jcode-base's test-support; never in production builds.
-test-support = []
+test-support = ["jcode-core/test-support"]
 
 [dev-dependencies]
 tempfile = "3"

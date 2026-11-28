@@ -126,6 +126,52 @@ def runtime_dir_violations(source: str) -> list[str]:
         errors.append(f"{STORAGE_LIB}: test and test-support builds must resolve test_runtime_dir() to Some(isolated dir)")
     return errors
 
+HOME_BASELINE = "scripts/test_isolation_home_baseline.txt"
+# A file that holds the process-wide test env lock (or a sandbox that does) can
+# swap JCODE_HOME without racing the tests that read it.
+HOME_LOCK = re.compile(
+    r"lock_test_env|try_lock_test_env|test_env_lock|test_jcode_home_lock|ENV_LOCK|env_lock|lock_env|"
+    r"TestHome|AuthTestSandbox|serial_test"
+)
+HOME_MUTATION = re.compile(
+    r'(?:set_var|remove_var)\(\s*"JCODE_HOME"|(?:Guard|Env)::(?:set|remove|new)\(\s*"JCODE_HOME"|'
+    r'\(\s*"JCODE_HOME"\s*,\s*(?:Some\(|&|[a-z_.]+\.as_os_str)'
+)
+
+
+def unlocked_home_mutators(root: Path) -> list[str]:
+    """Rust files that change JCODE_HOME in-process without holding the test env lock.
+
+    Every test thread reads the process environment, so an unlocked swap changes
+    the home of tests running beside it ("could not load saved cloud environment",
+    queues that vanish mid-test). Existing offenders are listed in HOME_BASELINE and
+    may only shrink: a new offender fails, and so does a baseline entry that is
+    now clean (delete it so the debt stays visible).
+    """
+    found = set()
+    for top in ("crates", "src", "tests"):
+        for path in sorted((root / top).rglob("*.rs")) if (root / top).is_dir() else []:
+            text = path.read_text(errors="replace")
+            if "JCODE_HOME" in text and HOME_MUTATION.search(text) and not HOME_LOCK.search(text):
+                found.add(path.relative_to(root).as_posix())
+    return sorted(found)
+
+
+def home_baseline_violations(root: Path) -> list[str]:
+    baseline_path = root / HOME_BASELINE
+    baseline = set(baseline_path.read_text().split()) if baseline_path.exists() else set()
+    found = set(unlocked_home_mutators(root))
+    errors = [
+        f"{name}: changes JCODE_HOME without the test env lock; hold jcode_base::storage::lock_test_env() "
+        f"for the whole test (new offenders are not allowed; do not add it to {HOME_BASELINE})"
+        for name in sorted(found - baseline)
+    ]
+    errors += [
+        f"{HOME_BASELINE}: {name} no longer mutates JCODE_HOME unlocked; remove it from the baseline"
+        for name in sorted(baseline - found)
+    ]
+    return errors
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -140,6 +186,7 @@ def main() -> int:
         return result.returncode
     errors = violations(json.loads(result.stdout))
     errors += runtime_dir_violations((args.root / STORAGE_LIB).read_text())
+    errors += home_baseline_violations(args.root)
     for error in errors:
         print(f"error: {error}", file=sys.stderr)
     if errors:

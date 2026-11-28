@@ -3,7 +3,12 @@
 import copy
 import unittest
 
-from check_test_isolation import feature_closure, runtime_dir_violations, violations
+import tempfile
+from pathlib import Path
+
+from check_test_isolation import (
+    HOME_BASELINE, feature_closure, home_baseline_violations, runtime_dir_violations, violations,
+)
 
 
 def dependency(name, kind=None, features=(), optional=False, target=None, rename=None):
@@ -142,6 +147,37 @@ class TestIsolationTests(unittest.TestCase):
         before = copy.deepcopy(data)
         data["packages"].append(package("external"))
         self.assertEqual(violations(data), violations(before))
+
+
+class HomeMutationTests(unittest.TestCase):
+    def tree(self, files, baseline=()):
+        root = Path(tempfile.mkdtemp())
+        for name, text in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text)
+        (root / "scripts").mkdir(exist_ok=True)
+        (root / HOME_BASELINE).write_text("\n".join(baseline))
+        return root
+
+    UNLOCKED = 'fn t() { crate::env::set_var("JCODE_HOME", dir); }'
+    LOCKED = 'fn t() { let _g = crate::storage::lock_test_env(); crate::env::set_var("JCODE_HOME", dir); }'
+
+    def test_a_new_unlocked_mutator_fails(self):
+        root = self.tree({"crates/a/src/x.rs": self.UNLOCKED})
+        self.assertIn("crates/a/src/x.rs", "\n".join(home_baseline_violations(root)))
+
+    def test_a_locked_mutator_and_a_baselined_offender_pass(self):
+        root = self.tree({"crates/a/src/x.rs": self.LOCKED, "crates/a/src/y.rs": self.UNLOCKED},
+                         baseline=["crates/a/src/y.rs"])
+        self.assertEqual(home_baseline_violations(root), [])
+
+    def test_a_fixed_offender_must_leave_the_baseline(self):
+        root = self.tree({"crates/a/src/x.rs": self.LOCKED}, baseline=["crates/a/src/x.rs"])
+        self.assertIn("remove it from the baseline", "\n".join(home_baseline_violations(root)))
+
+    def test_child_process_env_is_not_an_in_process_mutation(self):
+        root = self.tree({"crates/a/src/x.rs": 'cmd.env("JCODE_HOME", dir);'})
+        self.assertEqual(home_baseline_violations(root), [])
 
 
 if __name__ == "__main__":

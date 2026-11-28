@@ -80,19 +80,24 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Mutex, MutexGuard};
 
+/// The process-wide lock for tests that mutate `JCODE_HOME`. It lives in
+/// `jcode-core` so `env::set_var` can refuse an unlocked `JCODE_HOME` write.
 #[cfg(any(test, feature = "test-support"))]
 pub fn test_env_lock() -> &'static Mutex<()> {
-    static ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    ENV_LOCK.get_or_init(|| Mutex::new(()))
+    jcode_core::env::test_lock::mutex()
 }
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn lock_test_env() -> MutexGuard<'static, ()> {
-    test_env_lock()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    jcode_core::env::test_lock::lock()
+}
+
+/// Non-blocking [`lock_test_env`], for fixtures that only pin a default home when nobody else owns it.
+#[cfg(any(test, feature = "test-support"))]
+pub fn try_lock_test_env() -> Option<MutexGuard<'static, ()>> {
+    jcode_core::env::test_lock::try_lock()
 }
 
 /// Makes sessions created while it lives behave like a user's, not a test run's.
