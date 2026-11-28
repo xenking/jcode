@@ -1039,6 +1039,21 @@ async fn logout_during_refresh_does_not_block_or_resurrect_credentials() {
     assert!(!status(&resource).unwrap().logged_in);
 }
 
+#[test]
+fn logout_waits_for_a_lock_that_a_forked_child_releases_within_milliseconds() {
+    let sandbox = Sandbox::new();
+    let resource = "https://mcp.example/mcp";
+    let lock = open_store_lock(&sandbox.path()).unwrap();
+    lock.try_lock().unwrap();
+    // A pre_exec child holds the descriptor's lock until it execs.
+    let child = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(60));
+        drop(lock);
+    });
+    assert!(!logout(resource).unwrap());
+    child.join().unwrap();
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn newer_login_during_refresh_is_not_overwritten() {
     let _sandbox = Sandbox::new();

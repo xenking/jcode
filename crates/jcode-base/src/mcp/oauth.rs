@@ -351,6 +351,25 @@ pub fn status(url: &str) -> Result<OAuthStatus> {
     })
 }
 
+/// How long `logout` waits for a lock that is held only by a process that was
+/// forked while another holder had it. `flock` follows the open file
+/// description, so a `pre_exec` child (a bash tool call, a detached client)
+/// keeps a just-released lock alive until it execs, which is milliseconds but
+/// made an uncontended second logout fail as "busy".
+const LOGOUT_LOCK_WAIT: Duration = Duration::from_millis(500);
+
+fn lock_briefly(file: &File) -> std::result::Result<(), TryLockError> {
+    let deadline = std::time::Instant::now() + LOGOUT_LOCK_WAIT;
+    loop {
+        match file.try_lock() {
+            Err(TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            other => return other,
+        }
+    }
+}
+
 /// Forget stored credentials. Local deletion does not revoke provider tokens.
 /// A concurrent refresh/login causes a retryable error, never credential
 /// resurrection or blocking a single-threaded async runtime on its own refresh.
@@ -358,7 +377,7 @@ pub fn logout(url: &str) -> Result<bool> {
     validate_mcp_url(url)?;
     let path = store_path()?;
     let file = open_store_lock(&path)?;
-    file.try_lock()
+    lock_briefly(&file)
         .map_err(|_| anyhow::anyhow!("OAuth credential store is busy; retry logout"))?;
     let mut store = load_store_at(&path)?;
     let key = canonical_resource(url);
