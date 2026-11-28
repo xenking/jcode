@@ -116,20 +116,10 @@ impl AcpRuntime {
         session.wait_for_done(subscribe_id).await?;
         session.apply_session_env().await?;
         if let Some(model) = self.new_session_model() {
-            async {
-                let id = session.next_id();
-                session
-                    .send(&Request::SetModel {
-                        id,
-                        model: model.clone(),
-                    })
-                    .await?;
-                session.wait_for_model_changed(id).await?;
-                session.remember_model(model).await;
-                Ok::<_, anyhow::Error>(())
-            }
-            .await
-            .context("failed to select ACP session model (--model)")?;
+            session
+                .select_model(model)
+                .await
+                .context("failed to select ACP session model (--model)")?;
         }
         let history = request_history(&session).await?;
         let (session_id, ui_state) = match history {
@@ -151,10 +141,7 @@ impl AcpRuntime {
             ),
             other => anyhow::bail!("expected history after session creation, got {other:?}"),
         };
-        Ok(session
-            .with_id(session_id)
-            .with_ui_state(ui_state)
-            .with_working_dir(cwd))
+        Ok(session.with_history(session_id, cwd, ui_state))
     }
 
     pub(super) async fn attach_existing_session(
@@ -254,10 +241,7 @@ impl AcpRuntime {
         }
 
         session.apply_session_env().await?;
-        Ok(session
-            .with_id(attached_id)
-            .with_ui_state(ui_state)
-            .with_working_dir(cwd))
+        Ok(session.with_history(attached_id, cwd, ui_state))
     }
 
     async fn replay_history(

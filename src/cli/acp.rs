@@ -327,6 +327,13 @@ fn prompt_response(stop_reason: &str, usage: &TurnUsage) -> Value {
 }
 
 impl SessionUiState {
+    fn record_model(&mut self, model: String, provider_name: Option<String>) {
+        self.model = Some(model);
+        if provider_name.is_some() {
+            self.provider_name = provider_name;
+        }
+    }
+
     fn from_history_fields(
         provider_name: Option<String>,
         provider_model: Option<String>,
@@ -517,13 +524,12 @@ impl AcpRuntime {
         match self.create_new_session(cwd, servers).await {
             Ok(session) => {
                 let session_id = session.id().to_owned();
-                let state = session.read_ui(Clone::clone).await;
+                let mut result = json!({ "sessionId": session_id });
+                session.add_configuration(&mut result).await;
                 self.sessions
                     .lock()
                     .await
                     .insert(session_id.clone(), Arc::new(session));
-                let mut result = json!({ "sessionId": session_id });
-                insert_session_configuration(&mut result, &state);
                 self.write_result(id, result).await?;
                 self.write_available_commands(&session_id).await?;
             }
@@ -592,13 +598,12 @@ impl AcpRuntime {
             .await
         {
             Ok(session) => {
-                let state = session.read_ui(Clone::clone).await;
+                let mut result = json!({});
+                session.add_configuration(&mut result).await;
                 self.sessions
                     .lock()
                     .await
                     .insert(session.id().to_owned(), Arc::new(session));
-                let mut result = json!({});
-                insert_session_configuration(&mut result, &state);
                 self.write_result(id, result).await?;
                 self.write_available_commands(&session_id).await?;
             }
@@ -807,38 +812,15 @@ impl AcpRuntime {
             return Ok(());
         }
 
-        let request_id = session.next_id();
-        let apply_result = async {
-            match config_id.as_str() {
-                CONFIG_ID_MODEL => {
-                    session
-                        .send(&Request::SetModel {
-                            id: request_id,
-                            model: value.clone(),
-                        })
-                        .await?;
-                    session.wait_for_model_changed(request_id).await?;
-                    session.remember_model(value.clone()).await;
-                    Ok(())
-                }
-                CONFIG_ID_EFFORT => {
-                    session
-                        .send(&Request::SetReasoningEffort {
-                            id: request_id,
-                            effort: value.clone(),
-                            target_session_id: None,
-                        })
-                        .await?;
-                    session.wait_for_effort_changed(request_id).await
-                }
-                other => Err(anyhow::anyhow!("Unknown config option id: {other}")),
-            }
-        }
-        .await;
+        let apply_result = match config_id.as_str() {
+            CONFIG_ID_MODEL => session.select_model(value).await,
+            CONFIG_ID_EFFORT => session.select_effort(value).await,
+            other => Err(anyhow::anyhow!("Unknown config option id: {other}")),
+        };
 
         match apply_result {
-            Ok(()) => {
-                let config_options = session.read_ui(session_config_options).await;
+            Ok(_) => {
+                let config_options = session.configuration_options().await;
                 // The spec requires the full option set in the response itself.
                 self.write_result(id, json!({ "configOptions": config_options }))
                     .await?;
@@ -1047,8 +1029,7 @@ impl AcpRuntime {
                 session.finish_prompt();
                 return Err(error);
             }
-            let notice = format!("Activated skill: {} - {}", skill.name, skill.description);
-            session.set_active_skill(name).await;
+            let notice = session.activate_skill(skill).await;
             self.write_notification(
                 "session/update",
                 json!({
@@ -1065,27 +1046,13 @@ impl AcpRuntime {
                 return Ok(());
             }
         }
-        let active_skill = session.active_skill().await;
-
-        let prompt_id = session.next_id();
-        session.reset_cancel();
-
-        let send_result = session
-            .send(&Request::Message {
-                attachments: Vec::new(),
-                id: prompt_id,
-                jarvis_voice: false,
-                content: text,
-                images,
-                system_reminder: None,
-                active_skill,
-                no_reply: false,
-            })
-            .await;
-        if let Err(err) = send_result {
-            session.finish_prompt();
-            return Err(err);
-        }
+        let prompt_id = match session.send_prompt(text, images).await {
+            Ok(id) => id,
+            Err(err) => {
+                session.finish_prompt();
+                return Err(err);
+            }
+        };
 
         let mut mapper = EventMapper::new(session.id().to_owned(), self.profile);
         let mut outcome = TurnOutcome::default();
@@ -1144,20 +1111,9 @@ impl AcpRuntime {
                         cache_read_input,
                         cache_creation_input,
                     );
-                    let (provider_name, context_limit) = session
-                        .read_ui(|state| {
-                            (
-                                state.provider_name.clone().unwrap_or_default(),
-                                state.context_limit(),
-                            )
-                        })
+                    let (used, context_limit) = session
+                        .context_usage(input, cache_read_input, cache_creation_input)
                         .await;
-                    let used = crate::compaction::effective_context_tokens_from_usage(
-                        &provider_name,
-                        input,
-                        cache_read_input,
-                        cache_creation_input,
-                    );
                     self.write_notification(
                         "session/update",
                         json!({
@@ -1180,15 +1136,7 @@ impl AcpRuntime {
                     // Mid-prompt model changes happen on provider failover;
                     // keep the selector in sync.
                     if error.is_none() {
-                        let config_options = session
-                            .update_ui(|state| {
-                                state.model = Some(model);
-                                if provider_name.is_some() {
-                                    state.provider_name = provider_name;
-                                }
-                                session_config_options(state)
-                            })
-                            .await;
+                        let config_options = session.observe_model(model, provider_name).await;
                         if !config_options.is_empty() {
                             self.write_notification(
                                 "session/update",
@@ -1232,100 +1180,28 @@ impl AcpRuntime {
         command: AcpSlashCommand,
     ) -> Result<String> {
         match command {
-            AcpSlashCommand::Model(None) => Ok(session
-                .read_ui(|state| match state.model.as_deref() {
-                    Some(model) => format!("Current model: `{model}`"),
-                    None => "The daemon did not report a current model.".to_string(),
-                })
-                .await),
+            AcpSlashCommand::Model(None) => Ok(session.model_description().await),
             AcpSlashCommand::Model(Some(model)) => {
-                let id = session.next_id();
-                session
-                    .send(&Request::SetModel {
-                        id,
-                        model: model.clone(),
-                    })
-                    .await?;
-                session.wait_for_model_changed(id).await?;
-                session.remember_model(model.clone()).await;
+                let selected = session.select_model(model).await?;
                 self.write_config_option_update(session).await?;
-                let selected = session
-                    .read_ui(|state| state.model.clone())
-                    .await
-                    .unwrap_or(model);
                 Ok(format!("Switched model to `{selected}`."))
             }
             AcpSlashCommand::Models => {
-                let event = request_model_catalog(session).await?;
-                let ServerEvent::History {
-                    provider_name,
-                    provider_model,
-                    available_models,
-                    ..
-                } = event
-                else {
-                    unreachable!("request_model_catalog only returns history")
-                };
-                let (current, models) = session
-                    .update_ui(|state| {
-                        if provider_name.is_some() {
-                            state.provider_name = provider_name;
-                        }
-                        if provider_model.is_some() {
-                            state.model = provider_model;
-                        }
-                        state.available_models = available_models;
-                        (state.model.clone(), state.available_models.clone())
-                    })
-                    .await;
+                let catalog = session.refresh_model_catalog().await?;
                 self.write_config_option_update(session).await?;
-                Ok(format_model_catalog(current.as_deref(), &models))
+                Ok(catalog)
             }
-            AcpSlashCommand::Effort(None) => {
-                session
-                    .read_ui(|state| {
-                        let current = state
-                            .reasoning_effort
-                            .as_deref()
-                            .unwrap_or("provider default");
-                        let available = available_efforts(state);
-                        if available.is_empty() {
-                            Ok(format!("Current reasoning effort: `{current}`."))
-                        } else {
-                            Ok(format!(
-                                "Current reasoning effort: `{current}`. Available: {}.",
-                                available
-                                    .iter()
-                                    .map(|effort| format!("`{effort}`"))
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            ))
-                        }
-                    })
-                    .await
-            }
+            AcpSlashCommand::Effort(None) => Ok(session.effort_description().await),
             AcpSlashCommand::Effort(Some(effort)) => {
-                let id = session.next_id();
-                session
-                    .send(&Request::SetReasoningEffort {
-                        id,
-                        effort: effort.clone(),
-                        target_session_id: None,
-                    })
-                    .await?;
-                session.wait_for_effort_changed(id).await?;
+                let selected = session.select_effort(effort).await?;
                 self.write_config_option_update(session).await?;
-                let selected = session
-                    .read_ui(|state| state.reasoning_effort.clone())
-                    .await
-                    .unwrap_or(effort);
                 Ok(format!("Set reasoning effort to `{selected}`."))
             }
         }
     }
 
     async fn write_config_option_update(&self, session: &DaemonSession) -> Result<()> {
-        let config_options = session.read_ui(session_config_options).await;
+        let config_options = session.configuration_options().await;
         self.write_notification(
             "session/update",
             json!({

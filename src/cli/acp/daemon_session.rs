@@ -48,17 +48,19 @@ impl ReconnectSession {
         }
         let model = self.model.lock().await.clone();
         if let Some(model) = model {
-            let id = candidate.next_id();
-            candidate.send(&Request::SetModel { id, model }).await?;
-            candidate.wait_for_model_changed(id).await?;
+            candidate.select_model(model).await?;
         }
-        let state = candidate.read_ui(Clone::clone).await;
-        *self.ui_state.lock().await = state;
+        candidate.publish_configuration(&self.ui_state).await;
         candidate.into_socket()
     }
 }
 
 impl DaemonSession {
+    async fn publish_configuration(&self, destination: &Mutex<SessionUiState>) {
+        let state = self.ui_state.lock().await.clone();
+        *destination.lock().await = state;
+    }
+
     pub(super) async fn set_session_mcp(&self, servers: Vec<SessionMcpServer>) -> Result<()> {
         let id = self.next_id();
         self.send(&Request::SetSessionMcp { id, servers }).await?;
@@ -107,7 +109,13 @@ impl DaemonSession {
         }
     }
 
-    pub(super) async fn wait_for_model_changed(&self, request_id: u64) -> Result<()> {
+    pub(super) async fn select_model(&self, requested: String) -> Result<String> {
+        let request_id = self.next_id();
+        self.send(&Request::SetModel {
+            id: request_id,
+            model: requested.clone(),
+        })
+        .await?;
         loop {
             match self.read_event().await? {
                 ServerEvent::Ack { .. } => {}
@@ -121,12 +129,12 @@ impl DaemonSession {
                     if let Some(error) = error {
                         anyhow::bail!(error);
                     }
-                    let mut state = self.ui_state.lock().await;
-                    state.model = Some(model);
-                    if provider_name.is_some() {
-                        state.provider_name = provider_name;
-                    }
-                    return Ok(());
+                    self.ui_state
+                        .lock()
+                        .await
+                        .record_model(model.clone(), provider_name);
+                    *self.selected_model.lock().await = Some(requested);
+                    return Ok(model);
                 }
                 ServerEvent::Error { id, message, .. } if id == request_id => {
                     anyhow::bail!(message)
@@ -136,7 +144,14 @@ impl DaemonSession {
         }
     }
 
-    pub(super) async fn wait_for_effort_changed(&self, request_id: u64) -> Result<()> {
+    pub(super) async fn select_effort(&self, requested: String) -> Result<String> {
+        let request_id = self.next_id();
+        self.send(&Request::SetReasoningEffort {
+            id: request_id,
+            effort: requested.clone(),
+            target_session_id: None,
+        })
+        .await?;
         loop {
             match self.read_event().await? {
                 ServerEvent::Ack { .. } => {}
@@ -150,11 +165,11 @@ impl DaemonSession {
                         anyhow::bail!(error);
                     }
                     let mut state = self.ui_state.lock().await;
-                    state.reasoning_effort = effort;
+                    state.reasoning_effort.clone_from(&effort);
                     if let Some(model) = model {
                         state.model = Some(model);
                     }
-                    return Ok(());
+                    return Ok(effort.unwrap_or(requested));
                 }
                 ServerEvent::Error { id, message, .. } if id == request_id => {
                     anyhow::bail!(message)
@@ -168,10 +183,6 @@ impl DaemonSession {
         &self.session_id
     }
 
-    pub(super) fn with_id(self, session_id: String) -> Self {
-        Self { session_id, ..self }
-    }
-
     pub(super) fn with_session_env(self, session_env: Option<HashMap<String, String>>) -> Self {
         Self {
             session_env,
@@ -179,18 +190,92 @@ impl DaemonSession {
         }
     }
 
-    pub(super) async fn read_ui<T>(&self, read: impl FnOnce(&SessionUiState) -> T) -> T {
+    pub(super) async fn add_configuration(&self, result: &mut Value) {
         let state = self.ui_state.lock().await;
-        read(&state)
+        insert_session_configuration(result, &state);
     }
 
-    pub(super) async fn update_ui<T>(&self, update: impl FnOnce(&mut SessionUiState) -> T) -> T {
+    pub(super) async fn configuration_options(&self) -> Vec<Value> {
+        let state = self.ui_state.lock().await;
+        session_config_options(&state)
+    }
+
+    pub(super) async fn model_description(&self) -> String {
+        match self.ui_state.lock().await.model.as_deref() {
+            Some(model) => format!("Current model: `{model}`"),
+            None => "The daemon did not report a current model.".to_string(),
+        }
+    }
+
+    pub(super) async fn effort_description(&self) -> String {
+        let state = self.ui_state.lock().await;
+        let current = state
+            .reasoning_effort
+            .as_deref()
+            .unwrap_or("provider default");
+        let available = available_efforts(&state);
+        if available.is_empty() {
+            format!("Current reasoning effort: `{current}`.")
+        } else {
+            format!(
+                "Current reasoning effort: `{current}`. Available: {}.",
+                available
+                    .iter()
+                    .map(|effort| format!("`{effort}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }
+    }
+
+    pub(super) async fn context_usage(
+        &self,
+        input: u64,
+        cached: Option<u64>,
+        created: Option<u64>,
+    ) -> (u64, u64) {
+        let state = self.ui_state.lock().await;
+        let used = crate::compaction::effective_context_tokens_from_usage(
+            state.provider_name.as_deref().unwrap_or_default(),
+            input,
+            cached,
+            created,
+        );
+        (used, state.context_limit())
+    }
+
+    pub(super) async fn observe_model(
+        &self,
+        model: String,
+        provider_name: Option<String>,
+    ) -> Vec<Value> {
         let mut state = self.ui_state.lock().await;
-        update(&mut state)
+        state.record_model(model, provider_name);
+        session_config_options(&state)
     }
 
-    pub(super) async fn remember_model(&self, model: String) {
-        *self.selected_model.lock().await = Some(model);
+    pub(super) async fn refresh_model_catalog(&self) -> Result<String> {
+        let ServerEvent::History {
+            provider_name,
+            provider_model,
+            available_models,
+            ..
+        } = request_model_catalog(self).await?
+        else {
+            unreachable!("request_model_catalog only returns history")
+        };
+        let mut state = self.ui_state.lock().await;
+        if provider_name.is_some() {
+            state.provider_name = provider_name;
+        }
+        if provider_model.is_some() {
+            state.model = provider_model;
+        }
+        state.available_models = available_models;
+        Ok(format_model_catalog(
+            state.model.as_deref(),
+            &state.available_models,
+        ))
     }
 
     pub(super) fn begin_prompt(&self) -> bool {
@@ -216,7 +301,7 @@ impl DaemonSession {
         self.cancel_requested.load(Ordering::SeqCst)
     }
 
-    pub(super) fn reset_cancel(&self) {
+    fn reset_cancel(&self) {
         self.cancel_requested.store(false, Ordering::SeqCst);
     }
 
@@ -225,12 +310,31 @@ impl DaemonSession {
         self.prompt_running.store(false, Ordering::SeqCst);
     }
 
-    pub(super) async fn set_active_skill(&self, name: String) {
-        *self.active_skill.lock().await = Some(name);
+    pub(super) async fn activate_skill(&self, skill: &crate::skill::Skill) -> String {
+        *self.active_skill.lock().await = Some(skill.name.clone());
+        format!("Activated skill: {} - {}", skill.name, skill.description)
     }
 
-    pub(super) async fn active_skill(&self) -> Option<String> {
-        self.active_skill.lock().await.clone()
+    pub(super) async fn send_prompt(
+        &self,
+        content: String,
+        images: Vec<(String, String)>,
+    ) -> Result<u64> {
+        let active_skill = self.active_skill.lock().await.clone();
+        let id = self.next_id();
+        self.reset_cancel();
+        self.send(&Request::Message {
+            attachments: Vec::new(),
+            id,
+            jarvis_voice: false,
+            content,
+            images,
+            system_reminder: None,
+            active_skill,
+            no_reply: false,
+        })
+        .await?;
+        Ok(id)
     }
 
     pub(super) fn disconnect(&self) {
@@ -301,9 +405,16 @@ impl DaemonSession {
         }
     }
 
-    pub(super) fn with_working_dir(self, working_dir: PathBuf) -> Self {
+    pub(super) fn with_history(
+        self,
+        session_id: String,
+        working_dir: PathBuf,
+        ui_state: SessionUiState,
+    ) -> Self {
         Self {
+            session_id,
             working_dir: Some(working_dir),
+            ui_state: Arc::new(Mutex::new(ui_state)),
             ..self
         }
     }
@@ -313,13 +424,6 @@ impl DaemonSession {
     pub(super) fn skills(&self) -> crate::skill::SkillRegistry {
         crate::skill::SkillRegistry::load_for_working_dir(self.working_dir.as_deref())
             .unwrap_or_default()
-    }
-
-    pub(super) fn with_ui_state(self, state: SessionUiState) -> Self {
-        Self {
-            ui_state: Arc::new(Mutex::new(state)),
-            ..self
-        }
     }
 
     pub(super) fn next_id(&self) -> u64 {

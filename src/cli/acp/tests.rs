@@ -183,7 +183,8 @@ async fn acp_explicit_model_is_confirmed_for_new_sessions_but_not_applied_to_att
                     acp_daemon_event(&mut writer, json!({"type": "history", "id": id, "session_id": "new", "messages": [], "provider_model": "future-model"})).await;
                 }
                 let session = setup.await.unwrap().unwrap();
-                assert_eq!(session.read_ui(|state| state.model.clone()).await.as_deref(), Some(if resume { "saved-model" } else { "future-model" }));
+                let expected = if resume { "saved-model" } else { "future-model" };
+                assert_eq!(session.model_description().await, format!("Current model: `{expected}`"));
                 drop(session);
                 let mut extra = String::new();
                 assert_eq!(reader.read_line(&mut extra).await.unwrap(), 0, "attached session must not receive launch model override");
