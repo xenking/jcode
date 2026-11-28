@@ -10,7 +10,7 @@ use super::protocol::{McpConfig, McpServerConfig, McpToolDef, ToolCallResult};
 use anyhow::{Context, Result};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use tokio::sync::{Mutex, RwLock, watch};
 
 /// Bound on how long a tool call will wait for a not-yet-connected MCP server
@@ -39,6 +39,7 @@ pub struct McpManagerMemoryProfile {
 /// In daemon mode, shared servers delegate to the SharedMcpPool while
 /// non-shared (stateful) servers are owned per-session.
 pub struct McpManager {
+    attachment: std::sync::RwLock<Weak<McpAttachment>>,
     pool: Option<Arc<SharedMcpPool>>,
     /// Handles from the shared pool (shared servers)
     pool_handles: RwLock<HashMap<String, McpHandle>>,
@@ -53,6 +54,73 @@ pub struct McpManager {
     /// Project directory used to resolve project-local MCP config. `None`
     /// loads only global config and never consults the process working directory.
     project_dir: Option<std::path::PathBuf>,
+}
+
+/// Client-supplied servers. Only the live client attachment owns these clients.
+pub struct McpAttachment {
+    clients: std::sync::RwLock<HashMap<String, McpClient>>,
+}
+
+impl McpAttachment {
+    pub async fn connect(
+        configs: HashMap<String, McpServerConfig>,
+        working_dir: &std::path::Path,
+    ) -> Result<Arc<Self>> {
+        let clients =
+            futures::future::try_join_all(configs.into_iter().map(|(name, config)| async move {
+                let connect = McpClient::connect_for_attachment(name.clone(), &config, working_dir);
+                let client = tokio::time::timeout(CONNECT_ON_CALL_TIMEOUT, connect)
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .with_context(|| format!("Could not initialize session MCP server '{name}'"))?;
+                Ok::<_, anyhow::Error>((name, client))
+            }))
+            .await?;
+        Ok(Arc::new(Self {
+            clients: std::sync::RwLock::new(clients.into_iter().collect()),
+        }))
+    }
+
+    pub fn server_names(&self) -> Vec<String> {
+        self.clients
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .keys()
+            .cloned()
+            .collect()
+    }
+
+    pub async fn shutdown(&self) -> Vec<String> {
+        let clients = std::mem::take(
+            &mut *self
+                .clients
+                .write()
+                .unwrap_or_else(|error| error.into_inner()),
+        );
+        futures::future::join_all(clients.into_iter().map(|(name, mut client)| async move {
+            client.shutdown().await;
+            name
+        }))
+        .await
+    }
+
+    fn handle(&self, server: &str) -> Option<McpHandle> {
+        self.clients
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(server)
+            .map(McpClient::handle)
+    }
+
+    fn handles(&self) -> Vec<(String, McpHandle)> {
+        self.clients
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .map(|(name, client)| (name.clone(), client.handle()))
+            .collect()
+    }
 }
 
 struct OwnedConnectionAttemptGuard {
@@ -111,6 +179,7 @@ impl McpManager {
     pub fn new() -> Self {
         let project_dir = std::env::current_dir().ok();
         Self {
+            attachment: Default::default(),
             pool: None,
             pool_handles: RwLock::new(HashMap::new()),
             owned_clients: RwLock::new(HashMap::new()),
@@ -135,6 +204,7 @@ impl McpManager {
         project_dir: Option<std::path::PathBuf>,
     ) -> Self {
         Self {
+            attachment: Default::default(),
             pool: Some(pool),
             pool_handles: RwLock::new(HashMap::new()),
             owned_clients: RwLock::new(HashMap::new()),
@@ -148,6 +218,7 @@ impl McpManager {
     /// Create manager with specific config (no sharing)
     pub fn with_config(config: McpConfig) -> Self {
         Self {
+            attachment: Default::default(),
             pool: None,
             pool_handles: RwLock::new(HashMap::new()),
             owned_clients: RwLock::new(HashMap::new()),
@@ -161,6 +232,26 @@ impl McpManager {
     /// Whether this manager has a shared pool available
     pub fn is_shared(&self) -> bool {
         self.pool.is_some()
+    }
+
+    fn attachment(&self) -> Option<Arc<McpAttachment>> {
+        self.attachment
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .upgrade()
+    }
+
+    pub fn attach(&self, attachment: &Arc<McpAttachment>) -> Result<()> {
+        let mut current = self
+            .attachment
+            .write()
+            .unwrap_or_else(|error| error.into_inner());
+        anyhow::ensure!(
+            current.strong_count() == 0,
+            "Session already has an MCP attachment"
+        );
+        *current = Arc::downgrade(attachment);
+        Ok(())
     }
 
     /// Connect to all configured servers.
@@ -243,6 +334,11 @@ impl McpManager {
         reason = "MCP connect flow keeps shared-pool and owned-server paths explicit"
     )]
     pub async fn connect(&self, name: &str, config: &McpServerConfig) -> Result<()> {
+        anyhow::ensure!(
+            self.attachment()
+                .is_none_or(|scope| scope.handle(name).is_none()),
+            "MCP server '{name}' is provided by the session client"
+        );
         if config.shared {
             if let Some(pool) = &self.pool {
                 pool.connect_server(name, config).await?;
@@ -338,6 +434,11 @@ impl McpManager {
 
     /// Disconnect from a server
     pub async fn disconnect(&self, name: &str) -> Result<()> {
+        anyhow::ensure!(
+            self.attachment()
+                .is_none_or(|scope| scope.handle(name).is_none()),
+            "MCP server '{name}' is owned by the session client"
+        );
         // Check if it's a pool handle
         {
             let mut handles = self.pool_handles.write().await;
@@ -397,6 +498,15 @@ impl McpManager {
                 .filter(|(_, client)| !client.handle().is_closed())
                 .map(|(name, _)| name.clone()),
         );
+        if let Some(scope) = self.attachment() {
+            names.extend(
+                scope
+                    .handles()
+                    .into_iter()
+                    .filter(|(_, handle)| !handle.is_closed())
+                    .map(|(name, _)| name),
+            );
+        }
         names
     }
 
@@ -404,6 +514,12 @@ impl McpManager {
     /// connected. Cheaper than [`Self::all_tools`] when reacting to a single
     /// server's connection.
     pub async fn server_tools(&self, server_name: &str) -> Option<Vec<McpToolDef>> {
+        if let Some(handle) = self
+            .attachment()
+            .and_then(|scope| scope.handle(server_name))
+        {
+            return (!handle.is_closed()).then(|| handle.tools());
+        }
         if let Some(handle) = self.pool_handles.read().await.get(server_name)
             && !handle.is_closed()
         {
@@ -438,6 +554,14 @@ impl McpManager {
             }
             for tool in client.tools() {
                 tools.push((server_name.clone(), tool));
+            }
+        }
+
+        if let Some(scope) = self.attachment() {
+            for (name, handle) in scope.handles() {
+                if !handle.is_closed() {
+                    tools.extend(handle.tools().into_iter().map(|tool| (name.clone(), tool)));
+                }
             }
         }
 
@@ -491,6 +615,9 @@ impl McpManager {
         tool: &str,
         arguments: serde_json::Value,
     ) -> Result<ToolCallResult> {
+        if let Some(handle) = self.attachment().and_then(|scope| scope.handle(server)) {
+            return handle.call_tool(tool, arguments).await;
+        }
         // Fast path: already connected via pool handle.
         {
             let handles = self.pool_handles.read().await;

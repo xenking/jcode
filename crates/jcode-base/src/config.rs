@@ -361,6 +361,13 @@ fn populate_context_limits_from_config_ref(cfg: &Config) {
     crate::context_limits::populate_from_providers(&cfg.providers);
 }
 
+impl Config {
+    /// The ACP protocol profile and default tool profile, respectively.
+    pub fn acp_launch_profiles(&self) -> (&str, &str) {
+        (&self.acp.profile, &self.acp.tool_profile)
+    }
+}
+
 /// Get the global config instance.
 ///
 /// The returned reference is backed by a reloadable process cache. Calls check

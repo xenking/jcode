@@ -21,14 +21,57 @@ pub(super) fn required_session_id(params: &Value) -> std::result::Result<String,
         .ok_or_else(|| "Missing required sessionId".to_string())
 }
 
-pub(super) fn validate_acp_mcp_servers(params: &Value) -> std::result::Result<(), String> {
-    match params.get("mcpServers") {
-        None | Some(Value::Null) => Ok(()),
-        // Session-scoped MCP is not supported yet, but rejecting this required
-        // ACP field prevents hosts with MCP servers from creating a session.
-        Some(Value::Array(_)) => Ok(()),
-        Some(_) => Err("ACP mcpServers must be an array".to_string()),
+pub(super) fn acp_mcp_servers(
+    params: &Value,
+) -> std::result::Result<Vec<SessionMcpServer>, String> {
+    let entries = match params.get("mcpServers") {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(entries)) => entries,
+        Some(_) => return Err("ACP mcpServers must be an array".into()),
+    };
+    if !entries.is_empty() && !ACP_SESSION_MCP_SUPPORTED {
+        return Err("ACP session MCP is not supported on this platform".into());
     }
+    let mut servers = Vec::with_capacity(entries.len());
+    let mut names = std::collections::HashSet::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let invalid = || format!("Invalid ACP mcpServers[{index}] definition");
+        let mut entry = entry.as_object().cloned().ok_or_else(invalid)?;
+        // ACP v1 stdio is untagged. Also accept an explicit stdio tag.
+        entry.entry("type").or_insert_with(|| json!("stdio"));
+        let server: SessionMcpServer =
+            serde_json::from_value(Value::Object(entry)).map_err(|_| invalid())?;
+        use crate::protocol::SessionMcpTransport::{Http, Sse, Stdio};
+        let valid = match &server.transport {
+            Stdio { command, args, env } => {
+                !command.trim().is_empty()
+                    && !command.contains('\0')
+                    && args.iter().all(|arg| !arg.contains('\0'))
+                    && env.iter().all(|var| {
+                        !var.name.is_empty()
+                            && !var.name.contains(['=', '\0'])
+                            && !var.value.contains('\0')
+                    })
+            }
+            Http { url, headers } | Sse { url, headers } => {
+                reqwest::Url::parse(url).is_ok_and(|url| {
+                    matches!(url.scheme(), "http" | "https")
+                        && url.host().is_some()
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                        && url.fragment().is_none()
+                }) && headers.iter().all(|header| {
+                    reqwest::header::HeaderName::from_bytes(header.name.as_bytes()).is_ok()
+                        && reqwest::header::HeaderValue::from_str(&header.value).is_ok()
+                })
+            }
+        };
+        if !valid || server.name.trim().is_empty() || !names.insert(server.name.clone()) {
+            return Err(invalid());
+        }
+        servers.push(server);
+    }
+    Ok(servers)
 }
 
 /// Read an explicit skill selection from ACP prompt metadata. Accepts

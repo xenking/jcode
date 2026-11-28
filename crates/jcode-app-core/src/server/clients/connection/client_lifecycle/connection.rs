@@ -45,6 +45,7 @@ pub(super) struct ClientConnection {
     pub(super) swarm_enabled: bool,
     pub(super) provider: Arc<dyn Provider>,
     pub(super) registry: Registry,
+    pub(super) session_mcp: Option<crate::tool::SessionMcpLease>,
     pub(super) last_available_models_snapshot: PublishedCatalog,
     pub(super) model_catalog_retry: ModelCatalogRetry,
     pub(super) client_session_id: String,
@@ -410,6 +411,7 @@ impl ClientConnection {
             swarm_enabled,
             provider,
             registry,
+            session_mcp: None,
             last_available_models_snapshot,
             model_catalog_retry,
             client_session_id,
@@ -436,9 +438,19 @@ impl ClientConnection {
         })
     }
 
+    pub(super) async fn release_session_mcp(&mut self) {
+        if let Some(lease) = self.session_mcp.take() {
+            lease.close().await;
+            if let Ok(mut agent) = self.agent.try_lock() {
+                agent.invalidate_session_tools();
+            }
+        }
+    }
+
     /// Release everything the connection holds, retaining a turn that must
     /// outlive its socket.
     pub(super) async fn teardown(mut self, connection_result: Result<()>) -> Result<()> {
+        self.release_session_mcp().await;
         drop(self.stdin_attachment);
         drop(self.sdk_connection_guard);
 

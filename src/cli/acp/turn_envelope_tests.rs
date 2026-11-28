@@ -44,7 +44,7 @@ async fn reader_unwraps_terminal_events_before_request_waiters() {
     peer_writer.write_all(json.as_bytes()).await.unwrap();
     tokio::time::timeout(
         std::time::Duration::from_secs(1),
-        wait_for_done(&session, 42),
+        session.wait_for_done(42),
     )
     .await
     .expect("wrapped Done must terminate request waiter")

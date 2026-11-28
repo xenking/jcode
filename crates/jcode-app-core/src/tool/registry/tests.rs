@@ -895,6 +895,7 @@ async fn test_context_guard_small_output_passes_through() {
     let compaction = Arc::new(RwLock::new(CompactionManager::new().with_budget(200_000)));
     let registry = Registry {
         mcp_policy: Arc::default(),
+        mcp_manager: Default::default(),
         tools: Arc::new(RwLock::new(HashMap::new())),
         skills: Arc::new(RwLock::new(crate::skill::SkillRegistry::default())),
         compaction,
@@ -910,6 +911,7 @@ async fn test_context_guard_withholds_huge_single_output_by_default() {
     let compaction = Arc::new(RwLock::new(CompactionManager::new().with_budget(1000)));
     let registry = Registry {
         mcp_policy: Arc::default(),
+        mcp_manager: Default::default(),
         tools: Arc::new(RwLock::new(HashMap::new())),
         skills: Arc::new(RwLock::new(crate::skill::SkillRegistry::default())),
         compaction,
@@ -948,6 +950,7 @@ async fn test_context_guard_returns_truncated_output_when_caller_accepts() {
     let compaction = Arc::new(RwLock::new(CompactionManager::new().with_budget(1000)));
     let registry = Registry {
         mcp_policy: Arc::default(),
+        mcp_manager: Default::default(),
         tools: Arc::new(RwLock::new(HashMap::new())),
         skills: Arc::new(RwLock::new(crate::skill::SkillRegistry::default())),
         compaction,
@@ -984,6 +987,7 @@ async fn test_context_guard_reports_the_real_cost_and_affordable_size() {
     }
     let registry = Registry {
         mcp_policy: Arc::default(),
+        mcp_manager: Default::default(),
         tools: Arc::new(RwLock::new(HashMap::new())),
         skills: Arc::new(RwLock::new(crate::skill::SkillRegistry::default())),
         compaction,
@@ -1033,6 +1037,7 @@ async fn test_context_guard_truncates_when_context_nearly_full() {
     }
     let registry = Registry {
         mcp_policy: Arc::default(),
+        mcp_manager: Default::default(),
         tools: Arc::new(RwLock::new(HashMap::new())),
         skills: Arc::new(RwLock::new(crate::skill::SkillRegistry::default())),
         compaction,
@@ -1059,6 +1064,7 @@ async fn test_context_guard_still_refuses_when_context_is_exhausted() {
     }
     let registry = Registry {
         mcp_policy: Arc::default(),
+        mcp_manager: Default::default(),
         tools: Arc::new(RwLock::new(HashMap::new())),
         skills: Arc::new(RwLock::new(crate::skill::SkillRegistry::default())),
         compaction,
@@ -1085,6 +1091,7 @@ async fn test_context_guard_zero_budget_passes_through() {
     let compaction = Arc::new(RwLock::new(CompactionManager::new().with_budget(0)));
     let registry = Registry {
         mcp_policy: Arc::default(),
+        mcp_manager: Default::default(),
         tools: Arc::new(RwLock::new(HashMap::new())),
         skills: Arc::new(RwLock::new(crate::skill::SkillRegistry::default())),
         compaction,

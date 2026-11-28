@@ -30,7 +30,6 @@ module-cycle ratatui_core::buffer,ratatui_core::style,ratatui_core::text,ratatui
 module-cycle ratatui_core::layout::layout,ratatui_core::layout::offset,ratatui_core::layout::position,ratatui_core::layout::rect,ratatui_core::layout::size
 module-cycle ratatui_core::style::color,ratatui_core::style::stylize
 module-cycle ratatui_core::text::line,ratatui_core::text::span,ratatui_core::text::text
-tangle jcode::cli::acp::AcpRuntime,jcode::cli::acp::DaemonSession,jcode::cli::acp::cleanup_prompt_state,jcode::cli::acp::reconnect::ConnectionState,jcode::cli::acp::reconnect::maintain,jcode::cli::acp::reconnect::restore,jcode::cli::acp::request_history,jcode::cli::acp::request_model_catalog,jcode::cli::acp::skills::invoke_acp_skill,jcode::cli::acp::wait_for_done,jcode::cli::acp::wait_for_effort_changed,jcode::cli::acp::wait_for_model_changed
 tangle jcode_base::auth::AUTH_STATUS_CACHE,jcode_base::auth::AUTH_STATUS_FAST_CACHE,jcode_base::auth::CachedAuthStatus,jcode_base::auth::anthropic_oauth_source,jcode_base::auth::assessment_for_key,jcode_base::auth::build_auth_status_uncached,jcode_base::auth::log_auth_status_snapshot,jcode_base::auth::openai_oauth_source,jcode_base::auth::probe_anthropic_status,jcode_base::auth::probe_azure_status,jcode_base::auth::probe_bedrock_status,jcode_base::auth::probe_copilot_status,jcode_base::auth::probe_cursor_status,jcode_base::auth::probe_google_status,jcode_base::auth::probe_jcode_status,jcode_base::auth::probe_openai_status,jcode_base::auth::probe_openrouter_status,jcode_base::auth::status_types::AuthStatus
 tangle jcode_base::background::BackgroundTaskManager,jcode_base::background::elapsed_review::review_event,jcode_base::background::index::StatusIndex
 tangle jcode_base::memory::MemoryManager,jcode_base::memory::pending::publish_scoped_memory,jcode_base::memory::pending::set_pending_memory_for_project_with_selection,jcode_base::memory::pending::snapshot_selected_memories,jcode_base::memory_jev::collect_scoped,jcode_base::memory_jev::recall
@@ -323,7 +322,6 @@ long-file crates/jcode-setup-hints/src/lib.rs
 long-file crates/jcode-tui-mermaid/src/mermaid_viewport.rs
 long-file crates/jcode-tui-render/src/swarm_gallery.rs
 long-file src/bin/memory_recall_bench.rs
-long-file src/cli/acp.rs
 long-file src/cli/cloud_move.rs
 long-file src/cli/commands.rs
 long-file vendor/ratatui-jcode/ratatui-core/src/layout/layout.rs

@@ -183,7 +183,7 @@ async fn acp_explicit_model_is_confirmed_for_new_sessions_but_not_applied_to_att
                     acp_daemon_event(&mut writer, json!({"type": "history", "id": id, "session_id": "new", "messages": [], "provider_model": "future-model"})).await;
                 }
                 let session = setup.await.unwrap().unwrap();
-                assert_eq!(session.ui_state.lock().await.model.as_deref(), Some(if resume { "saved-model" } else { "future-model" }));
+                assert_eq!(session.read_ui(|state| state.model.clone()).await.as_deref(), Some(if resume { "saved-model" } else { "future-model" }));
                 drop(session);
                 let mut extra = String::new();
                 assert_eq!(reader.read_line(&mut extra).await.unwrap(), 0, "attached session must not receive launch model override");
@@ -247,7 +247,7 @@ async fn acp_session_env_is_acknowledged_before_new_or_attach_returns() {
                     acp_daemon_event(&mut writer, json!({"type": "history", "id": id, "session_id": "new", "messages": []})).await;
                 }
                 let session = setup.await.unwrap().unwrap();
-                assert_eq!(session.session_id, if resume { "existing" } else { "new" });
+                assert_eq!(session.id(), if resume { "existing" } else { "new" });
                 drop(session);
                 let mut extra = String::new();
                 assert_eq!(reader.read_line(&mut extra).await.unwrap(), 0, "unexpected extra request, including environment in none mode");
@@ -634,12 +634,24 @@ fn event_mapper_suppresses_incomplete_legacy_tool_input() {
 }
 
 #[test]
-fn non_empty_mcp_servers_are_tolerated_until_session_scoped_mcp_is_supported() {
+fn invalid_mcp_definitions_are_rejected_without_echoing_credentials() {
     let params = json!({"mcpServers": [{"name": "fs"}]});
-    assert!(validate_acp_mcp_servers(&params).is_ok());
+    assert!(acp_mcp_servers(&params).is_err());
+
+    let params = json!({"mcpServers": [
+        {"name": "remote", "type": "http", "url": "https://example.test/mcp", "headers": [
+            {"name": "Authorization", "value": "credential\ninvalid"}
+        ]}
+    ]});
+    assert!(
+        !acp_mcp_servers(&params)
+            .err()
+            .unwrap()
+            .contains("credential")
+    );
 
     let params = json!({"mcpServers": []});
-    assert!(validate_acp_mcp_servers(&params).is_ok());
+    assert!(acp_mcp_servers(&params).unwrap().is_empty());
 }
 
 #[test]
@@ -958,6 +970,7 @@ struct AcpReconnectFixture {
     daemon: Option<(BufReader<ReadHalf>, WriteHalf)>,
     client: BufReader<tokio::io::DuplexStream>,
     env: Option<HashMap<String, String>>,
+    mcp: Option<Value>,
     _home: tempfile::TempDir,
 }
 
@@ -970,6 +983,15 @@ impl AcpReconnectFixture {
         mode: SessionEnvMode,
         model: Option<&str>,
         timeout: std::time::Duration,
+    ) -> Self {
+        Self::with_session_mcp(mode, model, timeout, Vec::new()).await
+    }
+
+    async fn with_session_mcp(
+        mode: SessionEnvMode,
+        model: Option<&str>,
+        timeout: std::time::Duration,
+        servers: Vec<SessionMcpServer>,
     ) -> Self {
         let home = tempfile::tempdir().unwrap();
         let socket_path = home.path().join("acp.sock");
@@ -987,10 +1009,11 @@ impl AcpReconnectFixture {
         runtime.socket_path = socket_path;
         runtime.reconnect_timeout = timeout;
         runtime.stdout = Arc::new(Mutex::new(Box::new(output)));
+        let mcp = (!servers.is_empty()).then(|| serde_json::to_value(&servers).unwrap());
         let creating = {
             let runtime = runtime.clone();
             let cwd = home.path().to_path_buf();
-            tokio::spawn(async move { runtime.create_new_session(cwd).await })
+            tokio::spawn(async move { runtime.create_new_session(cwd, servers).await })
         };
         let (stream, _) = listener.accept().await.unwrap();
         let (reader, mut writer) = stream.into_split();
@@ -1029,8 +1052,11 @@ impl AcpReconnectFixture {
             panic!("expected initial history")
         };
         acp_daemon_event(&mut writer, json!({"type":"history", "id":id, "session_id":"persistent-acp", "messages":[], "provider_model":"saved-model"})).await;
+        if let Some(expected) = &mcp {
+            acknowledge_acp_mcp(&mut reader, &mut writer, expected).await;
+        }
         let session = Arc::new(creating.await.unwrap().unwrap());
-        let session_id = session.session_id.clone();
+        let session_id = session.id().to_owned();
         runtime
             .sessions
             .lock()
@@ -1043,6 +1069,7 @@ impl AcpReconnectFixture {
             daemon: Some((reader, writer)),
             client: BufReader::new(client),
             env,
+            mcp,
             _home: home,
         }
     }
@@ -1101,6 +1128,9 @@ impl AcpReconnectFixture {
             );
             acp_daemon_event(&mut writer, json!({"type":"done", "id":id})).await;
         }
+        if let Some(expected) = &self.mcp {
+            acknowledge_acp_mcp(&mut reader, &mut writer, expected).await;
+        }
         if let Some(expected_model) = expected_model {
             let Request::SetModel { id, model } = acp_daemon_request(&mut reader).await else {
                 panic!("reconnect must reapply selected model")
@@ -1110,6 +1140,49 @@ impl AcpReconnectFixture {
         }
         (reader, writer)
     }
+}
+
+async fn acknowledge_acp_mcp(
+    reader: &mut BufReader<ReadHalf>,
+    writer: &mut WriteHalf,
+    expected: &Value,
+) {
+    let Request::SetSessionMcp { id, servers } = acp_daemon_request(reader).await else {
+        panic!("expected session MCP configuration before any prompt");
+    };
+    assert_eq!(&serde_json::to_value(servers).unwrap(), expected);
+    acp_daemon_event(writer, json!({"type":"done", "id":id})).await;
+}
+
+#[tokio::test]
+async fn acp_reconnect_reinstalls_session_mcp_before_the_next_prompt() {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let servers = serde_json::from_value(json!([{
+            "type": "stdio", "name": "fixture", "command": "fixture-command", "args": ["arg"],
+            "env": [{"name": "ACCESS", "value": "synthetic"}]
+        }]))
+        .unwrap();
+        let mut fixture = AcpReconnectFixture::with_session_mcp(
+            SessionEnvMode::None,
+            None,
+            reconnect::RECONNECT_TIMEOUT,
+            servers,
+        )
+        .await;
+        drop(fixture.daemon.take());
+        let (mut reader, mut writer) = fixture.reattach(None).await;
+        fixture.prompt(42).await;
+        let Request::Message { id, .. } = acp_daemon_request(&mut reader).await else {
+            panic!("expected following prompt");
+        };
+        acp_daemon_event(&mut writer, json!({"type":"done", "id":id})).await;
+        assert_eq!(
+            fixture.response(42).await["result"]["stopReason"],
+            "end_turn"
+        );
+    })
+    .await
+    .expect("ACP recovery timed out");
 }
 
 #[tokio::test]
@@ -1263,11 +1336,7 @@ async fn acp_reload_notice_interrupts_turn_without_waiting_for_eof() {
                 .unwrap()
                 .contains("reload interrupted")
         );
-        assert!(
-            !fixture.runtime.sessions.lock().await[&fixture.session_id]
-                .prompt_running
-                .load(Ordering::SeqCst)
-        );
+        assert!(!fixture.runtime.sessions.lock().await[&fixture.session_id].prompt_running());
         drop((reader, writer));
     })
     .await

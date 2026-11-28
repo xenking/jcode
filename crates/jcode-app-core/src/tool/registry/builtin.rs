@@ -183,6 +183,7 @@ impl Registry {
         let registry = Self {
             tools: Arc::new(RwLock::new(HashMap::new())),
             mcp_policy: Arc::default(),
+            mcp_manager: Default::default(),
             skills: skills.clone(),
             compaction: compaction.clone(),
         };
@@ -279,6 +280,7 @@ impl Registry {
         } else {
             Arc::new(RwLock::new(McpManager::new()))
         };
+        self.mcp_manager.set(&mcp_manager);
 
         // Register MCP management tool immediately (with registry for dynamic tool registration)
         let mcp_tool =

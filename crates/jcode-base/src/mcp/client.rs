@@ -202,6 +202,49 @@ enum Backend {
     Remote(super::remote::RemoteConnection),
 }
 
+struct EnvRedaction(Vec<String>);
+
+impl EnvRedaction {
+    fn new(values: impl Iterator<Item = String>) -> Self {
+        let mut values: Vec<_> = values.filter(|value| !value.is_empty()).collect();
+        values.sort_unstable_by_key(|value| std::cmp::Reverse(value.len()));
+        values.dedup();
+        Self(values)
+    }
+
+    fn response(&self, response: &mut JsonRpcResponse) {
+        if self.0.is_empty() {
+            return;
+        }
+        if let Some(value) = &mut response.result {
+            self.value(value);
+        }
+        if let Some(error) = &mut response.error {
+            self.text(&mut error.message);
+            if let Some(data) = &mut error.data {
+                self.value(data);
+            }
+        }
+    }
+
+    fn value(&self, value: &mut Value) {
+        match value {
+            Value::String(value) => self.text(value),
+            Value::Array(values) => values.iter_mut().for_each(|value| self.value(value)),
+            Value::Object(fields) => fields.values_mut().for_each(|value| self.value(value)),
+            _ => {}
+        }
+    }
+
+    fn text(&self, text: &mut String) {
+        for secret in &self.0 {
+            if text.contains(secret) {
+                *text = text.replace(secret, "[redacted]");
+            }
+        }
+    }
+}
+
 impl McpClient {
     /// Connect to an MCP server, inheriting the current process working directory
     pub async fn connect(name: String, config: &McpServerConfig) -> Result<Self> {
@@ -217,14 +260,38 @@ impl McpClient {
         config: &McpServerConfig,
         working_dir: Option<&std::path::Path>,
     ) -> Result<Self> {
+        Self::connect_with_scope(name, config, working_dir, false).await
+    }
+
+    pub(super) async fn connect_for_attachment(
+        name: String,
+        config: &McpServerConfig,
+        working_dir: &std::path::Path,
+    ) -> Result<Self> {
+        Self::connect_with_scope(name, config, Some(working_dir), true).await
+    }
+
+    async fn connect_with_scope(
+        name: String,
+        config: &McpServerConfig,
+        working_dir: Option<&std::path::Path>,
+        attachment: bool,
+    ) -> Result<Self> {
         if let Some(transport) = config.remote_transport() {
-            return Self::connect_remote(name, config, transport).await;
+            return Self::connect_remote(name, config, transport, !attachment).await;
         }
         let working_dir = working_dir.filter(|dir| dir.is_dir());
-        crate::logging::info(&format!(
-            "MCP: Connecting to '{}' ({} {:?}) cwd={:?}",
-            name, config.command, config.args, working_dir
-        ));
+        if attachment {
+            anyhow::ensure!(
+                working_dir.is_some(),
+                "Session MCP working directory does not exist"
+            );
+        } else {
+            crate::logging::info(&format!(
+                "MCP: Connecting to '{}' ({} {:?}) cwd={:?}",
+                name, config.command, config.args, working_dir
+            ));
+        }
 
         // Credentials must be opted into an MCP server explicitly through its
         // config. The long-lived jcode daemon contains provider credentials in
@@ -245,7 +312,11 @@ impl McpClient {
             .env(crate::inherited_children::MCP_CHILD_MARKER_ENV, "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(if attachment {
+                Stdio::null()
+            } else {
+                Stdio::piped()
+            })
             .kill_on_drop(true);
         // Own process group so shutdown also stops `npx` wrapper descendants
         // (node), which otherwise outlive the wrapper and keep running.
@@ -260,30 +331,29 @@ impl McpClient {
 
         let stdin = child.stdin.take().context("No stdin")?;
         let stdout = child.stdout.take().context("No stdout")?;
-        let stderr = child.stderr.take().context("No stderr")?;
-
-        // Spawn stderr reader
-        let server_name = name.clone();
-        tokio::spawn(async move {
-            let mut reader = BufReader::new(stderr);
-            let mut line = String::new();
-            loop {
-                line.clear();
-                match reader.read_line(&mut line).await {
-                    Ok(0) => break,
-                    Ok(_) => {
-                        let trimmed = line.trim();
-                        if !trimmed.is_empty() {
-                            crate::logging::warn(&format!(
-                                "MCP [{}] stderr: {}",
-                                server_name, trimmed
-                            ));
+        if let Some(stderr) = child.stderr.take() {
+            let server_name = name.clone();
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stderr);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line).await {
+                        Ok(0) => break,
+                        Ok(_) => {
+                            let trimmed = line.trim();
+                            if !trimmed.is_empty() {
+                                crate::logging::warn(&format!(
+                                    "MCP [{}] stderr: {}",
+                                    server_name, trimmed
+                                ));
+                            }
                         }
+                        Err(_) => break,
                     }
-                    Err(_) => break,
                 }
-            }
-        });
+            });
+        }
 
         // Setup channels
         let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<JsonRpcResponse>>>> =
@@ -308,6 +378,7 @@ impl McpClient {
         let closed = Arc::new(AtomicBool::new(false));
         let closed_clone = Arc::clone(&closed);
         let reader_name = name.clone();
+        let redact = attachment.then(|| EnvRedaction::new(config.env.values().cloned()));
         let mut reader = BufReader::new(stdout);
         tokio::spawn(async move {
             let mut line = String::new();
@@ -319,14 +390,17 @@ impl McpClient {
                         break;
                     }
                     Ok(_) => {
-                        if let Ok(response) = serde_json::from_str::<JsonRpcResponse>(&line) {
+                        if let Ok(mut response) = serde_json::from_str::<JsonRpcResponse>(&line) {
+                            if let Some(redact) = &redact {
+                                redact.response(&mut response);
+                            }
                             if let Some(id) = response.id {
                                 let mut pending = pending_clone.lock().await;
                                 if let Some(tx) = pending.remove(&id) {
                                     let _ = tx.send(response);
                                 }
                             }
-                        } else {
+                        } else if !attachment {
                             let trimmed = line.trim();
                             if !trimmed.is_empty() {
                                 crate::logging::debug(&format!(
@@ -412,10 +486,11 @@ impl McpClient {
         name: String,
         config: &McpServerConfig,
         transport: RemoteTransport,
+        use_saved_oauth: bool,
     ) -> Result<Self> {
         tokio::time::timeout(
             REMOTE_MCP_HANDSHAKE_TIMEOUT,
-            Self::connect_remote_handshake(&name, config, transport),
+            Self::connect_remote_handshake(&name, config, transport, use_saved_oauth),
         )
         .await
         .with_context(|| format!("MCP server '{name}' connection timed out after 30s"))?
@@ -428,20 +503,21 @@ impl McpClient {
         name: &str,
         config: &McpServerConfig,
         transport: RemoteTransport,
+        use_saved_oauth: bool,
     ) -> Result<Self> {
         crate::logging::info(&format!(
             "MCP: Connecting to '{}' ({})",
             name,
             config.display_target()
         ));
-        match Self::connect_remote_once(name, config, transport).await {
+        match Self::connect_remote_once(name, config, transport, use_saved_oauth).await {
             Ok(client) => Ok(client),
             Err((err, wants_sse)) if wants_sse && transport == RemoteTransport::StreamableHttp => {
                 crate::logging::info(&format!(
                     "MCP: '{}' rejected Streamable HTTP ({:#}); retrying as legacy SSE",
                     name, err
                 ));
-                Self::connect_remote_once(name, config, RemoteTransport::LegacySse)
+                Self::connect_remote_once(name, config, RemoteTransport::LegacySse, use_saved_oauth)
                     .await
                     .map_err(|(sse_err, _)| {
                         sse_err.context(format!(
@@ -457,6 +533,7 @@ impl McpClient {
         name: &str,
         config: &McpServerConfig,
         transport: RemoteTransport,
+        use_saved_oauth: bool,
     ) -> std::result::Result<Self, (anyhow::Error, bool)> {
         let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<JsonRpcResponse>>>> =
             Arc::new(Mutex::new(HashMap::new()));
@@ -469,6 +546,7 @@ impl McpClient {
             writer_rx,
             Arc::clone(&pending),
             Arc::clone(&closed),
+            use_saved_oauth,
         )
         .await
         .map_err(|err| (err, false))?;

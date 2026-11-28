@@ -68,6 +68,20 @@ Subprocesses inherit ordinary daemon environment variables unless overridden,
 and OS process inspection or another program running as the same user may expose
 secrets. Only supply credentials to trusted commands and trusted child agents.
 
+## ACP session MCP servers
+
+On macOS and Linux, `jcode acp` accepts `mcpServers` on `session/new`,
+`session/load`, and `session/resume`. The adapter supports stdio, Streamable
+HTTP, and legacy SSE. Stdio servers receive the requested arguments and
+environment and run in the session's working directory. Remote servers use the
+headers from the request, not credentials saved by `jcode mcp login`.
+
+Client-provided servers use the session's configured MCP tool exposure mode.
+Jcode does not save their definitions or cache their tool schemas on disk.
+Closing the session or losing its daemon connection releases the servers.
+If the adapter reconnects, it reinstalls the servers before the next turn.
+Only pass trusted stdio commands and endpoints.
+
 ## Session tool HTTP proxies
 
 `SetSessionEnv` also controls proxy routing for session-owned `webfetch` and all

@@ -653,7 +653,7 @@ impl ClientConnection {
                                     self.client_event_tx.clone(),
                                 );
                                 if result.is_ok() {
-                                    locked.invalidate_sdk_tools();
+                                    locked.invalidate_session_tools();
                                     let jarvis_effort =
                                         locked.apply_jarvis_default_reasoning_effort();
                                     // Queue the acknowledgment before releasing the session lock,

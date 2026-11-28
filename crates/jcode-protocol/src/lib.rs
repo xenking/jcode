@@ -431,7 +431,8 @@ pub use wire::{
 };
 pub use wire::{
     QueuedPrompt, QueuedPromptEditOutcome, QueuedPromptMode, QueuedPromptRejection,
-    QueuedPromptRemovalOutcome, SessionToolConfig, SessionToolDefinition,
+    QueuedPromptRemovalOutcome, SessionMcpServer, SessionMcpSetting, SessionMcpTransport,
+    SessionToolConfig, SessionToolDefinition,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -980,6 +981,7 @@ impl Request {
             Request::SetCompactionMode { id, .. } => *id,
             Request::RenameSession { id, .. } => *id,
             Request::SetSessionEnv { id, .. } => *id,
+            Request::SetSessionMcp { id, .. } => *id,
             Request::SetSessionSaved { id, .. } => *id,
             Request::PersistSession { id } => *id,
             Request::Split { id }

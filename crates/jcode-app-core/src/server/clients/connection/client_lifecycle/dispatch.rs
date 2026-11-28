@@ -82,6 +82,7 @@ fn route_of(request: &Request) -> Route {
         | Request::SetRoute { .. }
         | Request::SetServiceTier { .. }
         | Request::SetSessionEnv { .. }
+        | Request::SetSessionMcp { .. }
         | Request::SetSpeedMode { .. }
         | Request::SetTransport { .. }
         | Request::SwitchAnthropicAccount { .. }

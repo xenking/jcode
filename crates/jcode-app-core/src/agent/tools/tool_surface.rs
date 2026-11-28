@@ -354,7 +354,7 @@ impl Agent {
         self.registry.execute(name, input, ctx).await
     }
 
-    pub(crate) fn invalidate_sdk_tools(&mut self) {
+    pub(crate) fn invalidate_session_tools(&mut self) {
         self.tool_lock.rearm_late_register();
         self.tool_lock.unlock();
         self.cache_tracker.reset();

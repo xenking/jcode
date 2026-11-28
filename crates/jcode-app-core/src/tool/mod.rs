@@ -339,6 +339,7 @@ impl Drop for SettledOnDrop {
 pub struct Registry {
     tools: Arc<RwLock<HashMap<String, Arc<dyn Tool>>>>,
     mcp_policy: Arc<StdRwLock<McpPolicyIndex>>,
+    mcp_manager: session_mcp::ManagerSlot,
     skills: Arc<RwLock<SkillRegistry>>,
     compaction: Arc<RwLock<CompactionManager>>,
 }
@@ -348,6 +349,7 @@ impl Clone for Registry {
         Self {
             tools: self.tools.clone(),
             mcp_policy: Arc::clone(&self.mcp_policy),
+            mcp_manager: self.mcp_manager.clone(),
             skills: self.skills.clone(),
             // Each clone gets a fresh CompactionManager to prevent parallel
             // subagents from corrupting each other's message history
@@ -361,6 +363,10 @@ mod registry_touched_paths;
 
 #[path = "registry/registry_lifecycle.rs"]
 mod registry_lifecycle;
+
+#[path = "registry/session_mcp.rs"]
+mod session_mcp;
+pub(crate) use session_mcp::SessionMcpLease;
 
 impl Registry {
     pub(crate) async fn parallel_read_allowed(
@@ -403,6 +409,7 @@ impl Registry {
         Self {
             tools: self.tools.clone(),
             mcp_policy: Arc::clone(&self.mcp_policy),
+            mcp_manager: self.mcp_manager.clone(),
             skills: Arc::clone(&self.skills),
             compaction: Arc::clone(&self.compaction),
         }
@@ -412,12 +419,14 @@ impl Registry {
     pub fn downgrade(&self) -> WeakHost {
         let tools = Arc::downgrade(&self.tools);
         let mcp_policy = Arc::clone(&self.mcp_policy);
+        let mcp_manager = self.mcp_manager.clone();
         let skills = Arc::clone(&self.skills);
         let compaction = Arc::clone(&self.compaction);
         WeakHost::new(move || {
             let registry = Registry {
                 tools: tools.upgrade()?,
                 mcp_policy: Arc::clone(&mcp_policy),
+                mcp_manager: mcp_manager.clone(),
                 skills: Arc::clone(&skills),
                 compaction: Arc::clone(&compaction),
             };
@@ -431,6 +440,7 @@ impl Registry {
         Self {
             tools: Arc::new(RwLock::new(HashMap::new())),
             mcp_policy: Arc::default(),
+            mcp_manager: Default::default(),
             skills: Arc::new(RwLock::new(SkillRegistry::default())),
             compaction: Arc::new(RwLock::new(CompactionManager::new())),
         }

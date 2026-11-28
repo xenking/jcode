@@ -1,6 +1,8 @@
 //! Requests that change a session's model, route, environment or features.
 
 use super::*;
+use anyhow::Context;
+use std::path::PathBuf;
 
 impl ClientConnection {
     /// A turn of this session is running, from any client; a held agent lock alone is not one.
@@ -208,6 +210,21 @@ impl ClientConnection {
                     "client_lifecycle: reply result",
                 );
             }
+            Request::SetSessionMcp { id, servers } => {
+                let result = self.set_session_mcp(servers).await;
+                send_client_event_best_effort(
+                    &self.client_event_tx,
+                    match result {
+                        Ok(()) => ServerEvent::Done { id },
+                        Err(error) => ServerEvent::Error {
+                            id,
+                            message: error.to_string(),
+                            retry_after_secs: None,
+                        },
+                    },
+                    "client_lifecycle: session MCP result",
+                );
+            }
             Request::PersistSession { id } => {
                 // Wait for the lock instead of rejecting: this runs at an idle
                 // turn boundary and must not fail spuriously.
@@ -271,5 +288,39 @@ impl ClientConnection {
             other => unreachable!("request {other:?} is not a settings request"),
         }
         Ok(Outcome::Next)
+    }
+
+    async fn set_session_mcp(
+        &mut self,
+        servers: Vec<crate::protocol::SessionMcpServer>,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            self.local_jcode_peer,
+            "Session MCP requires a local Jcode client"
+        );
+        if servers.is_empty() {
+            self.release_session_mcp().await;
+            return Ok(());
+        }
+        anyhow::ensure!(
+            self.client_subscribed && self.session_mcp.is_none(),
+            "Session MCP requires a subscribed attachment without existing client servers"
+        );
+        anyhow::ensure!(!self.turn_running(), "Session is busy");
+        let (registry, cwd) = {
+            let agent = tokio::time::timeout(std::time::Duration::from_secs(3), self.agent.lock())
+                .await
+                .context("Session is busy")?;
+            let cwd = agent
+                .working_dir()
+                .map(PathBuf::from)
+                .context("Session working directory missing")?;
+            (agent.registry(), cwd)
+        };
+        self.session_mcp = Some(registry.attach_session_mcp(servers, &cwd).await?);
+        if let Ok(mut agent) = self.agent.try_lock() {
+            agent.invalidate_session_tools();
+        }
+        Ok(())
     }
 }

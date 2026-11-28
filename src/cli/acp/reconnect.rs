@@ -1,17 +1,55 @@
-use super::*;
+use crate::protocol::{Request, ServerEvent};
+use crate::transport::{ReadHalf, WriteHalf};
+use anyhow::{Context, Result};
+use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::sync::{Mutex, mpsc, oneshot};
 
 pub(super) const RECONNECT_TIMEOUT: Duration = Duration::from_secs(120);
 const INITIAL_BACKOFF: Duration = Duration::from_millis(100);
 const MAX_BACKOFF: Duration = Duration::from_secs(5);
 
 pub(super) enum DaemonTransport {
-    Direct {
-        reader: Mutex<Lines<BufReader<ReadHalf>>>,
-        writer: Mutex<WriteHalf>,
-    },
+    Direct(DaemonSocket),
     Managed(ManagedConnection),
+}
+
+pub(super) struct DaemonSocket {
+    reader: Mutex<Lines<BufReader<ReadHalf>>>,
+    writer: Mutex<WriteHalf>,
+}
+
+impl DaemonSocket {
+    pub(super) fn new(reader: ReadHalf, writer: WriteHalf) -> Self {
+        Self {
+            reader: Mutex::new(BufReader::new(reader).lines()),
+            writer: Mutex::new(writer),
+        }
+    }
+
+    pub(super) async fn send(&self, request: &Request) -> Result<()> {
+        let mut json = serde_json::to_string(request)?;
+        json.push('\n');
+        let mut writer = self.writer.lock().await;
+        writer.write_all(json.as_bytes()).await?;
+        writer.flush().await?;
+        Ok(())
+    }
+
+    pub(super) async fn read_event(&self) -> Result<ServerEvent> {
+        let line = self
+            .reader
+            .lock()
+            .await
+            .next_line()
+            .await?
+            .context("Jcode daemon disconnected")?;
+        let event = serde_json::from_str(&line)
+            .with_context(|| format!("failed to decode Jcode daemon event: {}", line.trim_end()))?;
+        Ok(crate::cli::commands::unwrap_turn_event(event))
+    }
 }
 
 pub(super) struct ManagedConnection {
@@ -26,26 +64,41 @@ struct DaemonRequest {
 }
 
 enum ConnectionState {
-    Connected(Box<DaemonSession>),
+    Connected(Box<DaemonSocket>),
     Reconnecting { cause: String },
     Failed { cause: String },
 }
 
-struct ReconnectSession {
-    session_id: String,
-    working_dir: PathBuf,
-    env: Option<HashMap<String, String>>,
-    model: Arc<Mutex<Option<String>>>,
-    ui_state: Arc<Mutex<SessionUiState>>,
-}
-
 impl Drop for ManagedConnection {
     fn drop(&mut self) {
-        self.task.abort();
+        self.close();
     }
 }
 
 impl ManagedConnection {
+    pub(super) fn new<F, Fut>(
+        socket: DaemonSocket,
+        model: Arc<Mutex<Option<String>>>,
+        timeout: Duration,
+        restore: F,
+    ) -> Self
+    where
+        F: Fn(Option<String>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<DaemonSocket>> + Send + 'static,
+    {
+        let (requests, incoming) = mpsc::channel(16);
+        let (events, outgoing) = mpsc::channel(64);
+        Self {
+            requests,
+            events: Mutex::new(outgoing),
+            task: tokio::spawn(maintain(socket, model, timeout, restore, incoming, events)),
+        }
+    }
+
+    pub(super) fn close(&self) {
+        self.task.abort();
+    }
+
     pub(super) async fn send(&self, request: &Request) -> Result<()> {
         let (sent, result) = oneshot::channel();
         self.requests
@@ -70,53 +123,18 @@ impl ManagedConnection {
     }
 }
 
-impl DaemonSession {
-    pub(super) fn maintain_connection(self, runtime: AcpRuntime) -> Result<Self> {
-        let context = ReconnectSession {
-            session_id: self.session_id.clone(),
-            working_dir: self
-                .working_dir
-                .clone()
-                .context("cannot maintain ACP connection without a workspace")?,
-            env: self.session_env.clone(),
-            model: Arc::clone(&self.selected_model),
-            ui_state: Arc::clone(&self.ui_state),
-        };
-        let (requests, incoming) = mpsc::channel(16);
-        let (events, outgoing) = mpsc::channel(64);
-        let ui_state = Arc::clone(&self.ui_state);
-        let selected_model = Arc::clone(&self.selected_model);
-        let working_dir = self.working_dir.clone();
-        let session_env = self.session_env.clone();
-        let next_request_id = self.next_request_id.load(Ordering::Relaxed);
-        Ok(Self {
-            session_id: self.session_id.clone(),
-            transport: DaemonTransport::Managed(ManagedConnection {
-                requests,
-                events: Mutex::new(outgoing),
-                task: tokio::spawn(maintain(runtime, context, self, incoming, events)),
-            }),
-            next_request_id: AtomicU64::new(next_request_id),
-            active_prompt_id: Mutex::new(None),
-            prompt_running: AtomicBool::new(false),
-            cancel_requested: AtomicBool::new(false),
-            ui_state,
-            session_env,
-            selected_model,
-            working_dir,
-            active_skill: Mutex::new(None),
-        })
-    }
-}
-
-async fn maintain(
-    runtime: AcpRuntime,
-    context: ReconnectSession,
-    session: DaemonSession,
+async fn maintain<F, Fut>(
+    socket: DaemonSocket,
+    selected_model: Arc<Mutex<Option<String>>>,
+    timeout: Duration,
+    restore: F,
     mut requests: mpsc::Receiver<DaemonRequest>,
     events: mpsc::Sender<Result<ServerEvent>>,
-) {
-    let mut state = ConnectionState::Connected(Box::new(session));
+) where
+    F: Fn(Option<String>) -> Fut + Send + Sync,
+    Fut: Future<Output = Result<DaemonSocket>> + Send,
+{
+    let mut state = ConnectionState::Connected(Box::new(socket));
     let mut pending = None;
     let mut retry_request = None;
     let mut reload_id = None;
@@ -164,7 +182,7 @@ async fn maintain(
                                     if complete
                                         && let Request::SetModel { model, .. } = request
                                         && matches!(&event, ServerEvent::ModelChanged { error: None, .. }) {
-                                        *context.model.lock().await = Some(model.clone());
+                                        *selected_model.lock().await = Some(model.clone());
                                     }
                                     if events.send(Ok(event)).await.is_err() { return; }
                                     if complete { pending = None; }
@@ -184,10 +202,7 @@ async fn maintain(
             }
             ConnectionState::Reconnecting { ref cause } => {
                 crate::logging::info(&format!("ACP reconnecting: {cause}"));
-                let timeout = runtime.reconnect_timeout;
-                let reconnect = reconnect_with_backoff(timeout, || {
-                    restore(&runtime, &context, reload_id.as_deref())
-                });
+                let reconnect = reconnect_with_backoff(timeout, || restore(reload_id.clone()));
                 match reconnect.await {
                     Ok(session) => {
                         reload_id = None;
@@ -259,58 +274,6 @@ fn completes_request(request: &Request, event: &ServerEvent) -> bool {
         ServerEvent::Reloading { .. } => true,
         _ => false,
     }
-}
-
-async fn restore(
-    runtime: &AcpRuntime,
-    context: &ReconnectSession,
-    reload_id: Option<&str>,
-) -> Result<DaemonSession> {
-    if let Some(reload_id) = reload_id {
-        let status = crate::server::await_reload_handoff_for(
-            &runtime.socket_path,
-            Duration::from_secs(30),
-            reload_id,
-            None,
-        )
-        .await;
-        match status {
-            crate::server::ReloadWaitStatus::Ready => {}
-            crate::server::ReloadWaitStatus::Failed(_) | crate::server::ReloadWaitStatus::Idle => {
-                crate::server::replacement_spawn_permission(&runtime.socket_path, None)
-                    .await
-                    .map_err(anyhow::Error::msg)?;
-            }
-            other => anyhow::bail!("daemon reload handoff is not ready: {other:?}"),
-        }
-    }
-    let (reader, writer) = runtime.connect_daemon().await?;
-    let mut attaching = runtime.clone();
-    attaching.session_env = SessionEnvMode::None;
-    let mut session = attaching
-        .attach_existing_session_connected(
-            context.session_id.clone(),
-            context.working_dir.clone(),
-            false,
-            reader,
-            writer,
-        )
-        .await?;
-    anyhow::ensure!(
-        session.session_id == context.session_id,
-        "daemon attached a different ACP session"
-    );
-    session.session_env = context.env.clone();
-    session.apply_session_env().await?;
-    if let Some(model) = context.model.lock().await.clone() {
-        let id = session.next_id();
-        session.send(&Request::SetModel { id, model }).await?;
-        wait_for_model_changed(&session, id).await?;
-    }
-    *context.ui_state.lock().await = session.ui_state.lock().await.clone();
-    session.ui_state = Arc::clone(&context.ui_state);
-    session.selected_model = Arc::clone(&context.model);
-    Ok(session)
 }
 
 pub(super) async fn reconnect_with_backoff<T, F, Fut>(

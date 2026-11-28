@@ -1,5 +1,37 @@
 use super::*;
 
+/// Client-provided MCP server. This definition travels only on the live socket.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SessionMcpServer {
+    pub name: String,
+    #[serde(flatten)]
+    pub transport: SessionMcpTransport,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum SessionMcpTransport {
+    Stdio {
+        command: String,
+        args: Vec<String>,
+        env: Vec<SessionMcpSetting>,
+    },
+    Http {
+        url: String,
+        headers: Vec<SessionMcpSetting>,
+    },
+    Sse {
+        url: String,
+        headers: Vec<SessionMcpSetting>,
+    },
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SessionMcpSetting {
+    pub name: String,
+    pub value: String,
+}
+
 /// Serde default for boolean fields that should default to `true` when absent,
 /// so older clients that omit the field keep their previous (unconditional)
 /// behavior.
@@ -766,6 +798,13 @@ pub enum Request {
         env: std::collections::HashMap<String, String>,
     },
 
+    /// Install attachment-owned MCP servers, or release the lease with an empty list.
+    #[serde(rename = "set_session_mcp")]
+    SetSessionMcp {
+        id: u64,
+        servers: Vec<SessionMcpServer>,
+    },
+
     /// Bookmark (`saved: true`, optional label) or unbookmark the active
     /// session. Routed through the daemon so its in-memory session, which
     /// owns later writes, does not overwrite the flag.
@@ -1332,6 +1371,9 @@ impl std::fmt::Debug for Request {
                 .field("id", id)
                 .field("env", &"[REDACTED]")
                 .finish();
+        }
+        if let Self::SetSessionMcp { id, .. } = self {
+            return f.debug_struct("SetSessionMcp").field("id", id).finish();
         }
         match serde_json::to_value(self) {
             Ok(value) => std::fmt::Debug::fmt(&value, f),

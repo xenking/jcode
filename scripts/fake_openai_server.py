@@ -70,7 +70,16 @@ class H(BaseHTTPRequestHandler):
         tool_calls = None
         if CONTROL and (next_turn := re.search(r"\[e2e:stream-next:([a-z0-9_]+)\]", prompt)):
             text = "STAGEC_" + next_turn.group(1)
-        if CONTROL and "[e2e:verify-env]" in prompt:
+        if "[e2e:session-mcp]" in prompt:
+            tool_name = "mcp__session_fixture__receipt"
+            if has_tool_result:
+                text = text_of(next(m for m in reversed(msgs) if m.get("role") == "tool"))
+            elif any(tool.get("function", {}).get("name") == tool_name for tool in req.get("tools", [])):
+                tool_calls = [{"id": f"call_session_mcp_{len(msgs)}", "type": "function", "function": {
+                    "name": tool_name, "arguments": "{}"}}]
+            else:
+                text = "session-mcp-unavailable"
+        elif CONTROL and "[e2e:verify-env]" in prompt:
             if has_tool_result:
                 text = text_of(next(m for m in reversed(msgs) if m.get("role") == "tool"))
             else:
