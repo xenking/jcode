@@ -489,6 +489,23 @@ fn spawn_replacement_process(
     cmd.spawn()
 }
 
+/// `Command::exec` that is safe to survive. std resets SIGPIPE to its default
+/// action in the calling process before `execve` and does not undo it when the
+/// exec fails, so the process would go on with SIGPIPE at default: the next
+/// write to a closed pipe or socket (a client that went away, a test harness
+/// reader that closed) then kills the whole process with signal 13 instead of
+/// returning `EPIPE`. Restore the runtime's own disposition on failure.
+#[cfg(unix)]
+pub fn exec_keeping_sigpipe_ignored(cmd: &mut std::process::Command) -> std::io::Error {
+    use std::os::unix::process::CommandExt;
+    let err = cmd.exec();
+    // SAFETY: signal(2) with SIG_IGN is async-signal-safe and has no pointers.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+    }
+    err
+}
+
 /// Replace the current process with a new command (exec on Unix).
 ///
 /// On Unix, this calls exec() which never returns on success.
@@ -499,8 +516,7 @@ fn spawn_replacement_process(
 pub fn replace_process(cmd: &mut std::process::Command) -> std::io::Error {
     #[cfg(unix)]
     {
-        use std::os::unix::process::CommandExt;
-        let err = cmd.exec();
+        let err = exec_keeping_sigpipe_ignored(cmd);
         crate::logging::error(&format!(
             "replace_process failed: {} ({})",
             err,

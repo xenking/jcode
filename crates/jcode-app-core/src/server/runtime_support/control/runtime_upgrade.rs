@@ -357,8 +357,7 @@ fn replace_after_delivery_checkpoint(
             .context("completion events are still queued or being delivered")?;
         // The shared replace_process helper logs on failure. Logging hooks may
         // publish bus events, so use raw exec while holding both fences.
-        use std::os::unix::process::CommandExt;
-        Ok(command.exec())
+        Ok(crate::platform::exec_keeping_sigpipe_ignored(command))
     })
 }
 

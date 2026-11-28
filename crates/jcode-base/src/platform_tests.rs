@@ -187,3 +187,25 @@ fn spawn_replacement_process_returns_without_waiting_for_child_exit() {
     child.kill().ok();
     let _ = child.wait();
 }
+
+#[cfg(unix)]
+#[test]
+fn a_failed_exec_leaves_sigpipe_ignored_so_a_closed_pipe_is_an_error_not_a_signal() {
+    let disposition = || unsafe {
+        let mut current: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(libc::SIGPIPE, std::ptr::null(), &mut current);
+        current.sa_sigaction
+    };
+    // The Rust runtime ignores SIGPIPE; every test binary starts that way.
+    assert_eq!(disposition(), libc::SIG_IGN);
+
+    let mut missing = std::process::Command::new("/nonexistent/jcode-exec-target");
+    let error = exec_keeping_sigpipe_ignored(&mut missing);
+
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(
+        disposition(),
+        libc::SIG_IGN,
+        "std resets SIGPIPE to default before execve; a failed exec must undo that"
+    );
+}
