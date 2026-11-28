@@ -526,9 +526,29 @@ fn replace_private(base: &Path, relative: &Path, bytes: &[u8]) -> Result<()> {
 /// home itself is chosen by the owner (`JCODE_HOME`, a symlinked `~/.jcode`, or
 /// macOS's `/var` temp dir), so rejecting it made every bash call fail with
 /// "could not load saved cloud environment".
+///
+/// A home that does not exist yet (a fresh `JCODE_HOME`, or one removed while a
+/// command is being spawned) is resolved through its nearest existing ancestor:
+/// canonicalizing only an existing path left a `/var/...` home unresolved, and
+/// the symlink check then rejected it.
 fn resolved_home() -> Result<PathBuf> {
     let home = crate::storage::jcode_dir()?;
-    Ok(home.canonicalize().unwrap_or(home))
+    if let Ok(resolved) = home.canonicalize() {
+        return Ok(resolved);
+    }
+    let mut missing = Vec::new();
+    let mut ancestor = home.as_path();
+    while let Some(parent) = ancestor.parent() {
+        if let Some(name) = ancestor.file_name() {
+            missing.push(name);
+        }
+        if let Ok(mut resolved) = parent.canonicalize() {
+            resolved.extend(missing.iter().rev());
+            return Ok(resolved);
+        }
+        ancestor = parent;
+    }
+    Ok(home)
 }
 
 fn environment_relative(root: &Path) -> Result<PathBuf> {
@@ -694,6 +714,23 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn a_home_that_does_not_exist_yet_resolves_through_its_existing_ancestor() {
+        let _guard = crate::storage::lock_test_env();
+        // macOS temp dirs live under the /var symlink; the home itself is absent.
+        let base = std::env::temp_dir().join(format!("jcode-home-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&base).unwrap();
+        let missing = base.join("not-created-yet");
+        let _home = HomeGuard::set(&missing);
+        let root = root();
+        assert!(load_environment(&root).unwrap().is_empty());
+        assert_eq!(
+            resolved_home().unwrap(),
+            base.canonicalize().unwrap().join("not-created-yet")
+        );
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
     #[test]
     fn environment_root_subdirectory_and_invalid_values() {
         let _guard = crate::storage::lock_test_env();
