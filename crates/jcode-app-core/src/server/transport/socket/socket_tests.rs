@@ -4,7 +4,8 @@ use super::reload_state::{ForeignMarkerPolicy, publish_reload_socket_ready};
 use super::socket::sibling_socket_path;
 #[cfg(unix)]
 use super::socket::{
-    daemon_lock_path_for, server_start_matches_existing_server, try_acquire_daemon_lock,
+    daemon_lock_path_for, server_start_matches_existing_server, silence_stderr,
+    try_acquire_daemon_lock,
 };
 use super::{
     ReloadPhase, ReloadState, ReloadWaitStatus, await_reload_handoff, cleanup_socket_pair,
@@ -1001,4 +1002,45 @@ fn shared_socket_contends_with_a_socket_scoped_lock_holder() {
     } else {
         crate::env::remove_var("JCODE_RUNTIME_DIR");
     }
+}
+
+/// Child half of the test below: runs only when the parent set the variable.
+#[cfg(unix)]
+#[test]
+fn diagnostics_burst_child() {
+    if std::env::var_os("JCODE_TEST_DIAGNOSTICS_CHILD").is_none() {
+        return;
+    }
+    // Wait until the parent has closed its end of our stderr pipe.
+    let mut go = String::new();
+    std::io::stdin().read_line(&mut go).unwrap();
+    silence_stderr();
+    for n in 0..1000 {
+        eprintln!("diagnostic {n}");
+    }
+    println!("survived");
+}
+
+/// A daemon started by a client that read its stderr only to report boot
+/// failures: once that client is gone, diagnostics must not panic the task.
+#[cfg(unix)]
+#[test]
+fn a_daemon_whose_starters_stderr_pipe_closed_survives_a_burst_of_diagnostics() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([&format!("{module}::diagnostics_burst_child"), "--exact", "--nocapture"])
+        .env("JCODE_TEST_DIAGNOSTICS_CHILD", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stderr.take());
+    child.stdin.take().unwrap().write_all(b"go\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "child died: {:?}", out.status);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("survived"));
 }

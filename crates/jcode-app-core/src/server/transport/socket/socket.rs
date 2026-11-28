@@ -559,7 +559,7 @@ pub(super) async fn handle_server_start_exit(
 
 /// Point fd 2 at `/dev/null`.
 #[cfg(unix)]
-fn silence_stderr() {
+pub(super) fn silence_stderr() {
     use std::os::fd::AsRawFd;
 
     if let Ok(null) = std::fs::OpenOptions::new().write(true).open("/dev/null") {
