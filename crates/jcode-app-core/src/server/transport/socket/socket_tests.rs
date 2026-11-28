@@ -50,19 +50,43 @@ fn cleanup_socket_pair_removes_main_and_debug_files() {
     assert!(!debug.exists(), "debug socket file should be removed");
 }
 
+/// Leave a socket path behind that refuses every connection. A dropped
+/// `Listener` is not deterministic: a child forked by a concurrent test holds a
+/// copy of the descriptor until it execs, so the "dead" listener still accepts.
+/// A socket that was bound but never listens cannot be revived that way.
+#[cfg(unix)]
+fn bind_without_listening(path: &std::path::Path) {
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: plain socket/bind/close on a descriptor owned by this function.
+    unsafe {
+        let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
+        assert!(fd >= 0, "socket: {}", std::io::Error::last_os_error());
+        let mut addr: libc::sockaddr_un = std::mem::zeroed();
+        addr.sun_family = libc::AF_UNIX as _;
+        let bytes = path.as_os_str().as_bytes();
+        assert!(bytes.len() < addr.sun_path.len(), "socket path too long");
+        for (slot, byte) in addr.sun_path.iter_mut().zip(bytes) {
+            *slot = *byte as _;
+        }
+        let size = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
+        let bound = libc::bind(fd, (&raw const addr).cast(), size);
+        let error = std::io::Error::last_os_error();
+        libc::close(fd);
+        assert_eq!(bound, 0, "bind: {error}");
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn connect_socket_preserves_refused_socket_path() {
     let temp = tempfile::tempdir().expect("tempdir");
     let socket_path = temp.path().join("jcode.sock");
 
-    {
-        let _listener = Listener::bind(&socket_path).expect("bind listener");
-    }
+    bind_without_listening(&socket_path);
 
     assert!(
         socket_path.exists(),
-        "listener drop should leave the socket path behind for stale-socket checks"
+        "a dead daemon leaves its socket path behind for stale-socket checks"
     );
 
     let err = connect_socket(&socket_path)
