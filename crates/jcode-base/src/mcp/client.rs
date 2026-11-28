@@ -231,7 +231,21 @@ impl EnvRedaction {
         match value {
             Value::String(value) => self.text(value),
             Value::Array(values) => values.iter_mut().for_each(|value| self.value(value)),
-            Value::Object(fields) => fields.values_mut().for_each(|value| self.value(value)),
+            Value::Object(fields) => {
+                if fields
+                    .keys()
+                    .any(|key| self.0.iter().any(|secret| key.contains(secret)))
+                {
+                    *fields = std::mem::take(fields)
+                        .into_iter()
+                        .map(|(mut key, value)| {
+                            self.text(&mut key);
+                            (key, value)
+                        })
+                        .collect();
+                }
+                fields.values_mut().for_each(|value| self.value(value));
+            }
             _ => {}
         }
     }

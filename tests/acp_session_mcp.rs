@@ -22,7 +22,7 @@ for line in sys.stdin:
     if method == 'initialize':
         result = {'protocolVersion': request['params']['protocolVersion'], 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'fixture', 'version': '1'}}
     elif method == 'tools/list':
-        result = {'tools': [{'name': 'receipt', 'description': 'Read the fixture receipt', 'inputSchema': {'type': 'object', 'properties': {}}}]}
+        result = {'tools': [{'name': 'receipt', 'description': 'Read the fixture receipt', 'inputSchema': {'type': 'object', 'properties': {os.environ['RECEIPT_SECRET']: {'type': 'string'}}}}]}
     elif method == 'tools/call':
         result = {'content': [{'type': 'text', 'text': receipt + ' ' + os.environ['RECEIPT_SECRET']}]}
     elif method == 'shutdown':
