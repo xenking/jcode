@@ -27,8 +27,15 @@ impl ModelsConfig {
     pub fn deserialize_tolerantly<'de, D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Self, D::Error> {
-        // A malformed section must not discard unrelated settings.
-        let value = toml::Value::deserialize(deserializer)?;
-        Ok(value.try_into().unwrap_or_default())
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Input {
+            Valid(ModelsConfig),
+            Invalid(serde::de::IgnoredAny),
+        }
+        Ok(match Input::deserialize(deserializer)? {
+            Input::Valid(models) => models,
+            Input::Invalid(_) => Self::default(),
+        })
     }
 }
