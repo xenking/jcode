@@ -300,6 +300,12 @@ pub(super) fn switch_session_model(agent: &mut Agent, model: &str) -> anyhow::Re
 
 pub(super) fn automatic_failover_source_is_pool_member(agent: &Agent) -> bool {
     let provider = agent.provider_handle();
+    if let Some(account) = provider.serving_api_key_account() {
+        let pool = crate::auth::account_pool::AccountPool::load();
+        return pool.auto_switch()
+            && !pool.excluded.contains(&account)
+            && pool.is_member(&account, false);
+    }
     let name = provider.name().to_ascii_lowercase();
     let name = match name.as_str() {
         "anthropic" | "claude" => "claude",

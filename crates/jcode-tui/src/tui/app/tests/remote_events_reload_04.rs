@@ -2747,6 +2747,7 @@ fn resumed_history_restores_last_provider_reported_context_usage() {
             upstream_provider: None,
             provider_oauth_email: None,
             provider_oauth_account_label: None,
+            provider_account_label: None,
             resolved_credential: None,
             reasoning_effort: None,
             service_tier: None,

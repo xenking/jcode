@@ -469,3 +469,26 @@ fn a_bound_key_ignores_the_global_active_key_and_never_falls_back_to_it() {
         Some("sk-third")
     );
 }
+
+#[test]
+fn labelled_keys_are_listed_as_logins_without_the_unlabelled_key() {
+    let sandbox = AuthTestSandbox::new().unwrap();
+    sandbox
+        .write_openai_compatible_api_key(OPENCODE_GO_PROFILE, "sk-default")
+        .unwrap();
+    save_labelled_api_key("opencode-go", "second", "sk-second").unwrap();
+    save_labelled_api_key("opencode-go", "third", "sk-third").unwrap();
+    set_active_api_key_account("opencode-go", Some("third")).unwrap();
+
+    let logins: Vec<_> = crate::auth::account_pool::labelled_key_logins()
+        .into_iter()
+        .map(|login| (login.provider, login.label, login.active))
+        .collect();
+    assert_eq!(
+        logins,
+        [
+            ("opencode-go", "second".to_string(), false),
+            ("opencode-go", "third".to_string(), true),
+        ]
+    );
+}

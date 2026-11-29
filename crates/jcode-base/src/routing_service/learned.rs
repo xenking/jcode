@@ -17,6 +17,7 @@ const FILE: &str = "routing-health.json";
 #[serde(default)]
 pub(super) struct Learned {
     health: BTreeMap<String, HealthTracker>,
+    quota_windows: BTreeMap<String, String>,
     #[serde(skip)]
     saved_at: i64,
     #[serde(skip)]
@@ -50,18 +51,33 @@ impl Learned {
         now: i64,
         evict_after: u32,
         evict_for_secs: u64,
+        quota_window: Option<&str>,
     ) -> Availability {
         self.dirty = true;
         self.saved_at = 0;
-        self.health
+        let availability = self
+            .health
             .entry(account.to_string())
             .or_default()
-            .on_failure(now, evict_after, evict_for_secs)
+            .on_failure(now, evict_after, evict_for_secs);
+        if let Some(window) = quota_window {
+            self.quota_windows
+                .insert(account.to_string(), window.to_owned());
+        } else {
+            self.quota_windows.remove(account.as_str());
+        }
+        availability
+    }
+
+    pub(super) fn evicted_quota_window(&self, account: &AccountId, now: i64) -> Option<&str> {
+        self.evicted_until(account, now)?;
+        self.quota_windows.get(account.as_str()).map(String::as_str)
     }
 
     /// Forgets every eviction and failure streak.
     pub(super) fn clear_health(&mut self) {
         self.health.clear();
+        self.quota_windows.clear();
         self.dirty = true;
         self.saved_at = 0;
     }

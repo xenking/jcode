@@ -654,6 +654,13 @@ pub(super) fn is_agent_model_for_failover(model: &str, provider: &str) -> bool {
     if crate::auth::lifecycle::ranked_flagship_for_provider(provider, &[model]).is_some() {
         return true;
     }
+    if let Some(profile) = crate::provider_catalog::openai_compatible_profile_by_id(provider)
+        && crate::provider_catalog::openai_compatible_profile_static_models(profile)
+            .iter()
+            .any(|candidate| candidate.eq_ignore_ascii_case(model.trim()))
+    {
+        return true;
+    }
     matches!(provider, "openai" | "copilot" | "cursor" | "openrouter")
         && base
             .strip_prefix("gpt-")

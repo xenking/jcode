@@ -1673,6 +1673,79 @@ fn context_cap_requests_reply_broadcast_and_validate() {
     ));
 }
 
+#[test]
+fn attaching_reports_a_named_key_in_runtime_and_model_info() {
+    assert_attach_account("OpenCode Go", "api_key", Some("xenking"), None);
+}
+
+#[test]
+fn attaching_keeps_the_oauth_login_from_older_daemons() {
+    assert_attach_account("OpenAI", "oauth", None, Some("work"));
+}
+
+fn assert_attach_account(
+    provider: &str,
+    credential: &str,
+    serving_label: Option<&str>,
+    oauth_label: Option<&str>,
+) {
+    let mut state = BridgeState::default();
+    let out =
+        state.api_request_to_legacy(&json!({"req": "attach_session", "id": 7, "session_id": "s1"}));
+    let Outbound::Legacy(snapshot) = &out[1] else {
+        panic!("expected attach state probe");
+    };
+    state.legacy_event_to_api(&json!({"type": "state", "id": snapshot["id"], "session_id": "s1"}));
+    let Outbound::Legacy(probe) = &out[2] else {
+        panic!("expected attach catalog probe");
+    };
+    assert_eq!(probe["type"], "get_model_catalog");
+    let mut catalog = json!({
+        "type": "history", "id": probe["id"], "messages": [],
+        "provider_name": provider, "provider_model": "example-model",
+        "available_models": ["example-model"],
+        "available_model_routes": [{"model": "example-model", "provider": provider, "api_method": credential}],
+        "resolved_credential": credential, "provider_oauth_account_label": oauth_label,
+    });
+    if let Some(label) = serving_label {
+        catalog["provider_account_label"] = json!(label);
+    }
+    let expected = serving_label.or(oauth_label);
+    let frames = state.legacy_event_to_api(&catalog);
+    assert_eq!(frames.len(), 2);
+    assert!(
+        matches!(&frames[0].event, ApiEvent::ModelInfo { auth_method, account_label, .. }
+        if auth_method.as_deref() == Some(credential) && account_label.as_deref() == expected)
+    );
+    let assert_runtime_label = |frame: &ServerFrame| {
+        assert!(
+            matches!(&frame.event, ApiEvent::RuntimeInfo { auth_method, account_label, .. }
+            if auth_method.as_deref() == Some(credential) && account_label.as_deref() == expected),
+            "unexpected frame: {frame:?}"
+        );
+    };
+    assert_runtime_label(&frames[1]);
+
+    let request = json!({"req": "get_runtime_info", "id": 8, "session_id": "s1"});
+    let cached = state.api_request_to_legacy(&request);
+    let [Outbound::Reply(frame)] = cached.as_slice() else {
+        panic!("expected cached runtime info");
+    };
+    assert_eq!(frame.reply_to, Some(8));
+    assert_runtime_label(frame);
+
+    let mut state = state_with_session();
+    let out = state.api_request_to_legacy(&request);
+    let [Outbound::Legacy(probe)] = out.as_slice() else {
+        panic!("expected runtime info catalog probe");
+    };
+    assert_eq!(probe["type"], "get_model_catalog");
+    catalog["id"] = probe["id"].clone();
+    let frames = state.legacy_event_to_api(&catalog);
+    assert_eq!(frames[0].reply_to, Some(8));
+    assert_runtime_label(&frames[0]);
+}
+
 /// The account router's choice reaches remote clients so they can show which
 /// OAuth account a session bills against. A later event that omits the key
 /// keeps the known label, and an explicit null clears it.

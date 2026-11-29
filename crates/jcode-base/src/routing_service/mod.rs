@@ -439,7 +439,20 @@ impl RoutingService {
                 } => {
                     self.redeem(&account, expires_at, ResetMode::AtWall).await;
                 }
-                Plan::Block { reason } => return Err(reason),
+                Plan::Block { mut reason } => {
+                    if let Some(account) = &input.current
+                        && let Some(window) =
+                            self.learned().evicted_quota_window(account, self.env.now())
+                    {
+                        use std::fmt::Write;
+                        if window == "unknown" {
+                            let _ = write!(reason, ": {account} usage limit reached");
+                        } else {
+                            let _ = write!(reason, ": {account} {window} usage limit reached");
+                        }
+                    }
+                    return Err(reason);
+                }
                 other => return Ok(other),
             }
         }
@@ -598,7 +611,12 @@ impl RoutingService {
     /// A turn on `account` failed with a limit or credential error. A
     /// definitive exhaustion evicts the account at once, anything else counts
     /// toward `evict_after`. Returns the availability now recorded.
-    pub fn record_failure(&self, account: &AccountId, definitive: bool) -> Availability {
+    pub fn record_failure(&self, account: &AccountId, message: &str) -> Availability {
+        let definitive = jcode_provider_core::is_exhausted_account_limit(message, None);
+        // Persist only the normalized time window, never raw provider errors.
+        let quota = definitive
+            .then(|| jcode_provider_core::failover::usage_limit_details(message))
+            .flatten();
         let (routing, egress) = self.env.routing();
         let (evict_after, evict_for) = match Policy::from_config(&routing, &egress) {
             Ok(policy) => (policy.evict_after, policy.evict_for_secs),
@@ -610,6 +628,7 @@ impl RoutingService {
             now,
             if definitive { 1 } else { evict_after },
             evict_for,
+            quota.as_ref().map(|quota| quota.window),
         );
         self.flush(now);
         availability

@@ -44,26 +44,47 @@ fn routing_enabled() -> bool {
 /// The account `agent` serves requests with now.
 pub(super) fn current_account(agent: &Agent) -> Option<AccountId> {
     let provider = agent.provider_handle();
-    let method = agent.session_route_api_method().or_else(|| {
-        provider
-            .direct_openai_compatible_route_parts()
-            .map(|(_, api_method, _)| api_method)
-    });
-    let from_route = method
+    let runtime_key = provider
+        .direct_openai_compatible_route_parts()
+        .and_then(|(_, method, _)| jcode_provider_core::route_pool_key(&method));
+    let serving_key = provider
+        .serving_api_key_account()
+        .and_then(|account| AccountId::parse(&account));
+    // A persisted route can describe a previous model or just the transport
+    // slot. Prefer the live profile and its serving credential when known.
+    if let Some(key) = runtime_key.as_deref().filter(|key| {
+        *key != "openrouter" && crate::provider_catalog::api_key_provider_takes_labels(key)
+    }) {
+        return serving_key
+            .filter(|account| account.provider() == key)
+            .or_else(|| crate::provider_catalog::active_api_key_account(key))
+            .or_else(|| AccountId::parse(key));
+    }
+    if serving_key.is_some() {
+        return serving_key;
+    }
+    let from_route = agent
+        .session_route_api_method()
         .as_deref()
-        .and_then(jcode_provider_core::route_pool_key);
+        .and_then(jcode_provider_core::route_pool_key)
+        .or(runtime_key);
     match from_route.as_deref() {
         Some("anthropic-api") => return AccountId::parse("claude"),
         Some("openai-api") => return AccountId::parse("openai"),
         Some(key) if key.contains(':') => return AccountId::parse(key),
         Some(key) => {
-            // The session's own key, which a routed session binds apart from
-            // the global active one.
-            return provider
-                .serving_api_key_account()
-                .and_then(|account| AccountId::parse(&account))
-                .filter(|account| account.provider() == key)
-                .or_else(|| crate::provider_catalog::active_api_key_account(key))
+            let profile = agent.session_provider_key();
+            let key = if key == "openrouter" {
+                profile
+                    .as_deref()
+                    .filter(|profile| {
+                        crate::provider_catalog::api_key_provider_takes_labels(profile)
+                    })
+                    .unwrap_or(key)
+            } else {
+                key
+            };
+            return crate::provider_catalog::active_api_key_account(key)
                 .or_else(|| AccountId::parse(key));
         }
         None => {}
@@ -163,6 +184,19 @@ fn bind(
     }
 }
 
+/// The policy stopped the turn before any provider attempt. This error is not
+/// another failure to feed into account health or the failover loop.
+#[derive(Debug)]
+pub(super) struct BeforeTurnBlocked(String);
+
+impl std::fmt::Display for BeforeTurnBlocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Routing blocked this turn: {}", self.0)
+    }
+}
+
+impl std::error::Error for BeforeTurnBlocked {}
+
 /// Decides which credential serves the turn about to run and binds it. An
 /// error fails the turn: the routing policy blocked it, or the human cancelled
 /// at the gate.
@@ -181,7 +215,7 @@ pub(super) async fn before_turn(
     let plan = routing_service::global()
         .route(&input, &EventSink(event_tx))
         .await
-        .map_err(|reason| anyhow::anyhow!("Routing blocked this turn: {reason}"))?;
+        .map_err(BeforeTurnBlocked)?;
     let owns_the_account = matches!(
         plan,
         Plan::Stay(_) | Plan::Move(_) | Plan::CompactThenMove(_)
@@ -353,9 +387,7 @@ pub(super) async fn on_failure(
         // A spent allowance or rejected credential takes the account out for
         // the eviction window at once. A throttle that reached here after the
         // provider's own retries counts toward `evict_after` like any failure.
-        let definitive = jcode_provider_core::failover::is_definitive_usage_exhaustion(message)
-            || jcode_provider_core::is_exhausted_account_limit(message, None);
-        service.record_failure(current, definitive);
+        service.record_failure(current, message);
     }
     match service.route(&input, &EventSink(event_tx)).await {
         // A failed turn is a cold seam, so there is no warm cache to compact.

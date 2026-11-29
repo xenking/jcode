@@ -1,6 +1,57 @@
 use super::*;
 
 #[tokio::test]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "serialize test environment for the lifetime of the fixture"
+)]
+async fn model_catalog_reports_the_sessions_key_even_with_a_busy_agent() {
+    use crate::server::session_manager::SessionManager;
+    use jcode_provider_core::ResolvedCredential::ApiKey;
+
+    let _guard = crate::storage::lock_test_env();
+    let serving: Arc<dyn Provider> = Arc::new(IdentityProvider {
+        credential: Some(ApiKey),
+        label: Some("session-key"),
+    });
+    let fallback: Arc<dyn Provider> = Arc::new(IdentityProvider {
+        credential: Some(ApiKey),
+        label: Some("connection-key"),
+    });
+    let agent = Agent::new_ephemeral(serving, Registry::empty());
+    let session_id = agent.session_id().to_string();
+    let agent = Arc::new(Mutex::new(agent));
+    let sessions = SessionManager::new();
+    sessions
+        .register_new(session_id.clone(), Arc::clone(&agent))
+        .await
+        .expect("publish headless session");
+    for busy in [false, true] {
+        let _busy_guard = if busy { Some(agent.lock().await) } else { None };
+        let (stream, mut reader) = crate::transport::stream_pair().expect("stream pair");
+        let (_, writer) = stream.into_split();
+        let writer = Arc::new(Mutex::new(writer));
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            handle_get_model_catalog(44, &session_id, &agent, &fallback, &writer),
+        )
+        .await
+        .expect("catalog must not wait for the agent lock")
+        .expect("catalog reply");
+        drop(writer);
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).await.expect("read catalog");
+        let value: serde_json::Value = serde_json::from_slice(&bytes).expect("decode catalog");
+        assert_eq!(value["provider_account_label"], "session-key");
+        assert_eq!(
+            value["provider_oauth_account_label"],
+            serde_json::Value::Null
+        );
+        assert_eq!(value["resolved_credential"], "api_key");
+    }
+}
+
+#[tokio::test]
 async fn handle_get_model_catalog_does_not_wait_for_busy_agent_lock() {
     for tier in [Some("priority"), Some("flex"), None] {
         assert_model_catalog_service_tier(tier, true).await;
@@ -84,6 +135,7 @@ async fn assert_model_catalog_service_tier(tier: Option<&'static str>, busy: boo
             available_service_tiers,
             reasoning_effort,
             provider_oauth_account_label,
+            provider_account_label,
             ..
         } => {
             assert_eq!(id, 43);
@@ -91,6 +143,7 @@ async fn assert_model_catalog_service_tier(tier: Option<&'static str>, busy: boo
                 provider_oauth_account_label.as_deref(),
                 tier.map(|_| "daemon-work")
             );
+            assert_eq!(provider_account_label, provider_oauth_account_label);
             assert_eq!(returned_session_id, session_id);
             assert_eq!(provider_name.as_deref(), Some("Mock Profile"));
             assert_eq!(

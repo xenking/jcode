@@ -8,8 +8,9 @@ use jcode_agent_runtime::{
     InterruptSignal, SoftInterruptMessage, SoftInterruptQueue, SoftInterruptSource,
 };
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex as StdMutex, Weak};
+use std::sync::{Arc, LazyLock, Mutex as StdMutex};
 
+use super::session_manager;
 use super::state::*;
 
 /// Process-global registry mapping session id -> background-tool signal.
@@ -28,13 +29,6 @@ use super::state::*;
 /// [`rename_background_tool_signal`]/[`remove_background_tool_signal`] alongside
 /// the existing shutdown-signal lifecycle.
 static BACKGROUND_TOOL_SIGNALS: LazyLock<StdMutex<HashMap<String, InterruptSignal>>> =
-    LazyLock::new(|| StdMutex::new(HashMap::new()));
-
-// The Agent keeps its provider Arc stable across model/account/route changes.
-// Key by session rather than connection so a busy reattachment cannot accidentally
-// configure the connection's provisional provider. Only weak references: a
-// registered control must not keep an idle session alive.
-pub(super) static SESSION_PROVIDERS: LazyLock<StdMutex<HashMap<String, Weak<dyn Provider>>>> =
     LazyLock::new(|| StdMutex::new(HashMap::new()));
 
 /// Register (or replace) the background-tool signal for a session.
@@ -61,11 +55,7 @@ pub(super) fn rename_background_tool_signal(old_session_id: &str, new_session_id
     if old_session_id == new_session_id {
         return;
     }
-    if let Ok(mut map) = SESSION_PROVIDERS.lock()
-        && let Some(provider) = map.remove(old_session_id)
-    {
-        map.insert(new_session_id.to_string(), provider);
-    }
+    session_manager::rename_session_provider(old_session_id, new_session_id);
     if let Ok(mut map) = BACKGROUND_TOOL_SIGNALS.lock()
         && let Some(signal) = map.remove(old_session_id)
     {
@@ -75,9 +65,7 @@ pub(super) fn rename_background_tool_signal(old_session_id: &str, new_session_id
 
 /// Drop a session's out-of-band control registrations.
 pub(super) fn remove_background_tool_signal(session_id: &str) {
-    if let Ok(mut map) = SESSION_PROVIDERS.lock() {
-        map.remove(session_id);
-    }
+    session_manager::remove_session_provider(session_id);
     if let Ok(mut map) = BACKGROUND_TOOL_SIGNALS.lock() {
         map.remove(session_id);
     }
@@ -155,10 +143,7 @@ impl SessionControlHandle {
     /// The provider uses interior synchronization for request configuration.
     /// Never use this to mutate conversation state or an already-sent request.
     pub fn with_provider(self, provider: Arc<dyn Provider>) -> Self {
-        if let Ok(mut map) = SESSION_PROVIDERS.lock() {
-            map.retain(|_, provider| provider.strong_count() > 0);
-            map.insert(self.session_id.clone(), Arc::downgrade(&provider));
-        }
+        session_manager::register_session_provider(&self.session_id, &provider);
         self
     }
 
@@ -167,14 +152,7 @@ impl SessionControlHandle {
     }
 
     pub(super) fn provider_for_session(session_id: &str) -> Option<Arc<dyn Provider>> {
-        SESSION_PROVIDERS
-            .lock()
-            .unwrap_or_else(|poisoned| {
-                crate::logging::warn("Recovering poisoned session provider registry");
-                poisoned.into_inner()
-            })
-            .get(session_id)?
-            .upgrade()
+        session_manager::provider_for_session(session_id)
     }
 
     pub fn new(

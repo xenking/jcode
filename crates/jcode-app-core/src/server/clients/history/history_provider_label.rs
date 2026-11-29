@@ -2,6 +2,20 @@
 
 use super::*;
 
+pub(super) fn serving_account_label(
+    provider: &dyn Provider,
+    oauth_label: Option<&str>,
+) -> Option<String> {
+    match provider.serving_api_key_account() {
+        Some(account) => account
+            .split_once(':')
+            .map(|(_, label)| label)
+            .filter(|label| !label.is_empty())
+            .map(str::to_owned),
+        None => oauth_label.map(str::to_owned),
+    }
+}
+
 pub(super) fn history_provider_name_from_session(
     session: &crate::session::Session,
 ) -> Option<String> {

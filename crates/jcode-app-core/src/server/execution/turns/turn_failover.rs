@@ -32,7 +32,8 @@ pub(super) fn usage_limit_event(
     let reset = details.reset.unwrap_or_else(|| "unknown".to_string());
     let provider = agent.provider_name();
     let model = agent.provider_model();
-    let account = agent.provider_handle().serving_oauth_account_label();
+    let account = super::routing_turn::current_account(agent)
+        .and_then(|account| account.label().map(str::to_owned));
     let account_display = account.as_deref().unwrap_or("unknown account");
     let outcome = target
         .map(|target| format!("failed over to {target}"))
@@ -923,7 +924,8 @@ pub(super) async fn retry_turn_with_server_failover(
     agent.validate_server_turn(lease)?;
     let mut attempts = 0;
     while let Err(error) = &result {
-        if attempts >= MAX_SERVER_FAILOVERS {
+        if attempts >= MAX_SERVER_FAILOVERS || error.is::<super::routing_turn::BeforeTurnBlocked>()
+        {
             break;
         }
         let message = crate::util::format_error_chain(error);

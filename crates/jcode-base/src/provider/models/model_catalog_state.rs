@@ -118,7 +118,15 @@ pub(super) fn provider_runtime_scope_key(provider: &str, account_label: Option<&
                 .filter(|label| !label.is_empty())
                 .unwrap_or_else(current_claude_account_scope)
         ),
-        _ => format!("{}::global", normalized),
+        // A labelled key or direct profile behind a shared slot cools down
+        // alone: one spent key must not take its siblings out with it.
+        _ => match account_label
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+        {
+            Some(label) => format!("{normalized}::{label}"),
+            None => format!("{normalized}::global"),
+        },
     }
 }
 

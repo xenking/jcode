@@ -839,6 +839,10 @@ pub enum ServerEvent {
         /// None means the provider has no known OAuth account label.
         #[serde(default)]
         provider_oauth_account_label: Option<String>,
+        /// Label of the serving OAuth login or API key, without a provider prefix.
+        /// The OAuth-only field above is retained for older clients.
+        #[serde(default)]
+        provider_account_label: Option<String>,
         /// Reasoning effort for providers that expose it
         #[serde(skip_serializing_if = "Option::is_none")]
         reasoning_effort: Option<String>,

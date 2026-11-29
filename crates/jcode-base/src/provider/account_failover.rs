@@ -27,6 +27,23 @@ impl super::MultiProvider {
         }
     }
 
+    /// The account serving the OpenRouter slot (a labelled key, else the direct
+    /// profile), so a cooldown lands on it and not on every runtime in the slot.
+    pub(super) fn provider_runtime_cooldown_scope(
+        &self,
+        provider: ActiveProvider,
+    ) -> Option<String> {
+        if provider != ActiveProvider::OpenRouter {
+            return None;
+        }
+        let runtime = self.active_openrouter_execution_provider()?;
+        runtime.serving_api_key_account().or_else(|| {
+            runtime
+                .direct_openai_compatible_route_parts()
+                .map(|(_, api_method, _)| api_method)
+        })
+    }
+
     pub(super) fn provider_runtime_cooldown_key(&self, provider: ActiveProvider) -> &'static str {
         match provider {
             ActiveProvider::OpenAI if !self.provider_uses_oauth_accounts(provider) => "openai-api",

@@ -388,6 +388,10 @@ impl Provider for Keyed {
         "probe-model".into()
     }
 
+    fn set_route_selection(&self, _: &RouteSelection) -> anyhow::Result<()> {
+        Ok(())
+    }
+
     fn direct_openai_compatible_route_parts(&self) -> Option<(String, String, String)> {
         Some((
             "opencode-go".into(),
@@ -414,6 +418,84 @@ impl Provider for Keyed {
             bound: Mutex::new(None),
         })
     }
+}
+
+fn keyed_agent(route: Option<&str>) -> Agent {
+    let mut agent = Agent::new(
+        Arc::new(Keyed {
+            bound: Mutex::new(None),
+        }),
+        Registry::empty(),
+    );
+    if let Some(route) = route {
+        agent
+            .set_route_selection(&RouteSelection {
+                model: "probe-model".into(),
+                provider_label: "OpenRouter".into(),
+                runtime_key: jcode_provider_core::RuntimeKey::OpenRouter,
+                api_method: route.into(),
+                detail: String::new(),
+            })
+            .unwrap();
+    }
+    assert_eq!(agent.session_route_api_method().as_deref(), route);
+    agent
+}
+
+#[test]
+fn current_account_uses_live_key_when_no_route_is_persisted() {
+    let _home = Home::new();
+    crate::provider_catalog::save_labelled_api_key("opencode-go", "first", "sk-first").unwrap();
+    assert_eq!(
+        current_account(&keyed_agent(None)),
+        Some(account("opencode-go:first"))
+    );
+}
+
+#[test]
+fn current_account_uses_live_key_when_openrouter_is_persisted() {
+    let _home = Home::new();
+    crate::provider_catalog::save_labelled_api_key("opencode-go", "first", "sk-first").unwrap();
+    assert_eq!(
+        current_account(&keyed_agent(Some("openrouter"))),
+        Some(account("opencode-go:first"))
+    );
+}
+
+#[test]
+fn current_account_uses_live_key_when_a_profile_route_is_persisted() {
+    let _home = Home::new();
+    crate::provider_catalog::save_labelled_api_key("opencode-go", "first", "sk-first").unwrap();
+    assert_eq!(
+        current_account(&keyed_agent(Some("openai-compatible:opencode-go"))),
+        Some(account("opencode-go:first"))
+    );
+    assert_eq!(
+        current_account(&keyed_agent(Some("openai-compatible:deepinfra"))),
+        Some(account("opencode-go:first"))
+    );
+}
+
+#[test]
+fn current_account_without_a_key_binding_uses_the_live_profile_not_the_slot() {
+    let _home = Home::new();
+    let agent = keyed_agent(Some("openrouter"));
+    assert!(agent.provider_handle().serving_api_key_account().is_none());
+    assert_eq!(current_account(&agent), Some(account("opencode-go")));
+}
+
+#[test]
+fn legacy_failover_requires_the_exact_serving_api_key_to_be_in_the_pool() {
+    let _home = Home::new();
+    crate::provider_catalog::save_labelled_api_key("opencode-go", "first", "sk-first").unwrap();
+    let agent = keyed_agent(Some("openrouter"));
+    let mut pool = crate::auth::account_pool::AccountPool::load();
+    pool.members = vec!["opencode-go:other".to_owned()];
+    pool.save().unwrap();
+    assert!(!super::super::provider_control::automatic_failover_source_is_pool_member(&agent));
+    pool.members = vec!["opencode-go:first".to_owned()];
+    pool.save().unwrap();
+    assert!(super::super::provider_control::automatic_failover_source_is_pool_member(&agent));
 }
 
 #[tokio::test]
@@ -443,4 +525,102 @@ async fn a_resumed_session_stays_on_the_labelled_key_that_served_it() {
         current_account(&resumed),
         Some(account("opencode-go:second"))
     );
+}
+
+/// A session on the exhausted `first` key hits OpenCode Go's monthly limit
+/// mid-turn. The turn must move to `second` and retry, not stop.
+#[tokio::test]
+async fn a_usage_limit_mid_turn_moves_the_turn_to_the_other_key() {
+    let _home = Home::new();
+    crate::provider_catalog::save_labelled_api_key("opencode-go", "first", "sk-first").unwrap();
+    crate::provider_catalog::save_labelled_api_key("opencode-go", "second", "sk-second").unwrap();
+    route_auto(&[("opencode-go:first", 2), ("opencode-go:second", 1)]);
+    let mut agent = with_history(Agent::new(
+        Arc::new(Keyed {
+            bound: Mutex::new(None),
+        }),
+        Registry::empty(),
+    ));
+    let (tx, _events) = mpsc::unbounded_channel();
+    bind(&mut agent, &account("opencode-go:first"), &tx).unwrap();
+    let message = "OpenAI-compatible chat request failed\n  status: 429 Too Many Requests\n  response: {\"type\":\"error\",\"error\":{\"type\":\"GoUsageLimitError\",\"message\":\"OpenCode Go usage limit reached (monthly, resets in 15d 14h).\"}}";
+
+    let route = on_failure(&mut agent, message, &tx).await;
+
+    assert!(matches!(route, Some(FailureRoute::Retry)));
+    assert_eq!(current_account(&agent), Some(account("opencode-go:second")));
+}
+
+/// A provider whose OpenAI-compatible transport reports the generic
+/// `openrouter` route, the way the desktop's OpenCode Go session does, while
+/// it still serves a labelled OpenCode Go key.
+struct RoutedViaOpenRouter {
+    bound: Mutex<Option<String>>,
+}
+
+#[async_trait::async_trait]
+impl Provider for RoutedViaOpenRouter {
+    async fn complete(
+        &self,
+        _: &[Message],
+        _: &[ToolDefinition],
+        _: &str,
+        _: Option<&str>,
+    ) -> anyhow::Result<EventStream> {
+        panic!("a routing decision sends no model request")
+    }
+
+    fn name(&self) -> &str {
+        "OpenRouter"
+    }
+
+    fn model(&self) -> String {
+        "probe-model".into()
+    }
+
+    fn direct_openai_compatible_route_parts(&self) -> Option<(String, String, String)> {
+        Some(("OpenRouter".into(), "openrouter".into(), String::new()))
+    }
+
+    fn set_api_key_account(&self, label: Option<&str>) -> anyhow::Result<()> {
+        *self.bound.lock().unwrap() = label.map(str::to_string);
+        Ok(())
+    }
+
+    fn serving_api_key_account(&self) -> Option<String> {
+        match self.bound.lock().unwrap().clone() {
+            Some(label) => Some(format!("opencode-go:{label}")),
+            None => crate::provider_catalog::active_api_key_account("opencode-go")
+                .map(|account| account.to_string()),
+        }
+    }
+
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(RoutedViaOpenRouter {
+            bound: Mutex::new(None),
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_usage_limit_on_an_openrouter_routed_opencode_session_moves_to_the_other_key() {
+    let _home = Home::new();
+    crate::provider_catalog::save_labelled_api_key("opencode-go", "first", "sk-first").unwrap();
+    crate::provider_catalog::save_labelled_api_key("opencode-go", "second", "sk-second").unwrap();
+    route_auto(&[("opencode-go:first", 2), ("opencode-go:second", 1)]);
+    let mut agent = with_history(Agent::new(
+        Arc::new(RoutedViaOpenRouter {
+            bound: Mutex::new(None),
+        }),
+        Registry::empty(),
+    ));
+    let (tx, _events) = mpsc::unbounded_channel();
+    bind(&mut agent, &account("opencode-go:first"), &tx).unwrap();
+    assert_eq!(current_account(&agent), Some(account("opencode-go:first")));
+    let message = "OpenAI-compatible chat request failed\n  status: 429 Too Many Requests\n  response: {\"type\":\"error\",\"error\":{\"type\":\"GoUsageLimitError\",\"message\":\"OpenCode Go usage limit reached (monthly, resets in 15d 14h).\"}}";
+
+    let route = on_failure(&mut agent, message, &tx).await;
+
+    assert!(matches!(route, Some(FailureRoute::Retry)));
+    assert_eq!(current_account(&agent), Some(account("opencode-go:second")));
 }

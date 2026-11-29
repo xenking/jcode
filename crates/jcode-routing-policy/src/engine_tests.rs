@@ -328,6 +328,37 @@ fn everything_spent_asks_interactive_and_blocks_headless() {
 }
 
 #[test]
+fn evicted_api_keys_without_recovery_options_block_interactive_turns() {
+    let a = id("opencode-go:a");
+    let b = id("opencode-go:b");
+    let policy = policy(
+        vec![
+            account(a.as_str(), AccountKind::Subscription, 1),
+            account(b.as_str(), AccountKind::Subscription, 2),
+        ],
+        vec![],
+    );
+    let mut snap = Snapshot::default();
+    for account in [&a, &b] {
+        snap.accounts
+            .entry(account.clone())
+            .or_default()
+            .availability = Availability::Evicted { until: NOW + 1_800 };
+    }
+    let request = Request {
+        current: Some(&b),
+        ..interactive("deepseek-v4.1-flash")
+    };
+
+    assert_eq!(
+        decide(&policy, &snap, &Intents::default(), request, NOW),
+        Decision::Block {
+            reason: "every account is unavailable".into(),
+        },
+    );
+}
+
+#[test]
 fn on_limit_ask_holds_the_session_even_with_a_fallback() {
     let mut a = account("claude:a", AccountKind::Subscription, 1);
     a.on_limit = OnLimit::Ask;

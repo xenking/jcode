@@ -22,6 +22,9 @@ impl MultiProvider {
         if !models::is_agent_model_for_failover(model, provider) {
             return false;
         }
+        let active_api_key = crate::provider_catalog::api_key_provider_takes_labels(provider)
+            .then(|| crate::provider_catalog::active_api_key_account(provider))
+            .flatten();
         let key = if let Some((method, label)) = method.split_once('@') {
             let provider = match method {
                 "openai-oauth" => "openai",
@@ -48,6 +51,11 @@ impl MultiProvider {
                 return false;
             }
             crate::auth::account_pool::account_key(provider, Some(label))
+        } else if let Some(account) = &active_api_key {
+            if models::slot_unavailability_detail("openrouter", Some(account.as_str())).is_some() {
+                return false;
+            }
+            account.to_string()
         } else {
             match method {
                 "openai-api" | "openai-api-key" => "openai-api".to_owned(),
@@ -66,7 +74,7 @@ impl MultiProvider {
         {
             return false;
         }
-        let api_key = if key.ends_with("-api") {
+        let api_key = if active_api_key.is_some() || key.ends_with("-api") {
             true
         } else if key.contains(':') {
             false
