@@ -488,6 +488,42 @@ mod tests {
     }
 
     #[test]
+    fn a_slow_history_reply_outlives_the_ordinary_request_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let token = "a".repeat(64);
+        let server = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            rt.block_on(async move {
+                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let hello: serde_json::Value = serde_json::from_str(&ws.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+                ws.send(Message::Text(serde_json::json!({"v":1,"reply_to":hello["id"],"ev":"hello_ok","version":1,"server":"test","capabilities":[]}).to_string())).await.unwrap();
+                for _ in 0..2 {
+                    let request: serde_json::Value = serde_json::from_str(&ws.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+                    tokio::time::sleep(Duration::from_millis(600)).await;
+                    let reply = if request["req"] == "get_history" {
+                        serde_json::json!({"v":1,"reply_to":request["id"],"ev":"history","session_id":"s","messages":[]})
+                    } else {
+                        serde_json::json!({"v":1,"reply_to":request["id"],"ev":"pong"})
+                    };
+                    ws.send(Message::Text(reply.to_string())).await.unwrap();
+                }
+                let _ = ws.next().await;
+            });
+        });
+        let options = crate::ConnectOptions { request_timeout: Some(Duration::from_millis(250)), ..Default::default() };
+        let client = crate::JcodeClient::connect_paired_harness(&format!("http://{address}"), &token, options).unwrap();
+        let history = client.request(crate::ApiRequest::GetHistory { session_id: "s".into() });
+        assert!(history.is_ok(), "history must wait for a slow reply: {history:?}");
+        assert!(client.ping().is_err(), "an ordinary request keeps its short timeout");
+        drop(client);
+        server.join().unwrap();
+    }
+
+    #[test]
     fn client_sends_bearer_and_speaks_harness_frames() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();

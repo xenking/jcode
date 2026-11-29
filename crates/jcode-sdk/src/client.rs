@@ -615,7 +615,13 @@ impl JcodeClient {
 
     /// Send a raw request and wait for its reply frame.
     pub fn request(&self, request: ApiRequest) -> Result<ServerFrame> {
-        self.request_with_timeout(request, self.inner.request_timeout)
+        // A long session's history is tens of MB in one reply: on a phone connection that takes
+        // longer than an ordinary request is allowed to.
+        let timeout = match request {
+            ApiRequest::GetHistory { .. } => self.inner.request_timeout.map(|t| t.max(HISTORY_REPLY_TIMEOUT)),
+            _ => self.inner.request_timeout,
+        };
+        self.request_with_timeout(request, timeout)
     }
 
     fn request_with_timeout(
@@ -2282,6 +2288,9 @@ fn closed_error() -> Error {
 fn poisoned<T>(_: std::sync::PoisonError<T>) -> Error {
     Error::new(ErrorKind::Transport, "harness client state was poisoned")
 }
+
+/// How long a history reply may take: about 20 MB at 1 Mbit/s.
+const HISTORY_REPLY_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Longest the daemon waits on a transcription backend (600 s), plus slack.
 const TRANSCRIBE_REPLY_TIMEOUT: Duration = Duration::from_secs(615);
