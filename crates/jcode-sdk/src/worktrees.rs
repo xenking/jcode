@@ -102,6 +102,31 @@ fn safe_name(branch: &str) -> String {
     name
 }
 
+/// Point every worktree under `root` at the one shared cargo target.
+///
+/// Cargo merges `.cargo/config.toml` from every ancestor of the directory it
+/// runs in, so a config in the worktree root covers plain `cargo`, `justrust`
+/// and rust-analyzer in all worktrees below it, whatever shell or agent runs
+/// them, and needs no per-worktree git exclude. Without it each worktree grows
+/// its own 5-40 GB `target/`. An existing config is left alone.
+pub fn ensure_shared_target(root: &Path) -> Result<()> {
+    let config = root.join(".cargo/config.toml");
+    if config.exists() {
+        return Ok(());
+    }
+    let target = crate::launch::user_jcode_home().join("shared-build/target");
+    let target = target.to_str().context("Shared target path is not UTF-8")?;
+    std::fs::create_dir_all(root.join(".cargo")).context("Cannot create worktree cargo config")?;
+    std::fs::write(
+        &config,
+        format!(
+            "# Written by jcode: worktrees below build into the shared target, not a private target/.\n\
+             [build]\ntarget-dir = {target:?}\n"
+        ),
+    )
+    .context("Cannot write worktree cargo config")
+}
+
 /// Create a new branch from the caller's HEAD and check it out in a sibling
 /// `<main-repo-name>-worktrees/<encoded-branch>` directory. Nested and linked
 /// worktree invocations share the same destination root. No force/reset flags
@@ -142,6 +167,7 @@ pub fn create(working_dir: &str, branch: &str) -> Result<Worktree> {
         Err(error) => return Err(error).context("Cannot inspect worktree destination"),
     }
     let path = path.to_str().context("Worktree path is not UTF-8")?;
+    ensure_shared_target(&root)?;
     // -b, not -B: Git atomically refuses an already-existing branch.
     git(
         working_dir,
@@ -230,6 +256,17 @@ mod tests {
             Path::new(&created.path).parent()
         );
         assert_eq!(list(&path).unwrap().len(), 3);
+
+        // Plain cargo in any created worktree resolves the shared target.
+        let config = std::fs::read_to_string(
+            Path::new(&created.path)
+                .parent()
+                .unwrap()
+                .join(".cargo/config.toml"),
+        )
+        .unwrap();
+        assert!(config.contains("[build]\ntarget-dir = \""), "{config}");
+        assert!(config.contains("shared-build/target\""), "{config}");
     }
 
     #[test]
