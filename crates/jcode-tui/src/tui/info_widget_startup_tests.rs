@@ -33,7 +33,7 @@ fn startup_slots_keep_changes_at_same_row_as_runtime_then_usage_arrive() {
     let mut runtime = initial.clone();
     runtime.startup_runtime_pending = false;
     runtime.service_tier = Some("priority".into());
-    runtime.session_name = Some("otter".into());
+    runtime.tokens_per_second = Some(42.0);
     let mut ready = runtime.clone();
     ready.startup_usage_pending = false;
     ready.usage_info = Some(UsageInfo {
@@ -118,15 +118,16 @@ fn startup_runtime_slots_preserve_partial_and_extra_metadata() {
         ..Default::default()
     };
     assert_eq!(model_info_height(&data), 2);
-    data.session_name = Some("otter".into());
+    data.tokens_per_second = Some(42.0);
     assert_eq!(model_info_height(&data), 2);
-    data.connection_type = Some("websocket".into());
+    data.provider_name = Some("openai".into());
+    data.service_tier = Some("priority".into());
     data.upstream_provider = Some("upstream".into());
     assert_eq!(model_info_height(&data), 3);
     data.startup_runtime_pending = false;
     assert_eq!(model_info_height(&data), 3);
-    data.session_name = None;
-    data.connection_type = None;
+    data.tokens_per_second = None;
+    data.service_tier = None;
     data.upstream_provider = None;
     assert_eq!(model_info_height(&data), 0);
 }

@@ -5,7 +5,7 @@ fn cloud_overview_reflows_when_git_loading_finishes_in_short_viewport() {
     use super::layout::calculate_placements_anchored;
     let now = std::time::SystemTime::now();
     let mut data = InfoWidgetData {
-        session_name: Some("meadow duckling".into()),
+        tokens_per_second: Some(42.0),
         usage_info: Some(UsageInfo {
             provider: UsageProvider::CostBased,
             available: true,
