@@ -535,6 +535,9 @@ fn gate(
             account: current.account.id.clone(),
         });
     }
+    if options.is_empty() {
+        return Decision::Block { reason };
+    }
     Decision::Gate {
         account: current_id.cloned(),
         reason,
