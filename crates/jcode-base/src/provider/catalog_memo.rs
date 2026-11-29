@@ -1,5 +1,15 @@
 use super::*;
 
+/// Check the local, unfiltered catalog for stale or misspelled configured ids.
+pub fn unmatched_configured_models() -> Vec<String> {
+    let config = crate::config::config();
+    if !model_subset::has_model_subset(config) {
+        return Vec::new();
+    }
+    let provider = MultiProvider::new_fast();
+    model_subset::unmatched(config, &provider.fresh_routes_memo_entry().routes)
+}
+
 /// Memoized route catalog with the inputs that decide its freshness: build
 /// time (short TTL), the auth generation at build time (bumped by
 /// `AuthStatus::invalidate_cache()` on login/logout/credential edits), and the
@@ -12,10 +22,17 @@ pub(super) struct RoutesMemoEntry {
     pub(super) auth_generation: u64,
     pub(super) catalog_generation: u64,
     pub(super) routes: Vec<ModelRoute>,
+    pub(super) offered: Option<Vec<ModelRoute>>,
     /// `listable_model_names_from_routes(&routes)`, cached because the
     /// non-chat-model heuristic string-scans every route name and callers
     /// (catalog snapshots) ask for names and routes together.
     pub(super) listable_models: Vec<String>,
+}
+
+impl RoutesMemoEntry {
+    pub(super) fn offered_routes(&self) -> &[ModelRoute] {
+        self.offered.as_deref().unwrap_or(&self.routes)
+    }
 }
 
 /// Process-wide route-catalog memo shared across `MultiProvider` instances.
@@ -97,6 +114,8 @@ impl MultiProvider {
     }
 
     fn routes_memo_key_with_scope(&self, catalog_scope: Option<u64>) -> String {
+        // Observe edits before using the config generation as a cache key.
+        crate::config::config();
         let active = self.active_provider();
         let credential_mode = self.credential_mode();
         let profile = self
@@ -249,7 +268,7 @@ impl MultiProvider {
                 return entry;
             }
 
-            let routes = catalog_routes::multiprovider_model_routes(self);
+            let (routes, offered, listable_models) = self.build_routes_for_offers();
             if self.routes_memo_key() != shared_key
                 || pricing::auth_pricing_generation() != auth_generation
                 || catalog_generation() != catalog_gen
@@ -261,8 +280,9 @@ impl MultiProvider {
                 scope_key: shared_key.clone(),
                 auth_generation,
                 catalog_generation: catalog_gen,
-                listable_models: listable_model_names_from_routes(&routes),
+                listable_models,
                 routes,
+                offered,
             });
             if let Ok(mut memo) = self.routes_memo.lock() {
                 *memo = Some(entry.clone());
@@ -281,14 +301,29 @@ impl MultiProvider {
         }
         // Continuous refresh churn must not starve clients or publish a stale
         // shared entry. Return a private best-effort catalog instead.
-        let routes = catalog_routes::multiprovider_model_routes(self);
+        let (routes, offered, listable_models) = self.build_routes_for_offers();
         Arc::new(RoutesMemoEntry {
             built_at: std::time::Instant::now(),
             scope_key: self.routes_memo_key(),
             auth_generation: pricing::auth_pricing_generation(),
             catalog_generation: catalog_generation(),
-            listable_models: listable_model_names_from_routes(&routes),
+            listable_models,
             routes,
+            offered,
         })
+    }
+
+    fn build_routes_for_offers(&self) -> (Vec<ModelRoute>, Option<Vec<ModelRoute>>, Vec<String>) {
+        let routes = catalog_routes::multiprovider_model_routes(self);
+        let config = crate::config::config();
+        let offered: Option<Vec<_>> = model_subset::has_model_subset(config).then(|| {
+            routes
+                .iter()
+                .filter(|route| model_subset::route_is_offered(config, route))
+                .cloned()
+                .collect()
+        });
+        let names = listable_model_names_from_routes(offered.as_deref().unwrap_or(&routes));
+        (routes, offered, names)
     }
 }

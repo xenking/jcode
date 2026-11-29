@@ -60,6 +60,10 @@ fn desktop_hidden_models_from(text: &str) -> Vec<String> {
 }
 
 impl Config {
+    pub(crate) fn configured_model_ids(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.models.entries()
+    }
+
     /// Persist only the update preference, without baking in environment overrides.
     pub fn set_update_channel(channel: UpdateChannel) -> anyhow::Result<()> {
         let mut config = Self::load_for_update()?;

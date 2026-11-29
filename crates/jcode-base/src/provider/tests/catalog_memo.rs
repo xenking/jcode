@@ -1,5 +1,101 @@
 use super::*;
 
+#[test]
+fn model_subset_filters_shared_catalog() {
+    with_clean_provider_test_env(|| {
+        let rt = enter_test_runtime();
+        let _runtime_guard = rt.enter();
+        let provider = test_multi_provider_with_openai();
+        let kept = "gpt-future-subset-kept";
+        let excluded = "gpt-future-subset-excluded";
+        let scope = openai_catalog_scope_for_credential(false, "sk-test-openai-api-key");
+        persist_openai_model_catalog_for_scope(
+            &scope,
+            &models::OpenAIModelCatalog {
+                available_models: vec![kept.to_string(), excluded.to_string()],
+                ..Default::default()
+            },
+        );
+        bump_catalog_generation();
+        assert!(
+            provider
+                .model_catalog_snapshot()
+                .available_models
+                .contains(&excluded.to_string())
+        );
+        std::fs::write(
+            crate::config::Config::path().unwrap(),
+            format!("[models.allowed]\nopenai = [{kept:?}]\n"),
+        )
+        .unwrap();
+        crate::config::invalidate_config_cache();
+        let snapshot = provider.model_catalog_snapshot();
+        assert!(snapshot.available_models.contains(&kept.to_string()));
+        assert!(!snapshot.available_models.contains(&excluded.to_string()));
+        assert!(
+            !snapshot
+                .model_routes
+                .iter()
+                .any(|route| route.model == excluded)
+        );
+    });
+}
+
+#[test]
+fn model_subset_preserves_explicit_excluded_model_and_reports_unmatched_id() {
+    with_clean_provider_test_env(|| {
+        let rt = enter_test_runtime();
+        let _runtime_guard = rt.enter();
+        let provider = test_multi_provider_with_openai();
+        let excluded = "gpt-6.1-sol";
+        std::fs::write(
+            crate::config::Config::path().unwrap(),
+            "[models.allowed]\nopenai = ['gpt-6.2-sol', 'not-a-real-model']\n",
+        )
+        .unwrap();
+        crate::config::invalidate_config_cache();
+        let offers = provider.model_catalog_snapshot();
+        assert!(
+            !offers
+                .available_models
+                .iter()
+                .any(|model| model == excluded)
+        );
+        provider.set_model(&format!("openai:{excluded}")).unwrap();
+        assert_eq!(provider.model(), excluded);
+        let entry = provider.fresh_routes_memo_entry();
+        let config = crate::config::config();
+        assert_eq!(
+            model_subset::unmatched(config, &entry.routes),
+            ["openai:not-a-real-model"]
+        );
+    });
+}
+
+#[test]
+fn model_subset_leaves_other_providers_and_empty_or_malformed_policy_unrestricted() {
+    let model = "claude-opus-5-5";
+    let mut route = build_anthropic_oauth_route(model, true, "");
+    route.api_method = "claude-oauth@personal".to_string();
+    for (section, offered) in [
+        ("[models.allowed]\nopenai = ['gpt-6.2-sol']", true),
+        ("[models.allowed]\nclaude = ['claude-sonnet-5-5']", false),
+        ("[models.allowed]\nclaude = []", true),
+        ("[models.allowed]", true),
+        ("[models.allowed]\nclaude = 'claude-sonnet-5-5'", true),
+        ("", true),
+    ] {
+        let config: crate::config::Config =
+            toml::from_str(&format!("[provider]\ndefault_model = '{model}'\n{section}",)).unwrap();
+        assert_eq!(config.provider.default_model.as_deref(), Some(model));
+        assert_eq!(
+            model_subset::route_is_offered(&config, &route),
+            offered,
+            "{section}"
+        );
+    }
+}
+
 /// Run explicitly with `--ignored --nocapture`. Both paths execute the real
 /// key construction, generation reads, TTL checks and instance memo lock. The
 /// baseline recreates the former two deep-cloned entries used by a snapshot,
@@ -27,6 +123,7 @@ fn benchmark_route_memo_snapshot_hit_path() {
             catalog_generation: catalog_generation(),
             listable_models: listable_model_names_from_routes(&routes),
             routes,
+            offered: None,
         }));
         let baseline = || {
             let models_entry = (*provider.fresh_routes_memo_entry()).clone();

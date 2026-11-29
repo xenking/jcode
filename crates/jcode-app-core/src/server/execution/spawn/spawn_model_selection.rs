@@ -211,10 +211,11 @@ pub(crate) fn worker_allowed_fallbacks(
         .iter()
         .filter(|fallback| {
             let allowed = (allowed_models.is_empty() || agents.worker_may_use_model(fallback))
-                && !config.failover_model_excluded(fallback);
+                && !config.failover_model_excluded(fallback)
+                && crate::provider::model_subset::allows_automatic(fallback, None);
             if !allowed {
                 crate::logging::warn(&format!(
-                    "Swarm failover: skipping fallback {fallback:?} excluded by provider.failover_excluded_models or agents.spawn_allowed_models"
+                    "Swarm failover: skipping fallback {fallback:?} excluded by the model or worker policy"
                 ));
             }
             allowed
@@ -297,7 +298,11 @@ pub(super) fn pick_available_swarm_model(
 ) -> Option<String> {
     let configured = configured.filter(|m| !m.trim().is_empty() && !is_inherit_sentinel(m.trim()));
     let primary = configured?;
-    if fallbacks.is_empty() || routes.is_empty() {
+    if fallbacks.is_empty()
+        || routes.is_empty()
+        || !crate::provider::model_subset::allows_automatic(&primary, None)
+    {
+        // A hidden but explicitly configured default is not a failed route.
         return Some(primary);
     }
     let available = |candidate: &str| {
@@ -317,6 +322,7 @@ pub(super) fn pick_available_swarm_model(
             !crate::config::Config::load()
                 .provider
                 .failover_model_excluded(candidate)
+                && crate::provider::model_subset::allows_automatic(candidate, None)
         }))
         .find(|c| available(c))
         .cloned()

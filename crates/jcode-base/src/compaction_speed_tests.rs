@@ -6,6 +6,7 @@ struct SlowDecisionsProvider {
     model: Mutex<String>,
     calls: Arc<Mutex<Vec<String>>>,
     delay: Duration,
+    route_provider: &'static str,
 }
 
 #[async_trait::async_trait]
@@ -30,6 +31,7 @@ impl Provider for SlowDecisionsProvider {
             model: Mutex::new(self.model()),
             calls: self.calls.clone(),
             delay: self.delay,
+            route_provider: self.route_provider,
         })
     }
     fn set_model(&self, model: &str) -> Result<()> {
@@ -44,7 +46,7 @@ impl Provider for SlowDecisionsProvider {
             speed_options: Vec::new(),
             reasoning_efforts: None,
             model: "claude-haiku-5-5".into(),
-            provider: "test".into(),
+            provider: self.route_provider.into(),
             api_method: "current".into(),
             available: true,
             detail: String::new(),
@@ -72,6 +74,7 @@ impl Provider for SlowDecisionsProvider {
 #[test]
 fn decisions_route_config_isolated_and_never_opus() {
     let provider: Arc<dyn Provider> = Arc::new(SlowDecisionsProvider {
+        route_provider: "test",
         model: Mutex::new("claude-opus-5-5".into()),
         calls: Arc::new(Mutex::new(Vec::new())),
         delay: Duration::ZERO,
@@ -83,6 +86,39 @@ fn decisions_route_config_isolated_and_never_opus() {
     assert_eq!(provider.model(), "claude-opus-5-5");
     assert!(snap_decisions::choose_provider(provider.clone(), "off").is_none());
     assert!(snap_decisions::choose_provider(provider, "claude-opus-5-5").is_none());
+}
+
+#[test]
+fn model_subset_filters_compaction_auto_but_not_explicit_choice() {
+    struct RestoreHome(Option<std::ffi::OsString>);
+    impl Drop for RestoreHome {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(home) => crate::env::set_var("JCODE_HOME", home),
+                None => crate::env::remove_var("JCODE_HOME"),
+            }
+            crate::config::invalidate_config_cache();
+        }
+    }
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    crate::env::set_var("JCODE_HOME", home.path());
+    std::fs::write(
+        home.path().join("config.toml"),
+        "[models.allowed]\ncompaction-probe = ['claude-haiku-next']\n",
+    )
+    .unwrap();
+    crate::config::invalidate_config_cache();
+    let provider: Arc<dyn Provider> = Arc::new(SlowDecisionsProvider {
+        route_provider: "compaction-probe",
+        model: Mutex::new("claude-opus-5-5".into()),
+        calls: Arc::new(Mutex::new(Vec::new())),
+        delay: Duration::ZERO,
+    });
+    assert!(snap_decisions::choose_provider(provider.clone(), "auto").is_none());
+    let chosen = snap_decisions::choose_provider(provider, "claude-haiku-5-5").unwrap();
+    assert_eq!(chosen.model(), "claude-haiku-5-5");
 }
 
 #[test]
@@ -103,6 +139,7 @@ fn decisions_delta_keeps_only_new_grounded_tags_and_bounds_enrichment() {
 #[tokio::test]
 async fn fast_decisions_are_included_before_apply() {
     let provider: Arc<dyn Provider> = Arc::new(SlowDecisionsProvider {
+        route_provider: "test",
         model: Mutex::new("claude-opus-5-5".into()),
         calls: Arc::new(Mutex::new(Vec::new())),
         delay: Duration::ZERO,
@@ -133,6 +170,7 @@ async fn fast_decisions_are_included_before_apply() {
 #[tokio::test]
 async fn decisions_attach_to_applied_archive_without_second_compaction_event() {
     let provider: Arc<dyn Provider> = Arc::new(SlowDecisionsProvider {
+        route_provider: "test",
         model: Mutex::new("claude-opus-5-5".into()),
         calls: Arc::new(Mutex::new(Vec::new())),
         delay: Duration::from_millis(1300),
@@ -189,6 +227,7 @@ async fn decisions_attach_to_applied_archive_without_second_compaction_event() {
     assert!(!manager.take_decisions_updated());
     let next = summary_generation::generate_compaction_artifact_indexed(
         Arc::new(SlowDecisionsProvider {
+            route_provider: "test",
             model: Mutex::new("claude-opus-5-5".into()),
             calls: Arc::new(Mutex::new(Vec::new())),
             delay: Duration::ZERO,
@@ -225,6 +264,7 @@ async fn decisions_attach_to_applied_archive_without_second_compaction_event() {
 async fn snapcompact_applies_before_thirty_second_decisions_llm() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let provider = Arc::new(SlowDecisionsProvider {
+        route_provider: "test",
         model: Mutex::new("claude-opus-5-5".into()),
         calls: calls.clone(),
         delay: Duration::from_secs(30),

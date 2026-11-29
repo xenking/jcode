@@ -422,7 +422,8 @@ mod provider_failover;
 
 impl App {
     pub(super) fn cycle_model(&mut self, direction: i8) {
-        let models = self.provider.available_models_for_switching();
+        let models =
+            crate::provider::model_subset::offered_switching_models(self.provider.as_ref());
         if models.is_empty() {
             self.push_display_message(DisplayMessage::error(
                 "Model switching is not available for this provider.",

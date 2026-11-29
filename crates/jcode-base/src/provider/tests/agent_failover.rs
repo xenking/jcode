@@ -10,6 +10,7 @@ fn agent_failover_catalog(provider: &MultiProvider, routes: Vec<ModelRoute>) {
         catalog_generation: catalog_generation(),
         listable_models: listable_model_names_from_routes(&routes),
         routes,
+        offered: None,
     }));
 }
 

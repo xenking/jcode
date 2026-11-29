@@ -121,8 +121,8 @@ impl AcpRuntime {
                 .await
                 .context("failed to select ACP session model (--model)")?;
         }
-        let history = request_history(&session).await?;
-        let (session_id, ui_state) = match history {
+        let catalog = request_new_session_catalog(&session).await?;
+        let (session_id, ui_state) = match catalog {
             ServerEvent::History {
                 session_id,
                 provider_name,
@@ -139,7 +139,7 @@ impl AcpRuntime {
                     reasoning_effort,
                 ),
             ),
-            other => anyhow::bail!("expected history after session creation, got {other:?}"),
+            other => anyhow::bail!("expected catalog after session creation, got {other:?}"),
         };
         Ok(session.with_history(session_id, cwd, ui_state))
     }

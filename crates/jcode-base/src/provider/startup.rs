@@ -354,6 +354,11 @@ impl MultiProvider {
         if !preserve_config_default {
             result.select_fresh_session_pool_route();
         }
+        if provider_state.default_model().is_none() {
+            let registry = ProviderRegistry::new(&result);
+            let profile = registry.active_compatible_profile_id();
+            model_subset::select_implicit_default(&result, profile.as_deref());
+        }
         let route_ms = route_start.elapsed().as_millis();
         crate::logging::info(&format!(
             "[TIMING] provider_init parts: creds={creds_ms}ms, runtimes={runtimes_ms}ms, route={route_ms}ms"
@@ -433,6 +438,9 @@ impl MultiProvider {
             return false;
         }
 
+        if !model_subset::allows_automatic(&self.model(), Some(self.name())) {
+            return false;
+        }
         let pool = crate::auth::account_pool::AccountPool::load();
         if self.active_provider() == ActiveProvider::OpenRouter {
             // A catalog profile can represent a saved login explicitly enrolled

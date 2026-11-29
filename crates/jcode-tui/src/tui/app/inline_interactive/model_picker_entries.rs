@@ -52,7 +52,19 @@ impl App {
             )
         };
 
-        let routes = if routes.is_empty() && is_remote && current_model != "unknown" {
+        let routes = if crate::tui::is_ssh_remote() {
+            routes
+        } else {
+            crate::provider::model_subset::offered_routes(routes)
+        };
+        let routes = if routes.is_empty()
+            && is_remote
+            && current_model != "unknown"
+            && (crate::tui::is_ssh_remote()
+                || crate::provider::model_subset::allows_automatic(
+                    &current_model,
+                    Some(&current_provider),
+                )) {
             vec![crate::provider::ModelRoute {
                 speed_options: Vec::new(),
                 reasoning_efforts: None,

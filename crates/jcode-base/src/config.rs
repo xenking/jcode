@@ -684,6 +684,12 @@ pub struct Config {
     /// Provider configuration
     pub provider: ProviderConfig,
 
+    #[serde(
+        deserialize_with = "jcode_config_types::ModelsConfig::deserialize_tolerantly",
+        skip_serializing_if = "jcode_config_types::ModelsConfig::is_empty"
+    )]
+    pub models: jcode_config_types::ModelsConfig,
+
     /// Bounded Anthropic prompt-cache reuse during confirmed waits.
     #[serde(skip_serializing_if = "jcode_provider_core::cache_keepalive::Config::is_default")]
     pub cache: jcode_provider_core::cache_keepalive::Config,

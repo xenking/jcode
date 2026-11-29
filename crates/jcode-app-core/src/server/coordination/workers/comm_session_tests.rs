@@ -23,6 +23,94 @@ use tokio::sync::{Mutex, RwLock, broadcast, mpsc};
 
 struct MockProvider;
 
+#[tokio::test]
+async fn model_subset_filters_template_catalog_for_drafts_and_swarm() {
+    struct RestoreHome(Option<std::ffi::OsString>);
+    impl Drop for RestoreHome {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(home) => crate::env::set_var("JCODE_HOME", home),
+                None => crate::env::remove_var("JCODE_HOME"),
+            }
+            crate::config::invalidate_config_cache();
+        }
+    }
+
+    struct DirectProvider;
+    #[async_trait]
+    impl Provider for DirectProvider {
+        async fn complete(
+            &self,
+            _: &[Message],
+            _: &[ToolDefinition],
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<EventStream> {
+            anyhow::bail!("listing models must not start an inference")
+        }
+
+        fn model(&self) -> String {
+            "retired".into()
+        }
+
+        fn name(&self) -> &str {
+            "Example gateway"
+        }
+
+        fn fork(&self) -> Arc<dyn Provider> {
+            Arc::new(Self)
+        }
+
+        fn model_routes(&self) -> Vec<crate::provider::ModelRoute> {
+            ["kept", "retired"]
+                .map(|model| crate::provider::ModelRoute {
+                    model: model.into(),
+                    provider: self.name().into(),
+                    api_method: "openai-compatible:example-gateway".into(),
+                    available: true,
+                    detail: String::new(),
+                    cheapness: None,
+                    usage: None,
+                    account: None,
+                    icon: None,
+                    speed_options: Vec::new(),
+                    reasoning_efforts: None,
+                })
+                .into()
+        }
+    }
+
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    crate::env::set_var("JCODE_HOME", home.path());
+    std::fs::write(
+        home.path().join("config.toml"),
+        "[models.allowed]\nexample-gateway = ['kept']\n",
+    )
+    .unwrap();
+    crate::config::invalidate_config_cache();
+    let provider: Arc<dyn Provider> = Arc::new(DirectProvider);
+    let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
+        HashMap::new(),
+    ));
+    for session in ["", "nonresident-worker"] {
+        let mut result = None;
+        super::handle_comm_list_models(1, session, &sessions, &provider, |event| {
+            result = Some(event);
+        })
+        .await;
+        let Some(ServerEvent::CommListModelsResponse { current_model, model_routes, .. }) = result else {
+            panic!("expected model catalog");
+        };
+        if session.is_empty() {
+            assert_eq!(current_model.as_deref(), Some("retired"));
+        }
+        let offers: Vec<_> = model_routes.iter().map(|route| route.model.as_str()).collect();
+        assert_eq!(offers, ["kept"], "session {session:?}");
+    }
+}
+
 type FakeRequests = Arc<std::sync::Mutex<Vec<(String, String, SpeedMode)>>>;
 
 struct RoutingProvider {
