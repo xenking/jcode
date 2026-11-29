@@ -354,7 +354,12 @@ pub(super) async fn cleanup_client_connection(
                         && !crate::agent::Agent::read_session(&agent, |session| {
                             session.is_hidden_side_question()
                         });
-                    let transcript = if memory_enabled {
+                    // A reload disconnects every session at once; each would pay a sidecar call for a
+                    // transcript that the reconnected session extracts later (upstream #2402).
+                    let transcript = if memory_enabled
+                        && disposition != DisconnectDisposition::Reloading
+                        && !crate::server::reload_marker_active(RELOAD_DISCONNECT_MARKER_MAX_AGE)
+                    {
                         Some(agent.build_transcript_for_extraction())
                     } else {
                         None
