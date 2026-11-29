@@ -4,8 +4,7 @@
 //! StreamUnifiedChatWithTools` endpoint for API-key / CLI tokens (it now returns
 //! `resource_exhausted` "Update Required" / `actionRequired: payment`). The
 //! current, working transport used by the `cursor-agent` CLI is a *paced,
-//! bidirectional* Connect-over-HTTP/2 stream against
-//! `agentn.global.api5.cursor.sh/agent.v1.AgentService/Run`.
+//! bidirectional* Connect-over-HTTP/2 stream against `agent.v1.AgentService/Run`.
 //!
 //! Wire format (reverse-engineered by MITM-capturing the real `cursor-agent`):
 //!
@@ -36,7 +35,8 @@ use uuid::Uuid;
 
 use jcode_message_types::StreamEvent;
 
-const AGENT_HOST: &str = "agentn.global.api5.cursor.sh";
+// Without a team-assigned host, let Cursor's standard API route the request.
+const AGENT_HOST: &str = "api2.cursor.sh";
 const AGENT_PATH: &str = "/agent.v1.AgentService/Run";
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -134,7 +134,7 @@ fn agent_host_from_cursor_cli_config() -> Option<String> {
         Err(err) => {
             jcode_base::logging::warn(&format!(
                 "Cursor: cannot locate ~/.cursor/cli-config.json ({err}); \
-                 falling back to the global agent host"
+                 falling back to the default API host"
             ));
             return None;
         }
@@ -148,7 +148,7 @@ fn agent_host_from_cursor_cli_config() -> Option<String> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
         Err(err) => {
             jcode_base::logging::warn(&format!(
-                "Cursor: cannot read {} ({err}); falling back to the global agent host",
+                "Cursor: cannot read {} ({err}); falling back to the default API host",
                 path.display()
             ));
             return None;
@@ -158,7 +158,7 @@ fn agent_host_from_cursor_cli_config() -> Option<String> {
         Ok(value) => value,
         Err(err) => {
             jcode_base::logging::warn(&format!(
-                "Cursor: {} is not valid JSON ({err}); falling back to the global agent host",
+                "Cursor: {} is not valid JSON ({err}); falling back to the default API host",
                 path.display()
             ));
             return None;
@@ -170,8 +170,7 @@ fn agent_host_from_cursor_cli_config() -> Option<String> {
     else {
         jcode_base::logging::warn(&format!(
             "Cursor: {} has no serverConfigCache.agentUrlConfig; \
-             falling back to the global agent host. Running `cursor-agent status` \
-             usually repopulates it.",
+             falling back to the default API host.",
             path.display()
         ));
         return None;
@@ -183,7 +182,7 @@ fn agent_host_from_cursor_cli_config() -> Option<String> {
     let Some(host) = candidate.and_then(normalize_agent_host) else {
         jcode_base::logging::warn(&format!(
             "Cursor: {} has no usable agentnUrl/agentUrl host (found {candidate:?}); \
-             falling back to the global agent host",
+             falling back to the default API host",
             path.display()
         ));
         return None;
@@ -198,7 +197,7 @@ fn agent_host_from_cursor_cli_config() -> Option<String> {
 /// Resolve the Cursor agent host, in precedence order:
 /// 1. `JCODE_CURSOR_AGENT_HOST` / `CURSOR_AGENT_HOST` (explicit override)
 /// 2. `~/.cursor/cli-config.json` regional endpoint cached by `cursor-agent`
-/// 3. the `global` host, as a last-resort fallback
+/// 3. Cursor's standard API host when there is no assigned regional endpoint
 pub(crate) fn agent_host() -> String {
     for var in ["JCODE_CURSOR_AGENT_HOST", "CURSOR_AGENT_HOST"] {
         if let Ok(raw) = std::env::var(var) {

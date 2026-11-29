@@ -235,6 +235,59 @@ pub(super) fn cursor_credits(json: &Value) -> Option<CreditsReport> {
     })
 }
 
+/// A `cursor.com/api/usage-summary` body re-shaped as `GetCurrentPeriodUsage`,
+/// for a login whose dashboard response carries only the billing cycle: the
+/// personal `overall` meter becomes `planUsage`, the team on-demand pool
+/// `spendLimitUsage`. `None` when the summary has neither. Zero spend stays
+/// zero; a disabled meter or a missing limit is unknown, never 0%.
+pub(super) fn cursor_period_from_summary(period: &Value, summary: &Value) -> Option<Value> {
+    fn enabled(value: Option<&Value>) -> Option<&Value> {
+        value.filter(|v| v.is_object() && v.get("enabled").and_then(Value::as_bool) != Some(false))
+    }
+    let mut out = serde_json::Map::new();
+    for key in ["billingCycleEnd", "membershipType"] {
+        if let Some(value) = summary.get(key).or_else(|| period.get(key)) {
+            out.insert(key.into(), value.clone());
+        }
+    }
+    let mut found = false;
+    if let Some(overall) = enabled(summary.pointer("/individualUsage/overall")) {
+        let mut plan = serde_json::Map::new();
+        for (from, to) in [
+            ("used", "includedSpend"),
+            ("limit", "limit"),
+            ("remaining", "remaining"),
+        ] {
+            if let Some(value) = overall.get(from) {
+                plan.insert(to.into(), value.clone());
+            }
+        }
+        if let (Some(used), Some(limit)) =
+            (number(overall.get("used")), number(overall.get("limit")))
+            && limit > 0.0
+        {
+            plan.insert(
+                "totalPercentUsed".into(),
+                serde_json::json!(used / limit * 100.0),
+            );
+        }
+        found |= !plan.is_empty();
+        out.insert("planUsage".into(), Value::Object(plan));
+    }
+    if let Some(pool) = enabled(summary.pointer("/teamUsage/onDemand")) {
+        found |= pool.get("used").is_some() || pool.get("limit").is_some();
+        out.insert(
+            "spendLimitUsage".into(),
+            serde_json::json!({
+                "limitType": "team",
+                "pooledUsed": pool.get("used"),
+                "pooledLimit": pool.get("limit"),
+            }),
+        );
+    }
+    found.then_some(Value::Object(out))
+}
+
 /// How a credits report reads on one line, for `jcode usage`.
 pub fn credits_line(credits: &CreditsReport) -> String {
     if credits.state == CreditsState::Unknown {

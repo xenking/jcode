@@ -290,10 +290,8 @@ async fn cursor_account(tokens: auth::cursor::CursorDirectTokens) -> Value {
                         .header("Accept", "application/json")
                         .body("{}")
                 };
-                let mut summary = client.get("https://cursor.com/api/usage-summary");
-                if let Some(cookie) = auth::cursor::login::session_cookie(&tokens.access_token) {
-                    summary = summary.header("Cookie", cookie);
-                }
+                let summary =
+                    super::provider_fetch::cursor_summary_request(&client, &tokens.access_token);
                 json!([
                     get(
                         rpc("DashboardService", "GetCurrentPeriodUsage"),

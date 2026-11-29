@@ -749,8 +749,22 @@ pub(super) async fn fetch_cursor_usage_report() -> Option<ProviderUsage> {
 
     match response {
         Ok(response) if response.status().is_success() => {
-            let json: serde_json::Value = response.json().await.unwrap_or_default();
+            let mut json: serde_json::Value = response.json().await.unwrap_or_default();
             let mut report = cursor_plan_usage_report(&json);
+            // Some logins get only the billing cycle here; the web summary
+            // for the same login carries their meters.
+            if report.limits.is_empty()
+                && report.credits.is_none()
+                && let Ok(summary) = cursor_summary_request(&client, &tokens.access_token)
+                    .send()
+                    .await
+                && summary.status().is_success()
+                && let Ok(summary) = summary.json::<serde_json::Value>().await
+                && let Some(period) = super::credits::cursor_period_from_summary(&json, &summary)
+            {
+                json = period;
+                report = cursor_plan_usage_report(&json);
+            }
             report.account = auth::account_identity::cursor_identity(cursor_plan_id(&json));
             crate::routing_meters::publish_cursor_limits(&report.limits);
             // A 200 with neither usage fields nor membership info carries
@@ -765,6 +779,20 @@ pub(super) async fn fetch_cursor_usage_report() -> Option<ProviderUsage> {
         }
         _ => Some(cursor_key_status_report().await),
     }
+}
+
+/// The web usage summary read for the login whose token `access_token` is.
+pub(super) fn cursor_summary_request(
+    client: &reqwest::Client,
+    access_token: &str,
+) -> reqwest::RequestBuilder {
+    let mut summary = client
+        .get("https://cursor.com/api/usage-summary")
+        .timeout(std::time::Duration::from_secs(10));
+    if let Some(cookie) = auth::cursor::login::session_cookie(access_token) {
+        summary = summary.header("Cookie", cookie);
+    }
+    summary
 }
 
 /// The plan Cursor reports: `team` for a team spend pool, else the membership type.
