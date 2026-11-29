@@ -116,7 +116,13 @@ impl App {
         let mut models = Vec::new();
 
         if self.is_remote {
-            if let Some(current) = self.remote_provider_model.clone() {
+            if let Some(current) = self.remote_provider_model.clone()
+                && (crate::tui::is_ssh_remote()
+                    || crate::provider::model_subset::allows_automatic(
+                        &current,
+                        self.remote_provider_name.as_deref(),
+                    ))
+            {
                 push_unique(&mut seen, &mut models, current);
             }
 
@@ -134,8 +140,15 @@ impl App {
                 push_unique(&mut seen, &mut models, model.clone());
             }
         } else {
-            push_unique(&mut seen, &mut models, self.provider.model());
-            for model in self.provider.available_models_display() {
+            let current = self.provider.model();
+            if crate::provider::model_subset::allows_automatic(
+                &current,
+                Some(&self.provider.display_name()),
+            ) {
+                push_unique(&mut seen, &mut models, current);
+            }
+            for model in crate::provider::model_subset::offered_model_names(self.provider.as_ref())
+            {
                 push_unique(&mut seen, &mut models, model);
             }
         }
@@ -644,7 +657,10 @@ impl App {
             let suggestions = vec![
                 ("/cache stats".into(), "Show KV cache stats"),
                 ("/cache status".into(), "Alias for /cache stats"),
-                ("/cache resume".into(), "Clear the cache protection pause without sending"),
+                (
+                    "/cache resume".into(),
+                    "Clear the cache protection pause without sending",
+                ),
                 ("/cache extend".into(), "Save 1 hour Anthropic cache TTL"),
                 ("/cache 1h".into(), "Save 1 hour Anthropic cache TTL"),
                 ("/cache 5m".into(), "Save 5 minute Anthropic cache TTL"),

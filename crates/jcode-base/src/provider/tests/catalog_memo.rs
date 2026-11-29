@@ -64,7 +64,7 @@ fn model_subset_preserves_explicit_excluded_model_and_reports_unmatched_id() {
         provider.set_model(&format!("openai:{excluded}")).unwrap();
         assert_eq!(provider.model(), excluded);
         let entry = provider.fresh_routes_memo_entry();
-        let policy = crate::config::config_file::ModelsConfig::current();
+        let policy = crate::config::config().model_offers();
         assert_eq!(
             model_subset::unmatched(policy, &entry.routes),
             ["openai:not-a-real-model"]
@@ -89,10 +89,7 @@ fn model_subset_leaves_other_providers_and_empty_or_malformed_policy_unrestricte
             toml::from_str(&format!("[provider]\ndefault_model = '{model}'\n{section}",)).unwrap();
         assert_eq!(config.provider.default_model.as_deref(), Some(model));
         assert_eq!(
-            model_subset::route_is_offered(
-                crate::config::config_file::ModelsConfig::from_config(&config),
-                &route
-            ),
+            model_subset::route_is_offered(config.model_offers(), &route),
             offered,
             "{section}"
         );

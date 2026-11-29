@@ -1956,10 +1956,14 @@ async fn init_provider_with_model_policy(
 
     if model.is_none()
         && crate::config::config().provider.default_model.is_none()
-        && profile_for_choice(choice).is_none()
         && std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none()
+        && !(matches!(choice, ProviderChoice::OpenaiCompatible)
+            && std::env::var_os("JCODE_OPENAI_COMPAT_DEFAULT_MODEL").is_some())
     {
-        provider::model_subset::select_implicit_default(provider.as_ref());
+        provider::model_subset::select_implicit_default(
+            provider.as_ref(),
+            profile_for_choice(choice).map(|profile| profile.id),
+        );
     }
 
     Ok(provider)

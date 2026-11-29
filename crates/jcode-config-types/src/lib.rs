@@ -32,6 +32,8 @@ pub mod keybindings;
 mod launch_hotkeys;
 #[path = "sections/menubar.rs"]
 mod menubar;
+#[path = "runtime/model_offers.rs"]
+mod model_offers;
 mod modes;
 #[path = "runtime/named_providers.rs"]
 mod named_providers;
@@ -69,6 +71,7 @@ pub use keybindings::{
 };
 pub use launch_hotkeys::{LaunchHotkeyEntry, LaunchHotkeysConfig};
 pub use menubar::MenubarConfig;
+pub use model_offers::ModelsConfig;
 pub use modes::{
     DiagramDisplayMode, DiagramPanePosition, DiffDisplayMode, LatexRenderingMode,
     MarkdownSpacingMode, ReasoningDisplayMode, SessionPickerResumeAction,

@@ -1,6 +1,6 @@
 //! Local catalog policy. This never validates or dispatches an explicit selection.
 
-use crate::config::config_file::ModelsConfig;
+use jcode_config_types::ModelsConfig;
 use jcode_provider_core::{ModelCatalogSnapshot, ModelRouteApiMethod, auth_mode::AuthRoute};
 use jcode_provider_core::{ModelRoute, Provider, models::provider_for_model};
 use std::collections::HashSet;
@@ -60,8 +60,8 @@ fn provider_key(provider: &str) -> std::borrow::Cow<'_, str> {
     if let Some(key) = jcode_provider_core::models::provider_key_from_hint(Some(base)) {
         return key.into();
     }
-    if base.bytes().any(|b| b.is_ascii_uppercase()) {
-        base.to_ascii_lowercase().into()
+    if base.bytes().any(|b| b.is_ascii_uppercase() || b == b' ') {
+        base.to_ascii_lowercase().replace(' ', "-").into()
     } else {
         base.into()
     }
@@ -70,7 +70,7 @@ fn provider_key(provider: &str) -> std::borrow::Cow<'_, str> {
 /// Whether an automatic candidate is eligible. A prefix is the provider route,
 /// not part of its model id. The optional hint is for bare ids with a known runtime.
 pub fn allows_automatic(spec: &str, provider_hint: Option<&str>) -> bool {
-    let policy = ModelsConfig::current();
+    let policy = crate::config::config().model_offers();
     if policy.is_empty() {
         return true;
     }
@@ -83,7 +83,7 @@ pub fn allows_automatic(spec: &str, provider_hint: Option<&str>) -> bool {
 
 /// Filter a synthesized catalog with the same policy as discovered routes.
 pub fn offered_routes(mut routes: Vec<ModelRoute>) -> Vec<ModelRoute> {
-    let policy = ModelsConfig::current();
+    let policy = crate::config::config().model_offers();
     if !policy.is_empty() {
         routes.retain(|route| route_is_offered(policy, route));
     }
@@ -92,7 +92,7 @@ pub fn offered_routes(mut routes: Vec<ModelRoute>) -> Vec<ModelRoute> {
 
 pub fn offered_switching_models(provider: &dyn Provider) -> Vec<String> {
     let mut models = provider.available_models_for_switching();
-    if !ModelsConfig::current().is_empty() {
+    if !crate::config::config().model_offers().is_empty() {
         let method = provider.direct_openai_compatible_route_parts();
         let provider_key = method
             .as_ref()
@@ -103,17 +103,24 @@ pub fn offered_switching_models(provider: &dyn Provider) -> Vec<String> {
     models
 }
 
-pub fn select_implicit_default(provider: &dyn Provider) {
-    if ModelsConfig::current().is_empty() {
+pub fn select_implicit_default(provider: &dyn Provider, explicit_provider: Option<&str>) {
+    if crate::config::config().model_offers().is_empty() {
         return;
     }
     let method = provider.direct_openai_compatible_route_parts();
-    let provider_key = method
-        .as_ref()
-        .and_then(|(_, method, _)| method.strip_prefix("openai-compatible:"))
+    let provider_key = explicit_provider
+        .or_else(|| {
+            method
+                .as_ref()
+                .and_then(|(_, method, _)| method.strip_prefix("openai-compatible:"))
+        })
         .unwrap_or_else(|| provider.name());
     if !allows_automatic(&provider.model(), Some(provider_key)) {
-        for model in offered_switching_models(provider) {
+        for model in provider
+            .available_models_for_switching()
+            .into_iter()
+            .filter(|model| allows_automatic(model, Some(provider_key)))
+        {
             if provider.set_model(&model).is_ok() {
                 return;
             }
@@ -122,7 +129,7 @@ pub fn select_implicit_default(provider: &dyn Provider) {
 }
 
 pub fn offered_model_names(provider: &dyn Provider) -> Vec<String> {
-    if ModelsConfig::current().is_empty() {
+    if crate::config::config().model_offers().is_empty() {
         provider.available_models_display()
     } else {
         offered_catalog(provider).available_models
@@ -133,7 +140,7 @@ pub fn offered_model_names(provider: &dyn Provider) -> Vec<String> {
 /// go through the multiprovider memo.
 pub fn offered_catalog(provider: &dyn Provider) -> ModelCatalogSnapshot {
     let mut catalog = provider.model_catalog_snapshot();
-    let policy = ModelsConfig::current();
+    let policy = crate::config::config().model_offers();
     if !policy.is_empty() {
         let mut removed = HashSet::new();
         catalog.model_routes.retain(|route| {

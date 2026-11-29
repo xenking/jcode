@@ -685,10 +685,10 @@ pub struct Config {
     pub provider: ProviderConfig,
 
     #[serde(
-        deserialize_with = "config_file::deserialize_models",
-        skip_serializing_if = "config_file::ModelsConfig::is_empty"
+        deserialize_with = "jcode_config_types::ModelsConfig::deserialize_tolerantly",
+        skip_serializing_if = "jcode_config_types::ModelsConfig::is_empty"
     )]
-    pub models: config_file::ModelsConfig,
+    pub models: jcode_config_types::ModelsConfig,
 
     /// Bounded Anthropic prompt-cache reuse during confirmed waits.
     #[serde(skip_serializing_if = "jcode_provider_core::cache_keepalive::Config::is_default")]
@@ -1220,7 +1220,7 @@ impl Default for DictationConfig {
 }
 
 pub mod change_report;
-pub(crate) mod config_file;
+mod config_file;
 pub use config_file::desktop_hidden_models;
 mod default_file;
 mod display_summary;

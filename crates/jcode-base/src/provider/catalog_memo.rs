@@ -1,9 +1,8 @@
 use super::*;
-use crate::config::config_file::ModelsConfig;
 
 /// Check the local, unfiltered catalog for stale or misspelled configured ids.
 pub fn unmatched_configured_models() -> Vec<String> {
-    let policy = ModelsConfig::current();
+    let policy = crate::config::config().model_offers();
     if policy.is_empty() {
         return Vec::new();
     }
@@ -316,7 +315,7 @@ impl MultiProvider {
 
     fn build_routes_for_offers(&self) -> (Vec<ModelRoute>, Option<Vec<ModelRoute>>, Vec<String>) {
         let routes = catalog_routes::multiprovider_model_routes(self);
-        let policy = ModelsConfig::current();
+        let policy = crate::config::config().model_offers();
         let offered: Option<Vec<_>> = (!policy.is_empty()).then(|| {
             routes
                 .iter()

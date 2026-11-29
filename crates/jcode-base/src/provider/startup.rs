@@ -355,7 +355,9 @@ impl MultiProvider {
             result.select_fresh_session_pool_route();
         }
         if provider_state.default_model().is_none() {
-            model_subset::select_implicit_default(&result);
+            let registry = ProviderRegistry::new(&result);
+            let profile = registry.active_compatible_profile_id();
+            model_subset::select_implicit_default(&result, profile.as_deref());
         }
         let route_ms = route_start.elapsed().as_millis();
         crate::logging::info(&format!(
