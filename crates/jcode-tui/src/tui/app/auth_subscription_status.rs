@@ -3,8 +3,7 @@ use super::*;
 impl App {
     pub(in crate::tui::app) fn show_jcode_subscription_status(&mut self) {
         let configured_key = crate::subscription_catalog::configured_api_key().is_some();
-        let configured_base = crate::subscription_catalog::configured_api_base()
-            .unwrap_or_else(|| crate::subscription_catalog::DEFAULT_JCODE_API_BASE.to_string());
+        let configured_base = crate::subscription_catalog::configured_api_base();
         let runtime_mode = crate::subscription_catalog::is_runtime_mode_enabled();
 
         let mut message = String::from("Jcode Hosted Model Status\n\n");
@@ -17,13 +16,8 @@ impl App {
             }
         ));
         message.push_str(&format!(
-            "  - Router base: {}{}\n",
-            configured_base,
-            if crate::subscription_catalog::has_router_base() {
-                ""
-            } else {
-                " (default)"
-            }
+            "  - Router base: {}\n",
+            configured_base.as_deref().unwrap_or("not configured (set JCODE_API_BASE)")
         ));
         message.push_str("  - Billing: pay as you go, no subscription fee\n");
         message.push_str(&format!(

@@ -39,14 +39,14 @@ fn subscription_me_parses_expected_shape() {
         "account_id": "acct_123", "email": "dev@example.com",
         "tier": "flagship", "status": "active",
         "usage": {"used_usd": 12.5, "budget_usd": 3000.0},
-        "manage_url": "https://jcode.sh/account"
+        "manage_url": "https://gateway.example/device"
     }"#;
     let me: SubscriptionMe = serde_json::from_str(json).expect("parse");
     assert_eq!(me.parsed_tier(), Some(JcodeTier::Flagship));
     assert!(!me.capabilities.voice_transcription);
     assert!(!me.capabilities.remote_compile);
     assert!(me.has_active_paid_plan());
-    assert_eq!(me.manage_url.as_deref(), Some("https://jcode.sh/account"));
+    assert_eq!(me.manage_url.as_deref(), Some("https://gateway.example/device"));
 }
 
 #[test]
@@ -90,7 +90,7 @@ async fn device_request_uses_new_contract_and_parses_public_urls() {
     let base = spawn_server(vec![(
         200,
         vec![],
-        r#"{"device_code":"secret","flow_id":"public-flow","verification_uri":"https://jcode.sh/account","verification_uri_complete":"https://jcode.sh/account?flow=public-flow","verify_url":"https://jcode.sh/account?flow=public-flow","expires_in":600,"interval":3}"#.to_string(),
+        r#"{"device_code":"secret","flow_id":"public-flow","verification_uri":"https://gateway.example/device","verification_uri_complete":"https://gateway.example/device?flow=public-flow","verify_url":"https://gateway.example/device?flow=public-flow","expires_in":600,"interval":3}"#.to_string(),
     )]);
     let result = request_device_authorization(&client(), &base, Some(JcodeTier::Pro))
         .await
@@ -112,7 +112,7 @@ async fn metered_device_request_does_not_select_a_subscription_tier() {
         request_tx
             .send(String::from_utf8_lossy(&request[..count]).into_owned())
             .expect("capture request");
-        let body = r#"{"device_code":"secret","flow_id":"public-flow","verification_uri":"https://jcode.sh/account","verification_uri_complete":"https://jcode.sh/account?flow=public-flow","expires_in":600,"interval":3}"#;
+        let body = r#"{"device_code":"secret","flow_id":"public-flow","verification_uri":"https://gateway.example/device","verification_uri_complete":"https://gateway.example/device?flow=public-flow","expires_in":600,"interval":3}"#;
         let response = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()

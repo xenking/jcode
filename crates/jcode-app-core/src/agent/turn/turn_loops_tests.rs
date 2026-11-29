@@ -106,12 +106,12 @@ fn plan_limit_reminder_relays_upgrade_link_without_purchasing() {
         feature: "memory".into(),
         tier: Some("plus".into()),
         upgrade_tier: Some("pro".into()),
-        upgrade_url: Some("https://jcode.sh/pricing".into()),
+        upgrade_url: Some("https://gateway.example/upgrade".into()),
         resets_at: None,
     });
     assert!(reminder.starts_with("<system-reminder>"));
     assert!(reminder.contains("Daily memory recall limit reached on your Plus plan"));
     assert!(reminder.contains("Upgrade to Pro"));
-    assert!(reminder.contains("https://jcode.sh/pricing"));
+    assert!(reminder.contains("https://gateway.example/upgrade"));
     assert!(reminder.contains("Do not open checkout"));
 }

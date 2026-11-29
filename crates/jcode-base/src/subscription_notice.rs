@@ -10,7 +10,7 @@ use std::fmt;
 use std::sync::Mutex;
 
 /// A daily plan allowance was exhausted. Fields are already sanitized by the
-/// caller: bounded length, and `upgrade_url` is restricted to jcode.sh.
+/// caller: bounded length, and `upgrade_url` must be an https URL.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuotaExceeded {
     /// Which included feature hit its limit, e.g. "memory" or "browser".
@@ -107,7 +107,7 @@ pub fn from_error(error: &anyhow::Error) -> Option<&QuotaExceeded> {
 pub const UPGRADE_CARD_ID: &str = "jcode-plan-limit";
 
 /// An inline chat card that shows the limit and, when a higher plan exists, a
-/// Subscribe/Upgrade button that opens jcode.sh pricing in the browser.
+/// Subscribe/Upgrade button that opens the gateway upgrade link in the browser.
 /// Nothing is purchased in-app.
 pub fn upgrade_card(notice: &QuotaExceeded, session_id: &str) -> jcode_applet_types::Instance {
     use jcode_applet_types::{Anchor, Lifetime, Placement, Scope};
@@ -172,7 +172,7 @@ mod tests {
             feature: "browser".into(),
             tier: Some("plus".into()),
             upgrade_tier: upgrade.then(|| "pro".into()),
-            upgrade_url: upgrade.then(|| "https://jcode.sh/pricing".into()),
+            upgrade_url: upgrade.then(|| "https://gateway.example/upgrade".into()),
             resets_at: Some("2026-09-27T00:00:00.000Z".into()),
         }
     }
@@ -189,7 +189,7 @@ mod tests {
         let json = serde_json::to_string(&card.document).unwrap();
         assert!(json.contains("Upgrade to Pro"));
         assert!(json.contains("host.open_url"));
-        assert!(json.contains("https://jcode.sh/pricing"));
+        assert!(json.contains("https://gateway.example/upgrade"));
         assert!(json.contains("Daily browser automation limit reached on your Plus plan"));
         assert_eq!(card.id, UPGRADE_CARD_ID);
         assert!(matches!(
@@ -220,7 +220,7 @@ mod tests {
         let text = notice(true).to_string();
         assert_eq!(
             text,
-            "Daily browser automation limit reached on your Plus plan. Upgrade to Pro for a higher daily limit: https://jcode.sh/pricing. Otherwise it resets within 24 hours."
+            "Daily browser automation limit reached on your Plus plan. Upgrade to Pro for a higher daily limit: https://gateway.example/upgrade. Otherwise it resets within 24 hours."
         );
     }
 

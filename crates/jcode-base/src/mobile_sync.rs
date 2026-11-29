@@ -270,8 +270,9 @@ pub async fn discover_cloud_sessions() -> Result<Vec<SyncedSession>> {
 pub async fn list_cloud_sessions(client: &reqwest::Client) -> Result<Vec<SyncedSession>> {
     let api_key = crate::subscription_catalog::configured_api_key()
         .context("no Jcode account credential is configured")?;
-    list_cloud_sessions_with_endpoint(client, &subscription_api::configured_api_base(), &api_key)
-        .await
+    let api_base = subscription_api::configured_api_base()
+        .context(crate::subscription_catalog::CLOUD_NOT_CONFIGURED)?;
+    list_cloud_sessions_with_endpoint(client, &api_base, &api_key).await
 }
 
 async fn list_cloud_sessions_with_endpoint(
@@ -946,7 +947,8 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
         timing.outcome = "missing_account";
         "mobile sync needs a Jcode account: run `jcode account login`"
     })?;
-    let api_base = subscription_api::configured_api_base();
+    let api_base = subscription_api::configured_api_base()
+        .context(crate::subscription_catalog::CLOUD_NOT_CONFIGURED)?;
     let mut credential_hash = std::collections::hash_map::DefaultHasher::new();
     api_key.hash(&mut credential_hash);
     let scope = (
@@ -1153,10 +1155,9 @@ pub async fn wipe_remote(client: &reqwest::Client) -> Result<()> {
     timing.outcome = "error";
     let api_key = crate::subscription_catalog::configured_api_key()
         .context("no Jcode account credential is configured")?;
-    let url = format!(
-        "{}/mobile/sessions",
-        subscription_api::configured_api_base().trim_end_matches('/')
-    );
+    let api_base = subscription_api::configured_api_base()
+        .context(crate::subscription_catalog::CLOUD_NOT_CONFIGURED)?;
+    let url = format!("{}/mobile/sessions", api_base.trim_end_matches('/'));
     let response = client
         .delete(url)
         .bearer_auth(api_key)

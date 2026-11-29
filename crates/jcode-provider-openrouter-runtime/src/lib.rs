@@ -1347,8 +1347,9 @@ impl OpenRouterProvider {
     /// if another provider changes the process environment later.
     fn is_jcode_subscription_runtime(&self) -> bool {
         !self.supports_provider_features
-            && self.api_base.trim_end_matches('/')
-                == jcode_base::subscription_catalog::DEFAULT_JCODE_API_BASE.trim_end_matches('/')
+            && jcode_base::subscription_catalog::configured_api_base().is_some_and(|base| {
+                self.api_base.trim_end_matches('/') == base.trim_end_matches('/')
+            })
             && self
                 .current_auth()
                 .map(|auth| {

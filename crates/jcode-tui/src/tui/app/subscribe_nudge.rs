@@ -28,6 +28,9 @@ const LONG_TASK_MIN_ELAPSED: Duration = Duration::from_secs(60 * 60);
 /// count as a slow Rust build for the justrust nudge.
 const SLOW_CARGO_BUILD_MIN_SECS: f32 = 45.0;
 
+/// This fork has no hosted model service.
+pub(super) const HOSTED_UNAVAILABLE: &str = "Jcode hosted models are not part of this build. Configure a provider with `jcode auth` (or set JCODE_API_BASE for account, voice and memory features).";
+
 /// Copy appended to the rate-limit system message (trigger A).
 pub(super) const RATE_LIMIT_NUDGE_LINE: &str =
     "Avoid provider rate limits with Jcode hosted models: /hosted";
@@ -157,62 +160,14 @@ fn long_task_message(elapsed: Duration) -> String {
 /// The full hosted-model pitch. Reuses the live curated catalog so models
 /// never drift from the account status surface.
 pub(super) fn subscribe_pitch_markdown() -> String {
-    let mut message = String::from("Jcode hosted models\n\n");
-    message.push_str("No subscription. Set a monthly spending limit and pay only for usage:\n\n");
-    message.push_str("  - You control the monthly limit and can change it from your account\n");
-    message.push_str("  - Usage milestones send warnings without slowing your requests\n");
-    let model_names: Vec<&str> = crate::subscription_catalog::curated_models()
-        .iter()
-        .map(|model| model.display_name)
-        .collect();
-    if !model_names.is_empty() {
-        message.push_str(&format!(
-            "  - Curated catalog: {}\n",
-            model_names.join(", ")
-        ));
-    }
-    message.push_str("  - Sign in once: Jcode saves the hosted API key and routes the rest\n");
-    message.push_str("  - Automatic failover routing when a provider has a bad day\n");
-    message
-        .push_str("  - Billing starts at $20 of usage, then uses progressively larger tranches\n");
-    message.push_str("  - Any remaining usage is billed at your limit or at month end\n");
-    message.push_str("  - Funds Jcode development while the software stays open source\n");
-
-    message.push_str("\nStart: /login jcode (browser approval, no key pasted into the terminal)\n");
-    message.push_str("Usage anytime: /usage");
-    message
+    HOSTED_UNAVAILABLE.to_string()
 }
 
 /// Contextual pitch tailored to the pain point the user just hit, with clear
 /// subscribe-and-use steps. Falls back to [`subscribe_pitch_markdown`] when no
 /// contextual trigger fired in this session.
-pub(super) fn subscribe_pitch_for_trigger(trigger: Option<SubscribeNudgeTrigger>) -> String {
-    let pricing = crate::subscription_catalog::JCODE_PRICING_URL;
-    let lead = match trigger {
-        Some(SubscribeNudgeTrigger::RateLimited) => Some(format!(
-            "Jcode Inference (keep going past provider rate limits)\n\n\
-             1. Sign in via the browser window we open (or run `/login jcode`) to link your account automatically.\n\
-             2. Choose a plan at {pricing}.\n\
-             3. Run `/model` to switch to Jcode hosted models (or let failover route automatically).\n\n---\n\n"
-        )),
-        Some(SubscribeNudgeTrigger::TurnInterrupted) => Some(format!(
-            "Jcode Cloud (keep sessions running through sleep & disconnects)\n\n\
-             1. Sign in via the browser window we open (or run `/login jcode`) to link your account automatically.\n\
-             2. Choose a plan at {pricing}.\n\
-             3. Run `/cloud` to move this session to your managed cloud VM.\n\n---\n\n"
-        )),
-        Some(SubscribeNudgeTrigger::SlowRustBuild) => Some(format!(
-            "justrust Remote Builds (included with Jcode Subscription)\n\n\
-             1. Sign in via the browser window we open (or run `/login jcode`) to link your account automatically.\n\
-             2. Choose a plan at {pricing}.\n\
-             3. Run `justrust check`, `justrust test`, or `justrust build` to offload Rust compiles automatically.\n\n---\n\n"
-        )),
-        Some(SubscribeNudgeTrigger::LongTaskCompleted) | None => None,
-    };
-    match lead {
-        Some(prefix) => format!("{prefix}{}", subscribe_pitch_markdown()),
-        None => subscribe_pitch_markdown(),
-    }
+pub(super) fn subscribe_pitch_for_trigger(_trigger: Option<SubscribeNudgeTrigger>) -> String {
+    HOSTED_UNAVAILABLE.to_string()
 }
 
 /// Whether a completed tool call was a slow or OOM local `cargo` build/test/check
@@ -278,34 +233,9 @@ impl App {
     /// Central gate for both triggers. Returns true when the nudge may be
     /// shown, and records the claim (session flag + weekly file) so a `true`
     /// must be followed by actually showing it.
-    pub(super) fn claim_subscribe_nudge(&mut self, trigger: SubscribeNudgeTrigger) -> bool {
-        // Deterministic playback and unit-test harnesses must not grow
-        // marketing lines (golden transcripts assert exact output).
-        if cfg!(test) || !matches!(self.runtime_mode, AppRuntimeMode::RemoteClient) {
-            return false;
-        }
-        if self.subscribe_nudge.shown_this_session {
-            return false;
-        }
-        // Never pitch during onboarding: the user has gotten zero value yet.
-        if self.onboarding_flow_active() {
-            return false;
-        }
-        // Never pitch existing jcode account holders.
-        if crate::subscription_catalog::has_credentials() {
-            return false;
-        }
-        let now = now_unix();
-        let mut state = load_state();
-        if !weekly_gate_allows(state.last_shown_unix, now) {
-            return false;
-        }
-        state.last_shown_unix = now;
-        state.last_trigger = trigger.as_str().to_string();
-        store_state(&state);
-        self.subscribe_nudge.shown_this_session = true;
-        self.subscribe_nudge.last_trigger = Some(trigger);
-        true
+    pub(super) fn claim_subscribe_nudge(&mut self, _trigger: SubscribeNudgeTrigger) -> bool {
+        // This fork has no hosted model service to pitch, so no nudge fires.
+        false
     }
 
     /// Trigger B driver, called whenever this session's todo list changes
@@ -353,22 +283,8 @@ impl App {
     /// off browser sign-in / account linking (or open pricing if already signed in)
     /// so the user can subscribe and start using the feature in one step.
     pub(super) fn show_subscribe_pitch(&mut self) {
-        let trigger = self.subscribe_nudge.last_trigger;
-        self.push_display_message(DisplayMessage::system(subscribe_pitch_for_trigger(trigger)));
-        if cfg!(test) {
-            self.set_status_notice("Hosted models: /login jcode to start");
-            return;
-        }
-        if crate::subscription_catalog::has_credentials() {
-            let opened = App::open_auth_browser(crate::subscription_catalog::JCODE_PRICING_URL);
-            if opened {
-                self.set_status_notice("Opened jcode.sh/pricing in your browser");
-            } else {
-                self.set_status_notice("Manage plan: /account jcode manage");
-            }
-        } else {
-            self.start_jcode_login();
-        }
+        self.push_display_message(DisplayMessage::system(HOSTED_UNAVAILABLE.to_string()));
+        self.set_status_notice("Jcode hosted models are not part of this build");
     }
 
     /// Trigger for slow or OOM local `cargo` builds: suggests `justrust` in the
@@ -448,6 +364,8 @@ impl App {
 mod tests {
     use super::*;
 
+/// This fork has no hosted model service.
+
     fn todo(
         status: &str,
         completion_confidence: Option<crate::todo::ConfidenceState>,
@@ -516,22 +434,6 @@ mod tests {
         assert!(RATE_LIMIT_NUDGE_LINE.contains("/hosted"));
     }
 
-    #[test]
-    fn pitch_explains_limits_warnings_tranches_and_next_step() {
-        let pitch = subscribe_pitch_markdown();
-        assert!(pitch.contains("No subscription"));
-        assert!(pitch.contains("monthly spending limit"));
-        assert!(pitch.contains("warnings without slowing"));
-        assert!(pitch.contains("$20"));
-        assert!(pitch.contains("progressively larger tranches"));
-        assert!(pitch.contains("month end"));
-        assert!(pitch.contains("open source"));
-        assert!(pitch.contains("/login jcode"));
-        assert!(pitch.contains("/usage"));
-        for model in crate::subscription_catalog::curated_models() {
-            assert!(pitch.contains(model.display_name));
-        }
-    }
 
     #[test]
     fn elapsed_formatting_covers_minute_and_hour_shapes() {
@@ -582,28 +484,14 @@ mod tests {
     }
 
     #[test]
-    fn contextual_subscribe_pitch_explains_subscribe_and_use_steps() {
-        let pricing = crate::subscription_catalog::JCODE_PRICING_URL;
-
-        let inference = subscribe_pitch_for_trigger(Some(SubscribeNudgeTrigger::RateLimited));
-        assert!(inference.contains("Jcode Inference"));
-        assert!(inference.contains(pricing));
-        assert!(inference.contains("/model"));
-
-        let cloud = subscribe_pitch_for_trigger(Some(SubscribeNudgeTrigger::TurnInterrupted));
-        assert!(cloud.contains("Jcode Cloud"));
-        assert!(cloud.contains(pricing));
-        assert!(cloud.contains("/cloud"));
-
-        let justrust = subscribe_pitch_for_trigger(Some(SubscribeNudgeTrigger::SlowRustBuild));
-        assert!(justrust.contains("justrust"));
-        assert!(justrust.contains(pricing));
-        assert!(justrust.contains("justrust check"));
-
+    fn hosted_pitch_is_absent_from_this_fork() {
+        let pitch = subscribe_pitch_markdown();
+        assert!(pitch.contains("not part of this build"));
         assert_eq!(
-            subscribe_pitch_for_trigger(None),
-            subscribe_pitch_markdown()
+            pitch,
+            subscribe_pitch_for_trigger(Some(SubscribeNudgeTrigger::RateLimited))
         );
+        assert_eq!(pitch, subscribe_pitch_for_trigger(None));
     }
 
     #[test]

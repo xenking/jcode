@@ -499,6 +499,7 @@ pub async fn run_one(client: &reqwest::Client) -> Result<bool> {
     let key = crate::subscription_catalog::configured_api_key()
         .context("no Jcode account credential is configured")?;
     let base = subscription_api::configured_api_base()
+        .context(crate::subscription_catalog::CLOUD_NOT_CONFIGURED)?
         .trim_end_matches('/')
         .to_string();
     let claimed = timed_stage("claim", claim(client, &base, &key)).await?;

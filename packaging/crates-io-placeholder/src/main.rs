@@ -1,11 +1,8 @@
 fn main() {
     eprintln!("This crates.io package is a placeholder for jcode.");
     eprintln!();
-    eprintln!("Install the real jcode with:");
-    eprintln!("  macOS/Linux: curl -fsSL https://jcode.sh/install | bash");
-    eprintln!("  Windows:     irm https://jcode.sh/install.ps1 | iex");
-    eprintln!("  Homebrew:    brew install jcode");
-    eprintln!();
-    eprintln!("Docs: https://jcode.sh/docs");
+    eprintln!("Install the real jcode from this build's release assets:");
+    eprintln!("  macOS/Linux: scripts/install.sh");
+    eprintln!("  Windows:     scripts/install.ps1");
     std::process::exit(1);
 }

@@ -1,14 +1,12 @@
-//! `/support` command: gather diagnostics and open a prefilled support email.
+//! `/support` command: gather diagnostics into one copyable report.
 //!
 //! The diagnostics builder is a pure function over [`SupportDiagnostics`] so it
-//! can be unit-tested without an `App`. The command opens a `mailto:` URL via
-//! the shared detached opener (which honors NO_BROWSER and test suppression)
-//! and always prints the full email text in the TUI as a fallback for
-//! terminals that cannot open mailto links.
+//! can be unit-tested without an `App`. This fork has no support address or
+//! hosted inbox, so the command prints the report instead of opening a
+//! `mailto:` draft.
 
 use super::{App, DisplayMessage};
 
-pub(super) const SUPPORT_EMAIL: &str = "support@jcode.sh";
 pub(super) const SUPPORT_SUBJECT: &str = "jcode support";
 
 /// Everything the support email body needs. Pure data so the body builder is
@@ -57,15 +55,6 @@ pub(super) fn build_support_body(d: &SupportDiagnostics) -> String {
     body
 }
 
-/// Build the `mailto:` URL with subject and body URL-encoded.
-pub(super) fn build_mailto_url(body: &str) -> String {
-    format!(
-        "mailto:{}?subject={}&body={}",
-        SUPPORT_EMAIL,
-        urlencoding::encode(SUPPORT_SUBJECT),
-        urlencoding::encode(body)
-    )
-}
 
 fn build_channel() -> String {
     if std::env::var(jcode_selfdev_types::CLIENT_SELFDEV_ENV).is_ok() {
@@ -162,26 +151,9 @@ pub(super) fn handle_support_command(app: &mut App, trimmed: &str) -> bool {
              Remote account identity is omitted.\n"
         ));
     }
-    let mailto = build_mailto_url(&body);
-    let opened = super::helpers::open_path_or_url_detached(&mailto).is_ok();
-
-    let mut message = String::new();
-    if opened {
-        message.push_str("Opened a support email draft in your mail client.\n\n");
-    } else {
-        message
-            .push_str("Could not open your mail client automatically. Copy the email below.\n\n");
-    }
-    message.push_str(&format!("To: {}\n", SUPPORT_EMAIL));
-    message.push_str(&format!("Subject: {}\n\n", SUPPORT_SUBJECT));
-    message.push_str(&body);
-
+    let message = format!("Subject: {}\n\n{body}", SUPPORT_SUBJECT);
     app.push_display_message(DisplayMessage::system(message).with_title("Support"));
-    app.set_status_notice(if opened {
-        "Support email draft opened"
-    } else {
-        "Support email printed below"
-    });
+    app.set_status_notice("Support report printed below");
     true
 }
 
@@ -258,13 +230,4 @@ mod tests {
         assert!(body.contains("Provider: openai"));
     }
 
-    #[test]
-    fn support_mailto_url_is_correctly_encoded() {
-        let url = build_mailto_url("Describe your issue:\n\nVersion: v1 (abc)");
-        assert!(url.starts_with("mailto:support@jcode.sh?subject=jcode%20support&body="));
-        // Newlines, spaces, colons, and parens must be percent-encoded.
-        assert!(url.contains("Describe%20your%20issue%3A%0A%0AVersion%3A%20v1%20%28abc%29"));
-        assert!(!url.contains(' '));
-        assert!(!url.contains('\n'));
-    }
 }

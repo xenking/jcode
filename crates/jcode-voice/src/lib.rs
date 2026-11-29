@@ -120,7 +120,7 @@ impl fmt::Display for VoiceError {
             Self::NariRejected => f.write_str(
                 "Nari rejected the voice session. Check your key, credits, and settings",
             ),
-            Self::NotConfigured => f.write_str("Sign in to Jcode to use voice transcription"),
+            Self::NotConfigured => f.write_str("Set JCODE_API_BASE and JCODE_API_KEY to use Jcode voice transcription"),
             Self::InvalidAudio => {
                 f.write_str("Audio must be a nonempty mono PCM16 WAV, at most 5 minutes and 10 MiB")
             }
@@ -231,7 +231,10 @@ pub async fn subscription_voice_available() -> bool {
         return false;
     };
     let Ok(client) = client() else { return false };
-    voice_available_with(&client, &subscription_api::configured_api_base(), &key)
+    let Some(base) = subscription_api::configured_api_base() else {
+        return false;
+    };
+    voice_available_with(&client, &base, &key)
         .await
         .unwrap_or(false)
 }
@@ -263,9 +266,10 @@ pub async fn transcribe_wav(wav: Vec<u8>, language: Option<&str>) -> Result<Stri
     let key = subscription_catalog::configured_api_key()
         .filter(|key| !key.trim().is_empty())
         .ok_or(VoiceError::NotConfigured)?;
+    let base = subscription_api::configured_api_base().ok_or(VoiceError::NotConfigured)?;
     transcribe_with(
         &client()?,
-        &subscription_api::configured_api_base(),
+        &base,
         &key,
         wav,
         language,

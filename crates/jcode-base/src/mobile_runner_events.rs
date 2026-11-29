@@ -50,7 +50,7 @@ pub(super) fn spawn() -> Wakeups {
     spawn_with(
         Arc::new(|| {
             let key = crate::subscription_catalog::configured_api_key()?;
-            Some((crate::subscription_api::configured_api_base(), key))
+            Some((crate::subscription_api::configured_api_base()?, key))
         }),
         Duration::from_secs(30),
     )

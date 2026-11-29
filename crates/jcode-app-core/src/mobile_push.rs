@@ -5,7 +5,7 @@
 //! APNs. Sends never block or fail a turn.
 
 use crate::subscription_catalog::{
-    DEFAULT_JCODE_API_BASE, JCODE_API_BASE_ENV, JCODE_API_KEY_ENV, JCODE_ENV_FILE,
+    JCODE_API_BASE_ENV, JCODE_API_KEY_ENV, JCODE_ENV_FILE,
 };
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -564,8 +564,7 @@ pub(crate) fn credentials() -> Option<(String, String)> {
         JCODE_API_BASE_ENV,
         JCODE_ENV_FILE,
     )
-    .filter(|b| !b.trim().is_empty())
-    .unwrap_or_else(|| DEFAULT_JCODE_API_BASE.to_string());
+    .filter(|b| !b.trim().is_empty())?;
     Some((key, base.trim().trim_end_matches('/').to_string()))
 }
 

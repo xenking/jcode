@@ -2742,24 +2742,13 @@ fn jcode_subscription_runtime_has_explicit_display_and_route_identity() {
     let _home = EnvVarGuard::set("HOME", temp.path());
     let _appdata = EnvVarGuard::set("APPDATA", temp.path().join("AppData").join("Roaming"));
     let _env = isolate_openrouter_autodetect_env();
-    let _base = EnvVarGuard::set(
-        "JCODE_OPENROUTER_API_BASE",
-        jcode_base::subscription_catalog::DEFAULT_JCODE_API_BASE,
-    );
-    let _key_name = EnvVarGuard::set(
-        "JCODE_OPENROUTER_API_KEY_NAME",
-        jcode_base::subscription_catalog::JCODE_API_KEY_ENV,
-    );
-    let _env_file = EnvVarGuard::set(
-        "JCODE_OPENROUTER_ENV_FILE",
-        jcode_base::subscription_catalog::JCODE_ENV_FILE,
-    );
-    let _provider_features = EnvVarGuard::set("JCODE_OPENROUTER_PROVIDER_FEATURES", "0");
-    let _transport = EnvVarGuard::set("JCODE_OPENROUTER_TRANSPORT_STATE", "jcode-subscription");
+    let base = "https://gateway.example/v1";
+    let _api_base = EnvVarGuard::set("JCODE_API_BASE", base);
     let _key = EnvVarGuard::set(
         jcode_base::subscription_catalog::JCODE_API_KEY_ENV,
         "jcode_test_subscription_key",
     );
+    jcode_base::subscription_catalog::apply_runtime_env();
 
     let provider = OpenRouterProvider::new().expect("build jcode subscription runtime");
     assert_eq!(provider.runtime_display_name(), "Jcode Subscription");
@@ -2770,9 +2759,44 @@ fn jcode_subscription_runtime_has_explicit_display_and_route_identity() {
         Some((
             "Jcode Subscription".to_string(),
             "jcode-subscription".to_string(),
-            jcode_base::subscription_catalog::DEFAULT_JCODE_API_BASE.to_string(),
+            base.to_string(),
         ))
     );
+    jcode_base::subscription_catalog::clear_runtime_env();
+}
+
+#[test]
+fn self_hosted_api_base_is_the_subscription_runtime() {
+    let _lock = ENV_LOCK.lock();
+    let temp = TempDir::new().expect("create temp home");
+    let jcode_home = temp.path().join("jcode-home");
+    let _jcode_home = EnvVarGuard::set("JCODE_HOME", &jcode_home);
+    let _home = EnvVarGuard::set("HOME", temp.path());
+    let _appdata = EnvVarGuard::set("APPDATA", temp.path().join("AppData").join("Roaming"));
+    let _env = isolate_openrouter_autodetect_env();
+    // Configure the subscription endpoint itself, not the generic
+    // OpenAI-compatible transport variables. A private address keeps the
+    // plain-http form a containerized client uses.
+    let base = "http://10.99.0.7:8787/v1";
+    let _api_base = EnvVarGuard::set("JCODE_API_BASE", base);
+    let _key = EnvVarGuard::set(
+        jcode_base::subscription_catalog::JCODE_API_KEY_ENV,
+        "jcode_test_subscription_key",
+    );
+
+    jcode_base::subscription_catalog::apply_runtime_env();
+    let provider = OpenRouterProvider::new().expect("build self-hosted subscription runtime");
+    
+    assert_eq!(provider.runtime_display_name(), "Jcode Subscription");
+    assert_eq!(
+        provider.direct_openai_compatible_route_parts(),
+        Some((
+            "Jcode Subscription".to_string(),
+            "jcode-subscription".to_string(),
+            base.to_string(),
+        ))
+    );
+    jcode_base::subscription_catalog::clear_runtime_env();
 }
 
 #[test]

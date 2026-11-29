@@ -20,8 +20,6 @@ control plane is currently in early access.
 For self-hosting, run `/remote on`, restart the server, then `/remote pair`.
 ";
 
-const CLOUD_ACCOUNT_URL: &str = "https://jcode.sh/account";
-
 pub(super) fn handle_remote_command(app: &mut App, trimmed: &str) -> bool {
     let Some(parsed) = parse_remote_command(trimmed) else {
         return false;
@@ -53,26 +51,18 @@ fn activate_cloud(app: &mut App) {
             None => "Signed in to your Jcode account.".to_string(),
         }
     } else {
-        "Not signed in yet. The account page will guide you through passwordless sign-in and subscription setup."
+        "Not signed in yet. Run `/login jcode` against your configured JCODE_API_BASE."
             .to_string()
     };
-
-    let opened = super::helpers::open_path_or_url_detached(CLOUD_ACCOUNT_URL).is_ok();
-    let open_line = if opened {
-        "Opened your secure Jcode account page in the browser."
-    } else {
-        "Open your secure Jcode account page:"
-    };
     app.push_display_message(DisplayMessage::system(format!(
-        "**Jcode Cloud early access**\n\n{account_line}\n\n{open_line}\n\n{CLOUD_ACCOUNT_URL}\n\n\
-         The managed-host control plane is not generally available yet. Reference hosts wake on \
-         demand and stop when idle. To use your own machine now, run \
-         `/remote on`, restart the server, then `/remote pair`."
+        "**Jcode Cloud**\n\n{account_line}\n\n\
+         A hosted managed-machine control plane is not part of this build. To use your own \
+         machine, run `/remote on`, restart the server, then `/remote pair`."
     )));
-    app.set_status_notice(if opened {
-        "Jcode Cloud account opened"
+    app.set_status_notice(if signed_in {
+        "Jcode Cloud: use your own machine"
     } else {
-        "Jcode Cloud account link ready"
+        "Jcode Cloud: sign in with /login jcode"
     });
 }
 

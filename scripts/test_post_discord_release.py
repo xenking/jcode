@@ -53,7 +53,7 @@ class DiscordReleaseTests(unittest.TestCase):
         format_notes = lambda body: MODULE.format_message(tag=tag, name='', body=body, url='https://example.org/download')
         msg = format_notes('## Highlights\n- Captions update as you speak.\n- Configure the push-to-talk key.\n\n<!-- marker -->')
         self.assertIn('**What changed**\n- Captions update as you speak.\n- Configure the push-to-talk key.', msg)
-        self.assertIn('curl -fsSL https://jcode.sh/install | bash -s -- --prerelease', msg)
+        self.assertIn("install from this release's assets", msg)
         self.assertTrue(msg.endswith('[Download & release notes](<https://example.org/download>)'))
         self.assertNotIn('marker', msg)
         self.assertNotIn('What changed', format_notes('Older build without highlights.'))

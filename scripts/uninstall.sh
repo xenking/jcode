@@ -181,7 +181,7 @@ esac
 
 info "jcode uninstalled."
 if [ "$PURGE" = false ]; then
-  info "Reinstall with: curl -fsSL https://jcode.sh/install | bash"
+  info "Reinstall by running scripts/install.sh from your jcode checkout."
 else
-  info "All jcode data wiped. Reinstall with: curl -fsSL https://jcode.sh/install | bash"
+  info "All jcode data wiped. Reinstall by running scripts/install.sh from your jcode checkout."
 fi

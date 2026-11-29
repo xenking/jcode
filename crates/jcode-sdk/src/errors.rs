@@ -51,6 +51,8 @@ pub enum ErrorKind {
     CloudAuth,
     /// The account has no Jcode Cloud entitlement or allowance left.
     CloudNotEntitled,
+    /// No account API base is configured. This fork has no hosted default.
+    CloudNotConfigured,
     /// The server's SSH host key did not match any pinned key.
     HostKeyMismatch,
     /// A paired Harness gateway could not be reached or refused this device.
@@ -126,6 +128,7 @@ impl ErrorKind {
             Self::Cancelled => "cancelled",
             Self::CloudAuth => "cloud_auth",
             Self::CloudNotEntitled => "cloud_not_entitled",
+            Self::CloudNotConfigured => "cloud_not_configured",
             Self::HostKeyMismatch => "host_key_mismatch",
             Self::AskNotPending => "ask_not_pending",
             Self::Paired(failure) => failure.code(),
