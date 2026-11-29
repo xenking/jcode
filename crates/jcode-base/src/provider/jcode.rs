@@ -124,6 +124,9 @@ impl Provider for JcodeProvider {
         if crate::subscription_catalog::configured_api_base().is_none() {
             anyhow::bail!(crate::subscription_catalog::CLOUD_NOT_CONFIGURED);
         }
+        if crate::subscription_catalog::models_served() == Some(false) {
+            anyhow::bail!(crate::subscription_catalog::CLOUD_SERVES_NO_MODELS);
+        }
         self.ensure_runtime_mode();
         self.inner.set_model(&Self::runtime_model_spec(model))?;
         if let Ok(mut selected_model) = self.selected_model.write() {

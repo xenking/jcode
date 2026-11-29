@@ -1104,6 +1104,11 @@ impl MultiProvider {
         if !crate::subscription_catalog::apply_runtime_env() {
             anyhow::bail!(crate::subscription_catalog::CLOUD_NOT_CONFIGURED);
         }
+        // A gateway that serves no model routes says so on /me. Name the real
+        // reason instead of failing later at the transport.
+        if crate::subscription_catalog::models_served() == Some(false) {
+            anyhow::bail!(crate::subscription_catalog::CLOUD_SERVES_NO_MODELS);
+        }
         crate::provider::activation::ProviderActivation::jcode_subscription(model).apply_env()?;
 
         // Always construct a fresh environment-derived runtime. Reusing the

@@ -21,6 +21,10 @@ pub const CLOUD_NOT_ENTITLED: &str = "Jcode Cloud requires an active paid Jcode 
 pub const CLOUD_NOT_CONFIGURED: &str =
     "No Jcode API base is configured. Set JCODE_API_BASE to your Jcode server.";
 
+/// Shown when the configured base reports `capabilities.models: false`.
+pub const CLOUD_SERVES_NO_MODELS: &str =
+    "The configured Jcode base does not serve model routes (capabilities.models=false).";
+
 /// Signed out: how to get an account from a shell.
 pub fn cloud_account_required_message() -> String {
     format!("{CLOUD_ACCOUNT_REQUIRED} Run `jcode account login` to sign in or create one against your configured JCODE_API_BASE.")
