@@ -176,6 +176,7 @@ struct TestState {
     swarm_panel_focused: bool,
     pinned_todos_payload: Option<String>,
     justrust_status: Option<crate::tui::justrust_status::StatusRow>,
+    sync_wait_ratio_row: Option<crate::tui::sync_wait_ratio::SyncWaitRow>,
     swarm_panel_full_page: bool,
     palette_rows: Vec<(String, &'static str)>,
     palette_info: std::collections::HashMap<String, crate::tui::CommandSuggestionInfo>,
@@ -191,6 +192,9 @@ impl crate::tui::TuiState for TestState {
     }
     fn justrust_status(&self) -> Option<crate::tui::justrust_status::StatusRow> {
         self.justrust_status.clone()
+    }
+    fn sync_wait_ratio_row(&self) -> Option<&crate::tui::sync_wait_ratio::SyncWaitRow> {
+        self.sync_wait_ratio_row.as_ref()
     }
     fn pinned_todos_payload(&self) -> Option<&str> {
         self.pinned_todos_payload.as_deref()

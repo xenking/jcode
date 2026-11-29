@@ -1,6 +1,6 @@
-use super::turn_execution::process_reserved_message_streaming_mpsc;
 use super::session_control::{SessionControlHandle, queue_soft_interrupt_for_session};
 use super::state::{SessionInterruptQueues, TurnEventChannel};
+use super::turn_execution::process_reserved_message_streaming_mpsc;
 use super::{SessionAgents, SwarmMember};
 use crate::config::SafetyConfig;
 use crate::session::Session;

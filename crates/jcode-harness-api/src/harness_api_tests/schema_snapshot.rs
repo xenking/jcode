@@ -27,19 +27,32 @@ fn todo_state_pending_swarm_await_is_optional_for_older_bridges() {
 fn fifo_snapshot_roundtrips_without_exposing_new_mode_to_legacy_clients() {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "snake_case")]
-    enum LegacyMode { Steer, AfterYield }
+    enum LegacyMode {
+        Steer,
+        AfterYield,
+    }
     #[derive(serde::Deserialize)]
-    struct LegacyPrompt { mode: LegacyMode }
+    struct LegacyPrompt {
+        mode: LegacyMode,
+    }
     let prompt = QueuedPrompt {
-        client_id: "p".into(), content: "hello".into(), images: vec![], attachments: vec![],
-        mode: QueuedPromptMode::Queue, active_skill: None, editing: false,
+        client_id: "p".into(),
+        content: "hello".into(),
+        images: vec![],
+        attachments: vec![],
+        mode: QueuedPromptMode::Queue,
+        active_skill: None,
+        editing: false,
     };
     let wire = serde_json::to_value(prompt.clone()).unwrap();
     assert_eq!(wire["mode"], "after_yield");
     assert_eq!(wire["fifo_queue"], true);
     let legacy: LegacyPrompt = serde_json::from_value(wire.clone()).unwrap();
     assert!(matches!(legacy.mode, LegacyMode::AfterYield));
-    assert_eq!(serde_json::from_value::<QueuedPrompt>(wire).unwrap(), prompt);
+    assert_eq!(
+        serde_json::from_value::<QueuedPrompt>(wire).unwrap(),
+        prompt
+    );
 }
 
 #[test]
@@ -499,7 +512,12 @@ fn transcribe_audio_wire_shape_and_debug_hides_the_recording() {
     ));
     assert!(!format!("{request:?}").contains("UklGRg"));
 
-    let reply = ServerFrame::reply(7, ApiEvent::AudioTranscript { text: "hello".into() });
+    let reply = ServerFrame::reply(
+        7,
+        ApiEvent::AudioTranscript {
+            text: "hello".into(),
+        },
+    );
     assert_eq!(
         serde_json::to_value(&reply).unwrap(),
         serde_json::json!({"v":1,"reply_to":7,"ev":"audio_transcript","text":"hello"})

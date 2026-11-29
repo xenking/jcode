@@ -81,7 +81,9 @@ pub(super) async fn register_fake_deferred_mcp_surface(registry: &Registry) {
     registry
         .register(
             "mcp_call".into(),
-            Arc::new(crate::tool::mcp::McpCallTool::new(manager).with_registry(registry.downgrade())),
+            Arc::new(
+                crate::tool::mcp::McpCallTool::new(manager).with_registry(registry.downgrade()),
+            ),
         )
         .await;
 }
@@ -186,7 +188,9 @@ async fn deferred_mcp_surface_ignores_late_per_tool_registration() {
     let registry = Registry::new(provider.clone()).await;
     register_fake_deferred_mcp_surface(&registry).await;
     let mut agent = Agent::new(provider, registry);
-    agent.tool_lock.set_mcp_mode(crate::config::McpToolsMode::Deferred);
+    agent
+        .tool_lock
+        .set_mcp_mode(crate::config::McpToolsMode::Deferred);
 
     let before: Vec<String> = agent
         .tool_definitions()
@@ -225,7 +229,9 @@ async fn auto_mode_never_changes_the_tool_list_for_late_mcp_tools() {
     let registry = Registry::new(provider.clone()).await;
     register_fake_deferred_mcp_surface(&registry).await;
     let mut agent = Agent::new(provider, registry);
-    agent.tool_lock.set_mcp_mode(crate::config::McpToolsMode::Auto);
+    agent
+        .tool_lock
+        .set_mcp_mode(crate::config::McpToolsMode::Auto);
 
     let before = agent.tool_definitions().await;
     assert!(before.iter().any(|tool| tool.name == "mcp"));
@@ -264,7 +270,9 @@ async fn mcp_tools_registered_after_lock_are_visible_to_agent() {
     let mut agent = Agent::new(provider, registry);
     // The late-registration rebuild (#206) only exists in explicit eager
     // mode; every other mode keeps the tool list fixed for cache stability.
-    agent.tool_lock.set_mcp_mode(crate::config::McpToolsMode::Eager);
+    agent
+        .tool_lock
+        .set_mcp_mode(crate::config::McpToolsMode::Eager);
 
     // First turn locks the snapshot (this is what happens before the async MCP
     // registration spawn completes).
@@ -329,7 +337,9 @@ async fn mcp_late_registration_rebuild_happens_at_most_once() {
     let mut agent = Agent::new(provider, registry);
     // The late-registration rebuild (#206) only exists in explicit eager
     // mode; every other mode keeps the tool list fixed for cache stability.
-    agent.tool_lock.set_mcp_mode(crate::config::McpToolsMode::Eager);
+    agent
+        .tool_lock
+        .set_mcp_mode(crate::config::McpToolsMode::Eager);
 
     // First turn locks the snapshot with no MCP tools yet.
     let _ = agent.tool_definitions().await;
@@ -404,7 +414,9 @@ async fn tool_snapshot_is_stable_without_new_mcp_tools() {
     let mut agent = Agent::new(provider, registry);
     // The late-registration rebuild (#206) only exists in explicit eager
     // mode; every other mode keeps the tool list fixed for cache stability.
-    agent.tool_lock.set_mcp_mode(crate::config::McpToolsMode::Eager);
+    agent
+        .tool_lock
+        .set_mcp_mode(crate::config::McpToolsMode::Eager);
 
     let first = agent.tool_definitions().await;
     // Register a NON-mcp tool after locking — this should NOT trigger a rebuild,

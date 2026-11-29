@@ -347,8 +347,7 @@ impl SessionControlHandle {
                     && existing.attachments == attachments
                     && existing.active_skill == active_skill
                     && existing.system_reminder == system_reminder
-                    && (existing.mode == mode
-                        || existing.mode.is_in_flight()),
+                    && (existing.mode == mode || existing.mode.is_in_flight()),
                 "client_id already belongs to another prompt"
             );
             return Ok(false);
@@ -417,7 +416,8 @@ impl SessionControlHandle {
                         jcode_agent_runtime::QueuedMessageMode::Queue => {
                             crate::protocol::QueuedPromptMode::Queue
                         }
-                        jcode_agent_runtime::QueuedMessageMode::InFlight | jcode_agent_runtime::QueuedMessageMode::InFlightQueue => unreachable!(),
+                        jcode_agent_runtime::QueuedMessageMode::InFlight
+                        | jcode_agent_runtime::QueuedMessageMode::InFlightQueue => unreachable!(),
                     },
                 })
             })
@@ -566,9 +566,7 @@ impl SessionControlHandle {
             .iter()
             .enumerate()
             .filter_map(|(index, item)| {
-                if item.source == SoftInterruptSource::User
-                    && !item.mode.is_in_flight()
-                {
+                if item.source == SoftInterruptSource::User && !item.mode.is_in_flight() {
                     item.client_id.as_ref().map(|id| (index, id.clone()))
                 } else {
                     None
@@ -824,8 +822,7 @@ impl SessionControlHandle {
                     .iter()
                     .filter(|id| {
                         !queue.iter().any(|item| {
-                            item.client_id.as_ref() == Some(*id)
-                                && item.mode.is_in_flight()
+                            item.client_id.as_ref() == Some(*id) && item.mode.is_in_flight()
                         })
                     })
                     .cloned()

@@ -16,8 +16,9 @@ impl CompactionManager {
         if let Some(message) = &mut appended_plan_update {
             self.append_plan_update(session, message);
         }
-        let retained =
-            replay::retained_checkpoint_messages(session.iter_messages_before(self.compacted_count));
+        let retained = replay::retained_checkpoint_messages(
+            session.iter_messages_before(self.compacted_count),
+        );
         let projection = self.project_messages(
             session.provider_messages(),
             supports_image_input,
@@ -69,9 +70,7 @@ impl CompactionManager {
             message.content.clone(),
             Some(crate::session::StoredDisplayRole::System),
         );
-        message.timestamp = session
-            .last_message()
-            .and_then(|stored| stored.timestamp);
+        message.timestamp = session.last_message().and_then(|stored| stored.timestamp);
         self.notify_message_added_with(message);
     }
 
@@ -84,8 +83,9 @@ impl CompactionManager {
         supports_image_input: bool,
         accepts_native: bool,
     ) -> CompactionProjection {
-        let retained =
-            replay::retained_checkpoint_messages(session.iter_messages_before(self.compacted_count));
+        let retained = replay::retained_checkpoint_messages(
+            session.iter_messages_before(self.compacted_count),
+        );
         self.project_messages(all_messages, supports_image_input, accepts_native, retained)
     }
 

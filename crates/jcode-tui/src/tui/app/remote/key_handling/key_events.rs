@@ -987,15 +987,15 @@ pub(super) async fn handle_remote_key_internal(
                         .queued_messages
                         .iter()
                         .any(|message| app_mod::commands::is_poke_message(message));
-                // Esc without a redirect stops daemon-owned continuation too.
+                // Esc without a redirect pauses daemon-owned continuation too.
                 // Send the control before cancellation reaches a turn boundary.
-                remote.runtime_command("poke", vec!["off".into()]).await?;
+                remote.runtime_command("poke", vec!["pause".into()]).await?;
                 let forced = remote.keyboard_cancel("keyboard_escape").await?;
                 if forced {
                     app.set_status_notice("Force stopping...");
                 } else if disabled_auto_poke {
                     app_mod::commands::disable_auto_poke(app);
-                    app.set_status_notice("Interrupting... Auto-poke OFF");
+                    app.set_status_notice("Interrupting... Auto-poke paused");
                 } else {
                     app.set_status_notice("Interrupting...");
                 }

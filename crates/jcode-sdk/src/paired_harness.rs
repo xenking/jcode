@@ -159,9 +159,8 @@ fn local_pair() -> std::io::Result<(LocalStream, LocalStream)> {
     Ok((client, peer))
 }
 
-type Socket = tokio_tungstenite::WebSocketStream<
-    tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
->;
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 fn paired_error(failure: PairedFailure) -> Error {
     let message = match failure {
@@ -188,7 +187,11 @@ async fn dial(
     deadline: Duration,
 ) -> Result<Socket> {
     let uri = request.uri();
-    let host = uri.host().unwrap_or_default().trim_matches(['[', ']']).to_owned();
+    let host = uri
+        .host()
+        .unwrap_or_default()
+        .trim_matches(['[', ']'])
+        .to_owned();
     let secure = uri.scheme_str() == Some("wss");
     let port = uri.port_u16().unwrap_or(if secure { 443 } else { 80 });
     let started = tokio::time::Instant::now();
@@ -205,7 +208,9 @@ async fn dial(
     match tokio::time::timeout(remaining, tokio_tungstenite::connect_async(request)).await {
         Err(_) => Err(paired_error(PairedFailure::TimedOut)),
         Ok(Ok((ws, _))) => Ok(ws),
-        Ok(Err(error)) => Err(paired_error(classify_handshake(error, origin, secure).await)),
+        Ok(Err(error)) => Err(paired_error(
+            classify_handshake(error, origin, secure).await,
+        )),
     }
 }
 
@@ -489,12 +494,17 @@ mod tests {
     }
 
     /// Answer each connection with `reply(request_line_and_headers)`, then close.
-    fn serve(reply: impl Fn(&str) -> String + Send + 'static, connections: usize) -> std::net::SocketAddr {
+    fn serve(
+        reply: impl Fn(&str) -> String + Send + 'static,
+        connections: usize,
+    ) -> std::net::SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         std::thread::spawn(move || {
             for _ in 0..connections {
-                let Ok((mut stream, _)) = listener.accept() else { return };
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
                 let mut buffer = [0; 4096];
                 let n = stream.read(&mut buffer).unwrap_or(0);
                 let request = String::from_utf8_lossy(&buffer[..n]).into_owned();
@@ -550,7 +560,15 @@ mod tests {
     #[test]
     fn revoked_or_unknown_token_is_revoked() {
         for status in ["401 Unauthorized", "403 Forbidden"] {
-            let address = serve(move |_| http(status, "{\"error\":\"Unknown or revoked auth token; re-pair this device\"}"), 1);
+            let address = serve(
+                move |_| {
+                    http(
+                        status,
+                        "{\"error\":\"Unknown or revoked auth token; re-pair this device\"}",
+                    )
+                },
+                1,
+            );
             let (kind, _) = failed_kind(&format!("http://{address}"), Duration::from_secs(5));
             assert_eq!(kind, ErrorKind::Paired(PairedFailure::Revoked), "{status}");
         }
@@ -583,7 +601,10 @@ mod tests {
     fn http_1_0_not_found_is_still_wrong_origin() {
         // Some servers answer HTTP/1.0. The websocket client reports that as a
         // protocol error, not a status, so the health probe must still run.
-        let address = serve(|_| "HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\n\r\n".into(), 2);
+        let address = serve(
+            |_| "HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\n\r\n".into(),
+            2,
+        );
         let (kind, _) = failed_kind(&format!("http://{address}"), Duration::from_secs(5));
         assert_eq!(kind, ErrorKind::Paired(PairedFailure::WrongOrigin));
     }
@@ -608,9 +629,13 @@ mod tests {
     #[test]
     fn failure_messages_carry_no_token() {
         let address = serve(|_| http("401 Unauthorized", "{}"), 1);
-        let error = connect_within(&format!("http://{address}"), &"b".repeat(64), Duration::from_secs(5))
-            .err()
-            .unwrap();
+        let error = connect_within(
+            &format!("http://{address}"),
+            &"b".repeat(64),
+            Duration::from_secs(5),
+        )
+        .err()
+        .unwrap();
         assert!(!error.to_string().contains(&"b".repeat(64)));
     }
 }

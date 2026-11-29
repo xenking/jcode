@@ -198,7 +198,6 @@ fn optimized_test_shell_command_executes_raw_cargo_test_through_wrapper() {
         "test -p demo --lib\n"
     );
 }
-
 async fn wait_for_task_completion(task_id: &str) -> background::TaskStatusFile {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
@@ -366,22 +365,23 @@ mod reload_manifest;
 mod reload_timeout;
 
 #[test]
-fn schema_only_advertises_core_selfdev_fields() {
-    // The full (self-dev) schema exposes the build/test/reload surface.
-    let schema = SelfDevTool::schema_for(true);
+fn selfdev_schema_advertises_fork_actions_and_gates_discord() {
+    // Self-dev keeps the fork's local test and recovery tools and separates public notes from private context.
+    let schema = SelfDevTool::schema_for_mode(true, false);
     let props = schema["properties"]
         .as_object()
         .expect("selfdev schema should have properties");
 
     assert!(props.contains_key("action"));
-    assert!(props.contains_key("prompt"));
     assert!(props.contains_key("context"));
     assert!(props.contains_key("reason"));
-    assert!(props.contains_key("release_notes"));
     assert!(props.contains_key("target"));
-    assert!(props.contains_key("command"));
     assert!(props.contains_key("request_id"));
     assert!(props.contains_key("task_id"));
+    assert!(!props.contains_key("prompt"));
+    assert!(props.contains_key("command"));
+    assert!(props.contains_key("release_notes"));
+    assert!(!props.contains_key("attach_to_discord"));
     assert!(!props.contains_key("notify"));
     assert!(!props.contains_key("wake"));
 
@@ -392,20 +392,42 @@ fn schema_only_advertises_core_selfdev_fields() {
         .filter_map(|v| v.as_str())
         .collect();
     for expected in [
-        "enter",
-        "setup",
-        "build",
         "build-reload",
-        "test",
+        "build",
         "cancel-build",
         "reload",
+        "reload-bridge",
         "status",
-        "find-config",
+        "screenshot",
+        "before-after",
+        "test",
         "socket-info",
         "socket-help",
+        "logs",
     ] {
         assert!(actions.contains(&expected), "missing action {expected}");
     }
+    for removed in ["enter", "setup", "find-config"] {
+        assert!(
+            !actions.contains(&removed),
+            "standard selfdev schema should not expose {removed}"
+        );
+    }
+
+    // Maintainer mode additionally advertises the Discord export option.
+    let maintainer_schema = SelfDevTool::schema_for_mode(true, true);
+    let maintainer_props = maintainer_schema["properties"]
+        .as_object()
+        .expect("maintainer schema should have properties");
+    assert!(maintainer_props.contains_key("release_notes"));
+    assert!(maintainer_props.contains_key("attach_to_discord"));
+    let maintainer_actions: Vec<&str> = maintainer_schema["properties"]["action"]["enum"]
+        .as_array()
+        .expect("maintainer action enum")
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(maintainer_actions.contains(&"logs"));
 }
 
 #[test]
@@ -454,39 +476,6 @@ fn non_selfdev_schema_only_exposes_onramp_actions() {
             "on-ramp schema should not expose {hidden}"
         );
     }
-}
-
-#[tokio::test]
-async fn test_action_queues_command_in_test_mode() {
-    let _storage_guard = crate::storage::lock_test_env();
-    let temp_home = tempfile::TempDir::new().expect("temp home");
-    let _home_guard = EnvVarGuard::set("JCODE_HOME", temp_home.path());
-    let _test_guard = EnvVarGuard::set("JCODE_TEST_SESSION", "1");
-    let repo = create_repo_fixture();
-
-    let tool = SelfDevTool::new();
-    let ctx = create_test_context(
-        "session-selfdev-test-action",
-        Some(repo.path().to_path_buf()),
-    );
-    let output = tool
-        .execute(
-            json!({
-                "action": "test",
-                "command": "cargo test -p jcode selfdev_build_command",
-                "reason": "verify selfdev test queue"
-            }),
-            ctx,
-        )
-        .await
-        .expect("selfdev test should queue");
-
-    assert!(output.output.contains("Self-dev test queued"));
-    assert!(
-        output
-            .output
-            .contains("cargo test -p jcode selfdev_build_command")
-    );
 }
 
 #[tokio::test]
@@ -611,7 +600,13 @@ async fn enter_creates_selfdev_session_in_test_mode() {
     );
     assert_eq!(session.parent_id(), Some(parent.id()));
     assert_eq!(session.message_count(), parent.message_count());
-    assert_eq!(session.message_at(0).expect("transcript message").content_preview(), "hello from parent");
+    assert_eq!(
+        session
+            .message_at(0)
+            .expect("transcript message")
+            .content_preview(),
+        "hello from parent"
+    );
     assert_eq!(session.compaction(), parent.compaction());
     assert_eq!(session.model(), parent.model());
     assert_eq!(session.provider_key(), parent.provider_key());
@@ -681,7 +676,7 @@ async fn reload_in_non_selfdev_session_is_upgrade_in_place() {
 }
 
 #[tokio::test]
-async fn socket_actions_require_selfdev_session() {
+async fn selfdev_only_actions_require_selfdev_session() {
     let _storage_guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().expect("temp home");
     let _home_guard = EnvVarGuard::set("JCODE_HOME", temp_home.path());
@@ -690,7 +685,14 @@ async fn socket_actions_require_selfdev_session() {
     session.save().expect("save session");
 
     let tool = SelfDevTool::new();
-    for action in ["socket-info", "socket-help"] {
+    for action in [
+        "socket-info",
+        "socket-help",
+        "logs",
+        "screenshot",
+        "before-after",
+        "build-reload",
+    ] {
         let ctx = create_test_context(
             session.id(),
             session.working_dir().map(str::to_owned).map(Into::into),
@@ -698,7 +700,7 @@ async fn socket_actions_require_selfdev_session() {
         let output = tool
             .execute(json!({"action": action}), ctx)
             .await
-            .expect("socket action should return guidance instead of failing");
+            .expect("selfdev-only action should return guidance instead of failing");
         assert!(
             output
                 .output

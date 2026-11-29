@@ -207,8 +207,7 @@ impl ClientConnection {
                     &self.client_event_tx,
                     ServerEvent::Error {
                         id,
-                        message: "Desktop state needs a dedicated connection, not a session"
-                            .into(),
+                        message: "Desktop state needs a dedicated connection, not a session".into(),
                         retry_after_secs: None,
                     },
                     "client_lifecycle: desktop state on a session connection",

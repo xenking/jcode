@@ -48,32 +48,31 @@ mod anthropic_org_tests;
 #[cfg(test)]
 mod anthropic_probe_tests;
 #[cfg(test)]
-mod loopback_tests;
-#[cfg(test)]
 mod egress_tests;
+#[cfg(test)]
+mod loopback_tests;
 mod provider_fetch;
 mod redacted_dump;
 pub use redacted_dump::dump_redacted_usage;
+#[cfg(test)]
+mod credit_pool_tests;
 mod remote_accounts;
 mod routing_readings;
 #[cfg(test)]
 mod routing_readings_tests;
 #[cfg(test)]
-mod credit_pool_tests;
-#[cfg(test)]
 pub(crate) use remote_accounts::run_remote_account_test_in_subprocess;
 mod startup_snapshot;
 pub use accessors::*;
 pub use anthropic_banked::AnthropicBankedResets;
-pub use jcode_usage_types::{BankedGrant, BankedGrantStatus};
-pub use anthropic_saved_reset::{
-    PendingSavedClaudeReset, SavedClaudeResetUnavailable, consume_saved_claude_reset,
-    prepare_saved_claude_reset,
-};
 pub use anthropic_reset::{
     AnthropicLimitResetOffer, AnthropicLimitResetOutcome, AnthropicLimitResetUnavailable,
     PendingAnthropicLimitReset, consume_anthropic_limit_reset,
     invalidate_anthropic_usage_reset_state, prepare_anthropic_limit_reset,
+};
+pub use anthropic_saved_reset::{
+    PendingSavedClaudeReset, SavedClaudeResetUnavailable, consume_saved_claude_reset,
+    prepare_saved_claude_reset,
 };
 use api_keys::enqueue_api_key_usage_tasks;
 pub(crate) use cache::hydrate_persisted_account_usage;
@@ -90,6 +89,7 @@ pub use jcode_usage_types::{
     AccountIdentity, CredentialKind, CreditUnit, CreditsReport, CreditsState, OpenAiResetCredits,
     ProviderUsage, ProviderUsageProgress, SpendCap, UsageLimit,
 };
+pub use jcode_usage_types::{BankedGrant, BankedGrantStatus};
 pub use model::*;
 pub use openai_reset::{
     OpenAiUsageResetOutcome, PendingOpenAiUsageReset, consume_openai_usage_reset,
@@ -255,8 +255,8 @@ async fn fetch_anthropic_usage_data_uncached(
         usage_query(account_label.as_deref()),
         &access_token,
     )
-        .send()
-        .await;
+    .send()
+    .await;
 
     let response = match response {
         Ok(response) => response,
@@ -360,9 +360,8 @@ fn structured_limit<'a>(
 
 /// The cached usage sample a successful Anthropic usage response describes.
 fn usage_data_from_response(data: &UsageResponse) -> UsageData {
-    let flat = |window: &Option<model::UsageWindow>| {
-        window.as_ref().and_then(|window| window.utilization)
-    };
+    let flat =
+        |window: &Option<model::UsageWindow>| window.as_ref().and_then(|window| window.utilization);
     let session = structured_limit(data, "session");
     let weekly = structured_limit(data, "weekly_all");
     let mut model_scoped: Vec<ModelScopedUsageWindow> = data

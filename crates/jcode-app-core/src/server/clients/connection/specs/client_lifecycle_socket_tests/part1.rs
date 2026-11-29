@@ -219,7 +219,12 @@ async fn queue_restart(mode: &str) {
             .collect::<Vec<_>>(),
         vec![Some("mutation-c"), Some("mutation-b")]
     );
-    assert!(prompts.iter().all(|p| p.mode == if mode == "queue" { crate::protocol::QueuedPromptMode::Queue } else { crate::protocol::QueuedPromptMode::AfterYield }));
+    assert!(prompts.iter().all(|p| p.mode
+        == if mode == "queue" {
+            crate::protocol::QueuedPromptMode::Queue
+        } else {
+            crate::protocol::QueuedPromptMode::AfterYield
+        }));
     assert_eq!(prompts[0].images[0].1, "image-c");
     assert_eq!(prompts[1].images[0].1, "image-b");
     drop(writer);
@@ -454,47 +459,92 @@ async fn sdk_fifo_crosses_bridge_and_daemon_as_distinct_turns() {
     let daemon_socket = home._runtime.path().join("fifo-sdk-daemon.sock");
     let api_socket = home._runtime.path().join("fifo-sdk-api.sock");
     let server = crate::server::Server::new_with_paths(
-        Arc::new(provider.clone()), daemon_socket.clone(), home._runtime.path().join("fifo-sdk-debug.sock"),
+        Arc::new(provider.clone()),
+        daemon_socket.clone(),
+        home._runtime.path().join("fifo-sdk-debug.sock"),
     );
     let runtime = server.runtime();
-    let daemon = runtime.spawn_main_accept_loop(crate::transport::Listener::bind(&daemon_socket).unwrap());
-    let bridge = tokio::spawn(jcode_harness_api_server::run_bridge(api_socket.clone(), daemon_socket));
+    let daemon =
+        runtime.spawn_main_accept_loop(crate::transport::Listener::bind(&daemon_socket).unwrap());
+    let bridge = tokio::spawn(jcode_harness_api_server::run_bridge(
+        api_socket.clone(),
+        daemon_socket,
+    ));
     tokio::time::timeout(Duration::from_secs(5), async {
-        while !api_socket.exists() { tokio::time::sleep(Duration::from_millis(10)).await; }
-    }).await.unwrap();
+        while !api_socket.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
     let provider2 = provider.clone();
     let home_path = home._home.path().to_string_lossy().into_owned();
     let handle = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {
         let client = jcode_sdk::JcodeClient::connect(jcode_sdk::ConnectOptions {
-            socket_path: Some(api_socket), client_name: "jcode-desktop-fifo-test".into(),
-            request_timeout: Some(Duration::from_secs(5)), ensure_runtime: false, ..Default::default()
-        }).unwrap();
+            socket_path: Some(api_socket),
+            client_name: "jcode-desktop-fifo-test".into(),
+            request_timeout: Some(Duration::from_secs(5)),
+            ensure_runtime: false,
+            ..Default::default()
+        })
+        .unwrap();
         assert!(client.supports("queued_prompt_fifo_v1"));
         let session = client.create_session(Some(home_path)).unwrap();
         let events = client.events(Some(&session.session_id));
-        client.send_message(&session.session_id, "initial", vec![], None).unwrap();
-        handle.block_on(async { tokio::time::timeout(Duration::from_secs(5), provider2.first_started.notified()).await }).unwrap();
+        client
+            .send_message(&session.session_id, "initial", vec![], None)
+            .unwrap();
+        handle
+            .block_on(async {
+                tokio::time::timeout(Duration::from_secs(5), provider2.first_started.notified())
+                    .await
+            })
+            .unwrap();
         for (id, image) in [("fifo-a", "aW1hZ2Ux"), ("fifo-b", "aW1hZ2Uy")] {
-            client.queue_prompt(&session.session_id, jcode_sdk::api::QueuedPrompt {
-                client_id: id.into(), content: id.into(), images: vec![("image/png".into(), image.into())],
-                attachments: vec![], mode: jcode_sdk::api::QueuedPromptMode::Queue,
-                active_skill: None, editing: false,
-            }).unwrap();
+            client
+                .queue_prompt(
+                    &session.session_id,
+                    jcode_sdk::api::QueuedPrompt {
+                        client_id: id.into(),
+                        content: id.into(),
+                        images: vec![("image/png".into(), image.into())],
+                        attachments: vec![],
+                        mode: jcode_sdk::api::QueuedPromptMode::Queue,
+                        active_skill: None,
+                        editing: false,
+                    },
+                )
+                .unwrap();
         }
         let queued = client.get_queued_prompts(&session.session_id).unwrap();
-        assert_eq!(queued.iter().map(|p| p.client_id.as_str()).collect::<Vec<_>>(), ["fifo-a", "fifo-b"]);
-        assert!(queued.iter().all(|p| p.mode == jcode_sdk::api::QueuedPromptMode::Queue));
+        assert_eq!(
+            queued
+                .iter()
+                .map(|p| p.client_id.as_str())
+                .collect::<Vec<_>>(),
+            ["fifo-a", "fifo-b"]
+        );
+        assert!(
+            queued
+                .iter()
+                .all(|p| p.mode == jcode_sdk::api::QueuedPromptMode::Queue)
+        );
         provider2.finish_first.notify_one();
         let mut completed = 0;
         while completed < 3 {
-            match events.next_timeout(Duration::from_secs(10)).expect("turn event timeout") {
+            match events
+                .next_timeout(Duration::from_secs(10))
+                .expect("turn event timeout")
+            {
                 jcode_sdk::ApiEvent::TurnDone { .. } => completed += 1,
                 jcode_sdk::ApiEvent::Error { message, .. } => panic!("turn failed: {message}"),
                 _ => {}
             }
         }
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     let messages = provider.messages.lock().unwrap().clone();
     assert!(messages[1].iter().any(|text| text.contains("fifo-a")));
     assert!(!messages[1].iter().any(|text| text.contains("fifo-b")));
@@ -516,39 +566,75 @@ async fn fifo_queue_starts_distinct_turns_over_socket() {
     let provider = TerminalSocketProvider::default();
     let socket = home._runtime.path().join("fifo.sock");
     let server = crate::server::Server::new_with_paths(
-        Arc::new(provider.clone()), socket.clone(), home._runtime.path().join("fifo-debug.sock"),
+        Arc::new(provider.clone()),
+        socket.clone(),
+        home._runtime.path().join("fifo-debug.sock"),
     );
     let runtime = server.runtime();
     let handle = runtime.spawn_main_accept_loop(crate::transport::Listener::bind(&socket).unwrap());
-    let (reader, mut writer) = crate::transport::Stream::connect(&socket).await.unwrap().into_split();
+    let (reader, mut writer) = crate::transport::Stream::connect(&socket)
+        .await
+        .unwrap()
+        .into_split();
     let mut reader = BufReader::new(reader);
     async fn send(writer: &mut crate::transport::WriteHalf, value: serde_json::Value) {
-        writer.write_all(format!("{value}\n").as_bytes()).await.unwrap();
+        writer
+            .write_all(format!("{value}\n").as_bytes())
+            .await
+            .unwrap();
     }
-    async fn until(reader: &mut BufReader<crate::transport::ReadHalf>, predicate: impl Fn(&ServerEvent) -> bool) {
+    async fn until(
+        reader: &mut BufReader<crate::transport::ReadHalf>,
+        predicate: impl Fn(&ServerEvent) -> bool,
+    ) {
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 let mut line = String::new();
                 assert!(reader.read_line(&mut line).await.unwrap() > 0);
                 let event: ServerEvent = serde_json::from_str(&line).unwrap();
-                if predicate(&event) { break; }
+                if predicate(&event) {
+                    break;
+                }
             }
-        }).await.expect("daemon event timeout");
+        })
+        .await
+        .expect("daemon event timeout");
     }
-    send(&mut writer, json!({"type":"subscribe","id":1,"working_dir":home._home.path()})).await;
+    send(
+        &mut writer,
+        json!({"type":"subscribe","id":1,"working_dir":home._home.path()}),
+    )
+    .await;
     until(&mut reader, |e| matches!(e, ServerEvent::Done { id: 1 })).await;
-    send(&mut writer, json!({"type":"message","id":2,"content":"initial"})).await;
-    tokio::time::timeout(Duration::from_secs(5), provider.first_started.notified()).await.unwrap();
-    for (id, text, image) in [(3, "first fifo", "aW1hZ2Ux"), (4, "second fifo", "aW1hZ2Uy")] {
+    send(
+        &mut writer,
+        json!({"type":"message","id":2,"content":"initial"}),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(5), provider.first_started.notified())
+        .await
+        .unwrap();
+    for (id, text, image) in [
+        (3, "first fifo", "aW1hZ2Ux"),
+        (4, "second fifo", "aW1hZ2Uy"),
+    ] {
         send(&mut writer, json!({"type":"queue_prompt","id":id,"client_id":text,"content":text,"mode":"queue","images":[["image/png",image]]})).await;
-        until(&mut reader, |e| matches!(e, ServerEvent::Ack { id: ack } if *ack == id)).await;
+        until(
+            &mut reader,
+            |e| matches!(e, ServerEvent::Ack { id: ack } if *ack == id),
+        )
+        .await;
     }
     send(&mut writer, json!({"type":"get_queued_prompts","id":5})).await;
     until(&mut reader, |e| matches!(e, ServerEvent::QueuedPrompts { id:5, prompts } if prompts.len() == 2 && prompts.iter().all(|p| p.mode == crate::protocol::QueuedPromptMode::Queue))).await;
     provider.finish_first.notify_one();
     tokio::time::timeout(Duration::from_secs(10), async {
-        while provider.calls.load(Ordering::SeqCst) < 3 { tokio::time::sleep(Duration::from_millis(10)).await; }
-    }).await.expect("FIFO turns did not complete");
+        while provider.calls.load(Ordering::SeqCst) < 3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("FIFO turns did not complete");
     let messages = provider.messages.lock().unwrap().clone();
     assert!(messages[1].iter().any(|text| text.contains("first fifo")));
     assert!(!messages[1].iter().any(|text| text.contains("second fifo")));
@@ -1572,19 +1658,27 @@ async fn api_client_created_session_is_loadable_before_its_first_turn() {
     let provider = TerminalSocketProvider::default();
     let socket = home._runtime.path().join("api-create.sock");
     let server = crate::server::Server::new_with_paths(
-        Arc::new(provider.clone()), socket.clone(), home._runtime.path().join("api-create-debug.sock"),
+        Arc::new(provider.clone()),
+        socket.clone(),
+        home._runtime.path().join("api-create-debug.sock"),
     );
     let runtime = server.runtime();
     let handle = runtime.spawn_main_accept_loop(crate::transport::Listener::bind(&socket).unwrap());
     let mut created = Vec::new();
     for (id, client_name) in [(1, Some("jcode-desktop-test/1")), (2, None)] {
-        let (reader, mut writer) = crate::transport::Stream::connect(&socket).await.unwrap().into_split();
+        let (reader, mut writer) = crate::transport::Stream::connect(&socket)
+            .await
+            .unwrap()
+            .into_split();
         let mut reader = BufReader::new(reader);
         let mut request = json!({"type":"subscribe","id":id,"working_dir":home._home.path()});
         if let Some(name) = client_name {
             request["client_name"] = json!(name);
         }
-        writer.write_all(format!("{request}\n").as_bytes()).await.unwrap();
+        writer
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .unwrap();
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 let mut line = String::new();
@@ -1596,9 +1690,23 @@ async fn api_client_created_session_is_loadable_before_its_first_turn() {
         }).await.expect("subscribe did not complete");
         created.push((client_name, writer, reader));
     }
-    let ids: Vec<String> = server.handles.sessions.snapshot().await.keys().cloned().collect();
-    let persisted: Vec<bool> = ids.iter().map(|id| crate::session::session_path(id).unwrap().exists()).collect();
-    assert_eq!(persisted.iter().filter(|exists| **exists).count(), 1, "exactly the API client's session is saved: {persisted:?}");
+    let ids: Vec<String> = server
+        .handles
+        .sessions
+        .snapshot()
+        .await
+        .keys()
+        .cloned()
+        .collect();
+    let persisted: Vec<bool> = ids
+        .iter()
+        .map(|id| crate::session::session_path(id).unwrap().exists())
+        .collect();
+    assert_eq!(
+        persisted.iter().filter(|exists| **exists).count(),
+        1,
+        "exactly the API client's session is saved: {persisted:?}"
+    );
     drop(created);
     runtime.shutdown().await;
     handle.await.unwrap();

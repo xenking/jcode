@@ -500,6 +500,7 @@ mod diagnostic_tests {
             expanded_images_version: 0,
             latex_rendering: crate::config::LatexRenderingMode::Image,
             show_link_urls: false,
+            last_response_age_label: None,
         };
         let full_key = FullPrepCacheKey {
             width: 40,
@@ -519,6 +520,7 @@ mod diagnostic_tests {
             expanded_images_version: 0,
             latex_rendering: crate::config::LatexRenderingMode::Image,
             show_link_urls: false,
+            last_response_age_label: None,
         };
         let entry = BodyCacheEntry {
             key: body_key,

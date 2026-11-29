@@ -420,12 +420,8 @@ pub(crate) fn calculate_placements_anchored(
         // directly above or below when there are any (the render path truncates
         // when there are not, so the widget never disappears).
         let (row_start, row_end, target_y, content_top) = {
-            let needed = calculate_widget_height(
-                prev.kind,
-                data,
-                kept_width,
-                messages_area.height,
-            ) as usize;
+            let needed =
+                calculate_widget_height(prev.kind, data, kept_width, messages_area.height) as usize;
             if needed > height {
                 let extra = needed - height;
                 let limit = widths.len().min(messages_area.height as usize);

@@ -210,14 +210,15 @@ pub fn persisted_background_tasks_note(session_id: &str) -> String {
             .map(|session| session_status_is_finished(&session.status()))
             .unwrap_or(true)
     };
-    let pending_awaits: Vec<_> = crate::await_members_state::pending_await_members_for_session(session_id)
-        .into_iter()
-        .filter(|state| !state.background)
-        .filter(|state| {
-            state.requested_ids.is_empty()
-                || !state.requested_ids.iter().all(|id| member_finished(id))
-        })
-        .collect();
+    let pending_awaits: Vec<_> =
+        crate::await_members_state::pending_await_members_for_session(session_id)
+            .into_iter()
+            .filter(|state| !state.background)
+            .filter(|state| {
+                state.requested_ids.is_empty()
+                    || !state.requested_ids.iter().all(|id| member_finished(id))
+            })
+            .collect();
     if !pending_awaits.is_empty() {
         let await_list = pending_awaits
             .iter()
@@ -391,8 +392,11 @@ impl SelfDevTool {
         crate::logging::info("Reload context saved successfully");
 
         // Signal the server via in-process channel (replaces filesystem-based rebuild-signal)
-        let request_id =
-            crate::reload_state::send_reload_signal(hash.clone(), Some(session_id.to_string()), true);
+        let request_id = crate::reload_state::send_reload_signal(
+            hash.clone(),
+            Some(session_id.to_string()),
+            true,
+        );
         crate::logging::info(&format!(
             "selfdev reload: request={} session_id={} hash={} execution_mode={:?}",
             request_id, session_id, hash, execution_mode
@@ -451,15 +455,20 @@ impl SelfDevTool {
                             ack.hash,
                             crate::server_endpoint::socket_path().display(),
                             detail.unwrap_or_else(|| "unknown reload failure".to_string()),
-                            crate::reload_state::reload_state_summary(std::time::Duration::from_secs(60))
+                            crate::reload_state::reload_state_summary(
+                                std::time::Duration::from_secs(60)
+                            )
                         ))
                     }
-                    crate::reload_state::ReloadWaitStatus::Unknown { reason } => Err(anyhow::anyhow!(
-                        "Reload {} has unknown serving generation: {}",
-                        request_id,
-                        reason
-                    )),
-                    crate::reload_state::ReloadWaitStatus::Idle | crate::reload_state::ReloadWaitStatus::Waiting { .. } => {
+                    crate::reload_state::ReloadWaitStatus::Unknown { reason } => {
+                        Err(anyhow::anyhow!(
+                            "Reload {} has unknown serving generation: {}",
+                            request_id,
+                            reason
+                        ))
+                    }
+                    crate::reload_state::ReloadWaitStatus::Idle
+                    | crate::reload_state::ReloadWaitStatus::Waiting { .. } => {
                         let _ = build::rollback_pending_activation_for_session(session_id);
                         Err(anyhow::anyhow!(
                             "Reload was acknowledged for build {}, but readiness could not be confirmed within {}s.",

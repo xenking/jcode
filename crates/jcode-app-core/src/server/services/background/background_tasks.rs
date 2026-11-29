@@ -77,9 +77,12 @@ async fn emit_external_wake(
 pub(super) fn schedule_detached_completion_replay(session_id: &str) {
     let session_id = session_id.to_owned();
     tokio::spawn(async move {
-        crate::background::global()
-            .replay_detached_completions_for(&session_id)
-            .await;
+        let manager = crate::background::global();
+        manager.replay_detached_completions_for(&session_id).await;
+        for completed in manager.take_reload_pending_completions(&session_id).await {
+            crate::bus::Bus::global()
+                .publish(crate::bus::BusEvent::BackgroundTaskCompleted(completed));
+        }
     });
 }
 
@@ -687,9 +690,9 @@ fn update_active_todo_tool(
     true
 }
 
-use super::swarm_todo_projection::{cap_chars, compact_todo_items, todo_runtime_projection};
 #[cfg(test)]
 use super::swarm_todo_projection::SWARM_TODO_ITEMS_CAP;
+use super::swarm_todo_projection::{cap_chars, compact_todo_items, todo_runtime_projection};
 
 const SWARM_TOOL_INTENTS_CAP: usize = 3;
 const SWARM_TOOL_INTENT_CAP: usize = 120;

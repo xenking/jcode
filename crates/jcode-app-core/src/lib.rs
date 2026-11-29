@@ -22,17 +22,18 @@
 // Foundational layer: re-export every `jcode-base` module so `crate::<module>`
 // paths resolve here exactly as they did before the split.
 pub use jcode_base::*;
+pub use jcode_serverless as serverless;
 
 // Upper layer (server / tool / agent and supporting leaves).
 pub mod advisor;
-#[cfg(test)]
-mod test_tokens;
 pub mod agent;
 pub mod ambient;
 mod ambient_directives;
 mod ambient_paths;
 pub mod ambient_runner;
 pub mod ambient_scheduler;
+pub mod ambient_session;
+pub mod ambient_tools;
 pub(crate) mod attachment;
 pub(crate) mod await_members_state;
 pub mod build;
@@ -42,19 +43,19 @@ pub mod channel;
 mod comm_format;
 mod cpu_time;
 mod durable_state;
-pub mod server_client;
-pub mod ambient_session;
-pub(crate) mod serde_coerce;
-pub mod ambient_tools;
+mod human_duration;
+pub mod incoming_message;
+mod provider_identity;
+pub(crate) mod recovery_gate;
 pub mod reload_state;
 mod reload_target;
 mod reload_trace;
 pub(crate) mod rollout_journal;
-pub(crate) mod recovery_gate;
+pub(crate) mod serde_coerce;
+pub mod server_client;
 pub mod server_endpoint;
-mod human_duration;
-pub mod incoming_message;
-mod provider_identity;
+#[cfg(test)]
+mod test_tokens;
 pub use jcode_base::external_auth;
 pub mod agents_status;
 pub mod mission;

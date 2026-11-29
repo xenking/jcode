@@ -55,8 +55,11 @@ impl Agent {
         else {
             return;
         };
-        self.tool_lock
-            .restore(&saved.tools, scope.native_deferred, saved.mcp_late_register_resolved);
+        self.tool_lock.restore(
+            &saved.tools,
+            scope.native_deferred,
+            saved.mcp_late_register_resolved,
+        );
         self.sent_tool_surface = Some(saved);
     }
 

@@ -135,7 +135,10 @@ async fn drain<R: tokio::io::AsyncRead + Unpin>(reader: Option<R>, into: Arc<Mut
 /// Ask the command (and its process group) to finish, then force it. Whatever
 /// it left running in the group is killed too, so nothing keeps the output
 /// pipes open after the transcript was taken.
-async fn interrupt(child: &mut tokio::process::Child, pid: Option<u32>) -> std::process::ExitStatus {
+async fn interrupt(
+    child: &mut tokio::process::Child,
+    pid: Option<u32>,
+) -> std::process::ExitStatus {
     signal_group(pid, Signal::Interrupt);
     let status = match timeout(INTERRUPT_GRACE, child.wait()).await {
         Ok(Ok(status)) => status,

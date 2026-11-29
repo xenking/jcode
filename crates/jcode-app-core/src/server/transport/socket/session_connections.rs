@@ -190,7 +190,7 @@ pub(super) async fn forward_voice_activity(
     .await;
     ServerEvent::Done { id }
 }
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -206,6 +206,25 @@ fn connected_user_ids(
         .collect()
 }
 
+fn connected_user_dirs(
+    user_ids: &[String],
+    members: &HashMap<String, SwarmMember>,
+) -> BTreeMap<String, String> {
+    user_ids
+        .iter()
+        .filter_map(|id| {
+            let dir = members
+                .get(id)?
+                .working_dir
+                .as_ref()?
+                .to_string_lossy()
+                .trim()
+                .to_string();
+            (!dir.is_empty()).then(|| (id.clone(), dir))
+        })
+        .collect()
+}
+
 /// Snapshot connections without taking any agent lock, including during a turn.
 /// Bare loaded agents and headless swarm workers do not imply an open user client.
 pub(super) fn connection_presence_pong(
@@ -215,7 +234,7 @@ pub(super) fn connection_presence_pong(
 ) -> ServerEvent {
     // Presence is optional. A liveness probe must not wait behind attachment
     // or recovery, and must not report an empty snapshot when none was taken.
-    let user_connected_session_ids = (|| {
+    let (user_connected_session_ids, user_connected_session_dirs) = (|| {
         let connected = connections
             .try_read()
             .ok()?
@@ -223,8 +242,11 @@ pub(super) fn connection_presence_pong(
             .map(|info| info.session_id.clone())
             .collect::<Vec<_>>();
         let members = members.try_read().ok()?;
-        Some(connected_user_ids(connected, &members))
-    })();
+        let ids = connected_user_ids(connected, &members);
+        let dirs = connected_user_dirs(&ids, &members);
+        Some((Some(ids), (!dirs.is_empty()).then_some(dirs)))
+    })()
+    .unwrap_or_default();
     ServerEvent::Pong {
         id,
         native_ssh_protocol: Some(1),
@@ -239,6 +261,7 @@ pub(super) fn connection_presence_pong(
             "queued_prompt_batch_interrupt_v1".into(),
             "queued_prompt_mutations_v1".into(),
             "queued_prompt_editing".into(),
+            "queued_model_switch_v1".into(),
             "queued_prompt_active_skill".into(),
             jcode_session_types::FILE_ATTACHMENTS_CAPABILITY.into(),
             "bounded_history_v1".into(),
@@ -254,6 +277,7 @@ pub(super) fn connection_presence_pong(
             crate::protocol::DESKTOP_STATE_CAPABILITY.into(),
         ],
         user_connected_session_ids,
+        user_connected_session_dirs,
         daemon_identity: jcode_build_support::runtime_generation::serving_identity(
             jcode_build_meta::git_hash(),
         )
@@ -310,6 +334,31 @@ mod tests {
             panic!("expected pong");
         };
         assert!(capabilities.iter().any(|cap| cap == "desktop_state_v1"));
+    }
+
+    #[test]
+    fn connected_user_dirs_reports_live_working_dirs_for_connected_users_only() {
+        let mut user_member = member("idle-user", false);
+        user_member.working_dir = Some(std::path::PathBuf::from("/workspace/jcode-desktop"));
+        let mut headless_member = member("headless", true);
+        headless_member.working_dir = Some(std::path::PathBuf::from("/workspace/headless"));
+        let members = HashMap::from([
+            ("idle-user".into(), user_member),
+            ("headless".into(), headless_member),
+            ("no-dir".into(), member("no-dir", false)),
+        ]);
+        let ids = connected_user_ids(
+            ["idle-user", "headless", "no-dir"].map(str::to_string),
+            &members,
+        );
+        assert_eq!(ids, vec!["idle-user", "no-dir"]);
+        assert_eq!(
+            connected_user_dirs(&ids, &members),
+            BTreeMap::from([(
+                "idle-user".to_string(),
+                "/workspace/jcode-desktop".to_string()
+            )])
+        );
     }
 
     #[test]

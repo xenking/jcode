@@ -434,7 +434,10 @@ pub(in super::super) fn handle_session_command(app: &mut App, trimmed: &str) -> 
                 app.rewind_undo_snapshot = Some(LocalRewindUndoSnapshot {
                     messages: app.session.cloned_messages(),
                     provider_session_id: app.provider_session_id.clone(),
-                    session_provider_session_id: app.session.provider_session_id().map(str::to_owned),
+                    session_provider_session_id: app
+                        .session
+                        .provider_session_id()
+                        .map(str::to_owned),
                     visible_message_count: visible_count,
                 });
                 app.session.truncate_messages(targets[n - 1] + 1);

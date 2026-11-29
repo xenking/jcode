@@ -40,10 +40,7 @@ fn url_for_model(model: Option<&str>) -> Result<String, VoiceError> {
     {
         return Err(VoiceError::InvalidModel);
     }
-    Ok(URL.replace(
-        &format!("model_id={MODEL}"),
-        &format!("model_id={model}"),
-    ))
+    Ok(URL.replace(&format!("model_id={MODEL}"), &format!("model_id={model}")))
 }
 const RATE: usize = 16_000;
 const SEGMENT_SAMPLES: usize = 20 * RATE;
@@ -176,7 +173,10 @@ impl ElevenLabsSession {
         loop {
             if stopping && pending_commits == 0 {
                 let _ = timeout(TIMEOUT, sink.close()).await;
-                return Ok(super::soniox::Segment { text: transcript.committed, more });
+                return Ok(super::soniox::Segment {
+                    text: transcript.committed,
+                    more,
+                });
             }
             tokio::select! {
                 _ = tokio::time::sleep_until(deadline) => return Err(VoiceError::Timeout),

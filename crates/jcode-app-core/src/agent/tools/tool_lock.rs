@@ -172,9 +172,11 @@ impl ToolLock {
     pub(in crate::agent) fn seed_announced_from_transcript<'a>(
         &mut self,
         len: usize,
+        current: &[ToolDefinition],
         messages_from: impl FnOnce(usize) -> std::slice::Iter<'a, StoredMessage>,
     ) {
         let start = self.announced_mcp_scanned.min(len);
+        let mut saw_truncated_announcement = false;
         for message in messages_from(start) {
             for block in &message.content {
                 match block {
@@ -191,12 +193,22 @@ impl ToolLock {
                                 .filter(|name| name.starts_with("mcp__"))
                             {
                                 self.announced_mcp.insert(name.to_string());
+                            } else if line.starts_with("... and ") {
+                                saw_truncated_announcement = true;
                             }
                         }
                     }
                     _ => {}
                 }
             }
+        }
+        if start == 0 && saw_truncated_announcement {
+            self.announced_mcp.extend(
+                current
+                    .iter()
+                    .filter(|tool| tool.name.starts_with("mcp__"))
+                    .map(|tool| tool.name.clone()),
+            );
         }
         self.announced_mcp_scanned = len;
     }

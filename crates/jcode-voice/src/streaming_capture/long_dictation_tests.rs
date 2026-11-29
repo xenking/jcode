@@ -37,7 +37,10 @@ async fn fake_server(limit: usize, how: Limit) -> Fake {
 /// provider had gone away for good.
 async fn fake_server_for(limit: usize, how: Limit, max_sessions: usize) -> Fake {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/transcribe-websocket", listener.local_addr().unwrap());
+    let url = format!(
+        "ws://{}/transcribe-websocket",
+        listener.local_addr().unwrap()
+    );
     let sessions = Arc::new(AtomicUsize::new(0));
     let acked = Arc::new(AtomicUsize::new(0));
     let models = Arc::new(Mutex::new(Vec::new()));
@@ -63,7 +66,8 @@ async fn fake_server_for(limit: usize, how: Limit, max_sessions: usize) -> Fake 
                     match message {
                         Message::Binary(bytes) => {
                             let index = i16::from_le_bytes([bytes[0], bytes[1]]);
-                            let token = json!({"tokens":[{"text":format!("w{index} "),"is_final":true}]});
+                            let token =
+                                json!({"tokens":[{"text":format!("w{index} "),"is_final":true}]});
                             ws.send(Message::Text(token.to_string())).await.unwrap();
                             received += 1;
                             if received == limit {
@@ -72,7 +76,8 @@ async fn fake_server_for(limit: usize, how: Limit, max_sessions: usize) -> Fake 
                                         let _ = ws.close(None).await;
                                     }
                                     Limit::ErrorFrame => {
-                                        let frame = json!({"error_code":408,"error_message":"limit"});
+                                        let frame =
+                                            json!({"error_code":408,"error_message":"limit"});
                                         let _ = ws.send(Message::Text(frame.to_string())).await;
                                         let _ = ws.close(None).await;
                                     }
@@ -84,7 +89,9 @@ async fn fake_server_for(limit: usize, how: Limit, max_sessions: usize) -> Fake 
                         }
                         Message::Text(text) if text.is_empty() => {
                             let _ = ws
-                                .send(Message::Text(json!({"tokens":[],"finished":true}).to_string()))
+                                .send(Message::Text(
+                                    json!({"tokens":[],"finished":true}).to_string(),
+                                ))
                                 .await;
                         }
                         _ => {}
@@ -93,7 +100,12 @@ async fn fake_server_for(limit: usize, how: Limit, max_sessions: usize) -> Fake 
             });
         }
     });
-    Fake { url, sessions, acked, models }
+    Fake {
+        url,
+        sessions,
+        acked,
+        models,
+    }
 }
 
 /// Feeds `chunks` chunks, one per server acknowledgement, then stops. The wait
@@ -147,7 +159,10 @@ fn feeding_capture(
 }
 
 fn expected(chunks: usize) -> String {
-    (0..chunks).map(|i| format!("w{i}")).collect::<Vec<_>>().join(" ")
+    (0..chunks)
+        .map(|i| format!("w{i}"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 struct Outcome {
@@ -235,7 +250,11 @@ async fn three_minutes_survive_a_ninety_second_session_limit() {
     let fake = fake_server(225, Limit::Close).await;
     let outcome = dictate(&fake, CHUNKS_3_MIN, 225).await;
     assert_eq!(outcome.text, Ok(expected(CHUNKS_3_MIN)));
-    assert_eq!(outcome.last_live, expected(CHUNKS_3_MIN), "live preview joins up too");
+    assert_eq!(
+        outcome.last_live,
+        expected(CHUNKS_3_MIN),
+        "live preview joins up too"
+    );
     assert!(outcome.interrupted.is_empty(), "renewal is silent");
 }
 
@@ -373,7 +392,10 @@ async fn a_finished_buffer_is_transcribed_through_the_selected_provider() {
 
     // Only one provider session ever opens, so the cut is a failure.
     let one = fake_server_for(2, Limit::ErrorFrame, 1).await;
-    let plan = crate::StreamingPlan { url: Some(one.url.clone()), ..plan };
+    let plan = crate::StreamingPlan {
+        url: Some(one.url.clone()),
+        ..plan
+    };
     let error = transcribe_buffered(&plan, &pcm, &Arc::new(AtomicBool::new(false)))
         .await
         .unwrap_err();

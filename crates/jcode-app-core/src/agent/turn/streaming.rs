@@ -26,6 +26,7 @@ pub(super) fn send_stream_keepalive_mpsc(event_tx: &UnbatchedSender) {
         capabilities: Vec::new(),
         user_connected_session_ids: None,
         daemon_identity: None,
+        user_connected_session_dirs: None,
     });
 }
 

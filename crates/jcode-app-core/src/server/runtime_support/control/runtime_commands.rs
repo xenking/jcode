@@ -115,9 +115,10 @@ pub(super) async fn execute(
             } else {
                 agent.mode_command(&args.join(" "))?
             };
-            let pinned = Agent::read_session(agent, |session| {
-                json!({"pinned_skill": session.pinned_skill(), "pinned_skills": session.pinned_skill_names()})
-            });
+            let pinned = Agent::read_session(
+                agent,
+                |session| json!({"pinned_skill": session.pinned_skill(), "pinned_skills": session.pinned_skill_names()}),
+            );
             return Ok((
                 pinned,
                 if args.first().is_some_and(|arg| arg == "toggle") {

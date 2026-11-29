@@ -27,8 +27,6 @@ mod client_comm_swarms;
 mod client_disconnect_cleanup;
 #[path = "server/clients/connection/client_lifecycle.rs"]
 mod client_lifecycle;
-#[path = "server/clients/connection/desktop_state_stream.rs"]
-mod desktop_state_stream;
 #[path = "server/clients/connection/client_lifecycle_logging.rs"]
 mod client_lifecycle_logging;
 #[path = "server/clients/requests/client_lightweight_control.rs"]
@@ -39,6 +37,8 @@ mod client_session;
 mod client_state;
 #[path = "server/services/background/cold_agent_wake.rs"]
 mod cold_agent_wake;
+#[path = "server/clients/connection/desktop_state_stream.rs"]
+mod desktop_state_stream;
 #[path = "server/catalog/providers/model_refresh.rs"]
 mod model_refresh;
 #[path = "server/execution/spawn/premium_spawn.rs"]

@@ -12,9 +12,9 @@
 //! falls back to a fresh load. Entries are taken once and expire, so memory is
 //! bounded and a stale copy is never served later.
 
+use super::Session;
 use super::prewarm_store as store;
 use super::storage_paths::session_path;
-use super::Session;
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -207,7 +207,10 @@ mod tests {
         assert!(store::probe::is_ready("session_prewarm_hit"));
         let loaded = Session::load_for_resume("session_prewarm_hit").unwrap();
         assert_eq!(first_text(&loaded), "hello");
-        assert!(store::take("session_prewarm_hit").is_none(), "taken exactly once");
+        assert!(
+            store::take("session_prewarm_hit").is_none(),
+            "taken exactly once"
+        );
     }
 
     #[test]

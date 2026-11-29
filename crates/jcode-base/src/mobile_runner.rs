@@ -953,7 +953,10 @@ mod tests {
         assert!(session.system_prompt().is_none());
         assert!(session.compaction().is_none());
         assert_eq!(session.message_count(), 5);
-        assert_eq!(session.message_at(1).expect("transcript message").role, Role::Assistant);
+        assert_eq!(
+            session.message_at(1).expect("transcript message").role,
+            Role::Assistant
+        );
         for message in session.iter_messages() {
             assert!(
                 message

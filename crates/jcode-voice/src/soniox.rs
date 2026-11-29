@@ -294,8 +294,7 @@ impl SonioxSession {
 }
 
 fn session_config(model: Option<&str>) -> Value {
-    let mut config =
-        session_config_with(SONIOX_LANGUAGE_HINTS, &super::nari::recognition_terms());
+    let mut config = session_config_with(SONIOX_LANGUAGE_HINTS, &super::nari::recognition_terms());
     if let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) {
         config["model"] = json!(model);
     }
@@ -762,7 +761,10 @@ mod tests {
     #[test]
     fn live_session_config_sends_builtin_terms_and_hints() {
         let config = session_config(None);
-        assert_eq!(session_config(Some("stt-rt-chosen"))["model"], "stt-rt-chosen");
+        assert_eq!(
+            session_config(Some("stt-rt-chosen"))["model"],
+            "stt-rt-chosen"
+        );
         assert_eq!(session_config(Some("  "))["model"], SONIOX_MODEL);
         let terms = config["context"]["terms"]
             .as_array()

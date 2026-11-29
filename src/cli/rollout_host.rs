@@ -1253,7 +1253,9 @@ mod tests {
         let (_dir, mut host, _) = checkout_fixture();
         host.layout.shaders = Shaders::Runtime;
         host.developer_dir = "/Library/Developer/CommandLineTools".into();
-        let script = host.worktree(Repo::Desktop).join("scripts/package-macos.sh");
+        let script = host
+            .worktree(Repo::Desktop)
+            .join("scripts/package-macos.sh");
         std::fs::write(&script, "#!/bin/sh\n: ${DESKTOP_CARGO_FEATURES:-}\n").unwrap();
         let command = host.desktop_package_command().unwrap();
         assert_eq!(

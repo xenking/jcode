@@ -471,10 +471,7 @@ impl App {
             && let Some(ref mut picker) = self.inline_interactive_state
         {
             if subagent_model {
-                Self::configure_subagent_model_picker(
-                    picker,
-                    self.session.subagent_model(),
-                );
+                Self::configure_subagent_model_picker(picker, self.session.subagent_model());
             }
             picker.preview = preview;
             picker.filter = filter;

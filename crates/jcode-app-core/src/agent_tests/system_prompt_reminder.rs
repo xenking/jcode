@@ -264,16 +264,11 @@ async fn remote_skill_activation_persists_system_entry_before_user_prompt() {
                 && content_text(&message.content).contains("Be concise.")
         })
         .expect("skill reminder persisted");
-    assert!(
-        persisted
-            .iter_messages()
-            .skip(reminder + 1)
-            .any(|message| {
-                matches!(message.role, Role::User)
-                    && message.display_role.is_none()
-                    && content_text(&message.content) == "fix this please"
-            })
-    );
+    assert!(persisted.iter_messages().skip(reminder + 1).any(|message| {
+        matches!(message.role, Role::User)
+            && message.display_role.is_none()
+            && content_text(&message.content) == "fix this please"
+    }));
 }
 
 #[derive(Clone, Default)]

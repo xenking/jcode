@@ -92,7 +92,11 @@ impl SourceHasher {
         self.0.finish()
     }
 
-    fn extend(&mut self, messages: std::slice::Iter<'_, crate::session::StoredMessage>, start: usize) -> bool {
+    fn extend(
+        &mut self,
+        messages: std::slice::Iter<'_, crate::session::StoredMessage>,
+        start: usize,
+    ) -> bool {
         // Wire prose is bounded. Do not hash megabytes of invisible text just
         // to avoid converting a cheap bounded prefix. Admission inspects lengths
         // before any payload work, including external-image marker scans.
@@ -228,8 +232,10 @@ impl PrefixCache {
                     message.hash(&mut wire);
                 }
                 let fingerprint = wire.finish();
-                let cacheable =
-                    source.extend(session.iter_messages_from(progress.uploaded), progress.uploaded);
+                let cacheable = source.extend(
+                    session.iter_messages_from(progress.uploaded),
+                    progress.uploaded,
+                );
                 self.remember(session, cacheable.then_some(source), wire);
                 return (messages, fingerprint);
             }

@@ -44,8 +44,9 @@ pub use jcode_base::config::DictationBackend;
 pub mod speech;
 pub mod timing;
 pub use nari::{
-    NARI_MODEL, NARI_PCM_CHUNK_SAMPLES, NARI_USD_PER_AUDIO_HOUR, NariEvent, NariSession, correct_transcript,
-    estimated_transcription_usd, nari_api_key, nari_pcm_channel, recognition_prompt,
+    NARI_MODEL, NARI_PCM_CHUNK_SAMPLES, NARI_USD_PER_AUDIO_HOUR, NariEvent, NariSession,
+    correct_transcript, estimated_transcription_usd, nari_api_key, nari_pcm_channel,
+    recognition_prompt,
 };
 pub use soniox::{
     SONIOX_MODEL, SONIOX_PCM_CHUNK_SAMPLES, SONIOX_URL, SonioxEvent, SonioxSession, soniox_api_key,

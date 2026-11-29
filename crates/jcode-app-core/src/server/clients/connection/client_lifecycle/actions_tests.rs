@@ -203,8 +203,14 @@ fn clone_split_session_uses_persisted_session_state() {
         "fork should inherit the transcript plus one fork notice"
     );
     assert_eq!(
-        child.message_at(0).expect("transcript message").content_preview(),
-        parent.message_at(0).expect("transcript message").content_preview()
+        child
+            .message_at(0)
+            .expect("transcript message")
+            .content_preview(),
+        parent
+            .message_at(0)
+            .expect("transcript message")
+            .content_preview()
     );
     let fork_notice = child.last_message().expect("fork notice message");
     assert_eq!(
@@ -354,8 +360,14 @@ async fn split_busy_session_uses_persisted_state_without_waiting_for_agent() {
     let child = split_response(&mut rx, 18);
     assert_eq!(child.message_count(), parent.message_count() + 1);
     assert_eq!(
-        child.message_at(0).expect("transcript message").content_preview(),
-        parent.message_at(0).expect("transcript message").content_preview()
+        child
+            .message_at(0)
+            .expect("transcript message")
+            .content_preview(),
+        parent
+            .message_at(0)
+            .expect("transcript message")
+            .content_preview()
     );
     assert!(
         !child

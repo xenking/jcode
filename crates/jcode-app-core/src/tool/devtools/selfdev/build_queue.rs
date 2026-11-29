@@ -174,7 +174,6 @@ export -f cargo
 {command}"#
         )
     }
-
     async fn append_output_line(file: &mut tokio::fs::File, line: impl AsRef<str>) {
         let _ = file.write_all(line.as_ref().as_bytes()).await;
         let _ = file.write_all(b"\n").await;
@@ -407,6 +406,17 @@ export -f cargo
         Ok(result)
     }
 
+    fn read_output_tail(path: Option<&str>, max_lines: usize) -> Option<String> {
+        let path = path?;
+        let text = std::fs::read_to_string(path).ok()?;
+        let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        if lines.is_empty() {
+            return None;
+        }
+        let start = lines.len().saturating_sub(max_lines);
+        Some(lines[start..].join("\n"))
+    }
+
     async fn follow_existing_build(
         request_id: String,
         original_request_id: String,
@@ -629,9 +639,7 @@ impl SelfDevTool {
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
             .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "`selfdev build` requires a non-empty `reason` so other queued agents can see why the build is needed."
-                )
+                anyhow::anyhow!("`selfdev build` requires a non-empty `reason` so other queued agents can see why the build is needed.")
             })?;
         let release_notes = release_notes
             .map(|notes| notes.trim().to_owned())
@@ -664,7 +672,7 @@ impl SelfDevTool {
                 repo_dir: repo_dir.display().to_string(),
                 repo_scope: requested_source.repo_scope.clone(),
                 worktree_scope: requested_source.worktree_scope.clone(),
-                release_notes: Some(release_notes),
+                release_notes: Some(release_notes.clone()),
                 command: command.display.clone(),
                 requested_at: Utc::now().to_rfc3339(),
                 started_at: None,
@@ -849,8 +857,18 @@ impl SelfDevTool {
         // Queue the build. Disable per-task notify/wake delivery: this action
         // waits inline for completion, so a separate completion notification
         // would be redundant noise.
+        let build_reason = reason
+            .or_else(|| context.clone())
+            .or_else(|| Some("selfdev build-reload".to_string()));
         let build_output = self
-            .do_build(reason, release_notes, target, Some(false), Some(false), ctx)
+            .do_build(
+                build_reason,
+                release_notes,
+                target,
+                Some(false),
+                Some(false),
+                ctx,
+            )
             .await?;
 
         let metadata = build_output.metadata.clone().unwrap_or_else(|| json!({}));
@@ -937,10 +955,20 @@ impl SelfDevTool {
                     BuildRequestState::Completed => "completed",
                 })
                 .unwrap_or("unknown");
-            return Ok(ToolOutput::new(format!(
-                "Build did not complete successfully (state: {state_label}), so the automatic reload was skipped.\n\nReason: {detail}\n\nInspect the build with `selfdev status` or the build output, fix the issue, and retry."
-            ))
-            .with_metadata(json!({
+            let output_tail = BuildRunner::read_output_tail(
+                build_request
+                    .as_ref()
+                    .and_then(|request| request.output_file.as_deref())
+                    .or_else(|| metadata.get("output_file").and_then(|value| value.as_str())),
+                25,
+            );
+            let mut message = format!(
+                "Build did not complete successfully (state: {state_label}), so the automatic reload was skipped.\n\nReason: {detail}"
+            );
+            if let Some(tail) = output_tail {
+                message.push_str(&format!("\n\nLast build output:\n```text\n{tail}\n```"));
+            }
+            return Ok(ToolOutput::new(message).with_metadata(json!({
                 "phase": "build",
                 "build_finished": true,
                 "build_succeeded": false,
@@ -1106,7 +1134,6 @@ impl SelfDevTool {
             "command": shell_command.display,
         })))
     }
-
     pub(super) async fn do_cancel_build(
         &self,
         request_id: Option<String>,

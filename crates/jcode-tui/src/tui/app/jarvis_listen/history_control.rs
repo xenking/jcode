@@ -45,7 +45,6 @@ impl HistoryControl {
         }
     }
 
-
     fn stop(&mut self) {
         if let Some((mut child, _)) = self.player.take() {
             if let Err(err) = child.kill()

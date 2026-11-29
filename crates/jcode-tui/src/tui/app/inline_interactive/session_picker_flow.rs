@@ -11,6 +11,7 @@ impl App {
         let mut picker = SessionPicker::loading();
         picker.opened_from(current_dir, super::super::commands::active_session_id(self));
         picker.apply_resume_project_scope_default();
+        picker.activate_search();
         self.session_picker_overlay = Some(RefCell::new(picker));
         self.session_picker_mode = SessionPickerMode::Resume;
         self.set_status_notice("Loading sessions...");
@@ -131,6 +132,7 @@ impl App {
                     super::super::commands::active_session_id(self),
                 );
                 picker.apply_resume_project_scope_default();
+                picker.activate_search();
                 self.session_picker_overlay = Some(RefCell::new(picker));
                 self.set_status_notice("Sessions loaded");
                 true
@@ -179,9 +181,9 @@ impl App {
         match recv_result {
             Ok(session_picker::SessionListUpdate::CloudUnavailable(warning)) => {
                 if picker_active && let Some(picker) = self.session_picker_overlay.as_ref() {
-                    let _ = picker
-                        .borrow_mut()
-                        .apply_session_list_update(session_picker::SessionListUpdate::CloudUnavailable(warning));
+                    let _ = picker.borrow_mut().apply_session_list_update(
+                        session_picker::SessionListUpdate::CloudUnavailable(warning),
+                    );
                     return true;
                 }
                 false

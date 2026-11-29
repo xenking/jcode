@@ -13,6 +13,8 @@ use crate::ambient::{
     CycleStatus, ScheduleTarget, ScheduledItem,
 };
 use crate::ambient_scheduler::{AdaptiveScheduler, AmbientSchedulerConfig};
+use crate::ambient_session;
+use crate::ambient_tools;
 use crate::config::config;
 use crate::logging;
 use crate::memory::MemoryManager;
@@ -21,8 +23,6 @@ use crate::provider::Provider;
 use crate::safety::SafetySystem;
 use crate::session::Session;
 use crate::tool;
-use crate::ambient_session;
-use crate::ambient_tools;
 use chrono::Utc;
 use jcode_agent_runtime::{SoftInterruptMessage, SoftInterruptQueue, SoftInterruptSource};
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -159,7 +159,11 @@ impl LoginPicker {
     }
 
     pub fn debug_memory_profile(&self) -> serde_json::Value {
-        let items_estimate_bytes: usize = self.items.iter().map(LoginPickerItem::estimated_bytes).sum();
+        let items_estimate_bytes: usize = self
+            .items
+            .iter()
+            .map(LoginPickerItem::estimated_bytes)
+            .sum();
         let filtered_estimate_bytes = self.filtered.capacity() * std::mem::size_of::<usize>();
         let filter_bytes = self.filter.capacity();
         let title_bytes = self.title.capacity();

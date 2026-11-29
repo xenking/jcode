@@ -968,7 +968,9 @@ mod public_acceptance_tests {
         let mut probe = BufReader::new(probe);
         let mut probe_line = String::new();
         probe.read_line(&mut probe_line).await.unwrap();
-        write_json_line(probe.get_mut(), &json!({"type":"pong","id":0})).await.unwrap();
+        write_json_line(probe.get_mut(), &json!({"type":"pong","id":0}))
+            .await
+            .unwrap();
         let mut line = String::new();
         reader.read_line(&mut line).await.unwrap();
         assert_eq!(
@@ -1057,7 +1059,12 @@ mod public_acceptance_tests {
             let mut probe = BufReader::new(probe);
             let mut probe_line = String::new();
             probe.read_line(&mut probe_line).await.unwrap();
-            write_json_line(probe.get_mut(), &json!({"type":"pong","id":0,"capabilities":["runtime_commands"]})).await.unwrap();
+            write_json_line(
+                probe.get_mut(),
+                &json!({"type":"pong","id":0,"capabilities":["runtime_commands"]}),
+            )
+            .await
+            .unwrap();
             let (read, mut write) = stream.into_split();
             let mut lines = BufReader::new(read).lines();
             let mut attached_state_id = None;

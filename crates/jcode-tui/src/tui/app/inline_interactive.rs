@@ -405,9 +405,7 @@ pub(crate) enum AgentModelsPickerView {
     Models(crate::tui::AgentModelTarget),
 }
 
-fn agent_models_picker_view(
-    picker: &InlineInteractiveState,
-) -> Option<AgentModelsPickerView> {
+fn agent_models_picker_view(picker: &InlineInteractiveState) -> Option<AgentModelsPickerView> {
     if picker.kind != PickerKind::Model {
         return None;
     }

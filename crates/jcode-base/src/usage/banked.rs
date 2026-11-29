@@ -51,7 +51,10 @@ pub fn anthropic_resets_line(banked: &jcode_usage_types::AnthropicBankedResets) 
     {
         line.push_str(&format!(" · not usable now ({reason}"));
         if let Some(until) = banked.cooldown_until.as_deref() {
-            line.push_str(&format!(", ready in {}", super::format_reset_compact(until)));
+            line.push_str(&format!(
+                ", ready in {}",
+                super::format_reset_compact(until)
+            ));
         }
         line.push(')');
     }

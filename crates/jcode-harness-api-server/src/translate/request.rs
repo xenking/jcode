@@ -795,7 +795,11 @@ impl BridgeState {
                         parent_session_id: None,
                         agent_label: None,
                         swarm_status: None,
-                        working_dir: self.session_dirs.get(&session_id).cloned(),
+                        working_dir: self
+                            .session_dirs
+                            .get(&session_id)
+                            .or_else(|| self.user_connected_session_dirs.get(&session_id))
+                            .cloned(),
                         title: metadata
                             .get(&session_id)
                             .and_then(PersistedSessionMetadata::display_title),

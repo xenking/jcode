@@ -400,7 +400,6 @@ async fn resolve_assignment_target_for_task(
 
 #[expect(
     clippy::too_many_arguments,
-
     reason = "role assignment coordinates sessions, swarm membership, coordinators, and event history"
 )]
 pub(super) async fn handle_comm_assign_role(

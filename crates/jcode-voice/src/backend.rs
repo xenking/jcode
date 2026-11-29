@@ -108,8 +108,8 @@ pub fn plan_streaming(
     dictation: &jcode_base::config::DictationConfig,
     key_for: impl Fn(StreamingBackend) -> Option<String>,
 ) -> Result<StreamingPlan, super::VoiceError> {
-    use jcode_base::config::DictationBackend as B;
     use super::VoiceError;
+    use jcode_base::config::DictationBackend as B;
     let url = Some(dictation.base_url.trim().to_owned()).filter(|u| !u.is_empty());
     let model = Some(dictation.model.trim().to_owned()).filter(|m| !m.is_empty());
     let (backend, key, auto) = match dictation.backend {
@@ -252,8 +252,7 @@ mod tests {
                 let cfg = parsed(&format!(
                     "[dictation]\nbackend = \"{slug}\"\nmodel = \" chosen-model \"\nbase_url = \"ws://127.0.0.1:1/x\"\n"
                 ));
-                let plan =
-                    plan_streaming(&cfg, |b| Some(format!("key-for-{}", b.name()))).unwrap();
+                let plan = plan_streaming(&cfg, |b| Some(format!("key-for-{}", b.name()))).unwrap();
                 assert_eq!(plan.backend, want, "{slug}");
                 assert_eq!(plan.key, format!("key-for-{}", want.name()));
                 assert_eq!(plan.model.as_deref(), Some("chosen-model"));
@@ -283,13 +282,33 @@ mod tests {
         #[test]
         fn selected_backend_without_a_key_fails_instead_of_switching() {
             for (slug, own, other, err) in [
-                ("nari", StreamingBackend::Nari, StreamingBackend::Soniox, VoiceError::NariNotConfigured),
-                ("soniox", StreamingBackend::Soniox, StreamingBackend::Nari, VoiceError::SonioxNotConfigured),
-                ("elevenlabs", StreamingBackend::ElevenLabs, StreamingBackend::Soniox, VoiceError::ElevenLabsNotConfigured),
+                (
+                    "nari",
+                    StreamingBackend::Nari,
+                    StreamingBackend::Soniox,
+                    VoiceError::NariNotConfigured,
+                ),
+                (
+                    "soniox",
+                    StreamingBackend::Soniox,
+                    StreamingBackend::Nari,
+                    VoiceError::SonioxNotConfigured,
+                ),
+                (
+                    "elevenlabs",
+                    StreamingBackend::ElevenLabs,
+                    StreamingBackend::Soniox,
+                    VoiceError::ElevenLabsNotConfigured,
+                ),
             ] {
                 let cfg = parsed(&format!("[dictation]\nbackend = \"{slug}\"\n"));
                 let result = plan_streaming(&cfg, |b| (b == other).then(|| "other-key".to_owned()));
-                assert_eq!(result, Err(err), "{slug} must not fall back to {}", other.name());
+                assert_eq!(
+                    result,
+                    Err(err),
+                    "{slug} must not fall back to {}",
+                    other.name()
+                );
                 assert!(plan_streaming(&cfg, |b| (b == own).then(|| "k".to_owned())).is_ok());
             }
         }
@@ -300,16 +319,26 @@ mod tests {
             assert_eq!(cfg.backend, B::Auto);
             let both = plan_streaming(&cfg, |b| Some(b.name().to_owned())).unwrap();
             assert_eq!((both.backend, both.auto), (StreamingBackend::Nari, true));
-            let soniox_only =
-                plan_streaming(&cfg, |b| (b == StreamingBackend::Soniox).then(|| "k".to_owned()))
-                    .unwrap();
-            assert_eq!((soniox_only.backend, soniox_only.auto), (StreamingBackend::Soniox, true));
-            assert_eq!(plan_streaming(&cfg, |_| None), Err(VoiceError::NariNotConfigured));
+            let soniox_only = plan_streaming(&cfg, |b| {
+                (b == StreamingBackend::Soniox).then(|| "k".to_owned())
+            })
+            .unwrap();
+            assert_eq!(
+                (soniox_only.backend, soniox_only.auto),
+                (StreamingBackend::Soniox, true)
+            );
+            assert_eq!(
+                plan_streaming(&cfg, |_| None),
+                Err(VoiceError::NariNotConfigured)
+            );
         }
 
         #[test]
         fn non_streaming_backends_name_themselves() {
-            for (slug, name) in [("subscription", "Jcode subscription"), ("command", "external command")] {
+            for (slug, name) in [
+                ("subscription", "Jcode subscription"),
+                ("command", "external command"),
+            ] {
                 let cfg = parsed(&format!("[dictation]\nbackend = \"{slug}\"\n"));
                 assert_eq!(
                     plan_streaming(&cfg, |_| Some("k".into())),
@@ -335,7 +364,10 @@ mod tests {
                 route(&format!("[dictation]\n{command}backend = \"command\"\n")),
                 TriggerRoute::Command
             );
-            assert_eq!(route(&format!("[dictation]\n{command}")), TriggerRoute::Command);
+            assert_eq!(
+                route(&format!("[dictation]\n{command}")),
+                TriggerRoute::Command
+            );
             assert_eq!(route("[dictation]\n"), TriggerRoute::Streaming);
         }
     }

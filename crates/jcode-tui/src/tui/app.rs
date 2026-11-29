@@ -952,6 +952,8 @@ pub struct App {
     context_revision: u64,
     // Track last streaming activity for "stale" detection
     last_stream_activity: Option<Instant>,
+    // Wall-clock time when the last assistant response was completed/pushed
+    last_response_at: Option<std::time::SystemTime>,
     // When the user last pressed a key, mouse-scrolled, or pasted.
     //
     // Distinct from `last_stream_activity`, which tracks *provider* output: a
@@ -1505,6 +1507,8 @@ pub struct App {
     background_task_rows: Vec<crate::tui::BackgroundTaskRow>,
     /// Asynchronous, bounded queries of justrust's public live-status API.
     justrust_status: crate::tui::justrust_status::Poller,
+    /// Tracks synchronous tool waiting vs thinking/editing time for the session.
+    sync_wait_ratio: crate::tui::sync_wait_ratio::Tracker,
     last_side_panel_refresh: Option<Instant>,
     // Most recently persisted focus target for dictation routing.
     last_client_focus_recorded_at: Option<Instant>,
@@ -1706,6 +1710,7 @@ pub struct App {
     interleave_images: Vec<(String, String)>,
     // Message sent as soft interrupt but not yet injected (shown in queue preview until injected)
     pending_soft_interrupts: Vec<String>,
+    pending_soft_interrupt_images: Vec<(String, Vec<(String, String)>)>,
     // Authoritative daemon-owned queue, displayed alongside legacy pending follow-ups.
     server_queued_prompts: Vec<crate::protocol::QueuedPrompt>,
     // Daemon queued prompt loaded into the composer for in-place editing.

@@ -146,7 +146,8 @@ impl Agent {
             .filter(|pending| {
                 // An unanswered ask must be presented again, never answered by
                 // a synthetic interruption result.
-                !jcode_session_types::is_ask_tool(&pending.name) && !crate::tool::inflight::is_tool_in_flight(&pending.id)
+                !jcode_session_types::is_ask_tool(&pending.name)
+                    && !crate::tool::inflight::is_tool_in_flight(&pending.id)
             })
             .collect();
         if !pending.is_empty() {
@@ -248,7 +249,10 @@ impl Agent {
             crate::running_tool_registry::register(self.session.id(), &tool.id, &tool.name);
         let started = Instant::now();
         let sole_rollout_wait = tool.name == crate::tool::rollout_wait::NAME
-            && self.session.message_at(tool.message_index).expect("transcript message")
+            && self
+                .session
+                .message_at(tool.message_index)
+                .expect("transcript message")
                 .content
                 .iter()
                 .filter(|block| matches!(block, ContentBlock::ToolUse { .. }))

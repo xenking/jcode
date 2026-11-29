@@ -120,7 +120,9 @@ impl ClientConnection {
             Request::Subscribe {
                 target_session_id: Some(target),
                 ..
-            } => crate::session::session_exists(target),
+            } => {
+                crate::session::session_exists(target) || crate::session::has_reload_handoff(target)
+            }
             _ => false,
         };
         let provider = if resumes_persisted_session {

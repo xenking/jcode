@@ -70,6 +70,7 @@ mod presence;
 pub mod prewarm;
 mod prewarm_store;
 mod prompt_inputs;
+mod reload_handoff;
 mod render;
 mod storage_paths;
 #[cfg(any(test, feature = "test-support"))]
@@ -102,6 +103,9 @@ pub use render::{
 };
 pub use storage_paths::session_journal_path_from_snapshot;
 pub(crate) mod resume_cache;
+pub use reload_handoff::{
+    has_reload_handoff, prune_expired_reload_handoffs, remove_reload_handoff, save_reload_handoff,
+};
 use storage_paths::estimate_json_bytes;
 #[cfg(test)]
 pub(crate) use storage_paths::session_path_in_dir;

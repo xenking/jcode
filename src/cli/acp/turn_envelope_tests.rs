@@ -42,11 +42,8 @@ async fn reader_unwraps_terminal_events_before_request_waiters() {
     let mut json = serde_json::to_string(&event).unwrap();
     json.push('\n');
     peer_writer.write_all(json.as_bytes()).await.unwrap();
-    tokio::time::timeout(
-        std::time::Duration::from_secs(1),
-        session.wait_for_done(42),
-    )
-    .await
-    .expect("wrapped Done must terminate request waiter")
-    .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(1), session.wait_for_done(42))
+        .await
+        .expect("wrapped Done must terminate request waiter")
+        .unwrap();
 }

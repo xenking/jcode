@@ -30,12 +30,12 @@ pub mod rollout;
 pub mod rollout_host;
 #[cfg(unix)]
 mod rollout_owner;
+pub mod routing;
 pub mod selfdev;
 pub mod ssh;
 #[cfg(unix)]
 pub mod ssh_transport;
 pub mod startup;
-pub mod routing;
 pub mod telemetry;
 pub mod terminal;
 #[cfg(test)]

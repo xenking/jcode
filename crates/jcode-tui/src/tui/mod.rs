@@ -4,6 +4,7 @@ mod cross_swarm_dm;
 pub mod jarvis;
 pub mod justrust_status;
 pub(crate) mod screen_context;
+pub mod sync_wait_ratio;
 
 #[derive(Clone)]
 pub struct ContextSnapshot {
@@ -42,9 +43,9 @@ mod composer_grammar;
 mod copy_badge_state;
 mod core;
 mod idle_donut;
-mod time_labels;
 mod picker_overlay;
 mod redraw_reason;
+mod time_labels;
 pub(crate) use idle_donut::{REDRAW_DEEP_IDLE_AFTER, idle_donut_active};
 mod effort_labels;
 pub(crate) mod fuzzy;
@@ -76,10 +77,9 @@ mod redraw_schedule;
 mod secondary_render;
 #[allow(unused_imports)]
 pub(crate) use redraw_schedule::{
-    REDRAW_DEEP_IDLE, REDRAW_IDLE, REDRAW_PASSIVE_LIVENESS,
-    REDRAW_REMOTE_STARTUP, REDRAW_STATIC_STREAM, REDRAW_SWARM_SPINNER,
-    current_full_frame_redraw_reason, periodic_redraw_required,
-    periodic_redraw_required_excluding_idle_animation, redraw_interval,
+    REDRAW_DEEP_IDLE, REDRAW_IDLE, REDRAW_PASSIVE_LIVENESS, REDRAW_REMOTE_STARTUP,
+    REDRAW_STATIC_STREAM, REDRAW_SWARM_SPINNER, current_full_frame_redraw_reason,
+    periodic_redraw_required, periodic_redraw_required_excluding_idle_animation, redraw_interval,
     redraw_interval_with_policy,
 };
 mod remote_diff;
@@ -253,6 +253,10 @@ pub trait TuiState {
     fn justrust_status(&self) -> Option<justrust_status::StatusRow> {
         None
     }
+    /// Synchronous wait-to-think/edit warning displayed below the pinned todo band when high.
+    fn sync_wait_ratio_row(&self) -> Option<&sync_wait_ratio::SyncWaitRow> {
+        None
+    }
     /// Running and recently completed background tasks for the session.
     fn background_task_rows(&self) -> &[BackgroundTaskRow] {
         &[]
@@ -407,6 +411,10 @@ pub trait TuiState {
     /// Progress of a currently-running batch tool call.
     fn batch_progress(&self) -> Option<crate::bus::BatchProgress>;
     fn time_since_activity(&self) -> Option<Duration>;
+    /// Time elapsed since the last assistant response was completed, if any.
+    fn time_since_last_response(&self) -> Option<Duration> {
+        None
+    }
     /// Whether the client terminal currently has focus. Decorative animations and
     /// periodic idle redraws pause while unfocused so backgrounded windows/tabs do
     /// not burn CPU. Defaults to true for state impls that do not track focus.

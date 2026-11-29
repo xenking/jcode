@@ -51,6 +51,11 @@ pub use jcode_session_types::SessionImageRef;
 pub use jcode_session_types::desktop_state::{
     DESKTOP_STATE_CAPABILITY, DesktopStateChange, DesktopStateEntry, DesktopStateRejection,
 };
+pub use jcode_session_types::routing::{
+    ROUTING_CAPABILITY, RoutingAccountView, RoutingApiKeyView, RoutingBudgetView,
+    RoutingGateChoice, RoutingGateOption, RoutingIntentAction, RoutingKeyView, RoutingView,
+    RoutingWindowView,
+};
 pub use jcode_session_types::{
     AskAnswer, AskOption, AskQuestion, AskResponse, CONTEXT_BREAKDOWN_CAPABILITY,
     ContextActionForecast, ContextActionMeasurement, ContextActionSavings, ContextActionStatus,
@@ -64,11 +69,6 @@ pub use jcode_session_types::{
 };
 pub use jcode_session_types::{
     CodemodeCall, CodemodeCallStatus, CodemodeDirection, CodemodeStatus, CodemodeSummary,
-};
-pub use jcode_session_types::routing::{
-    ROUTING_CAPABILITY, RoutingAccountView, RoutingApiKeyView, RoutingBudgetView,
-    RoutingGateChoice, RoutingGateOption, RoutingIntentAction, RoutingKeyView, RoutingView,
-    RoutingWindowView,
 };
 pub use jcode_session_types::{SIDE_QUESTIONS_CAPABILITY, SideQuestionTopic};
 pub use jcode_side_panel_types::{

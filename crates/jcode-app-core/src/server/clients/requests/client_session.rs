@@ -49,7 +49,8 @@ pub(super) fn restored_session_was_interrupted(
     let last = last_turn_message_for_recovery(agent.iter_messages());
     let last_is_reload_interrupted = last.is_some_and(message_has_reload_interruption);
     let pending_turn = last.is_some_and(|message| {
-        message.role == crate::message::Role::User || last_message_has_pending_tool(message)
+        (message.role == crate::message::Role::User && !message.has_context_display_role())
+            || last_message_has_pending_tool(message)
     });
     let closed_pending_turn_during_reload =
         matches!(previous_status, crate::session::SessionStatus::Closed)

@@ -31,4 +31,7 @@ pub use jcode_build_support::{
     ChannelAdvance, advance_update_channels, install_verified_binary_at_version,
     selfdev_hold_reason, verify_binary_built_from,
 };
-pub use jcode_build_support::{dispatch_linux_prerelease, linux_prerelease_candidate};
+pub use jcode_build_support::{
+    LinuxReleaseStatus, dispatch_linux_prerelease, linux_prerelease_candidate,
+    linux_release_status_path, read_linux_release_status,
+};

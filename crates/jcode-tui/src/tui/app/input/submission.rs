@@ -468,7 +468,8 @@ impl App {
             Err(error) => {
                 crate::logging::warn(&format!(
                     "Failed to persist pending session save for {}: {}",
-                    self.session.id(), error
+                    self.session.id(),
+                    error
                 ));
             }
         }

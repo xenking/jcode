@@ -75,8 +75,8 @@ impl Agent {
         if self.tool_lock.mcp_eager() || self.native_deferred_mcp() {
             return;
         }
-        self.seed_announced_mcp_tools_from_transcript();
         let current = self.build_filtered_tool_definitions_raw().await;
+        self.seed_announced_mcp_tools_from_transcript(&current);
         let fresh: Vec<ToolDefinition> = current
             .into_iter()
             .filter(|tool| {
@@ -424,11 +424,12 @@ impl Agent {
     /// loaded by a tool reference (`mcp connect` / `mcp search` results carry
     /// their schemas) and tools named in earlier announcements (which matters
     /// after a session restore, when the in-memory set starts empty).
-    pub(super) fn seed_announced_mcp_tools_from_transcript(&mut self) {
-        self.tool_lock
-            .seed_announced_from_transcript(self.session.message_count(), |start| {
-                self.session.iter_messages_from(start)
-            });
+    pub(super) fn seed_announced_mcp_tools_from_transcript(&mut self, current: &[ToolDefinition]) {
+        self.tool_lock.seed_announced_from_transcript(
+            self.session.message_count(),
+            current,
+            |start| self.session.iter_messages_from(start),
+        );
     }
 
     /// Mark skills named in earlier announcements as announced, so a

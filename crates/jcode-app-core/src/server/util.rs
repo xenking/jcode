@@ -65,7 +65,6 @@ pub(crate) async fn get_shared_mcp_pool(
         .clone()
 }
 
-
 pub(crate) use crate::reload_target::{running_server_binary, server_has_newer_binary};
 pub use jcode_build_support::runtime_generation::selection::MANAGED_CLOUD_LIVE_RELOAD_MARKER;
 #[cfg(test)]
@@ -89,7 +88,6 @@ fn strip_deleted_suffix(path: PathBuf) -> PathBuf {
     }
     path
 }
-
 
 /// Follow channel symlinks in a launch path to the file it points at now.
 #[cfg(test)]
@@ -235,7 +233,6 @@ mod swarm_identity_tests {
         assert_eq!(default_swarm_id_for_session("  "), None);
     }
 }
-
 
 /// Server identity for multi-server support
 #[derive(Debug, Clone)]

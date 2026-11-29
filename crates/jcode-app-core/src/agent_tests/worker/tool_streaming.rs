@@ -268,15 +268,11 @@ async fn keyed_tool_streaming_emits_each_name_before_args_and_executes_once() {
     }
     assert_eq!(executions, ["a", "b"]);
     for id in ["a", "b"] {
-        assert!(
-            agent
-                .session
-                .iter_messages()
-                .flat_map(|m| &m.content)
-                .any(|block| matches!(block,
+        assert!(agent.session.iter_messages().flat_map(|m| &m.content).any(
+            |block| matches!(block,
             ContentBlock::ToolUse { id: actual, thought_signature: Some(signature), .. }
-                if actual == id && signature == &format!("signature-{id}")))
-        );
+                if actual == id && signature == &format!("signature-{id}"))
+        ));
     }
 }
 

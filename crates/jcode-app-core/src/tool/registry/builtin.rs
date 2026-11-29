@@ -133,7 +133,12 @@ impl Registry {
                 "calendar",
                 calendar::CalendarTool::new,
             );
-            Self::insert_tool_timed(&mut m, &mut timings, "schedule", crate::ambient_tools::ScheduleTool::new);
+            Self::insert_tool_timed(
+                &mut m,
+                &mut timings,
+                "schedule",
+                crate::ambient_tools::ScheduleTool::new,
+            );
             Self::insert_tool_timed(&mut m, &mut timings, "desktop", desktop::DesktopTool::new);
             Self::insert_tool_timed(&mut m, &mut timings, "selfdev", selfdev::SelfDevTool::new);
             Self::insert_tool_timed(
@@ -289,14 +294,16 @@ impl Registry {
             .await;
         self.register(
             "mcp_search".to_string(),
-            Arc::new(mcp::McpSearchTool::new(Arc::clone(&mcp_manager)).with_registry(self.downgrade()))
-                as Arc<dyn Tool>,
+            Arc::new(
+                mcp::McpSearchTool::new(Arc::clone(&mcp_manager)).with_registry(self.downgrade()),
+            ) as Arc<dyn Tool>,
         )
         .await;
         self.register(
             "mcp_call".to_string(),
-            Arc::new(mcp::McpCallTool::new(Arc::clone(&mcp_manager)).with_registry(self.downgrade()))
-                as Arc<dyn Tool>,
+            Arc::new(
+                mcp::McpCallTool::new(Arc::clone(&mcp_manager)).with_registry(self.downgrade()),
+            ) as Arc<dyn Tool>,
         )
         .await;
 

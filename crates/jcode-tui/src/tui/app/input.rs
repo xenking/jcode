@@ -1411,10 +1411,7 @@ mod submission;
 impl App {
     /// Remove reasoning display messages at the given (pre-removal) indices.
     /// Returns how many were removed.
-    fn remove_reasoning_trace_messages(
-        &mut self,
-        indices: impl Iterator<Item = usize>,
-    ) -> usize {
+    fn remove_reasoning_trace_messages(&mut self, indices: impl Iterator<Item = usize>) -> usize {
         let mut sorted: Vec<usize> = indices.collect();
         sorted.sort_unstable();
         let mut removed = 0usize;

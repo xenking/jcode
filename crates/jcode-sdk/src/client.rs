@@ -15,9 +15,8 @@ use crate::launch::{LaunchOptions, LaunchedInstance, ensure_runtime, launch_inst
 use crate::ssh::{SshConnectOptions, SshProcess, SshTransport};
 use jcode_harness_api::{
     API_VERSION_MAJOR, ApiEvent, ApiRequest, ClientFrame, HistoryMessage, ModelRouteInfo,
-    ModelSwitchState,
-    PermissionDecision, ServerFrame, SessionInfo, SessionToolDefinition, TextMatch,
-    ToolConfiguration, api_socket_path, read_frame, write_frame,
+    ModelSwitchState, PermissionDecision, ServerFrame, SessionInfo, SessionToolDefinition,
+    TextMatch, ToolConfiguration, api_socket_path, read_frame, write_frame,
 };
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};

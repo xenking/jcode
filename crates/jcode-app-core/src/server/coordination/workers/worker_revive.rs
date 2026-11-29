@@ -4,12 +4,8 @@
 //! its runtime on the first wake, retry or DM, without changing its identity
 //! or loading idle transcripts at startup.
 
-use super::{
-    SessionAgents, SessionInterruptQueues, SwarmMember, register_background_tool_signal,
-    register_session_interrupt_queue,
-};
+use super::{SessionAgents, register_background_tool_signal, register_session_interrupt_queue};
 use crate::agent::Agent;
-use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 

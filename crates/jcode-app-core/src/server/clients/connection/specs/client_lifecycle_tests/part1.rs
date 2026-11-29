@@ -6,9 +6,18 @@ fn fifo_queue_keeps_the_second_prompt_and_persists_its_mode() {
     let _lock = crate::storage::lock_test_env();
     let _env = IsolatedReloadRecoveryEnv::new();
     let queue = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let control = SessionControlHandle::cancel_only("fifo_queue_test", queue, InterruptSignal::new());
+    let control =
+        SessionControlHandle::cancel_only("fifo_queue_test", queue, InterruptSignal::new());
     for (id, image) in [("first", "aW1hZ2Ux"), ("second", "aW1hZ2Uy")] {
-        control.enqueue_user_prompt(id.into(), id.into(), vec![("image/png".into(), image.into())], Queue, None).unwrap();
+        control
+            .enqueue_user_prompt(
+                id.into(),
+                id.into(),
+                vec![("image/png".into(), image.into())],
+                Queue,
+                None,
+            )
+            .unwrap();
     }
     let batch = control.take_user_prompt_batch(false).unwrap();
     assert_eq!(batch.len(), 1);

@@ -372,8 +372,13 @@ pub(super) async fn handle_client(
                     return match crate::desktop_state::DesktopStateHub::global() {
                         Ok(hub) => {
                             let mut writer = writer.lock().await;
-                            super::desktop_state_stream::serve(request, &mut reader, &mut *writer, hub)
-                                .await
+                            super::desktop_state_stream::serve(
+                                request,
+                                &mut reader,
+                                &mut *writer,
+                                hub,
+                            )
+                            .await
                         }
                         Err(error) => {
                             crate::logging::warn(&format!("desktop state store: {error:#}"));

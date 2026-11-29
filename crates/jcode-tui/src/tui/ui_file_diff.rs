@@ -105,7 +105,10 @@ impl FileDiffViewCacheState {
         self.entries.get(key)
     }
 
-    pub(super) fn get_mut(&mut self, key: &FileDiffCacheKey) -> Option<&mut FileDiffViewCacheEntry> {
+    pub(super) fn get_mut(
+        &mut self,
+        key: &FileDiffCacheKey,
+    ) -> Option<&mut FileDiffViewCacheEntry> {
         self.entries.get_mut(key)
     }
 

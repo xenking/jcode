@@ -638,7 +638,22 @@ async fn context_limit_recovery_announces_measured_token_counts() {
         );
     }
 
-    assert!(agent.try_auto_compact_after_context_limit("maximum context length exceeded"));
+    let transcript = serde_json::to_value(agent.session.iter_messages().as_slice()).unwrap();
+    agent.provider_session_id = Some("stale-resume".into());
+    agent.session.apply_route(crate::session::Route {
+        provider_session_id: agent.provider_session_id.clone(),
+        ..agent.session.route()
+    });
+    assert!(!agent.try_auto_compact_after_context_limit("HTTP 429: token limit exceeded"));
+    assert!(!agent.try_auto_compact_after_context_limit("HTTP 413: body length limit exceeded"));
+    assert_eq!(agent.provider_session_id.as_deref(), Some("stale-resume"));
+    assert!(agent.try_auto_compact_after_context_limit("context_length_exceeded"));
+    assert_eq!(
+        serde_json::to_value(agent.session.iter_messages().as_slice()).unwrap(),
+        transcript
+    );
+    assert!(agent.provider_session_id.is_none());
+    assert!(agent.session.provider_session_id().is_none());
     match agent.take_recovery_compaction_event() {
         ServerEvent::Compaction {
             trigger,

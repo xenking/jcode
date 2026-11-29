@@ -589,14 +589,26 @@ mod tests {
         };
         poller.stream.as_mut().unwrap().mark_changed();
         poller.refresh(Some("ours"), Some("/repo/app"), true);
-        assert!(poller.row_snapshot().unwrap().text.contains("finished in 51s"));
+        assert!(
+            poller
+                .row_snapshot()
+                .unwrap()
+                .text
+                .contains("finished in 51s")
+        );
         let mut next = feed(
             r#"{"active":[{"cwd":"/other"}],"recent":{"cwd":"/other","wall":1,"ok":false,"ago":0}}"#,
         );
         next.mark_changed();
         poller.stream = Some(next);
         poller.refresh(Some("ours"), Some("/repo/app"), true);
-        assert!(poller.row_snapshot().unwrap().text.contains("finished in 51s"));
+        assert!(
+            poller
+                .row_snapshot()
+                .unwrap()
+                .text
+                .contains("finished in 51s")
+        );
         poller.snapshot = None;
         poller.last_finished.as_mut().unwrap().1 = Instant::now() - Duration::from_secs(60);
         poller.refresh(Some("ours"), Some("/repo/app"), true);
@@ -621,7 +633,13 @@ mod tests {
         poller.received = Some(Instant::now() - Duration::from_secs(30));
         poller.last_finished = None;
         poller.refresh(Some("ours"), Some("/repo/app"), true);
-        assert!(poller.row_snapshot().unwrap().text.contains("finished in 3s"));
+        assert!(
+            poller
+                .row_snapshot()
+                .unwrap()
+                .text
+                .contains("finished in 3s")
+        );
     }
 
     #[test]

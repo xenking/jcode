@@ -9,7 +9,6 @@ mod batch_tests;
 #[path = "client_idle_unload_tests.rs"]
 mod idle_unload_tests;
 
-
 #[derive(Clone, Default)]
 struct SdkCallbackProvider {
     calls: Arc<std::sync::atomic::AtomicUsize>,
@@ -80,7 +79,6 @@ impl Provider for SdkCallbackProvider {
 }
 
 type CapturedImages = Arc<std::sync::Mutex<Vec<Vec<(String, String)>>>>;
-
 
 #[derive(Clone, Default)]
 struct TerminalSocketProvider {
@@ -510,7 +508,10 @@ async fn sdk_socket_cancel_workflow(
             matches!(event, ServerEvent::Done { id: 1 })
         })
         .await;
-        if matches!(queued_test, Some("hold_complete" | "hold_rollback" | "hold_reattach")) {
+        if matches!(
+            queued_test,
+            Some("hold_complete" | "hold_rollback" | "hold_reattach")
+        ) {
             // A runtime update is draining: new turns for this session wait.
             let activity = crate::turn_activity::global();
             let mut hold = Some(activity.hold_new_turns_for(&[&session_id]).unwrap());
@@ -521,7 +522,10 @@ async fn sdk_socket_cancel_workflow(
 
             // Pings and cancels are answered while the drain holds new turns.
             send(&mut client_writer, json!({"type":"ping","id":60})).await;
-            until(&mut client_reader, |event| matches!(event, ServerEvent::Pong { id: 60, .. })).await;
+            until(&mut client_reader, |event| {
+                matches!(event, ServerEvent::Pong { id: 60, .. })
+            })
+            .await;
             send(&mut client_writer, json!({"type":"cancel","id":61})).await;
             tokio::time::timeout(
                 Duration::from_secs(2),
@@ -534,12 +538,24 @@ async fn sdk_socket_cancel_workflow(
             .expect("cancel must be answered during a drain");
 
             // A plain message and a queued prompt are parked, with visible status.
-            send(&mut client_writer, json!({"type":"message","id":2,"content":"plain during update"})).await;
+            send(
+                &mut client_writer,
+                json!({"type":"message","id":2,"content":"plain during update"}),
+            )
+            .await;
             until(&mut client_reader, is_held_notice).await;
-            let snapshot = until(&mut client_reader, |event| matches!(event, ServerEvent::QueuedPrompts { .. })).await;
-            assert!(matches!(snapshot, ServerEvent::QueuedPrompts { prompts, .. }
-                if prompts.len() == 1 && prompts[0].content == "plain during update"));
-            until(&mut client_reader, |event| matches!(event, ServerEvent::Done { id: 2 })).await;
+            let snapshot = until(&mut client_reader, |event| {
+                matches!(event, ServerEvent::QueuedPrompts { .. })
+            })
+            .await;
+            assert!(
+                matches!(snapshot, ServerEvent::QueuedPrompts { prompts, .. }
+                if prompts.len() == 1 && prompts[0].content == "plain during update")
+            );
+            until(&mut client_reader, |event| {
+                matches!(event, ServerEvent::Done { id: 2 })
+            })
+            .await;
             if queued_test == Some("hold_reattach") {
                 // The replacement daemon delivers the parked prompt only for a
                 // session it can load by id, even one that never ran a turn.
@@ -549,7 +565,10 @@ async fn sdk_socket_cancel_workflow(
                 );
             }
             send(&mut client_writer, json!({"type":"queue_prompt","id":3,"client_id":"queued-during-update","content":"queued during update","mode":"after_yield"})).await;
-            until(&mut client_reader, |event| matches!(event, ServerEvent::Ack { id: 3 })).await;
+            until(&mut client_reader, |event| {
+                matches!(event, ServerEvent::Ack { id: 3 })
+            })
+            .await;
             until(&mut client_reader, is_held_notice).await;
             tokio::time::sleep(Duration::from_millis(300)).await;
             assert_eq!(
@@ -580,7 +599,10 @@ async fn sdk_socket_cancel_workflow(
                 let (reader, mut writer) = stream.into_split();
                 let mut reader = BufReader::new(reader);
                 send(&mut writer, json!({"type":"subscribe","id":80,"target_session_id":session_id,"continue_on_disconnect":true})).await;
-                until(&mut reader, |event| matches!(event, ServerEvent::Done { id: 80 })).await;
+                until(&mut reader, |event| {
+                    matches!(event, ServerEvent::Done { id: 80 })
+                })
+                .await;
                 (writer, reader, task)
             } else {
                 if queued_test == Some("hold_complete") {
@@ -609,7 +631,11 @@ async fn sdk_socket_cancel_workflow(
             .expect("released turn must finish");
             tokio::time::sleep(Duration::from_millis(300)).await;
             // A reattach starts the parked message; the queued prompt follows it.
-            let turns = if queued_test == Some("hold_reattach") { 2 } else { 1 };
+            let turns = if queued_test == Some("hold_reattach") {
+                2
+            } else {
+                1
+            };
             assert_eq!(
                 terminal_provider.calls.load(Ordering::SeqCst),
                 turns,
@@ -617,7 +643,10 @@ async fn sdk_socket_cancel_workflow(
             );
             let per_turn = terminal_provider.messages.lock().unwrap().clone();
             let count = |turn: usize, text: &str| {
-                per_turn[turn].iter().filter(|part| part.contains(text)).count()
+                per_turn[turn]
+                    .iter()
+                    .filter(|part| part.contains(text))
+                    .count()
             };
             if turns == 2 {
                 // The second request replays the first turn as history.
@@ -629,9 +658,18 @@ async fn sdk_socket_cancel_workflow(
                     assert_eq!(count(0, text), 1, "{text} once: {per_turn:?}");
                 }
             }
-            send(&mut client_writer, json!({"type":"get_queued_prompts","id":70})).await;
-            let snapshot = until(&mut client_reader, |event| matches!(event, ServerEvent::QueuedPrompts { id: 70, .. })).await;
-            assert!(matches!(snapshot, ServerEvent::QueuedPrompts { prompts, .. } if prompts.is_empty()));
+            send(
+                &mut client_writer,
+                json!({"type":"get_queued_prompts","id":70}),
+            )
+            .await;
+            let snapshot = until(&mut client_reader, |event| {
+                matches!(event, ServerEvent::QueuedPrompts { id: 70, .. })
+            })
+            .await;
+            assert!(
+                matches!(snapshot, ServerEvent::QueuedPrompts { prompts, .. } if prompts.is_empty())
+            );
             drop(client_writer);
             drop(client_reader);
             drop(legacy_writer);

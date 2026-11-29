@@ -243,6 +243,8 @@ pub struct FollowUpPolicy {
     gate_attempts: u8,
     spike_challenged: bool,
     last_ownership_fingerprint: Option<String>,
+    #[serde(default)]
+    last_ownership_work: Option<Vec<(String, String, Option<String>, String)>>,
     incomplete_budget: IncompleteTodoBudget,
     gate_digest_enabled: bool,
     gate_digest_delivered: bool,
@@ -250,6 +252,22 @@ pub struct FollowUpPolicy {
 
 pub fn is_incomplete_todo(todo: &TodoItem) -> bool {
     !todo_status_is_completed(&todo.status) && !todo_status_is_cancelled(&todo.status)
+}
+
+fn canonical_todo_work(todos: &[TodoItem]) -> Vec<(String, String, Option<String>, String)> {
+    let mut items: Vec<_> = todos
+        .iter()
+        .map(|todo| {
+            (
+                todo.id.clone(),
+                todo.content.clone(),
+                crate::normalized_group(todo.group.as_deref()),
+                todo.status.clone(),
+            )
+        })
+        .collect();
+    items.sort();
+    items
 }
 
 impl FollowUpPolicy {
@@ -345,6 +363,7 @@ impl FollowUpPolicy {
             self.spike_challenged = false;
             self.gate_digest_delivered = false;
             self.last_ownership_fingerprint = None;
+            self.last_ownership_work = None;
         }
 
         let incomplete: Vec<&TodoItem> = todos.iter().filter(|t| is_incomplete_todo(t)).collect();
@@ -363,10 +382,15 @@ impl FollowUpPolicy {
                     })
             })
             .collect();
+        let delivery_message = if actionable.is_empty() {
+            crate::undelivered_goal_message(todos, goals)
+        } else {
+            None
+        };
         if !incomplete.is_empty()
-            && (actionable.is_empty()
-                || !snapshot.running_swarm_members.is_empty()
-                || snapshot.pending_swarm_await == Some(true))
+            && (snapshot.pending_swarm_await == Some(true)
+                || (delivery_message.is_none()
+                    && (actionable.is_empty() || !snapshot.running_swarm_members.is_empty())))
         {
             // Waiting is not a new todo set. The completion wake is enough,
             // and must not reset the fingerprint of an earlier poke.
@@ -385,17 +409,21 @@ impl FollowUpPolicy {
             });
         }
 
-        if !incomplete.is_empty() {
+        if !actionable.is_empty() {
             return self.poke_incomplete(&actionable, todos);
         }
 
         // Completing or removing the list ends the prior poke cycle.
-        self.incomplete_budget = IncompleteTodoBudget::default();
-        if todos.is_empty() {
+        if incomplete.is_empty() {
+            self.incomplete_budget = IncompleteTodoBudget::default();
+        }
+        if todos.is_empty() && delivery_message.is_none() {
             // Stay armed: a todo-free turn must not disable poking for later
             // turns that do leave work open.
             self.final_response_requested = false;
+            self.gate_attempts = 0;
             self.last_ownership_fingerprint = None;
+            self.last_ownership_work = None;
             self.gate_digest_delivered = false;
             return Decision::default();
         }
@@ -420,10 +448,23 @@ impl FollowUpPolicy {
             .with_effects(effects);
         }
 
-        let ownership_needs_followup =
-            self.gate_digest_enabled && !completed_groups_have_sufficient_delivery(todos, goals);
+        let ownership_needs_followup = delivery_message.is_some()
+            || (self.gate_digest_enabled
+                && !completed_groups_have_sufficient_delivery(todos, goals));
+        let ownership_work = canonical_todo_work(todos);
+        let todo_work_progressed = self
+            .last_ownership_work
+            .as_ref()
+            .is_some_and(|previous| previous != &ownership_work);
+        if ownership_needs_followup && todo_work_progressed {
+            // New todo work was completed since the last ownership poke; treat
+            // this as forward progress rather than a stall on the same gap.
+            self.last_ownership_fingerprint = None;
+            self.gate_attempts = 0;
+        }
         let gate_budget_left = self.gate_attempts < MAX_GATE_ATTEMPTS;
-        let ownership_message = build_todo_ownership_continuation_message(todos, goals);
+        let ownership_message = delivery_message
+            .unwrap_or_else(|| build_todo_ownership_continuation_message(todos, goals));
         let ownership_fingerprint = Some(ownership_message.clone());
         if ownership_needs_followup && self.last_ownership_fingerprint == ownership_fingerprint {
             // Already asked about this exact gap: keep the honest assessment
@@ -432,6 +473,7 @@ impl FollowUpPolicy {
         }
         if ownership_needs_followup && gate_budget_left {
             self.last_ownership_fingerprint = ownership_fingerprint;
+            self.last_ownership_work = Some(ownership_work);
             self.gate_attempts = self.gate_attempts.saturating_add(1);
             return Decision::send(
                 FollowUpKind::Ownership,
@@ -512,6 +554,7 @@ impl FollowUpPolicy {
         self.gate_digest_delivered = false;
         self.spike_challenged = false;
         self.last_ownership_fingerprint = None;
+        self.last_ownership_work = None;
         let todos: Vec<_> = incomplete.iter().map(|todo| (*todo).clone()).collect();
         let message = build_actionable_poke_message(&todos);
         if !self.incomplete_budget.allow_follow_up(all_todos) {
@@ -565,7 +608,8 @@ impl ConfidenceSummary {
                 weight += w;
             }
         }
-        let average = (weight > 0).then(|| ConfidenceState::from_level(((sum + weight / 2) / weight) as u8));
+        let average =
+            (weight > 0).then(|| ConfidenceState::from_level(((sum + weight / 2) / weight) as u8));
         let needs_validation = !completed.is_empty()
             && completed.iter().any(|todo| {
                 todo.completion_confidence.is_none()

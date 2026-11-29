@@ -548,6 +548,7 @@ pub(super) fn prepare_messages(
         expanded_images_version: app.expanded_images_version(),
         latex_rendering: crate::config::config().display.render_prefs().latex,
         show_link_urls: crate::config::config().display.show_link_urls,
+        last_response_age_label: super::input_ui::last_response_age_for_footer(app),
     };
 
     super::note_full_prep_request();
@@ -1042,6 +1043,7 @@ fn prepare_body_cached(app: &dyn TuiState, width: u16) -> Arc<PreparedMessages> 
         expanded_images_version: app.expanded_images_version(),
         latex_rendering: crate::config::config().display.render_prefs().latex,
         show_link_urls: crate::config::config().display.show_link_urls,
+        last_response_age_label: super::input_ui::last_response_age_for_footer(app),
     };
     let msg_count = app.display_messages().len();
     let cache_lookup_start = Instant::now();

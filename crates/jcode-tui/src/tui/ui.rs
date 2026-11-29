@@ -39,6 +39,7 @@ impl BodyCacheState {
                     && entry.key.expanded_images_version == key.expanded_images_version
                     && entry.key.latex_rendering == key.latex_rendering
                     && entry.key.show_link_urls == key.show_link_urls
+                    && entry.key.last_response_age_label == key.last_response_age_label
             })
             .max_by_key(|(_, entry)| entry.msg_count)
             .map(|(idx, entry)| (false, idx, entry.msg_count));
@@ -63,6 +64,7 @@ impl BodyCacheState {
                     && entry.key.expanded_images_version == key.expanded_images_version
                     && entry.key.latex_rendering == key.latex_rendering
                     && entry.key.show_link_urls == key.show_link_urls
+                    && entry.key.last_response_age_label == key.last_response_age_label
             })
             .max_by_key(|(_, entry)| entry.msg_count)
             .map(|(idx, entry)| (true, idx, entry.msg_count));
@@ -1130,6 +1132,7 @@ struct BodyCacheKey {
     expanded_images_version: u64,
     latex_rendering: crate::config::LatexRenderingMode,
     show_link_urls: bool,
+    last_response_age_label: Option<String>,
 }
 
 #[derive(Clone)]
@@ -1226,6 +1229,7 @@ impl BodyCacheState {
                     && entry.key.expanded_images_version == key.expanded_images_version
                     && entry.key.latex_rendering == key.latex_rendering
                     && entry.key.show_link_urls == key.show_link_urls
+                    && entry.key.last_response_age_label == key.last_response_age_label
             })
             .max_by_key(|entry| entry.msg_count)
             .map(|entry| (entry.prepared.clone(), entry.msg_count));
@@ -1249,6 +1253,7 @@ impl BodyCacheState {
                     && entry.key.expanded_images_version == key.expanded_images_version
                     && entry.key.latex_rendering == key.latex_rendering
                     && entry.key.show_link_urls == key.show_link_urls
+                    && entry.key.last_response_age_label == key.last_response_age_label
             })
             .max_by_key(|entry| entry.msg_count)
             .map(|entry| (entry.prepared.clone(), entry.msg_count));
@@ -1371,6 +1376,7 @@ struct FullPrepCacheKey {
     expanded_images_version: u64,
     latex_rendering: crate::config::LatexRenderingMode,
     show_link_urls: bool,
+    last_response_age_label: Option<String>,
 }
 
 #[derive(Clone)]

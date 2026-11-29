@@ -660,7 +660,7 @@ fn build_todos_view_markdown(
     _session_id: Option<&str>,
     todos: &[TodoItem],
     _plan: &crate::todo::TodoPlan,
-    _goals: &[crate::todo::TodoGoal],
+    goals: &[crate::todo::TodoGoal],
 ) -> String {
     if todos.is_empty() {
         return "# Todos\n\nNo todos saved yet for this session.\n".to_string();
@@ -699,6 +699,17 @@ fn build_todos_view_markdown(
             String::new()
         },
     );
+
+    for goal in goals {
+        let mut states = Vec::new();
+        if let Some(state) = goal.delivery_state {
+            states.push(format!("Delivery {}", state.as_str()));
+        }
+        if !states.is_empty() {
+            let group = goal.group.as_deref().unwrap_or("Goal");
+            markdown.push_str(&format!("\n{group}: {}\n", states.join(" · ")));
+        }
+    }
 
     let sections = [
         ("in_progress", "In progress"),
@@ -833,6 +844,7 @@ fn hash_todos_payload(
         goal.feedback_loop_coverage.hash(&mut hasher);
         goal.feedback_loop_traceability.hash(&mut hasher);
         goal.delivery_state.hash(&mut hasher);
+        goal.verification_state.hash(&mut hasher);
         goal.difficulty.hash(&mut hasher);
         goal.autonomy.hash(&mut hasher);
         goal.cannot_complete.hash(&mut hasher);
@@ -1051,9 +1063,23 @@ mod tests {
             Some(crate::todo::ConfidenceState::Plausible),
         );
         grouped_b.group = Some("optimize rendering".to_string());
-        let mut other = todo("o1", "Fix scrollback", "pending", "low", Some(crate::todo::ConfidenceState::Plausible), None);
+        let mut other = todo(
+            "o1",
+            "Fix scrollback",
+            "pending",
+            "low",
+            Some(crate::todo::ConfidenceState::Plausible),
+            None,
+        );
         other.group = Some("scrollback".to_string());
-        let ungrouped = todo("u1", "Misc cleanup", "pending", "low", Some(crate::todo::ConfidenceState::Plausible), None);
+        let ungrouped = todo(
+            "u1",
+            "Misc cleanup",
+            "pending",
+            "low",
+            Some(crate::todo::ConfidenceState::Plausible),
+            None,
+        );
 
         let mut todos = vec![grouped_a, grouped_b, other, ungrouped];
         for index in 0..8 {
@@ -1078,12 +1104,18 @@ mod tests {
                 ),
                 feedback_loop_relevance: Some(crate::todo::FeedbackLoopRelevance::Representative),
                 feedback_loop_coverage: Some(crate::todo::FeedbackLoopCoverage::MainPaths),
-                delivery_state: Some(crate::todo::DeliveryState::WorkflowValidated),
+                delivery_state: Some(crate::todo::DeliveryState::PartiallyDelivered),
+                verification_state: Some(crate::todo::VerificationState::CheckedEndToEnd),
                 ..Default::default()
             }],
         );
 
         assert!(markdown.contains("_(optimize rendering)_"), "{markdown}");
+        assert!(
+            markdown.contains("Delivery partially_delivered")
+                && !markdown.contains("checked_end_to_end"),
+            "{markdown}"
+        );
         assert!(!markdown.contains("Feedback loop:"), "{markdown}");
         assert!(markdown.contains("_… and 4 more._"), "{markdown}");
         assert_eq!(markdown.matches("- [").count(), 8, "{markdown}");
@@ -1091,7 +1123,14 @@ mod tests {
 
     #[test]
     fn todos_view_hash_changes_when_group_changes() {
-        let mut todos = vec![todo("g", "Group hash", "pending", "high", Some(crate::todo::ConfidenceState::Plausible), None)];
+        let mut todos = vec![todo(
+            "g",
+            "Group hash",
+            "pending",
+            "high",
+            Some(crate::todo::ConfidenceState::Plausible),
+            None,
+        )];
         let before = hash_todos_payload(Some("session_test"), &todos, &plan(), &[]);
         todos[0].group = Some("rendering".to_string());
         let after = hash_todos_payload(Some("session_test"), &todos, &plan(), &[]);
@@ -1100,7 +1139,14 @@ mod tests {
 
     #[test]
     fn todos_view_hash_changes_when_goals_change() {
-        let todos = vec![todo("g", "Goal hash", "pending", "high", Some(crate::todo::ConfidenceState::Plausible), None)];
+        let todos = vec![todo(
+            "g",
+            "Goal hash",
+            "pending",
+            "high",
+            Some(crate::todo::ConfidenceState::Plausible),
+            None,
+        )];
         let before = hash_todos_payload(Some("session_test"), &todos, &plan(), &[]);
         let goals = vec![crate::todo::TodoGoal {
             closed_feedback_loop: Some(crate::todo::FeedbackLoopState::Weak),
@@ -1111,8 +1157,29 @@ mod tests {
     }
 
     #[test]
+    fn todos_view_hash_changes_when_only_verification_changes() {
+        let mut goal = crate::todo::TodoGoal {
+            delivery_state: Some(crate::todo::DeliveryState::Delivered),
+            ..Default::default()
+        };
+        let hash = |goal: &crate::todo::TodoGoal| {
+            hash_todos_payload(None, &[], &plan(), std::slice::from_ref(goal))
+        };
+        let before = hash(&goal);
+        goal.verification_state = Some(crate::todo::VerificationState::CheckedInIsolation);
+        assert_ne!(before, hash(&goal));
+    }
+
+    #[test]
     fn todos_view_hash_changes_when_feedback_loop_changes() {
-        let todos = vec![todo("g", "Goal hash", "pending", "high", Some(crate::todo::ConfidenceState::Plausible), None)];
+        let todos = vec![todo(
+            "g",
+            "Goal hash",
+            "pending",
+            "high",
+            Some(crate::todo::ConfidenceState::Plausible),
+            None,
+        )];
         let mut goals = vec![crate::todo::TodoGoal {
             feedback_loop: Some("run test A".to_string()),
             ..Default::default()
@@ -1125,7 +1192,14 @@ mod tests {
 
     #[test]
     fn todos_view_hash_changes_when_user_intention_changes() {
-        let todos = vec![todo("g", "Goal hash", "pending", "high", Some(crate::todo::ConfidenceState::Plausible), None)];
+        let todos = vec![todo(
+            "g",
+            "Goal hash",
+            "pending",
+            "high",
+            Some(crate::todo::ConfidenceState::Plausible),
+            None,
+        )];
         let mut current = plan();
         let before = hash_todos_payload(Some("session_test"), &todos, &current, &[]);
         current.user_intention = Some("increase clarity".to_string());
@@ -1135,7 +1209,14 @@ mod tests {
 
     #[test]
     fn todos_view_hash_changes_when_intent_understanding_changes() {
-        let todos = vec![todo("g", "Goal hash", "pending", "high", Some(crate::todo::ConfidenceState::Plausible), None)];
+        let todos = vec![todo(
+            "g",
+            "Goal hash",
+            "pending",
+            "high",
+            Some(crate::todo::ConfidenceState::Plausible),
+            None,
+        )];
         let mut current = plan();
         let before = hash_todos_payload(Some("session_test"), &todos, &current, &[]);
         current.understands_user_intent = Some(crate::todo::IntentUnderstanding::Partial);

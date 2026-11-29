@@ -79,6 +79,7 @@ impl ClientConnection {
                     // different session and every subsequent command reports a
                     // wrong-session attachment.
                     if crate::session::session_exists(&target_session_id)
+                        || crate::session::has_reload_handoff(&target_session_id)
                         || self.env.sessions.contains(&target_session_id).await
                     {
                         let pre_resume_session_id = self.client_session_id.clone();

@@ -430,7 +430,6 @@ pub(super) async fn notify_owner_of_unrestored_idle_workers(
     count
 }
 
-
 /// Inline workers have no entry in the server's live-session map. Clean their
 /// ephemeral environment on normal completion, errors, and future cancellation.
 struct InlineWorkerEnv(String);

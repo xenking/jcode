@@ -146,7 +146,11 @@ impl From<QueuedPrompt> for QueuedPromptWire {
             content: prompt.content,
             images: prompt.images,
             attachments: prompt.attachments,
-            mode: if fifo_queue { QueuedPromptMode::AfterYield } else { prompt.mode },
+            mode: if fifo_queue {
+                QueuedPromptMode::AfterYield
+            } else {
+                prompt.mode
+            },
             fifo_queue,
             active_skill: prompt.active_skill,
             editing: prompt.editing,
@@ -161,7 +165,11 @@ impl From<QueuedPromptWire> for QueuedPrompt {
             content: prompt.content,
             images: prompt.images,
             attachments: prompt.attachments,
-            mode: if prompt.fifo_queue { QueuedPromptMode::Queue } else { prompt.mode },
+            mode: if prompt.fifo_queue {
+                QueuedPromptMode::Queue
+            } else {
+                prompt.mode
+            },
             active_skill: prompt.active_skill,
             editing: prompt.editing,
         }

@@ -324,9 +324,7 @@ impl TranscriptSearch {
                     // Off the render thread: this touches every session.
                     let idf = source::idf_weights(
                         &tokens,
-                        candidates
-                            .iter()
-                            .map(|candidate| candidate.search_index()),
+                        candidates.iter().map(|candidate| candidate.search_index()),
                     );
                     if shared_idf.set(idf.clone()).is_err() {
                         crate::logging::debug("Transcript search weights already initialized");

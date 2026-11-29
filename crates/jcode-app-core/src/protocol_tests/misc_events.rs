@@ -366,6 +366,7 @@ fn test_native_ssh_pong_capability_is_backward_compatible() -> Result<()> {
         capabilities: vec!["session_tools".into()],
         user_connected_session_ids: None,
         daemon_identity: None,
+        user_connected_session_dirs: None,
     };
     let json = serde_json::to_value(&modern)?;
     assert_eq!(json["native_ssh_protocol"], 1);

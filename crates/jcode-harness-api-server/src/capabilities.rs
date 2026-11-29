@@ -30,6 +30,7 @@ pub struct DaemonCapabilities {
     queued_prompt_batch_interrupt: bool,
     queued_prompt_mutations: bool,
     queued_prompt_editing: bool,
+    queued_model_switch: bool,
     queued_prompt_active_skill: bool,
     bounded_history: bool,
     ask_response_images: bool,
@@ -57,6 +58,7 @@ impl DaemonCapabilities {
             queued_prompt_batch_interrupt: has("queued_prompt_batch_interrupt_v1"),
             queued_prompt_mutations: has("queued_prompt_mutations_v1"),
             queued_prompt_editing: has("queued_prompt_editing"),
+            queued_model_switch: has("queued_model_switch_v1"),
             queued_prompt_active_skill: has("queued_prompt_active_skill"),
             bounded_history: has("bounded_history_v1"),
             ask_response_images: has("ask_response_images"),
@@ -176,6 +178,7 @@ impl DaemonCapabilities {
             ),
             (self.queued_prompt_mutations, "queued_prompt_mutations_v1"),
             (self.queued_prompt_editing, "queued_prompt_editing"),
+            (self.queued_model_switch, "queued_model_switch_v1"),
             (
                 self.queued_prompt_active_skill,
                 "queued_prompt_active_skill",

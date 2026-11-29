@@ -156,4 +156,3 @@ pub(super) fn edge_kind_priority(kind: &str) -> u8 {
         _ => 1,
     }
 }
-

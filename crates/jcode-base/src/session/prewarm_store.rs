@@ -124,11 +124,7 @@ pub(super) fn begin_parse(session_id: &str) -> Option<ParseClaim> {
 
 /// Publish a parse result. A write during the parse would make the copy
 /// ambiguous, so a changed fingerprint drops it.
-pub(super) fn finish_parse(
-    session_id: &str,
-    claim: ParseClaim,
-    result: anyhow::Result<Session>,
-) {
+pub(super) fn finish_parse(session_id: &str, claim: ParseClaim, result: anyhow::Result<Session>) {
     let after = fingerprint(session_id);
     let mut entries = lock_entries();
     match (result, claim.before, after) {

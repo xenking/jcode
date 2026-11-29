@@ -682,12 +682,16 @@ impl AlwaysListening {
             }
         }
         let paused = self.status.as_ref().is_some_and(CaptureStatus::paused);
-        let cue_busy = self.playback.cue_player.as_mut().is_some_and(|(child, at)| {
-            if at.elapsed() > Duration::from_secs(3) {
-                stop_cue(child);
-            }
-            matches!(child.try_wait(), Ok(None))
-        });
+        let cue_busy = self
+            .playback
+            .cue_player
+            .as_mut()
+            .is_some_and(|(child, at)| {
+                if at.elapsed() > Duration::from_secs(3) {
+                    stop_cue(child);
+                }
+                matches!(child.try_wait(), Ok(None))
+            });
         if !cue_busy {
             self.playback.cue_player = None;
         }
@@ -918,7 +922,12 @@ impl AlwaysListening {
     }
 
     /// Record how sending `request` went (`sent_as` is the wire request id).
-    fn finish_dispatch(&mut self, request: &dispatch::Request, sent_as: Option<u64>, interleave: bool) {
+    fn finish_dispatch(
+        &mut self,
+        request: &dispatch::Request,
+        sent_as: Option<u64>,
+        interleave: bool,
+    ) {
         let stage = if sent_as.is_none() {
             "send_failed"
         } else {

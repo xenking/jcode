@@ -155,6 +155,7 @@ pub struct BridgeState {
     turn_fence: turn_identity::TurnFence,
     /// Refreshed from an authoritative source-daemon Ping before each list.
     pub(crate) user_connected_sessions: std::collections::HashSet<String>,
+    pub(crate) user_connected_session_dirs: std::collections::BTreeMap<String, String>,
     pub(crate) runtime_commands_supported: bool,
     /// Set only after a safe legacy ping capability probe succeeds.
     pub(crate) session_tools_supported: bool,
@@ -324,7 +325,9 @@ impl BridgeState {
         control: &mut crate::session_controls::DaemonControl,
         socket: &std::path::Path,
     ) {
-        self.user_connected_sessions = control.user_connections(socket).await;
+        let presence = control.user_connections(socket).await;
+        self.user_connected_sessions = presence.session_ids;
+        self.user_connected_session_dirs = presence.session_dirs;
     }
 }
 

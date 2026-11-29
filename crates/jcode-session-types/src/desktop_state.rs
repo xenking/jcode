@@ -342,7 +342,11 @@ mod tests {
             validate_entry("panel/p1", &compose(json!("/home/me/project"))).unwrap(),
             compose(json!("/home/me/project"))
         );
-        for bad in [json!("relative/dir"), json!("/a\nb"), json!(format!("/{}", "x".repeat(1100)))] {
+        for bad in [
+            json!("relative/dir"),
+            json!("/a\nb"),
+            json!(format!("/{}", "x".repeat(1100))),
+        ] {
             assert_eq!(
                 rejection("panel/p1", compose(bad)),
                 DesktopStateRejection::Invalid

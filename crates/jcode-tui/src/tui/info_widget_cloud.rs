@@ -455,8 +455,8 @@ mod tests {
     }
     #[test]
     fn cloud_layout_preserves_dual_git_and_full_card() {
-        use super::super::{DualGitInfo, GitInfo, Margins, RepoState};
         use super::super::layout::calculate_placements_anchored;
+        use super::super::{DualGitInfo, GitInfo, Margins, RepoState};
         let mut data = fixture();
         data.dual_git_info = Some(DualGitInfo {
             local_is_source: true,

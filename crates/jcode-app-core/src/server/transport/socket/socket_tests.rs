@@ -1055,7 +1055,11 @@ fn a_daemon_whose_starters_stderr_pipe_closed_survives_a_burst_of_diagnostics() 
 
     let (_, module) = module_path!().split_once("::").unwrap();
     let mut child = Command::new(std::env::current_exe().unwrap())
-        .args([&format!("{module}::diagnostics_burst_child"), "--exact", "--nocapture"])
+        .args([
+            &format!("{module}::diagnostics_burst_child"),
+            "--exact",
+            "--nocapture",
+        ])
         .env("JCODE_TEST_DIAGNOSTICS_CHILD", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

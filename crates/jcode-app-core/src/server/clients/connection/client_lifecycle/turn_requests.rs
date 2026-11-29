@@ -66,8 +66,7 @@ impl ClientConnection {
         );
         if let Ok(prompts) = self.session_control.queued_user_prompts() {
             // Remember the session for the release, and that it was told.
-            crate::turn_activity::global()
-                .defer_if_held(&self.client_session_id, prompts.len());
+            crate::turn_activity::global().defer_if_held(&self.client_session_id, prompts.len());
             send_client_event_best_effort(
                 &self.client_event_tx,
                 ServerEvent::QueuedPrompts {

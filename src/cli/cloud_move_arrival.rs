@@ -22,7 +22,8 @@ pub(super) fn dangling_tool_use_ids(sess: &session::Session) -> Vec<String> {
             _ => None,
         })
         .collect();
-    sess.message_at(last_assistant).expect("transcript message")
+    sess.message_at(last_assistant)
+        .expect("transcript message")
         .content
         .iter()
         .filter_map(|b| match b {

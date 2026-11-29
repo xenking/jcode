@@ -31,14 +31,12 @@ struct IsolatedRuntimeDir {
     _temp: tempfile::TempDir,
 }
 
-
 struct IsolatedReloadRecoveryEnv {
     prev_home: Option<std::ffi::OsString>,
     prev_runtime: Option<std::ffi::OsString>,
     _home: tempfile::TempDir,
     _runtime: tempfile::TempDir,
 }
-
 
 #[path = "client_lifecycle_tests/control_requests.rs"]
 mod control_requests;
@@ -135,7 +133,6 @@ impl Provider for AskCancelProvider {
         Arc::new(self.clone())
     }
 }
-
 
 struct PanicOnForkProvider {
     forked: Arc<AtomicBool>,
@@ -283,7 +280,6 @@ fn subscribe_request(working_dir: Option<&str>) -> Request {
         client_name: None,
     }
 }
-
 
 fn decode_request_or_event(line: &str) -> ServerEvent {
     serde_json::from_str(line.trim()).expect("decode server event")

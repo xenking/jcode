@@ -434,7 +434,9 @@ async fn codemode_exposes_only_unified_mcp_and_can_search() {
     registry
         .register(
             "mcp_call".into(),
-            Arc::new(super::super::mcp::McpCallTool::new(manager).with_registry(registry.downgrade())),
+            Arc::new(
+                super::super::mcp::McpCallTool::new(manager).with_registry(registry.downgrade()),
+            ),
         )
         .await;
     let out = registry

@@ -196,7 +196,6 @@ fn member(
     )
 }
 
-
 async fn test_agent_with_working_dir(session_id: &str, working_dir: &str) -> Arc<Mutex<Agent>> {
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
     let registry = Registry::new(provider.clone()).await;
@@ -251,7 +250,6 @@ async fn assert_headless_initial_status(has_initial_turn: bool, expected: &str) 
     );
 }
 
-
 fn coordinator_identity(
     model: Option<&str>,
     provider_key: Option<&str>,
@@ -264,7 +262,6 @@ fn coordinator_identity(
         is_canary: false,
     }
 }
-
 
 async fn assert_premium_worker_approval(model: &str, auto_lane: bool, speed: Option<SpeedMode>) {
     let _env = crate::storage::lock_test_env();
@@ -590,7 +587,6 @@ async fn wait_for_worker_requests(
     .await
     .unwrap();
 }
-
 
 #[path = "comm_session_effort_tests.rs"]
 mod effort;

@@ -1518,7 +1518,12 @@ impl Agent {
                 if saw_message_end {
                     self.record_request_usage(
                         &request_id,
-                        (usage_input, usage_output, usage_cache_read, usage_cache_creation),
+                        (
+                            usage_input,
+                            usage_output,
+                            usage_cache_read,
+                            usage_cache_creation,
+                        ),
                         miss.as_ref(),
                     );
                 }
@@ -1564,7 +1569,9 @@ impl Agent {
                         model: model_after_stream.clone(),
                     },
                 );
-                self.log_setting_changes("the provider switched models mid-request; reason not reported");
+                self.log_setting_changes(
+                    "the provider switched models mid-request; reason not reported",
+                );
                 self.persist_session_best_effort("model fallback");
             }
             // Refresh authoritative credential identity after every upstream

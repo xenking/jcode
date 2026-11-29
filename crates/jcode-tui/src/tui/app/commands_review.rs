@@ -963,10 +963,7 @@ pub(super) fn queue_review_spawn_remote(
 
 #[cfg(test)]
 pub(super) fn queue_autojudge_remote(app: &mut App) {
-    if !app.autojudge_enabled
-        || app.pending_split_request
-        || app.split_startup_staged()
-    {
+    if !app.autojudge_enabled || app.pending_split_request || app.split_startup_staged() {
         return;
     }
     let parent_session_id = current_feedback_target_session_id(app);

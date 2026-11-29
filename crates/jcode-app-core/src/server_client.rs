@@ -1,9 +1,9 @@
-use crate::server_endpoint::{connect_socket, debug_socket_path, socket_path};
 use crate::protocol::{HistoryMessage, Request, ServerEvent, TranscriptMode};
+use crate::server_endpoint::{connect_socket, debug_socket_path, socket_path};
 use crate::transport::{ReadHalf, WriteHalf};
 use anyhow::Result;
-use std::time::{Duration, Instant};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 /// Client for connecting to a running server
@@ -362,7 +362,6 @@ impl Client {
         Ok(id)
     }
 }
-
 
 /// Wait until a server socket is connectable and responds to a ping.
 pub async fn wait_for_server_ready(path: &std::path::Path, timeout: Duration) -> Result<()> {

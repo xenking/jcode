@@ -1,7 +1,7 @@
 //! Read-only polling on a separate daemon stream, with disposable fallbacks.
 
 use super::*;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -9,11 +9,17 @@ use tokio::time::Instant;
 const PRESENCE_TTL: Duration = Duration::from_secs(2);
 const PING_TIMEOUT: Duration = Duration::from_millis(500);
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DaemonUserConnections {
+    pub(crate) session_ids: HashSet<String>,
+    pub(crate) session_dirs: BTreeMap<String, String>,
+}
+
 #[derive(Default)]
 pub(crate) struct DaemonControl {
     stream: Option<BufReader<Stream>>,
     persistent: bool,
-    presence: Option<(Instant, HashSet<String>)>,
+    presence: Option<(Instant, DaemonUserConnections)>,
 }
 
 impl DaemonControl {
@@ -48,11 +54,7 @@ impl DaemonControl {
 
     async fn ping_with_timeout(&mut self, socket: &Path, timeout: Duration) -> Result<Value> {
         let reply = self
-            .request(
-                socket,
-                serde_json::json!({"type":"ping", "id":0}),
-                timeout,
-            )
+            .request(socket, serde_json::json!({"type":"ping", "id":0}), timeout)
             .await?;
         if reply["type"] != "pong" {
             self.stream = None;
@@ -95,23 +97,34 @@ impl DaemonControl {
         capabilities
     }
 
-    fn remember_presence(&mut self, reply: &Value) -> HashSet<String> {
-        let ids =
+    fn remember_presence(&mut self, reply: &Value) -> DaemonUserConnections {
+        let session_ids =
             serde_json::from_value::<Vec<String>>(reply["user_connected_session_ids"].clone())
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|id| !id.is_empty())
                 .collect::<HashSet<_>>();
-        self.presence = Some((Instant::now() + PRESENCE_TTL, ids.clone()));
-        ids
+        let session_dirs = serde_json::from_value::<BTreeMap<String, String>>(
+            reply["user_connected_session_dirs"].clone(),
+        )
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(id, dir)| session_ids.contains(id) && !dir.trim().is_empty())
+        .collect();
+        let presence = DaemonUserConnections {
+            session_ids,
+            session_dirs,
+        };
+        self.presence = Some((Instant::now() + PRESENCE_TTL, presence.clone()));
+        presence
     }
 
     /// Refresh only when demanded. A missing or failed reply never claims presence.
-    pub(crate) async fn user_connections(&mut self, socket: &Path) -> HashSet<String> {
-        if let Some((until, ids)) = &self.presence
+    pub(crate) async fn user_connections(&mut self, socket: &Path) -> DaemonUserConnections {
+        if let Some((until, presence)) = &self.presence
             && Instant::now() < *until
         {
-            return ids.clone();
+            return presence.clone();
         }
         let reply = self.ping(socket).await.unwrap_or_default();
         self.remember_presence(&reply)

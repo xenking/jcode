@@ -378,7 +378,7 @@ impl Registry {
         let resolved = Self::resolve_tool_name_for_session(&ctx.session_id, name);
         let hooks = &crate::config::config().hooks;
         if sdk::custom(&ctx.session_id, resolved)
-            || remote_exec::routes(resolved)
+            || remote_exec::routes(resolved, &ctx.session_id)
             || hooks
                 .pre_tool_transform
                 .as_ref()
@@ -909,7 +909,7 @@ impl Registry {
         }
         // Hooks, policy, telemetry and the context guard stay in the runtime.
         // Only the workspace side effect moves to the execution environment.
-        let result = if !is_custom && remote_exec::routes(resolved_name) {
+        let result = if !is_custom && remote_exec::routes(resolved_name, &ctx.session_id) {
             remote_exec::execute(resolved_name, input.clone(), &ctx).await
         } else {
             tool.execute(input.clone(), ctx.clone()).await

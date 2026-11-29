@@ -162,9 +162,7 @@ fn cache() -> &'static Mutex<Cache> {
 /// Scheduling hint only. Never trust it as evidence about file contents.
 /// This performs no filesystem work on the input/render thread.
 pub(super) fn is_cached_hint(path: &Path) -> bool {
-    cache()
-        .try_lock()
-        .is_ok_and(|cache| cache.contains(path))
+    cache().try_lock().is_ok_and(|cache| cache.contains(path))
 }
 
 /// Exact residency for tests. [`is_cached_hint`] answers `false` whenever any
@@ -172,8 +170,7 @@ pub(super) fn is_cached_hint(path: &Path) -> bool {
 /// cannot back an assertion in either direction.
 #[cfg(test)]
 pub(super) fn is_resident(path: &Path) -> bool {
-    preview_result(cache().lock(), "text cache lock")
-        .is_some_and(|cache| cache.contains(path))
+    preview_result(cache().lock(), "text cache lock").is_some_and(|cache| cache.contains(path))
 }
 
 /// Validate a resident entry on the search worker without opening a transcript.

@@ -824,9 +824,7 @@ fn parse_jcode_session_info(
         &title,
         session.working_dir.as_deref(),
         session.save_label.as_deref(),
-        &{
-            session.messages.rendered_search_text()
-        },
+        &{ session.messages.rendered_search_text() },
     );
     if let Some(intention) = todo_summary.user_intention.as_deref() {
         search_index.push(' ');

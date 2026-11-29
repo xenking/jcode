@@ -418,9 +418,9 @@ impl Target {
             super::StreamingBackend::Nari => {
                 Session::Nari(NariSession::connect_with_model(url, key, model, c).await?)
             }
-            super::StreamingBackend::Soniox => Session::Soniox(
-                super::SonioxSession::connect_with_model(url, key, model, c).await?,
-            ),
+            super::StreamingBackend::Soniox => {
+                Session::Soniox(super::SonioxSession::connect_with_model(url, key, model, c).await?)
+            }
             super::StreamingBackend::ElevenLabs => {
                 Session::ElevenLabs(ElevenLabsSession::connect_with_model(key, model, c).await?)
             }
@@ -516,7 +516,10 @@ async fn stream_resilient(
                         || failed_in_a_row >= tuning.max_failed_sessions
                         || audio_finished(&pcm)
                     {
-                        return Ok(Streamed { text: committed, error: Some(error) });
+                        return Ok(Streamed {
+                            text: committed,
+                            error: Some(error),
+                        });
                     }
                     tokio::time::sleep(tuning.backoff * failed_in_a_row).await;
                     continue;
@@ -538,7 +541,10 @@ async fn stream_resilient(
                 sink(NariEvent::Transcript(committed.clone()));
                 // Nothing more to say: do not open a session just to close it.
                 if !segment.more || audio_finished(&pcm) {
-                    return Ok(Streamed { text: committed, error: None });
+                    return Ok(Streamed {
+                        text: committed,
+                        error: None,
+                    });
                 }
             }
             Err(VoiceError::Cancelled) => return Err(VoiceError::Cancelled),
@@ -555,7 +561,10 @@ async fn stream_resilient(
                     || failed_in_a_row >= tuning.max_failed_sessions
                     || audio_finished(&pcm)
                 {
-                    return Ok(Streamed { text: committed, error: Some(error) });
+                    return Ok(Streamed {
+                        text: committed,
+                        error: Some(error),
+                    });
                 }
                 tokio::time::sleep(tuning.backoff).await;
             }
@@ -572,9 +581,9 @@ fn retryable(error: &VoiceError, produced_text: bool) -> bool {
     match error {
         VoiceError::Network | VoiceError::Timeout | VoiceError::InvalidResponse => true,
         VoiceError::Http(status) => matches!(status, 408 | 425 | 429 | 500..=599),
-        VoiceError::NariRejected
-        | VoiceError::SonioxRejected
-        | VoiceError::ElevenLabsRejected => produced_text,
+        VoiceError::NariRejected | VoiceError::SonioxRejected | VoiceError::ElevenLabsRejected => {
+            produced_text
+        }
         _ => false,
     }
 }
@@ -601,11 +610,19 @@ pub(super) async fn transcribe_buffered(
     let chunks = pcm.chunks(NARI_PCM_CHUNK_SAMPLES);
     let (tx, rx) = tokio::sync::mpsc::channel(chunks.len().max(1));
     for chunk in chunks {
-        tx.try_send(chunk.to_vec()).map_err(|_| VoiceError::InvalidAudio)?;
+        tx.try_send(chunk.to_vec())
+            .map_err(|_| VoiceError::InvalidAudio)?;
     }
     drop(tx);
-    let streamed =
-        stream_resilient(session, &target, cancel, rx, StreamTuning::default(), &mut |_| {}).await?;
+    let streamed = stream_resilient(
+        session,
+        &target,
+        cancel,
+        rx,
+        StreamTuning::default(),
+        &mut |_| {},
+    )
+    .await?;
     match streamed.error {
         Some(error) => Err(error),
         None => Ok(streamed.text),
@@ -1038,6 +1055,6 @@ impl Drop for NariRecording {
 }
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod long_dictation_tests;
+#[cfg(test)]
+mod tests;

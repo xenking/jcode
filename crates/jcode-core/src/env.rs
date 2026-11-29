@@ -58,7 +58,10 @@ fn require_test_lock(key: &OsStr) {
     if key != "JCODE_HOME" || std::thread::panicking() || test_lock::held_by_current_thread() {
         return;
     }
-    let who = std::thread::current().name().unwrap_or("<unnamed>").to_owned();
+    let who = std::thread::current()
+        .name()
+        .unwrap_or("<unnamed>")
+        .to_owned();
     if std::env::var_os("JCODE_TEST_ENV_STRICT").is_some() {
         panic!(
             "JCODE_HOME changed without holding the test env lock in {who}; hold \
@@ -66,7 +69,10 @@ fn require_test_lock(key: &OsStr) {
         );
     }
     if let Some(report) = std::env::var_os("JCODE_TEST_ENV_REPORT")
-        && let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(report)
+        && let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(report)
     {
         use std::io::Write;
         let _ = writeln!(file, "{who}");
