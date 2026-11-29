@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 /// A redacted error safe for UI display and diagnostic logs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AccountLoginError {
+    NotConfigured,
     Offline,
     Unauthorized,
     Denied,
@@ -42,6 +43,7 @@ impl AccountLoginError {
 impl fmt::Display for AccountLoginError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NotConfigured => f.write_str(subscription_catalog::CLOUD_NOT_CONFIGURED),
             Self::Offline => f.write_str("Unable to reach the Jcode account service. Try again."),
             Self::Unauthorized => {
                 f.write_str("The Jcode account credential has expired or was revoked.")
@@ -139,7 +141,8 @@ pub enum LoginPoll {
 /// Start a device flow against the configured account API, without selecting a
 /// tier or launching a browser. No email is sent until the user signs in there.
 pub async fn start(client: &reqwest::Client) -> Result<LoginFlow, AccountLoginError> {
-    start_with_api_base(client, &subscription_api::configured_api_base()).await
+    let base = subscription_api::configured_api_base().ok_or(AccountLoginError::NotConfigured)?;
+    start_with_api_base(client, &base).await
 }
 
 /// Start against an explicitly selected, trusted account API instead of the
@@ -156,7 +159,7 @@ pub async fn start_with_api_base(
     // even for Desktop. It rejects `jcode-desktop` with HTTP 400. Reuse the
     // supported shared contract rather than inventing an unrecognized name.
     let device = subscription_api::request_device_authorization(client, api_base, None).await?;
-    let auth_url = public_auth_url(&device.verification_uri_complete)?;
+    let auth_url = public_auth_url(&device.verification_uri_complete, api_base)?;
     Ok(LoginFlow {
         api_base: api_base.to_owned(),
         device_code: device.device_code,
@@ -167,17 +170,18 @@ pub async fn start_with_api_base(
     })
 }
 
-fn public_auth_url(value: &str) -> Result<String, AccountLoginError> {
+fn public_auth_url(value: &str, api_base: &str) -> Result<String, AccountLoginError> {
     let url = reqwest::Url::parse(value).map_err(|_| AccountLoginError::InvalidResponse)?;
-    if url.scheme() != "https"
-        || !matches!(
-            url.host_str(),
-            Some("jcode.sh" | "www.jcode.sh" | "solosystems.dev")
-        )
+    let base = reqwest::Url::parse(api_base).map_err(|_| AccountLoginError::InvalidResponse)?;
+    // The browser step must stay on the same origin as the configured account
+    // base. This fork has no hosted host to trust by name.
+    let same_origin = url.scheme() == base.scheme()
+        && url.host_str() == base.host_str()
+        && url.port_or_known_default() == base.port_or_known_default();
+    if !matches!(url.scheme(), "http" | "https")
+        || !same_origin
         || !url.username().is_empty()
         || url.password().is_some()
-        || url.port().is_some()
-        || url.path() != "/account"
         || url.fragment().is_some()
     {
         return Err(AccountLoginError::InvalidResponse);
@@ -315,7 +319,8 @@ pub async fn start_email(
     client: &reqwest::Client,
     email: &str,
 ) -> Result<EmailLogin, AccountLoginError> {
-    start_email_with_api_base(client, &subscription_api::configured_api_base(), email).await
+    let base = subscription_api::configured_api_base().ok_or(AccountLoginError::NotConfigured)?;
+    start_email_with_api_base(client, &base, email).await
 }
 
 pub async fn start_email_with_api_base(
@@ -393,11 +398,8 @@ pub async fn current_account(
     let Some(api_key) = subscription_catalog::configured_api_key() else {
         return Ok(None);
     };
-    subscription_api::fetch_subscription_me_with(
-        client,
-        &subscription_api::configured_api_base(),
-        &api_key,
-    )
+    let base = subscription_api::configured_api_base().ok_or(AccountLoginError::NotConfigured)?;
+    subscription_api::fetch_subscription_me_with(client, &base, &api_key)
     .await
     .map(Some)
     .map_err(Into::into)

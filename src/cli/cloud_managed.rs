@@ -20,7 +20,6 @@ use std::time::{Duration, Instant};
 
 /// Reserved host alias for the account's managed machine.
 pub(crate) const HOST: &str = "jcode-cloud";
-const DEFAULT_API_BASE: &str = "https://api.jcode.sh/v1";
 const PROVISION_DEADLINE: Duration = Duration::from_secs(10 * 60);
 const POLL_INTERVAL: Duration = Duration::from_secs(4);
 
@@ -407,9 +406,9 @@ fn account() -> Result<Account> {
     let key = crate::subscription_catalog::configured_api_key()
         .filter(|k| !k.trim().is_empty())
         .with_context(crate::subscription_catalog::cloud_account_required_message)?;
+    // Any configured base works, including a plain-http private address.
     let base = crate::subscription_catalog::configured_api_base()
-        .filter(|b| b.starts_with("https://"))
-        .unwrap_or_else(|| DEFAULT_API_BASE.into());
+        .with_context(|| crate::subscription_catalog::CLOUD_NOT_CONFIGURED)?;
     Ok(Account {
         key: key.trim().to_string(),
         base: base.trim_end_matches('/').to_string(),
@@ -1154,7 +1153,6 @@ mod tests {
         assert!(expired.contains("`jcode account login`"));
         let unpaid = describe_error(402, "cloud_not_entitled", "");
         assert!(unpaid.starts_with(catalog::CLOUD_NOT_ENTITLED));
-        assert!(unpaid.contains(catalog::JCODE_PRICING_URL));
         let signed_out = catalog::cloud_account_required_message();
         assert!(signed_out.starts_with(catalog::CLOUD_ACCOUNT_REQUIRED));
         assert!(signed_out.contains("`jcode account login`"));
@@ -1399,22 +1397,22 @@ mod tests {
 
     #[test]
     fn control_namespace_is_account_and_endpoint_scoped() {
-        let namespace = control_namespace("secret-a", DEFAULT_API_BASE).unwrap();
+        let namespace = control_namespace("secret-a", "https://gateway.example/v1").unwrap();
         assert_eq!(namespace.len(), 16);
         assert!(namespace.bytes().all(|byte| byte.is_ascii_hexdigit()));
         assert_eq!(
             Some(namespace.clone()),
-            control_namespace(" secret-a ", DEFAULT_API_BASE)
+            control_namespace(" secret-a ", "https://gateway.example/v1")
         );
         assert_ne!(
             Some(namespace.clone()),
-            control_namespace("secret-b", DEFAULT_API_BASE)
+            control_namespace("secret-b", "https://gateway.example/v1")
         );
         assert_ne!(
             Some(namespace),
             control_namespace("secret-a", "https://other.example/v1")
         );
-        assert_eq!(control_namespace("  ", DEFAULT_API_BASE), None);
+        assert_eq!(control_namespace("  ", "https://gateway.example/v1"), None);
     }
 
     #[test]

@@ -1100,8 +1100,17 @@ impl MultiProvider {
         if model.is_empty() {
             anyhow::bail!("Model cannot be empty");
         }
-        models::ensure_model_allowed_for_subscription(model)?;
-        crate::subscription_catalog::apply_runtime_env();
+        // The subscription route is the configured account base. Without one
+        // there is nothing to select, and this fork never substitutes a
+        // public host.
+        if !crate::subscription_catalog::apply_runtime_env() {
+            anyhow::bail!(crate::subscription_catalog::CLOUD_NOT_CONFIGURED);
+        }
+        // A gateway that serves no model routes says so on /me. Name the real
+        // reason instead of failing later at the transport.
+        if crate::subscription_catalog::models_served() == Some(false) {
+            anyhow::bail!(crate::subscription_catalog::CLOUD_SERVES_NO_MODELS);
+        }
         crate::provider::activation::ProviderActivation::jcode_subscription(model).apply_env()?;
 
         // Always construct a fresh environment-derived runtime. Reusing the
@@ -1115,7 +1124,7 @@ impl MultiProvider {
             ModelRouteApiMethod::parse(api_method) == ModelRouteApiMethod::JcodeSubscription
         }) {
             anyhow::bail!(
-                "Refusing to select jcode subscription: managed runtime identity was not established"
+                "Refusing to select the Jcode route: JCODE_API_BASE does not identify the account runtime"
             );
         }
 

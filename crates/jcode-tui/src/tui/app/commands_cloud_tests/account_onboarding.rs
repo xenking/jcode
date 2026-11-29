@@ -68,12 +68,6 @@ fn signed_out_cloud_shows_setup_steps_and_queues_nothing() {
         let message = app.display_messages.last().unwrap();
         assert_eq!(message.role, "system", "{input}");
         assert!(message.content.contains("/login jcode"), "{input}");
-        assert!(
-            message
-                .content
-                .contains(crate::subscription_catalog::JCODE_PRICING_URL),
-            "{input}"
-        );
         assert!(message.content.contains("/cloud <ssh-alias>"), "{input}");
         assert!(message.content.contains("Nothing was moved."), "{input}");
     }

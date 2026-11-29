@@ -183,7 +183,7 @@ async fn gateway_plan_quota_is_not_retried_and_becomes_upgrade_prompt() {
     let quota = json!({"error": {
         "code": "quota_exceeded", "message": "server text", "purpose": "browser", "scope": "day",
         "limit": 2000, "tier": "plus", "upgrade_tier": "pro",
-        "upgrade_url": "https://jcode.sh/pricing", "resets_at": "2026-09-27T00:00:00.000Z"
+        "upgrade_url": "https://gateway.example/upgrade", "resets_at": "2026-09-27T00:00:00.000Z"
     }});
     let (base, worker) = mock_server(vec![
         (
@@ -207,15 +207,15 @@ async fn gateway_plan_quota_is_not_retried_and_becomes_upgrade_prompt() {
     assert_eq!(notice.feature, "browser");
     assert_eq!(notice.upgrade_tier.as_deref(), Some("pro"));
     assert!(error.to_string().contains("Upgrade to Pro"));
-    assert!(error.to_string().contains("https://jcode.sh/pricing"));
+    assert!(error.to_string().contains("https://gateway.example/upgrade"));
     // One /me preflight and exactly one decision: plan quotas are never retried.
     assert_eq!(worker.join().unwrap().len(), 2);
 }
 
 #[tokio::test]
-async fn gateway_quota_rejects_non_jcode_upgrade_links() {
+async fn gateway_quota_accepts_only_secure_upgrade_links() {
     let quota = json!({"error": {"code": "quota_exceeded", "purpose": "memory", "tier": "plus",
-        "upgrade_tier": "pro", "upgrade_url": "https://evil.example/pay"}});
+        "upgrade_tier": "pro", "upgrade_url": "http://insecure.example/pay"}});
     let (base, worker) = mock_server(vec![
         (
             200,
@@ -232,7 +232,7 @@ async fn gateway_quota_rejects_non_jcode_upgrade_links() {
     let error = client.evaluate(json!("s"), questions()).await.unwrap_err();
     let notice = crate::subscription_notice::from_error(&error).unwrap();
     assert_eq!(notice.upgrade_url, None);
-    assert!(!error.to_string().contains("evil.example"));
+    assert!(!error.to_string().contains("insecure.example"));
     worker.join().unwrap();
 }
 

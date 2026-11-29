@@ -8,9 +8,6 @@ pub const JCODE_TIER_ENV: &str = "JCODE_TIER";
 pub const JCODE_ENV_FILE: &str = "jcode-subscription.env";
 pub const JCODE_CACHE_NAMESPACE: &str = "jcode-subscription";
 pub const JCODE_SUBSCRIPTION_ACTIVE_ENV: &str = "JCODE_SUBSCRIPTION_ACTIVE";
-pub const DEFAULT_JCODE_API_BASE: &str = "https://api.jcode.sh/v1";
-pub const JCODE_PRICING_URL: &str = "https://jcode.sh/pricing";
-pub const JCODE_ACCOUNT_URL: &str = "https://jcode.sh/account";
 
 /// Opening sentences of the Jcode Cloud account failures. The cloud CLI prints
 /// them and the TUI recognizes them to show onboarding steps instead of a
@@ -19,11 +16,18 @@ pub const CLOUD_ACCOUNT_REQUIRED: &str = "Jcode Cloud needs a Jcode account.";
 pub const CLOUD_SIGN_IN_EXPIRED: &str = "Your Jcode sign-in expired.";
 pub const CLOUD_NOT_ENTITLED: &str = "Jcode Cloud requires an active paid Jcode subscription.";
 
+/// Shown when no `JCODE_API_BASE` is configured. This fork has no hosted
+/// default, so there is no account endpoint to fall back to.
+pub const CLOUD_NOT_CONFIGURED: &str =
+    "No Jcode API base is configured. Set JCODE_API_BASE to your Jcode server.";
+
+/// Shown when the configured base reports `capabilities.models: false`.
+pub const CLOUD_SERVES_NO_MODELS: &str =
+    "The configured Jcode base does not serve model routes (capabilities.models=false).";
+
 /// Signed out: how to get an account from a shell.
 pub fn cloud_account_required_message() -> String {
-    format!(
-        "{CLOUD_ACCOUNT_REQUIRED} Run `jcode account login` to sign in or create one. A paid plan includes your Jcode Cloud machine: {JCODE_PRICING_URL}"
-    )
+    format!("{CLOUD_ACCOUNT_REQUIRED} Run `jcode account login` to sign in or create one against your configured JCODE_API_BASE.")
 }
 
 /// The saved account key was rejected.
@@ -33,9 +37,7 @@ pub fn cloud_sign_in_expired_message() -> String {
 
 /// Signed in, but the plan does not include the managed machine.
 pub fn cloud_not_entitled_message() -> String {
-    format!(
-        "{CLOUD_NOT_ENTITLED} See plans at {JCODE_PRICING_URL} or change yours with `jcode account manage`."
-    )
+    format!("{CLOUD_NOT_ENTITLED} Change your plan with `jcode account manage`.")
 }
 /// User-facing runtime identity. Keep "Subscription" in the name so picker,
 /// header, status, and diagnostics never resemble a generic model host.
@@ -144,90 +146,26 @@ pub struct CuratedModel {
     pub note: &'static str,
 }
 
-pub const CURATED_MODELS: &[CuratedModel] = &[
-    // Preserve existing selections while also accepting exact deployed router IDs.
-    CuratedModel {
-        id: "claude-opus-5-5",
-        display_name: "Claude Opus 5.5",
-        aliases: &["claude-opus-5-5", "opus-5-5", "opus 5.5", "claude opus 5.5"],
-        default_enabled: true,
-        routing_policy: UpstreamRoutingPolicy::ServerManaged,
-        min_tier: JcodeTier::Plus,
-        note: "Frontier model; routed server-side to Anthropic by the jcode router.",
-    },
-    CuratedModel {
-        id: "claude-sonnet-5-5",
-        display_name: "Claude Sonnet 5.5",
-        aliases: &[
-            "claude-sonnet-5-5",
-            "sonnet-5-5",
-            "sonnet 5.5",
-            "claude sonnet 5.5",
-        ],
-        default_enabled: false,
-        routing_policy: UpstreamRoutingPolicy::ServerManaged,
-        min_tier: JcodeTier::Plus,
-        note: "Balanced frontier model; routed server-side to Anthropic by the jcode router.",
-    },
-    CuratedModel {
-        id: "claude-haiku-5-5",
-        display_name: "Claude Haiku 5.5",
-        aliases: &[
-            "claude-haiku-5-5",
-            "haiku-5-5",
-            "haiku 5.5",
-            "claude haiku 5.5",
-        ],
-        default_enabled: false,
-        routing_policy: UpstreamRoutingPolicy::ServerManaged,
-        min_tier: JcodeTier::Plus,
-        note: "Fast, low-cost model; routed server-side to Anthropic by the jcode router.",
-    },
-    CuratedModel {
-        id: "gpt-6.1-sol",
-        display_name: "GPT-6.1 Sol",
-        aliases: &["gpt-6.1-sol", "gpt 6.1 sol", "sol"],
-        default_enabled: false,
-        routing_policy: UpstreamRoutingPolicy::ServerManaged,
-        min_tier: JcodeTier::Plus,
-        note: "Frontier model; routed server-side to OpenAI by the jcode router.",
-    },
-    CuratedModel {
-        id: "claude-sonnet-4-6",
-        display_name: "Claude Sonnet 4.6",
-        aliases: &[
-            "claude-sonnet-4-6",
-            "sonnet-4-6",
-            "sonnet 4.6",
-            "claude sonnet 4.6",
-        ],
-        default_enabled: false,
-        routing_policy: UpstreamRoutingPolicy::ServerManaged,
-        min_tier: JcodeTier::Plus,
-        note: "Deployed managed model; routed server-side to Anthropic by the jcode router.",
-    },
-];
+/// Models this fork serves through a configured Jcode base.
+///
+/// Empty on purpose. The hosted model catalog is not part of this fork: the
+/// only model source is live discovery against the configured `JCODE_API_BASE`,
+/// so a base that does not serve models offers none. Account, voice
+/// transcription and memory decisions do not depend on this catalog.
+pub const CURATED_MODELS: &[CuratedModel] = &[];
 
 pub fn curated_models() -> &'static [CuratedModel] {
     CURATED_MODELS
 }
 
-/// Default subscription model: the newest flagship in the curated catalog,
-/// ranked by the same policy as every other provider's post-login selection.
-/// Every curated entry is served by the jcode router, so adding a newer
-/// flagship to [`CURATED_MODELS`] moves the default without editing flags.
-/// `default_enabled` remains the fallback when nothing ranks.
-pub fn default_model() -> &'static CuratedModel {
-    static DEFAULT: std::sync::OnceLock<&'static CuratedModel> = std::sync::OnceLock::new();
-    DEFAULT.get_or_init(|| {
-        let ids: Vec<&str> = CURATED_MODELS.iter().map(|model| model.id).collect();
-        crate::auth::lifecycle::ranked_flagship_for_provider("claude", &ids)
-            .and_then(|best| CURATED_MODELS.iter().find(|model| model.id == best))
-            .or_else(|| CURATED_MODELS.iter().find(|model| model.default_enabled))
-            .unwrap_or(&CURATED_MODELS[0])
-    })
+/// Default subscription model, if the base serves any.
+pub fn default_model() -> Option<&'static CuratedModel> {
+    let ids: Vec<&str> = CURATED_MODELS.iter().map(|model| model.id).collect();
+    crate::auth::lifecycle::ranked_flagship_for_provider("claude", &ids)
+        .and_then(|best| CURATED_MODELS.iter().find(|model| model.id == best))
+        .or_else(|| CURATED_MODELS.iter().find(|model| model.default_enabled))
+        .or_else(|| CURATED_MODELS.first())
 }
-
 /// Normalize a model id for curated-catalog matching: strips any `@provider`
 /// routing suffix, the `[1m]` long-context suffix, and lowercases.
 fn normalize_model_key(model: &str) -> String {
@@ -296,8 +234,14 @@ pub fn configured_api_key() -> Option<String> {
     provider_catalog::load_env_value_from_env_or_config(JCODE_API_KEY_ENV, JCODE_ENV_FILE)
 }
 
+/// The configured account endpoint, or `None` when the user configured none.
+///
+/// This fork has no hosted default. Every account, voice and memory call site
+/// must handle `None` by reporting "not configured" and making no request.
 pub fn configured_api_base() -> Option<String> {
     provider_catalog::load_env_value_from_env_or_config(JCODE_API_BASE_ENV, JCODE_ENV_FILE)
+        .map(|base| base.trim().trim_end_matches('/').to_string())
+        .filter(|base| !base.is_empty())
 }
 
 pub fn has_credentials() -> bool {
@@ -380,6 +324,35 @@ pub fn has_router_base() -> bool {
     configured_api_base().is_some()
 }
 
+/// Whether the last `/me` reply said the base serves model routes, and the
+/// base it described. `None` until a `/me` reply for the current base has been
+/// seen. Callers fall back to live model discovery in that case; `Some(false)`
+/// means offer no Jcode model route.
+static MODELS_SERVED: std::sync::Mutex<(Option<String>, Option<bool>)> =
+    std::sync::Mutex::new((None, None));
+
+pub fn store_models_served(served: bool) {
+    let base = configured_api_base();
+    let mut guard = MODELS_SERVED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard = (base, Some(served));
+}
+
+pub fn models_served() -> Option<bool> {
+    let base = configured_api_base();
+    let guard = MODELS_SERVED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if guard.0 == base { guard.1 } else { None }
+}
+
+fn reset_models_served() {
+    *MODELS_SERVED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = (None, None);
+}
+
 pub fn is_runtime_mode_enabled() -> bool {
     std::env::var(JCODE_SUBSCRIPTION_ACTIVE_ENV)
         .ok()
@@ -392,12 +365,17 @@ pub fn is_runtime_mode_enabled() -> bool {
         .unwrap_or(false)
 }
 
-pub fn apply_runtime_env() {
+/// Bind the OpenAI-compatible transport slot to the configured account base.
+///
+/// Returns `false`, and clears any previous binding, when no base is
+/// configured: a missing base is never replaced by a hosted default.
+pub fn apply_runtime_env() -> bool {
+    let Some(base) = configured_api_base() else {
+        clear_runtime_env();
+        return false;
+    };
     crate::env::set_var(JCODE_SUBSCRIPTION_ACTIVE_ENV, "1");
-    crate::env::set_var(
-        "JCODE_OPENROUTER_API_BASE",
-        configured_api_base().unwrap_or_else(|| DEFAULT_JCODE_API_BASE.to_string()),
-    );
+    crate::env::set_var("JCODE_OPENROUTER_API_BASE", base);
     crate::env::set_var("JCODE_OPENROUTER_API_KEY_NAME", JCODE_API_KEY_ENV);
     crate::env::set_var("JCODE_OPENROUTER_ENV_FILE", JCODE_ENV_FILE);
     crate::env::set_var("JCODE_OPENROUTER_CACHE_NAMESPACE", JCODE_CACHE_NAMESPACE);
@@ -406,9 +384,11 @@ pub fn apply_runtime_env() {
     crate::env::remove_var("JCODE_OPENROUTER_ALLOW_NO_AUTH");
     crate::env::remove_var("JCODE_OPENROUTER_PROVIDER");
     crate::env::remove_var("JCODE_OPENROUTER_NO_FALLBACK");
+    true
 }
 
 pub fn clear_runtime_env() {
+    reset_models_served();
     crate::env::remove_var(JCODE_SUBSCRIPTION_ACTIVE_ENV);
     crate::env::remove_var("JCODE_OPENROUTER_API_BASE");
     crate::env::remove_var("JCODE_OPENROUTER_API_KEY_NAME");
@@ -424,163 +404,6 @@ pub fn clear_runtime_env() {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const EXPECTED_PLUS_MODELS: &[&str] = &[
-        "claude-opus-5-5",
-        "claude-sonnet-5-5",
-        "claude-haiku-5-5",
-        "gpt-6.1-sol",
-        "claude-sonnet-4-6",
-    ];
-
-    #[test]
-    fn curated_model_aliases_resolve_to_canonical_ids() {
-        assert_eq!(canonical_model_id("opus 5.5"), Some("claude-opus-5-5"));
-        assert_eq!(
-            canonical_model_id("Claude Opus 5.5"),
-            Some("claude-opus-5-5")
-        );
-        assert_eq!(
-            canonical_model_id("Claude Sonnet 5.5"),
-            Some("claude-sonnet-5-5")
-        );
-        assert_eq!(canonical_model_id("sonnet 5.5"), Some("claude-sonnet-5-5"));
-        assert_eq!(canonical_model_id("haiku-5-5"), Some("claude-haiku-5-5"));
-        assert_eq!(
-            canonical_model_id("Claude Haiku 5.5"),
-            Some("claude-haiku-5-5")
-        );
-        assert_eq!(canonical_model_id("sol"), Some("gpt-6.1-sol"));
-        assert_eq!(canonical_model_id("GPT 6.1 Sol"), Some("gpt-6.1-sol"));
-        assert_eq!(canonical_model_id("unknown-model"), None);
-    }
-
-    #[test]
-    fn deployed_sonnet_id_is_preserved_for_managed_selection() {
-        for selection in [
-            "claude-sonnet-4-6",
-            "sonnet 4.6",
-            "Claude Sonnet 4.6",
-            "claude-sonnet-4-6@anthropic",
-            "claude-sonnet-4-6[1m]",
-        ] {
-            assert_eq!(canonical_model_id(selection), Some("claude-sonnet-4-6"));
-            assert!(is_model_allowed_for_current_tier(selection));
-        }
-        let model = find_curated_model("claude-sonnet-4-6").unwrap();
-        assert_eq!(model.routing_policy, UpstreamRoutingPolicy::ServerManaged);
-        assert_eq!(model.min_tier, JcodeTier::Plus);
-        let route = crate::provider::ModelRoute {
-            speed_options: Vec::new(),
-            reasoning_efforts: None,
-            model: model.id.to_string(),
-            provider: JCODE_PROVIDER_DISPLAY_NAME.to_string(),
-            api_method: JCODE_ROUTE_API_METHOD.to_string(),
-            available: true,
-            detail: routing_policy_detail(model),
-            usage: None,
-            cheapness: None,
-            account: None,
-            icon: None,
-        };
-        let selection = jcode_provider_core::RouteSelection::from_model_route(&route);
-        assert_eq!(selection.routed_model_spec(), "claude-sonnet-4-6");
-        assert_eq!(
-            selection.runtime_key,
-            jcode_provider_core::RuntimeKey::JcodeSubscription
-        );
-    }
-
-    #[test]
-    fn retired_models_and_unsupported_generations_are_not_curated() {
-        for model in [
-            "claude-opus-4-8",
-            "opus 4.8",
-            "claude-opus-5",
-            "claude-fable-5",
-            "gpt-5.4",
-            "gpt-5.5",
-            "gpt-5.6-sol",
-            "gpt-6-sol",
-            "gpt-6-astra",
-            "gpt-6-luna",
-            "gpt-6.1-sol-pro",
-            "qwen3-coder-next",
-            "devstral-2-123b",
-            "deepseek-v3.2",
-            "nova-2-lite",
-            "minimax-m2.5",
-            "mistral-large-3",
-            "kimi-k2.5",
-            "kimi-k2-thinking",
-            "nemotron-nano-3-30b",
-            "gpt-oss-120b",
-            "gpt-oss-20b",
-            "qwen3-next-80b",
-            "glm-5",
-            "glm-4.7-flash",
-        ] {
-            assert_eq!(canonical_model_id(model), None, "{model}");
-            assert_eq!(
-                canonical_model_id(&format!("{model}@openai")),
-                None,
-                "{model}"
-            );
-            assert!(!is_model_allowed_for_current_tier(model), "{model}");
-        }
-    }
-
-    #[test]
-    fn curated_model_lookup_ignores_provider_pin_suffix() {
-        assert_eq!(
-            canonical_model_id("claude-opus-5-5@anthropic"),
-            Some("claude-opus-5-5")
-        );
-        assert_eq!(
-            canonical_model_id("gpt-6.1-sol@openai"),
-            Some("gpt-6.1-sol")
-        );
-    }
-
-    #[test]
-    fn default_model_is_newest_curated_flagship() {
-        let ids: Vec<&str> = CURATED_MODELS.iter().map(|model| model.id).collect();
-        let expected = crate::auth::lifecycle::ranked_flagship_for_provider("claude", &ids)
-            .expect("curated catalog has a ranked Claude flagship");
-        assert_eq!(default_model().id, expected);
-        assert_eq!(default_model().id, "claude-opus-5-5");
-    }
-
-    #[test]
-    fn curated_catalog_has_exact_hosted_set_without_legacy_model_gates() {
-        assert_eq!(
-            CURATED_MODELS
-                .iter()
-                .filter(|model| model.min_tier == JcodeTier::Plus)
-                .map(|model| model.id)
-                .collect::<Vec<_>>(),
-            EXPECTED_PLUS_MODELS
-        );
-        assert_eq!(
-            CURATED_MODELS
-                .iter()
-                .filter(|model| model.min_tier == JcodeTier::Ultra)
-                .map(|model| model.id)
-                .collect::<Vec<_>>(),
-            Vec::<&str>::new()
-        );
-        assert!(
-            CURATED_MODELS
-                .iter()
-                .all(|model| model.min_tier != JcodeTier::Flagship)
-        );
-        assert_eq!(CURATED_MODELS.len(), 5);
-        assert!(find_curated_model("magistral-small-1.2").is_none());
-        assert!(find_curated_model("gemma-3-27b").is_none());
-        assert!(find_curated_model("llama-4-maverick").is_none());
-        assert!(find_curated_model("llama-4-scout").is_none());
-        assert!(find_curated_model("nemotron-super-3-120b").is_none());
-    }
 
     #[test]
     fn tier_pricing_matches_launched_plans() {
@@ -618,85 +441,52 @@ mod tests {
     }
 
     #[test]
-    fn tier_gating_follows_catalog_order() {
-        for (account_index, account_tier) in JcodeTier::ALL.iter().copied().enumerate() {
-            for (required_index, required_tier) in JcodeTier::ALL.iter().copied().enumerate() {
-                assert_eq!(
-                    account_tier.allows(required_tier),
-                    account_index >= required_index,
-                    "{} gating {}",
-                    account_tier.display_name(),
-                    required_tier.display_name()
-                );
-            }
+    fn this_fork_curates_no_hosted_models() {
+        assert!(curated_models().is_empty());
+        assert!(default_model().is_none());
+        for model in [
+            "claude-opus-5-5",
+            "claude-sonnet-5-5",
+            "claude-haiku-5-5",
+            "gpt-6.1-sol",
+            "claude-sonnet-4-6",
+        ] {
+            assert!(!is_model_allowed_for_current_tier(model), "{model}");
         }
     }
 
     #[test]
-    fn every_hosted_model_is_available_from_the_base_subscription() {
-        for model in CURATED_MODELS {
-            assert_eq!(model.min_tier, JcodeTier::Plus, "{}", model.id);
-        }
-
-        for tier in JcodeTier::ALL {
-            for model in EXPECTED_PLUS_MODELS {
-                assert!(tier.allows(find_curated_model(model).unwrap().min_tier));
-            }
-        }
-    }
-
-    #[test]
-    fn hosted_catalog_access_does_not_depend_on_legacy_cached_tier() {
+    fn no_base_means_no_runtime_and_no_hosted_fallback() {
         let _guard = crate::storage::lock_test_env();
-        crate::env::remove_var(JCODE_TIER_ENV);
         let temp = tempfile::tempdir().expect("temp home");
-        crate::env::set_var("JCODE_HOME", temp.path().to_string_lossy().to_string());
-
-        assert_eq!(cached_tier(), None);
-        assert_eq!(effective_tier(), JcodeTier::Plus);
-        for model in EXPECTED_PLUS_MODELS {
-            assert!(is_model_allowed_for_current_tier(model));
-        }
-        assert!(is_model_allowed_for_current_tier("claude-opus-5-5"));
-
-        crate::env::set_var(JCODE_TIER_ENV, "mystery");
-        assert_eq!(cached_tier(), None);
-        assert_eq!(effective_tier(), JcodeTier::Plus);
-
-        for tier in [JcodeTier::Pro, JcodeTier::Max] {
-            crate::env::set_var(JCODE_TIER_ENV, tier.as_str());
-            assert_eq!(effective_tier(), tier);
-            for model in EXPECTED_PLUS_MODELS {
-                assert!(is_model_allowed_for_current_tier(model));
-            }
-            assert!(is_model_allowed_for_current_tier("claude-haiku-5-5"));
-        }
-
-        crate::env::set_var(JCODE_TIER_ENV, JcodeTier::Ultra.as_str());
-        assert_eq!(effective_tier(), JcodeTier::Ultra);
-        assert!(!is_model_allowed_for_current_tier("not-a-hosted-model"));
-        store_cached_tier(Some(JcodeTier::Flagship)).expect("persist tier");
-        assert_eq!(cached_tier(), Some(JcodeTier::Flagship));
-        assert!(is_model_allowed_for_current_tier("claude-sonnet-5-5"));
-        assert!(!is_model_allowed_for_current_tier("gpt-5.6-sol"));
-
-        store_cached_tier(None).expect("clear tier");
-        assert_eq!(cached_tier(), None);
-
-        crate::env::remove_var("JCODE_HOME");
-        crate::env::remove_var(JCODE_TIER_ENV);
-    }
-
-    #[test]
-    fn runtime_mode_flag_tracks_subscription_activation() {
-        let _guard = crate::storage::lock_test_env();
+        let saved_home = std::env::var_os("JCODE_HOME");
+        crate::env::set_var("JCODE_HOME", temp.path());
+        crate::env::remove_var(JCODE_API_BASE_ENV);
         clear_runtime_env();
-        assert!(!is_runtime_mode_enabled());
 
-        apply_runtime_env();
+        assert_eq!(configured_api_base(), None);
+        assert!(!has_router_base());
+        assert!(!apply_runtime_env());
+        assert!(!is_runtime_mode_enabled());
+        assert_eq!(std::env::var("JCODE_OPENROUTER_API_BASE").ok(), None);
+
+        crate::env::set_var(JCODE_API_BASE_ENV, " https://gateway.example/v1/ ");
+        assert_eq!(
+            configured_api_base().as_deref(),
+            Some("https://gateway.example/v1")
+        );
+        assert!(apply_runtime_env());
         assert!(is_runtime_mode_enabled());
+        assert_eq!(
+            std::env::var("JCODE_OPENROUTER_API_BASE").as_deref(),
+            Ok("https://gateway.example/v1")
+        );
 
         clear_runtime_env();
-        assert!(!is_runtime_mode_enabled());
+        crate::env::remove_var(JCODE_API_BASE_ENV);
+        match saved_home {
+            Some(home) => crate::env::set_var("JCODE_HOME", home),
+            None => crate::env::remove_var("JCODE_HOME"),
+        }
     }
 }

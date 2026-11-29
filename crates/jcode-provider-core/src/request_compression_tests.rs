@@ -295,7 +295,7 @@ fn only_verified_endpoints_are_eligible() {
         "https://openrouter.ai/api/v1/chat/completions"
     ));
     assert!(!endpoint_accepts_gzip(
-        "https://api.jcode.sh/v1/chat/completions"
+        "https://gateway.example/v1/chat/completions"
     ));
     assert!(!endpoint_accepts_gzip(
         "http://api.anthropic.com/v1/messages"

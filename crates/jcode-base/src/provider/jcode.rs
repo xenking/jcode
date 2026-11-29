@@ -1,6 +1,5 @@
 use super::{EventStream, ModelRoute, MultiProvider, NativeToolResultSender, Provider, copilot};
 use crate::message::{Message, ToolDefinition};
-use crate::provider::models::ensure_model_allowed_for_subscription;
 use anyhow::Result;
 use async_trait::async_trait;
 use std::sync::{Arc, RwLock};
@@ -19,11 +18,15 @@ impl JcodeProvider {
     }
 
     pub fn new() -> Self {
-        crate::subscription_catalog::apply_runtime_env();
+        let configured = crate::subscription_catalog::apply_runtime_env();
         Self::apply_runtime_profile();
         let inner = MultiProvider::new_fast();
-        let default_model = crate::subscription_catalog::default_model().id.to_string();
-        let _ = inner.set_model(&Self::runtime_model_spec(&default_model));
+        let default_model = crate::subscription_catalog::default_model()
+            .map(|model| model.id.to_string())
+            .unwrap_or_default();
+        if configured && !default_model.is_empty() {
+            let _ = inner.set_model(&Self::runtime_model_spec(&default_model));
+        }
         Self {
             inner,
             selected_model: Arc::new(RwLock::new(default_model)),
@@ -31,10 +34,10 @@ impl JcodeProvider {
     }
 
     fn apply_runtime_profile() {
-        let _ = crate::provider::activation::ProviderActivation::jcode_subscription(
-            crate::subscription_catalog::default_model().id,
-        )
-        .apply_env();
+        if let Some(default) = crate::subscription_catalog::default_model() {
+            let _ = crate::provider::activation::ProviderActivation::jcode_subscription(default.id)
+                .apply_env();
+        }
     }
 
     fn ensure_runtime_mode(&self) {
@@ -44,34 +47,22 @@ impl JcodeProvider {
         Self::apply_runtime_profile();
     }
 
-    fn entitled_models_for(
-        _tier: crate::subscription_catalog::JcodeTier,
-    ) -> impl Iterator<Item = &'static crate::subscription_catalog::CuratedModel> {
-        // Metered hosted billing has one model catalog. Keep accepting legacy
-        // tier metadata, but never let it hide a router-supported model.
-        crate::subscription_catalog::curated_models().iter()
-    }
-
-    fn entitled_models() -> impl Iterator<Item = &'static crate::subscription_catalog::CuratedModel>
-    {
-        Self::entitled_models_for(crate::subscription_catalog::effective_tier())
-    }
-
-    fn model_routes_for(tier: crate::subscription_catalog::JcodeTier) -> Vec<ModelRoute> {
-        Self::entitled_models_for(tier)
-            .map(|model| ModelRoute {
-                speed_options: Vec::new(),
-                reasoning_efforts: None,
-                model: model.id.to_string(),
-                provider: crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME.to_string(),
-                api_method: crate::subscription_catalog::JCODE_ROUTE_API_METHOD.to_string(),
-                available: true,
-                detail: crate::subscription_catalog::routing_policy_detail(model),
-                usage: None,
-                cheapness: None,
-                account: None,
-                icon: None,
-            })
+    /// Models the configured base serves. The only source is live discovery
+    /// through the bound runtime; a base that serves none yields no routes.
+    fn served_model_routes(&self) -> Vec<ModelRoute> {
+        if crate::subscription_catalog::configured_api_base().is_none() {
+            return Vec::new();
+        }
+        // A gateway that says it serves no models offers no Jcode route, even
+        // if a stale catalog would otherwise be reused.
+        if crate::subscription_catalog::models_served() == Some(false) {
+            return Vec::new();
+        }
+        self.ensure_runtime_mode();
+        self.inner
+            .model_routes()
+            .into_iter()
+            .filter(|route| route.api_method == crate::subscription_catalog::JCODE_ROUTE_API_METHOD)
             .collect()
     }
 }
@@ -125,39 +116,40 @@ impl Provider for JcodeProvider {
         self.selected_model
             .read()
             .map(|model| model.clone())
-            .unwrap_or_else(|_| crate::subscription_catalog::default_model().id.to_string())
+            .unwrap_or_default()
     }
 
     fn set_model(&self, model: &str) -> Result<()> {
-        self.ensure_runtime_mode();
         let model = super::jcode_subscription_model_prefix(model).unwrap_or(model);
-        ensure_model_allowed_for_subscription(model)?;
+        if crate::subscription_catalog::configured_api_base().is_none() {
+            anyhow::bail!(crate::subscription_catalog::CLOUD_NOT_CONFIGURED);
+        }
+        if crate::subscription_catalog::models_served() == Some(false) {
+            anyhow::bail!(crate::subscription_catalog::CLOUD_SERVES_NO_MODELS);
+        }
+        self.ensure_runtime_mode();
         self.inner.set_model(&Self::runtime_model_spec(model))?;
         if let Ok(mut selected_model) = self.selected_model.write() {
-            *selected_model = crate::subscription_catalog::canonical_model_id(model)
-                .unwrap_or(model)
-                .to_string();
+            *selected_model = model.to_string();
         }
         Ok(())
     }
 
     fn available_models(&self) -> Vec<&'static str> {
-        self.ensure_runtime_mode();
-        Self::entitled_models().map(|model| model.id).collect()
+        // Discovery returns owned ids; they are exposed through
+        // `available_models_display` and `model_routes`.
+        Vec::new()
     }
 
     fn available_models_display(&self) -> Vec<String> {
-        self.ensure_runtime_mode();
-        Self::entitled_models()
-            .map(|model| model.id.to_string())
+        self.served_model_routes()
+            .into_iter()
+            .map(|route| route.model)
             .collect()
     }
 
     fn available_models_for_switching(&self) -> Vec<String> {
-        self.ensure_runtime_mode();
-        Self::entitled_models()
-            .map(|model| model.id.to_string())
-            .collect()
+        self.available_models_display()
     }
 
     fn available_providers_for_model(&self, model: &str) -> Vec<String> {
@@ -173,8 +165,7 @@ impl Provider for JcodeProvider {
     }
 
     fn model_routes(&self) -> Vec<ModelRoute> {
-        self.ensure_runtime_mode();
-        Self::model_routes_for(crate::subscription_catalog::effective_tier())
+        self.served_model_routes()
     }
 
     async fn prefetch_models(&self) -> Result<()> {
@@ -301,43 +292,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn jcode_provider_enables_subscription_runtime_mode() {
+    fn jcode_provider_without_a_base_offers_no_models() {
         let _guard = crate::storage::lock_test_env();
+        // An isolated JCODE_HOME keeps a credential file on the machine running
+        // the tests from supplying a base.
+        let temp = tempfile::tempdir().expect("temp home");
+        let saved_home = std::env::var_os("JCODE_HOME");
+        crate::env::set_var("JCODE_HOME", temp.path());
         crate::subscription_catalog::clear_runtime_env();
+        crate::env::remove_var(crate::subscription_catalog::JCODE_API_BASE_ENV);
         let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
 
         runtime.block_on(async {
             let provider = JcodeProvider::new();
-            assert!(crate::subscription_catalog::is_runtime_mode_enabled());
-            assert!(
-                provider
-                    .available_models_display()
-                    .into_iter()
-                    .all(|model| crate::subscription_catalog::is_curated_model(&model))
-            );
-        });
-
-        crate::subscription_catalog::clear_runtime_env();
-    }
-
-    #[test]
-    fn jcode_provider_name_and_default_model_are_curated() {
-        let _guard = crate::storage::lock_test_env();
-        crate::subscription_catalog::clear_runtime_env();
-        let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
-
-        runtime.block_on(async {
-            let provider = JcodeProvider::new();
+            // No configured base means no account runtime and no model routes.
+            assert!(!crate::subscription_catalog::is_runtime_mode_enabled());
+            assert!(provider.available_models_display().is_empty());
+            assert!(provider.model_routes().is_empty());
             assert_eq!(provider.name(), "Jcode Subscription");
-            let model = provider.model();
-            assert!(
-                crate::subscription_catalog::is_curated_model(&model),
-                "expected curated model, got {model}"
-            );
+            assert!(provider.model().is_empty());
         });
 
         crate::subscription_catalog::clear_runtime_env();
+        match saved_home {
+            Some(home) => crate::env::set_var("JCODE_HOME", home),
+            None => crate::env::remove_var("JCODE_HOME"),
+        }
     }
+
 
     #[test]
     fn jcode_models_are_pinned_to_the_managed_transport() {
@@ -355,59 +337,4 @@ mod tests {
         );
     }
 
-    #[test]
-    fn jcode_provider_exposes_only_explicit_subscription_routes() {
-        use crate::subscription_catalog::JcodeTier;
-
-        let plus_routes = JcodeProvider::model_routes_for(JcodeTier::Plus);
-        let claude_route = plus_routes
-            .iter()
-            .find(|route| route.model == "claude-sonnet-5-5")
-            .expect("Plus tier includes Claude Sonnet 5.5");
-        let route_selection = jcode_provider_core::RouteSelection::from_model_route(claude_route);
-        let flagship_routes = JcodeProvider::model_routes_for(JcodeTier::Flagship);
-        let expected_models = vec![
-            "claude-opus-5-5",
-            "claude-sonnet-5-5",
-            "claude-haiku-5-5",
-            "gpt-6.1-sol",
-            "claude-sonnet-4-6",
-        ];
-
-        assert_eq!(
-            plus_routes
-                .iter()
-                .map(|route| route.model.as_str())
-                .collect::<Vec<_>>(),
-            expected_models
-        );
-        assert!(plus_routes.iter().all(|route| {
-            route.provider == "Jcode Subscription"
-                && route.api_method == "jcode-subscription"
-                && route.available
-        }));
-        assert_eq!(
-            JcodeProvider::entitled_models_for(JcodeTier::Plus)
-                .map(|model| model.id.to_string())
-                .collect::<Vec<_>>(),
-            expected_models
-                .iter()
-                .map(|model| (*model).to_string())
-                .collect::<Vec<_>>()
-        );
-        assert_eq!(route_selection.routed_model_spec(), "claude-sonnet-5-5");
-        assert_eq!(
-            route_selection.runtime_key,
-            jcode_provider_core::RuntimeKey::JcodeSubscription
-        );
-        assert_eq!(route_selection.api_method, "jcode-subscription");
-        assert_eq!(route_selection.provider_label, "Jcode Subscription");
-        assert_eq!(plus_routes, flagship_routes);
-        assert_eq!(flagship_routes.len(), 5);
-        assert!(
-            !flagship_routes
-                .iter()
-                .any(|route| route.model.starts_with("gpt-5."))
-        );
-    }
 }

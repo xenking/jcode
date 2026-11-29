@@ -1016,7 +1016,7 @@ fn jcode_me(memory_used: u64, upgrade: bool) -> crate::subscription_api::Subscri
             "browser": {"used": 10, "limit": 2000},
             "resets_at": "2026-09-27T00:00:00.000Z",
             "upgrade_tier": if upgrade { serde_json::json!("pro") } else { serde_json::Value::Null },
-            "upgrade_url": if upgrade { serde_json::json!("https://jcode.sh/pricing") } else { serde_json::Value::Null }
+            "upgrade_url": if upgrade { serde_json::json!("https://gateway.example/upgrade") } else { serde_json::Value::Null }
         }
     }))
     .unwrap()
@@ -1124,7 +1124,7 @@ fn jcode_usage_suggests_upgrade_near_and_at_the_limit() {
         .iter()
         .find(|(key, _)| key == "Upgrade")
         .unwrap();
-    assert!(hint.1.contains("https://jcode.sh/pricing"));
+    assert!(hint.1.contains("https://gateway.example/upgrade"));
     assert!(!near.hard_limit_reached);
     let full = jcode_usage_report(&jcode_me(1000, true));
     assert!(full.hard_limit_reached);

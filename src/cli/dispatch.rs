@@ -359,7 +359,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 account::run_login(no_browser).await?
             }
             super::args::AccountCommand::Status { json } => account::run_status(json).await?,
-            super::args::AccountCommand::Manage => account::run_manage()?,
+            super::args::AccountCommand::Manage => account::run_manage().await?,
             super::args::AccountCommand::Logout => account::run_logout().await?,
         },
         Some(Command::Mobile { action }) => account::run_mobile(action).await?,

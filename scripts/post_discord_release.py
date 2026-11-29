@@ -235,7 +235,7 @@ def format_message(*, tag: str, name: str, body: str, url: str) -> str:
         bundled = [item for item in bundled_raw if item.casefold() not in seen_highlights]
         deduped_count = len(bundled_raw) - len(bundled)
 
-        install_hint = "Switch & live-update: `curl -fsSL https://jcode.sh/install | bash -s -- --prerelease`"
+        install_hint = "Switch & live-update: install from this release's assets."
         footer = ["", install_hint, links]
         lines = list(header)
         footer_units = utf16_len("\n".join(footer)) + 1

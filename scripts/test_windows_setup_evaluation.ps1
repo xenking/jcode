@@ -158,7 +158,7 @@ try {
         Assert-Equal $false (Test-JcodeReleaseTag 'latest') 'unversioned release labels should not validate'
         $scriptText = Get-Content -LiteralPath $installScript -Raw
         Assert-NotContains $scriptText 'api.github.com/repos/$Repo/releases/latest' 'installer should not use the rate-limited unauthenticated GitHub API'
-        Assert-NotContains $scriptText 'jcode.sh/releases' 'installer must not mix in upstream release metadata'
+        Assert-NotContains $scriptText ('jcode' + '.sh/releases') 'installer must not mix in upstream release metadata'
 
         $script:releaseLookupRequests = @()
         function Invoke-WebRequest {

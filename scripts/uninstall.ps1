@@ -404,7 +404,7 @@ if ($pathUpdate.Changed) {
 }
 
 Write-Info "jcode uninstalled."
-Write-Info "Reinstall with: irm https://jcode.sh/install.ps1 | iex"
+Write-Info "Reinstall by running scripts/install.ps1 from your jcode checkout."
 
 
     return 0

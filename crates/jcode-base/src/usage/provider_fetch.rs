@@ -1127,9 +1127,11 @@ pub(crate) fn jcode_usage_report(me: &crate::subscription_api::SubscriptionMe) -
                 resets_at: jev.resets_at.clone(),
             });
         }
-        let upgrade_link = jev.upgrade_url.as_deref().filter(|url| {
-            url.starts_with("https://jcode.sh/") || url.starts_with("https://www.jcode.sh/")
-        });
+        // The gateway owns the link; require only that it is secure.
+        let upgrade_link = jev
+            .upgrade_url
+            .as_deref()
+            .filter(|url| url.starts_with("https://"));
         if worst >= JCODE_UPGRADE_HINT_PERCENT
             && let (Some(tier), Some(url)) = (jev.upgrade_tier.as_deref(), upgrade_link)
         {

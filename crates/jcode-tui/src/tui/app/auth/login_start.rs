@@ -118,7 +118,13 @@ impl App {
                 ));
             };
             let client = crate::provider::shared_http_client();
-            let api_base = crate::subscription_api::configured_api_base();
+            let Some(api_base) = crate::subscription_api::configured_api_base() else {
+                publish(
+                    crate::subscription_catalog::CLOUD_NOT_CONFIGURED.to_string(),
+                    "Jcode account: not configured",
+                );
+                return;
+            };
             let device = match crate::subscription_api::request_device_authorization(
                 &client,
                 &api_base,
@@ -280,17 +286,11 @@ impl App {
     }
 
     pub(in super::super) fn open_jcode_account_management(&mut self) {
-        let url = crate::subscription_catalog::JCODE_ACCOUNT_URL;
-        let opened = Self::open_auth_browser(url);
-        self.push_display_message(DisplayMessage::system(format!(
-            "Jcode Account Management\n\n{}{}",
-            url,
-            if opened {
-                "\n\nOpened in your browser."
-            } else {
-                "\n\nThe browser could not be opened automatically. Open the public URL above manually."
-            }
-        )));
+        self.push_display_message(DisplayMessage::system(
+            "Jcode Account Management\n\nRun `jcode account manage` to open the management \
+             page your configured JCODE_API_BASE advertises."
+                .to_string(),
+        ));
         self.set_status_notice("Jcode account management");
     }
 
@@ -313,12 +313,17 @@ impl App {
         handle.spawn(async move {
             let api_key = crate::subscription_catalog::configured_api_key();
             let remote = if let Some(api_key) = api_key.as_deref() {
-                crate::subscription_api::revoke_current_key(
-                    &crate::provider::shared_http_client(),
-                    &crate::subscription_api::configured_api_base(),
-                    api_key,
-                )
-                .await
+                match crate::subscription_api::configured_api_base() {
+                    Some(api_base) => {
+                        crate::subscription_api::revoke_current_key(
+                            &crate::provider::shared_http_client(),
+                            &api_base,
+                            api_key,
+                        )
+                        .await
+                    }
+                    None => Ok(()),
+                }
             } else {
                 Ok(())
             };

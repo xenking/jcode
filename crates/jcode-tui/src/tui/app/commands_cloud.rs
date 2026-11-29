@@ -975,7 +975,6 @@ fn cloud_account_issue(details: &str) -> Option<CloudAccountIssue> {
 }
 
 fn cloud_account_guidance(issue: CloudAccountIssue) -> (String, &'static str) {
-    let pricing = crate::subscription_catalog::JCODE_PRICING_URL;
     const OWN_MACHINE: &str =
         "Using your own machine instead? `/cloud <ssh-alias>` needs no Jcode account.";
     match issue {
@@ -983,8 +982,7 @@ fn cloud_account_guidance(issue: CloudAccountIssue) -> (String, &'static str) {
             format!(
                 "`/cloud` moves this session to your Jcode Cloud machine, which comes with a paid Jcode plan. You are not signed in to a Jcode account yet.\n\n\
                  1. Run `/login jcode` to sign in or create an account. It opens a browser approval page, no key is pasted here.\n\
-                 2. Choose a plan that includes Jcode Cloud: {pricing}\n\
-                 3. Run `/cloud` again.\n\n\
+                 2. Run `/cloud` again.\n\n\
                  {OWN_MACHINE}\n\nNothing was moved."
             ),
             "Cloud: sign in with /login jcode",
@@ -1001,7 +999,7 @@ fn cloud_account_guidance(issue: CloudAccountIssue) -> (String, &'static str) {
         CloudAccountIssue::NotEntitled => (
             format!(
                 "You are signed in, but your Jcode account has no active paid plan, which Jcode Cloud requires.\n\n\
-                 1. Choose a plan: {pricing} (or run `/account jcode manage` to change yours).\n\
+                 1. Check your plan with `/account jcode manage`.\n\
                  2. Run `/cloud` again. No new sign-in is needed.\n\n\
                  {OWN_MACHINE}\n\nNothing was moved."
             ),
@@ -1021,9 +1019,7 @@ fn show_cloud_account_guidance(app: &mut App, issue: CloudAccountIssue) {
         CloudAccountIssue::SignedOut | CloudAccountIssue::SignInExpired => {
             app.start_jcode_login();
         }
-        CloudAccountIssue::NotEntitled => {
-            let _ = App::open_auth_browser(crate::subscription_catalog::JCODE_PRICING_URL);
-        }
+        CloudAccountIssue::NotEntitled => {}
     }
 }
 

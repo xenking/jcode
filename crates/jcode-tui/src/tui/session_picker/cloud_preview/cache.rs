@@ -16,7 +16,7 @@ pub(super) fn path(session_id: &str, host: &str, epoch: u64) -> Option<PathBuf> 
     let timer = super::StageTimer::new("cache_scope");
     let root = super::stage_result(crate::storage::jcode_dir, "cache_directory")?;
     let owner = crate::subscription_catalog::configured_api_key().unwrap_or_default();
-    let endpoint = crate::subscription_api::configured_api_base();
+    let endpoint = crate::subscription_api::configured_api_base().unwrap_or_default();
     let path = scoped_key_path(&root, session_id, host, epoch, &owner, &endpoint);
     timer.finish("success");
     Some(path)

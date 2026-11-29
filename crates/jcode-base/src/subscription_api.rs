@@ -44,6 +44,11 @@ pub struct SubscriptionCapabilities {
     /// Server-verified entitlement and configured isolated build service.
     #[serde(default)]
     pub remote_compile: bool,
+    /// Whether the base serves model routes (`/models`, `/chat/completions`,
+    /// `/responses`, `/embeddings`). Absent means no, which is the shape of a
+    /// gateway that only serves account, voice and decisions.
+    #[serde(default)]
+    pub models: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -170,7 +175,7 @@ impl fmt::Display for AccountApiError {
             Self::Forbidden => write!(f, "the Jcode account request was denied"),
             Self::LegacyBackend => write!(
                 f,
-                "the configured Jcode API uses the legacy email-based login contract; update the backend or use the current https://api.jcode.sh/v1 endpoint"
+                "the configured Jcode API uses the legacy email-based login contract; update the backend to the current JCODE_API_BASE contract"
             ),
             Self::Http { status, code } => match code {
                 Some(code) => write!(f, "Jcode account API returned HTTP {status} ({code})"),
@@ -241,11 +246,12 @@ struct ApprovedAccountKeyWire {
     status: String,
 }
 
-pub fn configured_api_base() -> String {
+/// The configured account endpoint, or `None` when the user configured none.
+///
+/// There is no hosted default: callers must report "not configured" and make
+/// no request instead of resolving some public host.
+pub fn configured_api_base() -> Option<String> {
     subscription_catalog::configured_api_base()
-        .unwrap_or_else(|| subscription_catalog::DEFAULT_JCODE_API_BASE.to_string())
-        .trim_end_matches('/')
-        .to_string()
 }
 
 fn endpoint_url(api_base: &str, path: &str) -> String {
@@ -256,9 +262,9 @@ fn endpoint_url(api_base: &str, path: &str) -> String {
     )
 }
 
-/// The `/v1/me` endpoint URL for the configured (or default) API base.
-pub fn me_endpoint_url() -> String {
-    endpoint_url(&configured_api_base(), "me")
+/// The `/v1/me` endpoint URL for the configured API base, if any.
+pub fn me_endpoint_url() -> Option<String> {
+    configured_api_base().map(|base| endpoint_url(&base, "me"))
 }
 
 fn offline(error: reqwest::Error) -> AccountApiError {
@@ -581,6 +587,7 @@ pub async fn fetch_subscription_me_with(
     if let Some(tier) = me.parsed_tier() {
         let _ = subscription_catalog::store_cached_tier(Some(tier));
     }
+    subscription_catalog::store_models_served(me.capabilities.models);
     Ok(me)
 }
 
@@ -588,9 +595,10 @@ pub async fn fetch_subscription_me_with(
 pub async fn fetch_subscription_me() -> Result<SubscriptionMe> {
     let api_key = subscription_catalog::configured_api_key()
         .context("no Jcode account credential configured (run `jcode account login`)")?;
+    let api_base = configured_api_base().context(subscription_catalog::CLOUD_NOT_CONFIGURED)?;
     fetch_subscription_me_with(
         &crate::provider::shared_http_client(),
-        &configured_api_base(),
+        &api_base,
         &api_key,
     )
     .await
@@ -859,9 +867,9 @@ pub enum SignOutOutcome {
 /// Revoke the current key (best effort) and clear local credentials.
 pub async fn sign_out_current_account(client: &reqwest::Client) -> Result<SignOutOutcome> {
     let api_key = subscription_catalog::configured_api_key();
-    let remote = match api_key.as_deref() {
-        Some(key) => Some(revoke_current_key(client, &configured_api_base(), key).await),
-        None => None,
+    let remote = match (api_key.as_deref(), configured_api_base()) {
+        (Some(key), Some(base)) => Some(revoke_current_key(client, &base, key).await),
+        _ => None,
     };
     subscription_catalog::clear_account_credentials()?;
     let _ = subscription_catalog::store_cached_tier(None);

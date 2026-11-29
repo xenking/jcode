@@ -127,8 +127,7 @@ pub(super) fn handle_desktop_command(app: &mut App, trimmed: &str) -> bool {
 
     let Some(binary) = find_desktop_binary() else {
         app.push_display_message(DisplayMessage::error(format!(
-            "Jcode Desktop was not found. Install it from https://jcode.sh/desktop, \
-             put `{}` on PATH, or set {DESKTOP_BIN_ENV}.",
+            "Jcode Desktop was not found. Put `{}` on PATH or set {DESKTOP_BIN_ENV}.",
             desktop_binary_name()
         )));
         return true;

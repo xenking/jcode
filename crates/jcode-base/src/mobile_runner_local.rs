@@ -214,7 +214,11 @@ pub fn spawn_local_runner(host: Arc<dyn LocalSessionHost>) {
                 tokio::time::sleep(Duration::from_secs(15)).await;
                 continue;
             };
-            let base = crate::subscription_api::configured_api_base();
+            let Some(base) = crate::subscription_api::configured_api_base() else {
+                wakeups = None;
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                continue;
+            };
             let delay = match run_local_once(&client, &base, &key, &machine, host.as_ref()).await {
                 Ok(true) => continue,
                 Ok(false) => POLL_INTERVAL,

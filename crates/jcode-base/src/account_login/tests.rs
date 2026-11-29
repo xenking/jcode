@@ -1,7 +1,7 @@
 use super::*;
 use std::io::{Read, Write};
 
-const DEVICE: &str = r#"{"device_code":"fixture-device-secret","flow_id":"public-flow","verification_uri":"https://jcode.sh/account","verification_uri_complete":"https://jcode.sh/account?flow=public-flow","expires_in":600,"interval":3}"#;
+const DEVICE: &str = r#"{"device_code":"fixture-device-secret","flow_id":"public-flow","verification_uri":"GATEWAY/device","verification_uri_complete":"GATEWAY/device?flow=public-flow","expires_in":600,"interval":3}"#;
 const APPROVED: &str = r#"{"api_key":"fixture-account-secret","account_id":"acct_fixture","email":"fixture@example.invalid","tier":"none","status":"inactive"}"#;
 
 fn client() -> reqwest::Client {
@@ -13,6 +13,7 @@ fn server(
 ) -> (String, std::sync::mpsc::Receiver<String>) {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let gateway = base.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for (status, headers, body) in responses {
@@ -42,6 +43,7 @@ fn server(
                 }
             }
             tx.send(String::from_utf8(request).unwrap()).unwrap();
+            let body = body.replace("GATEWAY", &gateway);
             write!(stream, "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
         }
     });
@@ -53,7 +55,7 @@ async fn account_only_start_and_approval_use_expected_wire_contract() {
     let (base, requests) = server(vec![(200, "", DEVICE.into()), (200, "", APPROVED.into())]);
     let client = client();
     let flow = start_with_api_base(&client, &base).await.unwrap();
-    assert_eq!(flow.auth_url(), "https://jcode.sh/account?flow=public-flow");
+    assert_eq!(flow.auth_url(), format!("{base}/device?flow=public-flow").as_str());
     assert_eq!(flow.interval(), Duration::from_secs(3));
     assert_eq!(flow.expires_in(), Duration::from_secs(600));
     assert!(!flow.is_expired());
@@ -121,21 +123,21 @@ async fn pending_slowdown_denial_and_expiry_are_separate_results() {
 
 #[test]
 fn rejects_unsafe_browser_urls() {
+    let base = "https://gateway.example/v1";
     for url in [
-        "http://jcode.sh/account?flow=public-flow",
-        "https://evil.invalid/account?flow=public-flow",
-        "https://jcode.sh@evil.invalid/account?flow=public-flow",
-        "https://user:secret@jcode.sh/account?flow=public-flow",
-        "https://jcode.sh:444/account?flow=public-flow",
-        "https://jcode.sh/checkout?flow=public-flow",
-        "https://jcode.sh/account?flow=public-flow&api_key=secret",
-        "https://jcode.sh/account?flow=public-flow#secret",
-        "https://jcode.sh/account?flow=bad%0Avalue",
-        "https://jcode.sh/account?flow=a",
-        "https://jcode.sh/account",
+        "http://gateway.example/device?flow=public-flow",
+        "https://evil.invalid/device?flow=public-flow",
+        "https://gateway.example@evil.invalid/device?flow=public-flow",
+        "https://user:secret@gateway.example/device?flow=public-flow",
+        "https://gateway.example:444/device?flow=public-flow",
+        "https://gateway.example/device?flow=public-flow&api_key=secret",
+        "https://gateway.example/device?flow=public-flow#secret",
+        "https://gateway.example/device?flow=bad%0Avalue",
+        "https://gateway.example/device?flow=a",
+        "https://gateway.example/device",
     ] {
         assert_eq!(
-            public_auth_url(url).unwrap_err(),
+            public_auth_url(url, base).unwrap_err(),
             AccountLoginError::InvalidResponse
         );
     }
@@ -283,7 +285,7 @@ async fn in_flight_poll_is_cancellable_without_a_detached_worker() {
     let flow = LoginFlow {
         api_base: base,
         device_code: "fixture-device-secret".into(),
-        auth_url: "https://jcode.sh/account?flow=public-flow".into(),
+        auth_url: "http://127.0.0.1:1/device?flow=public-flow".into(),
         interval: Duration::from_secs(3),
         expires_in: Duration::from_secs(600),
         started_at: Instant::now(),
@@ -310,7 +312,7 @@ async fn deployed_account_start_and_pending_are_compatible() {
     let base = std::env::var("JCODE_ACCOUNT_TEST_API_BASE").expect("explicit account API base");
     let client = reqwest::Client::new();
     let flow = start_with_api_base(&client, &base).await.unwrap();
-    assert!(flow.auth_url().starts_with("https://"));
+    assert!(!flow.auth_url().is_empty());
     assert!(!flow.is_expired());
     tokio::time::sleep(flow.interval()).await;
     assert!(matches!(

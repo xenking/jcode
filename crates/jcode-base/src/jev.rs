@@ -289,7 +289,8 @@ impl JevClient {
             resolve_with(&selector, load)?
         };
         let base = match provider {
-            JevProvider::Jcode => crate::subscription_api::configured_api_base(),
+            JevProvider::Jcode => crate::subscription_api::configured_api_base()
+                .ok_or_else(|| anyhow!(crate::subscription_catalog::CLOUD_NOT_CONFIGURED))?,
             JevProvider::Laya => configured_laya_base(),
             _ => String::new(),
         };
@@ -504,7 +505,7 @@ impl JevClient {
             request = request.header("X-Jcode-Jev-Purpose", "browser");
         }
         if self.provider == JevProvider::OpenRouter {
-            request = request.header("HTTP-Referer", "https://jcode.sh").header(
+            request = request.header(
                 "X-Title",
                 match self.purpose {
                     JevPurpose::Memory => "Jcode Memory",
@@ -677,8 +678,8 @@ fn request_body_with_model(
 }
 
 /// Parse the gateway's plan-quota body. Only trusted, bounded fields are kept,
-/// and the upgrade link must be an https jcode.sh URL so a compromised or
-/// misconfigured gateway cannot inject an arbitrary link into the UI.
+/// and the upgrade link must be an https URL so a compromised or
+/// misconfigured gateway cannot inject a non-secure link into the UI.
 async fn read_quota_exceeded(
     response: Response,
 ) -> Option<crate::subscription_notice::QuotaExceeded> {
@@ -697,9 +698,8 @@ async fn read_quota_exceeded(
             .and_then(Value::as_str)
             .map(|value| value.chars().take(300).collect::<String>())
     };
-    let upgrade_url = text("upgrade_url").filter(|url| {
-        url.starts_with("https://jcode.sh/") || url.starts_with("https://www.jcode.sh/")
-    });
+    // The gateway supplies the link; accept any secure link it sends.
+    let upgrade_url = text("upgrade_url").filter(|url| url.starts_with("https://"));
     Some(crate::subscription_notice::QuotaExceeded {
         feature: text("purpose").unwrap_or_else(|| "decision".into()),
         tier: text("tier"),
@@ -1032,7 +1032,7 @@ mod tests {
                 JevProvider::Jcode,
                 "JCODE_API_KEY",
                 "jcode-subscription.env",
-                "https://api.jcode.sh/v1/decisions",
+                "https://gateway.example/v1/decisions",
                 "typesafe/jev-1.13",
             ),
         ] {
@@ -1048,7 +1048,7 @@ mod tests {
                     .endpoint(if provider == JevProvider::Laya {
                         ""
                     } else {
-                        "https://api.jcode.sh/v1/"
+                        "https://gateway.example/v1/"
                     })
                     .unwrap(),
                 endpoint
@@ -1174,7 +1174,7 @@ mod tests {
     #[test]
     fn gateway_requires_secure_trusted_base() {
         for base in [
-            "https://api.jcode.sh/v1",
+            "https://gateway.example/v1",
             "https://custom.example/v1/",
             "http://127.0.0.1:4444/v1",
             "http://[::1]:4444/v1",
