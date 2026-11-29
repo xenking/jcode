@@ -302,7 +302,18 @@ impl Provider for IdentityProvider {
         self.credential
     }
     fn oauth_account_label(&self) -> Option<String> {
-        self.label.map(str::to_owned)
+        (self.credential == Some(jcode_provider_core::ResolvedCredential::Oauth))
+            .then_some(self.label)
+            .flatten()
+            .map(str::to_owned)
+    }
+    fn serving_api_key_account(&self) -> Option<String> {
+        (self.credential == Some(jcode_provider_core::ResolvedCredential::ApiKey)).then(|| {
+            self.label.map_or_else(
+                || "compatible-profile".into(),
+                |label| format!("compatible-profile:{label}"),
+            )
+        })
     }
     fn active_oauth_account_email(&self) -> Option<String> {
         self.label.map(|label| format!("{label}@example.test"))

@@ -372,7 +372,7 @@ impl SessionReservation<'_> {
     }
 
     async fn publish_rekeyed(&self, old_id: Option<&str>, agent: AgentHandle) -> Result<()> {
-        let observer = {
+        let (observer, provider) = {
             let owner = agent
                 .try_lock()
                 .map_err(|_| anyhow::anyhow!("Cannot publish a busy runtime"))?;
@@ -382,7 +382,7 @@ impl SessionReservation<'_> {
                     self.session_id
                 );
             }
-            owner.server_turn_observer()
+            (owner.server_turn_observer(), owner.provider_handle())
         };
         let mut agents = self.manager.agents.write().await;
         let mut owners = self
@@ -430,6 +430,7 @@ impl SessionReservation<'_> {
             .insert(self.session_id.clone(), observer);
         owners.insert(self.session_id.clone(), Arc::downgrade(&agent));
         self.manager.forget_idle_unloaded(&self.session_id);
+        super::session_control::register_session_provider(&self.session_id, &provider);
         agents.insert(self.session_id.clone(), agent);
         Ok(())
     }

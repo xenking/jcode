@@ -811,6 +811,7 @@ fn test_history_event_roundtrip_preserves_side_panel_snapshot() -> Result<()> {
         resolved_credential: None,
         provider_oauth_email: None,
         provider_oauth_account_label: None,
+        provider_account_label: None,
         reasoning_effort: None,
         service_tier: None,
         subagent_model: None,

@@ -844,7 +844,10 @@ impl BridgeState {
         if let Some(credential) = event.get("resolved_credential") {
             self.current_credential = credential.as_str().map(str::to_string);
         }
-        if let Some(label) = event.get("provider_oauth_account_label") {
+        if let Some(label) = event
+            .get("provider_account_label")
+            .or_else(|| event.get("provider_oauth_account_label"))
+        {
             self.current_account = label
                 .as_str()
                 .map(str::trim)
