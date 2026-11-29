@@ -740,8 +740,8 @@ pub enum ApiEvent {
         /// or the daemon did not report it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         auth_method: Option<String>,
-        /// Label of the OAuth account the session's requests are routed to,
-        /// as chosen by the daemon's account router. Never a credential.
+        /// Label of the serving OAuth login or API key, without a provider prefix.
+        /// Never the credential itself.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account_label: Option<String>,
     },
@@ -788,8 +788,8 @@ pub enum ApiEvent {
         /// key route.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         auth_method: Option<String>,
-        /// Label of the OAuth account the session's requests are routed to,
-        /// as chosen by the daemon's account router. Never a credential.
+        /// Label of the serving OAuth login or API key, without a provider prefix.
+        /// Never the credential itself.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account_label: Option<String>,
         routes: Vec<ModelRouteInfo>,

@@ -34,8 +34,15 @@ static BACKGROUND_TOOL_SIGNALS: LazyLock<StdMutex<HashMap<String, InterruptSigna
 // Key by session rather than connection so a busy reattachment cannot accidentally
 // configure the connection's provisional provider. Only weak references: a
 // registered control must not keep an idle session alive.
-pub(super) static SESSION_PROVIDERS: LazyLock<StdMutex<HashMap<String, Weak<dyn Provider>>>> =
+static SESSION_PROVIDERS: LazyLock<StdMutex<HashMap<String, Weak<dyn Provider>>>> =
     LazyLock::new(|| StdMutex::new(HashMap::new()));
+
+pub(super) fn register_session_provider(session_id: &str, provider: &Arc<dyn Provider>) {
+    if let Ok(mut map) = SESSION_PROVIDERS.lock() {
+        map.retain(|_, provider| provider.strong_count() > 0);
+        map.insert(session_id.to_owned(), Arc::downgrade(provider));
+    }
+}
 
 /// Register (or replace) the background-tool signal for a session.
 pub(super) fn register_background_tool_signal(session_id: &str, signal: InterruptSignal) {
@@ -155,10 +162,7 @@ impl SessionControlHandle {
     /// The provider uses interior synchronization for request configuration.
     /// Never use this to mutate conversation state or an already-sent request.
     pub fn with_provider(self, provider: Arc<dyn Provider>) -> Self {
-        if let Ok(mut map) = SESSION_PROVIDERS.lock() {
-            map.retain(|_, provider| provider.strong_count() > 0);
-            map.insert(self.session_id.clone(), Arc::downgrade(&provider));
-        }
+        register_session_provider(&self.session_id, &provider);
         self
     }
 
