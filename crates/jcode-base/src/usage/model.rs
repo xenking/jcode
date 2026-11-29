@@ -211,10 +211,7 @@ where
     D: serde::Deserializer<'de>,
     T: Default + Deserialize<'de>,
 {
-    Ok(match Option::<T>::deserialize(deserializer)? {
-        Some(value) => value,
-        None => T::default(),
-    })
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 #[derive(Deserialize, Debug)]

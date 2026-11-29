@@ -414,6 +414,15 @@ fn is_zero_u64(value: &u64) -> bool {
     *value == 0
 }
 
+#[derive(Default)]
+struct MessageMeta {
+    tool_duration_ms: Option<u64>,
+    token_usage: Option<StoredTokenUsage>,
+    display_role: Option<StoredDisplayRole>,
+    codemode: Option<Box<jcode_session_types::CodemodeSummary>>,
+    ask: Option<Box<jcode_session_types::AskRecord>>,
+}
+
 impl Session {
     pub fn set_worker_model_approval(&mut self, approval: Option<WorkerModelApproval>) {
         self.worker_model_approval = approval.map(|selection| AuthorizedWorkerModel {
@@ -1588,11 +1597,12 @@ impl Session {
         self.push_message(
             role,
             content,
-            tool_duration_ms,
-            token_usage,
-            display_role,
-            None,
-            None,
+            MessageMeta {
+                tool_duration_ms,
+                token_usage,
+                display_role,
+                ..MessageMeta::default()
+            },
         )
     }
 
@@ -1606,11 +1616,12 @@ impl Session {
         self.push_message(
             Role::User,
             content,
-            Some(duration_ms),
-            None,
-            None,
-            codemode,
-            ask,
+            MessageMeta {
+                tool_duration_ms: Some(duration_ms),
+                codemode,
+                ask,
+                ..MessageMeta::default()
+            },
         )
     }
 
@@ -1618,12 +1629,15 @@ impl Session {
         &mut self,
         role: Role,
         content: impl Into<crate::message::SharedContent>,
-        tool_duration_ms: Option<u64>,
-        token_usage: Option<StoredTokenUsage>,
-        display_role: Option<StoredDisplayRole>,
-        codemode: Option<Box<jcode_session_types::CodemodeSummary>>,
-        ask: Option<Box<jcode_session_types::AskRecord>>,
+        meta: MessageMeta,
     ) -> String {
+        let MessageMeta {
+            tool_duration_ms,
+            token_usage,
+            display_role,
+            codemode,
+            ask,
+        } = meta;
         let id = new_id("message");
         self.append_stored_message(StoredMessage {
             attachment_data: None,

@@ -37,6 +37,7 @@ pub(crate) fn reload_identity_listener(socket: &Path, reload_id: &str) -> Reload
                 native_ssh_protocol: None,
                 capabilities: Vec::new(),
                 user_connected_session_ids: None,
+                user_connected_session_dirs: None,
                 daemon_identity: Some(DaemonIdentity {
                     pid: std::process::id(),
                     binary_path: "/fixture/versions/new/jcode".into(),
