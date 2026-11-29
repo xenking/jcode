@@ -2873,7 +2873,7 @@ async fn run_single_message_command_plain_with_auto_poke(
             &todos,
             || run_goals(agent.session_id()),
             run_command_auto_poke_limit_reached(turns_completed, max_turns),
-        ) {
+        )? {
             match delivery {
                 Ok(message) => {
                     eprintln!("Continuing because a requested goal is still undelivered.");
@@ -3035,7 +3035,7 @@ async fn run_single_message_command_capture_with_auto_poke(
             &todos,
             || run_goals(agent.session_id()),
             run_command_auto_poke_limit_reached(turns_completed, max_turns),
-        ) {
+        )? {
             match delivery {
                 Ok(message) => {
                     eprintln!("Continuing because a requested goal is still undelivered.");
@@ -3280,7 +3280,7 @@ async fn run_single_message_command_ndjson(
             &todos,
             || run_goals(agent.session_id()),
             run_command_auto_poke_limit_reached(turns_completed, max_turns),
-        ) {
+        )? {
             match delivery {
                 Ok(message) => {
                     write_json_line(

@@ -30,15 +30,17 @@ impl RunDeliveryBudget {
     pub(super) fn follow_up(
         &mut self,
         todos: &[crate::todo::TodoItem],
-        goals: impl FnOnce() -> Vec<crate::todo::TodoGoal>,
+        goals: impl FnOnce() -> anyhow::Result<Vec<crate::todo::TodoGoal>>,
         turn_limit_reached: bool,
-    ) -> Option<Result<String, &'static str>> {
+    ) -> anyhow::Result<Option<Result<String, &'static str>>> {
         // Existing incomplete-work and pause handling takes precedence.
         if todos.iter().any(crate::todo::is_incomplete_todo) {
-            return None;
+            return Ok(None);
         }
-        let message = crate::todo::undelivered_goal_message(todos, &goals())?;
-        Some(if turn_limit_reached {
+        let Some(message) = crate::todo::undelivered_goal_message(todos, &goals()?) else {
+            return Ok(None);
+        };
+        Ok(Some(if turn_limit_reached {
             Err("turn_limit")
         } else if self.sent.contains(&message) {
             Err("unchanged_delivery")
@@ -47,7 +49,7 @@ impl RunDeliveryBudget {
         } else {
             self.sent.insert(message.clone());
             Ok(message)
-        })
+        }))
     }
 }
 
