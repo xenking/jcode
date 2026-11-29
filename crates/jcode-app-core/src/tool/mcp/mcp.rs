@@ -11,7 +11,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -55,34 +55,34 @@ fn clip_description(text: &str, max: usize) -> String {
     out
 }
 
-/// How well a tool matches a search query. Name matches outrank description
-/// matches, so a query like "calendar" does not return every tool whose
-/// documentation merely mentions a calendar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum MatchRank {
-    Description,
-    Name,
+struct MatchRank {
+    matched_terms: usize,
+    name_matches: usize,
 }
 
 fn match_rank(
-    query_terms: &[String],
+    query_terms: &BTreeSet<String>,
     name: &str,
     server: &str,
     tool: &str,
     description: &str,
 ) -> Option<MatchRank> {
-    if query_terms.is_empty() {
-        return Some(MatchRank::Name);
-    }
     let names = format!("{name} {server} {tool}").to_ascii_lowercase();
-    if query_terms.iter().all(|term| names.contains(term.as_str())) {
-        return Some(MatchRank::Name);
+    let description = description.to_ascii_lowercase();
+    let mut rank = MatchRank {
+        matched_terms: 0,
+        name_matches: 0,
+    };
+    for term in query_terms {
+        if names.contains(term.as_str()) {
+            rank.matched_terms += 1;
+            rank.name_matches += 1;
+        } else if description.contains(term.as_str()) {
+            rank.matched_terms += 1;
+        }
     }
-    let all = format!("{names} {}", description.to_ascii_lowercase());
-    query_terms
-        .iter()
-        .all(|term| all.contains(term.as_str()))
-        .then_some(MatchRank::Description)
+    (query_terms.is_empty() || rank.matched_terms > 0).then_some(rank)
 }
 
 /// Render search matches within `budget` tokens. Tries the loosest settings
@@ -212,7 +212,7 @@ impl Tool for McpSearchTool {
             .filter(|s| !s.is_empty());
         // Tokenize the optional query directly, avoiding a lowercased copy of
         // the entire query and an artificial empty-query sentinel.
-        let query_terms: Vec<String> = params
+        let query_terms: BTreeSet<String> = params
             .query
             .iter()
             .flat_map(|query| query.split_whitespace().map(str::to_ascii_lowercase))
@@ -222,7 +222,7 @@ impl Tool for McpSearchTool {
         drop(manager);
 
         let names = crate::mcp::dispatch_names(&catalog);
-        let ranked: Vec<(MatchRank, McpSearchResult)> = catalog
+        let mut ranked: Vec<(MatchRank, McpSearchResult)> = catalog
             .into_iter()
             .zip(names)
             .filter_map(|((server, tool), name)| {
@@ -275,14 +275,10 @@ impl Tool for McpSearchTool {
             })
             .collect();
 
-        // Name matches win. Description-only matches are noise once any tool
-        // matches by name, so they are dropped rather than ranked below.
-        let best = ranked.iter().map(|(rank, _)| *rank).max();
-        let matches: Vec<McpSearchResult> = ranked
-            .into_iter()
-            .filter(|(rank, _)| Some(*rank) == best)
-            .map(|(_, result)| result)
-            .collect();
+        // Stronger matches get the detailed schemas and references first.
+        // Keep the catalog order for ties.
+        ranked.sort_by_key(|(rank, _)| std::cmp::Reverse(*rank));
+        let matches: Vec<McpSearchResult> = ranked.into_iter().map(|(_, result)| result).collect();
         let total = matches.len();
         let budget = if super::accepts_large_output(&input_flags) {
             usize::MAX
@@ -630,7 +626,7 @@ impl Tool for McpManagementTool {
     }
 
     fn description(&self) -> &str {
-        "Search and call MCP (Model Context Protocol) tools, or manage servers. Search returns tool names and input schemas. Interactive OAuth login is CLI-only: `jcode mcp login <configured-server>`."
+        "Search and call MCP (Model Context Protocol) tools, or manage servers. If a search result isn't directly callable, use action=call with its server, raw tool name and original argument keys. Interactive OAuth login is CLI-only: `jcode mcp login <configured-server>`."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -647,7 +643,7 @@ impl Tool for McpManagementTool {
                     "type": "string",
                     "description": "Server name. Optional exact filter for search, required for call."
                 },
-                "query": {"type": "string", "description": "Search: optional name or description keywords."},
+                "query": {"type": "string", "description": "Search: optional server name, tool name or description keywords."},
                 "tool": {"type": "string", "description": "Call: required raw tool name returned by search."},
                 "arguments": {"type": "object", "additionalProperties": true, "description": "Call: arguments matching the discovered input schema."},
                 "command": {

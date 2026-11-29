@@ -360,40 +360,94 @@ fn mcp_call_dynamic_arguments_remain_ineligible_for_openai_strict_mode() {
 
 #[test]
 fn search_name_matches_beat_description_matches() {
-    let terms = vec!["calendar".to_string()];
-    assert_eq!(
+    let terms = BTreeSet::from(["calendar".to_string()]);
+    assert!(
         match_rank(
             &terms,
             "mcp__g__calendar_events",
             "g",
             "calendar_events",
             ""
-        ),
-        Some(MatchRank::Name)
-    );
-    assert_eq!(
-        match_rank(
+        ) > match_rank(
             &terms,
             "mcp__rho__get_card",
             "rho",
             "get_card",
             "resets on calendar boundaries"
-        ),
-        Some(MatchRank::Description)
+        )
     );
     assert_eq!(match_rank(&terms, "mcp__x__y", "x", "y", "nothing"), None);
-    // Every term must match, in any field.
-    let terms = vec!["gmail".to_string(), "send".to_string()];
-    assert_eq!(
-        match_rank(&terms, "mcp__g__gmail_send", "g", "gmail_send", ""),
-        Some(MatchRank::Name)
-    );
-    assert_eq!(
-        match_rank(&terms, "mcp__g__gmail_read", "g", "gmail_read", ""),
-        None
-    );
     // An empty query lists everything.
-    assert_eq!(match_rank(&[], "a", "b", "c", ""), Some(MatchRank::Name));
+    assert!(match_rank(&BTreeSet::new(), "a", "b", "c", "").is_some());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mcp_regression_natural_search_ranks_partial_matches() {
+    let script = r#"
+while IFS= read -r line; do
+    id=${line#*'"id":'}
+    id=${id%%,*}
+    case "$line" in
+        *'"initialize"'*)
+            result='{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"fixture","version":"1"}}';;
+        *'"tools/list"'*)
+            result='{"tools":[{"name":"rig_ps","description":"List rigs","inputSchema":{"type":"object","properties":{"X Token":{"type":"string"}},"required":["X Token"]}},{"name":"rig_rig_nodes","description":"Inspect nodes and seats","inputSchema":{"type":"object"}},{"name":"rig_send","inputSchema":{"type":"object"}},{"name":"rig_queue_create","inputSchema":{"type":"object"}},{"name":"rig_queue_show","inputSchema":{"type":"object"}}]}';;
+        *'"tools/call"'*)
+            case "$line" in
+                *'"X Token":"fixture"'*) result='{"content":[{"type":"text","text":"original key received"}]}';;
+                *) result='{"content":[{"type":"text","text":"original key missing"}],"isError":true}';;
+            esac;;
+        *) continue;;
+    esac
+    printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+done
+"#;
+    let config: crate::mcp::McpConfig = serde_json::from_value(json!({
+        "servers": {"openrig": {"command": "/bin/sh", "args": ["-c", script], "shared": false}}
+    }))
+    .unwrap();
+    let manager = Arc::new(RwLock::new(McpManager::with_config(config.clone())));
+    manager
+        .read()
+        .await
+        .connect("openrig", &config.servers["openrig"])
+        .await
+        .unwrap();
+    let mcp = McpManagementTool::new(manager.clone());
+    let searched = mcp
+        .execute(
+            json!({"action": "search", "query": "OpenRig list rigs seats"}),
+            create_test_context(),
+        )
+        .await
+        .unwrap();
+    let matches: Vec<Value> = serde_json::from_str(&searched.output).unwrap();
+    let names: Vec<_> = matches
+        .iter()
+        .map(|tool| tool["tool"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "rig_ps",
+            "rig_rig_nodes",
+            "rig_queue_create",
+            "rig_queue_show",
+            "rig_send"
+        ]
+    );
+    assert_eq!(matches[0]["input_schema"]["required"], json!(["X Token"]));
+    let called = mcp
+        .execute(
+            json!({"action": "call", "server": matches[0]["server"], "tool": matches[0]["tool"],
+            "arguments": {"X Token": "fixture"}}),
+            create_test_context(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(called.output, "original key received");
+    manager.read().await.disconnect_all().await;
 }
 
 #[test]
