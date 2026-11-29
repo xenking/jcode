@@ -179,7 +179,7 @@ async fn acp_explicit_model_is_confirmed_for_new_sessions_but_not_applied_to_att
                         assert!(message.contains("model rejected"));
                         return;
                     }
-                    let Request::GetHistory { id } = acp_daemon_request(&mut reader).await else { panic!("expected history after model confirmation"); };
+                    let Request::GetModelCatalog { id, subscribe_usage_updates: false } = acp_daemon_request(&mut reader).await else { panic!("expected catalog after model confirmation"); };
                     acp_daemon_event(&mut writer, json!({"type": "history", "id": id, "session_id": "new", "messages": [], "provider_model": "future-model"})).await;
                 }
                 let session = setup.await.unwrap().unwrap();
@@ -242,7 +242,7 @@ async fn acp_session_env_is_acknowledged_before_new_or_attach_returns() {
                 }
 
                 if !resume {
-                    let Request::GetHistory { id } = acp_daemon_request(&mut reader).await else {
+                    let Request::GetModelCatalog { id, subscribe_usage_updates: false } = acp_daemon_request(&mut reader).await else {
                         panic!("expected history, with no environment request in none mode");
                     };
                     acp_daemon_event(&mut writer, json!({"type": "history", "id": id, "session_id": "new", "messages": []})).await;
@@ -1049,8 +1049,12 @@ impl AcpReconnectFixture {
             )
             .await;
         }
-        let Request::GetHistory { id } = acp_daemon_request(&mut reader).await else {
-            panic!("expected initial history")
+        let Request::GetModelCatalog {
+            id,
+            subscribe_usage_updates: false,
+        } = acp_daemon_request(&mut reader).await
+        else {
+            panic!("expected initial catalog")
         };
         acp_daemon_event(&mut writer, json!({"type":"history", "id":id, "session_id":"persistent-acp", "messages":[], "provider_model":"saved-model"})).await;
         if let Some(expected) = &mcp {
