@@ -1189,22 +1189,16 @@ impl<'a> ActionCx<'a> {
     pub(super) async fn dispatch(&mut self, request: Request) -> Result<Outcome> {
         match request {
             Request::Split { id } => {
-                handle_split(
-                    id,
-                    &self.client_session_id,
-                    &self.agent,
-                    &self.client_event_tx,
-                )
-                .await;
+                handle_split(id, self.client_session_id, self.agent, self.client_event_tx).await;
             }
             Request::SplitSideQuestion { id } => {
                 let event = session_transfer_snapshot::handle_split_side_question(
                     id,
-                    &self.client_session_id,
-                    &self.agent,
+                    self.client_session_id,
+                    self.agent,
                 );
                 send_client_event_best_effort(
-                    &self.client_event_tx,
+                    self.client_event_tx,
                     event,
                     "client_lifecycle: SplitSideQuestion",
                 );
@@ -1212,7 +1206,7 @@ impl<'a> ActionCx<'a> {
             Request::RoutingView { id } => {
                 let event = super::super::routing_view_request::reply(id).await;
                 send_client_event_best_effort(
-                    &self.client_event_tx,
+                    self.client_event_tx,
                     event,
                     "client_lifecycle: routing view",
                 );
@@ -1222,7 +1216,7 @@ impl<'a> ActionCx<'a> {
             | Request::PromoteSideQuestion { .. }) => {
                 let event = super::super::client_lightweight_control::side_question_control::handle_side_question_control(request).await;
                 send_client_event_best_effort(
-                    &self.client_event_tx,
+                    self.client_event_tx,
                     event,
                     "client_lifecycle: side question read",
                 );
@@ -1231,42 +1225,36 @@ impl<'a> ActionCx<'a> {
                 if reject_if_agent_busy_for_request(
                     id,
                     "transfer",
-                    &self.client_session_id,
+                    self.client_session_id,
                     self.client_is_processing,
-                    &self.agent,
-                    &self.client_event_tx,
+                    self.agent,
+                    self.client_event_tx,
                 ) {
                     return Ok(Outcome::SkipEpilogue);
                 }
-                handle_transfer(
-                    id,
-                    &self.client_session_id,
-                    &self.agent,
-                    &self.client_event_tx,
-                )
-                .await;
+                handle_transfer(id, self.client_session_id, self.agent, self.client_event_tx).await;
             }
             Request::Compact { id } => {
-                handle_compact(id, &self.agent, &self.client_event_tx);
+                handle_compact(id, self.agent, self.client_event_tx);
             }
             Request::TriggerMemoryExtraction { id } => {
                 if reject_if_agent_busy_for_request(
                     id,
                     "trigger_memory_extraction",
-                    &self.client_session_id,
+                    self.client_session_id,
                     self.client_is_processing,
-                    &self.agent,
-                    &self.client_event_tx,
+                    self.agent,
+                    self.client_event_tx,
                 ) {
                     return Ok(Outcome::SkipEpilogue);
                 }
-                handle_trigger_memory_extraction(id, &self.agent, &self.client_event_tx).await;
+                handle_trigger_memory_extraction(id, self.agent, self.client_event_tx).await;
             }
 
             // Agent-to-agent communication
             Request::AgentRegister { id, .. } => {
                 send_client_event_best_effort(
-                    &self.client_event_tx,
+                    self.client_event_tx,
                     ServerEvent::Done { id },
                     "client_lifecycle: Done",
                 );
@@ -1280,7 +1268,7 @@ impl<'a> ActionCx<'a> {
                     .is_some_and(crate::protocol::AskKind::is_human_approval)
                 {
                     send_client_event_best_effort(
-                        &self.client_event_tx,
+                        self.client_event_tx,
                         ServerEvent::Error {
                             id,
                             message: "An approval requires an interactive structured response"
@@ -1295,8 +1283,8 @@ impl<'a> ActionCx<'a> {
                     id,
                     request_id,
                     input,
-                    &self.stdin_responses,
-                    &self.client_event_tx,
+                    self.stdin_responses,
+                    self.client_event_tx,
                 )
                 .await;
             }
@@ -1310,7 +1298,7 @@ impl<'a> ActionCx<'a> {
                     && !(self.local_jcode_peer && self.connection_client_name == Some("jcode-tui"))
                 {
                     send_client_event_best_effort(
-                        &self.client_event_tx,
+                        self.client_event_tx,
                         ServerEvent::Error {
                             id,
                             message: "This client cannot answer owner approvals".into(),
@@ -1339,8 +1327,8 @@ impl<'a> ActionCx<'a> {
                     id,
                     request_id,
                     input,
-                    &self.stdin_responses,
-                    &self.client_event_tx,
+                    self.stdin_responses,
+                    self.client_event_tx,
                 )
                 .await;
             }
@@ -1348,10 +1336,10 @@ impl<'a> ActionCx<'a> {
                 handle_agent_task(
                     id,
                     task,
-                    &self.client_session_id,
-                    &self.agent,
+                    self.client_session_id,
+                    self.agent,
                     &AgentTaskContext {
-                        client_event_tx: &self.client_event_tx,
+                        client_event_tx: self.client_event_tx,
                         swarm_members: &self.env.swarm_members,
                         swarms_by_id: &self.env.swarms_by_id,
                         event_history: &self.env.event_history,
@@ -1363,14 +1351,14 @@ impl<'a> ActionCx<'a> {
             }
             Request::AgentCapabilities { id } => {
                 send_client_event_best_effort(
-                    &self.client_event_tx,
+                    self.client_event_tx,
                     ServerEvent::Done { id },
                     "client_lifecycle: Done",
                 );
             }
             Request::AgentContext { id } => {
                 send_client_event_best_effort(
-                    &self.client_event_tx,
+                    self.client_event_tx,
                     ServerEvent::Done { id },
                     "client_lifecycle: Done",
                 );
@@ -1392,7 +1380,7 @@ impl<'a> ActionCx<'a> {
                         event_history: &self.env.event_history,
                         event_counter: &self.env.event_counter,
                         swarm_event_tx: &self.env.swarm_event_tx,
-                        client_event_tx: &self.client_event_tx,
+                        client_event_tx: self.client_event_tx,
                     },
                 )
                 .await;
@@ -1420,7 +1408,7 @@ impl<'a> ActionCx<'a> {
                         event_history: &self.env.event_history,
                         event_counter: &self.env.event_counter,
                         swarm_event_tx: &self.env.swarm_event_tx,
-                        client_event_tx: &self.client_event_tx,
+                        client_event_tx: self.client_event_tx,
                     },
                 )
                 .await;
@@ -1430,7 +1418,7 @@ impl<'a> ActionCx<'a> {
                 session_id,
                 instance,
             } => {
-                handle_close_applet(id, session_id, instance, &self.client_event_tx);
+                handle_close_applet(id, session_id, instance, self.client_event_tx);
             }
             Request::Transcript {
                 id,
@@ -1458,7 +1446,7 @@ impl<'a> ActionCx<'a> {
                     }
                     Err(error) => {
                         send_client_event_best_effort(
-                            &self.client_event_tx,
+                            self.client_event_tx,
                             ServerEvent::Error {
                                 id,
                                 message: error.to_string(),
@@ -1488,7 +1476,7 @@ impl<'a> ActionCx<'a> {
                 }
             }
             Request::InputShell { id, command } => {
-                handle_input_shell(id, command, &self.agent, &self.client_event_tx);
+                handle_input_shell(id, command, self.agent, self.client_event_tx);
             }
 
             // === Agent communication ===
@@ -1524,7 +1512,7 @@ impl<'a> ActionCx<'a> {
             | Request::CommAwaitMembers { .. }) => {
                 if comm_dispatch::dispatch_comm_request(
                     request,
-                    &self.client_event_tx,
+                    self.client_event_tx,
                     &self.env.sessions,
                     &self.env.global_session_id,
                     &self.env.provider_template,
@@ -1557,10 +1545,10 @@ impl<'a> ActionCx<'a> {
             } => {
                 super::super::routing_requests::handle_gate_answer(
                     id,
-                    &self.client_session_id,
+                    self.client_session_id,
                     gate_id,
                     choice,
-                    &self.client_event_tx,
+                    self.client_event_tx,
                 );
             }
             Request::RoutingIntent { id, action } => {
@@ -1572,15 +1560,15 @@ impl<'a> ActionCx<'a> {
                 super::super::routing_requests::handle_intent(
                     id,
                     action,
-                    &self.client_session_id,
+                    self.client_session_id,
                     current,
-                    &self.client_event_tx,
+                    self.client_event_tx,
                 );
             }
 
             // These are handled via channels, not direct requests from TUI
             Request::ClientDebugCommand { id, .. } => {
-                handle_client_debug_command(id, &self.client_event_tx).await;
+                handle_client_debug_command(id, self.client_event_tx).await;
             }
             Request::ClientDebugResponse { id, output } => {
                 handle_client_debug_response(id, output, &self.env.client_debug_response_tx);
@@ -1594,7 +1582,7 @@ impl<'a> ActionCx<'a> {
                     &self.env.event_history,
                     &self.env.event_counter,
                     &self.env.swarm_event_tx,
-                    &self.client_event_tx,
+                    self.client_event_tx,
                 )
                 .await;
             }
@@ -1605,10 +1593,9 @@ impl<'a> ActionCx<'a> {
                 global,
             } => {
                 let result = if global {
-                    set_global_agent_model(&self.agent, &self.client_session_id, &target, model)
-                        .await
+                    set_global_agent_model(self.agent, self.client_session_id, &target, model).await
                 } else {
-                    set_session_agent_model(&self.agent, &self.client_session_id, &target, model)
+                    set_session_agent_model(self.agent, self.client_session_id, &target, model)
                         .await
                 };
                 let event = match result {
@@ -1633,14 +1620,14 @@ impl<'a> ActionCx<'a> {
                 if reject_if_agent_busy_for_request(
                     id,
                     "set_subagent_model",
-                    &self.client_session_id,
+                    self.client_session_id,
                     self.client_is_processing,
-                    &self.agent,
-                    &self.client_event_tx,
+                    self.agent,
+                    self.client_event_tx,
                 ) {
                     return Ok(Outcome::SkipEpilogue);
                 }
-                handle_set_subagent_model(id, model, &self.agent, &self.client_event_tx).await;
+                handle_set_subagent_model(id, model, self.agent, self.client_event_tx).await;
             }
             Request::RunSubagent {
                 id,
@@ -1655,18 +1642,18 @@ impl<'a> ActionCx<'a> {
                     subagent_type,
                     model,
                     session_id,
-                    &self.agent,
-                    &self.client_event_tx,
+                    self.agent,
+                    self.client_event_tx,
                 );
             }
             Request::SetSessionSaved { id, saved, label } => {
                 if reject_if_agent_busy_for_request(
                     id,
                     "set_session_saved",
-                    &self.client_session_id,
+                    self.client_session_id,
                     self.client_is_processing,
-                    &self.agent,
-                    &self.client_event_tx,
+                    self.agent,
+                    self.client_event_tx,
                 ) {
                     return Ok(Outcome::SkipEpilogue);
                 }
@@ -1674,10 +1661,10 @@ impl<'a> ActionCx<'a> {
                     id,
                     saved,
                     label,
-                    &self.agent,
-                    &self.client_session_id,
+                    self.agent,
+                    self.client_session_id,
                     &self.env.swarm_members,
-                    &self.client_event_tx,
+                    self.client_event_tx,
                 )
                 .await;
             }
@@ -1685,20 +1672,20 @@ impl<'a> ActionCx<'a> {
                 if reject_if_agent_busy_for_request(
                     id,
                     "rename_session",
-                    &self.client_session_id,
+                    self.client_session_id,
                     self.client_is_processing,
-                    &self.agent,
-                    &self.client_event_tx,
+                    self.agent,
+                    self.client_event_tx,
                 ) {
                     return Ok(Outcome::SkipEpilogue);
                 }
                 handle_rename_session(
                     id,
                     title,
-                    &self.agent,
-                    &self.client_session_id,
+                    self.agent,
+                    self.client_session_id,
                     &self.env.swarm_members,
-                    &self.client_event_tx,
+                    self.client_event_tx,
                 )
                 .await;
             }
@@ -1710,10 +1697,10 @@ impl<'a> ActionCx<'a> {
                 if reject_if_agent_busy_for_request(
                     id,
                     "set_feature",
-                    &self.client_session_id,
+                    self.client_session_id,
                     self.client_is_processing,
-                    &self.agent,
-                    &self.client_event_tx,
+                    self.agent,
+                    self.client_event_tx,
                 ) {
                     return Ok(Outcome::SkipEpilogue);
                 }
@@ -1721,9 +1708,9 @@ impl<'a> ActionCx<'a> {
                     id,
                     feature,
                     enabled,
-                    &self.agent,
-                    &self.client_session_id,
-                    &self.friendly_name,
+                    self.agent,
+                    self.client_session_id,
+                    self.friendly_name,
                     self.swarm_enabled,
                     &self.env.swarm_members,
                     &self.env.swarms_by_id,
@@ -1731,7 +1718,7 @@ impl<'a> ActionCx<'a> {
                     &self.env.channel_subscriptions,
                     &self.env.channel_subscriptions_by_session,
                     &self.env.swarm_plans,
-                    &self.client_event_tx,
+                    self.client_event_tx,
                 )
                 .await;
             }

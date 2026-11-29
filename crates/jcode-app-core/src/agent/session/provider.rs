@@ -1403,6 +1403,26 @@ impl Agent {
     }
 }
 
+impl Agent {
+    pub(super) fn is_jarvis_root(&self, config: &crate::protocol::SessionToolConfig) -> bool {
+        self.session.parent_id().is_none()
+            && config.custom.iter().any(|tool| tool.name == "speak")
+            && config
+                .system_prompt_append
+                .as_deref()
+                .is_some_and(|p| p.lines().any(|line| line == "## Jarvis voice interaction"))
+    }
+}
+
+fn source_cause(source: crate::provider::ProviderModelSelectionSource) -> SettingCause {
+    match source {
+        crate::provider::ProviderModelSelectionSource::Auth => {
+            "account login or token refresh re-selected the route".into()
+        }
+        _ => SettingCause::User,
+    }
+}
+
 #[cfg(test)]
 mod worker_effort_cap_tests {
     use super::*;
@@ -1547,25 +1567,5 @@ mod worker_effort_cap_tests {
         );
         assert_eq!(resolve("openrouter", "gpt-6.1-sol", "max", &levels), "max");
         assert_eq!(resolve("openai", "other", "max", &levels), "max");
-    }
-}
-
-impl Agent {
-    pub(super) fn is_jarvis_root(&self, config: &crate::protocol::SessionToolConfig) -> bool {
-        self.session.parent_id().is_none()
-            && config.custom.iter().any(|tool| tool.name == "speak")
-            && config
-                .system_prompt_append
-                .as_deref()
-                .is_some_and(|p| p.lines().any(|line| line == "## Jarvis voice interaction"))
-    }
-}
-
-fn source_cause(source: crate::provider::ProviderModelSelectionSource) -> SettingCause {
-    match source {
-        crate::provider::ProviderModelSelectionSource::Auth => {
-            "account login or token refresh re-selected the route".into()
-        }
-        _ => SettingCause::User,
     }
 }

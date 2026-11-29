@@ -20,8 +20,7 @@ use tokio::sync::{Mutex, mpsc};
 /// Distinct accounts to try after the first failure before giving up.
 const MAX_SERVER_FAILOVERS: usize = 3;
 
-/// Whether `error` is the kind of failure the account router should handle.
-
+/// Describe the usage limit and the selected failover outcome.
 pub(super) fn usage_limit_event(
     agent: &Agent,
     error: &str,

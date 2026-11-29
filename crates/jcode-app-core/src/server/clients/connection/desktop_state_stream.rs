@@ -71,7 +71,7 @@ async fn snapshot(hub: &Arc<DesktopStateHub>, id: u64, space: String) -> ServerE
 
 /// What the connection does next: a decoded request, or a push to forward.
 enum Next {
-    Request(Request),
+    Request(Box<Request>),
     Closed,
     Handled,
 }
@@ -125,7 +125,7 @@ where
                     },
                 };
                 match next {
-                    Next::Request(request) => request,
+                    Next::Request(request) => *request,
                     Next::Handled => continue,
                     Next::Closed => return Ok(()),
                 }
@@ -212,7 +212,7 @@ async fn next_from_line<W: AsyncWrite + Unpin>(
     let decoded = decode_request(line);
     line.clear();
     match decoded {
-        Ok(request) => Ok(Next::Request(request)),
+        Ok(request) => Ok(Next::Request(Box::new(request))),
         Err(error) => {
             let error = ServerEvent::Error {
                 id: 0,

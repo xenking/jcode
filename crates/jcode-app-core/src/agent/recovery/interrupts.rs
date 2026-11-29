@@ -738,6 +738,50 @@ impl Agent {
     }
 }
 
+impl Agent {
+    pub(super) fn user_image_ids_event(&self, index: usize, original: &str) -> Option<ServerEvent> {
+        if let Some(message) = self.session.message_at(index) {
+            let count = message
+                .content
+                .iter()
+                .filter(|block| matches!(block, ContentBlock::Image { .. }))
+                .count();
+            if count > 0 {
+                let (image_ids, image_ordinals): (Vec<_>, Vec<_>) = self
+                    .session
+                    .session_image_references_for_message(&message.id, 0..count)
+                    .map(|(id, reference)| (id, reference.map_or(0, |image| image.ordinal)))
+                    .unzip();
+                let mut content = original.to_string();
+                let mut missing = Vec::new();
+                for (index, id) in image_ids.iter().enumerate() {
+                    let hash = format!("[#image {}]", index + 1);
+                    let plain = format!("[image {}]", index + 1);
+                    let marker = format!("[#{id}]");
+                    if content.contains(&hash) || content.contains(&plain) {
+                        content = content.replace(&hash, &marker).replace(&plain, &marker);
+                    } else {
+                        missing.push(marker);
+                    }
+                }
+                if !missing.is_empty() {
+                    if !content.is_empty() {
+                        content.push(' ');
+                    }
+                    content.push_str(&missing.join(" "));
+                }
+                return Some(ServerEvent::UserImageIds {
+                    original_content: original.to_string(),
+                    content,
+                    image_ids,
+                    image_ordinals,
+                });
+            }
+        }
+        None
+    }
+}
+
 #[cfg(test)]
 mod frozen_snapshot_memory_tests {
     use super::frozen_snapshot_memory_profile;
@@ -796,49 +840,5 @@ mod frozen_snapshot_memory_tests {
         );
         assert_eq!(profile["prompt_skills_snapshot_count"], 1);
         assert!(!profile.to_string().contains("private-"));
-    }
-}
-
-impl Agent {
-    pub(super) fn user_image_ids_event(&self, index: usize, original: &str) -> Option<ServerEvent> {
-        if let Some(message) = self.session.message_at(index) {
-            let count = message
-                .content
-                .iter()
-                .filter(|block| matches!(block, ContentBlock::Image { .. }))
-                .count();
-            if count > 0 {
-                let (image_ids, image_ordinals): (Vec<_>, Vec<_>) = self
-                    .session
-                    .session_image_references_for_message(&message.id, 0..count)
-                    .map(|(id, reference)| (id, reference.map_or(0, |image| image.ordinal)))
-                    .unzip();
-                let mut content = original.to_string();
-                let mut missing = Vec::new();
-                for (index, id) in image_ids.iter().enumerate() {
-                    let hash = format!("[#image {}]", index + 1);
-                    let plain = format!("[image {}]", index + 1);
-                    let marker = format!("[#{id}]");
-                    if content.contains(&hash) || content.contains(&plain) {
-                        content = content.replace(&hash, &marker).replace(&plain, &marker);
-                    } else {
-                        missing.push(marker);
-                    }
-                }
-                if !missing.is_empty() {
-                    if !content.is_empty() {
-                        content.push(' ');
-                    }
-                    content.push_str(&missing.join(" "));
-                }
-                return Some(ServerEvent::UserImageIds {
-                    original_content: original.to_string(),
-                    content,
-                    image_ids,
-                    image_ordinals,
-                });
-            }
-        }
-        None
     }
 }

@@ -304,13 +304,6 @@ pub(super) async fn create_headless_session(
     .to_string())
 }
 
-/// Whether a resolved provider model satisfies a requested model id.
-///
-/// Routes legitimately canonicalize ids (dated aliases, `[1m]`/`[web]` suffixes,
-/// and vendor prefixes like `anthropic/`), so compare on a normalized form and
-/// allow either side to be a prefix of the other. This exists only to decide
-/// whether to log a mismatch, so it errs toward staying quiet.
-
 #[cfg(test)]
 mod tests {
     use crate::server::spawn_model_selection::models_are_equivalent;

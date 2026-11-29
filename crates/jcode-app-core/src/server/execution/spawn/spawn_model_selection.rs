@@ -2,6 +2,7 @@ use super::SessionAgents;
 use super::spawn_policy::is_inherit_sentinel;
 use crate::session::Session;
 
+/// Compare canonicalized model IDs for mismatch diagnostics.
 pub(super) fn models_are_equivalent(resolved: &str, requested: &str) -> bool {
     fn normalize(model: &str) -> String {
         let model = model.trim().to_ascii_lowercase();

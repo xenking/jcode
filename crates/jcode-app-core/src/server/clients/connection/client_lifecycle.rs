@@ -243,10 +243,6 @@ fn queued_skill_working_dir(session_id: &str, initial_working_dir: &str) -> anyh
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "client lifecycle wiring spans sessions, swarm state, file state, channels, debug, and runtime coordination"
-)]
 /// The shared server state one client connection reads and mutates. Cloning
 /// the handles is cheap, so every connection owns its own bundle.
 pub(super) struct ClientEnv {

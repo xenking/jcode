@@ -590,6 +590,30 @@ fn malformed_tool_schema_excerpt(schema: &serde_json::Value) -> String {
     }
 }
 
+impl Agent {
+    pub(super) fn handle_streaming_no_tool_calls(
+        &mut self,
+        stop_reason: Option<&str>,
+        incomplete_continuations: &mut u32,
+    ) -> Result<NoToolCallOutcome> {
+        if self.maybe_continue_incomplete_response(stop_reason, incomplete_continuations)? {
+            return Ok(NoToolCallOutcome::ContinueWithoutEvent);
+        }
+        if self.maybe_continue_stranded_tool_use(stop_reason, incomplete_continuations)? {
+            return Ok(NoToolCallOutcome::ContinueWithoutEvent);
+        }
+        logging::info("Turn complete - no tool calls");
+        let injected = self.inject_soft_interrupts();
+        if !injected.is_empty() {
+            return Ok(NoToolCallOutcome::ContinueWithSoftInterrupt {
+                injected,
+                point: "B",
+            });
+        }
+        Ok(NoToolCallOutcome::Break)
+    }
+}
+
 #[cfg(test)]
 mod malformed_tool_call_recovery_tests {
     use super::*;
@@ -1263,29 +1287,5 @@ mod malformed_tool_call_recovery_tests {
         // tool results preserved in history.
         assert_eq!(null_tool_use_count(&agent), 4);
         assert_eq!(error_tool_result_count(&agent), 4);
-    }
-}
-
-impl Agent {
-    pub(super) fn handle_streaming_no_tool_calls(
-        &mut self,
-        stop_reason: Option<&str>,
-        incomplete_continuations: &mut u32,
-    ) -> Result<NoToolCallOutcome> {
-        if self.maybe_continue_incomplete_response(stop_reason, incomplete_continuations)? {
-            return Ok(NoToolCallOutcome::ContinueWithoutEvent);
-        }
-        if self.maybe_continue_stranded_tool_use(stop_reason, incomplete_continuations)? {
-            return Ok(NoToolCallOutcome::ContinueWithoutEvent);
-        }
-        logging::info("Turn complete - no tool calls");
-        let injected = self.inject_soft_interrupts();
-        if !injected.is_empty() {
-            return Ok(NoToolCallOutcome::ContinueWithSoftInterrupt {
-                injected,
-                point: "B",
-            });
-        }
-        Ok(NoToolCallOutcome::Break)
     }
 }

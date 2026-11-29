@@ -48,7 +48,7 @@ fn flush_unpersisted() {
             if is_stale(entry) {
                 return false;
             }
-            let disk = crate::storage::read_json::<PersistedAwaitMembersState>(&path).ok();
+            let disk = crate::storage::read_json::<PersistedAwaitMembersState>(path).ok();
             if disk.is_some_and(|disk| {
                 disk.created_at_unix_ms > entry.created_at_unix_ms
                     || (disk.created_at_unix_ms == entry.created_at_unix_ms

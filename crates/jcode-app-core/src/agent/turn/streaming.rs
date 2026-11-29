@@ -134,6 +134,12 @@ pub(super) fn record_partial_stream_usage(
     );
 }
 
+pub(super) enum NetworkRecoveryAction {
+    Retry,
+    Cancelled,
+    GiveUp,
+}
+
 #[cfg(test)]
 mod usage_capture_tests {
     use super::*;
@@ -275,10 +281,4 @@ mod usage_capture_tests {
             vec![[Some(100), Some(7), Some(90), None]]
         );
     }
-}
-
-pub(super) enum NetworkRecoveryAction {
-    Retry,
-    Cancelled,
-    GiveUp,
 }
