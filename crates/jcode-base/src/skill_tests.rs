@@ -912,13 +912,17 @@ fn mode_classification_is_explicit_frontmatter_then_name() {
 }
 
 #[test]
-fn shadow_warning_fires_once_per_skill_pair_per_process() {
-    let (name, win, lose) = (
-        "shadow-once-test",
-        Path::new("/a/SKILL.md"),
-        Path::new("/b/SKILL.md"),
+fn shadow_warning_fires_once_per_skill_and_winner_since_boot() {
+    let name = format!(
+        "shadow-once-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     );
-    assert!(shadow_warning_is_new(name, win, lose));
-    assert!(!shadow_warning_is_new(name, win, lose));
-    assert!(shadow_warning_is_new(name, lose, win));
+    let (win, other) = (Path::new("/a/SKILL.md"), Path::new("/b/SKILL.md"));
+    assert!(shadow_warning_is_new(&name, win));
+    assert!(!shadow_warning_is_new(&name, win));
+    assert!(shadow_warning_is_new(&name, other));
 }
