@@ -618,24 +618,23 @@ async fn sdk_socket_cancel_workflow(
             .await
             .expect("released prompts must start a turn");
             terminal_provider.finish_first.notify_one();
-            // The prompts started as one turn; wait for it to end.
-            tokio::time::timeout(Duration::from_secs(5), async {
-                loop {
-                    if !crate::turn_cancel_registry::has_active_turn(&session_id) {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            })
-            .await
-            .expect("released turn must finish");
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            // A reattach starts the parked message; the queued prompt follows it.
+            // Reattach starts the parked message as a turn; its completion wakes
+            // the next queued prompt. Wait for both the expected requests and
+            // their completion, not for the idle gap between the two turns.
             let turns = if queued_test == Some("hold_reattach") {
                 2
             } else {
                 1
             };
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while terminal_provider.calls.load(Ordering::SeqCst) < turns
+                    || crate::turn_cancel_registry::has_active_turn(&session_id)
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("all released turns must finish");
             assert_eq!(
                 terminal_provider.calls.load(Ordering::SeqCst),
                 turns,
