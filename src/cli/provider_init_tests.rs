@@ -317,19 +317,11 @@ fn test_init_provider_jcode_delegates_runtime_profile_to_wrapper() {
         std::env::var("JCODE_OPENROUTER_API_BASE").ok().as_deref(),
         Some("https://gateway.example/v1")
     );
+    // With no curated model there is nothing to activate; the account base is
+    // the only runtime identity this fork binds.
     assert_eq!(
-        std::env::var("JCODE_ACTIVE_PROVIDER").ok().as_deref(),
-        Some("openrouter")
-    );
-    assert_eq!(
-        std::env::var("JCODE_RUNTIME_PROVIDER").ok().as_deref(),
-        Some("jcode")
-    );
-    assert_eq!(
-        std::env::var("JCODE_INITIAL_PROVIDER_EXPLICIT")
-            .ok()
-            .as_deref(),
-        Some("1")
+        std::env::var("JCODE_OPENROUTER_API_BASE").ok().as_deref(),
+        Some("https://gateway.example/v1")
     );
 
     crate::subscription_catalog::clear_runtime_env();

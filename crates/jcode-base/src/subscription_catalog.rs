@@ -324,25 +324,33 @@ pub fn has_router_base() -> bool {
     configured_api_base().is_some()
 }
 
-/// Whether the last `/me` reply said the base serves model routes.
-///
-/// `None` until a `/me` reply has been seen. Callers fall back to live model
-/// discovery in that case; `Some(false)` means offer no Jcode model route.
-static MODELS_SERVED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// Whether the last `/me` reply said the base serves model routes, and the
+/// base it described. `None` until a `/me` reply for the current base has been
+/// seen. Callers fall back to live model discovery in that case; `Some(false)`
+/// means offer no Jcode model route.
+static MODELS_SERVED: std::sync::Mutex<(Option<String>, Option<bool>)> =
+    std::sync::Mutex::new((None, None));
 
 pub fn store_models_served(served: bool) {
-    MODELS_SERVED.store(
-        if served { 2 } else { 1 },
-        std::sync::atomic::Ordering::Relaxed,
-    );
+    let base = configured_api_base();
+    let mut guard = MODELS_SERVED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard = (base, Some(served));
 }
 
 pub fn models_served() -> Option<bool> {
-    match MODELS_SERVED.load(std::sync::atomic::Ordering::Relaxed) {
-        1 => Some(false),
-        2 => Some(true),
-        _ => None,
-    }
+    let base = configured_api_base();
+    let guard = MODELS_SERVED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if guard.0 == base { guard.1 } else { None }
+}
+
+fn reset_models_served() {
+    *MODELS_SERVED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = (None, None);
 }
 
 pub fn is_runtime_mode_enabled() -> bool {
@@ -380,6 +388,7 @@ pub fn apply_runtime_env() -> bool {
 }
 
 pub fn clear_runtime_env() {
+    reset_models_served();
     crate::env::remove_var(JCODE_SUBSCRIPTION_ACTIVE_ENV);
     crate::env::remove_var("JCODE_OPENROUTER_API_BASE");
     crate::env::remove_var("JCODE_OPENROUTER_API_KEY_NAME");
