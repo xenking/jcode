@@ -1269,6 +1269,52 @@ fn cursor_plan_usage_report_prefers_team_spend_limit() {
 }
 
 #[test]
+fn cursor_cycle_only_period_takes_its_meters_from_the_web_summary() {
+    let period: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/cursor_period_usage_cycle_only.json")).unwrap();
+    let mut summary: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/cursor_usage_summary_team.json")).unwrap();
+    assert!(
+        provider_fetch::cursor_plan_usage_report(&period)
+            .limits
+            .is_empty()
+    );
+
+    let merged = credits::cursor_period_from_summary(&period, &summary).expect("summary meters");
+    let report = provider_fetch::cursor_plan_usage_report(&merged);
+    assert_eq!(report.provider_name, "Cursor Team");
+    assert_eq!(report.limits.len(), 1);
+    assert_eq!(report.limits[0].name, "Included");
+    assert!((report.limits[0].usage_percent - 400.0 / 700.0).abs() < 1e-4);
+    assert_eq!(
+        report.limits[0].resets_at.as_deref(),
+        Some("2026-12-01T00:00:00.000Z")
+    );
+    let spend = report.credits.expect("credits");
+    assert_eq!((spend.used, spend.limit), (Some(4.0), Some(700.0)));
+    assert_eq!(spend.balance, Some(696.0));
+    // Zero team on-demand spend is a known zero against its cap.
+    assert_eq!(
+        spend.on_demand,
+        Some(jcode_usage_types::SpendCap {
+            used: Some(0.0),
+            limit: Some(25000.0)
+        })
+    );
+
+    // Zero personal spend reads as 0%, not as missing meters.
+    summary["individualUsage"]["overall"]["used"] = serde_json::json!(0);
+    let zero = credits::cursor_period_from_summary(&period, &summary).expect("summary meters");
+    let report = provider_fetch::cursor_plan_usage_report(&zero);
+    assert_eq!(report.limits.len(), 1);
+    assert_eq!(report.limits[0].usage_percent, 0.0);
+
+    // A summary with no enabled meters adds nothing.
+    let none = serde_json::json!({"individualUsage": {"overall": {"enabled": false}}});
+    assert!(credits::cursor_period_from_summary(&period, &none).is_none());
+}
+
+#[test]
 fn reset_timestamp_from_json_value_handles_all_encodings() {
     // protobuf int64 JSON-encodes as a decimal string of milliseconds.
     let millis = serde_json::json!("1792835722000");
