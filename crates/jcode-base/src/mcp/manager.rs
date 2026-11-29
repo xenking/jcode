@@ -5,6 +5,7 @@
 //! (e.g., Playwright with browser state) are spawned per-session.
 
 use super::client::{McpClient, McpHandle};
+use super::failure_ledger;
 use super::pool::SharedMcpPool;
 use super::protocol::{McpConfig, McpServerConfig, McpToolDef, ToolCallResult};
 use anyhow::{Context, Result};
@@ -315,7 +316,8 @@ impl McpManager {
                     Ok(()) => total_successes += 1,
                     Err(e) => {
                         let error_msg = format!("{:#}", e);
-                        crate::logging::error(&format!(
+                        // The failure ledger warns once per state change.
+                        crate::logging::debug(&format!(
                             "Failed to connect to MCP server '{}': {}",
                             name, error_msg
                         ));
@@ -370,6 +372,15 @@ impl McpManager {
             return Ok(());
         }
 
+        if let Some(record) = failure_ledger::backoff(name) {
+            // Quiet by design: the ledger already warned when the server failed.
+            anyhow::bail!(
+                "{} (retry suppressed for ~{}s after recent failure)",
+                record.message,
+                record.retry_in().as_secs().max(1)
+            );
+        }
+
         let (mut waiter, leader, sender) = {
             let mut connecting = self.connecting.lock().await;
             if let Some(sender) = connecting.get(name) {
@@ -415,9 +426,19 @@ impl McpManager {
         let result = match connection {
             Ok(client) => {
                 clients.insert(name.to_string(), client);
+                failure_ledger::record_success(name);
                 Ok(())
             }
-            Err(error) => Err(format!("{:#}", error)),
+            Err(error) => {
+                let message = failure_ledger::describe_failure(
+                    name,
+                    &config.command,
+                    self.project_dir.as_deref(),
+                    &error,
+                );
+                failure_ledger::record_failure(name, &message);
+                Err(message)
+            }
         };
 
         if connecting
@@ -871,6 +892,50 @@ mod tests {
             .await
             .expect_err("ensuring an unconfigured server must error");
         assert!(err.to_string().contains("not configured"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn failing_owned_server_is_not_retried_inside_its_backoff() {
+        let _guard = crate::storage::lock_test_env();
+        let name = "backoff-missing-binary";
+        let config = McpServerConfig {
+            command: "/nonexistent/jcode-test-mcp-backoff".to_string(),
+            args: vec![],
+            env: HashMap::new(),
+            shared: false,
+            transport: None,
+            url: None,
+            headers: std::collections::HashMap::new(),
+            enabled: None,
+            disabled: None,
+            timeout_secs: None,
+            approval: Default::default(),
+            approve_free: Vec::new(),
+        };
+        let manager = McpManager::with_config(McpConfig::default());
+        let first = manager
+            .connect(name, &config)
+            .await
+            .expect_err("missing binary");
+        assert!(
+            first
+                .to_string()
+                .contains("`/nonexistent/jcode-test-mcp-backoff` not found"),
+            "{first:#}"
+        );
+        let second = manager
+            .connect(name, &config)
+            .await
+            .expect_err("backed off");
+        assert!(
+            second.to_string().contains("retry suppressed"),
+            "{second:#}"
+        );
+        assert_eq!(
+            super::failure_ledger::failure(name).map(|r| r.failures),
+            Some(1)
+        );
+        super::failure_ledger::clear(name);
     }
 
     #[tokio::test]

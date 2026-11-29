@@ -1,0 +1,293 @@
+//! Per-server connect failure ledger (`~/.jcode/mcp-failures.json`).
+//!
+//! Every daemon, session and client process registers the configured MCP
+//! servers on start. A server that cannot connect (missing binary, login
+//! required) used to be retried, and logged, by each of them. The ledger is the
+//! shared memory that stops that: it gives each failing server an exponential
+//! backoff that holds across processes, one WARN per state change (failed,
+//! recovered) instead of one per attempt, and the "needs login" status shown by
+//! the MCP status surfaces.
+//!
+//! The file is read-modify-written without a lock. A lost update costs at most
+//! one extra attempt, which is cheaper than a lock held across a login.
+
+use super::protocol::McpConfig;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const FILE: &str = "mcp-failures.json";
+const BASE_BACKOFF: Duration = Duration::from_secs(30);
+const MAX_BACKOFF: Duration = Duration::from_secs(30 * 60);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailureRecord {
+    pub failures: u32,
+    pub last_failed_unix: u64,
+    pub message: String,
+    /// The server needs `jcode mcp login`; retrying cannot succeed until then.
+    pub needs_login: bool,
+}
+
+impl FailureRecord {
+    /// Time left before this server may be tried again.
+    pub fn retry_in(&self) -> Duration {
+        let ready = self.last_failed_unix + backoff_for(self.failures).as_secs();
+        Duration::from_secs(ready.saturating_sub(now_unix()))
+    }
+}
+
+/// 30s, 60s, 120s ... capped at 30 minutes.
+pub fn backoff_for(failures: u32) -> Duration {
+    BASE_BACKOFF
+        .saturating_mul(1 << failures.saturating_sub(1).min(10))
+        .min(MAX_BACKOFF)
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Errors that only an interactive login can fix.
+fn is_login_error(message: &str) -> bool {
+    message.contains("jcode mcp login")
+        || message.contains("login may be required")
+        || message.contains("rejected the configured Authorization header")
+}
+
+// Used when no jcode home resolves (test builds refuse the real one).
+static MEMORY: Mutex<BTreeMap<String, FailureRecord>> = Mutex::new(BTreeMap::new());
+
+fn path() -> Option<PathBuf> {
+    crate::storage::jcode_dir().ok().map(|dir| dir.join(FILE))
+}
+
+fn load() -> BTreeMap<String, FailureRecord> {
+    match path() {
+        Some(path) => std::fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default(),
+        None => MEMORY.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+    }
+}
+
+fn store(records: &BTreeMap<String, FailureRecord>) {
+    let Some(path) = path() else {
+        *MEMORY.lock().unwrap_or_else(|e| e.into_inner()) = records.clone();
+        return;
+    };
+    let Ok(json) = serde_json::to_vec_pretty(records) else {
+        return;
+    };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = path.with_extension("json.tmp");
+    let written = std::fs::write(&tmp, json).and_then(|()| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        }
+        std::fs::rename(&tmp, &path)
+    });
+    if let Err(error) = written {
+        crate::logging::debug(&format!("MCP failure ledger not saved: {error}"));
+    }
+}
+
+/// The server's recorded failure while its backoff has not elapsed.
+pub fn backoff(name: &str) -> Option<FailureRecord> {
+    load()
+        .remove(name)
+        .filter(|record| !record.retry_in().is_zero())
+}
+
+/// Record a failed attempt; WARN only when the server newly fails or changes
+/// between "needs login" and "broken".
+pub fn record_failure(name: &str, message: &str) -> FailureRecord {
+    let mut records = load();
+    let previous = records.get(name);
+    let record = FailureRecord {
+        failures: previous.map_or(0, |p| p.failures) + 1,
+        last_failed_unix: now_unix(),
+        message: message.to_string(),
+        needs_login: is_login_error(message),
+    };
+    let changed = previous.is_none_or(|p| p.needs_login != record.needs_login);
+    let line = format!(
+        "MCP server '{name}' failed: {message}; retrying with backoff (next in {}s)",
+        backoff_for(record.failures).as_secs()
+    );
+    if changed {
+        crate::logging::warn(&line);
+    } else {
+        crate::logging::debug(&line);
+    }
+    records.insert(name.to_string(), record.clone());
+    store(&records);
+    record
+}
+
+/// Record a connection; WARN once if the server had been failing.
+pub fn record_success(name: &str) {
+    let mut records = load();
+    if records.remove(name).is_some() {
+        crate::logging::warn(&format!("MCP server '{name}' recovered"));
+        store(&records);
+    }
+}
+
+/// Forget a server's failures without a log line (explicit connect, login).
+pub fn clear(name: &str) {
+    let mut records = load();
+    if records.remove(name).is_some() {
+        store(&records);
+    }
+}
+
+pub fn failure(name: &str) -> Option<FailureRecord> {
+    load().remove(name)
+}
+
+/// The text shown wherever MCP status is listed.
+pub fn status_line(name: &str) -> Option<String> {
+    let record = failure(name)?;
+    Some(if record.needs_login {
+        format!("needs login: run `jcode mcp login {name}`")
+    } else {
+        format!(
+            "failed {}x, next retry in {}s: {}",
+            record.failures,
+            record.retry_in().as_secs(),
+            record.message
+        )
+    })
+}
+
+/// A missing executable becomes one actionable message naming the file(s) that
+/// declare the server; every other error is kept as is.
+pub fn describe_failure(
+    name: &str,
+    command: &str,
+    project_dir: Option<&Path>,
+    error: &anyhow::Error,
+) -> String {
+    let missing = error.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
+    }) && error.to_string().starts_with("Failed to spawn MCP server");
+    if !missing {
+        return format!("{error:#}");
+    }
+    let files: Vec<String> = McpConfig::declaring_files(name, project_dir)
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect();
+    format!(
+        "command `{command}` not found (declared in {}); install it or remove the entry",
+        if files.is_empty() {
+            "an unknown config".to_string()
+        } else {
+            files.join(", ")
+        }
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backoff_doubles_and_caps() {
+        assert_eq!(backoff_for(1), Duration::from_secs(30));
+        assert_eq!(backoff_for(2), Duration::from_secs(60));
+        assert_eq!(backoff_for(3), Duration::from_secs(120));
+        assert_eq!(backoff_for(40), MAX_BACKOFF);
+    }
+
+    #[test]
+    fn failure_backs_off_then_recovery_clears_it() {
+        let _guard = crate::storage::lock_test_env();
+        let name = "ledger-backoff-test";
+        assert!(backoff(name).is_none());
+        let first = record_failure(name, "boom");
+        assert_eq!(first.failures, 1);
+        assert!(!first.needs_login);
+        assert!(
+            backoff(name).is_some(),
+            "a fresh failure must suppress retries"
+        );
+        assert_eq!(record_failure(name, "boom").failures, 2);
+        record_success(name);
+        assert!(backoff(name).is_none());
+        assert!(status_line(name).is_none());
+    }
+
+    #[test]
+    fn login_errors_are_reported_as_needing_login() {
+        let _guard = crate::storage::lock_test_env();
+        let name = "ledger-login-test";
+        record_failure(
+            name,
+            "MCP server 'x' requires authorization. Run `jcode mcp login x` in a terminal",
+        );
+        assert_eq!(
+            status_line(name).as_deref(),
+            Some("needs login: run `jcode mcp login ledger-login-test`")
+        );
+        clear(name);
+        assert!(failure(name).is_none());
+    }
+
+    #[test]
+    fn backoff_is_shared_through_the_home_file_with_private_permissions() {
+        let _guard = crate::storage::lock_test_env();
+        let previous = std::env::var_os("JCODE_HOME");
+        let home = tempfile::tempdir().expect("tempdir");
+        unsafe { std::env::set_var("JCODE_HOME", home.path()) };
+        record_failure("shared-file-test", "boom");
+        // A different process sees the same state: nothing but the file is shared.
+        let file = home.path().join(FILE);
+        assert!(backoff("shared-file-test").is_some());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&file)
+                .expect("ledger file")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o077, 0);
+        }
+        unsafe {
+            match previous {
+                Some(home) => std::env::set_var("JCODE_HOME", home),
+                None => std::env::remove_var("JCODE_HOME"),
+            }
+        }
+    }
+
+    #[test]
+    fn missing_binary_names_the_config_that_declares_it() {
+        let _guard = crate::storage::lock_test_env();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join(".mcp.json");
+        std::fs::write(
+            &file,
+            r#"{"mcpServers":{"ghost-server":{"command":"/no/such/bin"}}}"#,
+        )
+        .expect("write config");
+        let spawn_error = std::io::Error::from(std::io::ErrorKind::NotFound);
+        let error =
+            anyhow::Error::new(spawn_error).context("Failed to spawn MCP server: /no/such/bin");
+        let message = describe_failure("ghost-server", "/no/such/bin", Some(dir.path()), &error);
+        assert!(message.contains("`/no/such/bin` not found"), "{message}");
+        assert!(message.contains(&file.display().to_string()), "{message}");
+    }
+}

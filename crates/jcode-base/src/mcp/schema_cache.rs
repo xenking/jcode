@@ -332,7 +332,7 @@ fn tool_defs_equal(a: &[McpToolDef], b: &[McpToolDef]) -> bool {
 }
 
 #[cfg(test)]
-#[path = "schema_cache_tests.rs"]
+#[path = "tests/schema_cache.rs"]
 mod schema_cache_tests;
 
 #[cfg(test)]

@@ -1168,5 +1168,5 @@ impl SseParser {
 }
 
 #[cfg(test)]
-#[path = "remote_tests.rs"]
+#[path = "tests/remote.rs"]
 mod remote_tests;
