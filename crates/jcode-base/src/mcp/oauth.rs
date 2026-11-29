@@ -1201,5 +1201,5 @@ pub async fn login(mcp_url: &str, browser: BrowserMode, on_url: impl FnOnce(&str
 }
 
 #[cfg(test)]
-#[path = "oauth_tests.rs"]
+#[path = "tests/oauth.rs"]
 mod tests;

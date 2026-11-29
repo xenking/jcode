@@ -563,6 +563,12 @@ pub(super) fn run_request_usage_command(emit_json: bool) -> Result<()> {
                 reasons.join(", ")
             );
         }
+        if route.expected_rewrites > 0 {
+            println!(
+                "  {} expected rewrites ({} tokens written)",
+                route.expected_rewrites, route.rewritten_tokens
+            );
+        }
         println!("  {} .. {}", route.first_request, route.last_request);
     }
     Ok(())

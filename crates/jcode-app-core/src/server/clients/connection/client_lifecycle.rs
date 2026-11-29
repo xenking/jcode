@@ -10,8 +10,9 @@ use super::client_comm_swarms::{
 };
 use super::client_disconnect_cleanup::{cleanup_client_connection, detach_client_attachment};
 use super::client_lifecycle_logging::{
-    ServerRequestLifecycleFields, interrupt_request_log_fields, request_payload_summary,
-    request_type_from_line, request_type_is_read_only, server_request_lifecycle_fields,
+    ServerRequestLifecycleFields, interrupt_request_log_fields, is_client_disconnect,
+    request_payload_summary, request_type_from_line, request_type_is_read_only,
+    server_request_lifecycle_fields,
 };
 use super::client_lightweight_control::{
     LightweightControlContext, handle_lightweight_control_request, parse_swarm_spawn_mode,

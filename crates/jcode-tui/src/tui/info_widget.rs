@@ -455,6 +455,11 @@ pub struct CacheHitInfo {
     pub last_optimal_input_tokens: Option<u64>,
     /// Recent attributed misses with estimated cacheable tokens not read.
     pub miss_attributions: Vec<CacheMissAttribution>,
+    /// Requests that rewrote the cache by design (compaction, daily rollover),
+    /// newest first. They are not misses; `missed_tokens` is what they wrote.
+    pub expected_rewrites: Vec<CacheMissAttribution>,
+    /// The latest request was one of those rewrites.
+    pub last_was_rewrite: bool,
 }
 
 /// Effective prompt size to use as the denominator for cache-hit ratios.

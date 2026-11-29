@@ -64,6 +64,7 @@ fn server_rows(config: &McpConfig) -> Result<Vec<Value>> {
                 "transport": server.remote_transport().map_or("stdio", |kind| kind.label()),
                 "enabled": server.is_enabled(),
                 "auth": auth_status(server, stored.as_ref()),
+                "status": crate::mcp::failure_ledger::status_line(name),
             }))
         })
         .collect()
@@ -77,7 +78,7 @@ fn render_list(rows: &[Value]) -> String {
     let mut output = String::from("Configured MCP servers (not a connection check):\n");
     for row in rows {
         output.push_str(&format!(
-            "  {} [{}; {}] {}\n",
+            "  {} [{}; {}] {}{}\n",
             row["name"].as_str().unwrap_or("<unnamed>"),
             row["transport"].as_str().unwrap_or("unknown"),
             if row["enabled"].as_bool().unwrap_or(false) {
@@ -85,7 +86,10 @@ fn render_list(rows: &[Value]) -> String {
             } else {
                 "disabled"
             },
-            row["auth"].as_str().unwrap_or("unknown")
+            row["auth"].as_str().unwrap_or("unknown"),
+            row["status"]
+                .as_str()
+                .map_or(String::new(), |status| format!(" - {status}"))
         ));
     }
     output
@@ -272,6 +276,7 @@ pub(crate) async fn run(action: McpCommand) -> Result<()> {
                     eprintln!("The callback must reach this machine's loopback listener. Over SSH, forward the callback port shown in redirect_uri or run login on the browser's machine.");
                 }
             }).await.with_context(|| format!("OAuth login failed for MCP server '{name}'"))?;
+            crate::mcp::failure_ledger::clear(&name);
             println!(
                 "Logged in to MCP server '{name}'. Reconnect it or reload MCP servers to use the credentials."
             );

@@ -979,6 +979,52 @@ impl McpConfig {
         merged
     }
 
+    /// Config files that declare server `name`, in the load order of
+    /// [`Self::load_for_dir`]. Read raw so the answer names real files even
+    /// when the entry is later dropped or overridden by the merge.
+    pub fn declaring_files(
+        name: &str,
+        project_dir: Option<&std::path::Path>,
+    ) -> Vec<std::path::PathBuf> {
+        let declares = |value: &serde_json::Value| {
+            ["servers", "mcpServers"]
+                .iter()
+                .any(|key| value.get(key).is_some_and(|map| map.get(name).is_some()))
+        };
+        let read = |path: &std::path::Path| {
+            std::fs::read(path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        };
+        let mut candidates = Vec::new();
+        if let Ok(dir) = crate::storage::jcode_dir() {
+            candidates.push(dir.join("mcp.json"));
+        }
+        for relative in [".claude.json", ".claude/mcp.json"] {
+            if let Ok(path) = crate::storage::user_home_path(relative) {
+                candidates.push(path);
+            }
+        }
+        if let Some(root) = project_dir {
+            candidates.extend(
+                [".jcode/mcp.json", ".mcp.json", ".claude/mcp.json"].map(|file| root.join(file)),
+            );
+        }
+        candidates
+            .into_iter()
+            .filter(|path| {
+                read(path).is_some_and(|value| {
+                    declares(&value)
+                        || project_dir.is_some_and(|dir| {
+                            value["projects"][dir.to_string_lossy().as_ref()]
+                                .get("mcpServers")
+                                .is_some_and(|map| map.get(name).is_some())
+                        })
+                })
+            })
+            .collect()
+    }
+
     /// Merge `incoming` over `existing`, except that a remote (HTTP/SSE) entry
     /// never displaces a local stdio entry for the same name.
     ///
@@ -1009,5 +1055,5 @@ impl McpConfig {
 }
 
 #[cfg(test)]
-#[path = "protocol_tests.rs"]
+#[path = "tests/protocol.rs"]
 mod protocol_tests;

@@ -32,10 +32,16 @@ pub struct RouteSummary {
     pub cached_input: u64,
     pub uncached_input: u64,
     pub output: u64,
+    /// Real cache misses: expected rewrites (compaction, daily rollover) are
+    /// not among them, nor in `missed_tokens` or `miss_reasons`.
     pub misses: u64,
     pub missed_tokens: u64,
     /// Miss counts by reason, most frequent first.
     pub miss_reasons: Vec<(String, u64)>,
+    /// Requests that rewrote the cache by design, and the prompt tokens they
+    /// had to process (cache writes included).
+    pub expected_rewrites: u64,
+    pub rewritten_tokens: u64,
     pub first_request: String,
     pub last_request: String,
 }
@@ -96,14 +102,22 @@ pub fn summarize() -> Result<Vec<RouteSummary>> {
     summarize_at(&path)
 }
 
+/// The wire reasons of `MissReason::is_expected_rewrite`, as an SQL list.
+const EXPECTED: &str = "('compaction', 'daily_rollover')";
+
 fn summarize_at(path: &Path) -> Result<Vec<RouteSummary>> {
     let db = open(path)?;
     let mut routes = db
-        .prepare(
+        .prepare(&format!(
             "SELECT provider, model, api_method, COUNT(*), SUM(cached_input), SUM(uncached_input),
-                SUM(output), COUNT(miss_reason), SUM(missed_tokens), MIN(at), MAX(at)
-             FROM requests GROUP BY provider, model, api_method ORDER BY COUNT(*) DESC, model",
-        )?
+                SUM(output),
+                COUNT(CASE WHEN miss_reason NOT IN {EXPECTED} THEN 1 END),
+                SUM(CASE WHEN miss_reason NOT IN {EXPECTED} THEN missed_tokens ELSE 0 END),
+                MIN(at), MAX(at),
+                COUNT(CASE WHEN miss_reason IN {EXPECTED} THEN 1 END),
+                SUM(CASE WHEN miss_reason IN {EXPECTED} THEN uncached_input ELSE 0 END)
+             FROM requests GROUP BY provider, model, api_method ORDER BY COUNT(*) DESC, model"
+        ))?
         .query_map([], |row| {
             Ok(RouteSummary {
                 provider: row.get(0)?,
@@ -118,14 +132,17 @@ fn summarize_at(path: &Path) -> Result<Vec<RouteSummary>> {
                 miss_reasons: Vec::new(),
                 first_request: row.get(9)?,
                 last_request: row.get(10)?,
+                expected_rewrites: row.get(11)?,
+                rewritten_tokens: row.get(12)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut reasons = db.prepare(
+    let mut reasons = db.prepare(&format!(
         "SELECT miss_reason, COUNT(*) FROM requests
-         WHERE provider=?1 AND model=?2 AND api_method=?3 AND miss_reason IS NOT NULL
-         GROUP BY miss_reason ORDER BY COUNT(*) DESC, miss_reason",
-    )?;
+         WHERE provider=?1 AND model=?2 AND api_method=?3
+           AND miss_reason IS NOT NULL AND miss_reason NOT IN {EXPECTED}
+         GROUP BY miss_reason ORDER BY COUNT(*) DESC, miss_reason"
+    ))?;
     for route in &mut routes {
         route.miss_reasons = reasons
             .query_map(
@@ -188,5 +205,36 @@ mod tests {
             vec![("input_prefix_changed".to_owned(), 1)]
         );
         assert_eq!(routes[1].requests, 1);
+    }
+
+    #[test]
+    fn expected_rewrites_are_their_own_number_not_misses() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("usage.sqlite3");
+        record_at(&path, &request("r1", 1000, 40, None)).unwrap();
+        record_at(&path, &request("r2", 0, 130_000, Some("compaction"))).unwrap();
+        record_at(&path, &request("r3", 0, 90_000, Some("daily_rollover"))).unwrap();
+        record_at(
+            &path,
+            &request("r4", 200, 900, Some("input_prefix_changed")),
+        )
+        .unwrap();
+
+        let route = &summarize_at(&path).unwrap()[0];
+        assert_eq!((route.misses, route.missed_tokens), (1, 900));
+        assert_eq!(
+            route.miss_reasons,
+            vec![("input_prefix_changed".to_owned(), 1)]
+        );
+        assert_eq!(
+            (route.expected_rewrites, route.rewritten_tokens),
+            (2, 220_000)
+        );
+        // The ids the SQL list spells are exactly the ones the monitor calls expected.
+        for id in ["compaction", "daily_rollover"] {
+            assert!(crate::kv_cache_monitor::MissReason::id_is_expected_rewrite(
+                id
+            ));
+        }
     }
 }

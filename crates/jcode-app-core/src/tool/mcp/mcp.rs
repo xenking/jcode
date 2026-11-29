@@ -922,7 +922,9 @@ impl McpManagementTool {
         if !configured.is_empty() {
             output.push_str("Configured but not connected:\n");
             for (name, enabled) in &configured {
-                if *enabled {
+                if let Some(status) = crate::mcp::failure_ledger::status_line(name) {
+                    output.push_str(&format!("  - {name} ({status})\n"));
+                } else if *enabled {
                     output.push_str(&format!(
                         "  - {} (enabled; connect with {{\"action\": \"connect\", \"server\": \"{}\"}})\n",
                         name, name
@@ -970,7 +972,8 @@ impl McpManagementTool {
         }
         drop(manager);
 
-        // Connect
+        // Connect: an explicit request overrides the automatic retry backoff.
+        crate::mcp::failure_ledger::clear(&server_name);
         let manager = self.manager.read().await;
         match crate::mcp::interactive_connect(manager.connect(&server_name, &config)).await {
             Ok(()) => {

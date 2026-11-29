@@ -102,19 +102,34 @@ struct SkillCopyStats {
     failed: usize,
 }
 
-/// True only the first time this process sees `winner` shadow `shadowed`: the
-/// registry reloads on every skill refresh and would otherwise repeat the warning.
-fn shadow_warning_is_new(name: &str, winner: &Path, shadowed: &Path) -> bool {
-    static SEEN: OnceLock<std::sync::Mutex<std::collections::HashSet<(String, PathBuf, PathBuf)>>> =
+/// True only the first time `winner` is seen shadowing `name` since boot, across
+/// every jcode process sharing this temp dir: the registry reloads on every skill
+/// refresh and each client/daemon process loads it, so a per-process set repeats
+/// the same fact for every start. The in-process set avoids touching the disk on
+/// each reload; the marker file (`create_new`, atomic) dedupes across processes.
+fn shadow_warning_is_new(name: &str, winner: &Path) -> bool {
+    use std::hash::{Hash, Hasher};
+    static SEEN: OnceLock<std::sync::Mutex<std::collections::HashSet<(String, PathBuf)>>> =
         OnceLock::new();
-    SEEN.get_or_init(Default::default)
+    let first_in_process = SEEN
+        .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert((
-            name.to_string(),
-            winner.to_path_buf(),
-            shadowed.to_path_buf(),
-        ))
+        .insert((name.to_string(), winner.to_path_buf()));
+    if !first_in_process {
+        return false;
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (name, winner).hash(&mut hasher);
+    let dir = std::env::temp_dir().join("jcode-skill-shadow-warned");
+    let marker = dir.join(format!("{:016x}", hasher.finish()));
+    // A marker we cannot create (read-only tmp) must not hide the warning.
+    std::fs::create_dir_all(&dir).is_err()
+        || std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(marker)
+            .is_ok()
 }
 
 impl SkillRegistry {
@@ -900,7 +915,7 @@ impl SkillRegistry {
         if let Some(shadowed) = self.skills.get(&skill.name)
             && shadowed.path != skill.path
             && !builtin::is_builtin_path(&shadowed.path)
-            && shadow_warning_is_new(&skill.name, &skill.path, &shadowed.path)
+            && shadow_warning_is_new(&skill.name, &skill.path)
         {
             crate::logging::warn(&format!(
                 "Skill '{}' from '{}' shadows '{}'",

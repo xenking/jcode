@@ -1209,6 +1209,20 @@ impl crate::tui::TuiState for App {
         let history_read = history_cache.map_or(0, |usage| usage.cache_read_input_tokens);
         let history_write = history_cache.map_or(0, |usage| usage.cache_creation_input_tokens);
         let history_input = history_cache.map_or(0, |usage| usage.cache_reported_input_tokens);
+        let attributions = |expected: bool| -> Vec<_> {
+            self.kv_cache
+                .kv_cache_miss_samples
+                .iter()
+                .rev()
+                .filter(|sample| sample.reason.is_expected_rewrite() == expected)
+                .map(|sample| crate::tui::info_widget::CacheMissAttribution {
+                    turn_number: sample.turn_number,
+                    call_index: sample.call_index,
+                    missed_tokens: sample.missed_tokens,
+                    reason: sample.reason.label().to_string(),
+                })
+                .collect()
+        };
         let cache_hit_info = (self.token_accounting.total_cache_prompt_tokens > 0
             || history_cache.is_some())
         .then(|| crate::tui::info_widget::CacheHitInfo {
@@ -1230,18 +1244,17 @@ impl crate::tui::TuiState for App {
             last_read_tokens: self.token_accounting.last_cache_read_tokens,
             last_creation_tokens: self.token_accounting.last_cache_creation_tokens,
             last_optimal_input_tokens: self.token_accounting.last_cache_optimal_input_tokens,
-            miss_attributions: self
+            miss_attributions: attributions(false),
+            expected_rewrites: attributions(true),
+            last_was_rewrite: self
                 .kv_cache
                 .kv_cache_miss_samples
-                .iter()
-                .rev()
-                .map(|sample| crate::tui::info_widget::CacheMissAttribution {
-                    turn_number: sample.turn_number,
-                    call_index: sample.call_index,
-                    missed_tokens: sample.missed_tokens,
-                    reason: sample.reason.label().to_string(),
-                })
-                .collect(),
+                .last()
+                .is_some_and(|sample| {
+                    sample.reason.is_expected_rewrite()
+                        && Some(sample.turn_number) == self.kv_cache.kv_cache_turn_number
+                        && sample.call_index == self.kv_cache.kv_cache_turn_call_index
+                }),
         });
 
         // Get active mermaid diagrams - only for margin mode (pinned mode uses dedicated pane)

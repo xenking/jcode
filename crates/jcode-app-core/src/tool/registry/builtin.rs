@@ -467,8 +467,10 @@ impl Registry {
                 while let Some((name, result)) = connections.next().await {
                     let _settled = registry.settle_on_drop(name.clone());
                     if let Err(error) = result {
+                        // Quiet: the MCP failure ledger already warned once for this
+                        // state change, with the cause and the declaring config file.
                         crate::logging::event_rate_limited(
-                            crate::logging::LogLevel::Error,
+                            crate::logging::LogLevel::Debug,
                             &format!("mcp_register_failed:{name}"),
                             std::time::Duration::from_secs(60),
                             "MCP_REGISTER_FAILED",

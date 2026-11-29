@@ -178,3 +178,29 @@ pub(super) fn server_request_lifecycle_fields(
     }
     fields
 }
+
+/// A peer that vanished mid-write (reload, closed window) is routine, not a fault.
+pub(super) fn is_client_disconnect(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset};
+    matches!(
+        error.kind(),
+        BrokenPipe | ConnectionReset | ConnectionAborted
+    )
+}
+
+#[cfg(test)]
+mod disconnect_tests {
+    use super::is_client_disconnect;
+    use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn peer_gone_is_a_disconnect_but_other_write_failures_are_not() {
+        assert!(is_client_disconnect(&Error::from(ErrorKind::BrokenPipe)));
+        assert!(is_client_disconnect(&Error::from(
+            ErrorKind::ConnectionReset
+        )));
+        assert!(!is_client_disconnect(&Error::from(
+            ErrorKind::PermissionDenied
+        )));
+    }
+}

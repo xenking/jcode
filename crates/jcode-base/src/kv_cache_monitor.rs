@@ -680,6 +680,25 @@ pub struct KvCacheMonitor {
     tail: TailGapModel,
     /// Consecutive requests that read back less than half their prefix.
     cold_streak: u32,
+    /// A compaction replaced the transcript since the last completed request:
+    /// the next one rewrites the cache by design. Holds the prefix the cache
+    /// had before. A plain reset leaves no baseline to classify against, so
+    /// without this the rewrite would read as an unexplained cold request.
+    compaction_rewrite: Option<u64>,
+}
+
+impl MissReason {
+    /// A refresh the harness or provider causes by design, not a cache loss:
+    /// it is counted on its own and never as a miss, a cache-protection
+    /// strike or waste.
+    pub fn is_expected_rewrite(self) -> bool {
+        matches!(self, Self::Compaction | Self::DailyRollover)
+    }
+
+    /// [`Self::is_expected_rewrite`] for a wire reason id.
+    pub fn id_is_expected_rewrite(id: &str) -> bool {
+        matches!(id, "compaction" | "daily_rollover")
+    }
 }
 
 impl KvCacheMonitor {
@@ -711,6 +730,15 @@ impl KvCacheMonitor {
         self.pending = None;
         self.tail.reset();
         self.cold_streak = 0;
+        self.compaction_rewrite = None;
+    }
+
+    /// [`Self::reset`] for a compaction: the next completed request is an
+    /// expected cache rewrite, reported as [`MissReason::Compaction`].
+    pub fn reset_for_compaction(&mut self) {
+        let before = self.last_request_tokens().unwrap_or(0);
+        self.reset();
+        self.compaction_rewrite = Some(before);
     }
 
     /// Pretend the last request completed `by` earlier.
@@ -860,7 +888,8 @@ impl KvCacheMonitor {
         read_tokens: Option<u64>,
     ) -> Option<KvCacheMiss> {
         let pending = self.pending.take()?;
-        let miss = self.baseline.as_ref().and_then(|baseline| {
+        let rewrite = self.compaction_rewrite.take();
+        let mut miss = self.baseline.as_ref().and_then(|baseline| {
             classify(
                 baseline,
                 &pending,
@@ -870,6 +899,24 @@ impl KvCacheMonitor {
                 self.checkpoint_predates_compaction,
             )
         });
+        if miss.is_none()
+            && let (Some(before), Some(read)) = (rewrite, read_tokens)
+        {
+            let prefix = prefix_tokens.unwrap_or(0);
+            // A request that read most of its prefix back rewrote nothing.
+            if prefix > 0 && read < prefix - prefix / 20 {
+                miss = Some(KvCacheMiss {
+                    reason: MissReason::Compaction,
+                    prefix_unchanged: false,
+                    wire_suffix_change: None,
+                    expected_tokens: before,
+                    read_tokens: read,
+                    missed_tokens: prefix - read,
+                    documented_cause: Some("session_compaction".to_string()),
+                    detail: MissReason::Compaction.detail().to_string(),
+                });
+            }
+        }
         if let (Some(baseline), Some(read)) = (self.baseline.as_ref(), read_tokens) {
             self.tail.observe(
                 &pending.route.provider,
@@ -1498,6 +1545,55 @@ mod tests {
         warm(&mut monitor);
         monitor.begin_request(route(), sig(&[99]));
         assert_eq!(monitor.finish_request(52_000, None), None);
+    }
+
+    #[test]
+    fn a_compaction_reset_makes_the_next_request_one_expected_rewrite() {
+        let mut monitor = KvCacheMonitor::new();
+        monitor.begin_request(route(), sig(&[1, 2]));
+        assert!(monitor.finish_request(404_000, Some(400_000)).is_none());
+        monitor.reset_for_compaction();
+
+        monitor.begin_request(route(), sig(&[9]));
+        let miss = monitor
+            .finish_request_with_prefix(130_000, Some(130_000), Some(0))
+            .expect("the rewrite is reported");
+        assert_eq!(miss.reason, MissReason::Compaction);
+        assert!(miss.reason.is_expected_rewrite());
+        assert_eq!(miss.documented_cause.as_deref(), Some("session_compaction"));
+        assert_eq!((miss.expected_tokens, miss.read_tokens), (404_000, 0));
+        assert_eq!(miss.missed_tokens, 130_000);
+
+        // Only the first request is a rewrite; the next one reads it back.
+        monitor.begin_request(route(), sig(&[9, 10]));
+        assert!(
+            monitor
+                .finish_request_with_prefix(130_500, Some(130_500), Some(130_000))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_compaction_whose_request_read_its_prefix_is_no_rewrite_and_a_plain_reset_is_none() {
+        let mut monitor = KvCacheMonitor::new();
+        monitor.begin_request(route(), sig(&[1]));
+        monitor.finish_request(50_000, Some(50_000));
+        monitor.reset_for_compaction();
+        monitor.begin_request(route(), sig(&[2]));
+        assert!(
+            monitor
+                .finish_request_with_prefix(60_000, Some(60_000), Some(59_000))
+                .is_none()
+        );
+
+        monitor.reset();
+        monitor.begin_request(route(), sig(&[3]));
+        assert!(
+            monitor
+                .finish_request_with_prefix(60_000, Some(60_000), Some(0))
+                .is_none(),
+            "only a compaction promises a rewrite"
+        );
     }
 
     #[test]

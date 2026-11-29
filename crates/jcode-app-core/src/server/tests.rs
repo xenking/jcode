@@ -1159,3 +1159,11 @@ async fn wake_during_a_drain_waits_and_starts_once_after_release() {
         .count();
     assert_eq!(woken, 1, "the wake is delivered exactly once");
 }
+
+#[test]
+fn only_shared_socket_daemon_or_explicit_opt_in_binds_gateway() {
+    use super::gateway_owner;
+    assert!(gateway_owner(false, true));
+    assert!(!gateway_owner(false, false));
+    assert!(gateway_owner(true, false));
+}
