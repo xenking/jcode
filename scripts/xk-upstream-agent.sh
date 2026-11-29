@@ -15,6 +15,41 @@ Usage: xk-upstream-agent.sh [--dry-run] [--scheduled|--foreground] [--no-rollout
 EOF
 }
 
+wait_for_build_slot() {
+  local limit=${XK_BUMP_BUILD_WAIT:-900} deadline snapshot competing remaining waiting=false
+  if [[ ! $limit =~ ^(0|[1-9][0-9]{0,4})$ ]]; then
+    echo 'XK_BUMP_BUILD_WAIT must be an integer from 0 to 99999 seconds' >&2
+    return 2
+  fi
+  deadline=$((SECONDS + limit))
+  while :; do
+    snapshot=$(ps -axo pcpu=,comm=) || return 1
+    competing=$(awk '$1 >= 10 && $NF ~ /(^|\/)(cargo|rustc|rust-analyzer|clippy-driver|clang|clang\+\+|swiftc|swift-frontend|ld|xcodebuild|ninja)(-[0-9.]+)?$/ { n++ } END { print n+0 }' <<< "$snapshot")
+    if [ "$competing" = 0 ]; then
+      if $waiting; then echo 'upstream-bump: competing builds cleared'; fi
+      return 0
+    fi
+    remaining=$((deadline - SECONDS))
+    if ((remaining <= 0)); then
+      echo "upstream-bump: competing builds still active after ${limit}s; gate not started" >&2
+      return 75
+    fi
+    if ! $waiting; then
+      echo "upstream-bump: waiting up to ${limit}s for competing builds"
+      waiting=true
+    fi
+    sleep "$((remaining < 10 ? remaining : 10))"
+  done
+}
+
+# The staged copy wraps each published sync, merge, and install command.
+if [ "${1:-}" = --with-build-slot ]; then
+  shift
+  (($#)) || exit 2
+  wait_for_build_slot
+  exec "$@"
+fi
+
 dry=false scheduled=false rollout=true ship=true
 model=${XK_BUMP_MODEL:-openai:gpt-6.2-sol}
 effort=${XK_BUMP_EFFORT:-medium}
@@ -254,7 +289,7 @@ done
 
 read -r -d '' prompt <<EOF || true
 Sync the private forks listed below in isolated worktrees, without touching shared checkouts. Work headless and never ask the owner. A failed fork stops only itself. All pushes are fast-forward to its verified origin, never to upstream. No force push, no weakened or skipped checks, no unrelated patches. Never roll out jcode/Desktop or reload their daemon from this session.
-Only act on entries marked sync or install. Use the inherited per-run TMPDIR and JCODE_SCRATCH_DIR for all commands. Never substitute a shared temp directory. SHA pairs pin the published scripts; git-sync targets may advance during the run:
+Only act on entries marked sync or install. Use the inherited per-run TMPDIR and JCODE_SCRATCH_DIR for all commands. Never substitute a shared temp directory. Prefix each published sync, merge or install command with '$result/bin/with-build-slot --with-build-slot'. Exit 75 means competing builds did not clear within the wait limit; do not start the gate unwrapped. SHA pairs pin the published scripts; git-sync targets may advance during the run:
 - jcode: ${action[0]}, origin ${before[0]}, upstream ${up[0]}.
 - jcode-desktop: ${action[1]}, origin ${before[1]}, upstream ${up[1]}.
 - openrig: ${action[2]}, origin ${before[2]}, upstream ${up[2]}.
@@ -276,8 +311,17 @@ if $dry; then
 fi
 
 if $need_agent; then
+  if ! wait_for_build_slot; then
+    mode='модель не запускалась: не освободилось окно сборки'
+    pair_note='не запускался: не освободилось окно сборки'
+    for i in 0 1 2 3; do
+      case "${action[i]}" in sync|install) notes[i]='проверки не запущены: конкурирующая сборка';; esac
+    done
+    exit 1
+  fi
   mode='headless-модель запущена'
   mkdir -p "$result/bin"
+  install -m 700 "$0" "$result/bin/with-build-slot"
   if [ "${action[0]}" = sync ] || [ "${action[1]}" = sync ]; then
     if probe_git 0 show "${before[0]}:scripts/xk-upstream-sync.sh" > "$result/bin/xk-upstream-sync.sh"; then
       chmod 700 "$result/bin/xk-upstream-sync.sh"
@@ -324,6 +368,8 @@ done
 if $ship && { $openbot_ship || [ "${action[3]}" = sync ]; } && [[ ${action[3]} == none || ${action[3]} == sync ]]; then
   if [ "$(cat "$STATE/openbot-ship-attempt" 2>/dev/null || true)" = "${after[3]}" ]; then
     notes[3]='доставка этого SHA уже прерывалась или завершилась ошибкой; не повторена'; failed=true
+  elif ! wait_for_build_slot; then
+    notes[3]='доставка не запущена: конкурирующая сборка'; failed=true
   else
     printf '%s\n' "${after[3]}" > "$STATE/.openbot-ship-attempt-$id"
     mv "$STATE/.openbot-ship-attempt-$id" "$STATE/openbot-ship-attempt"

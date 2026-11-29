@@ -54,6 +54,9 @@ The `upstream` remote (1jehuang) is untouched. Sync with
 `scripts/xk-upstream-agent.sh`, which runs each fork's published checks before
 synchronizing jcode, Desktop, OpenRig and OpenBot. Each run gives the agent and
 its scripts a private temporary directory and removes it when the run ends.
+The launcher and its gate wrapper wait up to 15 minutes for active local
+compilers before starting work (`XK_BUMP_BUILD_WAIT`, in seconds). If the wait
+expires, they report the blocked gate without changing any test timeout.
 Use `--dry-run` to inspect the gap without pushing or deploying. Use `--no-ship`
 to sync and push without any deployment, or `--no-rollout` to skip only the
 paired CLI and Desktop rollout. The jcode and Desktop sync script runs the

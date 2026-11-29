@@ -30,7 +30,8 @@ if [ "${BUMP_BOT_SYNC:-}" = 1 ]; then
   grep -q -- '- openbot: sync' <<< "$*" || exit 96
   while (($#)); do if [ "$1" = -C ]; then result=$2; break; fi; shift; done
   repo="$XK_FORKS_DIR/openbot"
-  git -C "$repo" show origin/main:scripts/xk-upstream-sync.sh | /bin/bash -s -- "$repo" "$result"
+  git -C "$repo" show origin/main:scripts/xk-upstream-sync.sh |
+    /bin/bash "$result/bin/with-build-slot" --with-build-slot /bin/bash -s -- "$repo" "$result"
   exit $?
 fi
 exit 95
@@ -39,7 +40,18 @@ cat > "$HOME/.local/bin/osascript" <<'EOF'
 #!/bin/bash
 printf 'notification:%s\n' "$2" >> "$BUMP_TRACE"
 EOF
-chmod 700 "$HOME/.local/bin/jcode" "$HOME/.local/bin/osascript"
+cat > "$HOME/.local/bin/ps" <<'EOF'
+#!/bin/bash
+case ${BUMP_BUILD:-} in
+  held) printf ' 95.0 /fixture/bin/rustc\n' ;;
+  clears)
+    if [ ! -e "$BUMP_TRACE.build-sampled" ]; then
+      touch "$BUMP_TRACE.build-sampled"
+      printf ' 95.0 /fixture/bin/rustc\n'
+    fi ;;
+esac
+EOF
+chmod 700 "$HOME/.local/bin/jcode" "$HOME/.local/bin/osascript" "$HOME/.local/bin/ps"
 
 for spec in 'jcode master 1jehuang' 'jcode-desktop main 1jehuang' 'openrig main mvschwarz' 'openbot main nightly-labs'; do
   read -r repo branch owner <<< "$spec"
@@ -142,6 +154,19 @@ git -C "$bot" -c user.name=Fixture -c user.email=fixture@example.invalid commit 
 git -C "$bot" push -q upstream HEAD:main
 pair="$XK_BUMP_STATE_DIR/pending-pair"
 printf '%s %s\n' "$(git -C "$XK_FORKS_DIR/jcode" rev-parse HEAD)" "$(git -C "$XK_FORKS_DIR/jcode-desktop" rev-parse HEAD)" > "$pair"
+if BUMP_BUILD=held XK_BUMP_BUILD_WAIT=0 /bin/bash "$launcher" --foreground --no-ship; then
+  echo 'busy launcher started the agent instead of returning at its deadline' >&2; exit 1
+fi
+grep -q 'проверки не запущены: конкурирующая сборка' "$report"
+! grep -q '^jcode:' "$BUMP_TRACE"
+if BUMP_BUILD=held XK_BUMP_BUILD_WAIT=0 PATH="$HOME/.local/bin:$PATH" /bin/bash "$launcher" --with-build-slot touch "$fixture/gate-started"; then
+  echo 'busy wrapper ran the gate' >&2; exit 1
+else
+  [ "$?" = 75 ]
+fi
+[ ! -e "$fixture/gate-started" ]
+BUMP_BUILD=clears XK_BUMP_BUILD_WAIT=1 PATH="$HOME/.local/bin:$PATH" /bin/bash "$launcher" --with-build-slot touch "$fixture/gate-started"
+[ -e "$BUMP_TRACE.build-sampled" ] && [ -e "$fixture/gate-started" ]
 BUMP_BOT_SYNC=1 /bin/bash "$launcher" --foreground --no-ship
 grep -q '^openbot-sync$' "$BUMP_TRACE"
 ! grep -Eq '^(rollout|openbot-ship)$' "$BUMP_TRACE"
@@ -165,4 +190,4 @@ while IFS= read -r tmp; do [ ! -e "$tmp" ]; done < "$BUMP_SESSION_TMP"
 [ -f "$BUMP_CALLER_TMP/poison" ]
 /bin/bash "$launcher" --help > "$fixture/help"
 grep -q 'Sync and fast-forward the forks' "$fixture/help"
-printf 'PASS: four-fork preflight, private per-run TMPDIR and cleanup, no-ship pushes without deployment, lock recovery and wall-clock timeout\n'
+printf 'PASS: four-fork preflight, private per-run TMPDIR and cleanup, no-ship pushes without deployment, bounded build admission, lock recovery and wall-clock timeout\n'
