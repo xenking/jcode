@@ -51,7 +51,11 @@ The managed cloud bootstrap downloads published Linux x86_64 tarballs plus
 ## Upstream sync
 
 The `upstream` remote (1jehuang) is untouched. Sync with
-`scripts/xk-upstream-agent.sh` (`--dry-run` shows the gap), which runs
-`scripts/xk-upstream-sync.sh` for jcode and Desktop. The sync script runs the
+`scripts/xk-upstream-agent.sh`, which runs each fork's published checks before
+synchronizing jcode, Desktop, OpenRig and OpenBot. Each run gives the agent and
+its scripts a private temporary directory and removes it when the run ends.
+Use `--dry-run` to inspect the gap without pushing or deploying. Use `--no-ship`
+to sync and push without any deployment, or `--no-rollout` to skip only the
+paired CLI and Desktop rollout. The jcode and Desktop sync script runs the
 `scripts/check_fork_removals.py` guard before any push, even after a clean merge;
 do not `git merge upstream/master` by hand.

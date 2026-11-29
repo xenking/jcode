@@ -3,8 +3,16 @@ set -euo pipefail
 umask 077
 
 usage() {
-  echo 'Usage: xk-upstream-agent.sh [--dry-run] [--scheduled|--foreground] [--no-rollout] [--no-ship] [--model MODEL]' >&2
-  exit 2
+  cat <<'EOF'
+Usage: xk-upstream-agent.sh [--dry-run] [--scheduled|--foreground] [--no-rollout] [--no-ship] [--model MODEL]
+  --dry-run     Fetch refs in temporary stores and preview; no agent, push, or deployment.
+  --scheduled   Run the sync and show a macOS notification when it finishes.
+  --foreground  Run the sync without the scheduled notification (default).
+  --no-rollout  Skip the Jcode and Desktop rollout; OpenRig and OpenBot may still deploy.
+  --no-ship     Sync and fast-forward the forks; do not roll out, install, or deploy anything.
+  --model MODEL Override the headless model.
+  -h, --help    Show this help.
+EOF
 }
 
 dry=false scheduled=false rollout=true ship=true
@@ -15,11 +23,12 @@ while (($#)); do
   case "$1" in
     --dry-run) dry=true ;;
     --scheduled) scheduled=true ;;
-    --foreground) ;; # Both modes wait for the agent before considering rollout.
+    --foreground) scheduled=false ;;
     --no-rollout) rollout=false ;;
-    --no-ship) ship=false ;;
-    --model) (($# >= 2)) || usage; model=$2; shift ;;
-    *) usage ;;
+    --no-ship) ship=false; rollout=false ;;
+    --model) (($# >= 2)) || { usage >&2; exit 2; }; model=$2; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
   esac
   shift
 done
@@ -35,13 +44,16 @@ export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$HOME/.bun/bin:$HOME/.nvm/version
 export GIT_TERMINAL_PROMPT=0 GH_PROMPT_DISABLED=1
 export GIT_SSH_COMMAND=${GIT_SSH_COMMAND:-'ssh -o BatchMode=yes -o ConnectTimeout=15'}
 
+system_tmp=$(/usr/bin/getconf DARWIN_USER_TEMP_DIR 2>/dev/null || printf '/tmp\n')
+system_tmp=${system_tmp%/}
+
 # The kernel releases this lock after all holders exit, even on SIGKILL.
 # The supervised process group includes tools started by the headless agent.
 if ! $dry && [ "${XK_BUMP_LOCK_FD:-}" != held ]; then
   mkdir -p "$STATE" "$LOGS"
   exec python3 -c '
-import errno, fcntl, os, signal, subprocess, sys
-state, script, *args = sys.argv[1:]
+import errno, fcntl, os, signal, subprocess, sys, tempfile
+state, system_tmp, script, *args = sys.argv[1:]
 limit = int(os.environ.get("XK_BUMP_TIMEOUT", "10800"))
 if limit < 1:
     sys.exit("XK_BUMP_TIMEOUT must be positive")
@@ -52,7 +64,11 @@ with open(os.path.join(state, "run.lock"), "a") as lock:
         if e.errno not in (errno.EACCES, errno.EAGAIN):
             raise
         sys.exit("upstream-bump: запуск уже выполняется")
-    env = dict(os.environ, XK_BUMP_LOCK_FD="held")
+    scratch = tempfile.TemporaryDirectory(prefix="xk-bump.", dir=system_tmp)
+    tmp = os.path.join(scratch.name, "tmp")
+    os.mkdir(tmp, 0o700)
+    env = dict(os.environ, XK_BUMP_LOCK_FD="held", XK_BUMP_RUN_DIR=scratch.name,
+               TMPDIR=tmp, TMP=tmp, TEMP=tmp, JCODE_SCRATCH_DIR=tmp)
     run = subprocess.Popen(["/bin/bash", script, *args], pass_fds=(lock.fileno(),), start_new_session=True, env=env)
     def terminate(signum=None, frame=None):
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -77,12 +93,20 @@ with open(os.path.join(state, "run.lock"), "a") as lock:
         rc = run.wait(timeout=limit)
     except subprocess.TimeoutExpired:
         terminate()
+    finally:
+        scratch.cleanup()
     sys.exit(rc if rc >= 0 else 128 - rc)
-' "$STATE" "$0" ${args[@]+"${args[@]}"}
+' "$STATE" "$system_tmp" "$0" ${args[@]+"${args[@]}"}
 fi
 
 command -v jq >/dev/null || { echo 'upstream-bump: требуется jq' >&2; exit 1; }
-scratch=$(mktemp -d "${TMPDIR:-/tmp}/xk-bump.XXXXXX")
+if $dry; then
+  scratch=$(mktemp -d "$system_tmp/xk-bump.XXXXXX")
+  export TMPDIR="$scratch/tmp" TMP="$scratch/tmp" TEMP="$scratch/tmp" JCODE_SCRATCH_DIR="$scratch/tmp"
+  mkdir -m 700 "$TMPDIR"
+else
+  scratch=${XK_BUMP_RUN_DIR:?missing supervised temp directory}
+fi
 repos=(jcode jcode-desktop openrig openbot)
 branches=(master main main main)
 upstreams=(1jehuang/jcode 1jehuang/jcode-desktop mvschwarz/openrig nightly-labs/openbot)
@@ -159,7 +183,7 @@ finish() {
       if notify_user "$summary"; then echo 'Уведомление принято macOS'; else echo 'macOS не приняла уведомление' >&2; fi
     fi
   fi
-  rm -rf -- "$scratch"
+  if $dry; then rm -rf -- "$scratch"; fi
   exit "$rc"
 }
 trap finish EXIT
@@ -211,8 +235,8 @@ for i in 0 1 2 3; do
 done
 if [ "${action[3]}" != blocked ]; then
   if ! probe_git 3 cat-file -e "${before[3]}:scripts/xk-upstream-sync.sh" 2>/dev/null ||
-     ! probe_git 3 cat-file -e "${before[3]}:scripts/xk-ship.sh" 2>/dev/null; then
-    action[3]=deferred; notes[3]='пропущен: оба опубликованных скрипта пока недоступны'
+     { $ship && ! probe_git 3 cat-file -e "${before[3]}:scripts/xk-ship.sh" 2>/dev/null; }; then
+    action[3]=deferred; notes[3]='пропущен: необходимый опубликованный скрипт недоступен'
   elif $ship && [ "$(cat "$STATE/openbot-shipped" 2>/dev/null || true)" != "${before[3]}" ]; then
     openbot_ship=true
   fi
@@ -230,7 +254,7 @@ done
 
 read -r -d '' prompt <<EOF || true
 Sync the private forks listed below in isolated worktrees, without touching shared checkouts. Work headless and never ask the owner. A failed fork stops only itself. All pushes are fast-forward to its verified origin, never to upstream. No force push, no weakened or skipped checks, no unrelated patches. Never roll out jcode/Desktop or reload their daemon from this session.
-Only act on entries marked sync or install. SHA pairs pin the published scripts; git-sync targets may advance during the run:
+Only act on entries marked sync or install. Use the inherited per-run TMPDIR and JCODE_SCRATCH_DIR for all commands. Never substitute a shared temp directory. SHA pairs pin the published scripts; git-sync targets may advance during the run:
 - jcode: ${action[0]}, origin ${before[0]}, upstream ${up[0]}.
 - jcode-desktop: ${action[1]}, origin ${before[1]}, upstream ${up[1]}.
 - openrig: ${action[2]}, origin ${before[2]}, upstream ${up[2]}.
@@ -354,7 +378,9 @@ with socket.socket(socket.AF_UNIX) as conn:
 PY
 }
 
-if ! $rollout; then
+if ! $ship; then
+  pair_note='отключён флагом --no-ship'
+elif ! $rollout; then
   pair_note='отключён флагом --no-rollout'
 elif [ -f "$pair" ]; then
   read -r cli desktop < "$pair"

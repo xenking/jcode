@@ -2,7 +2,7 @@
 set -euo pipefail
 umask 077
 
-launcher=$(cd "$(dirname "$0")" && pwd)/xk-upstream-agent.sh
+launcher=${XK_BUMP_TEST_LAUNCHER:-$(cd "$(dirname "$0")" && pwd)/xk-upstream-agent.sh}
 fixture=$(mktemp -d "${TMPDIR:-/tmp}/xk-bump-test.XXXXXX")
 trap 'rm -rf -- "$fixture"' EXIT
 export GIT_CONFIG_GLOBAL="$fixture/gitconfig" GIT_CONFIG_NOSYSTEM=1
@@ -10,12 +10,29 @@ export XK_FORKS_DIR="$fixture/forks" XK_BUMP_STATE_DIR="$fixture/state"
 export XK_BUMP_LOG_DIR="$fixture/logs" XK_BUMP_WORKTREES="$fixture/wt"
 export XK_BUMP_TIMEOUT=20
 export HOME="$fixture/home" BUMP_TRACE="$fixture/calls"
+export BUMP_CALLER_TMP="$fixture/caller-temp" BUMP_SESSION_TMP="$fixture/session-temp"
+export TMPDIR="$BUMP_CALLER_TMP" TMP="$BUMP_CALLER_TMP" TEMP="$BUMP_CALLER_TMP" JCODE_SCRATCH_DIR="$BUMP_CALLER_TMP"
 mkdir -p "$HOME/.local/bin" "$XK_FORKS_DIR" "$fixture/remotes"
+mkdir -m 700 "$BUMP_CALLER_TMP"
+touch "$BUMP_CALLER_TMP/poison"
 : > "$BUMP_TRACE"
 cat > "$HOME/.local/bin/jcode" <<'EOF'
 #!/bin/bash
+if [ "$1" = rollout ]; then printf 'rollout\n' >> "$BUMP_TRACE"; exit 95; fi
 printf 'jcode:%s:%s\n' "$*" "${JCODE_OPENAI_REASONING_EFFORT:-}" >> "$BUMP_TRACE"
+[[ "$TMPDIR" != "$BUMP_CALLER_TMP" && "$TMPDIR" = "$TMP" && "$TMPDIR" = "$TEMP" &&
+   "$TMPDIR" = "$JCODE_SCRATCH_DIR" && -d "$TMPDIR" && ! -e "$TMPDIR/poison" ]] || exit 96
+root=$(/usr/bin/getconf DARWIN_USER_TEMP_DIR 2>/dev/null || printf '/tmp\n')
+[[ "$TMPDIR" = "${root%/}"/xk-bump.*/tmp ]] || exit 96
+printf '%s\n' "$TMPDIR" >> "$BUMP_SESSION_TMP"
 if [ "${BUMP_HANG:-}" = 1 ]; then exec sleep 60; fi
+if [ "${BUMP_BOT_SYNC:-}" = 1 ]; then
+  grep -q -- '- openbot: sync' <<< "$*" || exit 96
+  while (($#)); do if [ "$1" = -C ]; then result=$2; break; fi; shift; done
+  repo="$XK_FORKS_DIR/openbot"
+  git -C "$repo" show origin/main:scripts/xk-upstream-sync.sh | /bin/bash -s -- "$repo" "$result"
+  exit $?
+fi
 exit 95
 EOF
 cat > "$HOME/.local/bin/osascript" <<'EOF'
@@ -89,6 +106,50 @@ trap 'rm -rf -- "$fixture"' EXIT
 git -C "$XK_FORKS_DIR/jcode" config remote.origin.url https://github.com/xenking/jcode.git
 /bin/bash "$launcher" --scheduled --no-rollout --no-ship
 grep -q '^\*\*PASS\*\*.*модель не запускалась' "$report"
+
+# OpenBot sync does not depend on the deploy script. Later publish a deploy
+# sentinel and make sure --no-ship skips it and a pending paired rollout.
+bot="$XK_FORKS_DIR/openbot"
+mkdir -p "$bot/scripts"
+cat > "$bot/scripts/xk-upstream-sync.sh" <<'EOF'
+#!/bin/bash
+set -euo pipefail
+[[ "$TMPDIR" = "$JCODE_SCRATCH_DIR" && ! -e "$TMPDIR/poison" ]]
+printf 'openbot-sync\n' >> "$BUMP_TRACE"
+git -C "$1" fetch -q upstream main
+head=$(git -C "$1" rev-parse FETCH_HEAD)
+git -C "$1" push -q origin "$head:main"
+jq -n --arg head "$head" '{status:"ok", after:$head, checks:["fixture sync"]}' > "$2/openbot.json"
+EOF
+git -C "$bot" -c user.name=Fixture -c user.email=fixture@example.invalid add scripts
+git -C "$bot" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'publish sync only'
+git -C "$bot" push -q origin HEAD:main
+git -C "$bot" fetch -q origin main
+git -C "$bot" -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm 'upstream moves'
+git -C "$bot" push -q upstream HEAD:main
+/bin/bash "$launcher" --dry-run --no-ship > "$fixture/bot-preview"
+grep -q -- '- openbot: sync' "$fixture/bot-preview"
+cat > "$bot/scripts/xk-ship.sh" <<'EOF'
+#!/bin/bash
+printf 'openbot-ship\n' >> "$BUMP_TRACE"
+exit 97
+EOF
+git -C "$bot" add scripts/xk-ship.sh
+git -C "$bot" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'publish deploy sentinel'
+git -C "$bot" push -q origin HEAD:main
+git -C "$bot" fetch -q origin main
+git -C "$bot" -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm 'upstream moves again'
+git -C "$bot" push -q upstream HEAD:main
+pair="$XK_BUMP_STATE_DIR/pending-pair"
+printf '%s %s\n' "$(git -C "$XK_FORKS_DIR/jcode" rev-parse HEAD)" "$(git -C "$XK_FORKS_DIR/jcode-desktop" rev-parse HEAD)" > "$pair"
+BUMP_BOT_SYNC=1 /bin/bash "$launcher" --foreground --no-ship
+grep -q '^openbot-sync$' "$BUMP_TRACE"
+! grep -Eq '^(rollout|openbot-ship)$' "$BUMP_TRACE"
+[ ! -e "$XK_BUMP_STATE_DIR/openbot-ship-attempt" ] && [ -f "$pair" ]
+[ "$(git -C "$bot" ls-remote origin refs/heads/main | cut -f1)" = "$(git -C "$bot" rev-parse HEAD)" ]
+grep -q 'отключён флагом --no-ship' "$report"
+while IFS= read -r tmp; do [ ! -e "$tmp" ]; done < "$BUMP_SESSION_TMP"
+
 git -C "$XK_FORKS_DIR/jcode" -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm behind
 git -C "$XK_FORKS_DIR/jcode" push -q upstream HEAD:master
 set +e
@@ -99,4 +160,9 @@ set -e
 grep -q 'jcode:run.*-p openai -m gpt-6.2-sol' "$BUMP_TRACE"
 grep -q 'исчерпан лимит времени' "$report"
 [ "$(git -C "$XK_FORKS_DIR/jcode" rev-list --count HEAD)" = 2 ]
-printf 'PASS: live Git probes, read-only preview, no-session report, fork isolation, lock recovery and wall-clock timeout\n'
+[ "$(sort -u "$BUMP_SESSION_TMP" | wc -l | tr -d ' ')" = 2 ]
+while IFS= read -r tmp; do [ ! -e "$tmp" ]; done < "$BUMP_SESSION_TMP"
+[ -f "$BUMP_CALLER_TMP/poison" ]
+/bin/bash "$launcher" --help > "$fixture/help"
+grep -q 'Sync and fast-forward the forks' "$fixture/help"
+printf 'PASS: four-fork preflight, private per-run TMPDIR and cleanup, no-ship pushes without deployment, lock recovery and wall-clock timeout\n'
