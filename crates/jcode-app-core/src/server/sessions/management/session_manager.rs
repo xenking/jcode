@@ -5,6 +5,7 @@
 //! Every creation path uses the same gate, including headed and headless work.
 
 use crate::agent::Agent;
+use crate::provider::Provider;
 
 /// Server-owned handles for lazy restoration, scoped to the publication authority.
 pub(super) struct WorkerReviveContext {
@@ -17,11 +18,48 @@ pub(super) struct WorkerReviveContext {
 use anyhow::{Result, bail};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as StdMutex, OnceLock, Weak};
+use std::sync::{Arc, LazyLock, Mutex as StdMutex, OnceLock, Weak};
 use tokio::sync::{Mutex, OwnedMutexGuard, RwLock, RwLockReadGuard};
 
 type AgentHandle = Arc<Mutex<Agent>>;
 type AgentMap = HashMap<String, AgentHandle>;
+
+// The Agent keeps this handle across route changes. Weak references let a busy
+// attachment find its runtime without keeping an idle session alive.
+static SESSION_PROVIDERS: LazyLock<StdMutex<HashMap<String, Weak<dyn Provider>>>> =
+    LazyLock::new(|| StdMutex::new(HashMap::new()));
+
+pub(super) fn register_session_provider(session_id: &str, provider: &Arc<dyn Provider>) {
+    if let Ok(mut map) = SESSION_PROVIDERS.lock() {
+        map.retain(|_, provider| provider.strong_count() > 0);
+        map.insert(session_id.to_owned(), Arc::downgrade(provider));
+    }
+}
+
+pub(super) fn rename_session_provider(old_id: &str, new_id: &str) {
+    if let Ok(mut map) = SESSION_PROVIDERS.lock()
+        && let Some(provider) = map.remove(old_id)
+    {
+        map.insert(new_id.to_owned(), provider);
+    }
+}
+
+pub(super) fn remove_session_provider(session_id: &str) {
+    if let Ok(mut map) = SESSION_PROVIDERS.lock() {
+        map.remove(session_id);
+    }
+}
+
+pub(super) fn provider_for_session(session_id: &str) -> Option<Arc<dyn Provider>> {
+    SESSION_PROVIDERS
+        .lock()
+        .unwrap_or_else(|poisoned| {
+            crate::logging::warn("Recovering poisoned session provider registry");
+            poisoned.into_inner()
+        })
+        .get(session_id)?
+        .upgrade()
+}
 
 #[derive(Default)]
 pub(crate) struct SessionManager {
@@ -430,7 +468,7 @@ impl SessionReservation<'_> {
             .insert(self.session_id.clone(), observer);
         owners.insert(self.session_id.clone(), Arc::downgrade(&agent));
         self.manager.forget_idle_unloaded(&self.session_id);
-        super::session_control::register_session_provider(&self.session_id, &provider);
+        register_session_provider(&self.session_id, &provider);
         agents.insert(self.session_id.clone(), agent);
         Ok(())
     }
