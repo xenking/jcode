@@ -12,12 +12,6 @@ impl ModelsConfig {
         self.allowed.values().all(Vec::is_empty)
     }
 
-    pub fn allows(&self, provider: &str, model: &str) -> bool {
-        self.allowed
-            .get(provider)
-            .is_none_or(|ids| ids.is_empty() || ids.iter().any(|id| id == model))
-    }
-
     pub fn entries(&self) -> impl Iterator<Item = (&str, &str)> {
         self.allowed
             .iter()

@@ -6,15 +6,31 @@ use jcode_provider_core::{ModelRoute, Provider, models::provider_for_model};
 use std::collections::HashSet;
 
 pub(super) fn route_is_offered(config: &Config, route: &ModelRoute) -> bool {
-    config.offers_model(route_provider(route).as_ref(), route_model(route))
+    allows_model(config, route_provider(route).as_ref(), route_model(route))
+}
+
+pub(super) fn has_model_subset(config: &Config) -> bool {
+    config.configured_model_ids().next().is_some()
+}
+
+fn allows_model(config: &Config, provider: &str, model: &str) -> bool {
+    let mut allowed = config
+        .configured_model_ids()
+        .filter_map(|(key, id)| (key == provider).then_some(id))
+        .peekable();
+    allowed.peek().is_none() || allowed.any(|id| id == model)
 }
 
 pub(super) fn unmatched(config: &Config, routes: &[ModelRoute]) -> Vec<String> {
-    config.unmatched_model_ids(|provider, id| {
-        routes
-            .iter()
-            .any(|route| route_model(route) == id && route_provider(route).as_ref() == provider)
-    })
+    config
+        .configured_model_ids()
+        .filter(|(provider, id)| {
+            !routes.iter().any(|route| {
+                route_model(route) == *id && route_provider(route).as_ref() == *provider
+            })
+        })
+        .map(|(provider, model)| format!("{provider}:{model}"))
+        .collect()
 }
 
 fn route_model(route: &ModelRoute) -> &str {
@@ -67,20 +83,20 @@ fn provider_key(provider: &str) -> std::borrow::Cow<'_, str> {
 /// not part of its model id. The optional hint is for bare ids with a known runtime.
 pub fn allows_automatic(spec: &str, provider_hint: Option<&str>) -> bool {
     let config = config();
-    if !config.has_model_subset() {
+    if !has_model_subset(config) {
         return true;
     }
     let (provider, model) = spec.split_once(':').map_or_else(
         || (provider_hint.or_else(|| provider_for_model(spec)), spec),
         |(provider, model)| (Some(provider), model),
     );
-    provider.is_none_or(|provider| config.offers_model(provider_key(provider).as_ref(), model))
+    provider.is_none_or(|provider| allows_model(config, provider_key(provider).as_ref(), model))
 }
 
 /// Filter a synthesized catalog with the same policy as discovered routes.
 pub fn offered_routes(mut routes: Vec<ModelRoute>) -> Vec<ModelRoute> {
     let config = config();
-    if config.has_model_subset() {
+    if has_model_subset(config) {
         routes.retain(|route| route_is_offered(config, route));
     }
     routes
@@ -88,7 +104,7 @@ pub fn offered_routes(mut routes: Vec<ModelRoute>) -> Vec<ModelRoute> {
 
 pub fn offered_switching_models(provider: &dyn Provider) -> Vec<String> {
     let mut models = provider.available_models_for_switching();
-    if config().has_model_subset() {
+    if has_model_subset(config()) {
         let method = provider.direct_openai_compatible_route_parts();
         let provider_key = method
             .as_ref()
@@ -100,7 +116,7 @@ pub fn offered_switching_models(provider: &dyn Provider) -> Vec<String> {
 }
 
 pub fn select_implicit_default(provider: &dyn Provider, explicit_provider: Option<&str>) {
-    if !config().has_model_subset() {
+    if !has_model_subset(config()) {
         return;
     }
     let method = provider.direct_openai_compatible_route_parts();
@@ -125,7 +141,7 @@ pub fn select_implicit_default(provider: &dyn Provider, explicit_provider: Optio
 }
 
 pub fn offered_model_names(provider: &dyn Provider) -> Vec<String> {
-    if !config().has_model_subset() {
+    if !has_model_subset(config()) {
         provider.available_models_display()
     } else {
         offered_catalog(provider).available_models
@@ -137,7 +153,7 @@ pub fn offered_model_names(provider: &dyn Provider) -> Vec<String> {
 pub fn offered_catalog(provider: &dyn Provider) -> ModelCatalogSnapshot {
     let mut catalog = provider.model_catalog_snapshot();
     let config = config();
-    if config.has_model_subset() {
+    if has_model_subset(config) {
         let mut removed = HashSet::new();
         catalog.model_routes.retain(|route| {
             if route_is_offered(config, route) {

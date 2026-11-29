@@ -3,7 +3,7 @@ use super::*;
 /// Check the local, unfiltered catalog for stale or misspelled configured ids.
 pub fn unmatched_configured_models() -> Vec<String> {
     let config = crate::config::config();
-    if !config.has_model_subset() {
+    if !model_subset::has_model_subset(config) {
         return Vec::new();
     }
     let provider = MultiProvider::new_fast();
@@ -316,7 +316,7 @@ impl MultiProvider {
     fn build_routes_for_offers(&self) -> (Vec<ModelRoute>, Option<Vec<ModelRoute>>, Vec<String>) {
         let routes = catalog_routes::multiprovider_model_routes(self);
         let config = crate::config::config();
-        let offered: Option<Vec<_>> = config.has_model_subset().then(|| {
+        let offered: Option<Vec<_>> = model_subset::has_model_subset(config).then(|| {
             routes
                 .iter()
                 .filter(|route| model_subset::route_is_offered(config, route))
