@@ -24,7 +24,21 @@ use std::os::unix::net::UnixStream as LocalStream;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest, protocol::WebSocketConfig};
+
+/// Largest single message accepted from the gateway. A session's whole history is one
+/// message (long sessions with big tool outputs reach tens of MB); tungstenite's default
+/// 16 MiB frame limit made the connection drop silently on exactly those sessions, and the
+/// app reconnected forever. Matches the outgoing line cap below.
+const MAX_INCOMING_MESSAGE_BYTES: usize = 256 * 1024 * 1024;
+
+fn websocket_config() -> WebSocketConfig {
+    WebSocketConfig {
+        max_message_size: Some(MAX_INCOMING_MESSAGE_BYTES),
+        max_frame_size: Some(MAX_INCOMING_MESSAGE_BYTES),
+        ..Default::default()
+    }
+}
 
 /// Credentials for the paired gateway. Treat this token as a full Harness credential.
 pub struct PairedHarness {
@@ -205,7 +219,7 @@ async fn dial(
         }
     }
     let remaining = deadline.saturating_sub(started.elapsed());
-    match tokio::time::timeout(remaining, tokio_tungstenite::connect_async(request)).await {
+    match tokio::time::timeout(remaining, tokio_tungstenite::connect_async_with_config(request, Some(websocket_config()), false)).await {
         Err(_) => Err(paired_error(PairedFailure::TimedOut)),
         Ok(Ok((ws, _))) => Ok(ws),
         Ok(Err(error)) => Err(paired_error(
@@ -444,6 +458,69 @@ mod tests {
         assert!(connect(&format!("http://{address}"), &"a".repeat(64)).is_err());
         server.join().unwrap();
         assert!(destination.accept().is_err());
+    }
+
+    #[test]
+    fn a_reply_larger_than_the_default_frame_limit_is_delivered() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let token = "a".repeat(64);
+        let server = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            rt.block_on(async move {
+                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let hello: serde_json::Value = serde_json::from_str(&ws.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+                ws.send(Message::Text(serde_json::json!({"v":1,"reply_to":hello["id"],"ev":"hello_ok","version":1,"server":"test","capabilities":[]}).to_string())).await.unwrap();
+                let ping: serde_json::Value = serde_json::from_str(&ws.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+                // 20 MiB in one frame: what a long session's history looks like.
+                let pad = "x".repeat(20 * 1024 * 1024);
+                ws.send(Message::Text(format!(r#"{{"v":1,"reply_to":{},"ev":"pong","pad":"{pad}"}}"#, ping["id"]))).await.unwrap();
+                let _ = ws.next().await;
+            });
+        });
+        let client = crate::JcodeClient::connect_paired_harness(&format!("http://{address}"), &token, crate::ConnectOptions::default()).unwrap();
+        client.ping().expect("a 20 MiB reply must not drop the connection");
+        drop(client);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_slow_history_reply_outlives_the_ordinary_request_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let token = "a".repeat(64);
+        let server = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            rt.block_on(async move {
+                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let hello: serde_json::Value = serde_json::from_str(&ws.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+                ws.send(Message::Text(serde_json::json!({"v":1,"reply_to":hello["id"],"ev":"hello_ok","version":1,"server":"test","capabilities":[]}).to_string())).await.unwrap();
+                for _ in 0..2 {
+                    let request: serde_json::Value = serde_json::from_str(&ws.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+                    tokio::time::sleep(Duration::from_millis(600)).await;
+                    let reply = if request["req"] == "get_history" {
+                        serde_json::json!({"v":1,"reply_to":request["id"],"ev":"history","session_id":"s","messages":[]})
+                    } else {
+                        serde_json::json!({"v":1,"reply_to":request["id"],"ev":"pong"})
+                    };
+                    ws.send(Message::Text(reply.to_string())).await.unwrap();
+                }
+                let _ = ws.next().await;
+            });
+        });
+        let options = crate::ConnectOptions { request_timeout: Some(Duration::from_millis(250)), ..Default::default() };
+        let client = crate::JcodeClient::connect_paired_harness(&format!("http://{address}"), &token, options).unwrap();
+        let history = client.request(crate::ApiRequest::GetHistory { session_id: "s".into() });
+        assert!(history.is_ok(), "history must wait for a slow reply: {history:?}");
+        assert!(client.ping().is_err(), "an ordinary request keeps its short timeout");
+        drop(client);
+        server.join().unwrap();
     }
 
     #[test]
