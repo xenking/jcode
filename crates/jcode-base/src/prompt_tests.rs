@@ -609,7 +609,7 @@ fn test_selfdev_prompt_prefers_publish_flow_for_active_builds() {
     assert!(prompt.contains("selfdev build"));
     assert!(prompt.contains("cancel-build"));
     assert!(prompt.contains("selfdev reload"));
-    assert!(prompt.contains("continue automatically without waiting for user input"));
+    assert!(prompt.contains("After reload, continue without waiting"));
 }
 
 #[test]
