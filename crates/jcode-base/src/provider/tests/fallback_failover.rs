@@ -376,3 +376,23 @@ fn test_active_compat_profile_counts_as_configured_openrouter_slot() {
         })
     });
 }
+#[test]
+fn legacy_api_key_target_uses_the_exact_active_pool_member() {
+    with_clean_provider_test_env(|| {
+        crate::provider_catalog::save_labelled_api_key("deepinfra", "first", "synthetic-first")
+            .unwrap();
+        crate::provider_catalog::save_labelled_api_key("deepinfra", "second", "synthetic-second")
+            .unwrap();
+        let mut pool = crate::auth::account_pool::AccountPool::load();
+        pool.members = vec!["deepinfra:second".to_owned()];
+        pool.save().unwrap();
+        let route = "deepinfra:zai-org/GLM-5.1";
+        assert!(!MultiProvider::is_failover_route_pool_approved(route));
+
+        crate::provider_catalog::set_active_api_key_account("deepinfra", Some("second")).unwrap();
+        assert!(MultiProvider::is_failover_route_pool_approved(route));
+        assert!(!MultiProvider::is_failover_route_pool_approved(
+            "deepinfra:unverified-media-id"
+        ));
+    });
+}

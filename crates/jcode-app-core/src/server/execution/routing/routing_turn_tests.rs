@@ -388,6 +388,10 @@ impl Provider for Keyed {
         "probe-model".into()
     }
 
+    fn set_route_selection(&self, _: &RouteSelection) -> anyhow::Result<()> {
+        Ok(())
+    }
+
     fn direct_openai_compatible_route_parts(&self) -> Option<(String, String, String)> {
         Some((
             "opencode-go".into(),
@@ -414,6 +418,84 @@ impl Provider for Keyed {
             bound: Mutex::new(None),
         })
     }
+}
+
+fn keyed_agent(route: Option<&str>) -> Agent {
+    let mut agent = Agent::new(
+        Arc::new(Keyed {
+            bound: Mutex::new(None),
+        }),
+        Registry::empty(),
+    );
+    if let Some(route) = route {
+        agent
+            .set_route_selection(&RouteSelection {
+                model: "probe-model".into(),
+                provider_label: "OpenRouter".into(),
+                runtime_key: jcode_provider_core::RuntimeKey::OpenRouter,
+                api_method: route.into(),
+                detail: String::new(),
+            })
+            .unwrap();
+    }
+    assert_eq!(agent.session_route_api_method().as_deref(), route);
+    agent
+}
+
+#[test]
+fn current_account_uses_live_key_when_no_route_is_persisted() {
+    let _home = Home::new();
+    crate::provider_catalog::save_labelled_api_key("opencode-go", "first", "sk-first").unwrap();
+    assert_eq!(
+        current_account(&keyed_agent(None)),
+        Some(account("opencode-go:first"))
+    );
+}
+
+#[test]
+fn current_account_uses_live_key_when_openrouter_is_persisted() {
+    let _home = Home::new();
+    crate::provider_catalog::save_labelled_api_key("opencode-go", "first", "sk-first").unwrap();
+    assert_eq!(
+        current_account(&keyed_agent(Some("openrouter"))),
+        Some(account("opencode-go:first"))
+    );
+}
+
+#[test]
+fn current_account_uses_live_key_when_a_profile_route_is_persisted() {
+    let _home = Home::new();
+    crate::provider_catalog::save_labelled_api_key("opencode-go", "first", "sk-first").unwrap();
+    assert_eq!(
+        current_account(&keyed_agent(Some("openai-compatible:opencode-go"))),
+        Some(account("opencode-go:first"))
+    );
+    assert_eq!(
+        current_account(&keyed_agent(Some("openai-compatible:deepinfra"))),
+        Some(account("opencode-go:first"))
+    );
+}
+
+#[test]
+fn current_account_without_a_key_binding_uses_the_live_profile_not_the_slot() {
+    let _home = Home::new();
+    let agent = keyed_agent(Some("openrouter"));
+    assert!(agent.provider_handle().serving_api_key_account().is_none());
+    assert_eq!(current_account(&agent), Some(account("opencode-go")));
+}
+
+#[test]
+fn legacy_failover_requires_the_exact_serving_api_key_to_be_in_the_pool() {
+    let _home = Home::new();
+    crate::provider_catalog::save_labelled_api_key("opencode-go", "first", "sk-first").unwrap();
+    let agent = keyed_agent(Some("openrouter"));
+    let mut pool = crate::auth::account_pool::AccountPool::load();
+    pool.members = vec!["opencode-go:other".to_owned()];
+    pool.save().unwrap();
+    assert!(!super::super::provider_control::automatic_failover_source_is_pool_member(&agent));
+    pool.members = vec!["opencode-go:first".to_owned()];
+    pool.save().unwrap();
+    assert!(super::super::provider_control::automatic_failover_source_is_pool_member(&agent));
 }
 
 #[tokio::test]

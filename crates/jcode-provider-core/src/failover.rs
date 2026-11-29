@@ -125,7 +125,9 @@ pub fn usage_limit_details(message: &str) -> Option<UsageLimitDetails> {
     if !is_limit {
         return None;
     }
-    let window = if lower.contains("weekly") {
+    let window = if lower.contains("monthly") {
+        "monthly"
+    } else if lower.contains("weekly") {
         "weekly"
     } else if lower.contains("daily") {
         "daily"

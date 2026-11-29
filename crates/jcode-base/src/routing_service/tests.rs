@@ -563,7 +563,7 @@ async fn a_definitive_failure_evicts_and_the_next_decision_moves_off() {
     let turn = input("claude:a", Seam::Cold, Role::Interactive);
     assert!(matches!(service.plan(&turn).await, Plan::Stay(_)));
 
-    let availability = service.record_failure(&account("claude:a"), true);
+    let availability = service.record_failure(&account("claude:a"), "usage limit reached");
     assert!(matches!(availability, Availability::Evicted { .. }));
 
     let plan = service.plan(&turn).await;
@@ -576,10 +576,16 @@ async fn ordinary_failures_evict_only_after_the_configured_streak() {
     let service = RoutingService::new(env.clone());
     let a = account("claude:a");
 
-    assert_eq!(service.record_failure(&a, false), Availability::Ready);
-    assert_eq!(service.record_failure(&a, false), Availability::Ready);
+    assert_eq!(
+        service.record_failure(&a, "HTTP 429 Too Many Requests"),
+        Availability::Ready
+    );
+    assert_eq!(
+        service.record_failure(&a, "HTTP 429 Too Many Requests"),
+        Availability::Ready
+    );
     assert!(matches!(
-        service.record_failure(&a, false),
+        service.record_failure(&a, "HTTP 429 Too Many Requests"),
         Availability::Evicted { .. }
     ));
     service.record_success(&a);
@@ -589,7 +595,7 @@ async fn ordinary_failures_evict_only_after_the_configured_streak() {
 async fn eviction_survives_a_daemon_reload() {
     let env = FakeEnv::new(RoutingMode::Auto, &[("claude:a", 1), ("claude:b", 2)]);
     let service = RoutingService::new(env.clone());
-    service.record_failure(&account("claude:a"), true);
+    service.record_failure(&account("claude:a"), "usage limit reached");
 
     let reloaded = RoutingService::new(env.clone());
     let learned = reloaded.learned();
@@ -597,6 +603,44 @@ async fn eviction_survives_a_daemon_reload() {
         learned.availability(&account("claude:a"), NOW),
         Availability::Evicted { .. }
     ));
+}
+
+#[tokio::test]
+async fn a_reloaded_exhausted_pool_reports_the_window_without_retaining_the_error_body() {
+    let env = FakeEnv::new(RoutingMode::Auto, &[("deepinfra:a", 1), ("deepinfra:b", 2)]);
+    let service = RoutingService::new(env.clone());
+    for key in ["deepinfra:a", "deepinfra:b"] {
+        service.record_failure(
+            &account(key),
+            "monthly usage limit reached; RAW_PROVIDER_BODY",
+        );
+    }
+
+    let reloaded = RoutingService::new(env.clone());
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let turn = TurnInput {
+        provider: "deepinfra".into(),
+        model: "zai-org/GLM-5.1".into(),
+        ..input("deepinfra:b", Seam::Cold, Role::Interactive)
+    };
+    let error = reloaded.route(&turn, &Sink(tx)).await.unwrap_err();
+    assert!(
+        error.contains("deepinfra:b monthly usage limit reached"),
+        "{error}"
+    );
+    assert!(!error.contains("RAW_PROVIDER_BODY"));
+    assert!(
+        events.try_recv().is_err(),
+        "no gate without an eligible option"
+    );
+
+    env.now.store(NOW + 1_801, Ordering::SeqCst);
+    assert!(
+        reloaded
+            .route(&turn, &Sink(mpsc::unbounded_channel().0))
+            .await
+            .is_ok()
+    );
 }
 
 // A steep climb (30% to 70% in an hour) used to lower the account's ceiling to

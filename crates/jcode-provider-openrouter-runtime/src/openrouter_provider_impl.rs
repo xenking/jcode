@@ -425,7 +425,17 @@ impl Provider for OpenRouterProvider {
         // model id. Normalize the session-routing prefix back to the bare model
         // id here, while leaving built-in routing prefixes (claude:, openai:, ...)
         // untouched so cross-provider switches from a saved session still work.
-        let trimmed = self.strip_session_profile_prefix(trimmed);
+        let bare = self.strip_session_profile_prefix(trimmed);
+        if bare != trimmed
+            && let Some(active) = self.profile_id.as_deref()
+            && let Some((requested, _)) = trimmed.split_once(':')
+            && !requested.trim().eq_ignore_ascii_case(active)
+        {
+            anyhow::bail!(
+                "Cannot switch from {active} to {requested} in a single-provider runtime"
+            );
+        }
+        let trimmed = bare;
 
         let (model_id, provider) = if self.supports_provider_features {
             let (model_id, provider) = parse_model_spec(trimmed);
