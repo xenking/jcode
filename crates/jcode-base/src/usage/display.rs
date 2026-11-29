@@ -187,7 +187,11 @@ fn compact_remaining(timestamp: &str, now: chrono::DateTime<chrono::Utc>) -> Str
     if left.num_seconds() <= 0 {
         return "now".to_string();
     }
-    let (days, hours, minutes) = (left.num_days(), left.num_hours() % 24, left.num_minutes() % 60);
+    let (days, hours, minutes) = (
+        left.num_days(),
+        left.num_hours() % 24,
+        left.num_minutes() % 60,
+    );
     match (days, hours, minutes) {
         (0, 0, 0) => "1m".to_string(),
         (0, 0, minutes) => format!("{minutes}m"),
@@ -268,7 +272,10 @@ mod reset_line_tests {
             resets_summary_at(1, None, Some("2026-12-13T01:00:00Z"), now).as_deref(),
             Some("✦ 1 reset · expires 17d1h")
         );
-        assert_eq!(resets_summary_at(3, Some(0), None, now).as_deref(), Some("✦ 3 resets · 0 usable"));
+        assert_eq!(
+            resets_summary_at(3, Some(0), None, now).as_deref(),
+            Some("✦ 3 resets · 0 usable")
+        );
         assert_eq!(resets_summary_at(0, Some(0), soonest, now), None);
     }
 }

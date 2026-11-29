@@ -276,7 +276,11 @@ fn usage_bars_fill_with_what_is_used_and_say_which_way_the_number_reads() {
     assert!(bar.starts_with("█░░░░░░░░░ "), "{bar}");
     assert!(bar.ends_with("10% used"), "{bar}");
     assert_eq!(usage_reading(100.0, false), "0% left");
-    assert_eq!(usage_reading(89.6, false), "10% left", "rounded on the used side");
+    assert_eq!(
+        usage_reading(89.6, false),
+        "10% left",
+        "rounded on the used side"
+    );
     assert_eq!(usage_reading(150.0, true), "100% used");
 }
 
@@ -439,10 +443,8 @@ fn test_parse_openai_wham_windows_preserve_low_percent_values() {
 /// because a window is missing.
 #[test]
 fn credits_only_workspace_seat_is_not_exhausted() {
-    let json: serde_json::Value = serde_json::from_str(include_str!(
-        "fixtures/chatgpt_business_spend_control.json"
-    ))
-    .unwrap();
+    let json: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/chatgpt_business_spend_control.json")).unwrap();
     let parsed = openai_helpers::parse_openai_usage_payload(&json);
     assert!(parsed.limits.is_empty(), "no windows are reported");
     let mut usage = openai_helpers::classify_openai_limits(&parsed.limits);

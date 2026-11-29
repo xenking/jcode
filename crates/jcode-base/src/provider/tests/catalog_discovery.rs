@@ -237,3 +237,57 @@ fn api_key_binding_reaches_only_the_active_compatible_profile() {
         assert_eq!(*probe.label.lock().unwrap(), Some(Some("second".into())));
     });
 }
+
+/// A session that switches to a labelled-key provider with `/model` stores no
+/// route, so routing identifies its account through the provider handle.
+#[test]
+fn the_active_compatible_profile_names_its_route_through_the_handle() {
+    #[derive(Clone)]
+    struct RouteProbe;
+    #[async_trait::async_trait]
+    impl Provider for RouteProbe {
+        async fn complete(
+            &self,
+            _: &[Message],
+            _: &[ToolDefinition],
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<EventStream> {
+            unreachable!("naming a route must not complete a prompt")
+        }
+        fn name(&self) -> &str {
+            "route-probe"
+        }
+        fn model(&self) -> String {
+            "m".into()
+        }
+        fn fork(&self) -> Arc<dyn Provider> {
+            Arc::new(self.clone())
+        }
+        fn direct_openai_compatible_route_parts(&self) -> Option<(String, String, String)> {
+            Some((
+                "Probe".into(),
+                "openai-compatible:probe".into(),
+                "https://probe.test/v1".into(),
+            ))
+        }
+    }
+
+    with_clean_provider_test_env(|| {
+        let provider = test_multi_provider_with_openai();
+        ProviderRegistry::new(&provider).install_compatible_profile("probe", Arc::new(RouteProbe));
+        ProviderRegistry::new(&provider).set_active_compatible_profile("probe");
+
+        *provider.active.write().unwrap() = ActiveProvider::OpenAI;
+        assert_eq!(provider.direct_openai_compatible_route_parts(), None);
+
+        *provider.active.write().unwrap() = ActiveProvider::OpenRouter;
+        assert_eq!(
+            provider
+                .direct_openai_compatible_route_parts()
+                .map(|(_, api_method, _)| api_method)
+                .as_deref(),
+            Some("openai-compatible:probe")
+        );
+    });
+}

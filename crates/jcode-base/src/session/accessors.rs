@@ -197,7 +197,10 @@ impl Session {
 
     /// The messages added after the first `before`, or `None` when the
     /// transcript is now shorter than that (compaction replaced it).
-    pub fn iter_messages_since(&self, before: usize) -> Option<std::slice::Iter<'_, StoredMessage>> {
+    pub fn iter_messages_since(
+        &self,
+        before: usize,
+    ) -> Option<std::slice::Iter<'_, StoredMessage>> {
         self.messages.get(before..).map(<[StoredMessage]>::iter)
     }
 

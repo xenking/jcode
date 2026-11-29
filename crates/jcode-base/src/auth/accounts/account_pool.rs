@@ -95,7 +95,7 @@ pub fn account_key(provider: &str, label: Option<&str>) -> String {
 /// One stored OAuth login, without any token material.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OAuthLogin {
-    /// Auth-status provider id: `openai` or `claude`.
+    /// Auth-status provider id: `openai`, `claude`, or a labelled-key provider.
     pub provider: &'static str,
     pub label: String,
     pub email: Option<String>,
@@ -131,6 +131,26 @@ pub fn oauth_logins() -> Vec<OAuthLogin> {
         });
     }
     logins
+}
+
+/// Every labelled API key on this machine, as the logins of its provider, so
+/// clients list one row per key next to the OAuth logins. Never the keys.
+pub fn labelled_key_logins() -> Vec<OAuthLogin> {
+    crate::provider_catalog::openai_compatible_profiles()
+        .iter()
+        .flat_map(|profile| {
+            crate::provider_catalog::api_key_accounts(profile.id)
+                .into_iter()
+                .filter_map(move |account| {
+                    Some(OAuthLogin {
+                        provider: profile.id,
+                        label: account.label?,
+                        email: None,
+                        active: account.active,
+                    })
+                })
+        })
+        .collect()
 }
 
 /// The `default_provider` route an account key selects. OAuth and API-key

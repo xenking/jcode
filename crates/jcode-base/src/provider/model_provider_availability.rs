@@ -71,6 +71,21 @@ pub fn clear_provider_unavailable_for_account(provider: &str) {
     }
 }
 
+/// A slot's cooldown, on the account serving it when the slot names one.
+pub(crate) fn record_slot_unavailable(provider: &str, scope: Option<&str>, reason: &str) {
+    match scope {
+        Some(scope) => record_provider_unavailable_for_account_label(provider, Some(scope), reason),
+        None => record_provider_unavailable_for_account(provider, reason),
+    }
+}
+
+pub(crate) fn slot_unavailability_detail(provider: &str, scope: Option<&str>) -> Option<String> {
+    match scope {
+        Some(scope) => provider_unavailability_detail_for_account_label(provider, Some(scope)),
+        None => provider_unavailability_detail_for_account(provider),
+    }
+}
+
 /// An accepted request cannot erase a denial observed by another session after
 /// this request started. Explicit earned resets still use unconditional clears.
 pub(crate) fn clear_provider_unavailability_after_request(
@@ -225,6 +240,19 @@ pub(super) fn format_provider_unavailability_detail(
 #[cfg(test)]
 mod quota_recovery_tests {
     use super::*;
+
+    #[test]
+    fn a_spent_labelled_key_does_not_cool_down_its_sibling_or_the_slot() {
+        let spent = "opencode-go:spent-key-test";
+        record_slot_unavailable("openrouter", Some(spent), "429 usage limit reached");
+        assert!(slot_unavailability_detail("openrouter", Some(spent)).is_some());
+        assert!(
+            slot_unavailability_detail("openrouter", Some("opencode-go:other-key-test")).is_none()
+        );
+        assert!(slot_unavailability_detail("openrouter", None).is_none());
+        clear_provider_unavailability_after_request("openrouter", Some(spent), Instant::now());
+        assert!(slot_unavailability_detail("openrouter", Some(spent)).is_none());
+    }
 
     #[test]
     fn successful_request_preserves_a_concurrent_sessions_newer_denial() {

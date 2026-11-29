@@ -67,7 +67,11 @@ impl From<SoftInterruptMessage> for PersistedSoftInterrupt {
             urgent: value.urgent,
             source: value.source.into(),
             after_yield: value.mode != jcode_agent_runtime::QueuedMessageMode::Steer,
-            fifo_queue: matches!(value.mode, jcode_agent_runtime::QueuedMessageMode::Queue | jcode_agent_runtime::QueuedMessageMode::InFlightQueue),
+            fifo_queue: matches!(
+                value.mode,
+                jcode_agent_runtime::QueuedMessageMode::Queue
+                    | jcode_agent_runtime::QueuedMessageMode::InFlightQueue
+            ),
             client_id: value.client_id,
             system_reminder: value.system_reminder,
             active_skill: value.active_skill,

@@ -692,6 +692,8 @@ impl MultiProvider {
         for candidate in sequence {
             let label = Self::provider_label(candidate);
             let key = self.provider_runtime_cooldown_key(candidate);
+            let scope = self.provider_runtime_cooldown_scope(candidate);
+            let scope = scope.as_deref();
 
             if candidate != active {
                 // Account rotation may have exhausted the pool since the first
@@ -730,7 +732,7 @@ impl MultiProvider {
                 continue;
             }
 
-            let cached_unavailability = provider_unavailability_detail_for_account(key);
+            let cached_unavailability = models::slot_unavailability_detail(key, scope);
             if let Some(reason) = cached_unavailability
                 .clone()
                 .or_else(|| self.provider_precheck_unavailable_reason(candidate))
@@ -750,7 +752,7 @@ impl MultiProvider {
                 }
                 notes.push(note);
                 if cached_unavailability.is_none() {
-                    record_provider_unavailable_for_account(key, &reason);
+                    models::record_slot_unavailable(key, scope, &reason);
                 }
                 if candidate == active
                     && let Some(stream) = self
@@ -771,7 +773,11 @@ impl MultiProvider {
 
             match attempt {
                 Ok(stream) => {
-                    models::clear_provider_unavailability_after_request(key, None, attempt_started);
+                    models::clear_provider_unavailability_after_request(
+                        key,
+                        scope,
+                        attempt_started,
+                    );
                     self.record_provider_activity(candidate);
                     if candidate != active {
                         self.set_active_provider(candidate);
@@ -815,7 +821,7 @@ impl MultiProvider {
                     notes.push(format!("{}: {}", label, display_summary));
                     if decision.should_failover() {
                         if decision.should_mark_provider_unavailable() {
-                            record_provider_unavailable_for_account(key, &summary);
+                            models::record_slot_unavailable(key, scope, &summary);
                         }
                         if candidate == active
                             && decision.should_mark_provider_unavailable()
@@ -2081,6 +2087,11 @@ impl Provider for MultiProvider {
     fn serving_api_key_account(&self) -> Option<String> {
         self.active_labelled_key_runtime()?
             .serving_api_key_account()
+    }
+
+    fn direct_openai_compatible_route_parts(&self) -> Option<(String, String, String)> {
+        self.active_labelled_key_runtime()?
+            .direct_openai_compatible_route_parts()
     }
 
     fn active_explicit_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
