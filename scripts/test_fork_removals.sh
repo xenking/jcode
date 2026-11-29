@@ -39,8 +39,14 @@ make_fork() {
   # The production sync script takes its guard from the published CLI fork.
   if [ "$name" = jcode ]; then
     cp "$here/check_fork_removals.py" "$checkout/scripts/check_fork_removals.py"
+    cp "$here/xk-fork-checks.py" "$checkout/scripts/xk-fork-checks.py"
     cp "$jcode/.github/workflows/ci.yml" "$checkout/.github/workflows/ci.yml"
-    git -C "$checkout" add scripts/check_fork_removals.py .github/workflows/ci.yml
+    cat > "$checkout/docs/FORK_LEDGER.md" <<'LEDGER'
+| ID | Изменение | Вид | Пути | Guard | Коммиты |
+| --- | --- | --- | --- | --- | --- |
+| fixture | Check before push | own | scripts | `justrust test -p jcode --lib wait_for_reloading_server_returns_true_for_confirmed_generation` | `c7614da09` |
+LEDGER
+    git -C "$checkout" add scripts/check_fork_removals.py scripts/xk-fork-checks.py docs/FORK_LEDGER.md .github/workflows/ci.yml
   fi
   git -C "$checkout" commit -qm 'Fixture fork advances independently' --allow-empty
   git -C "$checkout" push -q origin "HEAD:$branch"
@@ -52,7 +58,7 @@ expect_rejected() {
   before=$(git --git-dir="$origins/$name.git" rev-parse "refs/heads/$branch")
   code=0
   output=$(XK_FORKS_DIR="$forks" XK_SYNC_DIR="$syncdir" "$here/xk-upstream-sync.sh" \
-    --repo "$repo" --skip-checks 2>&1) || code=$?
+    --repo "$repo" --skip-checks --no-push 2>&1) || code=$?
   printf '%s\n' "$output"
   [ "$code" -eq 4 ]
   [[ "$output" == *"retired path returned: $removed"* ]]
@@ -80,6 +86,7 @@ if [ ! -e "$RACE_TIP" ]; then
   git -C "$RACE_CHECKOUT" push -q origin HEAD:master
   git -C "$RACE_CHECKOUT" rev-parse HEAD > "$RACE_TIP"
 fi
+printf '%s\n' 'test result: ok. 1 passed; 0 failed'
 EOF
   chmod +x "$tmp/bin/justrust"
   output=$(PATH="$tmp/bin:$PATH" RACE_CHECKOUT="$forks/jcode" RACE_PATH="$removed" RACE_TIP="$tmp/race-tip" \

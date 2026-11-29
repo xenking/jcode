@@ -18,7 +18,7 @@ Usage: xk-upstream-sync.sh [--dry-run] [--repo jcode|desktop|all] [--continue] [
   --repo         which fork to sync (default all; desktop always builds against the synced jcode)
   --continue     resume after you resolved conflicts or fixed checks in the left-over worktree
   --no-push      merge and check, but leave the result in the worktree
-  --skip-checks  skip builds/tests only, not the fork-removal guard (doc-only upstream changes)
+  --skip-checks  skip builds/tests for local inspection only (requires --no-push)
 EOF
   exit 2
 }
@@ -37,6 +37,7 @@ while (($#)); do
   shift
 done
 case "$repo" in jcode|desktop|all) ;; *) usage ;; esac
+$checks || ! $push || usage
 
 ROOT=${XK_FORKS_DIR:-$HOME/Projects/github.com/xenking}
 WT=${XK_SYNC_DIR:-$HOME/.jcode/wt/upsync}
@@ -145,6 +146,15 @@ keep_fork_workflow_deletions() {
   done
 }
 
+run_feature_guards() {
+  local dir=$1
+  if [ -f "$WT/jcode/scripts/xk-fork-checks.py" ]; then
+    python3 "$WT/jcode/scripts/xk-fork-checks.py" --repo "$dir"
+  else
+    git -C "$ROOT/jcode" show "$guard_ref:scripts/xk-fork-checks.py" | python3 - --repo "$dir"
+  fi
+}
+
 run_checks() {
   local name=$1
   $checks || { log "$name: checks skipped (--skip-checks)"; return; }
@@ -165,6 +175,7 @@ run_checks() {
       # Parsing the full Clap command tree can exhaust a 2 MiB debug test thread.
       RUST_MIN_STACK=${RUST_MIN_STACK:-8388608} run justrust test -p jcode --lib acp
       run justrust clippy -p jcode-app-core -p jcode-codemode -p jcode-voice --all-targets -- -D warnings
+      run run_feature_guards "$PWD"
       ! $fail
     ) || die 4 "jcode: checks failed in $WT/jcode. Fix, commit, then rerun with --continue."
   else
@@ -174,6 +185,7 @@ run_checks() {
       run justrust test -p jcode-desktop-harness
       run justrust test -p jcode-desktop-openrig
       run justrust test -p jcode-desktop-voice
+      run run_feature_guards "$PWD"
       ! $fail
     ) || die 4 "desktop: checks failed in $WT/jcode-desktop. Fix, commit, then rerun with --continue."
   fi
