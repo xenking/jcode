@@ -271,6 +271,77 @@ async fn complete(provider: &dyn Provider, resume: Option<&str>) -> Vec<StreamEv
 }
 
 #[test]
+fn mcp_regression_incompatible_schema_cannot_poison_messages_request() {
+    use jcode_base::mcp::McpToolDef;
+    use serde_json::json;
+
+    let valid_property = "v".repeat(64);
+    let invalid_property = "x".repeat(65);
+    let listed: Vec<McpToolDef> = serde_json::from_value(json!([
+        {"name": "safe", "inputSchema": {"type": "object", "properties": {
+            (valid_property.clone()): {"type": "string"},
+            "accept.version-1": {"type": "string", "examples": [{"properties": {"not a key": 1}}]}
+        }}},
+        {"name": "space", "inputSchema": {"type": "object", "properties": {
+            "X Token": {"type": "string"}
+        }, "required": ["X Token"]}},
+        {"name": "nested", "inputSchema": {"type": "object", "properties": {
+            "items": {"type": "array", "items": {"type": "object", "properties": {
+                (invalid_property): {"type": "string"}
+            }}}
+        }}},
+        {"name": "empty", "inputSchema": {"type": "object", "properties": {"": {"type": "string"}}}},
+        {"name": "bad.name", "inputSchema": {"type": "object", "properties": {}}},
+        {"name": "n".repeat(129), "inputSchema": {"type": "object", "properties": {}}}
+    ])).unwrap();
+    let mut tools = vec![ToolDefinition::new(
+        "mcp",
+        "Call MCP tools by server and original tool name",
+        json!({"type": "object", "properties": {
+            "arguments": {"type": "object", "additionalProperties": true}
+        }}),
+    )];
+    tools.extend(listed.into_iter().map(|tool| {
+        ToolDefinition::new(
+            format!("mcp__fixture__{}", tool.name),
+            "Fixture tool",
+            tool.input_schema,
+        )
+    }));
+
+    let _lock = jcode_base::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = crate::tests::EnvVarGuard::set("JCODE_HOME", home.path());
+    let (url, server) = capture([("200 OK", SSE, STOP)]);
+    let provider = api_provider(&url, false);
+    runtime().block_on(async {
+        let messages = [Message::user("fixture")];
+        let mut stream = provider
+            .complete_split(&messages, &tools, "", "", None)
+            .await
+            .unwrap();
+        while let Some(event) = stream.next().await {
+            event.unwrap();
+        }
+    });
+    let [request] = server.join().unwrap();
+    assert_eq!(request.request_line.trim(), "POST /v1/messages HTTP/1.1");
+    let sent = request.body["tools"].as_array().unwrap();
+    let names: Vec<_> = sent
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["mcp", "mcp__fixture__safe"]);
+    assert_eq!(
+        sent[0]["input_schema"]["properties"]["arguments"]["additionalProperties"],
+        true
+    );
+    let properties = &sent[1]["input_schema"]["properties"];
+    assert_eq!(properties[valid_property]["type"], "string");
+    assert_eq!(properties["accept.version-1"]["type"], "string");
+}
+
+#[test]
 fn oauth_fast_sends_speed_and_beta_only_after_opt_in() {
     let _lock = jcode_base::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();

@@ -1,4 +1,34 @@
 use super::*;
+use jcode_schema_dialect::keyword::{KeywordRole, keyword_role};
+
+fn is_name_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
+}
+
+fn invalid_property_key(schema: &Value) -> Option<&str> {
+    match schema {
+        Value::Object(keywords) => keywords
+            .iter()
+            .find_map(|(keyword, value)| match keyword_role(keyword) {
+                KeywordRole::SubschemaMap => {
+                    let children = value.as_object()?;
+                    if keyword == "properties"
+                        && let Some(key) = children.keys().find(|key| {
+                            !(1..=64).contains(&key.len())
+                                || !key.bytes().all(|byte| is_name_byte(byte) || byte == b'.')
+                        })
+                    {
+                        return Some(key.as_str());
+                    }
+                    children.values().find_map(invalid_property_key)
+                }
+                KeywordRole::Subschema | KeywordRole::SubschemaArray => invalid_property_key(value),
+                KeywordRole::Data => None,
+            }),
+        Value::Array(children) => children.iter().find_map(invalid_property_key),
+        _ => None,
+    }
+}
 
 /// Normalize a tool schema for Anthropic's `input_schema`.
 ///
@@ -17,24 +47,36 @@ pub(super) fn anthropic_input_schema(schema: &Value) -> Value {
 
 /// Convert tool definitions to Anthropic API format.
 ///
-/// Every provider and auth route advertises the same registry tools with the
-/// same schemas. OAuth (subscription) only renames a few tools to their
-/// Claude-Code builtin names (`bash` -> `Bash`, ...); the definition itself is
-/// never replaced. Hand-curated OAuth schemas drifted from the real tools and
-/// silently dropped options like `intent` (#706, #1223).
+/// OAuth renames a few tools to their Claude Code names (`bash` -> `Bash`).
+/// Incompatible definitions are omitted from the wire catalog only. The MCP
+/// registry still exposes their original names and schemas via `mcp`.
 pub fn format_tools(tools: &[ToolDefinition], is_oauth: bool, cache_ttl_1h: bool) -> Vec<ApiTool> {
     let out = tools
         .iter()
-        .map(|tool| ApiTool {
-            name: if is_oauth {
+        .filter_map(|tool| {
+            let name = if is_oauth {
                 map_tool_name_for_oauth(&tool.name)
             } else {
                 tool.name.clone()
-            },
-            description: tool.description.clone(),
-            input_schema: anthropic_input_schema(&tool.input_schema),
-            cache_control: None,
-            defer_loading: tool.defer_loading,
+            };
+            if !(1..=128).contains(&name.len()) || !name.bytes().all(is_name_byte) {
+                jcode_logging::warn(&format!("[anthropic] Skipping invalid API tool name {name:?}"));
+                return None;
+            }
+            let input_schema = anthropic_input_schema(&tool.input_schema);
+            if let Some(key) = invalid_property_key(&input_schema) {
+                jcode_logging::warn(&format!(
+                    "[anthropic] Skipping direct API definition for {name:?}: unsupported property key {key:?}"
+                ));
+                return None;
+            }
+            Some(ApiTool {
+                name,
+                description: tool.description.clone(),
+                input_schema,
+                cache_control: None,
+                defer_loading: tool.defer_loading,
+            })
         })
         .collect();
     finish_tool_list(out, cache_ttl_1h)
