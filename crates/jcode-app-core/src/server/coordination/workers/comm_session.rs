@@ -1064,8 +1064,11 @@ pub(super) async fn handle_comm_list_models(
     provider_template: &Arc<dyn Provider>,
     send_event: impl FnOnce(ServerEvent),
 ) {
+    let template_offers = || {
+        crate::provider::model_subset::offered_routes(provider_template.model_routes())
+    };
     if req_session_id.is_empty() {
-        let mut model_routes = provider_template.model_routes();
+        let mut model_routes = template_offers();
         crate::model_usage::enrich_routes(&mut model_routes);
         send_event(ServerEvent::CommListModelsResponse {
             id,
@@ -1085,7 +1088,7 @@ pub(super) async fn handle_comm_list_models(
         Some(agent_guard) => agent_guard.model_routes(),
         // Agent busy (mid-turn, the common case for tool calls) or not
         // resident: the provider template exposes the same route catalog.
-        None => provider_template.model_routes(),
+        None => template_offers(),
     };
 
     send_event(ServerEvent::CommListModelsResponse {

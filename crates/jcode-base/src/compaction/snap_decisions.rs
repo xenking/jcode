@@ -113,8 +113,9 @@ pub(super) fn choose_provider(
         );
         return None;
     }
-    let mut routes: Vec<_> = provider
-        .model_routes()
+    let catalog = crate::provider::model_subset::offered_catalog(provider.as_ref());
+    let mut routes: Vec<_> = catalog
+        .model_routes
         .into_iter()
         .filter(|route| route.available && cheap_family(&route.model))
         .collect();
@@ -136,8 +137,8 @@ pub(super) fn choose_provider(
             return Some(fork);
         }
     }
-    for model in provider
-        .available_models_display()
+    for model in catalog
+        .available_models
         .into_iter()
         .filter(|model| cheap_family(model))
     {
