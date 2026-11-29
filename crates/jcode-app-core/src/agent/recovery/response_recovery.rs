@@ -194,12 +194,19 @@ impl Agent {
             return Ok(false);
         }
         *attempts += 1;
-        logging::warn(&format!(
+        // One retry is the provider's usual recovery (a reasoning-only reply is
+        // answered on the next request); only a repeat is worth a WARN.
+        let message = format!(
             "Provider returned whitespace-only final response after tool results (stop_reason={:?}); requesting final answer continuation (attempt {}/{})",
             stop_reason,
             attempts,
             Self::MAX_EMPTY_POST_TOOL_CONTINUATION_ATTEMPTS
-        ));
+        );
+        if *attempts > 1 {
+            logging::warn(&message);
+        } else {
+            logging::info(&message);
+        }
         self.add_message(
             Role::User,
             vec![ContentBlock::Text {

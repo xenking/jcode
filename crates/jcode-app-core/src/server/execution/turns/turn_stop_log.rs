@@ -74,7 +74,14 @@ impl StopLog {
             }
             ServerEvent::Interrupted => self.reason = Some("interrupted"),
             ServerEvent::MessageEnd { stop_reason } => {
-                self.provider = stop_reason.as_deref().map(Self::provider_reason);
+                // OpenAI reports a clean `status=completed` as no stop reason at all.
+                // A finished message with none is a normal end; only a turn that
+                // never saw MessageEnd keeps "unknown".
+                self.provider = Some(
+                    stop_reason
+                        .as_deref()
+                        .map_or("normal", Self::provider_reason),
+                );
             }
             ServerEvent::RetryRollback { .. } => {
                 self.provider = None;
@@ -170,6 +177,22 @@ mod tests {
         );
         assert_eq!(StopLog::provider_reason("SAFETY"), "guardrail");
         assert_eq!(StopLog::provider_reason("private provider text"), "unknown");
+    }
+
+    #[test]
+    fn completed_message_without_stop_reason_is_a_normal_turn_end() {
+        let mut log = StopLog::default();
+        log.outcome(&ServerEvent::MessageEnd { stop_reason: None });
+        assert_eq!(
+            log.outcome(&ServerEvent::Done { id: 2 }),
+            Some((2, "normal"))
+        );
+        // No MessageEnd at all (dropped stream) is still not assumed normal.
+        let mut dropped = StopLog::default();
+        assert_eq!(
+            dropped.outcome(&ServerEvent::Done { id: 2 }),
+            Some((2, "unknown"))
+        );
     }
 
     #[test]
