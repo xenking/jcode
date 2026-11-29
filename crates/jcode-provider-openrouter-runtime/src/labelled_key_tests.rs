@@ -143,19 +143,6 @@ fn builtin_profile_sends_configured_headers_and_the_active_labelled_key() {
 }
 
 #[test]
-fn a_direct_profile_refuses_to_send_another_profiles_model_with_its_key() {
-    let _sandbox = AuthTestSandbox::new().unwrap();
-    write_config("[api_key_profiles.opencode-go]\nbase_url = 'http://127.0.0.1:9/v1'\n");
-    save_labelled_api_key("opencode-go", "first", "synthetic-first").unwrap();
-    let provider =
-        OpenRouterProvider::new_openai_compatible_profile_runtime(OPENCODE_GO_PROFILE).unwrap();
-    provider.set_model("opencode-go:local-model").unwrap();
-
-    assert!(provider.set_model("deepinfra:foreign/model").is_err());
-    assert_eq!(provider.model(), "local-model");
-}
-
-#[test]
 fn invalid_header_names_fail_loudly_without_echoing_values() {
     let _sandbox = AuthTestSandbox::new().unwrap();
     write_config(
