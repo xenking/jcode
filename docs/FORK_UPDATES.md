@@ -56,7 +56,10 @@ synchronizing jcode, Desktop, OpenRig and OpenBot. Each run gives the agent and
 its scripts a private temporary directory and removes it when the run ends.
 The launcher and its gate wrapper wait up to 15 minutes for active local
 compilers before starting work (`XK_BUMP_BUILD_WAIT`, in seconds). If the wait
-expires, they report the blocked gate without changing any test timeout.
+expires, they report the blocked gate without changing any test timeout. The
+headless brief also requires long gates to run in the background or with a
+timeout above the gate, because exit 124 from the agent tool cuts the command,
+not the check, and must be continued rather than reported as a failure.
 Use `--dry-run` to inspect the gap without pushing or deploying. Use `--no-ship`
 to sync and push without any deployment, or `--no-rollout` to skip only the
 paired CLI and Desktop rollout. The jcode and Desktop sync script runs the

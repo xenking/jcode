@@ -76,6 +76,7 @@ for repo in jcode jcode-desktop openrig openbot; do
   [ -z "$(git -C "$XK_FORKS_DIR/$repo" for-each-ref refs/remotes)" ]
 done
 grep -q 'carried upstream PR #N' "$fixture/dry-run"
+grep -q 'Exit 124 means the tool cut the command, not the gate' "$fixture/dry-run"
 
 /bin/bash "$launcher" --scheduled --no-rollout --no-ship
 report="$XK_BUMP_STATE_DIR/last-report.md"
