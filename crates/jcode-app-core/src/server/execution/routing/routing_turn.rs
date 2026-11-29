@@ -57,12 +57,12 @@ pub(super) fn current_account(agent: &Agent) -> Option<AccountId> {
         Some("openai-api") => return AccountId::parse("openai"),
         Some(key) if key.contains(':') => return AccountId::parse(key),
         Some(key) => {
-            // The session's own key, which a routed session binds apart from
-            // the global active one.
+            // The key this runtime serves: a labelled key of its own profile.
+            // The transport may report a generic route (`openrouter` for an
+            // OpenCode Go session), so do not require the provider names to match.
             return provider
                 .serving_api_key_account()
                 .and_then(|account| AccountId::parse(&account))
-                .filter(|account| account.provider() == key)
                 .or_else(|| crate::provider_catalog::active_api_key_account(key))
                 .or_else(|| AccountId::parse(key));
         }

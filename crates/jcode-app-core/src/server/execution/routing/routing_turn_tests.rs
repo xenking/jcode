@@ -444,3 +444,101 @@ async fn a_resumed_session_stays_on_the_labelled_key_that_served_it() {
         Some(account("opencode-go:second"))
     );
 }
+
+/// A session on the exhausted `first` key hits OpenCode Go's monthly limit
+/// mid-turn. The turn must move to `second` and retry, not stop.
+#[tokio::test]
+async fn a_usage_limit_mid_turn_moves_the_turn_to_the_other_key() {
+    let _home = Home::new();
+    crate::provider_catalog::save_labelled_api_key("opencode-go", "first", "sk-first").unwrap();
+    crate::provider_catalog::save_labelled_api_key("opencode-go", "second", "sk-second").unwrap();
+    route_auto(&[("opencode-go:first", 2), ("opencode-go:second", 1)]);
+    let mut agent = with_history(Agent::new(
+        Arc::new(Keyed {
+            bound: Mutex::new(None),
+        }),
+        Registry::empty(),
+    ));
+    let (tx, _events) = mpsc::unbounded_channel();
+    bind(&mut agent, &account("opencode-go:first"), &tx).unwrap();
+    let message = "OpenAI-compatible chat request failed\n  status: 429 Too Many Requests\n  response: {\"type\":\"error\",\"error\":{\"type\":\"GoUsageLimitError\",\"message\":\"OpenCode Go usage limit reached (monthly, resets in 15d 14h).\"}}";
+
+    let route = on_failure(&mut agent, message, &tx).await;
+
+    assert!(matches!(route, Some(FailureRoute::Retry)));
+    assert_eq!(current_account(&agent), Some(account("opencode-go:second")));
+}
+
+/// A provider whose OpenAI-compatible transport reports the generic
+/// `openrouter` route, the way the desktop's OpenCode Go session does, while
+/// it still serves a labelled OpenCode Go key.
+struct RoutedViaOpenRouter {
+    bound: Mutex<Option<String>>,
+}
+
+#[async_trait::async_trait]
+impl Provider for RoutedViaOpenRouter {
+    async fn complete(
+        &self,
+        _: &[Message],
+        _: &[ToolDefinition],
+        _: &str,
+        _: Option<&str>,
+    ) -> anyhow::Result<EventStream> {
+        panic!("a routing decision sends no model request")
+    }
+
+    fn name(&self) -> &str {
+        "OpenRouter"
+    }
+
+    fn model(&self) -> String {
+        "probe-model".into()
+    }
+
+    fn direct_openai_compatible_route_parts(&self) -> Option<(String, String, String)> {
+        Some(("OpenRouter".into(), "openrouter".into(), String::new()))
+    }
+
+    fn set_api_key_account(&self, label: Option<&str>) -> anyhow::Result<()> {
+        *self.bound.lock().unwrap() = label.map(str::to_string);
+        Ok(())
+    }
+
+    fn serving_api_key_account(&self) -> Option<String> {
+        match self.bound.lock().unwrap().clone() {
+            Some(label) => Some(format!("opencode-go:{label}")),
+            None => crate::provider_catalog::active_api_key_account("opencode-go")
+                .map(|account| account.to_string()),
+        }
+    }
+
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(RoutedViaOpenRouter {
+            bound: Mutex::new(None),
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_usage_limit_on_an_openrouter_routed_opencode_session_moves_to_the_other_key() {
+    let _home = Home::new();
+    crate::provider_catalog::save_labelled_api_key("opencode-go", "first", "sk-first").unwrap();
+    crate::provider_catalog::save_labelled_api_key("opencode-go", "second", "sk-second").unwrap();
+    route_auto(&[("opencode-go:first", 2), ("opencode-go:second", 1)]);
+    let mut agent = with_history(Agent::new(
+        Arc::new(RoutedViaOpenRouter {
+            bound: Mutex::new(None),
+        }),
+        Registry::empty(),
+    ));
+    let (tx, _events) = mpsc::unbounded_channel();
+    bind(&mut agent, &account("opencode-go:first"), &tx).unwrap();
+    assert_eq!(current_account(&agent), Some(account("opencode-go:first")));
+    let message = "OpenAI-compatible chat request failed\n  status: 429 Too Many Requests\n  response: {\"type\":\"error\",\"error\":{\"type\":\"GoUsageLimitError\",\"message\":\"OpenCode Go usage limit reached (monthly, resets in 15d 14h).\"}}";
+
+    let route = on_failure(&mut agent, message, &tx).await;
+
+    assert!(matches!(route, Some(FailureRoute::Retry)));
+    assert_eq!(current_account(&agent), Some(account("opencode-go:second")));
+}
