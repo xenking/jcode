@@ -60,8 +60,23 @@ fn desktop_hidden_models_from(text: &str) -> Vec<String> {
 }
 
 impl Config {
-    pub(crate) fn model_offers(&self) -> &jcode_config_types::ModelsConfig {
-        &self.models
+    pub(crate) fn has_model_subset(&self) -> bool {
+        !self.models.is_empty()
+    }
+
+    pub(crate) fn offers_model(&self, provider: &str, model: &str) -> bool {
+        self.models.allows(provider, model)
+    }
+
+    pub(crate) fn unmatched_model_ids(
+        &self,
+        mut matches: impl FnMut(&str, &str) -> bool,
+    ) -> Vec<String> {
+        self.models
+            .entries()
+            .filter(|(provider, model)| !matches(provider, model))
+            .map(|(provider, model)| format!("{provider}:{model}"))
+            .collect()
     }
 
     /// Persist only the update preference, without baking in environment overrides.

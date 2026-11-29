@@ -2,12 +2,12 @@ use super::*;
 
 /// Check the local, unfiltered catalog for stale or misspelled configured ids.
 pub fn unmatched_configured_models() -> Vec<String> {
-    let policy = crate::config::config().model_offers();
-    if policy.is_empty() {
+    let config = crate::config::config();
+    if !config.has_model_subset() {
         return Vec::new();
     }
     let provider = MultiProvider::new_fast();
-    model_subset::unmatched(policy, &provider.fresh_routes_memo_entry().routes)
+    model_subset::unmatched(config, &provider.fresh_routes_memo_entry().routes)
 }
 
 /// Memoized route catalog with the inputs that decide its freshness: build
@@ -315,11 +315,11 @@ impl MultiProvider {
 
     fn build_routes_for_offers(&self) -> (Vec<ModelRoute>, Option<Vec<ModelRoute>>, Vec<String>) {
         let routes = catalog_routes::multiprovider_model_routes(self);
-        let policy = crate::config::config().model_offers();
-        let offered: Option<Vec<_>> = (!policy.is_empty()).then(|| {
+        let config = crate::config::config();
+        let offered: Option<Vec<_>> = config.has_model_subset().then(|| {
             routes
                 .iter()
-                .filter(|route| model_subset::route_is_offered(policy, route))
+                .filter(|route| model_subset::route_is_offered(config, route))
                 .cloned()
                 .collect()
         });
