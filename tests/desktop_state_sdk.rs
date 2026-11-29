@@ -64,6 +64,8 @@ impl Machine {
             ("JCODE_RUNTIME_DIR", var(&runtime)),
             ("JCODE_SOCKET", var(&socket)),
             ("JCODE_TEST_SESSION", "1".into()),
+            // A daemon on a custom socket binds the gateway only when asked.
+            ("JCODE_GATEWAY_ENABLED", "1".into()),
             ("JCODE_NO_TELEMETRY", "1".into()),
             ("JCODE_NO_AUTO_UPDATE", "1".into()),
         ];
