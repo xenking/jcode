@@ -467,6 +467,105 @@ async fn restart_cache_monitor_attributes_idle_manual_compaction() {
     );
 }
 
+/// A session compacted in this process, with the next two requests built the
+/// way the daemon builds them: the first rewrites the cache by design, the
+/// second must read it back.
+#[tokio::test]
+async fn compaction_in_process_makes_one_expected_rewrite_then_a_stable_prefix() {
+    use jcode_provider_core::fingerprint::{CanonicalInput, stable_hash_json};
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let home = crate::storage::jcode_dir().unwrap();
+    std::fs::write(
+        home.join("config.toml"),
+        "[compaction]\nsnapcompact = false\n",
+    )
+    .unwrap();
+    crate::config::Config::invalidate_cache();
+    let dialect = Dialect::Anthropic;
+    let mut agent =
+        Agent::new_with_initial_working_dir(Arc::new(dialect), Registry::empty(), home.to_str());
+    let model = dialect.model();
+    let event = super::super::cache_request::kv_cache_request_event(&[], &[], "", &[]);
+    let canonical = |wire: &Value| CanonicalInput {
+        provider: "anthropic".into(),
+        format: "anthropic_messages_split".into(),
+        model: model.clone(),
+        item_hashes: wire["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(stable_hash_json)
+            .collect(),
+        system_hash: Some(stable_hash_json(&wire["system"])),
+        tools_hash: Some(stable_hash_json(&wire["tools"])),
+        request_options_hash: None,
+        responses_request_only_suffix: None,
+    };
+    for _ in 0..8 {
+        append_text(&mut agent, Role::User, &"Build this feature. ".repeat(500));
+        append_text(&mut agent, Role::Assistant, "Done.");
+    }
+    append_text(&mut agent, Role::User, "Before compaction");
+    let before = canonical(&request(&mut agent, dialect).await);
+    agent.begin_kv_cache_monitor_request(&event, &model);
+    agent.kv_cache_monitor.note_canonical_input(before);
+    assert!(
+        agent
+            .finish_kv_cache_monitor_request(0, Some(150_000), Some(1_000))
+            .is_none()
+    );
+    append_text(&mut agent, Role::Assistant, "Last reply before compaction");
+    agent.session.save().unwrap();
+    agent
+        .registry
+        .compaction()
+        .write()
+        .await
+        .update_observed_input_tokens(190_000);
+    let (detail, started) = agent.request_manual_compaction();
+    assert!(started, "{detail}");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let (event, error, pending) = agent.poll_compaction_status();
+            if event.is_some() {
+                break;
+            }
+            assert!(pending, "{error:?}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    // First request after the compaction: everything is written, nothing read.
+    append_text(&mut agent, Role::User, "After compaction");
+    let first = canonical(&request(&mut agent, dialect).await);
+    agent.begin_kv_cache_monitor_request(&event, &model);
+    agent.kv_cache_monitor.note_canonical_input(first.clone());
+    let miss = agent.finish_kv_cache_monitor_request(4, Some(0), Some(130_000));
+    assert!(
+        matches!(&miss, Some(ServerEvent::KvCacheMiss { reason, harness_caused: false, documented_cause, message, .. })
+            if reason == "compaction" && documented_cause.as_deref() == Some("session_compaction")
+                && message.starts_with("KV cache refresh [session_compaction]")),
+        "{miss:?}"
+    );
+
+    // From the second request on, the prefix is stable and the cache is read.
+    append_text(&mut agent, Role::Assistant, "Working on it.");
+    append_text(&mut agent, Role::User, "Continue");
+    let second = canonical(&request(&mut agent, dialect).await);
+    assert_eq!(first.system_hash, second.system_hash);
+    assert_eq!(first.tools_hash, second.tools_hash);
+    assert!(
+        second.item_hashes.starts_with(&first.item_hashes),
+        "the second post-compaction request must extend the first one's prefix"
+    );
+    agent.begin_kv_cache_monitor_request(&event, &model);
+    agent.kv_cache_monitor.note_canonical_input(second);
+    let miss = agent.finish_kv_cache_monitor_request(300, Some(129_000), Some(1_200));
+    assert!(miss.is_none(), "no second miss after the rewrite: {miss:?}");
+}
+
 #[tokio::test]
 async fn restart_cache_monitor_reports_first_changed_canonical_item() {
     let _guard = crate::storage::lock_test_env();

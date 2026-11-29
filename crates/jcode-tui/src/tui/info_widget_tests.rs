@@ -102,6 +102,8 @@ fn kv_cache_widget_shows_session_hit_ratio() {
                 missed_tokens: 69_000,
                 reason: "provider switch".to_string(),
             }],
+            expected_rewrites: Vec::new(),
+            last_was_rewrite: false,
         }),
         ..Default::default()
     };
@@ -151,6 +153,37 @@ fn kv_cache_without_reuse_baseline_shows_observed_hit_rate() {
     assert!(compact.contains("hit 4%"), "{compact}");
     assert!(compact.contains("last 4%"), "{compact}");
     assert!(!compact.contains("priming"), "{compact}");
+}
+
+#[test]
+fn kv_cache_widget_counts_expected_rewrites_on_their_own_and_calls_the_last_request_rewritten() {
+    let cache = CacheHitInfo {
+        prompt_tokens: Some(1_000_000),
+        read_tokens: 980_000,
+        creation_tokens: 130_000,
+        last_prompt_tokens: Some(130_000),
+        last_read_tokens: Some(0),
+        last_creation_tokens: Some(130_000),
+        expected_rewrites: vec![CacheMissAttribution {
+            turn_number: 7,
+            call_index: 1,
+            missed_tokens: 130_000,
+            reason: "compaction refresh".into(),
+        }],
+        last_was_rewrite: true,
+        ..Default::default()
+    };
+    let data = InfoWidgetData {
+        cache_hit_info: Some(cache),
+        ..Default::default()
+    };
+    let framed = render_kv_cache_widget(&data, Rect::new(0, 0, 50, 6));
+    let text = lines_text_concat(&framed.all_lines());
+    assert!(text.contains("1 expected rewrite · 130k written"), "{text}");
+    assert!(text.contains("no misses"), "{text}");
+    assert!(text.contains("last rewritten"), "{text}");
+    assert!(!text.contains("last 0%"), "{text}");
+    assert!(!text.contains(" miss "), "{text}");
 }
 
 #[test]
@@ -1768,6 +1801,8 @@ fn widget_gallery() {
                     reason: "system prompt changed".into(),
                 },
             ],
+            expected_rewrites: Vec::new(),
+            last_was_rewrite: false,
         }),
         provider_name: Some("openai".into()),
         service_tier: Some("priority".into()),

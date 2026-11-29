@@ -86,6 +86,12 @@ pub(super) enum KvCacheMissReason {
 }
 
 impl KvCacheMissReason {
+    /// A refresh caused by design (the daemon's `MissReason::is_expected_rewrite`):
+    /// counted on its own, never as a miss.
+    pub(super) fn is_expected_rewrite(self) -> bool {
+        matches!(self, Self::Compaction | Self::DailyRollover)
+    }
+
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Compaction => "compaction refresh",

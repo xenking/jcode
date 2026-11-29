@@ -10,6 +10,23 @@ pub(super) fn render_kv_cache_widget(data: &InfoWidgetData, inner: Rect) -> Fram
     let mut framed =
         Framed::body(vec![render_kv_cache_rates_line(cache)]).title(render_kv_cache_title(cache));
 
+    if !cache.expected_rewrites.is_empty() {
+        let written: u64 = cache
+            .expected_rewrites
+            .iter()
+            .map(|r| r.missed_tokens)
+            .sum();
+        let n = cache.expected_rewrites.len();
+        framed.push_line(Line::from(vec![Span::styled(
+            format!(
+                "{n} expected rewrite{} · {} written",
+                if n == 1 { "" } else { "s" },
+                compact_token_count(written)
+            ),
+            Style::default().fg(rgb(140, 140, 150)),
+        )]));
+    }
+
     if cache.miss_attributions.is_empty() {
         return framed.footer_right(Span::styled(
             "no misses",
@@ -67,10 +84,15 @@ pub(super) fn kv_cache_pcts(cache: &CacheHitInfo) -> Option<(u8, Option<u8>, Opt
     let warm_pct = cache.optimal_ratio().map(ratio_pct);
     let last_pct = cache.last_ratio().map(ratio_pct);
     let last_optimal_pct = cache.last_optimal_ratio().map(ratio_pct);
-    let health_pct = last_optimal_pct
-        .or(last_pct)
-        .or(warm_pct)
-        .unwrap_or(lifetime_pct);
+    // An expected rewrite says nothing about cache health: judge by the rest.
+    let health_pct = if cache.last_was_rewrite {
+        warm_pct.unwrap_or(lifetime_pct)
+    } else {
+        last_optimal_pct
+            .or(last_pct)
+            .or(warm_pct)
+            .unwrap_or(lifetime_pct)
+    };
     Some((
         lifetime_pct,
         warm_pct,
@@ -110,7 +132,12 @@ pub(super) fn render_kv_cache_rates_line(cache: &CacheHitInfo) -> Line<'static> 
         return Line::default();
     };
     let mut spans = Vec::new();
-    if let Some(last_pct) = last_pct {
+    if cache.last_was_rewrite {
+        spans.push(Span::styled(
+            "last rewritten · ",
+            Style::default().fg(rgb(140, 140, 150)),
+        ));
+    } else if let Some(last_pct) = last_pct {
         spans.push(Span::styled(
             "last ",
             Style::default().fg(rgb(140, 140, 150)),

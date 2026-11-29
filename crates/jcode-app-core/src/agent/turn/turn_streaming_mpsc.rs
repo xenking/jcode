@@ -1479,6 +1479,8 @@ impl Agent {
                 crate::session_metrics::record_token_usage(self.session.id(), total, output);
             }
 
+            // The compaction rewrite is expected: cache protection must not count it.
+            let mut expected_rewrite = false;
             if usage_input.is_some()
                 || usage_output.is_some()
                 || usage_cache_read.is_some()
@@ -1527,12 +1529,15 @@ impl Agent {
                         miss.as_ref(),
                     );
                 }
+                expected_rewrite = matches!(&miss, Some(ServerEvent::KvCacheMiss { reason, .. })
+                    if crate::kv_cache_monitor::MissReason::id_is_expected_rewrite(reason));
                 if let Some(miss) = miss {
                     let _ = event_tx.send(miss);
                 }
             }
 
-            let cache_breaker_invalidated = !saw_message_end || openai_native_compaction.is_some();
+            let cache_breaker_invalidated =
+                !saw_message_end || openai_native_compaction.is_some() || expected_rewrite;
             if saw_message_end {
                 if let (Some(turn), Some(capture)) = (&cache_turn, cache_capture) {
                     turn.accept(capture);

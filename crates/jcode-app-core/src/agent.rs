@@ -322,11 +322,7 @@ impl Agent {
             ));
         }
         let miss = miss?;
-        let expected_refresh = matches!(
-            miss.reason,
-            crate::kv_cache_monitor::MissReason::Compaction
-                | crate::kv_cache_monitor::MissReason::DailyRollover
-        );
+        let expected_refresh = miss.reason.is_expected_rewrite();
         let label = if expected_refresh {
             "KV_CACHE_REFRESH"
         } else {

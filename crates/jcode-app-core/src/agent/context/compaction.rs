@@ -232,7 +232,7 @@ impl Agent {
     pub(super) fn note_compaction_applied(&mut self) {
         crate::cache_keepalive::invalidate(self.session.id());
         self.cache_tracker.reset();
-        self.kv_cache_monitor.reset();
+        self.kv_cache_monitor.reset_for_compaction();
         self.tool_lock.unlock();
         self.provider_session_id = None;
         self.session.forget_provider_session();
@@ -511,7 +511,7 @@ impl Agent {
         };
 
         self.cache_tracker.reset();
-        self.kv_cache_monitor.reset();
+        self.kv_cache_monitor.reset_for_compaction();
         self.tool_lock.unlock();
         self.provider_session_id = None;
         self.session.forget_provider_session();
@@ -678,7 +678,7 @@ impl Agent {
         }
 
         self.cache_tracker.reset();
-        self.kv_cache_monitor.reset();
+        self.kv_cache_monitor.reset_for_compaction();
         self.tool_lock.unlock();
         self.provider_session_id = None;
         self.session.forget_provider_session();
