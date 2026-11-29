@@ -276,13 +276,18 @@ impl ClientConnection {
                 let mut w = writer_clone.lock().await;
                 if let Err(error) = w.write_all(&event_buffer).await {
                     // A broken pipe here is routine (client reload/disconnect mid
-                    // broadcast), so keep the line short: a full Debug dump of e.g.
-                    // a SwarmStatus event prints every member and floods the log.
+                    // broadcast), so it is debug; keep the line short either way: a
+                    // full Debug dump of e.g. a SwarmStatus event floods the log.
                     let event_desc = crate::logging::truncate_for_log(&format!("{:?}", event), 200);
-                    crate::logging::warn(&format!(
+                    let message = format!(
                         "event_forwarder write failed for connection {} while sending {}: {}",
                         client_connection_id_for_events, event_desc, error
-                    ));
+                    );
+                    if is_client_disconnect(&error) {
+                        crate::logging::debug(&message);
+                    } else {
+                        crate::logging::warn(&message);
+                    }
                     break;
                 }
                 release_large_event_buffer(&mut event_buffer);
