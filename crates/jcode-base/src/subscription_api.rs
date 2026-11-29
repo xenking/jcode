@@ -587,7 +587,7 @@ pub async fn fetch_subscription_me_with(
     if let Some(tier) = me.parsed_tier() {
         let _ = subscription_catalog::store_cached_tier(Some(tier));
     }
-    subscription_catalog::store_models_served(me.capabilities.models);
+    subscription_catalog::store_models_served(api_base, me.capabilities.models);
     Ok(me)
 }
 

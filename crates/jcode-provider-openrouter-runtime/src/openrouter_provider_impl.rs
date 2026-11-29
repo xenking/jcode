@@ -559,6 +559,10 @@ impl Provider for OpenRouterProvider {
     }
 
     fn available_models_display(&self) -> Vec<String> {
+        let subscription = self.is_jcode_subscription_runtime();
+        if subscription && jcode_base::subscription_catalog::models_served() != Some(true) {
+            return Vec::new();
+        }
         let finalize = |models: Vec<String>| self.filter_profile_chat_supported_models(models);
         let with_current_model = |mut models: Vec<String>| {
             let current = self.model();
@@ -570,6 +574,9 @@ impl Provider for OpenRouterProvider {
 
         let should_merge_static_models = self.should_merge_static_models_with_live_catalog();
         let merge_static_models = |mut models: Vec<String>| {
+            if subscription {
+                return models;
+            }
             if !should_merge_static_models {
                 return with_current_model(models);
             }
@@ -582,6 +589,9 @@ impl Provider for OpenRouterProvider {
         };
 
         if !self.supports_model_catalog {
+            if subscription {
+                return Vec::new();
+            }
             if !self.static_models.is_empty() {
                 return finalize(with_current_model(self.static_models.clone()));
             }
@@ -632,6 +642,9 @@ impl Provider for OpenRouterProvider {
         // invalidates/reopens the picker with the newly discovered models.
         self.maybe_schedule_model_catalog_refresh(u64::MAX, "display cache miss");
 
+        if subscription {
+            return Vec::new();
+        }
         if !self.static_models.is_empty() {
             return finalize(with_current_model(self.static_models.clone()));
         }

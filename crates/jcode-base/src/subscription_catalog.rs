@@ -326,17 +326,19 @@ pub fn has_router_base() -> bool {
 
 /// Whether the last `/me` reply said the base serves model routes, and the
 /// base it described. `None` until a `/me` reply for the current base has been
-/// seen. Callers fall back to live model discovery in that case; `Some(false)`
-/// means offer no Jcode model route.
+/// seen. Model discovery requires `Some(true)`.
 static MODELS_SERVED: std::sync::Mutex<(Option<String>, Option<bool>)> =
     std::sync::Mutex::new((None, None));
 
-pub fn store_models_served(served: bool) {
-    let base = configured_api_base();
+pub(crate) fn store_models_served(api_base: &str, served: bool) {
+    let base = api_base.trim().trim_end_matches('/');
     let mut guard = MODELS_SERVED
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    *guard = (base, Some(served));
+    if guard.0.as_deref() != Some(base) || guard.1 != Some(served) {
+        *guard = (Some(base.to_owned()), Some(served));
+        crate::catalog_generation::bump();
+    }
 }
 
 pub fn models_served() -> Option<bool> {

@@ -110,7 +110,9 @@ fn no_configured_base_reports_not_configured_and_offers_no_models() -> anyhow::R
         .set_route_selection(&subscription_selection("http://10.99.0.7:8787/v1"))
         .expect_err("no base means nothing to select");
     assert!(
-        error.to_string().contains("No Jcode API base is configured"),
+        error
+            .to_string()
+            .contains("No Jcode API base is configured"),
         "unexpected error: {error}"
     );
     assert!(
@@ -146,5 +148,94 @@ fn unrelated_compatible_endpoint_is_still_not_the_subscription() -> anyhow::Resu
             .contains("No Jcode API base is configured"),
         "unexpected error: {error}"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn model_list_respects_the_gateway_capability_before_discovery() -> anyhow::Result<()> {
+    use std::{net::Ipv4Addr, process::Stdio, sync::Arc, time::Duration};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    for capability in [false, true] {
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let base = format!("http://{}/v1", listener.local_addr()?);
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let server = tokio::spawn({
+            let requests = Arc::clone(&requests);
+            async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    let mut stream = BufReader::new(stream);
+                    let mut line = String::new();
+                    stream.read_line(&mut line).await.unwrap();
+                    let path = line
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap_or_default()
+                        .to_owned();
+                    requests.lock().unwrap().push(path.clone());
+                    loop {
+                        line.clear();
+                        stream.read_line(&mut line).await.unwrap();
+                        if line.trim().is_empty() {
+                            break;
+                        }
+                    }
+                    let body = match path.as_str() {
+                        "/v1/me" => serde_json::json!({
+                            "account_id": "fixture", "email": "", "tier": "none", "status": "active",
+                            "capabilities": {"models": capability}
+                        }),
+                        "/v1/models" => serde_json::json!({"data": [{"id": "future-proof-model"}]}),
+                        _ => serde_json::json!({}),
+                    }
+                    .to_string();
+                    stream.get_mut().write_all(format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len(),
+                    ).as_bytes()).await.unwrap();
+                }
+            }
+        });
+        let home = tempfile::TempDir::new()?;
+        let output = tokio::time::timeout(
+            Duration::from_secs(30),
+            tokio::process::Command::new(env!("CARGO_BIN_EXE_jcode"))
+                .args(["model", "list", "--provider", "jcode", "--json"])
+                .env_clear()
+                .env("HOME", home.path())
+                .env("USERPROFILE", home.path())
+                .env("JCODE_HOME", home.path())
+                .env("JCODE_TEST_SESSION", "1")
+                .env("JCODE_DISABLE_PRICING_REFRESH", "1")
+                .env("JCODE_API_BASE", base)
+                .env("JCODE_API_KEY", "fixture-key")
+                .stdin(Stdio::null())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await;
+        server.abort();
+        let output = output??;
+        if capability {
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+            assert_eq!(report["models"], serde_json::json!(["future-proof-model"]));
+            assert_eq!(*requests.lock().unwrap(), ["/v1/me", "/v1/models"]);
+        } else {
+            assert!(
+                !output.status.success(),
+                "the denied catalog still offered models"
+            );
+            assert!(
+                output.stdout.is_empty(),
+                "a denied catalog emitted a model list"
+            );
+            assert_eq!(*requests.lock().unwrap(), ["/v1/me"]);
+        }
+    }
     Ok(())
 }

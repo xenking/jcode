@@ -2122,7 +2122,9 @@ impl OpenRouterProvider {
     }
 
     fn maybe_schedule_model_catalog_refresh(&self, cache_age_secs: u64, context: &'static str) {
-        if !self.should_background_refresh_model_catalog(cache_age_secs)
+        if (self.is_jcode_subscription_runtime()
+            && jcode_base::subscription_catalog::models_served() != Some(true))
+            || !self.should_background_refresh_model_catalog(cache_age_secs)
             || !self.begin_background_model_catalog_refresh()
         {
             return;
@@ -2675,9 +2677,31 @@ impl OpenRouterProvider {
         }
     }
 
+    async fn model_catalog_enabled(&self, force: bool) -> Result<bool> {
+        if !self.supports_model_catalog {
+            return Ok(false);
+        }
+        if !self.is_jcode_subscription_runtime() {
+            return Ok(true);
+        }
+        if !force && let Some(served) = jcode_base::subscription_catalog::models_served() {
+            return Ok(served);
+        }
+        let ProviderAuth::AuthorizationBearer { token, .. } = self.current_auth()? else {
+            anyhow::bail!("Jcode subscription model discovery requires a bearer credential");
+        };
+        let me = jcode_base::subscription_api::fetch_subscription_me_with(
+            &self.egress_client().await?,
+            &self.api_base,
+            &token,
+        )
+        .await?;
+        Ok(me.capabilities.models)
+    }
+
     /// Fetch available models from OpenRouter API (with disk caching)
     pub async fn fetch_models(&self) -> Result<Vec<ModelInfo>> {
-        if !self.supports_model_catalog {
+        if !self.model_catalog_enabled(false).await? {
             return Ok(Vec::new());
         }
 
@@ -2721,7 +2745,7 @@ impl OpenRouterProvider {
 
     /// Force refresh the models cache from API
     pub async fn refresh_models(&self) -> Result<Vec<ModelInfo>> {
-        if !self.supports_model_catalog {
+        if !self.model_catalog_enabled(true).await? {
             return Ok(Vec::new());
         }
 
