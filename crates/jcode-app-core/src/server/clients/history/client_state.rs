@@ -196,12 +196,12 @@ async fn build_model_catalog(
     provider: &Arc<dyn Provider>,
 ) -> Result<(ServerEvent, &'static str, u128)> {
     let build_started = Instant::now();
+    // The agent's own provider answers while it is free (name and model are
+    // then one provider's); a busy agent is described by its record.
     let live = super::available_models_cache::try_for_agent(agent, |agent_guard| {
         let provider = agent_guard.provider_handle();
-        let oauth_label = provider.serving_oauth_account_label();
-        let account_label = serving_account_label(provider.as_ref(), oauth_label.as_deref());
         (
-            agent_guard.active_resolved_credential(),
+            session_identity(None, Some(provider.as_ref()), provider.as_ref()),
             provider.service_tier(),
             Some(
                 provider
@@ -211,45 +211,37 @@ async fn build_model_catalog(
                     .collect(),
             ),
             provider.reasoning_effort(),
-            provider_oauth_email(provider.as_ref()),
-            oauth_label,
-            account_label,
         )
     })
     .await?;
     let (
-        provider_name,
         provider_model,
         available_models,
         available_model_routes,
-        resolved_credential,
         service_tier,
         available_service_tiers,
         reasoning_effort,
         source,
-        provider_oauth_email,
-        provider_oauth_account_label,
-        provider_account_label,
+        identity,
     ) = {
         match live {
-            Some((
-                catalog,
-                (credential, tier, tiers, effort, email, oauth_label, account_label),
-            )) => {
+            Some((catalog, (identity, tier, tiers, effort))) => {
                 let catalog = catalog.snapshot();
+                // The catalog's name is the profile-aware label the agent's
+                // provider reported when it was built.
+                let identity = SessionIdentity {
+                    provider_name: catalog.provider_name.or(identity.provider_name),
+                    ..identity
+                };
                 (
-                    catalog.provider_name,
                     catalog.provider_model,
                     catalog.available_models,
                     catalog.model_routes,
-                    credential,
                     tier,
                     tiers,
                     effort,
                     "live",
-                    email,
-                    oauth_label,
-                    account_label,
+                    identity,
                 )
             }
             None => {
@@ -258,8 +250,8 @@ async fn build_model_catalog(
                     session_id
                 ));
                 let session_id = session_id.to_string();
-                let provider = SessionControlHandle::provider_for_session(&session_id)
-                    .unwrap_or_else(|| Arc::clone(provider));
+                let registered = SessionControlHandle::provider_for_session(&session_id);
+                let provider = registered.clone().unwrap_or_else(|| Arc::clone(provider));
                 tokio::task::spawn_blocking(move || {
                     let persisted = Session::load_for_remote_startup(&session_id)
                         .or_else(|_| Session::load_startup_stub(&session_id))
@@ -270,20 +262,20 @@ async fn build_model_catalog(
                     let mut catalog =
                         crate::provider::model_subset::offered_catalog(provider.as_ref());
                     crate::model_usage::enrich_routes(&mut catalog.model_routes);
-                    let oauth_label = provider.serving_oauth_account_label();
-                    let account_label =
-                        serving_account_label(provider.as_ref(), oauth_label.as_deref());
+                    // Name, credential and account come from the session's own
+                    // record, not the shared provider the catalog is built from:
+                    // that provider can be serving another session's model on
+                    // another account, and a lock-contention fallback is exactly
+                    // what a client cannot correct (#1286).
+                    let identity = session_identity(
+                        persisted.as_ref(),
+                        registered.as_deref(),
+                        provider.as_ref(),
+                    );
                     (
-                        // Same field the non-busy path builds: it must name the
-                        // profile, not the multiplexing slot (#1286). This fallback
-                        // is exactly the lock-contention case a client cannot
-                        // correct, so `provider.name()` here reached the header and
-                        // the spend ledger as `OpenRouter`.
-                        Some(provider.display_name()),
                         persisted_model.or_else(|| Some(provider.model())),
                         catalog.available_models,
                         catalog.model_routes,
-                        provider.active_resolved_credential(),
                         provider.service_tier(),
                         Some(
                             provider
@@ -300,9 +292,7 @@ async fn build_model_catalog(
                             })
                             .or_else(|| provider.reasoning_effort()),
                         "fallback",
-                        provider_oauth_email(provider.as_ref()),
-                        oauth_label,
-                        account_label,
+                        identity,
                     )
                 })
                 .await?
@@ -318,7 +308,7 @@ async fn build_model_catalog(
         messages_base_count: None,
         images_unchanged: false,
         images: Vec::new(),
-        provider_name,
+        provider_name: identity.provider_name,
         provider_model,
         available_models,
         available_model_routes,
@@ -341,10 +331,10 @@ async fn build_model_catalog(
         connection_type: None,
         status_detail: None,
         upstream_provider: None,
-        resolved_credential,
-        provider_oauth_email,
-        provider_oauth_account_label,
-        provider_account_label,
+        resolved_credential: identity.credential,
+        provider_oauth_email: identity.oauth_email,
+        provider_oauth_account_label: identity.oauth_account_label,
+        provider_account_label: identity.account_label,
         reasoning_effort,
         // Catalog replies still use History, so the TUI applies this field as
         // authoritative. Omitting it falsely turns off /fast status and its badge.
@@ -789,25 +779,11 @@ async fn send_history_from_persisted_session(
     // (including its message transcript) before building and serializing the
     // large History event, so we do not hold Session + rendered payload +
     // serialized wire bytes simultaneously.
-    let own_identity = record_identity(&session);
-    let provider_oauth_account_label = match &own_identity {
-        Some(own) => own.account_label.clone(),
-        None => provider.serving_oauth_account_label(),
-    };
-    let provider_account_label = match SessionControlHandle::provider_for_session(session_id) {
-        Some(serving) => serving_account_label(
-            serving.as_ref(),
-            serving.serving_oauth_account_label().as_deref(),
-        ),
-        None if own_identity.is_none() => {
-            serving_account_label(provider.as_ref(), provider_oauth_account_label.as_deref())
-        }
-        None => provider_oauth_account_label.clone(),
-    };
-    let provider_name = match &own_identity {
-        Some(own) => own.provider_name.clone(),
-        None => history_provider_name(&session, provider.as_ref()),
-    };
+    let identity = session_identity(
+        Some(&session),
+        SessionControlHandle::provider_for_session(session_id).as_deref(),
+        provider.as_ref(),
+    );
     let provider_model = session
         .model()
         .map(str::to_owned)
@@ -859,7 +835,7 @@ async fn send_history_from_persisted_session(
         messages_base_count,
         images_unchanged,
         images,
-        provider_name,
+        provider_name: identity.provider_name.clone(),
         provider_model,
         subagent_model,
         pinned_skill,
@@ -896,16 +872,10 @@ async fn send_history_from_persisted_session(
         connection_type: None,
         status_detail: None,
         upstream_provider: None,
-        resolved_credential: match &own_identity {
-            Some(own) => own.credential,
-            None => provider.active_resolved_credential(),
-        },
-        provider_oauth_email: match &own_identity {
-            Some(_) => None,
-            None => provider_oauth_email(provider.as_ref()),
-        },
-        provider_oauth_account_label,
-        provider_account_label,
+        resolved_credential: identity.credential,
+        provider_oauth_email: identity.oauth_email,
+        provider_oauth_account_label: identity.oauth_account_label,
+        provider_account_label: identity.account_label,
         reasoning_effort,
         // The transcript is persisted, but the tier is live provider state and
         // can be read without waiting for the busy agent's mutex.

@@ -1340,6 +1340,9 @@ fn history_reload_recovery_does_not_mark_delivered_until_continuation_is_accepte
 #[path = "client_state_tests/history_delta.rs"]
 mod history_delta;
 
+#[path = "client_state_tests/session_identity.rs"]
+mod session_identity;
+
 #[test]
 fn a_busy_attach_names_the_session_by_its_own_record_not_the_daemons_provider() {
     let _guard = crate::storage::lock_test_env();
