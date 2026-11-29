@@ -84,6 +84,9 @@ pub async fn run_provider_doctor_command(
 }
 
 fn emit_report(report: &DoctorReport, emit_json: bool) {
+    for model in crate::provider::unmatched_configured_models() {
+        eprintln!("[models.allowed]: {model} did not match the local model catalog");
+    }
     if emit_json {
         println!("{}", report_to_json(report));
     } else {

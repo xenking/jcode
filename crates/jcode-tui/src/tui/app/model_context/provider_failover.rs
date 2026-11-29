@@ -612,7 +612,7 @@ impl App {
     /// both local and remote sessions. Mirrors the model-picker's route source so
     /// the offered fallback matches what `/model` would show.
     pub(super) fn fallback_candidate_routes(&self) -> Vec<crate::provider::ModelRoute> {
-        if self.is_remote {
+        let routes = if self.is_remote {
             if !self.remote_model_options.is_empty() {
                 self.remote_model_options.clone()
             } else {
@@ -620,6 +620,11 @@ impl App {
             }
         } else {
             self.provider.model_routes()
+        };
+        if crate::tui::is_ssh_remote() {
+            routes
+        } else {
+            crate::provider::model_subset::offered_routes(routes)
         }
     }
 

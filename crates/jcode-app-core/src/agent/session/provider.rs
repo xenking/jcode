@@ -481,15 +481,16 @@ impl Agent {
     }
 
     pub fn available_models_for_switching(&self) -> Vec<String> {
-        self.provider.available_models_for_switching()
+        crate::provider::model_subset::offered_switching_models(self.provider.as_ref())
     }
 
     pub fn available_models_display(&self) -> Vec<String> {
-        self.provider.available_models_display()
+        crate::provider::model_subset::offered_model_names(self.provider.as_ref())
     }
 
     pub fn model_routes(&self) -> Vec<crate::provider::ModelRoute> {
-        let mut routes = self.provider.model_routes();
+        let mut routes =
+            crate::provider::model_subset::offered_routes(self.provider.model_routes());
         crate::model_usage::enrich_routes(&mut routes);
         routes
     }

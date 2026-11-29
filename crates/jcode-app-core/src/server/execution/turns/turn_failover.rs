@@ -110,6 +110,8 @@ pub(super) fn pick_failover_target(agent: &Agent, error: &str) -> Option<Failove
         && let Some(spec) = prompt.target_route.as_deref()
         && model_allowed(spec)
         && !config.failover_model_excluded(spec)
+        && (target_is_same_model(spec, &current_model)
+            || crate::provider::model_subset::allows_automatic(spec, None))
         && crate::provider::MultiProvider::is_failover_route_pool_approved(spec)
     {
         let route = route_for_spec(spec);
@@ -154,6 +156,10 @@ pub(super) fn pick_failover_target(agent: &Agent, error: &str) -> Option<Failove
                 label: describe_route(route),
             }
         })
+}
+
+fn target_is_same_model(spec: &str, current: &str) -> bool {
+    spec.split_once(':').map_or(spec, |(_, model)| model) == current
 }
 
 /// Effective worker model allowlist for a turn whose caller has no spawn-time

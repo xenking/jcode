@@ -21,13 +21,13 @@ impl MultiProvider {
         selection: &RouteSelection,
     ) -> Result<Arc<dyn Provider>> {
         if selection.runtime_key == RuntimeKey::Current
-            && let Some(route) = self.model_routes().into_iter().find(|route| {
+            && let Some(route) = self.fresh_routes_memo_entry().routes.iter().find(|route| {
                 let route = RouteSelection::from_model_route(route);
                 route.runtime_key != RuntimeKey::Current
                     && route.routed_model_spec() == selection.model
             })
         {
-            return self.fork_background_runtime(&RouteSelection::from_model_route(&route));
+            return self.fork_background_runtime(&RouteSelection::from_model_route(route));
         }
         let (runtime, model, credential) = match &selection.runtime_key {
             RuntimeKey::ClaudeOAuth => (

@@ -8,6 +8,7 @@ pub mod auto_reset_trigger;
 mod background_routes;
 pub mod bedrock;
 mod catalog_memo;
+pub use catalog_memo::unmatched_configured_models;
 mod catalog_refresh;
 mod catalog_routes;
 pub use catalog_memo::bump_catalog_generation;
@@ -22,6 +23,7 @@ mod fingerprint;
 pub mod gemini;
 mod image_clamp;
 pub mod jcode;
+pub mod model_subset;
 pub mod models;
 mod multi_provider;
 pub mod openai;
@@ -2441,12 +2443,12 @@ impl Provider for MultiProvider {
             Some(self.display_name()),
             Some(self.model()),
             entry.listable_models.clone(),
-            entry.routes.clone(),
+            entry.offered_routes().to_vec(),
         )
     }
 
     fn model_routes(&self) -> Vec<ModelRoute> {
-        self.fresh_routes_memo_entry().routes.clone()
+        self.fresh_routes_memo_entry().offered_routes().to_vec()
     }
 
     fn model_capabilities_need_refresh(&self) -> bool {

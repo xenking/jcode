@@ -590,6 +590,7 @@ pub fn get_best_available_openai_model_for_scope(scope: &str) -> Option<String> 
         if models.iter().any(|model| model == *preferred)
             && runtime_model_unavailability(scope, preferred).is_none()
             && !config.failover_model_excluded(preferred)
+            && super::model_subset::allows_automatic(preferred, Some("openai"))
         {
             return Some(preferred.to_string());
         }
@@ -598,6 +599,7 @@ pub fn get_best_available_openai_model_for_scope(scope: &str) -> Option<String> 
     models.into_iter().find(|model| {
         runtime_model_unavailability(scope, model).is_none()
             && !config.failover_model_excluded(model)
+            && super::model_subset::allows_automatic(model, Some("openai"))
     })
 }
 

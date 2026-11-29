@@ -64,7 +64,7 @@ async fn available_models_snapshot(agent: &Arc<Mutex<Agent>>) -> ModelCatalogSna
 }
 
 fn available_models_snapshot_from_provider(provider: &Arc<dyn Provider>) -> ModelCatalogSnapshot {
-    let mut snapshot = ModelCatalogSnapshot::from_provider(provider.as_ref());
+    let mut snapshot = crate::provider::model_subset::offered_catalog(provider.as_ref());
     crate::model_usage::enrich_routes(&mut snapshot.model_routes);
     snapshot
 }
@@ -1404,7 +1404,7 @@ fn account_switch_selection(
         // A same-provider account switch must not silently select another model.
         provider.model()
     } else {
-        let routes = provider.model_routes();
+        let routes = crate::provider::model_subset::offered_routes(provider.model_routes());
         let models: Vec<_> = routes
             .iter()
             .filter(|route| {
@@ -1416,7 +1416,11 @@ fn account_switch_selection(
         crate::auth::lifecycle::preferred_model_for_provider(provider_id, &models)
             .or_else(|| models.first().map(|model| (*model).to_string()))
             .or_else(|| {
-                crate::auth::lifecycle::default_model_for_provider(provider_id).map(str::to_owned)
+                crate::auth::lifecycle::default_model_for_provider(provider_id)
+                    .filter(|model| {
+                        crate::provider::model_subset::allows_automatic(model, Some(provider_id))
+                    })
+                    .map(str::to_owned)
             })
             .ok_or_else(|| anyhow::anyhow!("No OAuth model is available for {provider_label}"))?
     };

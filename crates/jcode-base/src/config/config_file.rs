@@ -2,6 +2,47 @@ use super::*;
 use crate::storage::jcode_dir;
 use std::path::PathBuf;
 
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct ModelsConfig {
+    allowed: BTreeMap<String, Vec<String>>,
+}
+
+impl ModelsConfig {
+    pub(crate) fn current() -> &'static Self {
+        &super::config().models
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_config(config: &Config) -> &Self {
+        &config.models
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.allowed.values().all(Vec::is_empty)
+    }
+
+    pub(crate) fn allows(&self, provider: &str, model: &str) -> bool {
+        self.allowed
+            .get(provider)
+            .is_none_or(|ids| ids.is_empty() || ids.iter().any(|id| id == model))
+    }
+
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.allowed
+            .iter()
+            .flat_map(|(provider, ids)| ids.iter().map(move |id| (provider.as_str(), id.as_str())))
+    }
+}
+
+pub(super) fn deserialize_models<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<ModelsConfig, D::Error> {
+    // A malformed section must not discard unrelated settings such as provider defaults.
+    let value = toml::Value::deserialize(deserializer)?;
+    Ok(value.try_into().unwrap_or_default())
+}
+
 /// Root of the shared config, as far as this module cares.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]

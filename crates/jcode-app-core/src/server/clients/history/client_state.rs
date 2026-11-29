@@ -258,8 +258,9 @@ async fn build_model_catalog(
                     let persisted_model = persisted
                         .as_ref()
                         .and_then(|session| session.model().map(str::to_owned));
-                    let mut model_routes = provider.model_routes();
-                    crate::model_usage::enrich_routes(&mut model_routes);
+                    let mut catalog =
+                        crate::provider::model_subset::offered_catalog(provider.as_ref());
+                    crate::model_usage::enrich_routes(&mut catalog.model_routes);
                     (
                         // Same field the non-busy path builds: it must name the
                         // profile, not the multiplexing slot (#1286). This fallback
@@ -268,8 +269,8 @@ async fn build_model_catalog(
                         // the spend ledger as `OpenRouter`.
                         Some(provider.display_name()),
                         persisted_model.or_else(|| Some(provider.model())),
-                        provider.available_models_display(),
-                        model_routes,
+                        catalog.available_models,
+                        catalog.model_routes,
                         provider.active_resolved_credential(),
                         provider.service_tier(),
                         Some(
@@ -956,7 +957,9 @@ const HISTORY_MODEL_CATALOG_BUDGET: Duration = Duration::from_millis(5);
 /// `GetModelCatalog`) and History ships without names. Clients treat an empty
 /// list as "not loaded yet" and fill it from that follow-up.
 async fn available_models_for_history(provider: Arc<dyn Provider>) -> Vec<String> {
-    let build = tokio::task::spawn_blocking(move || provider.available_models_display());
+    let build = tokio::task::spawn_blocking(move || {
+        crate::provider::model_subset::offered_model_names(provider.as_ref())
+    });
     match tokio::time::timeout(HISTORY_MODEL_CATALOG_BUDGET, build).await {
         Ok(Ok(models)) => models,
         Ok(Err(_)) => Vec::new(),

@@ -1954,6 +1954,14 @@ async fn init_provider_with_model_policy(
         }
     }
 
+    if model.is_none()
+        && crate::config::config().provider.default_model.is_none()
+        && profile_for_choice(choice).is_none()
+        && std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none()
+    {
+        provider::model_subset::select_implicit_default(provider.as_ref());
+    }
+
     Ok(provider)
 }
 

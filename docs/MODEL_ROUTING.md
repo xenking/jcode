@@ -88,6 +88,28 @@ catalog providers such as `opencode-go:` or `deepinfra:`.
 `openai-api:` / `claude-api:` force API-key billing, `*-oauth:` force the
 subscription. A bare id uses whatever route the catalog resolves first.
 
+## Models to offer by provider
+
+```toml
+[models.allowed]
+openai = ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6-luna"]
+claude = ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
+```
+
+Use canonical provider IDs as keys and exact model IDs as values, without a
+route prefix. `openai` and `claude` cover both OAuth and API-key routes,
+including saved accounts. `opencode-go` and other compatible profile IDs
+are independent keys. A missing provider, empty list, or malformed table
+adds no restriction. `jcode provider-doctor` reports entries not found in
+the local catalog, which may still be waiting for provider discovery.
+
+This filters model offers and automatic model changes, not explicit
+selections. Existing sessions and explicitly named defaults or role models
+still work. Moving between accounts without changing models is unaffected.
+`[desktop.models] hidden` remains an additional picker-only preference.
+The worker-only enforcement in `[agents]` still applies to explicit worker
+requests, while its advertised overrides also respect `[models.allowed]`.
+
 ## Recipe: Opus main, cheap workers
 
 ```toml

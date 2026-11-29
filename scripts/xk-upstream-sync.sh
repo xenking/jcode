@@ -158,6 +158,7 @@ run_checks() {
       run justrust test -p jcode-codemode
       run justrust test -p jcode-voice --lib --features desktop-test-support
       run justrust test -p jcode-base --lib mcp
+      run bash scripts/check_model_subset.sh
       run justrust test -p jcode-app-core --lib tool::ask
       run justrust test -p jcode-app-core --lib server::socket
       run justrust test -p jcode-storage --test runtime_dir
