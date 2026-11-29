@@ -41,12 +41,19 @@ def du_gb(path: Path) -> float:
 
 
 def is_cargo_target(path: Path) -> bool:
-    tag = path / "CACHEDIR.TAG"
+    """rustc's probe cache, or CACHEDIR.TAG beside a build tree.
+
+    CACHEDIR.TAG alone is not enough: pytest, uv, vite and SwiftPM write it too.
+    """
     try:
-        # .rustc_info.json is rustc's probe cache, written even where CACHEDIR.TAG is not.
-        return (tag.is_file() and tag.read_bytes()[:64].startswith(CACHEDIR_SIGNATURE)) or (
-            path / ".rustc_info.json"
-        ).is_file()
+        if (path / ".rustc_info.json").is_file():
+            return True
+        tag = path / "CACHEDIR.TAG"
+        return (
+            tag.is_file()
+            and tag.read_bytes()[:64].startswith(CACHEDIR_SIGNATURE)
+            and any((path / profile / ".fingerprint").is_dir() for profile in ("debug", "release"))
+        )
     except OSError:
         return False
 

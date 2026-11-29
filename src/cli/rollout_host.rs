@@ -299,7 +299,7 @@ impl MacHost {
     /// The Desktop package script for the checked out pair. Without a Metal
     /// toolchain it builds with runtime shaders, which a script older than
     /// that option would silently ignore and then fail on `metal`.
-    fn desktop_package_command(&self) -> Result<Command> {
+    fn desktop_package_command(&self, pair: &Pair) -> Result<Command> {
         let worktree = &self.layout.desktop_worktree;
         let script = worktree.join("scripts/package-macos.sh");
         let features = match self.layout.shaders {
@@ -339,7 +339,10 @@ impl MacHost {
             .env("OUT_DIR", &self.layout.dist_dir)
             .env("PACKAGE_TARGETS", TARGET)
             .env("CARGO_TARGET_DIR", &self.layout.target_dir)
-            .env("DEVELOPER_DIR", &self.developer_dir);
+            .env("DEVELOPER_DIR", &self.developer_dir)
+            // Same pin as the CLI build: without it build-meta reuses a cached build-script result that still
+            // carries the previous commit's hash, and the packaged binary reports it (upstream 1jehuang/jcode#2343).
+            .env("JCODE_BUILD_GIT_HASH", &pair.cli);
         match features {
             Some(features) => command.env(DESKTOP_FEATURES_ENV, features),
             // The plan promised precompiled shaders. A stray variable must not change that.
@@ -608,7 +611,7 @@ impl Host for MacHost {
         self.checkout(Repo::Jcode, &pair.cli)?;
         self.checkout(Repo::Desktop, &pair.desktop)?;
         let worktree = self.layout.desktop_worktree.clone();
-        let mut command = self.desktop_package_command()?;
+        let mut command = self.desktop_package_command(pair)?;
         let packaged = self.run_admitted(&mut command);
         // Cargo may rewrite the tracked lockfile even when packaging fails.
         // Restore only an unstaged lockfile change, never other modifications.
@@ -1234,10 +1237,27 @@ mod tests {
             .and_then(|(_, value)| value.map(ToOwned::to_owned))
     }
 
+    fn pair_at(sha: &str) -> Pair {
+        Pair {
+            cli: sha.to_string(),
+            desktop: sha.to_string(),
+        }
+    }
+
+    #[test]
+    fn desktop_package_pins_build_metadata_to_the_pair_commit() {
+        let (_dir, host, sha) = checkout_fixture();
+        let command = host.desktop_package_command(&pair_at(&sha)).unwrap();
+        assert_eq!(
+            env_of(&command, "JCODE_BUILD_GIT_HASH").as_deref(),
+            Some(std::ffi::OsStr::new(sha.as_str()))
+        );
+    }
+
     #[test]
     fn precompiled_shaders_package_without_extra_features_even_with_a_stray_variable() {
-        let (_dir, host, _) = checkout_fixture();
-        let command = host.desktop_package_command().unwrap();
+        let (_dir, host, sha) = checkout_fixture();
+        let command = host.desktop_package_command(&pair_at(&sha)).unwrap();
         assert_eq!(
             env_of(&command, "DEVELOPER_DIR").as_deref(),
             Some(host.developer_dir.as_os_str())
@@ -1250,14 +1270,14 @@ mod tests {
 
     #[test]
     fn a_mac_without_metal_packages_desktop_with_runtime_shaders() {
-        let (_dir, mut host, _) = checkout_fixture();
+        let (_dir, mut host, sha) = checkout_fixture();
         host.layout.shaders = Shaders::Runtime;
         host.developer_dir = "/Library/Developer/CommandLineTools".into();
         let script = host
             .worktree(Repo::Desktop)
             .join("scripts/package-macos.sh");
         std::fs::write(&script, "#!/bin/sh\n: ${DESKTOP_CARGO_FEATURES:-}\n").unwrap();
-        let command = host.desktop_package_command().unwrap();
+        let command = host.desktop_package_command(&pair_at(&sha)).unwrap();
         assert_eq!(
             env_of(&command, DESKTOP_FEATURES_ENV).as_deref(),
             Some(std::ffi::OsStr::new("gpui_platform/runtime_shaders"))
@@ -1270,9 +1290,12 @@ mod tests {
 
     #[test]
     fn runtime_shaders_refuse_a_package_script_that_would_ignore_them() {
-        let (_dir, mut host, _) = checkout_fixture();
+        let (_dir, mut host, sha) = checkout_fixture();
         host.layout.shaders = Shaders::Runtime;
-        let error = host.desktop_package_command().unwrap_err().to_string();
+        let error = host
+            .desktop_package_command(&pair_at(&sha))
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("no Metal toolchain"), "{error}");
     }
 

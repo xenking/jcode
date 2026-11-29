@@ -7,7 +7,7 @@ import check_worktree_targets as c
 
 
 def make_target(path: Path, size: int = 0):
-    path.mkdir(parents=True)
+    (path / "debug/.fingerprint").mkdir(parents=True)
     (path / "CACHEDIR.TAG").write_bytes(c.CACHEDIR_SIGNATURE + b"\n")
     if size:
         (path / "blob").write_bytes(b"x" * size)
@@ -28,6 +28,12 @@ class WorktreeTargetTests(unittest.TestCase):
         make_target(self.root / "incident-ws-retry-target")
         cargo, _ = c.find_build_dirs(self.root / "incident-ws-retry-target")
         self.assertEqual(len(cargo), 1)
+
+    def test_other_tools_cache_dir_tags_are_not_cargo_targets(self):
+        pytest = self.root / "wt-d" / ".pytest_cache"
+        pytest.mkdir(parents=True)
+        (pytest / "CACHEDIR.TAG").write_bytes(c.CACHEDIR_SIGNATURE + b"\n")
+        self.assertEqual(c.find_build_dirs(self.root / "wt-d"), ([], []))
 
     def test_node_output_is_reported(self):
         (self.root / "wt-b" / "node_modules").mkdir(parents=True)

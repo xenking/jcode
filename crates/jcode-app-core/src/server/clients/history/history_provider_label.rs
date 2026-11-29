@@ -20,6 +20,9 @@ pub(super) fn history_provider_name_from_session(
     session: &crate::session::Session,
 ) -> Option<String> {
     let key = session.provider_key()?.trim();
+    // `claude-oauth@account` names the provider `claude`; the account is not part of it.
+    let key = key.split_once('@').map_or(key, |(base, _)| base);
+    let key = key.strip_suffix("-oauth").unwrap_or(key);
     if key.is_empty() {
         return None;
     }
@@ -60,31 +63,96 @@ fn provider_label_for_key(key: &str) -> String {
     }
 }
 
-/// Who a session is, as its own persisted record says. A snapshot built while
-/// the agent is busy has only this record; reading the daemon's shared provider
-/// instead named one session's model with another session's provider and
-/// account (a `gpt-` model under `Claude` / `claude-fox`).
-pub(super) struct RecordIdentity {
+/// Who a session is, as a client is told: provider, credential kind and routed
+/// account. Never a mix of two sources.
+pub(super) struct SessionIdentity {
     pub provider_name: Option<String>,
     pub credential: Option<jcode_provider_core::ResolvedCredential>,
+    pub oauth_account_label: Option<String>,
     pub account_label: Option<String>,
+    pub oauth_email: Option<crate::protocol::ProviderOAuthEmail>,
 }
 
-/// `None` for a record that names no model yet (a fresh session): nothing in
-/// it can contradict the provider the daemon would give it.
-pub(super) fn record_identity(session: &crate::session::Session) -> Option<RecordIdentity> {
-    let model = session.model()?;
+/// The one answer for "which provider and account is this session on", for
+/// every payload that is built without the agent's own state (a busy agent's
+/// attach, the persisted history, the model-catalog fallback). In order:
+///
+/// 1. `serving`, the provider registered for this very session, answers while
+///    it is serving the model the record names (or the record names none).
+/// 2. A record that routes through an account names it: provider from its key
+///    or model, account from the route.
+/// 3. A provider that *is* the one the record's provider key names (`serving`,
+///    else `shared`) answers with its own account.
+/// 4. Otherwise the record answers with no account: none, never another
+///    provider's or session's label.
+///
+/// Reading the daemon's shared provider for a session of another provider named
+/// one session's model with another's provider and account (a `claude-` model
+/// under `OpenAI` / `openai-otter`).
+pub(super) fn session_identity(
+    record: Option<&crate::session::Session>,
+    serving: Option<&dyn Provider>,
+    shared: &dyn Provider,
+) -> SessionIdentity {
+    let from_provider = |provider: &dyn Provider| {
+        let oauth_account_label = provider.serving_oauth_account_label();
+        SessionIdentity {
+            provider_name: Some(provider.display_name()),
+            credential: provider.active_resolved_credential(),
+            account_label: serving_account_label(provider, oauth_account_label.as_deref()),
+            oauth_email: provider_oauth_email(provider),
+            oauth_account_label,
+        }
+    };
+    let Some((session, model)) = record.and_then(|session| Some((session, session.model()?)))
+    else {
+        let mut identity = from_provider(serving.unwrap_or(shared));
+        if let Some(session) = record {
+            identity.provider_name = history_provider_name(session, serving.unwrap_or(shared));
+        }
+        return identity;
+    };
+    if let Some(provider) = serving.filter(|provider| provider.model() == model) {
+        return from_provider(provider);
+    }
     let method = session.route_api_method();
-    Some(RecordIdentity {
-        provider_name: history_provider_name_from_session(session)
-            .or_else(|| crate::provider::provider_for_model(model).map(provider_label_for_key)),
+    let key = session
+        .provider_key()
+        .map(str::trim)
+        .filter(|key| !key.is_empty());
+    // An OAuth session's key is `<provider>-oauth@<account>`: it names the account too.
+    let account = method
+        .and_then(jcode_provider_core::oauth_account_label)
+        .or_else(|| key.and_then(jcode_provider_core::oauth_account_label))
+        .map(str::to_owned);
+    if account.is_none()
+        && let Some(provider) = [serving, Some(shared)]
+            .into_iter()
+            .flatten()
+            .find(|provider| {
+                key.is_some_and(|key| {
+                    provider.name().eq_ignore_ascii_case(key)
+                        || provider.display_name().eq_ignore_ascii_case(key)
+                })
+            })
+    {
+        return from_provider(provider);
+    }
+    // A custom model id names no provider: the daemon's provider, which resumes
+    // it, gives the label, but never an account.
+    let provider_name = history_provider_name_from_session(session)
+        .or_else(|| crate::provider::provider_for_model(model).map(provider_label_for_key))
+        .or_else(|| Some(shared.display_name()));
+    SessionIdentity {
+        provider_name,
         credential: method
+            .or(key)
             .is_some_and(|method| method.contains("oauth"))
             .then_some(jcode_provider_core::ResolvedCredential::Oauth),
-        account_label: method
-            .and_then(jcode_provider_core::oauth_account_label)
-            .map(str::to_owned),
-    })
+        oauth_account_label: account.clone(),
+        account_label: account,
+        oauth_email: None,
+    }
 }
 
 /// The provider name a `History` payload reports.

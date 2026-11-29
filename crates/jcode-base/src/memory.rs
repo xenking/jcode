@@ -25,6 +25,7 @@ use std::time::Instant;
 #[path = "memory/activity.rs"]
 mod activity;
 mod cache;
+mod extraction;
 #[path = "memory/pending.rs"]
 mod pending;
 #[path = "memory_prompt.rs"]
@@ -958,8 +959,8 @@ impl MemoryManager {
 
     // === Sidecar Integration ===
 
-    /// Extract memories from a session transcript using the Haiku sidecar
-    pub async fn extract_from_transcript(
+    /// The sidecar call and the store, without the checkpoint of `extraction.rs`.
+    async fn extract_from_transcript_unchecked(
         &self,
         transcript: &str,
         session_id: &str,

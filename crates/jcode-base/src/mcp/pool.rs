@@ -9,7 +9,7 @@
 //! requests to shared server processes. Request/response correlation by
 //! ID ensures no interference between sessions.
 
-use super::client::{McpClient, McpHandle};
+use super::client::{McpClient, McpHandle, request_timeout_for};
 use super::protocol::{McpConfig, McpServerConfig, McpToolDef};
 use anyhow::{Context, Result};
 use std::collections::HashMap;
@@ -60,7 +60,7 @@ pub struct SharedMcpPool {
     /// stable across reloads because the daemon may serve sessions in many dirs.
     config_dir: Option<std::path::PathBuf>,
     ref_counts: Mutex<HashMap<String, usize>>,
-    connecting: Mutex<HashMap<String, Arc<Notify>>>,
+    connecting: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
     last_errors: RwLock<HashMap<String, FailedConnectRecord>>,
 }
 
@@ -77,7 +77,7 @@ impl SharedMcpPool {
             config: RwLock::new(config),
             config_dir,
             ref_counts: Mutex::new(HashMap::new()),
-            connecting: Mutex::new(HashMap::new()),
+            connecting: Arc::new(Mutex::new(HashMap::new())),
             last_errors: RwLock::new(HashMap::new()),
         }
     }
@@ -409,7 +409,8 @@ impl SharedMcpPool {
         match self.begin_connect(&name).await {
             ConnectAttempt::Connected => Ok(false),
             ConnectAttempt::Wait(notify) => {
-                self.wait_for_connect(&name, &notify).await;
+                self.wait_for_connect(&name, &notify, request_timeout_for(&config))
+                    .await;
                 if self
                     .handles
                     .read()
@@ -432,18 +433,27 @@ impl SharedMcpPool {
                 }
             }
             ConnectAttempt::Leader(notify) => {
+                let mut abandoned = AbandonedLeader {
+                    connecting: Arc::clone(&self.connecting),
+                    name: name.clone(),
+                    notify: Arc::clone(&notify),
+                    armed: true,
+                };
                 let result = McpClient::connect(name.clone(), &config).await;
                 let outcome = match &result {
                     Ok(_) => Ok(true),
                     Err(error) => Err(format!("{:#}", error)),
                 };
                 self.finish_connect(&name, notify, result).await;
+                abandoned.armed = false;
                 outcome
             }
         }
     }
 
-    async fn wait_for_connect(&self, name: &str, notify: &Arc<Notify>) {
+    /// Wait for the leader's attempt, but no longer than the server's request timeout: a live leader that never
+    /// finishes its handshake must not park every later session forever.
+    async fn wait_for_connect(&self, name: &str, notify: &Arc<Notify>, limit: std::time::Duration) {
         let notified = notify.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
@@ -456,7 +466,7 @@ impl SharedMcpPool {
             .get(name)
             .is_some_and(|current| Arc::ptr_eq(current, notify))
         {
-            notified.await;
+            let _ = tokio::time::timeout(limit, notified).await;
         }
     }
 
@@ -477,6 +487,43 @@ impl SharedMcpPool {
             .get(name)
             .filter(|record| record.failed_at.elapsed() < record.cooldown())
             .cloned()
+    }
+}
+
+/// Dropped with its connect future when an outer timeout or cancellation abandons the leader before
+/// `finish_connect` ran: it removes only its own `connecting` entry and wakes the waiters, so a later
+/// attempt can lead instead of waiting on a leader that no longer exists. the connect call defuses it once the handshake returns.
+struct AbandonedLeader {
+    connecting: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
+    name: String,
+    notify: Arc<Notify>,
+    armed: bool,
+}
+
+impl Drop for AbandonedLeader {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let (connecting, name, notify) = (
+            Arc::clone(&self.connecting),
+            std::mem::take(&mut self.name),
+            Arc::clone(&self.notify),
+        );
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        runtime.spawn(async move {
+            let mut connecting = connecting.lock().await;
+            if connecting
+                .get(&name)
+                .is_some_and(|current| Arc::ptr_eq(current, &notify))
+            {
+                connecting.remove(&name);
+            }
+            drop(connecting);
+            notify.notify_waiters();
+        });
     }
 }
 
@@ -584,10 +631,65 @@ mod tests {
             .await;
         tokio::time::timeout(
             std::time::Duration::from_millis(100),
-            pool.wait_for_connect("early", &waiter),
+            pool.wait_for_connect("early", &waiter, std::time::Duration::from_secs(30)),
         )
         .await
         .expect("an already-completed attempt must not wait for a lost notification");
+    }
+
+    #[tokio::test]
+    async fn waiter_is_bounded_when_the_leader_never_finishes() {
+        let pool = SharedMcpPool::new(McpConfig::default());
+        let ConnectAttempt::Leader(_leader) = pool.begin_connect("stuck").await else {
+            panic!("leader");
+        };
+        let ConnectAttempt::Wait(waiter) = pool.begin_connect("stuck").await else {
+            panic!("waiter");
+        };
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            pool.wait_for_connect("stuck", &waiter, std::time::Duration::from_millis(50)),
+        )
+        .await
+        .expect("a waiter must give up after the server request timeout");
+    }
+
+    #[tokio::test]
+    async fn cancelled_leader_releases_its_connecting_entry() {
+        let pool = SharedMcpPool::new(McpConfig::default());
+        let config = crate::mcp::protocol::McpServerConfig {
+            command: "sleep".to_string(),
+            args: vec!["30".to_string()],
+            env: Default::default(),
+            shared: true,
+            transport: None,
+            url: None,
+            headers: std::collections::HashMap::new(),
+            enabled: None,
+            disabled: None,
+            timeout_secs: None,
+            approval: Default::default(),
+            approve_free: Vec::new(),
+        };
+        // A server that never answers `initialize`; the outer timeout drops the leader mid-handshake.
+        let abandoned = tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            pool.ensure_connected("hang".to_string(), config),
+        )
+        .await;
+        assert!(abandoned.is_err(), "the handshake should still be running");
+        let released = async {
+            while !pool.connecting.lock().await.is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), released)
+            .await
+            .expect("the abandoned leader must not stay registered");
+        assert!(matches!(
+            pool.begin_connect("hang").await,
+            ConnectAttempt::Leader(_)
+        ));
     }
 
     #[tokio::test]
