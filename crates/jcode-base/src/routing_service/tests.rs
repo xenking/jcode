@@ -25,6 +25,7 @@ struct FakeEnv {
     now: AtomicI64,
     routing: Mutex<RoutingConfig>,
     readings: Mutex<BTreeMap<AccountId, Vec<Reading>>>,
+    cached_snapshot: Mutex<Option<Snapshot>>,
     grants: Mutex<BTreeMap<AccountId, Vec<jcode_routing_policy::Grant>>>,
     /// Every redemption asked for, and whether it restores the quota.
     redeemed: Mutex<Vec<(AccountId, ResetMode)>>,
@@ -53,6 +54,7 @@ impl FakeEnv {
             now: AtomicI64::new(NOW),
             routing: Mutex::new(routing),
             readings: Mutex::default(),
+            cached_snapshot: Mutex::default(),
             grants: Mutex::default(),
             redeemed: Mutex::default(),
             redeem_restores: std::sync::atomic::AtomicBool::new(true),
@@ -119,7 +121,13 @@ impl RoutingEnv for FakeEnv {
         (self.routing.lock().unwrap().clone(), BTreeMap::new())
     }
 
-    fn snapshot(&self, _policy: &Policy, _now: i64) -> Snapshot {
+    fn snapshot(&self, policy: &Policy, now: i64) -> Snapshot {
+        lock(&self.cached_snapshot)
+            .clone()
+            .unwrap_or_else(|| self.fresh_snapshot(policy, now))
+    }
+
+    fn fresh_snapshot(&self, _policy: &Policy, _now: i64) -> Snapshot {
         let accounts = self
             .readings
             .lock()
@@ -283,6 +291,9 @@ async fn gate_rechecks_a_catalog_target_and_switches_only_to_the_chosen_route() 
     );
     assert!(!turn.is_finished());
 
+    let (routing, egress) = env.routing();
+    let policy = Policy::from_config(&routing, &egress).unwrap();
+    *lock(&env.cached_snapshot) = Some(env.fresh_snapshot(&policy, NOW));
     env.set_used(stale.account.as_str(), 99.0);
     assert!(service.answer_gate(
         "session-1",

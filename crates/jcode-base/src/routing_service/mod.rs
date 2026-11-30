@@ -564,8 +564,7 @@ impl RoutingService {
         gate: &mut GateRequest,
         routes: Vec<GateRoute>,
     ) {
-        let Some(mut active) = self
-            .configured()
+        let Some(mut active) = Self::configured_from(self.env.fresh_routing())
             .filter(|active| active.mode == RoutingMode::Auto)
         else {
             gate.options.clear();
@@ -576,7 +575,7 @@ impl RoutingService {
             .accounts
             .retain(|account| routes.iter().any(|route| route.account == account.id));
         let now = self.env.now();
-        let snapshot = self.snapshot(&active.policy, now).await;
+        let snapshot = self.gate_snapshot(&active.policy, now).await;
         let intents = self.gate_intents(input, now);
         gate_routes::offer_routes(
             gate,
@@ -609,13 +608,7 @@ impl RoutingService {
             .accounts
             .retain(|account| account.id == route.account);
         let now = self.env.now();
-        let snapshot = self
-            .merge_availability(
-                &active.policy,
-                now,
-                self.env.fresh_snapshot(&active.policy, now),
-            )
-            .await;
+        let snapshot = self.gate_snapshot(&active.policy, now).await;
         let intents = self.gate_intents(input, now);
         offered
             .still_eligible(
@@ -638,6 +631,11 @@ impl RoutingService {
             input.current.as_ref(),
             now,
         )
+    }
+
+    async fn gate_snapshot(&self, policy: &Policy, now: i64) -> Snapshot {
+        self.merge_availability(policy, now, self.env.fresh_snapshot(policy, now))
+            .await
     }
 
     fn block_reason(&self, input: &TurnInput, mut reason: String) -> String {
