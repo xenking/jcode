@@ -83,6 +83,12 @@ removal_guard() {
 check_removals() {
   removal_guard "$1" "$2" "$3" ||
     die 4 "$1: fork-removal guard failed for $3 in $2. See docs/FORK_LEDGER.md."
+  local ledger_repo="$ROOT/jcode" ledger_ref="$guard_ref"
+  if [ "$1" = jcode ]; then ledger_repo=$2; ledger_ref=$3; fi
+  git -C "$ROOT/jcode" show "$guard_ref:scripts/check_fork_ledger.py" |
+    python3 - --jcode "$ROOT/jcode" --desktop "$ROOT/jcode-desktop" \
+      --ledger <(git -C "$ledger_repo" show "$ledger_ref:docs/FORK_LEDGER.md") ||
+    die 4 "$1: fork-ledger guard failed. See docs/FORK_LEDGER.md."
 }
 
 behind() {
@@ -226,6 +232,10 @@ for n in "${names[@]}"; do check_remotes "$n"; done
 if [ "$repo" = desktop ]; then
   check_origin jcode "$ROOT/jcode"
   git -C "$ROOT/jcode" fetch -q origin master
+fi
+if [ "$repo" = jcode ]; then
+  check_origin desktop "$ROOT/jcode-desktop"
+  git -C "$ROOT/jcode-desktop" fetch -q origin main
 fi
 guard_ref=$(git -C "$ROOT/jcode" rev-parse --verify refs/remotes/origin/master)
 

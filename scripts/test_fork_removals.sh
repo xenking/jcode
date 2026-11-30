@@ -39,14 +39,20 @@ make_fork() {
   # The production sync script takes its guard from the published CLI fork.
   if [ "$name" = jcode ]; then
     cp "$here/check_fork_removals.py" "$checkout/scripts/check_fork_removals.py"
+    cp "$here/check_fork_ledger.py" "$checkout/scripts/check_fork_ledger.py"
     cp "$here/xk-fork-checks.py" "$checkout/scripts/xk-fork-checks.py"
     cp "$jcode/.github/workflows/ci.yml" "$checkout/.github/workflows/ci.yml"
     cat > "$checkout/docs/FORK_LEDGER.md" <<'LEDGER'
 | ID | Изменение | Вид | Пути | Guard | Коммиты |
 | --- | --- | --- | --- | --- | --- |
 | fixture | Check before push | own | scripts | `justrust test -p jcode --lib wait_for_reloading_server_returns_true_for_confirmed_generation` | `c7614da09` |
+
+| Репозиторий | Изменение | Коммиты | Основные места | Проверка | Статус |
+| --- | --- | --- | --- | --- | --- |
+| jcode | CLI fixture | `c7614da09` | scripts | test | origin |
+| jcode-desktop | Desktop fixture | `c256d495` | scripts | test | origin |
 LEDGER
-    git -C "$checkout" add scripts/check_fork_removals.py scripts/xk-fork-checks.py docs/FORK_LEDGER.md .github/workflows/ci.yml
+    git -C "$checkout" add scripts/check_fork_removals.py scripts/check_fork_ledger.py scripts/xk-fork-checks.py docs/FORK_LEDGER.md .github/workflows/ci.yml
   fi
   git -C "$checkout" commit -qm 'Fixture fork advances independently' --allow-empty
   git -C "$checkout" push -q origin "HEAD:$branch"
@@ -103,5 +109,21 @@ make_fork jcode "$jcode" master c7614da09
 make_fork jcode-desktop "$desktop" main c256d495
 expect_rejected jcode jcode master
 expect_rejected desktop jcode-desktop main
+ledger="$tmp/sync-jcode/jcode/docs/FORK_LEDGER.md"
+python3 - "$ledger" <<'PY'
+from pathlib import Path
+import sys
+path = Path(sys.argv[1])
+path.write_text(path.read_text().replace('CLI fixture | `c7614da09`', 'CLI fixture | `8252d68f5`'))
+PY
+git -C "$tmp/sync-jcode/jcode" add docs/FORK_LEDGER.md
+git -C "$tmp/sync-jcode/jcode" commit -qm 'Fixture ledger cites an orphaned commit'
+code=0
+output=$(XK_FORKS_DIR="$forks" XK_SYNC_DIR="$tmp/sync-jcode" "$here/xk-upstream-sync.sh" \
+  --repo jcode --continue --skip-checks --no-push 2>&1) || code=$?
+printf '%s\n' "$output"
+[ "$code" -eq 4 ]
+[[ "$output" == *'8252d68f5 (CLI fixture) is not an ancestor of origin/master'* ]]
+git -C "$tmp/sync-jcode/jcode" revert --no-edit HEAD >/dev/null
 expect_late_origin_rejected
 printf '%s\n' 'Fork removals fixtures: clean upstream and late origin merges rejected, corrected commits passed.'

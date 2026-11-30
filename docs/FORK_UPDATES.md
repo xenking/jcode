@@ -66,5 +66,5 @@ not the check, and must be continued rather than reported as a failure.
 Use `--dry-run` to inspect the gap without pushing or deploying. Use `--no-ship`
 to sync and push without any deployment, or `--no-rollout` to skip only the
 paired CLI and Desktop rollout. The jcode and Desktop sync script runs the
-`scripts/check_fork_removals.py` guard before any push, even after a clean merge;
+`scripts/check_fork_removals.py` and `scripts/check_fork_ledger.py` guards before any push, even after a clean merge;
 do not `git merge upstream/master` by hand.
