@@ -229,12 +229,13 @@ if BUMP_BUILD=held XK_BUMP_BUILD_WAIT=0 /bin/bash "$launcher" --foreground; then
 [ -f "$pair" ]
 if BUMP_SMOKE_FAIL=1 /bin/bash "$launcher" --foreground; then exit 1; fi
 grep -q '^smoke:' "$BUMP_TRACE"
+expected_target="$HOME/.jcode/shared-build/pairs/$EXPECT_CLI/$EXPECT_DESKTOP/target"
+grep -Fx "target-smoke:$expected_target" "$BUMP_TRACE"
 ! grep -q '^rollout:' "$BUMP_TRACE"
 [ -f "$pair" ]
 : > "$BUMP_TRACE"
 if /bin/bash "$launcher" --foreground; then exit 1; fi
 [ "$(grep -E '^(smoke:|rollout:)' "$BUMP_TRACE" | cut -d: -f1 | tr '\n' ' ')" = 'smoke rollout ' ]
-expected_target="$HOME/.jcode/shared-build/pairs/$EXPECT_CLI/$EXPECT_DESKTOP/target"
 grep -Fx "target-smoke:$expected_target" "$BUMP_TRACE"
 grep -Fx "target-apply:$expected_target" "$BUMP_TRACE"
 [ -f "$pair" ]
