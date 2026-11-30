@@ -31,17 +31,14 @@ pub fn scoped_session_id(tenant_id: &TenantId, session_id: &str) -> String {
     format!("{}::{}", tenant_id.as_key(), session_id)
 }
 
-/// Verifies a user's Jcode account token against `https://api.jcode.sh/v1/me`
-/// (or `JCODE_API_BASE` if configured) and returns their canonical `TenantId`.
+/// Verifies a user's Jcode account token against the configured subscription
+/// backend and returns their canonical `TenantId`.
 /// Any valid Jcode account (including free tier) is accepted; inference uses
 /// the user's own BYOK credentials imported into `jcode-auth-proxy`.
-pub fn jcode_account_verifier() -> jcode_serverless::gateway::AccountVerifier {
+fn jcode_account_verifier() -> Option<jcode_serverless::gateway::AccountVerifier> {
+    let api_base = crate::subscription_catalog::configured_api_base()?;
     let client = reqwest::Client::new();
-    let api_base = std::env::var(crate::subscription_catalog::JCODE_API_BASE_ENV)
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| crate::subscription_catalog::DEFAULT_JCODE_API_BASE.to_string());
-    Arc::new(move |account_token| {
+    Some(Arc::new(move |account_token| {
         let client = client.clone();
         let api_base = api_base.clone();
         Box::pin(async move {
@@ -54,7 +51,7 @@ pub fn jcode_account_verifier() -> jcode_serverless::gateway::AccountVerifier {
             .map_err(|e| anyhow::anyhow!("Jcode account verification failed: {e}"))?;
             TenantId::remote(me.account_id)
         })
-    })
+    }))
 }
 
 /// Host-privileged tools that must never be exposed to multi-tenant serverless sessions.
@@ -403,7 +400,7 @@ pub async fn start_agent_gateway(
         GatewayHandlers {
             turn_executor: Some(turn_executor),
             worker_attach: Some(worker_attach),
-            account_verifier: Some(jcode_account_verifier()),
+            account_verifier: jcode_account_verifier(),
             reload_handler,
             admin_token,
             max_turns_per_minute: None,

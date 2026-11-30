@@ -15,7 +15,6 @@ use std::collections::HashMap;
 use std::io::{self, Write};
 use std::time::Duration;
 
-pub const DEFAULT_SERVERLESS_URL: &str = "https://runtime.jcode.sh";
 pub const SERVERLESS_URL_ENV: &str = "JCODE_SERVERLESS_URL";
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -84,7 +83,9 @@ pub struct ServerlessGatewayProvider {
 impl ServerlessGatewayProvider {
     pub fn from_env() -> Result<Self> {
         let gateway_url = std::env::var(SERVERLESS_URL_ENV)
-            .unwrap_or_else(|_| DEFAULT_SERVERLESS_URL.to_string());
+            .ok()
+            .filter(|url| !url.trim().is_empty())
+            .context("JCODE_SERVERLESS_URL is not set")?;
         let grant = std::env::var(SERVERLESS_GRANT_ENV)
             .context("JCODE_SERVERLESS_GRANT is not set")?;
         let provider_name = std::env::var(SERVERLESS_PROVIDER_ENV)

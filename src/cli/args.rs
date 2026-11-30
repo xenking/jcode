@@ -146,7 +146,7 @@ pub(crate) struct Args {
     #[arg(long, global = true)]
     pub(crate) serverless: bool,
 
-    /// Override the serverless gateway URL (default: JCODE_SERVERLESS_URL or https://runtime.jcode.sh)
+    /// Serverless gateway URL (defaults to JCODE_SERVERLESS_URL if set)
     #[arg(long, global = true)]
     pub(crate) serverless_url: Option<String>,
 

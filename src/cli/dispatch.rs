@@ -100,8 +100,13 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
     }
 
     if args.serverless && args.socket.is_none() {
-        if let Some(ssh_host) = args.serverless_host.as_deref() {
-            let sock = ensure_serverless_runtime_tunnel(Some(ssh_host))?;
+        let ssh_host = args
+            .serverless_host
+            .as_deref()
+            .map(str::trim)
+            .filter(|host| !host.is_empty());
+        if let Some(ssh_host) = ssh_host {
+            let sock = ensure_serverless_runtime_tunnel(ssh_host)?;
             args.socket = Some(sock);
         } else {
             let gateway_url = args
@@ -109,7 +114,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 .clone()
                 .or_else(|| std::env::var(crate::serverless_client::SERVERLESS_URL_ENV).ok())
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| crate::serverless_client::DEFAULT_SERVERLESS_URL.to_string());
+                .context("--serverless requires --serverless-url or JCODE_SERVERLESS_URL")?;
             let _ex = crate::serverless_client::bootstrap_serverless_tui_env(
                 &gateway_url,
                 args.provider.as_arg_value(),
@@ -831,11 +836,10 @@ use named_profiles::provider_choice_for_named_profile;
 #[cfg(test)]
 use named_profiles::provider_choice_for_named_profile_in;
 
-fn ensure_serverless_runtime_tunnel(host_override: Option<&str>) -> Result<String> {
+fn ensure_serverless_runtime_tunnel(host: &str) -> Result<String> {
     const LOCAL_SOCK: &str = "/tmp/jcode-runtime-1.sock";
     const REMOTE_SOCK: &str = "/tmp/jcode-runtime-1.sock";
     const WORKER_PORT: u16 = 19788;
-    const DEFAULT_HOST: &str = "ubuntu@18.234.83.103";
 
     // 1. Ensure local exec-worker TCP bridge is listening on 127.0.0.1:19788.
     if std::net::TcpStream::connect(("127.0.0.1", WORKER_PORT)).is_err() {
@@ -860,11 +864,6 @@ fn ensure_serverless_runtime_tunnel(host_override: Option<&str>) -> Result<Strin
 
     if !tunnel_alive {
         let _ = std::fs::remove_file(LOCAL_SOCK);
-        let env_host = std::env::var("JCODE_SERVERLESS_HOST").ok();
-        let host = host_override
-            .or(env_host.as_deref())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(DEFAULT_HOST);
         let status = std::process::Command::new("ssh")
             .args([
                 "-fN",

@@ -258,9 +258,9 @@ pub(super) fn inventory_lines(
     if std::env::var(crate::serverless_client::SERVERLESS_GRANT_ENV)
         .map(|v| !v.trim().is_empty())
         .unwrap_or(false)
+        && let Ok(host) = std::env::var(crate::serverless_client::SERVERLESS_URL_ENV)
+        && !host.trim().is_empty()
     {
-        let host = std::env::var(crate::serverless_client::SERVERLESS_URL_ENV)
-            .unwrap_or_else(|_| crate::serverless_client::DEFAULT_SERVERLESS_URL.to_string());
         let host = host
             .strip_prefix("https://")
             .or_else(|| host.strip_prefix("http://"))
