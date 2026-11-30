@@ -8,7 +8,7 @@
  */
 
 export const API_VERSION_MAJOR = 1;
-export const API_VERSION_MINOR = 26;
+export const API_VERSION_MINOR = 27;
 /** The bridge can run the daemon's dictation backend on uploaded audio. */
 export const TRANSCRIBE_CAPABILITY = "transcribe_v1";
 /** Largest WAV (decoded) `transcribe_audio` accepts. */
@@ -161,6 +161,44 @@ export interface DesktopStateChange {
 }
 
 export type DesktopStateRejection = "invalid" | "too_large" | "unavailable";
+
+export interface DirectoryEntry {
+  path: string;
+  is_dir: boolean;
+}
+
+export interface RemoteProviderUsage {
+  provider_name: string;
+  limits: { name: string; usage_percent: number; resets_at: string | null }[];
+  account: {
+    provider: string; label: string; display_name: string; kind: "subscription" | "credits" | "metered";
+    active: boolean; name?: string; email?: string; plan?: string; icon?: string;
+  } | null;
+  credits: {
+    state: "known" | "unknown"; unit: "credits" | "usd"; unlimited: boolean;
+    balance?: number; used?: number; limit?: number; bonus?: number; resets_at?: string;
+    on_demand?: { used?: number; limit?: number };
+  } | null;
+  error: boolean;
+}
+
+export interface AccountUsageSnapshot {
+  label: string;
+  email: string | null;
+  exhausted: boolean;
+  primary_label: string | null;
+  five_hour_ratio: number | null;
+  secondary_label: string | null;
+  seven_day_ratio: number | null;
+  resets_at: string | null;
+  error: string | null;
+  additional_windows?: { label: string; usage_ratio: number; resets_at: string | null }[];
+  banked_resets?: number;
+  banked_usable?: number;
+  banked_cached_source?: string;
+  banked_expires_at?: string;
+  banked_next_at?: string;
+}
 
 /** The routing configuration with live usage, for a settings page. */
 export interface RoutingView {
@@ -537,6 +575,7 @@ export type ApiRequest =
   | { req: "watch_background_tasks"; session_id: string; task_id?: string }
   | { req: "cancel_background_task"; session_id: string; task_id: string }
   | { req: "hello"; min_version: number; max_version: number; client: string; supports_user_response?: boolean; supports_applets?: boolean }
+  | { req: "list_project_directories"; directory: string }
   | { req: "list_sessions"; include_archived?: boolean; limit?: number }
   | { req: "archive_session"; session_id: string }
   | { req: "restore_session"; session_id: string }
@@ -616,6 +655,7 @@ export type ApiRequest =
   | { req: "invalidate_usage"; provider: string; account_label?: string }
   | { req: "clear_api_key"; provider: string }
   | { req: "read_file"; session_id: string; path: string; max_bytes?: number }
+  | { req: "list_directory"; session_id: string; path: string }
   | { req: "find_files"; session_id: string; query: string; limit?: number }
   | { req: "search_text"; session_id: string; query: string; path?: string; limit?: number }
   | { req: "file_status"; session_id: string; path: string }
@@ -627,6 +667,7 @@ export type ApiRequest =
   | { req: "routing_gate_answer"; session_id: string; gate_id: string; choice: RoutingGateChoice }
   | { req: "routing_intent"; session_id: string; action: RoutingIntentAction }
   | { req: "get_routing_view" }
+  | { req: "get_account_usage" }
   /** `wav` is base64 mono PCM16, at most 10 MiB decoded; needs `transcribe_v1`. */
   | { req: "transcribe_audio"; wav: string; language?: string }
   /** Needs a dedicated connection with no attached session. */
@@ -786,6 +827,7 @@ export type ApiEvent =
   | { ev: "ok" }
   | { ev: "runtime_command_result"; session_id: string; command: RuntimeCommand; data: unknown; message: string }
   | { ev: "error"; code: ErrorCode; message: string }
+  | { ev: "project_directories"; directory: string; directories: string[] }
   | { ev: "sessions"; sessions: SessionInfo[]; workers?: Record<string, WorkerMeta> }
   | { ev: "swarm_status"; session_id: string; updated_at_unix_ms: number; members: SwarmMemberInfo[] }
   | { ev: "attached"; session: SessionInfo; pending_ask_ids?: string[] }
@@ -879,6 +921,8 @@ export type ApiEvent =
   /** Text answer to `routing_intent`. */
   | { ev: "routing_status"; text: string }
   | { ev: "routing_view"; view: RoutingView }
+  | { ev: "account_usage"; anthropic: AccountUsageSnapshot[]; openai: AccountUsageSnapshot[]; providers?: RemoteProviderUsage[] }
+  | { ev: "directory_entries"; session_id: string; entries: DirectoryEntry[]; truncated: boolean }
   | { ev: "audio_transcript"; text: string }
   | { ev: "desktop_state"; space: string; rev: number; entries: DesktopStateEntry[] }
   | { ev: "desktop_state_applied"; space: string; rev: number; entries: DesktopStateEntry[] }
@@ -1093,6 +1137,7 @@ export const KNOWN_EVENT_KINDS = [
   "hello_ok",
   "ok",
   "error",
+  "project_directories",
   "sessions",
   "swarm_status",
   "attached",
@@ -1135,6 +1180,8 @@ export const KNOWN_EVENT_KINDS = [
   "routing_gate_closed",
   "routing_status",
   "routing_view",
+  "account_usage",
+  "directory_entries",
   "audio_transcript",
   "desktop_state",
   "desktop_state_applied",
@@ -1191,6 +1238,7 @@ export const KNOWN_REQUEST_KINDS = [
   "list_draft_models",
   "watch_background_tasks",
   "cancel_background_task",
+  "list_project_directories",
   "list_sessions",
   "archive_session",
   "restore_session",
@@ -1243,6 +1291,7 @@ export const KNOWN_REQUEST_KINDS = [
   "invalidate_usage",
   "read_file",
   "find_files",
+  "list_directory",
   "search_text",
   "file_status",
   "get_todo_state",
@@ -1253,6 +1302,7 @@ export const KNOWN_REQUEST_KINDS = [
   "routing_gate_answer",
   "routing_intent",
   "get_routing_view",
+  "get_account_usage",
   "transcribe_audio",
   "desktop_state_get",
   "desktop_state_subscribe",

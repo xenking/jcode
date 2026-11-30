@@ -374,12 +374,21 @@ fn capture_turn_state(turn_state: &StdMutex<Option<String>>, value: Option<&str>
 }
 
 fn observe_turn_state(event: &Value, turn_state: &StdMutex<Option<String>>) {
-    if event.get("type").and_then(Value::as_str) == Some("response.metadata") {
-        let value = event
-            .pointer("/headers/x-codex-turn-state")
-            .and_then(Value::as_str);
-        capture_turn_state(turn_state, value);
+    if event["type"] != "response.metadata" {
+        return;
     }
+    let Some(headers) = event["headers"].as_object() else {
+        return;
+    };
+    let value = headers.iter().find_map(|(name, value)| {
+        if !name.eq_ignore_ascii_case("x-codex-turn-state") {
+            return None;
+        }
+        value
+            .as_str()
+            .or_else(|| value.as_array()?.first()?.as_str())
+    });
+    capture_turn_state(turn_state, value);
 }
 
 #[derive(Debug, PartialEq, Eq)]

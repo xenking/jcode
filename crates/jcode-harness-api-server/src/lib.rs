@@ -84,7 +84,9 @@ fn release_large_frame(buffer: &mut Vec<u8>) {
 
 mod session_controls;
 use capabilities::DaemonCapabilities;
-use session_controls::{DaemonControl, daemon_routing_view, daemon_side_questions};
+use session_controls::{
+    DaemonControl, daemon_account_usage, daemon_routing_view, daemon_side_questions,
+};
 
 const TASK_POLL_MIN: Duration = Duration::from_secs(2);
 const TASK_POLL_QUIET_MAX: Duration = Duration::from_secs(30);
@@ -701,6 +703,12 @@ where
                             message: "This runtime does not support manual Shake tools.".into(),
                         },
                     )).await?;
+                    continue;
+                }
+                if request["req"] == "get_account_usage" {
+                    let id = request["id"].as_u64().unwrap_or(0);
+                    let event = daemon_account_usage(&legacy_socket).await;
+                    write_json_line(&mut write_half, &ServerFrame::reply(id, event)).await?;
                     continue;
                 }
                 if request["req"] == "get_routing_view" {

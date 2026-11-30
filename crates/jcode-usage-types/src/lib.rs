@@ -204,6 +204,23 @@ pub struct ProviderUsage {
     pub credits: Option<CreditsReport>,
 }
 
+/// Credential-free provider usage shared with attached clients.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RemoteProviderUsage {
+    pub provider_name: String,
+    pub limits: Vec<RemoteUsageLimit>,
+    pub account: Option<AccountIdentity>,
+    pub credits: Option<CreditsReport>,
+    pub error: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RemoteUsageLimit {
+    pub name: String,
+    pub usage_percent: f32,
+    pub resets_at: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct UsageLimit {
     pub name: String,

@@ -145,6 +145,10 @@ pub const MAX_TRANSCRIBE_WAV_BASE64_BYTES: usize = MAX_TRANSCRIBE_WAV_BYTES.div_
 pub enum ApiRequest {
     /// Discover routes for a new local conversation without creating it.
     ListDraftModels,
+    /// List immediate project directories on the runtime machine before a session exists.
+    ListProjectDirectories {
+        directory: String,
+    },
     /// Version negotiation. Must be the first frame on a connection.
     Hello {
         min_version: u32,
@@ -535,6 +539,12 @@ pub enum ApiRequest {
         max_bytes: Option<u64>,
     },
 
+    /// List immediate entries of a directory under the session root.
+    ListDirectory {
+        session_id: String,
+        path: String,
+    },
+
     /// Find files by case-insensitive path substring under the session root.
     FindFiles {
         session_id: String,
@@ -608,6 +618,8 @@ pub enum ApiRequest {
     /// Read the routing configuration with live usage, for a settings page.
     /// Needs no attached session. Replies with `RoutingView`.
     GetRoutingView,
+    /// Read the runtime host's credential-free OAuth account usage snapshot.
+    GetAccountUsage,
 
     /// Read one Desktop state space. Needs a dedicated connection with no
     /// attached session and the `desktop_state_v1` capability. Replies with

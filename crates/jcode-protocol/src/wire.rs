@@ -883,6 +883,10 @@ pub enum Request {
     #[serde(rename = "account_usage")]
     AccountUsage { id: u64 },
 
+    /// Fetch credential-free provider usage without an attached session.
+    #[serde(rename = "provider_usage")]
+    ProviderUsage { id: u64 },
+
     /// Switch active Anthropic account label on the server session.
     /// This keeps account overrides and provider credential caches in sync.
     #[serde(rename = "switch_anthropic_account")]

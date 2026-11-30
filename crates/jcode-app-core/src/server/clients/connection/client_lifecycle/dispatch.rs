@@ -66,6 +66,7 @@ fn route_of(request: &Request) -> Route {
         | Request::Subscribe { .. }
         | Request::UpgradeRuntime { .. } => Route::Attach,
         Request::AccountUsage { .. }
+        | Request::ProviderUsage { .. }
         | Request::CancelPendingModelChange { .. }
         | Request::CycleModel { .. }
         | Request::InvalidateAnthropicUsage { .. }

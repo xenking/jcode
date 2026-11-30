@@ -18,8 +18,8 @@ use crate::background_progress::parse_background_notification;
 use crate::capabilities::DaemonCapabilities;
 use control_replies::SimpleKind;
 use jcode_harness_api::{
-    ApiEvent, ErrorCode, HistoryMessage, ModelRouteInfo, ModelSwitchState, RewindAnchor,
-    ServerFrame, SessionInfo, TextMatch,
+    ApiEvent, DirectoryEntry, ErrorCode, HistoryMessage, ModelRouteInfo, ModelSwitchState,
+    RewindAnchor, ServerFrame, SessionInfo, TextMatch,
 };
 use rusqlite::{Connection, params};
 use serde::Deserialize;
@@ -95,6 +95,7 @@ const REQUIRES_ATTACH: &[&str] = &[
     "fork_side_question",
     "transfer_session",
     "read_file",
+    "list_directory",
     "find_files",
     "search_text",
     "file_status",
@@ -356,6 +357,12 @@ struct PersistedSessionMetadata {
     saved: bool,
     #[serde(default)]
     save_label: Option<String>,
+    #[serde(default)]
+    parent_id: Option<String>,
+    #[serde(default)]
+    is_debug: bool,
+    #[serde(default)]
+    hidden: bool,
     #[serde(skip)]
     updated_at_ms: Option<i64>,
     #[serde(skip)]
@@ -410,6 +417,9 @@ impl From<&RecentSessionIndexEntry> for PersistedSessionMetadata {
             todo_title: entry.todo_title.clone(),
             saved: entry.saved,
             save_label: entry.save_label.clone(),
+            parent_id: None,
+            is_debug: false,
+            hidden: false,
             updated_at_ms: Some(entry.updated_at_ms),
             last_active_at_ms: entry.last_active_at_ms,
         }
@@ -978,11 +988,109 @@ impl BridgeState {
                 .unwrap_or(false),
             save_label: Self::metadata_string(&tail, "save_label", true)
                 .or_else(|| Self::metadata_string(&head, "save_label", true)),
+            // Canonical Session puts parent_id immediately after id. A null
+            // parent must not fall through to a nested transcript parent_id.
+            parent_id: Self::head_top_level_value(&head, "parent_id")
+                .and_then(|value| {
+                    Option::<String>::deserialize(&mut serde_json::Deserializer::from_slice(value))
+                        .ok()
+                })
+                .flatten(),
+            is_debug: Self::tail_top_level_value(
+                if tail.is_empty() { &head } else { &tail },
+                "is_debug",
+            )
+            .or_else(|| Self::head_top_level_value(&head, "is_debug"))
+            .and_then(|value| {
+                bool::deserialize(&mut serde_json::Deserializer::from_slice(value)).ok()
+            })
+            .unwrap_or(false),
+            hidden: Self::tail_top_level_value(
+                if tail.is_empty() { &head } else { &tail },
+                "hidden",
+            )
+            .or_else(|| Self::head_top_level_value(&head, "hidden"))
+            .and_then(|value| {
+                bool::deserialize(&mut serde_json::Deserializer::from_slice(value)).ok()
+            })
+            .unwrap_or(false),
             updated_at_ms: None,
             last_active_at_ms: None,
             working_dir: Self::metadata_string(&tail, "working_dir", true)
                 .or_else(|| Self::metadata_string(&head, "working_dir", true)),
         })
+    }
+
+    /// Read keys only in the outer object, even if a transcript contains a
+    /// field with the same name. The head can end in the middle of a value.
+    fn head_top_level_value<'a>(bytes: &'a [u8], field: &str) -> Option<&'a [u8]> {
+        let needle = format!("\"{field}\"");
+        let mut depth = 0usize;
+        let mut string = false;
+        let mut escaped = false;
+        for (i, byte) in bytes.iter().copied().enumerate() {
+            if string {
+                if escaped {
+                    escaped = false;
+                } else if byte == b'\\' {
+                    escaped = true;
+                } else if byte == b'"' {
+                    string = false;
+                }
+            } else {
+                match byte {
+                    b'"' => {
+                        if depth == 1
+                            && let Some(value) =
+                                Self::value_after_field(&bytes[i..], needle.as_bytes())
+                        {
+                            return Some(value);
+                        }
+                        string = true;
+                    }
+                    b'{' | b'[' => depth += 1,
+                    b'}' | b']' => depth = depth.checked_sub(1)?,
+                    _ => {}
+                }
+            }
+        }
+        None
+    }
+
+    /// The tail ends at the root object's closing brace, so reverse traversal
+    /// can find outer fields without loading a long middle transcript.
+    fn tail_top_level_value<'a>(bytes: &'a [u8], field: &str) -> Option<&'a [u8]> {
+        let needle = format!("\"{field}\"");
+        let mut depth = 0usize;
+        let mut string = false;
+        for i in (0..bytes.len()).rev() {
+            let byte = bytes[i];
+            if byte == b'"' {
+                let slashes = bytes[..i].iter().rev().take_while(|&&b| b == b'\\').count();
+                if slashes % 2 == 0 {
+                    string = !string;
+                    if !string
+                        && depth == 1
+                        && let Some(value) = Self::value_after_field(&bytes[i..], needle.as_bytes())
+                    {
+                        return Some(value);
+                    }
+                }
+            } else if !string {
+                match byte {
+                    b'}' | b']' => depth += 1,
+                    b'{' | b'[' => depth = depth.checked_sub(1)?,
+                    _ => {}
+                }
+            }
+        }
+        None
+    }
+
+    fn value_after_field<'a>(bytes: &'a [u8], field: &[u8]) -> Option<&'a [u8]> {
+        let rest = bytes.strip_prefix(field)?;
+        let colon = rest.iter().position(|byte| !byte.is_ascii_whitespace())?;
+        (rest[colon] == b':').then_some(&rest[colon + 1..])
     }
 
     fn metadata_string(bytes: &[u8], field: &str, last: bool) -> Option<String> {

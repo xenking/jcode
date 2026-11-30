@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn project_directory_listing_returns_remote_subdirectories_without_a_session() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("new-project")).unwrap();
+    std::fs::create_dir(root.path().join(".hidden")).unwrap();
+    std::fs::write(root.path().join("file"), "x").unwrap();
+    let event = only_reply_event(BridgeState::default().api_request_to_legacy(&json!({
+        "req": "list_project_directories", "id": 1, "directory": root.path().to_str().unwrap()
+    })));
+    assert!(
+        matches!(event, ApiEvent::ProjectDirectories { directories, .. }
+        if directories == vec![root.path().join("new-project").to_string_lossy().into_owned()])
+    );
+    let event = only_reply_event(BridgeState::default().api_request_to_legacy(&json!({
+        "req": "list_project_directories", "id": 2, "directory": "relative"
+    })));
+    assert!(matches!(
+        event,
+        ApiEvent::Error {
+            code: ErrorCode::InvalidRequest,
+            ..
+        }
+    ));
+}
+
+#[test]
 fn notify_auth_changed_is_secret_free_and_acknowledged() {
     let mut state = BridgeState::default();
     let outbound = state.api_request_to_legacy(&json!({
@@ -216,6 +241,7 @@ fn rooted_file_operations_reject_traversal_and_symlink_escapes_and_bound_results
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::create_dir_all(&outside).unwrap();
     std::fs::write(root.join("src/unicode.txt"), "éx secret\n").unwrap();
+    std::fs::write(root.join("name\\with-backslash.txt"), "backslash\n").unwrap();
     for index in 0..8 {
         std::fs::write(root.join(format!("src/match-{index}.txt")), "needle\n").unwrap();
     }
@@ -223,6 +249,97 @@ fn rooted_file_operations_reject_traversal_and_symlink_escapes_and_bound_results
     symlink(&outside, root.join("escape")).unwrap();
     write_session_record(&home.path, "s1", &root);
     let mut state = state_with_session();
+
+    let event = only_reply_event(state.api_request_to_legacy(&json!({
+        "req": "list_directory", "id": 10, "session_id": "s1", "path": ""
+    })));
+    assert!(
+        matches!(event, ApiEvent::DirectoryEntries { entries, truncated: false, .. }
+        if entries.iter().any(|entry| entry.path == "src" && entry.is_dir)
+        && entries.iter().any(|entry| entry.path == "name\\with-backslash.txt" && !entry.is_dir))
+    );
+    let event = only_reply_event(state.api_request_to_legacy(&json!({
+        "req": "read_file", "id": 14, "session_id": "s1", "path": "name\\with-backslash.txt"
+    })));
+    assert!(matches!(event, ApiEvent::FileContent { content, .. } if content == "backslash\n"));
+    let event = only_reply_event(state.api_request_to_legacy(&json!({
+        "req": "list_directory", "id": 15, "session_id": "another-session", "path": ""
+    })));
+    assert!(matches!(
+        event,
+        ApiEvent::Error {
+            code: ErrorCode::UnknownSession,
+            ..
+        }
+    ));
+    let mut pending = BridgeState {
+        pending_attach_id: Some((1, 2, Some("another-session".into()))),
+        ..Default::default()
+    };
+    for req in [
+        "list_directory",
+        "read_file",
+        "find_files",
+        "search_text",
+        "file_status",
+    ] {
+        let event = only_reply_event(pending.api_request_to_legacy(&json!({
+            "req": req, "id": 18, "session_id": "s1", "path": "", "query": "x"
+        })));
+        assert!(matches!(
+            event,
+            ApiEvent::Error {
+                code: ErrorCode::UnknownSession,
+                ..
+            }
+        ));
+    }
+    let mut unattached = BridgeState::default();
+    let event = only_reply_event(unattached.api_request_to_legacy(&json!({
+        "req": "list_directory", "id": 16, "session_id": "s1", "path": ""
+    })));
+    assert!(matches!(
+        event,
+        ApiEvent::Error {
+            code: ErrorCode::UnknownSession,
+            ..
+        }
+    ));
+    let event = only_reply_event(state.api_request_to_legacy(&json!({
+        "req": "list_directory", "id": 17, "session_id": "s1", "path": outside.to_str().unwrap()
+    })));
+    assert!(matches!(
+        event,
+        ApiEvent::Error {
+            code: ErrorCode::InvalidRequest,
+            ..
+        }
+    ));
+    let event = only_reply_event(state.api_request_to_legacy(&json!({
+        "req": "list_directory", "id": 12, "session_id": "s1", "path": "src"
+    })));
+    assert!(matches!(event, ApiEvent::DirectoryEntries { entries, .. }
+        if entries.iter().any(|entry| entry.path == "src/unicode.txt" && !entry.is_dir)));
+    let event = only_reply_event(state.api_request_to_legacy(&json!({
+        "req": "list_directory", "id": 13, "session_id": "s1", "path": "../outside"
+    })));
+    assert!(matches!(
+        event,
+        ApiEvent::Error {
+            code: ErrorCode::InvalidRequest,
+            ..
+        }
+    ));
+    let event = only_reply_event(state.api_request_to_legacy(&json!({
+        "req": "list_directory", "id": 11, "session_id": "s1", "path": "escape"
+    })));
+    assert!(matches!(
+        event,
+        ApiEvent::Error {
+            code: ErrorCode::InvalidRequest,
+            ..
+        }
+    ));
 
     for hostile in ["../outside/outside-secret.txt", "escape/outside-secret.txt"] {
         let event = only_reply_event(state.api_request_to_legacy(&json!({

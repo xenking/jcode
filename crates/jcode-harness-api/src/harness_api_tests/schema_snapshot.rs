@@ -543,6 +543,9 @@ fn transcribe_audio_wire_shape_and_debug_hides_the_recording() {
 fn request_roundtrip() {
     let reqs = [
         ApiRequest::ListDraftModels,
+        ApiRequest::ListProjectDirectories {
+            directory: "/work".into(),
+        },
         ApiRequest::TranscribeAudio {
             wav: "AA==".into(),
             language: None,
@@ -596,6 +599,10 @@ fn request_roundtrip() {
             session_id: "s1".into(),
             path: "src/lib.rs".into(),
             max_bytes: Some(1024),
+        },
+        ApiRequest::ListDirectory {
+            session_id: "s1".into(),
+            path: "src".into(),
         },
         ApiRequest::FindFiles {
             session_id: "s1".into(),

@@ -996,6 +996,7 @@ impl Request {
             Request::SwitchAnthropicAccount { id, .. } => *id,
             Request::SwitchOpenAiAccount { id, .. } => *id,
             Request::AccountUsage { id } => *id,
+            Request::ProviderUsage { id } => *id,
             Request::InvalidateOpenAiUsage { id, .. } => *id,
             Request::InvalidateAnthropicUsage { id, .. } => *id,
             Request::RefreshAuth { id, .. } => *id,
@@ -1068,6 +1069,7 @@ impl Request {
                 // Usage invalidation only touches process-wide caches, so a
                 // one-shot client can send it without subscribing to a session.
                 | Request::AccountUsage { .. }
+                | Request::ProviderUsage { .. }
                 | Request::InvalidateOpenAiUsage { .. }
                 | Request::InvalidateAnthropicUsage { .. }
                 | Request::RefreshAuth { .. }

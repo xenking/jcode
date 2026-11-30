@@ -97,7 +97,7 @@ mod routing_tests;
 /// Protocol major version. Breaking changes only.
 pub const API_VERSION_MAJOR: u32 = 1;
 /// Protocol minor version. Additive changes.
-pub const API_VERSION_MINOR: u32 = 26;
+pub const API_VERSION_MINOR: u32 = 27;
 
 pub use jcode_background_types::{
     BACKGROUND_TASKS_CAPABILITY, BackgroundTaskOutput, BackgroundTaskStatus, BackgroundTaskSummary,
@@ -155,3 +155,5 @@ impl ServerFrame {
         }
     }
 }
+pub use jcode_protocol::{AccountUsageSnapshot, AccountUsageWindow};
+pub use jcode_usage_types::{RemoteProviderUsage, RemoteUsageLimit};

@@ -626,6 +626,66 @@ fn persisted_metadata_reads_large_transcripts_from_bounded_windows() {
 }
 
 #[test]
+fn bounded_worker_provenance_ignores_nested_fields_and_strings() {
+    let bytes = br#"{"parent_id":null,"messages":[{"parent_id":"decoy","is_debug":true}],"is_debug":false,"hidden":true,"replay":[{"is_debug":true,"hidden":false,"text":"escaped \\\"} ] {"}]}"#;
+    let parent = BridgeState::head_top_level_value(bytes, "parent_id").unwrap();
+    assert!(parent.starts_with(b"null"));
+    let debug = BridgeState::tail_top_level_value(bytes, "is_debug").unwrap();
+    assert!(debug.starts_with(b"false"));
+    let hidden = BridgeState::tail_top_level_value(bytes, "hidden").unwrap();
+    assert!(hidden.starts_with(b"true"));
+    let absent = br#"{"messages":[{"parent_id":"decoy"}],"is_debug":false}"#;
+    assert!(BridgeState::head_top_level_value(absent, "parent_id").is_none());
+    let spaced = br#"{ "parent_id" : "root", "is_debug" : true }"#;
+    assert!(
+        BridgeState::head_top_level_value(spaced, "parent_id")
+            .unwrap()
+            .starts_with(b" \"root\"")
+    );
+    assert!(
+        BridgeState::tail_top_level_value(spaced, "is_debug")
+            .unwrap()
+            .starts_with(b" true")
+    );
+}
+
+#[test]
+fn bounded_worker_provenance_handles_compact_and_pretty_json() {
+    for text in [
+        "",
+        "\\",
+        "\"{}[]",
+        "\\\\\"{}[]",
+        "snow 雪",
+        "newline\nquote\"",
+    ] {
+        for active in [true, false] {
+            let doc = json!({
+                "parent_id": "root",
+                "is_debug": active,
+                "hidden": !active,
+                "messages": [{"parent_id": "decoy", "is_debug": !active, "text": text}],
+                "replay": [{"hidden": active, "value": [text, text]}],
+            });
+            for bytes in [
+                serde_json::to_vec(&doc).unwrap(),
+                serde_json::to_vec_pretty(&doc).unwrap(),
+            ] {
+                let parent = BridgeState::head_top_level_value(&bytes, "parent_id").unwrap();
+                let debug = BridgeState::tail_top_level_value(&bytes, "is_debug").unwrap();
+                let hidden = BridgeState::tail_top_level_value(&bytes, "hidden").unwrap();
+                let mut de = serde_json::Deserializer::from_slice(parent);
+                assert_eq!(String::deserialize(&mut de).unwrap(), "root");
+                let mut de = serde_json::Deserializer::from_slice(debug);
+                assert_eq!(bool::deserialize(&mut de).unwrap(), active);
+                let mut de = serde_json::Deserializer::from_slice(hidden);
+                assert_eq!(bool::deserialize(&mut de).unwrap(), !active);
+            }
+        }
+    }
+}
+
+#[test]
 fn metadata_display_title_prefers_generated_title_over_todo_lane_label() {
     let mut metadata = PersistedSessionMetadata {
         working_dir: None,
@@ -636,6 +696,7 @@ fn metadata_display_title_prefers_generated_title_over_todo_lane_label() {
         save_label: None,
         updated_at_ms: None,
         last_active_at_ms: None,
+        ..Default::default()
     };
     assert_eq!(
         metadata.display_title().as_deref(),

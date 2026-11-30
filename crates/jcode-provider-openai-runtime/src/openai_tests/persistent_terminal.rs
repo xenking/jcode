@@ -36,6 +36,120 @@ async fn persistent_delta_wire_oauth_does_not_add_cache_options() {
     assert_delta_wire_excludes_saved_response_output(true, true).await;
 }
 
+#[tokio::test]
+async fn oauth_close_and_full_retry_keep_turn_affinity() {
+    use serde_json::json;
+
+    let _lock = jcode_base::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set_path("JCODE_HOME", home.path());
+    let _test = EnvVarGuard::set("JCODE_TEST_SESSION", "1");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let _base = EnvVarGuard::set("JCODE_TEST_OPENAI_OAUTH_BASE", &base);
+    let model = "gpt-6.2-sol";
+    let credentials = oauth_creds();
+    let scope = OpenAIProvider::catalog_scope_for(&credentials);
+    jcode_base::provider::populate_account_models_for_scope(&scope, vec![model.into()]);
+    let provider = OpenAIProvider::new(credentials);
+    provider.set_model(model).unwrap();
+    provider.set_transport("websocket").unwrap();
+    provider.set_session_id("fixture-session");
+    provider.begin_turn("fixture-turn").await;
+
+    let mut server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut initial = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let first = prefix_test_request(&mut initial).await;
+        let original = first["input"].as_array().unwrap();
+        assert!(original[0]["role"] == "developer");
+        assert!(first["prompt_cache_key"].is_string());
+        let call = json!({
+            "type":"function_call", "call_id":"call_retry", "name":"read", "arguments":"{}"
+        });
+        let callback = json!({
+            "type":"function_call_output", "call_id":"call_retry", "output":"done"
+        });
+        for event in [
+            json!({"type":"response.created", "response":{"id":"resp_original"}}),
+            json!({"type":"response.metadata", "headers":{"X-Codex-Turn-State":["sticky-fixture"]}}),
+            json!({"type":"response.output_item.done", "item":call}),
+            json!({"type":"response.completed", "response":{"id":"resp_original", "status":"completed", "output":[call]}}),
+        ] {
+            initial
+                .send(WsMessage::Text(event.to_string()))
+                .await
+                .unwrap();
+        }
+        let delta = prefix_test_request(&mut initial).await;
+        assert!(delta["previous_response_id"] == "resp_original");
+        assert!(delta["input"] == json!([callback]));
+        initial.close(None).await.unwrap();
+
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut fresh = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let replay = prefix_test_request(&mut fresh).await;
+        assert!(replay.get("previous_response_id").is_none());
+        let replayed = replay["input"].as_array().unwrap();
+        assert!(replayed.starts_with(original));
+        assert!(replayed[original.len()..] == [call, callback]);
+        for field in [
+            "model",
+            "tools",
+            "instructions",
+            "prompt_cache_key",
+            "service_tier",
+            "reasoning",
+            "store",
+            "parallel_tool_calls",
+        ] {
+            assert!(replay[field] == first[field] && delta[field] == first[field]);
+        }
+        assert!(
+            replay["client_metadata"]["x-codex-turn-state"] == "sticky-fixture",
+            "fresh retry must preserve same-turn routing affinity"
+        );
+        assert!(delta["client_metadata"]["x-codex-turn-state"] == "sticky-fixture");
+        prefix_test_response(&mut fresh, "resp_recovered").await;
+
+        let resumed = prefix_test_request(&mut fresh).await;
+        assert!(resumed["previous_response_id"] == "resp_recovered");
+        assert!(resumed["client_metadata"]["x-codex-turn-state"] == "sticky-fixture");
+        assert!(resumed["prompt_cache_key"] == first["prompt_cache_key"]);
+        prefix_test_response(&mut fresh, "resp_resumed").await;
+    });
+    let first = ChatMessage::user("start");
+    let tool_turn = [
+        first.clone(),
+        assistant_tool_use("call_retry", "read", json!({})),
+        ChatMessage::tool_result("call_retry", "done", false),
+    ];
+    let resumed = [tool_turn.as_slice(), &[ChatMessage::user("next")]].concat();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        for history in [&[first][..], &tool_turn, &resumed] {
+            let mut stream = provider
+                .complete(history, &[], "stable guidance", None)
+                .await
+                .unwrap();
+            let mut completed = false;
+            while let Some(event) = stream.next().await {
+                match event {
+                    Ok(StreamEvent::MessageEnd { .. }) => completed = true,
+                    Ok(StreamEvent::Error { .. }) | Err(_) => break,
+                    _ => {}
+                }
+            }
+            if !completed {
+                (&mut server).await.expect("loopback wire assertions");
+                panic!("fixture generation did not complete");
+            }
+        }
+        (&mut server).await.expect("loopback wire assertions");
+    })
+    .await
+    .expect("loopback requests did not complete");
+}
+
 async fn assert_delta_wire_excludes_saved_response_output(empty_completion: bool, oauth: bool) {
     let _env_lock = jcode_base::storage::lock_test_env();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

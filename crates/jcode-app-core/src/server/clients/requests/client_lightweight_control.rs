@@ -522,6 +522,9 @@ pub(super) async fn handle_lightweight_control_request(
         Request::AccountUsage { id } => {
             super::account_usage::request(id, client_event_tx.clone());
         }
+        Request::ProviderUsage { id } => {
+            super::account_usage::request_providers(id, client_event_tx.clone());
+        }
         Request::InvalidateOpenAiUsage { id, account_label } => {
             super::provider_control::handle_invalidate_openai_usage(
                 id,

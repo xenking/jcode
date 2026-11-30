@@ -27,6 +27,21 @@ impl BridgeState {
             );
         }
 
+        // These requests run immediately, unlike forwarded daemon commands.
+        // A pending subscription cannot authorize a session's filesystem.
+        if matches!(
+            req,
+            "list_directory" | "read_file" | "find_files" | "search_text" | "file_status"
+        ) && !matches!((self.session_id.as_deref(), request["session_id"].as_str()),
+                (Some(attached), Some(requested)) if !attached.is_empty() && attached == requested)
+        {
+            return Self::error_reply(
+                api_id,
+                ErrorCode::UnknownSession,
+                "file operations require the matching attached session",
+            );
+        }
+
         // Stateful requests only mean something once this connection is
         // attached. Forwarding one before then is not merely useless: the
         // daemon answers "Client must Subscribe with a working_dir before
@@ -174,6 +189,42 @@ impl BridgeState {
         }
 
         match req {
+            "list_project_directories" => {
+                let directory = request["directory"].as_str().unwrap_or("");
+                let path = std::path::Path::new(directory);
+                if !path.is_absolute() {
+                    return Self::error_reply(
+                        api_id,
+                        ErrorCode::InvalidRequest,
+                        "directory must be an absolute path",
+                    );
+                }
+                match std::fs::read_dir(path) {
+                    Ok(entries) => {
+                        let mut directories: Vec<_> = entries
+                            .filter_map(Result::ok)
+                            .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+                            .map(|entry| entry.path())
+                            .filter(|path| path.is_dir())
+                            .filter_map(|path| path.to_str().map(str::to_owned))
+                            .take(1000)
+                            .collect();
+                        directories.sort();
+                        vec![Outbound::Reply(ServerFrame::reply(
+                            api_id,
+                            ApiEvent::ProjectDirectories {
+                                directory: directory.to_owned(),
+                                directories,
+                            },
+                        ))]
+                    }
+                    Err(error) => Self::error_reply(
+                        api_id,
+                        ErrorCode::InvalidRequest,
+                        &format!("cannot list directory: {error}"),
+                    ),
+                }
+            }
             "archive_session" => {
                 let session_id = request["session_id"].as_str().unwrap_or("");
                 if Self::session_record_path(session_id).is_none_or(|path| !path.is_file()) {
@@ -828,6 +879,35 @@ impl BridgeState {
                     })
                     .collect();
                 jcode_harness_api::enrich_sessions_from_local_swarm_state(&mut sessions);
+                // A durable swarm snapshot can omit older workers. Their own
+                // session records still distinguish workers from ordinary forks.
+                for session in sessions
+                    .iter_mut()
+                    .filter(|session| session.parent_session_id.is_none())
+                {
+                    let Some(record) = Self::resolve_session_metadata(&session.session_id) else {
+                        continue;
+                    };
+                    if !record.is_debug || record.hidden {
+                        continue;
+                    }
+                    let Some(parent) = record.parent_id.filter(|parent| {
+                        !parent.trim().is_empty() && parent != &session.session_id
+                    }) else {
+                        continue;
+                    };
+                    session.parent_session_id = Some(parent);
+                    let context = session.context.get_or_insert_with(Default::default);
+                    let activity =
+                        context
+                            .activity
+                            .get_or_insert(jcode_harness_api::SessionCatalogActivity {
+                                origin: jcode_harness_api::SessionOrigin::Agent,
+                                last_agent_activity_at_ms: None,
+                                last_message_at_ms: None,
+                            });
+                    activity.origin = jcode_harness_api::SessionOrigin::Agent;
+                }
                 jcode_harness_api::enrich_sessions_from_local_edit_stats(&mut sessions);
                 // Swarm workers are other sessions. Their model, effort and
                 // spend live in their own records, so the catalog carries them
@@ -995,6 +1075,21 @@ impl BridgeState {
                             path: relative.to_string(),
                             content,
                             size,
+                            truncated,
+                        },
+                    ))],
+                    Err((code, message)) => Self::error_reply(api_id, code, &message),
+                }
+            }
+            "list_directory" => {
+                let session_id = request["session_id"].as_str().unwrap_or("");
+                let path = request["path"].as_str().unwrap_or("");
+                match Self::list_session_directory(session_id, path) {
+                    Ok((entries, truncated)) => vec![Outbound::Reply(ServerFrame::reply(
+                        api_id,
+                        ApiEvent::DirectoryEntries {
+                            session_id: session_id.to_owned(),
+                            entries,
                             truncated,
                         },
                     ))],

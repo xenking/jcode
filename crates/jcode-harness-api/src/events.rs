@@ -4,10 +4,21 @@ use crate::{SessionImageRef, search::SessionSearchHit};
 pub use jcode_message_types::{CacheKeepaliveHit, CacheKeepaliveUsage};
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DirectoryEntry {
+    pub path: String,
+    pub is_dir: bool,
+}
+
 /// Curated event surface. Internally-tagged on `"ev"`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "ev", rename_all = "snake_case")]
 pub enum ApiEvent {
+    /// Reply to `ListProjectDirectories`, with absolute paths on the runtime machine.
+    ProjectDirectories {
+        directory: String,
+        directories: Vec<String>,
+    },
     DraftModels {
         current: Option<String>,
         routes: Vec<ModelRouteInfo>,
@@ -349,6 +360,14 @@ pub enum ApiEvent {
     /// Reply to `GetRoutingView`.
     RoutingView {
         view: crate::RoutingView,
+    },
+
+    /// Credential-free OAuth usage reported by the runtime host.
+    AccountUsage {
+        anthropic: Vec<jcode_protocol::AccountUsageSnapshot>,
+        openai: Vec<jcode_protocol::AccountUsageSnapshot>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        providers: Option<Vec<jcode_usage_types::RemoteProviderUsage>>,
     },
 
     /// Reply to `TranscribeAudio`. Empty `text` means no speech was recognised.
@@ -835,6 +854,14 @@ pub enum ApiEvent {
         path: String,
         content: String,
         size: u64,
+        truncated: bool,
+    },
+
+    /// Reply to `ListDirectory`. Paths are relative to the session root.
+    DirectoryEntries {
+        session_id: String,
+        entries: Vec<DirectoryEntry>,
+        #[serde(default)]
         truncated: bool,
     },
 

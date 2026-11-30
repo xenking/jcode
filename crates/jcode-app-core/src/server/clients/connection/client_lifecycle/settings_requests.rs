@@ -272,6 +272,9 @@ impl ClientConnection {
             Request::AccountUsage { id } => {
                 super::super::account_usage::request(id, self.client_event_tx.clone());
             }
+            Request::ProviderUsage { id } => {
+                super::super::account_usage::request_providers(id, self.client_event_tx.clone());
+            }
             Request::InvalidateOpenAiUsage { id, account_label } => {
                 handle_invalidate_openai_usage(id, account_label, &self.client_event_tx).await;
             }

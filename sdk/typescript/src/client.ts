@@ -504,6 +504,11 @@ export class JcodeClient extends EventEmitter {
     return frame.sessions ?? [];
   }
 
+  async listProjectDirectories(directory: string): Promise<string[]> {
+    const frame = await this.expectReply({ req: "list_project_directories", directory }, "project_directories");
+    return frame.directories;
+  }
+
   async listSessionsLimited(limit: number): Promise<SessionInfo[]> {
     return this.listSessions({ limit });
   }

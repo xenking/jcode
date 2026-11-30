@@ -236,6 +236,138 @@ pub(super) async fn daemon_side_questions(socket: &std::path::Path, request: &Va
     }
 }
 
+/// Read the daemon's existing credential-free account usage response.
+pub(super) async fn daemon_account_usage(socket: &std::path::Path) -> ApiEvent {
+    let (oauth, providers) =
+        tokio::join!(daemon_oauth_usage(socket), daemon_provider_usage(socket));
+    match oauth {
+        ApiEvent::AccountUsage {
+            anthropic, openai, ..
+        } => ApiEvent::AccountUsage {
+            anthropic,
+            openai,
+            providers,
+        },
+        _ if providers.is_some() => ApiEvent::AccountUsage {
+            anthropic: Vec::new(),
+            openai: Vec::new(),
+            providers,
+        },
+        error => error,
+    }
+}
+
+async fn daemon_provider_usage(
+    socket: &std::path::Path,
+) -> Option<Vec<jcode_harness_api::RemoteProviderUsage>> {
+    tokio::time::timeout(std::time::Duration::from_secs(130), async {
+        let mut stream = Stream::connect(socket).await.ok()?;
+        write_json_line(
+            &mut stream,
+            &serde_json::json!({"type":"provider_usage", "id":1}),
+        )
+        .await
+        .ok()?;
+        let mut line = String::new();
+        read_frame(&mut BufReader::new(stream), &mut line)
+            .await
+            .ok()?;
+        let reply: Value = serde_json::from_str(&line).ok()?;
+        if reply["id"] != 1 || reply["type"] != "provider_usage" {
+            return None;
+        }
+        serde_json::from_value(reply["providers"].clone()).ok()
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+async fn daemon_oauth_usage(socket: &std::path::Path) -> ApiEvent {
+    let response = tokio::time::timeout(std::time::Duration::from_secs(130), async {
+        let mut stream = Stream::connect(socket).await?;
+        write_json_line(
+            &mut stream,
+            &serde_json::json!({"type":"account_usage", "id":1}),
+        )
+        .await?;
+        let mut line = String::new();
+        read_frame(&mut BufReader::new(stream), &mut line).await?;
+        let reply: Value = serde_json::from_str(&line)?;
+        anyhow::ensure!(
+            reply["id"] == 1 && reply["type"] == "account_usage",
+            "Unexpected account usage reply"
+        );
+        Ok::<_, anyhow::Error>(ApiEvent::AccountUsage {
+            anthropic: serde_json::from_value(reply["anthropic"].clone())?,
+            openai: serde_json::from_value(reply["openai"].clone())?,
+            providers: None,
+        })
+    })
+    .await;
+    match response {
+        Ok(Ok(event)) => event,
+        Ok(Err(_)) | Err(_) => ApiEvent::Error {
+            code: ErrorCode::Internal,
+            message: "Account usage is unavailable on this runtime".into(),
+        },
+    }
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn account_usage_forwards_only_typed_daemon_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("daemon.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let daemon = tokio::spawn(async move {
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut line = String::new();
+            read_frame(&mut BufReader::new(&mut stream), &mut line)
+                .await
+                .unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            let reply = match request["type"].as_str().unwrap() {
+                "account_usage" => serde_json::json!({"type":"account_usage","id":1,
+                    "anthropic":[{"label":"work","email":null,"exhausted":false,"primary_label":null,
+                    "five_hour_ratio":0.4,"secondary_label":null,"seven_day_ratio":null,
+                    "resets_at":null,"error":null,"unrecognized":"discarded"}], "openai":[]}),
+                "provider_usage" => {
+                    serde_json::json!({"type":"provider_usage","id":1,"providers":[{
+                    "provider_name":"Cursor", "limits":[], "account":null,
+                    "credits":{"state":"known","unit":"usd","balance":12.0}, "error":false}]})
+                }
+                other => panic!("unexpected request {other}"),
+            };
+            write_json_line(&mut stream, &reply).await.unwrap();
+        }
+    });
+    let event = daemon_account_usage(&socket).await;
+    daemon.await.unwrap();
+    let ApiEvent::AccountUsage {
+        anthropic,
+        openai,
+        providers,
+    } = event
+    else {
+        panic!("expected account usage")
+    };
+    assert_eq!(anthropic[0].label, "work");
+    assert_eq!(anthropic[0].five_hour_ratio, Some(0.4));
+    assert!(openai.is_empty());
+    assert_eq!(
+        providers.unwrap()[0].credits.as_ref().unwrap().balance,
+        Some(12.0)
+    );
+    assert!(
+        serde_json::to_value(&anthropic[0])
+            .unwrap()
+            .get("unrecognized")
+            .is_none()
+    );
+}
+
 /// One-shot read of the routing configuration with live usage. Needs no
 /// attached session, so a settings page can load before any session exists.
 pub(super) async fn daemon_routing_view(socket: &std::path::Path) -> ApiEvent {

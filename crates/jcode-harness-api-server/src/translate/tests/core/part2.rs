@@ -1305,6 +1305,8 @@ fn list_sessions_carries_each_workers_own_record_facts() {
         sessions.join("session_fox_2_b.json"),
         json!({
             "working_dir": home.path,
+            "parent_id": "old-coordinator",
+            "is_debug": true,
             "model": "deepseek-v4.1-flash",
             "provider_key": "opencode-go",
             "reasoning_effort": "high",
@@ -1357,6 +1359,69 @@ fn list_sessions_carries_each_workers_own_record_facts() {
     // A coordinator is not a worker; reading its record would only duplicate
     // what the session catalog already knows.
     assert!(!workers.contains_key("session_lead_1_a"));
+}
+
+#[test]
+fn list_sessions_recovers_worker_ownership_without_a_swarm_snapshot() {
+    let home = ScopedJcodeHome::new("worker-parent-fallback");
+    let dir = home.path.join("sessions");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (id, record) in [
+        ("root", json!({"messages": []})),
+        (
+            "worker",
+            json!({"parent_id": "root", "is_debug": true, "messages": []}),
+        ),
+        (
+            "fork",
+            json!({"parent_id": "root", "is_debug": false, "messages": []}),
+        ),
+        (
+            "hidden",
+            json!({"parent_id": "root", "is_debug": true, "hidden": true, "messages": []}),
+        ),
+    ] {
+        std::fs::write(dir.join(format!("{id}.json")), record.to_string()).unwrap();
+    }
+    std::fs::write(
+        dir.join("orphan.json"),
+        r#"{"id":"orphan","parent_id":null,"messages":[{"parent_id":"root"}],"is_debug":true}"#,
+    )
+    .unwrap();
+    // Use the real Session serializer: parent_id precedes messages while
+    // is_debug follows potentially large session content.
+    let session = jcode_base::session::Session::create(Some("root".into()), None);
+    let mut value = serde_json::to_value(session).unwrap();
+    value["is_debug"] = json!(true);
+    value["system_prompt"] = json!("x".repeat(200_000));
+    let session: jcode_base::session::Session = serde_json::from_value(value).unwrap();
+    let canonical_id = session.id().to_string();
+    let canonical = serde_json::to_vec(&session).unwrap();
+    assert!(canonical.starts_with(b"{\"id\":"));
+    std::fs::write(dir.join(format!("{canonical_id}.json")), canonical).unwrap();
+    let ApiEvent::Sessions { sessions, .. } = only_reply_event(
+        BridgeState::default().api_request_to_legacy(&json!({"req": "list_sessions", "id": 1})),
+    ) else {
+        panic!("expected session list")
+    };
+    let parent = |id: &str| {
+        sessions
+            .iter()
+            .find(|s| s.session_id == id)
+            .and_then(|s| s.parent_session_id.as_deref())
+    };
+    assert_eq!(parent("worker"), Some("root"));
+    assert_eq!(parent(&canonical_id), Some("root"));
+    assert_eq!(parent("fork"), None);
+    assert_eq!(parent("orphan"), None);
+    assert_eq!(parent("hidden"), None);
+    assert!(
+        sessions
+            .iter()
+            .find(|s| s.session_id == "worker")
+            .unwrap()
+            .is_agent_started()
+    );
 }
 
 #[test]

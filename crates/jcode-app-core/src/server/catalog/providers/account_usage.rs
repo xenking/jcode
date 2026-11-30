@@ -59,6 +59,31 @@ pub(super) fn request(id: u64, tx: mpsc::UnboundedSender<ServerEvent>) {
     request_with_refresh(id, tx, false);
 }
 
+pub(super) fn request_providers(id: u64, tx: mpsc::UnboundedSender<ServerEvent>) {
+    tokio::spawn(async move {
+        let providers = crate::usage::fetch_all_provider_usage()
+            .await
+            .into_iter()
+            .map(|provider| jcode_usage_types::RemoteProviderUsage {
+                provider_name: provider.provider_name,
+                limits: provider
+                    .limits
+                    .into_iter()
+                    .map(|limit| jcode_usage_types::RemoteUsageLimit {
+                        name: limit.name,
+                        usage_percent: limit.usage_percent,
+                        resets_at: limit.resets_at,
+                    })
+                    .collect(),
+                account: provider.account,
+                credits: provider.credits,
+                error: provider.error.is_some(),
+            })
+            .collect();
+        let _ = tx.send(ServerEvent::ProviderUsage { id, providers });
+    });
+}
+
 /// Re-enumerate freshly saved credentials without clearing endpoint caches or
 /// provider Retry-After deadlines. Publish directly so the login's client does
 /// not have to wait for its next periodic usage poll.

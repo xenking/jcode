@@ -618,7 +618,14 @@ impl JcodeClient {
         // A long session's history is tens of MB in one reply: on a phone connection that takes
         // longer than an ordinary request is allowed to.
         let timeout = match request {
-            ApiRequest::GetHistory { .. } => self.inner.request_timeout.map(|t| t.max(HISTORY_REPLY_TIMEOUT)),
+            ApiRequest::GetHistory { .. } => self
+                .inner
+                .request_timeout
+                .map(|t| t.max(HISTORY_REPLY_TIMEOUT)),
+            ApiRequest::GetAccountUsage => self
+                .inner
+                .request_timeout
+                .map(|t| t.max(Duration::from_secs(135))),
             _ => self.inner.request_timeout,
         };
         self.request_with_timeout(request, timeout)
@@ -886,6 +893,16 @@ impl JcodeClient {
     pub fn set_retention_policy(&self, archive_after_days: Option<u32>) -> Result<()> {
         self.request_ok(ApiRequest::SetRetentionPolicy { archive_after_days })
             .map(drop)
+    }
+
+    /// List immediate directories on the runtime before creating a session.
+    pub fn list_project_directories(&self, directory: &str) -> Result<Vec<String>> {
+        match self.request_ok(ApiRequest::ListProjectDirectories {
+            directory: directory.to_owned(),
+        })?.event {
+            ApiEvent::ProjectDirectories { directories, .. } => Ok(directories),
+            other => Err(unexpected("project_directories", &other)),
+        }
     }
 
     /// Create a session with the normal assembled system prompt.

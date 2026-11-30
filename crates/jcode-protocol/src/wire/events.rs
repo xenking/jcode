@@ -98,6 +98,11 @@ pub enum ServerEvent {
         anthropic: Vec<AccountUsageSnapshot>,
         openai: Vec<AccountUsageSnapshot>,
     },
+    #[serde(rename = "provider_usage")]
+    ProviderUsage {
+        id: u64,
+        providers: Vec<jcode_usage_types::RemoteProviderUsage>,
+    },
     #[serde(rename = "runtime_command_result")]
     RuntimeCommandResult {
         id: u64,
