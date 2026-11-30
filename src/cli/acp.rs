@@ -790,7 +790,9 @@ impl AcpRuntime {
                 crate::server::fork_session(&session_id, working_dir.as_deref())?;
             // ACP forks are active on the requesting connection, so the attach below
             // needs the copy's saved directory when the client omitted `cwd`.
-            let cwd = crate::session::Session::load(&child_id)?.working_dir().map(str::to_owned);
+            let cwd = crate::session::Session::load(&child_id)?
+                .working_dir()
+                .map(str::to_owned);
             anyhow::Ok((child_id, cwd))
         })
         .await
@@ -804,32 +806,31 @@ impl AcpRuntime {
                         std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
                     });
                 match self
-                    .attach_existing_session(child_id.clone(), cwd, false)
+                    .attach_existing_session(child_id.clone(), cwd, false, Vec::new())
                     .await
                 {
                     Ok(session) => {
                         // A fork must stay addressable by the id just returned. If the
                         // daemon attached a different (for example transient) session,
                         // the client would resume a conversation that never reached disk.
-                        if session.session_id != child_id {
+                        if session.id() != child_id {
                             self.write_error_value(
                                 id,
                                 JSONRPC_INTERNAL_ERROR,
                                 format!(
                                     "Fork attached as '{}', expected '{child_id}'",
-                                    session.session_id
+                                    session.id()
                                 ),
                             )
                             .await?;
                             return Ok(());
                         }
-                        let state = session.ui_state.lock().await.clone();
+                        let mut result = json!({ "sessionId": child_id });
+                        session.add_configuration(&mut result).await;
                         self.sessions
                             .lock()
                             .await
                             .insert(child_id.clone(), Arc::new(session));
-                        let mut result = json!({ "sessionId": child_id });
-                        insert_session_configuration(&mut result, &state);
                         self.write_result(id, result).await?;
                         self.write_available_commands(&child_id).await?;
                     }
