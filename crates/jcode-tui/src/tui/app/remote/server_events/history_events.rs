@@ -223,7 +223,11 @@ pub(super) fn handle_history_event(
     history_laps.push(("pre_set_session", history_lap.elapsed().as_millis()));
     history_lap = Instant::now();
     crate::set_current_session(&session_id);
-    app.note_client_focus(true);
+    if app.client_focused() {
+        app.note_client_focus(true);
+    } else {
+        app.note_client_session_only();
+    }
     let session_changed = prev_session_id.as_deref() != Some(session_id.as_str());
     if session_changed {
         // Drop the previous session's snapshot and polling deadlines.

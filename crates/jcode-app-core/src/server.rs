@@ -13,6 +13,7 @@ mod background_services;
 mod background_task_inspection;
 #[path = "server/services/background/background_tasks.rs"]
 mod background_tasks;
+pub use self::client_lifecycle::actions::fork_session;
 #[path = "server/clients/communication/client_comm.rs"]
 mod client_comm;
 #[path = "server/clients/communication/client_comm_channels.rs"]
