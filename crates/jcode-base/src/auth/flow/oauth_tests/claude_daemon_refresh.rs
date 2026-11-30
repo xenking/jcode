@@ -94,9 +94,12 @@ fn serve_daemon(path: &std::path::Path, endpoint_up: bool) -> Arc<AtomicUsize> {
 
 #[tokio::test]
 async fn claude_non_daemon_caller_gets_fresh_login_refreshed_once_by_the_daemon() -> Result<()> {
-    let home = AuthTestSandbox::new()?;
+    let _home = AuthTestSandbox::new()?;
     seed_expired()?;
-    let socket = home.root().join("d.sock");
+    // Keep the Unix socket path short even when the auth sandbox prefix would
+    // exceed SUN_LEN under a run-specific TMPDIR.
+    let socket_dir = tempfile::tempdir()?;
+    let socket = socket_dir.path().join("d.sock");
     let _env = SocketEnv::point_at(&socket);
     let exchanges = serve_daemon(&socket, true);
 
@@ -115,9 +118,10 @@ async fn claude_non_daemon_caller_gets_fresh_login_refreshed_once_by_the_daemon(
 
 #[tokio::test]
 async fn claude_non_daemon_caller_without_a_daemon_is_told_how_to_start_one() -> Result<()> {
-    let home = AuthTestSandbox::new()?;
+    let _home = AuthTestSandbox::new()?;
     seed_expired()?;
-    let _env = SocketEnv::point_at(&home.root().join("absent.sock"));
+    let socket_dir = tempfile::tempdir()?;
+    let _env = SocketEnv::point_at(&socket_dir.path().join("absent.sock"));
 
     let error = refresh_claude_tokens_for_account(OLD, LABEL)
         .await
@@ -130,9 +134,10 @@ async fn claude_non_daemon_caller_without_a_daemon_is_told_how_to_start_one() ->
 
 #[tokio::test]
 async fn claude_daemon_refresh_failure_reaches_the_caller_as_a_real_failure() -> Result<()> {
-    let home = AuthTestSandbox::new()?;
+    let _home = AuthTestSandbox::new()?;
     seed_expired()?;
-    let socket = home.root().join("d.sock");
+    let socket_dir = tempfile::tempdir()?;
+    let socket = socket_dir.path().join("d.sock");
     let _env = SocketEnv::point_at(&socket);
     let exchanges = serve_daemon(&socket, false);
 
