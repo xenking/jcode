@@ -162,6 +162,31 @@ async fn interrupt_batch(mode: &str) {
         contents[first + 3].1.contains("second queued"),
         "{contents:?}"
     );
+    // The second client can click Send all after the first delivery has already
+    // been committed. A stale click must acknowledge the snapshot, not retry it.
+    send(
+        &mut peer_writer,
+        json!({"type":"interrupt_queued_prompts","id":11,"ids":["a","b"]}),
+    )
+    .await;
+    until(&mut peer_reader, |event| match event {
+        ServerEvent::Error {
+            id: 11, message, ..
+        } => panic!("committed batch rejected: {message}"),
+        ServerEvent::QueuedPrompts { id: 11, prompts } => prompts.is_empty(),
+        _ => false,
+    })
+    .await;
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+    send(
+        &mut peer_writer,
+        json!({"type":"interrupt_queued_prompts","id":12,"ids":["unknown"]}),
+    )
+    .await;
+    until(&mut peer_reader, |event| {
+        matches!(event, ServerEvent::Error { id: 12, .. })
+    })
+    .await;
     drop(writer);
     drop(reader);
     drop(peer_writer);

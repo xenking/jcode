@@ -855,8 +855,11 @@ impl ClientConnection {
                         )
                     }
                     Request::InterruptQueuedPrompts { id, ids } => {
-                        interrupt = true;
-                        (id, self.session_control.interrupt_user_prompts(&ids))
+                        let result = self
+                            .session_control
+                            .interrupt_user_prompts(&ids)
+                            .map(|pending| interrupt = pending);
+                        (id, result)
                     }
                     Request::GetQueuedPrompts { id } => {
                         dispatch_if_idle = true;

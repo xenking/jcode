@@ -263,15 +263,25 @@ impl SessionControlHandle {
     /// Missing snapshots are valid for new sessions, but unreadable histories
     /// and malformed receipts cannot safely establish that a retry is new.
     fn user_prompt_was_delivered(&self, prompt_id: &str) -> anyhow::Result<bool> {
+        self.user_prompts_were_delivered(std::collections::HashSet::from([prompt_id]))
+    }
+
+    fn user_prompts_were_delivered(
+        &self,
+        mut ids: std::collections::HashSet<&str>,
+    ) -> anyhow::Result<bool> {
         if !crate::session::session_path(&self.session_id)?.try_exists()? {
             return Ok(false);
         }
         let session = crate::session::Session::load(&self.session_id)?;
         for message in session.iter_messages() {
             if let Some(receipt) = message.id.strip_prefix("queued:") {
-                let ids: Vec<String> = serde_json::from_str(receipt)
+                let receipt: Vec<String> = serde_json::from_str(receipt)
                     .context("invalid queued prompt delivery receipt")?;
-                if ids.iter().any(|id| id == prompt_id) {
+                for id in &receipt {
+                    ids.remove(id.as_str());
+                }
+                if ids.is_empty() {
                     return Ok(true);
                 }
             }
@@ -620,40 +630,45 @@ impl SessionControlHandle {
         Ok(())
     }
 
-    /// Mark the requested snapshot for an interrupt without changing its order.
-    pub(super) fn interrupt_user_prompts(&self, ids: &[String]) -> anyhow::Result<()> {
+    /// Return whether any selected prompt still needs to interrupt the turn.
+    pub(super) fn interrupt_user_prompts(&self, ids: &[String]) -> anyhow::Result<bool> {
         anyhow::ensure!(
             self.queue_available,
             "session queue unavailable while reconnecting"
         );
         anyhow::ensure!(!ids.is_empty(), "no queued prompts selected");
-        let requested: std::collections::HashSet<_> = ids.iter().collect();
+        let requested: std::collections::HashSet<_> = ids.iter().map(String::as_str).collect();
         anyhow::ensure!(requested.len() == ids.len(), "duplicate queued prompt id");
         let mut queue = self
             .soft_interrupt_queue
             .lock()
             .map_err(|_| anyhow::anyhow!("queue lock poisoned"))?;
-        let found = queue
+        let mut missing = requested.clone();
+        let mut pending = false;
+        for item in queue
             .iter()
-            .filter(|item| {
-                item.source == SoftInterruptSource::User
-                    && !item.mode.is_in_flight()
-                    && item
-                        .client_id
-                        .as_ref()
-                        .is_some_and(|id| requested.contains(id))
-            })
-            .count();
+            .filter(|item| item.source == SoftInterruptSource::User)
+        {
+            if let Some(id) = item.client_id.as_deref()
+                && missing.remove(id)
+            {
+                pending |= !item.mode.is_in_flight();
+            }
+        }
         anyhow::ensure!(
-            found == ids.len(),
+            missing.is_empty() || self.user_prompts_were_delivered(missing)?,
             "one or more queued prompts are no longer available"
         );
+        if !pending {
+            return Ok(false);
+        }
         let previous = queue.clone();
         for item in queue.iter_mut().filter(|item| {
             item.client_id
-                .as_ref()
+                .as_deref()
                 .is_some_and(|id| requested.contains(id))
                 && item.source == SoftInterruptSource::User
+                && !item.mode.is_in_flight()
         }) {
             item.mode = jcode_agent_runtime::QueuedMessageMode::AfterYield;
             item.urgent = true;
@@ -662,7 +677,7 @@ impl SessionControlHandle {
             *queue = previous;
             return Err(error);
         }
-        Ok(())
+        Ok(true)
     }
 
     pub(super) fn take_user_prompt_batch(
