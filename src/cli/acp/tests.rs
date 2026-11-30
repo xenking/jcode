@@ -496,7 +496,14 @@ async fn forked_session_accepts_a_prompt_on_the_requesting_connection() {
     let listener = tokio::net::UnixListener::bind(&socket).expect("bind fake daemon");
     let prompt_rx = spawn_fake_acp_daemon(listener);
 
-    let runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Claude, None, None);
+    let mut runtime = AcpRuntime::new(
+        AcpProfile::Standard,
+        ProviderChoice::Claude,
+        None,
+        None,
+        SessionEnvMode::None,
+    );
+    runtime.socket_path = Some(socket);
     runtime
         .handle_session_fork(JsonRpcMessage {
             id: Some(json!(1)),
