@@ -833,10 +833,21 @@ fn send_action(app: &App, alternate_shortcut: bool) -> SendAction {
     if app.pending_login.is_some() {
         return SendAction::Submit;
     }
-    if !app.is_processing {
+    if app.input.trim().starts_with('/') || app.input.trim().starts_with('!') {
         return SendAction::Submit;
     }
-    if app.input.trim().starts_with('/') || app.input.trim().starts_with('!') {
+    if !alternate_shortcut
+        && ((app.is_remote
+            && (!app.server_queued_prompts.is_empty()
+                || app
+                    .pending_queue_requests
+                    .iter()
+                    .any(|(_, prompt)| prompt.is_some())))
+            || (app.is_processing && !app.queued_messages.is_empty()))
+    {
+        return SendAction::Queue;
+    }
+    if !app.is_processing {
         return SendAction::Submit;
     }
     if alternate_shortcut {

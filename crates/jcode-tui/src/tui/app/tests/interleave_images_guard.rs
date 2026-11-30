@@ -90,6 +90,89 @@ fn remote_image_queue_sends_complete_payload_for_both_enter_shortcuts() {
 }
 
 #[test]
+fn remote_enter_preserves_pending_queue_order_and_alternate_steers() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    for acknowledged in [false, true] {
+        let mut app = create_test_app();
+        app.is_remote = true;
+        app.is_processing = true;
+        app.queue_mode = true;
+        let mut connection = crate::tui::backend::RemoteConnection::dummy();
+        app.set_input_for_test("first");
+        rt.block_on(remote::handle_remote_key(
+            &mut app,
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+            &mut connection,
+        ))
+        .unwrap();
+        if acknowledged {
+            let (_, prompt) = app.pending_queue_requests.remove(0);
+            app.server_queued_prompts.push(prompt.unwrap());
+        }
+        app.queue_mode = false;
+        app.set_input_for_test("second [image 1]");
+        app.pending_images = vec![("image/png".into(), "image".into())];
+        rt.block_on(remote::handle_remote_key(
+            &mut app,
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+            &mut connection,
+        ))
+        .unwrap();
+        let prompt = app
+            .pending_queue_requests
+            .last()
+            .unwrap()
+            .1
+            .as_ref()
+            .unwrap();
+        assert_eq!(prompt.content, "second [image 1]");
+        assert_eq!(prompt.images.len(), 1);
+        assert_eq!(prompt.mode, crate::protocol::QueuedPromptMode::AfterYield);
+        app.queue_mode = true;
+        app.set_input_for_test("explicit steer");
+        rt.block_on(remote::handle_remote_key(
+            &mut app,
+            KeyCode::Enter,
+            KeyModifiers::CONTROL,
+            &mut connection,
+        ))
+        .unwrap();
+        assert_eq!(
+            app.pending_queue_requests
+                .last()
+                .unwrap()
+                .1
+                .as_ref()
+                .unwrap()
+                .mode,
+            crate::protocol::QueuedPromptMode::Steer
+        );
+    }
+}
+
+#[test]
+fn embedded_enter_does_not_interleave_ahead_of_queued_input() {
+    let mut app = create_test_app();
+    app.is_processing = true;
+    app.queue_mode = true;
+    app.set_input_for_test("first");
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    app.queue_mode = false;
+    app.set_input_for_test("second");
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert_eq!(app.queued_messages, ["first", "second"]);
+    assert!(app.interleave_message.is_none());
+    app.queue_mode = true;
+    app.set_input_for_test("explicit steer");
+    app.handle_key(KeyCode::Enter, KeyModifiers::CONTROL)
+        .unwrap();
+    assert_eq!(app.interleave_message.as_deref(), Some("explicit steer"));
+}
+
+#[test]
 fn remote_text_only_queue_still_accepts_both_enter_shortcuts() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();
