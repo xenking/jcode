@@ -9,10 +9,12 @@ fn options() -> Vec<O> {
         O::Switch {
             account: "claude:spare".into(),
             detail: "40% used".into(),
+            target: None,
         },
         O::Switch {
             account: "huggingface".into(),
             detail: String::new(),
+            target: None,
         },
         O::Ack {
             account: "claude:team".into(),
