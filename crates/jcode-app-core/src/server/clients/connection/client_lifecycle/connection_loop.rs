@@ -815,7 +815,7 @@ impl ClientConnection {
                             )
                             .map(|delivered| {
                                 if delivered {
-                                    already_delivered = Some((client_id, content));
+                                    already_delivered = Some((vec![client_id], content));
                                 }
                             });
                         (id, result)
@@ -858,7 +858,12 @@ impl ClientConnection {
                         let result = self
                             .session_control
                             .interrupt_user_prompts(&ids)
-                            .map(|pending| interrupt = pending);
+                            .map(|(pending, delivered)| {
+                                interrupt = pending;
+                                if !delivered.is_empty() {
+                                    already_delivered = Some((delivered, String::new()));
+                                }
+                            });
                         (id, result)
                     }
                     Request::GetQueuedPrompts { id } => {
@@ -959,7 +964,7 @@ impl ClientConnection {
                                 "client_lifecycle: Ack",
                             );
                         }
-                        if let Some((client_id, content)) = already_delivered {
+                        if let Some((client_ids, content)) = already_delivered {
                             send_client_event_best_effort(
                                 &self.client_event_tx,
                                 ServerEvent::SoftInterruptInjected {
@@ -967,7 +972,7 @@ impl ClientConnection {
                                     display_role: None,
                                     point: "already_delivered".into(),
                                     tools_skipped: None,
-                                    client_ids: vec![client_id],
+                                    client_ids,
                                 },
                                 "client_lifecycle: SoftInterruptInjected",
                             );

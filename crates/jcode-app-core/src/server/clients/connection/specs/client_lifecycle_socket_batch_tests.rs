@@ -173,7 +173,9 @@ async fn interrupt_batch(mode: &str) {
         ServerEvent::Error {
             id: 11, message, ..
         } => panic!("committed batch rejected: {message}"),
-        ServerEvent::QueuedPrompts { id: 11, prompts } => prompts.is_empty(),
+        ServerEvent::SoftInterruptInjected {
+            point, client_ids, ..
+        } => point == "already_delivered" && client_ids == &["a", "b"],
         _ => false,
     })
     .await;

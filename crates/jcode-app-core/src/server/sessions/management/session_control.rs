@@ -631,7 +631,10 @@ impl SessionControlHandle {
     }
 
     /// Return whether any selected prompt still needs to interrupt the turn.
-    pub(super) fn interrupt_user_prompts(&self, ids: &[String]) -> anyhow::Result<bool> {
+    pub(super) fn interrupt_user_prompts(
+        &self,
+        ids: &[String],
+    ) -> anyhow::Result<(bool, Vec<String>)> {
         anyhow::ensure!(
             self.queue_available,
             "session queue unavailable while reconnecting"
@@ -656,11 +659,16 @@ impl SessionControlHandle {
             }
         }
         anyhow::ensure!(
-            missing.is_empty() || self.user_prompts_were_delivered(missing)?,
+            missing.is_empty() || self.user_prompts_were_delivered(missing.clone())?,
             "one or more queued prompts are no longer available"
         );
+        let delivered = ids
+            .iter()
+            .filter(|id| missing.contains(id.as_str()))
+            .cloned()
+            .collect();
         if !pending {
-            return Ok(false);
+            return Ok((false, delivered));
         }
         let previous = queue.clone();
         for item in queue.iter_mut().filter(|item| {
@@ -677,7 +685,7 @@ impl SessionControlHandle {
             *queue = previous;
             return Err(error);
         }
-        Ok(true)
+        Ok((true, delivered))
     }
 
     pub(super) fn take_user_prompt_batch(
