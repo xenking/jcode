@@ -768,11 +768,15 @@ async fn daemon_delivers_switched_steer_before_ordered_followups() {
         ),
         (1, 1, 1)
     );
-    let followups = messages[2].join("\n");
-    assert!(
-        followups.contains("later-one\n\nlater-two"),
-        "queue order changed: {followups:?}"
-    );
+    let later: Vec<_> = messages[2]
+        .iter()
+        .filter_map(|message| {
+            ["later-one", "later-two"]
+                .into_iter()
+                .find(|id| message.ends_with(id))
+        })
+        .collect();
+    assert_eq!(later, ["later-one", "later-two"]);
     send(&mut writer, json!({"type":"remove_queued_prompt","id":7,"client_id":"test","prompt_id":"switch-to-steer"})).await;
     until(&mut reader, |event| {
         matches!(

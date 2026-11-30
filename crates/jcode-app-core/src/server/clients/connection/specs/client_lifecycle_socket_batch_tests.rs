@@ -3,17 +3,23 @@ use super::*;
 #[cfg(unix)]
 #[tokio::test]
 async fn interrupt_queued_batch_delivers_one_turn_promptly() {
-    interrupt_batch("after_yield").await;
+    interrupt_batch("after_yield", false).await;
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn interrupt_fifo_batch_delivers_one_turn_promptly() {
-    interrupt_batch("queue").await;
+    interrupt_batch("queue", false).await;
 }
 
 #[cfg(unix)]
-async fn interrupt_batch(mode: &str) {
+#[tokio::test]
+async fn separate_text_then_image_keeps_order_and_receipts_over_socket() {
+    interrupt_batch("after_yield", true).await;
+}
+
+#[cfg(unix)]
+async fn interrupt_batch(mode: &str, text_then_image: bool) {
     use serde_json::json;
     let _lock = crate::storage::lock_test_env();
     let home = IsolatedReloadRecoveryEnv::new();
@@ -91,7 +97,17 @@ async fn interrupt_batch(mode: &str) {
         (3, "a", "first queued", "batch-one"),
         (4, "b", "second queued", "batch-two"),
     ] {
-        send(&mut writer, json!({"type":"queue_prompt","id":id,"client_id":client_id,"content":content,"mode":mode,"active_skill":skill})).await;
+        let mut prompt = json!({"type":"queue_prompt","id":id,"client_id":client_id,"content":content,"mode":mode});
+        if !text_then_image {
+            prompt["active_skill"] = json!(skill);
+        } else if client_id == "b" {
+            prompt["content"] = json!("");
+            prompt["images"] = json!([[
+                "image/png",
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XWZkAAAAASUVORK5CYII="
+            ]]);
+        }
+        send(&mut writer, prompt).await;
         until(
             &mut reader,
             |e| matches!(e, ServerEvent::Ack { id: n } if *n == id),
@@ -137,31 +153,55 @@ async fn interrupt_batch(mode: &str) {
     let messages = provider.messages.lock().unwrap().clone();
     assert_eq!(messages.len(), 2, "{messages:?}");
     let journal = crate::session::Session::load(&session_id).unwrap();
-    assert_eq!(journal.pinned_skill(), Some("batch-two"));
-    let contents: Vec<_> = journal
-        .iter_messages()
-        .map(|message| (message.display_role, format!("{:?}", message.content)))
-        .collect();
-    let first = contents
-        .iter()
-        .position(|(role, text)| {
-            *role == Some(crate::session::StoredDisplayRole::System)
-                && text.contains("First skill instructions")
-        })
-        .unwrap();
-    assert!(
-        contents[first + 1].1.contains("first queued"),
-        "{contents:?}"
-    );
-    assert!(
-        contents[first + 2].0 == Some(crate::session::StoredDisplayRole::System)
-            && contents[first + 2].1.contains("Second skill instructions"),
-        "{contents:?}"
-    );
-    assert!(
-        contents[first + 3].1.contains("second queued"),
-        "{contents:?}"
-    );
+    if text_then_image {
+        let items: Vec<_> = journal
+            .iter_messages()
+            .filter(|m| m.id.starts_with("queued:"))
+            .collect();
+        assert_eq!(
+            items.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            [r#"queued:["a"]"#, r#"queued:["b"]"#]
+        );
+        assert!(items[0].content.iter().any(
+            |b| matches!(b, ContentBlock::Text { text, .. } if text.contains("first queued"))
+        ));
+        assert!(
+            !items[0]
+                .content
+                .iter()
+                .any(|b| matches!(b, ContentBlock::Image { .. }))
+        );
+        assert!(items[1].content.iter().any(
+            |b| matches!(b, ContentBlock::Image { media_type, .. } if media_type == "image/png")
+        ));
+        assert_eq!(provider.images.lock().unwrap()[1].len(), 1);
+    } else {
+        assert_eq!(journal.pinned_skill(), Some("batch-two"));
+        let contents: Vec<_> = journal
+            .iter_messages()
+            .map(|message| (message.display_role, format!("{:?}", message.content)))
+            .collect();
+        let first = contents
+            .iter()
+            .position(|(role, text)| {
+                *role == Some(crate::session::StoredDisplayRole::System)
+                    && text.contains("First skill instructions")
+            })
+            .unwrap();
+        assert!(
+            contents[first + 1].1.contains("first queued"),
+            "{contents:?}"
+        );
+        assert!(
+            contents[first + 2].0 == Some(crate::session::StoredDisplayRole::System)
+                && contents[first + 2].1.contains("Second skill instructions"),
+            "{contents:?}"
+        );
+        assert!(
+            contents[first + 3].1.contains("second queued"),
+            "{contents:?}"
+        );
+    }
     // The second client can click Send all after the first delivery has already
     // been committed. A stale click must acknowledge the snapshot, not retry it.
     send(

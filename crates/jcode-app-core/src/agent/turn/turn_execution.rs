@@ -216,16 +216,19 @@ impl Agent {
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            let has_queued_skills = queued_items
+            let has_item_context = queued_items
                 .iter()
                 .any(|item| item.active_skill.is_some() || !item.attachments.is_empty());
+            // A batch is one model call, not one user submission. Flattening it
+            // moves every image ahead of the text from earlier submissions.
+            let separate_inputs = queued_items.len() > 1 && !continues_turn;
             let session_id = self.session.id().to_string();
             if !crate::recovery_gate::admit_input(
                 &session_id,
                 lease.identity(),
                 queued_client_id.as_deref(),
                 || {
-                    if has_queued_skills {
+                    if has_item_context || separate_inputs {
                         let previous_count = self.session.message_count();
                         let previous_skill = self.active_skill.clone();
                         let previous_pinned_skills = self.session.pinned_skill_names().to_vec();
@@ -236,7 +239,7 @@ impl Agent {
                                         self.set_queued_active_skill(Some(skill)),
                                         "Queued skill no longer installed"
                                     );
-                                } else {
+                                } else if has_item_context {
                                     self.set_queued_active_skill(None);
                                 }
                                 let ids: Vec<String> = item.client_id.into_iter().collect();
