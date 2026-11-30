@@ -503,7 +503,7 @@ async fn forked_session_accepts_a_prompt_on_the_requesting_connection() {
         None,
         SessionEnvMode::None,
     );
-    runtime.socket_path = Some(socket);
+    runtime.socket_path = socket;
     runtime
         .handle_session_fork(JsonRpcMessage {
             id: Some(json!(1)),
