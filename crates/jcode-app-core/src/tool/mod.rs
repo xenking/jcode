@@ -101,8 +101,6 @@ mod mcp_approval;
 mod memory;
 #[path = "assist/name_suggestions.rs"]
 mod name_suggestions;
-#[path = "fs/open.rs"]
-mod open;
 #[path = "ui/panel.rs"]
 mod panel;
 #[path = "fs/patch.rs"]

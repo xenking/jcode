@@ -239,6 +239,9 @@ pub(in super::super) fn handle_pre_control_shortcuts(
     if app.handle_diff_pane_focus_key(code, modifiers) {
         return true;
     }
+    if handle_ctrl_alt_word_navigation(app, code, modifiers) {
+        return true;
+    }
     if modifiers.contains(KeyModifiers::ALT) && handle_alt_key(app, code) {
         return true;
     }

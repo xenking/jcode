@@ -12,7 +12,8 @@ use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use jcode_serverless::gateway::{
-    GatewayStatusSnapshot, HostResources, TurnSnapshot, WorkerSnapshot,
+    ConnectedClientSnapshot, GatewayStatusSnapshot, HostResources, MemoryProfile, TurnSnapshot,
+    VaultTenantSummary, WorkerSnapshot,
 };
 use ratatui::backend::TestBackend;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -46,9 +47,9 @@ impl Panel {
 
     pub fn tabs(self) -> &'static [&'static str] {
         match self {
-            Self::Workers => &["Workers", "Tenants"],
+            Self::Workers => &["Clients", "Workers", "Tenants"],
             Self::Turns => &["Turns", "Latency"],
-            Self::Runtime => &["AWS Host", "Auth Proxy", "Endpoints"],
+            Self::Runtime => &["AWS Host", "Vault", "Auth Proxy", "Endpoints"],
         }
     }
 }
@@ -235,6 +236,8 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
     let now = now_unix_s();
     GatewayStatusSnapshot {
         ok: true,
+        version: "v1.2.2".to_string(),
+        binary_updated_at_unix_s: Some(now.saturating_sub(420)),
         uptime_secs: 14_820,
         proxy_endpoint: "http://127.0.0.1:8787".to_string(),
         storage_root: "/var/lib/jcode-serverless".to_string(),
@@ -244,6 +247,7 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
         auth_rejections: 1,
         total_worker_connections: 19,
         tenants_seen: 4,
+        resumed_on_boot: 0,
         active_workers: vec![
             WorkerSnapshot {
                 tenant_id: "jeremy".to_string(),
@@ -309,22 +313,101 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
             disk_used_gb: 2.4,
             disk_total_gb: 7.7,
             load_1m: 0.08,
+            memory_profile: Some(MemoryProfile {
+                gateway_rss_mb: 48,
+                auth_proxy_rss_mb: 12,
+                caddy_rss_mb: 34,
+                session_data_kb: 128,
+                other_rss_mb: 318,
+            }),
         }),
+        connected_clients: vec![
+            ConnectedClientSnapshot {
+                id: "client-1".to_string(),
+                kind: "tui-client".to_string(),
+                tenant_id: "jeremy".to_string(),
+                session_id: "sess_jcode_main".to_string(),
+                detail: "/tmp/jcode-runtime-1.sock".to_string(),
+            },
+            ConnectedClientSnapshot {
+                id: "worker:sess_jcode_main".to_string(),
+                kind: "exec-worker".to_string(),
+                tenant_id: "jeremy".to_string(),
+                session_id: "sess_jcode_main".to_string(),
+                detail: "/home/jeremy/jcode".to_string(),
+            },
+        ],
+        vault: vec![
+            VaultTenantSummary {
+                tenant_id: "jeremy".to_string(),
+                providers: vec!["anthropic".to_string(), "openai".to_string()],
+            },
+        ],
     }
 }
 
-pub fn fetch_status(gateway_url: &str) -> Result<GatewayStatusSnapshot> {
+pub fn load_admin_token() -> Option<String> {
+    if let Ok(tok) = std::env::var("JCODE_ADMIN_TOKEN")
+        && !tok.trim().is_empty()
+    {
+        return Some(tok.trim().to_string());
+    }
+    let home = std::env::var("HOME").ok()?;
+    let env_path = std::path::PathBuf::from(home).join(".config/jcode/serverless-admin.env");
+    let raw = std::fs::read_to_string(env_path).ok()?;
+    for line in raw.lines() {
+        if let Some(rest) = line.trim().strip_prefix("JCODE_ADMIN_TOKEN=") {
+            let val = rest.trim().trim_matches('"').trim_matches('\'');
+            if !val.is_empty() {
+                return Some(val.to_string());
+            }
+        }
+    }
+    None
+}
+
+pub fn fetch_status(gateway_url: &str, admin_token: Option<&str>) -> Result<GatewayStatusSnapshot> {
+    if gateway_url.starts_with("https://") {
+        let url = format!("{}/v1/admin/status", gateway_url.trim_end_matches('/'));
+        let mut cmd = std::process::Command::new("curl");
+        cmd.args(["-skfS", "--max-time", "2"]);
+        if let Some(tok) = admin_token {
+            cmd.args([
+                "-H",
+                &format!("{}: {tok}", jcode_serverless::gateway::ADMIN_TOKEN_HEADER),
+            ]);
+        }
+        cmd.arg(&url);
+        let out = cmd.output()?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            anyhow::bail!(
+                "{}",
+                if err.is_empty() {
+                    "https request failed".to_string()
+                } else {
+                    err
+                }
+            );
+        }
+        return Ok(serde_json::from_slice(&out.stdout)?);
+    }
+
     let addr = gateway_url
         .strip_prefix("http://")
-        .or_else(|| gateway_url.strip_prefix("https://"))
         .unwrap_or(gateway_url)
         .trim_end_matches('/');
     let mut stream = TcpStream::connect(addr)?;
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-    let req = format!(
-        "GET /v1/admin/status HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
-    );
+    let mut req = format!("GET /v1/admin/status HTTP/1.1\r\nHost: {addr}\r\n");
+    if let Some(tok) = admin_token {
+        req.push_str(&format!(
+            "{}: {tok}\r\n",
+            jcode_serverless::gateway::ADMIN_TOKEN_HEADER
+        ));
+    }
+    req.push_str("Connection: close\r\n\r\n");
     stream.write_all(req.as_bytes())?;
     stream.flush()?;
     let mut raw = String::new();
@@ -385,9 +468,19 @@ fn render_header(frame: &mut Frame, area: Rect, state: &DashboardState) {
     }
     row1.push(s("  ", INK));
     row1.push(s(state.gateway_url.clone(), MUTED));
+    if let Some(snap) = &state.snapshot {
+        if !snap.version.is_empty() {
+            row1.push(s("  ·  ", FAINT));
+            row1.push(bold(snap.version.clone(), ACCENT));
+        }
+        if let Some(updated_at) = snap.binary_updated_at_unix_s {
+            let ago = now_unix_s().saturating_sub(updated_at);
+            row1.push(s(format!(" (updated {} ago)", fmt_uptime(ago)), MUTED));
+        }
+    }
     if !state.demo && state.last_fetch_unix_s > 0 {
         let age = now_unix_s().saturating_sub(state.last_fetch_unix_s);
-        row1.push(s(format!("  ·  live 1s (updated {age}s ago)"), FAINT));
+        row1.push(s(format!("  ·  live 1s ({age}s)"), FAINT));
     }
 
     let mut row2: Spans = Vec::new();
@@ -397,12 +490,20 @@ fn render_header(frame: &mut Frame, area: Rect, state: &DashboardState) {
         } else {
             (((snap.total_turns - snap.failed_turns) * 100) / snap.total_turns) as u8
         };
+        let active_sessions = snap.connected_clients.len().max(snap.active_workers.len());
         row2.push(s("uptime ", MUTED));
         row2.push(bold(fmt_uptime(snap.uptime_secs), INK));
+        row2.push(s("  ·  sessions ", MUTED));
+        row2.push(bold(active_sessions.to_string(), ACCENT));
+        row2.push(s("  ·  clients ", MUTED));
+        row2.push(bold(snap.connected_clients.len().to_string(), GOOD));
         row2.push(s("  ·  workers ", MUTED));
-        row2.push(bold(snap.active_workers.len().to_string(), GOOD));
-        row2.push(s("  ·  active turns ", MUTED));
-        row2.push(bold(snap.active_turns.to_string(), ACCENT));
+        row2.push(bold(snap.active_workers.len().to_string(), ACCENT));
+        row2.push(s("  ·  turns ", MUTED));
+        row2.push(bold(
+            format!("{}/{}", snap.active_turns, snap.total_turns),
+            INK,
+        ));
         row2.push(s("  ·  tenants ", MUTED));
         row2.push(bold(snap.tenants_seen.to_string(), INK));
         row2.push(s("  ·  success ", MUTED));
@@ -434,6 +535,35 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
     };
 
     if tab == 0 {
+        lines.push(fit_line(
+            vec![bold("STATUS  KIND         TENANT       SESSION          TARGET", HEADER)],
+            w,
+        ));
+        if snap.connected_clients.is_empty() {
+            lines.push(fit_line(vec![s("No clients connected.", MUTED)], w));
+        } else {
+            let selected = cursor.min(snap.connected_clients.len().saturating_sub(1));
+            for (idx, client) in snap.connected_clients.iter().enumerate() {
+                let mut row: Spans = Vec::new();
+                row.extend(pill("live ", Tone::Ok));
+                row.push(s(
+                    format!(
+                        " {:<12} {:<12} {:<16} ",
+                        clip_str(&client.kind, 12),
+                        clip_str(&client.tenant_id, 12),
+                        clip_str(&client.session_id, 16)
+                    ),
+                    INK,
+                ));
+                row.push(s(client.detail.clone(), MUTED));
+                let mut line = fit_line(row, w);
+                if focused && idx == selected {
+                    line = line.style(Style::default().bg(SELECTION));
+                }
+                lines.push(line);
+            }
+        }
+    } else if tab == 1 {
         lines.push(fit_line(
             vec![bold("STATUS  TENANT       SESSION          WORKDIR", HEADER)],
             w,
@@ -677,8 +807,71 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
                 MUTED,
             ));
             lines.push(fit_line(disk_row, w));
+
+            if let Some(prof) = &res.memory_profile {
+                lines.push(fit_line(
+                    vec![
+                        s("RAM Profile:  ", MUTED),
+                        s("gateway ", FAINT),
+                        bold(format!("{}MB", prof.gateway_rss_mb), ACCENT),
+                        s(" · auth-proxy ", FAINT),
+                        bold(format!("{}MB", prof.auth_proxy_rss_mb), GOOD),
+                        s(" · caddy ", FAINT),
+                        bold(format!("{}MB", prof.caddy_rss_mb), INK),
+                        s(" · sessions ", FAINT),
+                        bold(format!("{}KB", prof.session_data_kb), INK),
+                        s(" · OS/other ", FAINT),
+                        s(format!("{}MB", prof.other_rss_mb), MUTED),
+                    ],
+                    w,
+                ));
+            }
         }
     } else if tab == 1 {
+        if let Some(snap) = &state.snapshot {
+            let total_keys: usize = snap.vault.iter().map(|v| v.providers.len()).sum();
+            let mut hdr = vec![s("BYOK Vault: ", MUTED)];
+            if snap.vault.is_empty() {
+                hdr.extend(pill("Empty", Tone::Plain));
+            } else {
+                hdr.extend(pill("Active", Tone::Ok));
+            }
+            hdr.push(s(
+                format!(
+                    "  ·  {} tenant(s)  ·  {} provider key(s)",
+                    snap.vault.len(),
+                    total_keys
+                ),
+                MUTED,
+            ));
+            lines.push(fit_line(hdr, w));
+            if snap.vault.is_empty() {
+                lines.push(fit_line(
+                    vec![s("No BYOK credentials imported into AuthProxy yet.", MUTED)],
+                    w,
+                ));
+            } else {
+                lines.push(fit_line(
+                    vec![bold(
+                        "TENANT                               STORED PROVIDERS",
+                        HEADER,
+                    )],
+                    w,
+                ));
+                for entry in snap.vault.iter().take(8) {
+                    lines.push(fit_line(
+                        vec![
+                            s(format!("{:<36} ", clip_str(&entry.tenant_id, 36)), INK),
+                            bold(entry.providers.join(", "), ACCENT),
+                        ],
+                        w,
+                    ));
+                }
+            }
+        } else {
+            lines.push(fit_line(vec![s("Disconnected from gateway.", MUTED)], w));
+        }
+    } else if tab == 2 {
         if let Some(snap) = &state.snapshot {
             lines.push(fit_line(
                 vec![s("Auth Proxy:   ", MUTED), bold(snap.proxy_endpoint.clone(), INK)],
@@ -788,6 +981,7 @@ fn main() -> Result<()> {
     let demo = args.iter().any(|a| a == "--demo");
     let dump_mode = args.iter().any(|a| a == "--dump");
     let gateway_url = value("--gateway").unwrap_or_else(|| "http://127.0.0.1:8788".to_string());
+    let admin_token = value("--admin-token").or_else(load_admin_token);
 
     let state = DashboardState {
         gateway_url: gateway_url.clone(),
@@ -795,7 +989,7 @@ fn main() -> Result<()> {
         snapshot: if demo {
             Some(demo_snapshot())
         } else {
-            fetch_status(&gateway_url).ok()
+            fetch_status(&gateway_url, admin_token.as_deref()).ok()
         },
         aws_host: None,
         last_error: None,
@@ -830,11 +1024,12 @@ fn main() -> Result<()> {
     {
         let shared = Arc::clone(&shared);
         let url = gateway_url.clone();
+        let admin_token = admin_token.clone();
         std::thread::spawn(move || {
             let mut last_aws = Instant::now() - Duration::from_secs(60);
             loop {
                 if !demo {
-                    match fetch_status(&url) {
+                    match fetch_status(&url, admin_token.as_deref()) {
                         Ok(snap) => {
                             let mut s = shared.lock().unwrap();
                             s.snapshot = Some(snap);
