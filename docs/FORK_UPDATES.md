@@ -54,6 +54,9 @@ The `upstream` remote (1jehuang) is untouched. Sync with
 `scripts/xk-upstream-agent.sh`, which runs each fork's published checks before
 synchronizing jcode, Desktop, OpenRig and OpenBot. Each run gives the agent and
 its scripts a private temporary directory and removes it when the run ends.
+On macOS, run `bash scripts/xk-upstream-agent-launchd.sh install` to install
+or refresh the 05:10 LaunchAgent without starting a run. The plist leaves
+`ProcessType` unset because `Background` throttles child builds.
 The launcher and its gate wrapper wait up to 15 minutes for active local
 compilers before starting work (`XK_BUMP_BUILD_WAIT`, in seconds). If the wait
 expires, they report the blocked gate without changing any test timeout. The

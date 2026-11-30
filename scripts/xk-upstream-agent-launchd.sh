@@ -37,7 +37,6 @@ Path(path).write_bytes(plistlib.dumps({
     "WorkingDirectory": home,
     "StartCalendarInterval": {"Hour": 5, "Minute": 10},
     "RunAtLoad": False,
-    "ProcessType": "Background",
     "StandardOutPath": log,
     "StandardErrorPath": log,
     "ExitTimeOut": 30,
