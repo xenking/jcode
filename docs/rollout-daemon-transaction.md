@@ -357,9 +357,14 @@ Neither authorizes rollout. The receipt points to retained evidence for the run.
 
 The rollout reads only the receipt JSON; the `smoke-*` evidence directories
 (logs, JSON, screenshots, about 5 MB each) are for people. The runner builds
-into the same shared Cargo target as the rollout (`CARGO_TARGET_DIR`, default
-`$JCODE_HOME/shared-build/target`), which the disk GC manages. It never keeps
-build output under the receipt directory. A run whose evidence directory holds
+into `CARGO_TARGET_DIR`, defaulting to `$JCODE_HOME/shared-build/target`. For
+scheduled upstream rollouts, the launcher sets the same target for smoke and
+apply to `$JCODE_HOME/shared-build/pairs/<cli-sha>/<desktop-sha>/target`, so
+another pair cannot overwrite the build. Retries reuse the pair's target. The
+normal upstream sync keeps its existing target setting. These targets remain
+subject to build admission and the host's build-litter collector; a cold pair
+can require substantial disk space. The runner never keeps build output under
+the receipt directory. A run whose evidence directory holds
 more than 50 MiB is recorded as `BLOCKED` with a message naming the directory.
 Use `--skip-acceptance-smoke` only in an emergency. A real invocation logs
 the override and both target SHAs. A dry run does not write an override log.

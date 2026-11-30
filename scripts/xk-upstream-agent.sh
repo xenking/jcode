@@ -450,18 +450,20 @@ elif [ -f "$pair" ]; then
       printf '%s %s\n' "$cli" "$desktop" > "$STATE/.pending-pair-$id"
       mv "$STATE/.pending-pair-$id" "$pair"
     fi
+    # Keep both builds on the same pair-specific target without changing sync gates.
+    pair_target="${JCODE_HOME:-$HOME/.jcode}/shared-build/pairs/$cli/$desktop/target"
     status=$(jcode rollout --status || true)
     rollout_id=$(jq -r '.id // empty' <<< "$status" || true)
     if [ -n "$rollout_id" ] && verify_rollout "$cli" "$desktop" "$status"; then
       pair_note='оба SHA уже установлены, daemon ответил'
       rm -f "$pair"
     elif ! probe_git 0 show "$cli:scripts/accept-smoke.py" |
-         /bin/bash "$0" --with-build-slot python3 - --jcode-repo "$ROOT/jcode" --desktop-repo "$ROOT/jcode-desktop" --jcode-sha "$cli" --desktop-sha "$desktop" 2>&1 |
+         env CARGO_TARGET_DIR="$pair_target" /bin/bash "$0" --with-build-slot python3 - --jcode-repo "$ROOT/jcode" --desktop-repo "$ROOT/jcode-desktop" --jcode-sha "$cli" --desktop-sha "$desktop" 2>&1 |
          tail -c 65536 > "$result/pair-smoke.log"; then
       pair_note='приёмочный smoke не прошёл; rollout не запущен'; failed=true
     elif ! pair_origins_match "$cli" "$desktop"; then
       pair_note='origin изменился после smoke; rollout не запущен'; failed=true
-    elif rollout_id=$(jcode rollout --apply-reviewed --jcode-ref "$cli" --desktop-ref "$desktop" | jq -er .id); then
+    elif rollout_id=$(CARGO_TARGET_DIR="$pair_target" jcode rollout --apply-reviewed --jcode-ref "$cli" --desktop-ref "$desktop" | jq -er .id); then
       pair_note="транзакция $rollout_id не подтвердила приёмку"
       while status=$(jcode rollout --status) && [ "$(jq -r .id <<< "$status")" = "$rollout_id" ]; do
         phase=$(jq -r .phase <<< "$status")

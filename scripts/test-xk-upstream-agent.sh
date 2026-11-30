@@ -10,6 +10,7 @@ export XK_FORKS_DIR="$fixture/forks" XK_BUMP_STATE_DIR="$fixture/state"
 export XK_BUMP_LOG_DIR="$fixture/logs" XK_BUMP_WORKTREES="$fixture/wt"
 export XK_BUMP_TIMEOUT=20
 export HOME="$fixture/home" BUMP_TRACE="$fixture/calls"
+export CARGO_TARGET_DIR="$fixture/regular-target" BUMP_REGULAR_TARGET="$fixture/regular-target"
 export BUMP_CALLER_TMP="$fixture/caller-temp" BUMP_SESSION_TMP="$fixture/session-temp"
 export TMPDIR="$BUMP_CALLER_TMP" TMP="$BUMP_CALLER_TMP" TEMP="$BUMP_CALLER_TMP" JCODE_SCRATCH_DIR="$BUMP_CALLER_TMP"
 mkdir -p "$HOME/.local/bin" "$XK_FORKS_DIR" "$fixture/remotes"
@@ -20,8 +21,9 @@ cat > "$HOME/.local/bin/jcode" <<'EOF'
 #!/bin/bash
 if [ "$1" = rollout ]; then
   if [ "${2:-}" = --status ]; then printf '{}\n'; exit 0; fi
-  printf 'rollout:%s\n' "$*" >> "$BUMP_TRACE"; exit 95
+  printf 'rollout:%s\ntarget-apply:%s\n' "$*" "$CARGO_TARGET_DIR" >> "$BUMP_TRACE"; exit 95
 fi
+[[ "$CARGO_TARGET_DIR" = "$BUMP_REGULAR_TARGET" ]] || exit 96
 printf 'jcode:%s:%s\n' "$*" "${JCODE_OPENAI_REASONING_EFFORT:-}" >> "$BUMP_TRACE"
 [[ "$TMPDIR" != "$BUMP_CALLER_TMP" && "$TMPDIR" = "$TMP" && "$TMPDIR" = "$TEMP" &&
    "$TMPDIR" = "$JCODE_SCRATCH_DIR" && -d "$TMPDIR" && ! -e "$TMPDIR/poison" ]] || exit 96
@@ -131,6 +133,7 @@ cat > "$bot/scripts/xk-upstream-sync.sh" <<'EOF'
 #!/bin/bash
 set -euo pipefail
 [[ "$TMPDIR" = "$JCODE_SCRATCH_DIR" && ! -e "$TMPDIR/poison" ]]
+[[ "$CARGO_TARGET_DIR" = "$BUMP_REGULAR_TARGET" ]]
 printf 'openbot-sync\n' >> "$BUMP_TRACE"
 git -C "$1" fetch -q upstream main
 head=$(git -C "$1" rev-parse FETCH_HEAD)
@@ -203,6 +206,7 @@ import os, subprocess, sys
 args = sys.argv[1:]
 with open(os.environ['BUMP_TRACE'], 'a') as trace:
     trace.write('smoke:' + ' '.join(args) + '\n')
+    trace.write('target-smoke:' + os.environ['CARGO_TARGET_DIR'] + '\n')
 assert args == ['--jcode-repo', os.environ['XK_FORKS_DIR'] + '/jcode',
                 '--desktop-repo', os.environ['XK_FORKS_DIR'] + '/jcode-desktop',
                 '--jcode-sha', os.environ['EXPECT_CLI'], '--desktop-sha', os.environ['EXPECT_DESKTOP']]
@@ -230,6 +234,9 @@ grep -q '^smoke:' "$BUMP_TRACE"
 : > "$BUMP_TRACE"
 if /bin/bash "$launcher" --foreground; then exit 1; fi
 [ "$(grep -E '^(smoke:|rollout:)' "$BUMP_TRACE" | cut -d: -f1 | tr '\n' ' ')" = 'smoke rollout ' ]
+expected_target="$HOME/.jcode/shared-build/pairs/$EXPECT_CLI/$EXPECT_DESKTOP/target"
+grep -Fx "target-smoke:$expected_target" "$BUMP_TRACE"
+grep -Fx "target-apply:$expected_target" "$BUMP_TRACE"
 [ -f "$pair" ]
 
 # Pending pairs advance only if each old commit is an ancestor of the verified heads.
@@ -238,6 +245,7 @@ printf '%s %s\n' "$old_cli" "$EXPECT_DESKTOP" > "$pair"
 : > "$BUMP_TRACE"
 if /bin/bash "$launcher" --foreground; then exit 1; fi
 [ "$(cat "$pair")" = "$EXPECT_CLI $EXPECT_DESKTOP" ]
+
 grep -q '^smoke:' "$BUMP_TRACE"
 unrelated=$(git -C "$cli_repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit-tree "$(git -C "$cli_repo" rev-parse HEAD^{tree})" -m unrelated)
 printf '%s %s\n' "$unrelated" "$EXPECT_DESKTOP" > "$pair"
@@ -253,5 +261,25 @@ printf '%s %s\n' "$EXPECT_CLI" "$EXPECT_DESKTOP" > "$pair"
 if BUMP_SMOKE_MOVE="$next" /bin/bash "$launcher" --foreground; then exit 1; fi
 grep -q '^smoke:' "$BUMP_TRACE"
 ! grep -q '^rollout:' "$BUMP_TRACE"
+[ "$(cat "$pair")" = "$EXPECT_CLI $EXPECT_DESKTOP" ]
+# Retrying the advanced CLI and then an advanced Desktop uses distinct targets.
+export EXPECT_CLI=$next
+printf '%s %s\n' "$EXPECT_CLI" "$EXPECT_DESKTOP" > "$pair"
+: > "$BUMP_TRACE"
+if /bin/bash "$launcher" --foreground; then exit 1; fi
+cli_target="$HOME/.jcode/shared-build/pairs/$EXPECT_CLI/$EXPECT_DESKTOP/target"
+[ "$cli_target" != "$expected_target" ]
+grep -Fx "target-smoke:$cli_target" "$BUMP_TRACE"
+grep -Fx "target-apply:$cli_target" "$BUMP_TRACE"
+[ "$(cat "$pair")" = "$EXPECT_CLI $EXPECT_DESKTOP" ]
+git -C "$desktop_repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm next
+git -C "$desktop_repo" push -q origin HEAD:main
+export EXPECT_DESKTOP=$(git -C "$desktop_repo" rev-parse HEAD)
+: > "$BUMP_TRACE"
+if /bin/bash "$launcher" --foreground; then exit 1; fi
+desktop_target="$HOME/.jcode/shared-build/pairs/$EXPECT_CLI/$EXPECT_DESKTOP/target"
+[ "$desktop_target" != "$cli_target" ]
+grep -Fx "target-smoke:$desktop_target" "$BUMP_TRACE"
+grep -Fx "target-apply:$desktop_target" "$BUMP_TRACE"
 [ "$(cat "$pair")" = "$EXPECT_CLI $EXPECT_DESKTOP" ]
 printf 'PASS: four-fork preflight, private per-run TMPDIR and cleanup, no-ship pushes without deployment, bounded build admission, lock recovery and wall-clock timeout\n'
