@@ -220,7 +220,7 @@ pub use jcode_harness_api::{
 };
 pub use jcode_harness_api::{
     ROUTING_CAPABILITY, RoutingAccountView, RoutingApiKeyView, RoutingBudgetView,
-    RoutingGateChoice, RoutingGateOption, RoutingIntentAction, RoutingKeyView, RoutingView,
-    RoutingWindowView,
+    RoutingGateChoice, RoutingGateLimit, RoutingGateOption, RoutingGateTarget, RoutingGateWait,
+    RoutingIntentAction, RoutingKeyView, RoutingView, RoutingWindowView,
 };
 pub use jcode_harness_api::{SIDE_QUESTIONS_CAPABILITY, SideQuestionTopic};

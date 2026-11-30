@@ -285,6 +285,14 @@ per routed account, preferring the current model where supported. It checks the
 model catalog, account and budget scope, and estimated prompt fit again on
 selection. A stale choice reopens the gate if options remain.
 
+The gate event can carry a typed `limit` and a switch option can carry a typed
+`target`. Older clients can still render `reason` and `detail`. A successful
+gate-answer RPC only confirms delivery. After accepting Wait, the daemon emits
+an update with the same gate ID and `wait: {resets_at, recheck_at}` in Unix
+seconds. The next check is up to 12 hours away and includes five seconds of
+slack after a nearer reset. Repeating Wait keeps the deadline. Cancel remains
+available until `routing_gate_closed`.
+
 ## 6. Pace-based selection
 
 Every pool whose unused room is lost at its reset (a subscription window, a

@@ -6,16 +6,57 @@
 
 use serde::{Deserialize, Serialize};
 
+/// The account and model held at the gate. Meter details are absent when no
+/// measured limit is attributable to the account.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RoutingGateLimit {
+    pub account: String,
+    pub model: String,
+    pub provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threshold_percent: Option<f64>,
+}
+
+/// The daemon accepted Wait for this gate. Times are Unix seconds. The next
+/// policy check may be earlier or later than the provider's stated reset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoutingGateWait {
+    pub resets_at: i64,
+    pub recheck_at: i64,
+}
+
+/// The offered model route. Its credential is the option's `account`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoutingGateTarget {
+    pub model: String,
+    pub provider: String,
+    pub paid: bool,
+}
+
 /// One way out of a routing gate.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RoutingGateOption {
     /// Move to the offered route on `account`. `detail` can name a different
     /// model/provider and must be shown before the user chooses.
-    Switch { account: String, detail: String },
+    Switch {
+        account: String,
+        detail: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<RoutingGateTarget>,
+    },
     /// Compact on the current account while its cache is warm, then move to
     /// `account` with the smaller context.
-    CompactSwitch { account: String, detail: String },
+    CompactSwitch {
+        account: String,
+        detail: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<RoutingGateTarget>,
+    },
     /// Redeem a reset grant on `account` (the current one) and stay there.
     /// `expires_at` is when the grant lapses (unix seconds).
     RedeemReset { account: String, expires_at: i64 },

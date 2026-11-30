@@ -16,8 +16,8 @@ pub use economics::{
     Balance, CacheContext, CacheFactors, Grant, Redemption, SWEEP_BEFORE_EXPIRY_SECS, Seam,
 };
 pub use engine::{
-    AccountState, Availability, Decision, GateOption, GateSwitch, Intents, PaidIntent, Reading,
-    Request, Role, Snapshot, Timed, decide, gate_switch, sweep,
+    AccountState, Availability, Decision, GateLimitReading, GateOption, GateSwitch, Intents,
+    PaidIntent, Reading, Request, Role, Snapshot, Timed, decide, gate_switch, sweep,
 };
 pub use policy::{
     Account, AccountId, Budget, Egress, ModelGlob, Policy, PolicyError, Priority, Scope, UNRANKED,

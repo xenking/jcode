@@ -140,6 +140,12 @@ pub enum GateOption {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct GateLimitReading {
+    pub window: Window,
+    pub percent: Option<(f64, f64)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum Decision {
     Use {
         account: AccountId,
@@ -166,6 +172,7 @@ pub enum Decision {
         account: Option<AccountId>,
         reason: String,
         options: Vec<GateOption>,
+        limit_reading: Option<GateLimitReading>,
     },
     Block {
         reason: String,
@@ -185,6 +192,7 @@ struct Standing<'p> {
     hard: Vec<String>,
     /// The strictest action among the limits it reached, with their reasons.
     spent: Option<(OnLimit, Vec<String>)>,
+    limit_reading: Option<GateLimitReading>,
     warnings: Vec<String>,
     /// Highest relevant percent reading, for balancing within a priority.
     load: Option<f64>,
@@ -551,6 +559,7 @@ fn gate(
         account: current_id.cloned(),
         reason,
         options,
+        limit_reading: current.and_then(|standing| standing.limit_reading.clone()),
     }
 }
 
@@ -721,6 +730,17 @@ fn stand<'p>(
     .min();
 
     let mut hits: Vec<(OnLimit, String)> = Vec::new();
+    let mut reported_limit = None;
+    let mut note_limit = |action, window, unit, used: f64, threshold: f64| {
+        if reported_limit
+            .as_ref()
+            .is_none_or(|(selected, _)| action > *selected)
+        {
+            let percent = (unit == Unit::Percent && used.is_finite() && threshold.is_finite())
+                .then_some((used, threshold));
+            reported_limit = Some((action, GateLimitReading { window, percent }));
+        }
+    };
     // The percent windows at their wall. A reset grant can only clear these.
     let mut walls: Vec<Window> = Vec::new();
     let mut clearable = true;
@@ -760,6 +780,19 @@ fn stand<'p>(
                 continue;
             }
             note_reset(reading);
+            if let Some(threshold) = if reading.unit == Unit::Percent {
+                Some(ceiling)
+            } else {
+                reading.limit
+            } {
+                note_limit(
+                    account.on_limit,
+                    reading.window,
+                    reading.unit,
+                    reading.used,
+                    threshold,
+                );
+            }
             if reading.unit == Unit::Percent {
                 walls.push(reading.window);
             } else {
@@ -809,11 +842,17 @@ fn stand<'p>(
             if budget.action != BudgetAction::Audit {
                 clearable = false;
             }
-            match budget.action {
-                BudgetAction::Audit => warnings.push(line),
-                BudgetAction::Switch => hits.push((OnLimit::Switch.max(account.on_limit), line)),
-                BudgetAction::Ask => hits.push((OnLimit::Ask.max(account.on_limit), line)),
-                BudgetAction::Block => hits.push((OnLimit::Block, line)),
+            let action = match budget.action {
+                BudgetAction::Audit => None,
+                BudgetAction::Switch => Some(OnLimit::Switch.max(account.on_limit)),
+                BudgetAction::Ask => Some(OnLimit::Ask.max(account.on_limit)),
+                BudgetAction::Block => Some(OnLimit::Block),
+            };
+            if let Some(action) = action {
+                note_limit(action, budget.window, budget.unit, used, limit);
+                hits.push((action, line));
+            } else {
+                warnings.push(line);
             }
         } else if budget.warn.is_some_and(|warn| used >= warn) {
             warnings.push(line);
@@ -848,6 +887,13 @@ fn stand<'p>(
         }) {
             let reason = format!("{} {} {}", account.id, r.window, amount(r.unit, r.used));
             if hits.is_empty() {
+                if let Some(threshold) = if r.unit == Unit::Percent {
+                    Some(HARD_LIMIT_PCT)
+                } else {
+                    r.limit
+                } {
+                    note_limit(account.on_limit, r.window, r.unit, r.used, threshold);
+                }
                 hits.push((account.on_limit, reason.clone()));
             }
             hard.push(reason);
@@ -887,12 +933,16 @@ fn stand<'p>(
         1.0
     };
 
+    let limit_reading = spent
+        .as_ref()
+        .and_then(|_| reported_limit.map(|(_, reading)| reading));
     Standing {
         account,
         index,
         ready,
         hard,
         spent,
+        limit_reading,
         warnings,
         load,
         resets_at,

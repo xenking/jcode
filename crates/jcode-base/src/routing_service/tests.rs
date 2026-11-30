@@ -276,9 +276,9 @@ async fn gate_rechecks_a_catalog_target_and_switches_only_to_the_chosen_route() 
     let switches = options
         .iter()
         .filter_map(|option| match option {
-            RoutingGateOption::Switch { account, detail } => {
-                Some((account.as_str(), detail.as_str()))
-            }
+            RoutingGateOption::Switch {
+                account, detail, ..
+            } => Some((account.as_str(), detail.as_str())),
             _ => None,
         })
         .collect::<Vec<_>>();

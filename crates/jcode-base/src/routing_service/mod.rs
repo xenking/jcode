@@ -30,7 +30,9 @@ use jcode_routing_policy::{
 };
 pub use jcode_routing_policy::{CacheContext, CacheFactors, Seam};
 
-use crate::protocol::{RoutingGateChoice, RoutingGateOption, ServerEvent};
+use crate::protocol::{
+    RoutingGateChoice, RoutingGateLimit, RoutingGateOption, RoutingGateTarget, ServerEvent,
+};
 use crate::usage::ResetMode;
 
 pub use env::{DaemonEnv, RoutingEnv};
@@ -95,6 +97,7 @@ pub struct GateRequest {
     pub reason: String,
     pub options: Vec<GateOption>,
     account: Option<AccountId>,
+    limit: Option<RoutingGateLimit>,
     routes: Vec<gate_routes::OfferedRoute>,
 }
 
@@ -430,10 +433,23 @@ impl RoutingService {
                 account,
                 reason,
                 options,
+                limit_reading,
             } => Plan::Gate(GateRequest {
                 reason: reason.clone(),
                 options: options.clone(),
                 account: account.clone(),
+                limit: account.as_ref().map(|account| {
+                    let reading = limit_reading.as_ref();
+                    let percent = reading.and_then(|reading| reading.percent);
+                    RoutingGateLimit {
+                        account: account.to_string(),
+                        model: input.model.clone(),
+                        provider: account.provider().into(),
+                        window: reading.map(|reading| reading.window.to_string()),
+                        used_percent: percent.map(|(used, _)| used),
+                        threshold_percent: percent.map(|(_, threshold)| threshold),
+                    }
+                }),
                 routes: Vec::new(),
             }),
             Decision::Block { reason } => Plan::Block {
@@ -888,15 +904,27 @@ fn role_label(role: Role) -> &'static str {
     }
 }
 
-fn wire_option(option: &GateOption) -> RoutingGateOption {
+fn wire_option(option: &GateOption, targets: &[OfferedRoute]) -> RoutingGateOption {
+    let target = |id: &AccountId| {
+        targets
+            .iter()
+            .find(|offered| &offered.route.account == id)
+            .map(|offered| RoutingGateTarget {
+                model: offered.route.selection.model.clone(),
+                provider: offered.route.selection.provider_label.clone(),
+                paid: offered.paid(),
+            })
+    };
     match option {
         GateOption::Switch { account, detail } => RoutingGateOption::Switch {
             account: account.to_string(),
             detail: detail.clone(),
+            target: target(account),
         },
         GateOption::CompactSwitch { account, detail } => RoutingGateOption::CompactSwitch {
             account: account.to_string(),
             detail: detail.clone(),
+            target: target(account),
         },
         GateOption::RedeemReset {
             account,

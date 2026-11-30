@@ -18,6 +18,8 @@ impl JcodeClient {
     /// For a switch, display the option's `detail` (including model, provider
     /// and any paid spend) and send its `account` unchanged. Success confirms
     /// delivery, not route application. A stale route can open a new gate.
+    /// A `RoutingGate` update with the same `gate_id` and `wait` set confirms
+    /// that the daemon accepted Wait and gives its next recheck time.
     pub fn answer_routing_gate(
         &self,
         session_id: &str,

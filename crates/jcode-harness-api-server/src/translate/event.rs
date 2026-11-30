@@ -374,16 +374,20 @@ impl BridgeState {
                 warnings: serde_json::from_value(event["warnings"].clone()).unwrap_or_default(),
                 pending: event["pending"].as_str().map(str::to_string),
             })],
-            "routing_gate" => match serde_json::from_value(event["options"].clone()) {
-                Ok(options) => vec![ServerFrame::event(ApiEvent::RoutingGate {
+            "routing_gate" => match (|| {
+                Ok::<_, serde_json::Error>(ApiEvent::RoutingGate {
                     session_id: self.event_session_id(),
                     gate_id: event["gate_id"].as_str().unwrap_or("").to_string(),
                     reason: event["reason"].as_str().unwrap_or("").to_string(),
-                    options,
-                })],
+                    options: serde_json::from_value(event["options"].clone())?,
+                    limit: serde_json::from_value(event["limit"].clone())?,
+                    wait: serde_json::from_value(event["wait"].clone())?,
+                })
+            })() {
+                Ok(gate) => vec![ServerFrame::event(gate)],
                 Err(error) => Self::invalid_daemon_event(
                     None,
-                    format!("invalid daemon routing gate options: {error}"),
+                    format!("invalid daemon routing gate: {error}"),
                 ),
             },
             "routing_gate_closed" => vec![ServerFrame::event(ApiEvent::RoutingGateClosed {

@@ -393,6 +393,7 @@ fn evicted_api_keys_supply_no_same_model_recovery_options() {
             account: Some(b),
             reason: "every account is unavailable".into(),
             options: Vec::new(),
+            limit_reading: None,
         },
     );
 }

@@ -144,6 +144,122 @@ fn a_gate_is_held_answered_over_the_socket_and_redecided() {
 }
 
 #[test]
+fn gate_confirms_wait_with_the_same_id_and_the_next_check() {
+    let rig = boot(Setup::mode("auto").ask(), |fx| fx.used("key-main", 99));
+    let mut client = rig.daemon.session();
+    client.send(json!({"type": "message", "id": 2, "content": "held while waiting"}));
+    let gate = client.until(|event| event["type"] == "routing_gate");
+    let reset = gate["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["kind"] == "wait_until")
+        .unwrap()["resets_at"]
+        .clone();
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    client.send(json!({"type": "routing_gate_answer", "id": 3, "gate_id": gate["gate_id"], "choice": {"kind": "wait"}}));
+    assert_eq!(
+        gate["limit"],
+        json!({"account": "opencode-go", "model": "kimi-k2.5", "provider": "opencode-go", "window": "5h", "used_percent": 99.0, "threshold_percent": 95.0})
+    );
+    let switch = gate["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["kind"] == "switch")
+        .unwrap();
+    assert_eq!(
+        switch["target"],
+        json!({"model": "kimi-k2.5", "provider": "OpenCode Go", "paid": false})
+    );
+    assert!(gate.get("wait").is_none());
+    let waiting = client
+        .until(|event| event["type"] == "routing_gate" && event["gate_id"] == gate["gate_id"]);
+    let after = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    assert_eq!(waiting["wait"]["resets_at"], reset);
+    assert_eq!(waiting["options"], gate["options"]);
+    let recheck = waiting["wait"]["recheck_at"].as_u64().unwrap();
+    assert!((before + 12 * 3600..=after + 12 * 3600).contains(&recheck));
+    assert!(rig.fx.seen().is_empty());
+    client.send(json!({"type": "routing_gate_answer", "id": 4, "gate_id": waiting["gate_id"], "choice": {"kind": "cancel"}}));
+    client.until(|event| {
+        event["type"] == "routing_gate_closed" && event["gate_id"] == gate["gate_id"]
+    });
+    let error = client.until(|event| event["type"] == "error" && event["id"] == 2);
+    assert!(error["message"].as_str().unwrap().contains("cancelled"));
+    assert!(rig.fx.seen().is_empty());
+}
+
+#[test]
+fn sdk_confirms_wait_and_cancels_the_same_gate() {
+    use jcode_sdk::{ApiEvent, RoutingGateChoice, RoutingGateOption};
+    use std::time::{Duration, Instant};
+
+    let rig = boot(Setup::mode("auto").ask(), |fx| fx.used("key-main", 99));
+    let (_bridge, sdk) = rig.daemon.connect_sdk();
+    let session = sdk
+        .create_session(Some(rig.daemon.root().display().to_string()))
+        .unwrap();
+    let events = sdk.events(Some(&session.session_id));
+    let next = |matches: &dyn Fn(&ApiEvent) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let event = events
+                .next_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("expected SDK event before deadline");
+            if matches(&event) {
+                break event;
+            }
+        }
+    };
+    sdk.send_message(&session.session_id, "held while waiting", Vec::new(), None)
+        .unwrap();
+    let ApiEvent::RoutingGate {
+        gate_id,
+        limit,
+        options,
+        wait: None,
+        ..
+    } = next(&|e| matches!(e, ApiEvent::RoutingGate { .. }))
+    else {
+        panic!("expected the initial routing gate");
+    };
+    assert_eq!(limit.unwrap().used_percent, Some(99.0));
+    let resets_at = options
+        .iter()
+        .find_map(|option| match option {
+            RoutingGateOption::WaitUntil { resets_at } => Some(*resets_at),
+            _ => None,
+        })
+        .unwrap();
+    sdk.answer_routing_gate(&session.session_id, &gate_id, RoutingGateChoice::Wait)
+        .unwrap();
+    let ApiEvent::RoutingGate {
+        gate_id: waiting_id,
+        wait: Some(wait),
+        ..
+    } = next(&|e| matches!(e, ApiEvent::RoutingGate { .. }))
+    else {
+        panic!("expected confirmation of Wait");
+    };
+    assert_eq!(gate_id, waiting_id);
+    assert_eq!(resets_at, wait.resets_at);
+    assert!(wait.recheck_at < wait.resets_at);
+    sdk.answer_routing_gate(&session.session_id, &gate_id, RoutingGateChoice::Cancel)
+        .unwrap();
+    next(
+        &|e| matches!(e, ApiEvent::RoutingGateClosed { gate_id: closed, .. } if closed == &gate_id),
+    );
+    assert!(rig.fx.seen().is_empty());
+}
+
+#[test]
 fn gate_runs_the_same_turn_on_a_different_catalog_model_only_after_consent() {
     let alternate = "deepseek-v4-flash";
     let rig = boot(Setup::mode("auto").second_only(alternate), |fx| {

@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 const CONFIG: &str = r#"
@@ -83,6 +83,15 @@ pub struct Client {
     pub events: Vec<Value>,
 }
 
+pub struct ApiBridge(Child);
+
+impl Drop for ApiBridge {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 impl Client {
     fn connect(path: &Path) -> Self {
         let stream = UnixStream::connect(path).unwrap();
@@ -103,7 +112,13 @@ impl Client {
 
     /// Reads events until `matches` accepts one, and returns it.
     pub fn until(&mut self, matches: impl Fn(&Value) -> bool) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(30);
         loop {
+            assert!(
+                Instant::now() < deadline,
+                "deadline before expected event; saw {:?}",
+                self.events
+            );
             let mut line = String::new();
             let read = self.reader.read_line(&mut line);
             assert!(
@@ -210,9 +225,9 @@ impl Daemon {
         }
     }
 
-    /// Runs the CLI against this daemon.
-    pub fn cli(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_jcode"))
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_jcode"));
+        command
             .args([
                 "--no-update",
                 "--no-selfdev",
@@ -224,9 +239,37 @@ impl Daemon {
             .args(args)
             .env_clear()
             .envs(self.env.iter().map(|(name, value)| (*name, value)))
-            .current_dir(self.root.path())
-            .output()
-            .unwrap()
+            .current_dir(self.root.path());
+        command
+    }
+
+    /// Runs the CLI against this daemon.
+    pub fn cli(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    pub fn connect_sdk(&self) -> (ApiBridge, jcode_sdk::JcodeClient) {
+        let path = self.socket.with_file_name("api.sock");
+        let bridge = ApiBridge(
+            self.command(&["api-bridge", "--api-socket"])
+                .arg(&path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while UnixStream::connect(&path).is_err() {
+            assert!(Instant::now() < deadline, "API bridge did not listen");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let sdk = jcode_sdk::JcodeClient::connect(jcode_sdk::ConnectOptions {
+            socket_path: Some(path),
+            ensure_runtime: false,
+            ..Default::default()
+        })
+        .unwrap();
+        (bridge, sdk)
     }
 
     pub fn start(&self) {

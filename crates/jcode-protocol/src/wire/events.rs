@@ -1371,6 +1371,10 @@ pub enum ServerEvent {
         gate_id: String,
         reason: String,
         options: Vec<RoutingGateOption>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<crate::RoutingGateLimit>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wait: Option<crate::RoutingGateWait>,
     },
 
     /// A gate was answered or abandoned. Clients close the matching view.

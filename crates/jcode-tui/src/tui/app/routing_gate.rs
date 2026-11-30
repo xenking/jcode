@@ -118,6 +118,7 @@ pub(crate) fn routing_gate_view_for_tests() -> crate::tui::InlineViewState {
             RoutingGateOption::Switch {
                 account: "claude:spare".into(),
                 detail: "40% used".into(),
+                target: None,
             },
             RoutingGateOption::WaitUntil {
                 resets_at: 1_900_000_000,

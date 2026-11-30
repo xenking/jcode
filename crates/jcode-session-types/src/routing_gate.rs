@@ -107,16 +107,24 @@ impl RoutingGateModel {
 /// One row's text, such as `Switch to claude:spare · 40% used`.
 pub fn option_text(option: &RoutingGateOption) -> String {
     match option {
-        RoutingGateOption::Switch { account, detail } if detail.trim().is_empty() => {
+        RoutingGateOption::Switch {
+            account, detail, ..
+        } if detail.trim().is_empty() => {
             format!("Switch to {account}")
         }
-        RoutingGateOption::Switch { account, detail } => {
+        RoutingGateOption::Switch {
+            account, detail, ..
+        } => {
             format!("Switch to {account} · {}", detail.trim())
         }
-        RoutingGateOption::CompactSwitch { account, detail } if detail.trim().is_empty() => {
+        RoutingGateOption::CompactSwitch {
+            account, detail, ..
+        } if detail.trim().is_empty() => {
             format!("Compact, then switch to {account}")
         }
-        RoutingGateOption::CompactSwitch { account, detail } => {
+        RoutingGateOption::CompactSwitch {
+            account, detail, ..
+        } => {
             format!("Compact, then switch to {account} · {}", detail.trim())
         }
         RoutingGateOption::RedeemReset {
@@ -164,10 +172,12 @@ mod tests {
             O::Switch {
                 account: "claude:spare".into(),
                 detail: "40% used".into(),
+                target: None,
             },
             O::Switch {
                 account: "huggingface".into(),
                 detail: String::new(),
+                target: None,
             },
             O::Ack {
                 account: "claude:team".into(),

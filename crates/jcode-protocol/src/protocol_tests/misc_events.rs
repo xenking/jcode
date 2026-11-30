@@ -834,19 +834,36 @@ fn routing_gate_events_and_answers_roundtrip() -> Result<()> {
             RoutingGateOption::Switch {
                 account: "openai:fox".into(),
                 detail: "priority 2".into(),
+                target: None,
             },
-            RoutingGateOption::WaitUntil { resets_at: 1_700_000_000 },
-            RoutingGateOption::Ack { account: "claude:team".into() },
+            RoutingGateOption::WaitUntil {
+                resets_at: 1_700_000_000,
+            },
+            RoutingGateOption::Ack {
+                account: "claude:team".into(),
+            },
         ],
+        limit: None,
+        wait: Some(RoutingGateWait {
+            resets_at: 1_700_000_000,
+            recheck_at: 1_700_000_005,
+        }),
     };
     let json = encode_event(&gate);
     assert!(json.contains("\"type\":\"routing_gate\""));
     assert!(json.contains("\"kind\":\"wait_until\""));
-    let ServerEvent::RoutingGate { gate_id, options, .. } = parse_event_json(json.trim())? else {
+    let ServerEvent::RoutingGate {
+        gate_id,
+        options,
+        wait,
+        ..
+    } = parse_event_json(json.trim())?
+    else {
         return Err(anyhow!("expected RoutingGate"));
     };
     assert_eq!(gate_id, "gate-1");
     assert_eq!(options.len(), 3);
+    assert_eq!(wait.unwrap().recheck_at, 1_700_000_005);
 
     let decision = ServerEvent::RoutingDecision {
         account: "claude:team".into(),
@@ -855,19 +872,28 @@ fn routing_gate_events_and_answers_roundtrip() -> Result<()> {
         pending: None,
     };
     let json = encode_event(&decision);
-    assert!(!json.contains("warnings") && !json.contains("pending"), "empty extras stay off the wire: {json}");
+    assert!(
+        !json.contains("warnings") && !json.contains("pending"),
+        "empty extras stay off the wire: {json}"
+    );
     assert!(matches!(
         parse_event_json(json.trim())?,
         ServerEvent::RoutingDecision { pending: None, .. }
     ));
 
     for choice in [
-        RoutingGateChoice::Switch { account: "openai:fox".into() },
+        RoutingGateChoice::Switch {
+            account: "openai:fox".into(),
+        },
         RoutingGateChoice::Wait,
         RoutingGateChoice::Ack { minutes: 30 },
         RoutingGateChoice::Cancel,
     ] {
-        let req = Request::RoutingGateAnswer { id: 3, gate_id: "gate-1".into(), choice: choice.clone() };
+        let req = Request::RoutingGateAnswer {
+            id: 3,
+            gate_id: "gate-1".into(),
+            choice: choice.clone(),
+        };
         let json = serde_json::to_string(&req)?;
         let decoded = parse_request_json(&json)?;
         assert_eq!(decoded.id(), 3);
@@ -883,16 +909,29 @@ fn routing_gate_events_and_answers_roundtrip() -> Result<()> {
 fn routing_intent_request_roundtrips_every_action() -> Result<()> {
     let actions = vec![
         RoutingIntentAction::Status,
-        RoutingIntentAction::Pin { account: Some("claude:team".into()) },
+        RoutingIntentAction::Pin {
+            account: Some("claude:team".into()),
+        },
         RoutingIntentAction::Pin { account: None },
-        RoutingIntentAction::Switch { account: Some("openai:fox".into()) },
-        RoutingIntentAction::Hold { account: Some("claude:team".into()), minutes: Some(90) },
-        RoutingIntentAction::Ack { account: "claude:team".into(), minutes: None },
+        RoutingIntentAction::Switch {
+            account: Some("openai:fox".into()),
+        },
+        RoutingIntentAction::Hold {
+            account: Some("claude:team".into()),
+            minutes: Some(90),
+        },
+        RoutingIntentAction::Ack {
+            account: "claude:team".into(),
+            minutes: None,
+        },
         RoutingIntentAction::Paid { mode: "2h".into() },
         RoutingIntentAction::Unstick,
     ];
     for action in actions {
-        let json = serde_json::to_string(&Request::RoutingIntent { id: 8, action: action.clone() })?;
+        let json = serde_json::to_string(&Request::RoutingIntent {
+            id: 8,
+            action: action.clone(),
+        })?;
         assert!(json.contains("\"type\":\"routing_intent\""));
         let Request::RoutingIntent { id, action: back } = parse_request_json(&json)? else {
             return Err(anyhow!("expected RoutingIntent"));
@@ -901,10 +940,15 @@ fn routing_intent_request_roundtrips_every_action() -> Result<()> {
         assert_eq!(back, action);
     }
     // Hand-written clients may leave the optional fields out.
-    let decoded = parse_request_json(r#"{"type":"routing_intent","id":1,"action":{"action":"hold","account":"a"}}"#)?;
+    let decoded = parse_request_json(
+        r#"{"type":"routing_intent","id":1,"action":{"action":"hold","account":"a"}}"#,
+    )?;
     assert!(matches!(
         decoded,
-        Request::RoutingIntent { action: RoutingIntentAction::Hold { minutes: None, .. }, .. }
+        Request::RoutingIntent {
+            action: RoutingIntentAction::Hold { minutes: None, .. },
+            ..
+        }
     ));
     Ok(())
 }

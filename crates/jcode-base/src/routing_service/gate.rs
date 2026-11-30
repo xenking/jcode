@@ -10,7 +10,7 @@ use jcode_routing_policy::{AccountId, GateOption};
 use tokio::sync::mpsc;
 
 use super::{GateRequest, GateRoute, RoutingService, TurnInput, lock, wire_option};
-use crate::protocol::{RoutingGateChoice, ServerEvent};
+use crate::protocol::{RoutingGateChoice, RoutingGateWait, ServerEvent};
 
 /// A gate nobody answers fails the turn after this long.
 const GATE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -131,13 +131,22 @@ impl RoutingService {
         sink: &dyn GateSink,
     ) -> Result<Answer, String> {
         let (registered, mut answers) = self.gates.register(input.session_id.clone(), sink);
-        sink.send(ServerEvent::RoutingGate {
-            gate_id: registered.gate_id.clone(),
-            reason: request.reason.clone(),
-            options: request.options.iter().map(wire_option).collect(),
-        });
+        let send_gate = |wait| {
+            sink.send(ServerEvent::RoutingGate {
+                gate_id: registered.gate_id.clone(),
+                reason: request.reason.clone(),
+                options: request
+                    .options
+                    .iter()
+                    .map(|option| wire_option(option, &request.routes))
+                    .collect(),
+                limit: request.limit.clone(),
+                wait,
+            })
+        };
+        send_gate(None);
         let mut deadline = tokio::time::Instant::now() + GATE_TIMEOUT;
-        let mut waiting = false;
+        let mut waiting = None;
         loop {
             tokio::select! {
                 answer = answers.recv() => {
@@ -154,9 +163,13 @@ impl RoutingService {
                         Applied::Cancelled => return Err("turn cancelled at the routing gate".into()),
                         Applied::Ignored => {}
                         Applied::Waiting { until_unix } => {
-                            let secs = (until_unix - self.env.now() + WAIT_SLACK_SECS).clamp(0, MAX_WAIT_SECS);
-                            deadline = tokio::time::Instant::now() + Duration::from_secs(secs as u64);
-                            waiting = true;
+                            let wait = *waiting.get_or_insert_with(|| {
+                                let now = self.env.now();
+                                let secs = until_unix.saturating_add(WAIT_SLACK_SECS).saturating_sub(now).clamp(0, MAX_WAIT_SECS);
+                                deadline = tokio::time::Instant::now() + Duration::from_secs(secs as u64);
+                                RoutingGateWait { resets_at: until_unix, recheck_at: now.saturating_add(secs) }
+                            });
+                            send_gate(Some(wait));
                         }
                     }
                 }
@@ -164,7 +177,7 @@ impl RoutingService {
                     return Err("client left while the turn waited at a routing gate".into());
                 }
                 () = tokio::time::sleep_until(deadline) => {
-                    return if waiting {
+                    return if waiting.is_some() {
                         Ok(Answer::Decided)
                     } else {
                         Err("routing gate timed out without an answer".into())

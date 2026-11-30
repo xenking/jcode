@@ -36,11 +36,33 @@ export interface CacheKeepaliveUsage {
   last_hit?: CacheKeepaliveHit;
 }
 
+/** The held route and its optional measured limit. */
+export interface RoutingGateLimit {
+  account: string;
+  model: string;
+  provider: string;
+  window?: string;
+  used_percent?: number;
+  threshold_percent?: number;
+}
+
+/** The daemon accepted Wait. Both timestamps are Unix seconds. */
+export interface RoutingGateWait {
+  resets_at: number;
+  recheck_at: number;
+}
+
+export interface RoutingGateTarget {
+  model: string;
+  provider: string;
+  paid: boolean;
+}
+
 /** One way out of a routing gate. */
 export type RoutingGateOption =
-  | { kind: "switch"; account: string; detail: string }
+  | { kind: "switch"; account: string; detail: string; target?: RoutingGateTarget }
   /** Compact on the warm current account, then move to `account`. */
-  | { kind: "compact_switch"; account: string; detail: string }
+  | { kind: "compact_switch"; account: string; detail: string; target?: RoutingGateTarget }
   /** Redeem a reset grant on `account` and stay; it lapses at `expires_at`. */
   | { kind: "redeem_reset"; account: string; expires_at: number }
   /** Wait for the limit window to reset (unix seconds). */
@@ -850,8 +872,8 @@ export type ApiEvent =
   | { ev: "context_cap_changed"; session_id: string; max_context_tokens: number | null; effective_budget: number }
   /** The routing policy chose the account for the session's next turn. `pending` is the account a warm session moves to at its next cache-cold seam. */
   | { ev: "routing_decision"; session_id: string; account: string; reason: string; warnings?: string[]; pending?: string }
-  /** The turn is held on a spending limit. Answer with `routing_gate_answer`. */
-  | { ev: "routing_gate"; session_id: string; gate_id: string; reason: string; options: RoutingGateOption[] }
+  /** The turn is held on a spending limit. An update to the same gate with `wait` confirms Wait. */
+  | { ev: "routing_gate"; session_id: string; gate_id: string; reason: string; options: RoutingGateOption[]; limit?: RoutingGateLimit; wait?: RoutingGateWait }
   /** A gate was answered or abandoned. Close the matching card. */
   | { ev: "routing_gate_closed"; session_id: string; gate_id: string }
   /** Text answer to `routing_intent`. */

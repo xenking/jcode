@@ -53,8 +53,8 @@ pub use jcode_session_types::desktop_state::{
 };
 pub use jcode_session_types::routing::{
     ROUTING_CAPABILITY, RoutingAccountView, RoutingApiKeyView, RoutingBudgetView,
-    RoutingGateChoice, RoutingGateOption, RoutingIntentAction, RoutingKeyView, RoutingView,
-    RoutingWindowView,
+    RoutingGateChoice, RoutingGateLimit, RoutingGateOption, RoutingGateTarget, RoutingGateWait,
+    RoutingIntentAction, RoutingKeyView, RoutingView, RoutingWindowView,
 };
 pub use jcode_session_types::{
     AskAnswer, AskOption, AskQuestion, AskResponse, CONTEXT_BREAKDOWN_CAPABILITY,

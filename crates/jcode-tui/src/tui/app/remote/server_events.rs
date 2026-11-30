@@ -1791,10 +1791,13 @@ fn handle_server_event_inner(
             gate_id,
             reason,
             options,
+            wait: None,
+            ..
         } => {
             app.open_routing_gate(gate_id, reason, options);
             true
         }
+        ServerEvent::RoutingGate { wait: Some(_), .. } => true,
         ServerEvent::RoutingGateClosed { gate_id } => {
             app.close_routing_gate(&gate_id);
             true

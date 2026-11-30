@@ -46,6 +46,7 @@ fn gate_event_carries_every_option_kind_and_closes_by_id() {
             RoutingGateOption::Switch {
                 account: "claude:spare".into(),
                 detail: "40% used".into(),
+                target: None,
             },
             RoutingGateOption::WaitUntil {
                 resets_at: 1_900_000_000,
@@ -54,6 +55,8 @@ fn gate_event_carries_every_option_kind_and_closes_by_id() {
                 account: "claude:team".into(),
             },
         ],
+        limit: None,
+        wait: None,
     };
     let json = event_json(&gate);
     assert_eq!(json["ev"], "routing_gate");

@@ -327,6 +327,11 @@ pub enum ApiEvent {
         gate_id: String,
         reason: String,
         options: Vec<crate::RoutingGateOption>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<crate::RoutingGateLimit>,
+        /// Present on an update to the same gate after the daemon accepts Wait.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wait: Option<crate::RoutingGateWait>,
     },
 
     /// A gate was answered, from this client or another, or abandoned. Close

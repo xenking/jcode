@@ -113,6 +113,8 @@ fn gate_card_opens_answers_with_the_focused_switch_and_closes() {
         ServerEvent::RoutingGate {
             gate_id: "gate-7".into(),
             reason: "claude:team hit its 5h limit".into(),
+            limit: None,
+            wait: None,
             options: vec![
                 RoutingGateOption::WaitUntil {
                     resets_at: 1_900_000_000,
@@ -120,6 +122,7 @@ fn gate_card_opens_answers_with_the_focused_switch_and_closes() {
                 RoutingGateOption::Switch {
                     account: "claude:spare".into(),
                     detail: "40% used".into(),
+                    target: None,
                 },
             ],
         },
@@ -162,6 +165,8 @@ fn esc_cancels_the_gate_and_an_interrupt_closes_it_silently() {
     let gate = || ServerEvent::RoutingGate {
         gate_id: "g".into(),
         reason: "limit".into(),
+        limit: None,
+        wait: None,
         options: vec![RoutingGateOption::Ack {
             account: "a".into(),
         }],
@@ -303,6 +308,8 @@ fn daemon_closing_a_gate_closes_only_the_matching_card() {
         ServerEvent::RoutingGate {
             gate_id: "g1".into(),
             reason: "limit".into(),
+            limit: None,
+            wait: None,
             options: vec![RoutingGateOption::Ack {
                 account: "a".into(),
             }],

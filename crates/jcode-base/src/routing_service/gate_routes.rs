@@ -43,6 +43,10 @@ pub(super) struct OfferedRoute {
 }
 
 impl OfferedRoute {
+    pub(super) fn paid(&self) -> bool {
+        self.paid
+    }
+
     pub(super) fn find_latest(&self, routes: Vec<GateRoute>) -> Option<GateRoute> {
         routes.into_iter().find(|route| self.route.matches(route))
     }

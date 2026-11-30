@@ -63,6 +63,8 @@ fn gate_opens_and_closes_with_the_session_identity() {
                     session_id,
                     gate_id,
                     options,
+                    limit: None,
+                    wait: None,
                     ..
                 },
             ..
@@ -80,6 +82,52 @@ fn gate_opens_and_closes_with_the_session_identity() {
             session_id: "s1".into(),
             gate_id: "g1".into(),
         })]
+    );
+}
+
+#[test]
+fn gate_wait_update_keeps_typed_limit_and_target() {
+    let mut state = session();
+    let frames = state.legacy_event_to_api(&json!({
+        "type": "routing_gate", "gate_id": "g1", "reason": "limit",
+        "limit": {"account":"claude:team", "model":"before", "provider":"claude",
+            "window":"1w", "used_percent":99.5, "threshold_percent":95.0},
+        "wait": {"resets_at":100, "recheck_at":105},
+        "options": [{"kind":"switch", "account":"openai:spare", "detail":"fallback",
+            "target":{"model":"after", "provider":"OpenAI", "paid":false}}],
+    }));
+    let [
+        ServerFrame {
+            event:
+                ApiEvent::RoutingGate {
+                    session_id,
+                    gate_id,
+                    options,
+                    limit: Some(limit),
+                    wait: Some(wait),
+                    ..
+                },
+            ..
+        },
+    ] = &frames[..]
+    else {
+        panic!("{frames:?}");
+    };
+    assert_eq!((session_id.as_str(), gate_id.as_str()), ("s1", "g1"));
+    assert_eq!((wait.resets_at, wait.recheck_at), (100, 105));
+    assert_eq!(limit.used_percent, Some(99.5));
+    let [
+        jcode_harness_api::RoutingGateOption::Switch {
+            target: Some(target),
+            ..
+        },
+    ] = &options[..]
+    else {
+        panic!("{options:?}");
+    };
+    assert_eq!(
+        (target.model.as_str(), target.provider.as_str(), target.paid),
+        ("after", "OpenAI", false)
     );
 }
 
