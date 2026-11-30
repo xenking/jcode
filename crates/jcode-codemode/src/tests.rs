@@ -657,8 +657,9 @@ impl Host for HumanHost {
         let clock = self.clock.clone();
         let wait = self.wait;
         Box::pin(async move {
+            let started = std::time::Instant::now();
             tokio::time::sleep(wait).await;
-            clock.add(wait);
+            clock.add(started.elapsed());
             Ok(json!("approved"))
         })
     }
@@ -670,13 +671,14 @@ async fn time_spent_waiting_on_a_person_does_not_count_against_the_deadline() {
         timeout: Duration::from_millis(400),
         ..Limits::default()
     };
-    // Three 300ms human waits: 900ms of wall clock against a 400ms limit.
+    // Ten 80ms human waits: twice the 400ms budget in total, with room for
+    // timer scheduling jitter before each completed wait is credited.
     let host = Arc::new(HumanHost {
         clock: Arc::default(),
-        wait: Duration::from_millis(300),
+        wait: Duration::from_millis(80),
     });
     let out = run(
-        "for (let i = 0; i < 3; i++) await tools.echo({}); return 'ok';".into(),
+        "for (let i = 0; i < 10; i++) await tools.echo({}); return 'ok';".into(),
         host,
         tools(),
         Map::new(),
@@ -685,6 +687,8 @@ async fn time_spent_waiting_on_a_person_does_not_count_against_the_deadline() {
     .await;
     assert_eq!(out.error, None, "{out:?}");
     assert_eq!(out.result, Some(json!("ok")));
+    assert_eq!(out.tool_calls, 10);
+    assert!(out.elapsed >= Duration::from_millis(800));
 }
 
 #[tokio::test(flavor = "multi_thread")]
