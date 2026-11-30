@@ -18,7 +18,10 @@ touch "$BUMP_CALLER_TMP/poison"
 : > "$BUMP_TRACE"
 cat > "$HOME/.local/bin/jcode" <<'EOF'
 #!/bin/bash
-if [ "$1" = rollout ]; then printf 'rollout\n' >> "$BUMP_TRACE"; exit 95; fi
+if [ "$1" = rollout ]; then
+  if [ "${2:-}" = --status ]; then printf '{}\n'; exit 0; fi
+  printf 'rollout:%s\n' "$*" >> "$BUMP_TRACE"; exit 95
+fi
 printf 'jcode:%s:%s\n' "$*" "${JCODE_OPENAI_REASONING_EFFORT:-}" >> "$BUMP_TRACE"
 [[ "$TMPDIR" != "$BUMP_CALLER_TMP" && "$TMPDIR" = "$TMP" && "$TMPDIR" = "$TEMP" &&
    "$TMPDIR" = "$JCODE_SCRATCH_DIR" && -d "$TMPDIR" && ! -e "$TMPDIR/poison" ]] || exit 96
@@ -191,4 +194,64 @@ while IFS= read -r tmp; do [ ! -e "$tmp" ]; done < "$BUMP_SESSION_TMP"
 [ -f "$BUMP_CALLER_TMP/poison" ]
 /bin/bash "$launcher" --help > "$fixture/help"
 grep -q 'Sync and fast-forward the forks' "$fixture/help"
+
+# The published smoke is selected from the pinned CLI commit, not the checkout.
+cli_repo="$XK_FORKS_DIR/jcode" desktop_repo="$XK_FORKS_DIR/jcode-desktop"
+mkdir -p "$cli_repo/scripts"
+cat > "$cli_repo/scripts/accept-smoke.py" <<'PY'
+import os, subprocess, sys
+args = sys.argv[1:]
+with open(os.environ['BUMP_TRACE'], 'a') as trace:
+    trace.write('smoke:' + ' '.join(args) + '\n')
+assert args == ['--jcode-repo', os.environ['XK_FORKS_DIR'] + '/jcode',
+                '--desktop-repo', os.environ['XK_FORKS_DIR'] + '/jcode-desktop',
+                '--jcode-sha', os.environ['EXPECT_CLI'], '--desktop-sha', os.environ['EXPECT_DESKTOP']]
+if os.environ.get('BUMP_SMOKE_MOVE'):
+    subprocess.check_call(['git', '-C', os.environ['XK_FORKS_DIR'] + '/jcode', 'push', '-q',
+                           'origin', os.environ['BUMP_SMOKE_MOVE'] + ':master'])
+sys.exit(int(os.environ.get('BUMP_SMOKE_FAIL', '0')))
+PY
+git -C "$cli_repo" add scripts/accept-smoke.py
+git -C "$cli_repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'publish smoke'
+git -C "$cli_repo" push -q origin HEAD:master
+export EXPECT_CLI=$(git -C "$cli_repo" rev-parse HEAD)
+export EXPECT_DESKTOP=$(git -C "$desktop_repo" rev-parse HEAD)
+printf 'raise SystemExit(99)\n' > "$cli_repo/scripts/accept-smoke.py"
+printf '%s\n' "$(git -C "$bot" rev-parse origin/main)" > "$XK_BUMP_STATE_DIR/openbot-shipped"
+printf '%s %s\n' "$EXPECT_CLI" "$EXPECT_DESKTOP" > "$pair"
+: > "$BUMP_TRACE"
+if BUMP_BUILD=held XK_BUMP_BUILD_WAIT=0 /bin/bash "$launcher" --foreground; then exit 1; fi
+! grep -Eq '^(smoke:|rollout:)' "$BUMP_TRACE"
+[ -f "$pair" ]
+if BUMP_SMOKE_FAIL=1 /bin/bash "$launcher" --foreground; then exit 1; fi
+grep -q '^smoke:' "$BUMP_TRACE"
+! grep -q '^rollout:' "$BUMP_TRACE"
+[ -f "$pair" ]
+: > "$BUMP_TRACE"
+if /bin/bash "$launcher" --foreground; then exit 1; fi
+[ "$(grep -E '^(smoke:|rollout:)' "$BUMP_TRACE" | cut -d: -f1 | tr '\n' ' ')" = 'smoke rollout ' ]
+[ -f "$pair" ]
+
+# Pending pairs advance only if each old commit is an ancestor of the verified heads.
+old_cli=$(git -C "$cli_repo" rev-parse HEAD^)
+printf '%s %s\n' "$old_cli" "$EXPECT_DESKTOP" > "$pair"
+: > "$BUMP_TRACE"
+if /bin/bash "$launcher" --foreground; then exit 1; fi
+[ "$(cat "$pair")" = "$EXPECT_CLI $EXPECT_DESKTOP" ]
+grep -q '^smoke:' "$BUMP_TRACE"
+unrelated=$(git -C "$cli_repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit-tree "$(git -C "$cli_repo" rev-parse HEAD^{tree})" -m unrelated)
+printf '%s %s\n' "$unrelated" "$EXPECT_DESKTOP" > "$pair"
+: > "$BUMP_TRACE"
+if /bin/bash "$launcher" --foreground; then exit 1; fi
+[ "$(cat "$pair")" = "$unrelated $EXPECT_DESKTOP" ]
+! grep -Eq '^(smoke:|rollout:)' "$BUMP_TRACE"
+
+# Origin movement during smoke invalidates the reviewed pair.
+next=$(git -C "$cli_repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit-tree "$(git -C "$cli_repo" rev-parse HEAD^{tree})" -p "$EXPECT_CLI" -m next)
+printf '%s %s\n' "$EXPECT_CLI" "$EXPECT_DESKTOP" > "$pair"
+: > "$BUMP_TRACE"
+if BUMP_SMOKE_MOVE="$next" /bin/bash "$launcher" --foreground; then exit 1; fi
+grep -q '^smoke:' "$BUMP_TRACE"
+! grep -q '^rollout:' "$BUMP_TRACE"
+[ "$(cat "$pair")" = "$EXPECT_CLI $EXPECT_DESKTOP" ]
 printf 'PASS: four-fork preflight, private per-run TMPDIR and cleanup, no-ship pushes without deployment, bounded build admission, lock recovery and wall-clock timeout\n'

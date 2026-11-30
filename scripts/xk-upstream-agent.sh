@@ -394,7 +394,7 @@ pair="$STATE/pending-pair"
 if [[ " ${moved[*]+${moved[*]}} " == *' jcode '* || " ${moved[*]+${moved[*]}} " == *' jcode-desktop '* ]]; then
   if [[ ${action[0]} == failed || ${action[0]} == blocked || ${action[1]} == failed || ${action[1]} == blocked || $mode == *ошибкой ]]; then
     pair_note='пропущен: парная синхронизация не завершилась чисто'
-  else
+  elif [ ! -f "$pair" ]; then
     printf '%s %s\n' "${after[0]}" "${after[1]}" > "$STATE/.pending-pair-$id"
     mv "$STATE/.pending-pair-$id" "$pair"
   fi
@@ -424,23 +424,43 @@ with socket.socket(socket.AF_UNIX) as conn:
 PY
 }
 
+pair_origins_match() {
+  [ "$(source_git 0 ls-remote origin refs/heads/master | cut -f1)" = "$1" ] &&
+    [ "$(source_git 1 ls-remote origin refs/heads/main | cut -f1)" = "$2" ]
+}
+
 if ! $ship; then
   pair_note='отключён флагом --no-ship'
 elif ! $rollout; then
   pair_note='отключён флагом --no-rollout'
 elif [ -f "$pair" ]; then
   read -r cli desktop < "$pair"
-  if [ "$cli" != "${after[0]}" ] || [ "$desktop" != "${after[1]}" ] ||
-     [[ ${action[0]} == failed || ${action[0]} == blocked || ${action[1]} == failed || ${action[1]} == blocked || $mode == *ошибкой ]] ||
-     [ "$(source_git 0 ls-remote origin refs/heads/master | cut -f1)" != "$cli" ] ||
-     [ "$(source_git 1 ls-remote origin refs/heads/main | cut -f1)" != "$desktop" ]; then
+  if [[ ${action[0]} == failed || ${action[0]} == blocked || ${action[1]} == failed || ${action[1]} == blocked || $mode == *ошибкой ]] ||
+     ! source_git 0 fetch -q --no-tags origin '+refs/heads/master:refs/remotes/origin/master' ||
+     ! source_git 1 fetch -q --no-tags origin '+refs/heads/main:refs/remotes/origin/main' ||
+     [ "$(source_git 0 rev-parse origin/master)" != "${after[0]}" ] ||
+     [ "$(source_git 1 rev-parse origin/main)" != "${after[1]}" ] ||
+     ! pair_origins_match "${after[0]}" "${after[1]}" ||
+     ! source_git 0 merge-base --is-ancestor "$cli" "${after[0]}" ||
+     ! source_git 1 merge-base --is-ancestor "$desktop" "${after[1]}"; then
     pair_note='пропущен: origin изменился или синхронизация пары не прошла'; failed=true
   else
+    if [ "$cli" != "${after[0]}" ] || [ "$desktop" != "${after[1]}" ]; then
+      cli=${after[0]} desktop=${after[1]}
+      printf '%s %s\n' "$cli" "$desktop" > "$STATE/.pending-pair-$id"
+      mv "$STATE/.pending-pair-$id" "$pair"
+    fi
     status=$(jcode rollout --status || true)
     rollout_id=$(jq -r '.id // empty' <<< "$status" || true)
     if [ -n "$rollout_id" ] && verify_rollout "$cli" "$desktop" "$status"; then
       pair_note='оба SHA уже установлены, daemon ответил'
       rm -f "$pair"
+    elif ! probe_git 0 show "$cli:scripts/accept-smoke.py" |
+         /bin/bash "$0" --with-build-slot python3 - --jcode-repo "$ROOT/jcode" --desktop-repo "$ROOT/jcode-desktop" --jcode-sha "$cli" --desktop-sha "$desktop" 2>&1 |
+         tail -c 65536 > "$result/pair-smoke.log"; then
+      pair_note='приёмочный smoke не прошёл; rollout не запущен'; failed=true
+    elif ! pair_origins_match "$cli" "$desktop"; then
+      pair_note='origin изменился после smoke; rollout не запущен'; failed=true
     elif rollout_id=$(jcode rollout --apply-reviewed --jcode-ref "$cli" --desktop-ref "$desktop" | jq -er .id); then
       pair_note="транзакция $rollout_id не подтвердила приёмку"
       while status=$(jcode rollout --status) && [ "$(jq -r .id <<< "$status")" = "$rollout_id" ]; do
