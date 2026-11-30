@@ -93,7 +93,7 @@ fn remote_image_queue_sends_complete_payload_for_both_enter_shortcuts() {
 fn remote_enter_preserves_pending_queue_order_and_alternate_steers() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();
-    for acknowledged in [false, true] {
+    for stage in ["unacknowledged", "acknowledged", "snapshot"] {
         let mut app = create_test_app();
         app.is_remote = true;
         app.is_processing = true;
@@ -107,9 +107,16 @@ fn remote_enter_preserves_pending_queue_order_and_alternate_steers() {
             &mut connection,
         ))
         .unwrap();
-        if acknowledged {
-            let (_, prompt) = app.pending_queue_requests.remove(0);
-            app.server_queued_prompts.push(prompt.unwrap());
+        if stage != "unacknowledged" {
+            let id = app.pending_queue_requests[0].0;
+            app.handle_server_event(crate::protocol::ServerEvent::Ack { id }, &mut connection);
+            if stage == "snapshot" {
+                let prompts = app.server_queued_prompts.clone();
+                app.handle_server_event(
+                    crate::protocol::ServerEvent::QueuedPrompts { id, prompts },
+                    &mut connection,
+                );
+            }
         }
         app.queue_mode = false;
         app.set_input_for_test("second [image 1]");

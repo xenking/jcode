@@ -797,7 +797,15 @@ fn handle_server_event_inner(
                 .iter()
                 .position(|(request_id, _)| *request_id == id)
             {
-                app.pending_queue_requests.remove(index);
+                let (_, prompt) = app.pending_queue_requests.remove(index);
+                if let Some(prompt) = prompt
+                    && !app
+                        .server_queued_prompts
+                        .iter()
+                        .any(|queued| queued.client_id == prompt.client_id)
+                {
+                    app.server_queued_prompts.push(prompt);
+                }
             }
             let _ = app.acknowledge_pending_soft_interrupt(id);
             false
