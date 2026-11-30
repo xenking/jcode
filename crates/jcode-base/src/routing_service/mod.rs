@@ -957,19 +957,6 @@ impl std::ops::DerefMut for LearnedGuard<'_> {
     }
 }
 
-/// Accounts keyed for status output.
-fn evictions(service: &RoutingService, accounts: &[AccountId], now: i64) -> BTreeMap<String, i64> {
-    let learned = service.learned();
-    accounts
-        .iter()
-        .filter_map(|id| {
-            learned
-                .evicted_until(id, now)
-                .map(|until| (id.to_string(), until))
-        })
-        .collect()
-}
-
 impl RoutingService {
     /// The gate answer from a client. False when no such gate waits for that
     /// session.

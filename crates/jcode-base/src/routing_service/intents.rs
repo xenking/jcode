@@ -7,7 +7,7 @@ use jcode_routing_policy::config::PaidMode;
 use jcode_routing_policy::state::{PaidEntry, parse_duration_secs};
 use jcode_routing_policy::{AccountId, Policy, Priority};
 
-use super::{RoutingService, evictions};
+use super::RoutingService;
 use crate::protocol::RoutingIntentAction;
 
 const DEFAULT_HOLD_MINUTES: u32 = 4 * 60;
@@ -224,12 +224,18 @@ impl RoutingService {
                 let _ = writeln!(out, "switch: {}", self.named(switch));
             }
         }
-        let ids: Vec<AccountId> = policy
-            .accounts
-            .iter()
-            .map(|account| account.id.clone())
-            .collect();
-        let evicted = evictions(self, &ids, now);
+        let evicted: std::collections::BTreeMap<_, _> = {
+            let learned = self.learned();
+            policy
+                .accounts
+                .iter()
+                .filter_map(|account| {
+                    learned
+                        .evicted_until(&account.id, now)
+                        .map(|until| (&account.id, until))
+                })
+                .collect()
+        };
         for account in &policy.accounts {
             let marker = if current == Some(&account.id) {
                 "*"
@@ -242,7 +248,7 @@ impl RoutingService {
                 format!("{:?}", account.kind).to_lowercase(),
                 priority_text(&account.priority),
             );
-            if let Some(until) = evicted.get(account.id.as_str()) {
+            if let Some(until) = evicted.get(&account.id) {
                 let _ = write!(line, "  evicted for {}", span(minutes_left(*until, now)));
             }
             let _ = writeln!(out, "{line}");
