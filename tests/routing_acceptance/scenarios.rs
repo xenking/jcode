@@ -144,6 +144,46 @@ fn a_gate_is_held_answered_over_the_socket_and_redecided() {
 }
 
 #[test]
+fn gate_runs_the_same_turn_on_a_different_catalog_model_only_after_consent() {
+    let alternate = "deepseek-v4-flash";
+    let rig = boot(Setup::mode("auto").second_only(alternate), |fx| {
+        fx.used("key-main", 99)
+    });
+    let mut client = rig.daemon.session();
+    client.send(json!({"type": "message", "id": 2, "content": "held prompt"}));
+    let gate = client.until(|event| event["type"] == "routing_gate");
+    let target = gate["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|option| option["kind"] == "switch" && option["account"] == "opencode-go:second")
+        .unwrap_or_else(|| panic!("an exact usable catalog route must be offered: {gate}"));
+    assert!(
+        target["detail"].as_str().unwrap().contains(alternate),
+        "{target}"
+    );
+    assert!(
+        rig.fx.seen().is_empty(),
+        "changing model requires a gate answer"
+    );
+
+    client.send(json!({
+        "type": "routing_gate_answer", "id": 3, "gate_id": gate["gate_id"],
+        "choice": {"kind": "switch", "account": target["account"]},
+    }));
+    let result = client.until(|event| {
+        event["id"] == 2 && matches!(event["type"].as_str(), Some("done" | "error"))
+    });
+    assert!(done(&result), "{result}");
+    assert_eq!(rig.fx.seen(), ["key-second"]);
+    let bodies = rig.fx.bodies();
+    assert_eq!(bodies.len(), 1);
+    let request: serde_json::Value = serde_json::from_str(&bodies[0]).unwrap();
+    assert_eq!(request["model"], alternate);
+    assert!(bodies[0].contains("held prompt"));
+}
+
+#[test]
 fn a_headless_run_is_blocked_with_the_reason_not_gated() {
     let rig = boot(Setup::mode("auto").ask(), |fx| fx.used("key-main", 99));
 

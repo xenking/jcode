@@ -102,10 +102,12 @@ pub fn account_readings(account: &AccountId, now: i64) -> Option<Vec<Reading>> {
 /// (unix seconds), shared for a few seconds between callers. Availability is
 /// `Ready` for every account: egress and eviction are the caller's to layer on.
 pub fn snapshot(policy: &Policy, now: i64) -> Snapshot {
-    SNAPSHOTS.get(policy, || {
-        let ledger = ledger();
-        jcode_routing_meters::build(policy, now, &CachedMeters, ledger.as_ref(), &Local)
-    })
+    SNAPSHOTS.get(policy, || fresh_snapshot(policy, now))
+}
+
+pub(crate) fn fresh_snapshot(policy: &Policy, now: i64) -> Snapshot {
+    let ledger = ledger();
+    jcode_routing_meters::build(policy, now, &CachedMeters, ledger.as_ref(), &Local)
 }
 
 /// Forget the shared snapshot, so a test that changes a cache sees it at once.

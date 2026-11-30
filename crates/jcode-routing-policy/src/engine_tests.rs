@@ -139,6 +139,43 @@ fn model_globs_exclude_accounts_that_cannot_serve() {
 }
 
 #[test]
+fn provider_wall_moves_to_a_ready_sibling_even_when_the_budget_only_audits() {
+    let a = id("claude:a");
+    let policy = policy(
+        vec![
+            account(a.as_str(), AccountKind::Subscription, 0),
+            account("claude:b", AccountKind::Subscription, 1),
+        ],
+        vec![BudgetConfig {
+            name: "weekly-audit".into(),
+            account: Some(a.to_string()),
+            window: "1w".into(),
+            unit: Unit::Percent,
+            meter: MeterSource::Provider,
+            limit: 95.0,
+            action: BudgetAction::Audit,
+            ..BudgetConfig::default()
+        }],
+    );
+    let snap = snapshot(vec![
+        (a.as_str(), vec![pct(Window::days(7), 99.0)]),
+        ("claude:b", vec![pct(Window::days(7), 20.0)]),
+    ]);
+    let request = Request {
+        current: Some(&a),
+        cache: CacheContext {
+            seam: Seam::Warm,
+            ..CacheContext::default()
+        },
+        ..interactive("model-a")
+    };
+    assert_eq!(
+        used(&decide(&policy, &snap, &Intents::default(), request, NOW)),
+        "claude:b"
+    );
+}
+
+#[test]
 fn spent_subscription_window_moves_to_next_priority() {
     let policy = policy(
         vec![
@@ -328,7 +365,7 @@ fn everything_spent_asks_interactive_and_blocks_headless() {
 }
 
 #[test]
-fn evicted_api_keys_without_recovery_options_block_interactive_turns() {
+fn evicted_api_keys_supply_no_same_model_recovery_options() {
     let a = id("opencode-go:a");
     let b = id("opencode-go:b");
     let policy = policy(
@@ -352,8 +389,10 @@ fn evicted_api_keys_without_recovery_options_block_interactive_turns() {
 
     assert_eq!(
         decide(&policy, &snap, &Intents::default(), request, NOW),
-        Decision::Block {
+        Decision::Gate {
+            account: Some(b),
             reason: "every account is unavailable".into(),
+            options: Vec::new(),
         },
     );
 }
@@ -493,11 +532,10 @@ fn ack_clears_an_ask_budget_until_it_expires() {
 
 #[test]
 fn pin_wins_over_priority_and_blocks_when_unavailable() {
+    let mut pinned = account("claude:b", AccountKind::Subscription, 2);
+    pinned.models = vec!["m".into()];
     let policy = policy(
-        vec![
-            account("claude:a", AccountKind::Subscription, 1),
-            account("claude:b", AccountKind::Subscription, 2),
-        ],
+        vec![account("claude:a", AccountKind::Subscription, 1), pinned],
         vec![],
     );
     let pin = Intents {
@@ -509,6 +547,10 @@ fn pin_wins_over_priority_and_blocks_when_unavailable() {
         used(&decide(&policy, &snap, &pin, interactive("m"), NOW)),
         "claude:b"
     );
+    assert!(matches!(
+        decide(&policy, &snap, &pin, interactive("unserved-by-pin"), NOW),
+        Decision::Block { .. }
+    ));
 
     snap.accounts.insert(
         id("claude:b"),

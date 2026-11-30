@@ -22,6 +22,7 @@ on_limit = "{on_limit}"
 id = "opencode-go:second"
 kind = "subscription"
 priority = {second_priority}
+models = {second_models}
 
 [api_key_profiles.opencode-go]
 base_url = "http://127.0.0.1:{port}/v1"
@@ -36,6 +37,7 @@ pub struct Setup {
     pub on_limit: &'static str,
     pub main_priority: u32,
     pub second_priority: u32,
+    pub second_only_model: Option<&'static str>,
 }
 
 impl Setup {
@@ -45,11 +47,17 @@ impl Setup {
             on_limit: "switch",
             main_priority: 1,
             second_priority: 2,
+            second_only_model: None,
         }
     }
 
     pub fn ask(mut self) -> Self {
         self.on_limit = "ask";
+        self
+    }
+
+    pub fn second_only(mut self, model: &'static str) -> Self {
+        self.second_only_model = Some(model);
         self
     }
 
@@ -166,6 +174,10 @@ impl Daemon {
             .replace("{on_limit}", setup.on_limit)
             .replace("{main_priority}", &setup.main_priority.to_string())
             .replace("{second_priority}", &setup.second_priority.to_string())
+            .replace(
+                "{second_models}",
+                &json!(setup.second_only_model.into_iter().collect::<Vec<_>>()).to_string(),
+            )
             .replace("{port}", &port.to_string());
         std::fs::write(jcode.join("config.toml"), config).unwrap();
         let socket = runtime.join("j.sock");

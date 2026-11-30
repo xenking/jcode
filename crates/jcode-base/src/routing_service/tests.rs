@@ -200,6 +200,133 @@ impl GateSink for Sink {
     }
 }
 
+struct CatalogSink {
+    events: Sink,
+    routes: Vec<GateRoute>,
+}
+
+#[async_trait]
+impl GateSink for CatalogSink {
+    fn send(&self, event: ServerEvent) {
+        self.events.send(event);
+    }
+
+    fn routes(&self) -> Option<Vec<GateRoute>> {
+        Some(self.routes.clone())
+    }
+
+    async fn closed(&self) {
+        self.events.closed().await;
+    }
+}
+
+fn catalog_route(id: &str, model: &str) -> GateRoute {
+    GateRoute {
+        account: account(id),
+        selection: RouteSelection {
+            model: model.into(),
+            runtime_key: jcode_provider_core::RuntimeKey::OpenAIOAuth,
+            api_method: format!("openai-oauth@{}", account(id).label().unwrap()),
+            provider_label: "OpenAI".into(),
+            detail: String::new(),
+        },
+    }
+}
+
+#[tokio::test]
+async fn gate_rechecks_a_catalog_target_and_switches_only_to_the_chosen_route() {
+    let env = FakeEnv::new(
+        RoutingMode::Auto,
+        &[
+            ("claude:a", 1),
+            ("openai:stale", 2),
+            ("openai:ready", 3),
+            ("openai:ghost", 4),
+        ],
+    );
+    env.set_used("claude:a", 99.0);
+    let service = Arc::new(RoutingService::new(env.clone()));
+    let stale = catalog_route("openai:stale", "model-second");
+    let ready = catalog_route("openai:ready", "model-third");
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let sink = CatalogSink {
+        events: Sink(tx),
+        routes: vec![stale.clone(), ready.clone()],
+    };
+    let request = input("claude:a", Seam::Cold, Role::Interactive);
+    let turn = tokio::spawn({
+        let service = service.clone();
+        async move { service.route(&request, &sink).await }
+    });
+
+    let ServerEvent::RoutingGate {
+        gate_id, options, ..
+    } = events.recv().await.unwrap()
+    else {
+        panic!("a different model must wait for a gate answer");
+    };
+    let switches = options
+        .iter()
+        .filter_map(|option| match option {
+            RoutingGateOption::Switch { account, detail } => {
+                Some((account.as_str(), detail.as_str()))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        switches,
+        [
+            ("openai:stale", "subscription · model-second via OpenAI"),
+            ("openai:ready", "subscription · model-third via OpenAI")
+        ]
+    );
+    assert!(!turn.is_finished());
+
+    env.set_used(stale.account.as_str(), 99.0);
+    assert!(service.answer_gate(
+        "session-1",
+        &gate_id,
+        RoutingGateChoice::Switch {
+            account: stale.account.to_string()
+        }
+    ));
+    assert!(matches!(
+        events.recv().await,
+        Some(ServerEvent::RoutingGateClosed { .. })
+    ));
+    let ServerEvent::RoutingGate {
+        gate_id, options, ..
+    } = events.recv().await.unwrap()
+    else {
+        panic!("a stale choice must reopen the gate");
+    };
+    assert!(!options.iter().any(|option| matches!(option, RoutingGateOption::Switch { account, .. } if account == stale.account.as_str())));
+    assert!(service.answer_gate(
+        "session-1",
+        &gate_id,
+        RoutingGateChoice::Switch {
+            account: ready.account.to_string()
+        }
+    ));
+    let Plan::GateSwitch {
+        outcome,
+        selection,
+        compact: false,
+    } = turn.await.unwrap().unwrap()
+    else {
+        panic!("the selected route should serve the original turn");
+    };
+    assert_eq!(
+        (outcome.account, selection),
+        (ready.account, ready.selection)
+    );
+    assert!(
+        env.state().sessions.is_empty(),
+        "persist only after binding succeeds"
+    );
+}
+
 fn input(current: &str, seam: Seam, role: Role) -> TurnInput {
     TurnInput {
         session_id: "session-1".into(),

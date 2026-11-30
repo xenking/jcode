@@ -107,6 +107,22 @@ fn account(raw: &str) -> AccountId {
     AccountId::parse(raw).unwrap()
 }
 
+fn keyed_model_route() -> crate::provider::ModelRoute {
+    crate::provider::ModelRoute {
+        model: "probe-model".into(),
+        provider: "OpenCode Go".into(),
+        api_method: "openai-compatible:opencode-go".into(),
+        available: true,
+        detail: String::new(),
+        speed_options: Vec::new(),
+        reasoning_efforts: None,
+        cheapness: None,
+        usage: None,
+        account: None,
+        icon: None,
+    }
+}
+
 #[test]
 fn bare_api_key_routes_are_move_targets() {
     let _home = Home::new();
@@ -198,7 +214,9 @@ async fn forced_move_with_failing_compaction(context_chars: usize) -> (Arc<Probe
         alternative: false,
     };
 
-    apply(&mut agent, Plan::CompactThenMove(outcome), &tx).await;
+    apply(&mut agent, Plan::CompactThenMove(outcome), &tx)
+        .await
+        .unwrap();
 
     let decision = std::iter::from_fn(|| events.try_recv().ok())
         .find(|event| matches!(event, ServerEvent::RoutingDecision { .. }))
@@ -268,7 +286,7 @@ fn with_history(mut agent: Agent) -> Agent {
 /// A routed turn's decision, with every event routing sent.
 async fn routed_turn(agent: &mut Agent) -> Vec<ServerEvent> {
     let (tx, mut events) = mpsc::unbounded_channel();
-    before_turn(agent, &tx).await.unwrap();
+    before_turn(agent, &tx, 0).await.unwrap();
     std::iter::from_fn(|| events.try_recv().ok()).collect()
 }
 
@@ -386,6 +404,10 @@ impl Provider for Keyed {
 
     fn model(&self) -> String {
         "probe-model".into()
+    }
+
+    fn model_routes(&self) -> Vec<crate::provider::ModelRoute> {
+        vec![keyed_model_route()]
     }
 
     fn set_route_selection(&self, _: &RouteSelection) -> anyhow::Result<()> {
@@ -576,6 +598,10 @@ impl Provider for RoutedViaOpenRouter {
 
     fn model(&self) -> String {
         "probe-model".into()
+    }
+
+    fn model_routes(&self) -> Vec<crate::provider::ModelRoute> {
+        vec![keyed_model_route()]
     }
 
     fn direct_openai_compatible_route_parts(&self) -> Option<(String, String, String)> {

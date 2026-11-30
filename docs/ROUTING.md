@@ -38,9 +38,10 @@ status` lists every problem), or when the session's provider has no routing
 account that serves its model. Routing never blocks a provider it does not
 describe.
 
-Routing only chooses **between accounts of one provider** (`anthropic` and
-`claude` are the same family). Moving to another provider is a failover
-concern, see section 7. API-key providers can hold several labelled keys (section 9).
+Automatic routing only chooses **between accounts of one provider for the same
+model** (`anthropic` and `claude` are the same family). A routing gate can
+offer an explicit switch to another model or provider. Legacy failover is
+separate (section 7). API-key providers can hold several labelled keys (section 9).
 
 ## 2. Accounts
 
@@ -273,12 +274,16 @@ Durations: `30m`, `2h`, `1h30m`, `1d`.
 
 A gate holds a turn at a reached limit until a person answers. Only interactive
 sessions get one; subagents and headless runs block with the reason. Options
-offered: `Switch` to a usable account, `CompactSwitch` (compact on the warm
+offered: `Switch` to an available route, `CompactSwitch` (compact on the warm
 account first, when that is cheaper), `RedeemReset` (a grant clears the reached
 windows), `Wait` until the window resets (held at most 12 h), `Ack` on
 the current account (unless it is `block`), and cancel. A gate nobody answers
 fails the turn after 30 minutes; a client that disconnects fails it at once. A
-turn re-decides at most four times after gate answers.
+turn re-decides at most four times after gate answers. A switch option names
+the exact model and provider and labels paid spend. The gate offers one route
+per routed account, preferring the current model where supported. It checks the
+model catalog, account and budget scope, and estimated prompt fit again on
+selection. A stale choice reopens the gate if options remain.
 
 ## 6. Pace-based selection
 
@@ -363,7 +368,8 @@ Several mechanisms exist; the first that applies owns a failed turn.
      eviction. `unstick` clears evictions.
    - If no other account can serve, the turn fails with the original error plus
      `routing has no other account to move to` (or the block reason). Routing
-     does **not** fall through to another provider.
+     does **not** automatically fall through to another provider. An attached
+     interactive client can explicitly choose an eligible route at a gate.
    - The provider is told to hand a limit to routing at once (fail fast) only
      while another account can serve; otherwise it keeps its own same-account
      retries.

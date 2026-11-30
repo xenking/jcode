@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RoutingGateOption {
-    /// Move this session to `account`. `detail` says why it is a fit.
+    /// Move to the offered route on `account`. `detail` can name a different
+    /// model/provider and must be shown before the user chooses.
     Switch { account: String, detail: String },
     /// Compact on the current account while its cache is warm, then move to
     /// `account` with the smaller context.

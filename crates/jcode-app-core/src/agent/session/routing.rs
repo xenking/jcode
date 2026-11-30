@@ -8,6 +8,14 @@ use jcode_base::routing_service::{CacheContext, CacheFactors, Seam};
 use jcode_routing_policy::AccountId;
 
 impl Agent {
+    pub(crate) fn routing_context_tokens(&mut self) -> usize {
+        let compaction = self.registry.compaction();
+        match compaction.try_read() {
+            Ok(manager) => manager.effective_token_count_with(self.session.provider_messages()),
+            Err(_) => self.routing_cache("").context_tokens as usize,
+        }
+    }
+
     /// The prompt cache a move would leave behind: its size and the provider's
     /// cache pricing, in input-token units.
     pub(crate) fn routing_cache(&self, provider: &str) -> CacheContext {

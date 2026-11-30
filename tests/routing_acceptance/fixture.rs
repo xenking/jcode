@@ -138,7 +138,10 @@ fn serve(stream: TcpStream, state: &Mutex<State>) {
                 &serde_json::json!({"usage": {"rolling": window}}),
             );
         }
-        let models = serde_json::json!({"data": [{"id": "kimi-k2.5", "object": "model"}]});
+        let models = serde_json::json!({"data": [
+            {"id": "kimi-k2.5", "object": "model"},
+            {"id": "deepseek-v4-flash", "object": "model"}
+        ]});
         return reply(&stream, "200 OK", &models);
     }
     let key = request.key;

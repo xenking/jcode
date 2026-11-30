@@ -14,16 +14,32 @@ use jcode_routing_policy::config::RoutingMode;
 use jcode_routing_policy::{AccountId, Role};
 use tokio::sync::mpsc;
 
-struct EventSink<'a>(&'a mpsc::UnboundedSender<ServerEvent>);
+#[path = "gate_catalog.rs"]
+mod gate_catalog;
+
+struct EventSink<'a> {
+    events: &'a mpsc::UnboundedSender<ServerEvent>,
+    agent: &'a Agent,
+    source: &'a str,
+    prompt_tokens: usize,
+}
 
 #[async_trait]
 impl GateSink for EventSink<'_> {
     fn send(&self, event: ServerEvent) {
-        let _ = self.0.send(event);
+        let _ = self.events.send(event);
+    }
+
+    fn routes(&self) -> Option<Vec<routing_service::GateRoute>> {
+        Some(gate_catalog::routes(
+            self.agent,
+            self.source,
+            self.prompt_tokens,
+        ))
     }
 
     async fn closed(&self) {
-        self.0.closed().await;
+        self.events.closed().await;
     }
 }
 
@@ -203,6 +219,7 @@ impl std::error::Error for BeforeTurnBlocked {}
 pub(super) async fn before_turn(
     agent: &mut Agent,
     event_tx: &mpsc::UnboundedSender<ServerEvent>,
+    pending_tokens: usize,
 ) -> anyhow::Result<()> {
     if !routing_enabled() {
         agent.retry_limits_in_place();
@@ -212,15 +229,28 @@ pub(super) async fn before_turn(
         agent.retry_limits_in_place();
         return Ok(());
     };
+    let prompt_tokens = agent
+        .routing_context_tokens()
+        .saturating_add(pending_tokens);
     let plan = routing_service::global()
-        .route(&input, &EventSink(event_tx))
+        .route(
+            &input,
+            &EventSink {
+                events: event_tx,
+                agent,
+                source: &input.provider,
+                prompt_tokens,
+            },
+        )
         .await
         .map_err(BeforeTurnBlocked)?;
     let owns_the_account = matches!(
         plan,
-        Plan::Stay(_) | Plan::Move(_) | Plan::CompactThenMove(_)
+        Plan::Stay(_) | Plan::Move(_) | Plan::CompactThenMove(_) | Plan::GateSwitch { .. }
     );
-    apply(agent, plan, event_tx).await;
+    apply(agent, plan, event_tx)
+        .await
+        .map_err(|error| BeforeTurnBlocked(error.to_string()))?;
     if owns_the_account && let Some(account) = current_account(agent) {
         agent.record_routed_account(&account);
     }
@@ -241,7 +271,7 @@ pub fn install_routing_decider() {
 pub async fn route_unattached_turn(agent: &mut Agent) -> anyhow::Result<()> {
     install_routing_decider();
     let (tx, _events) = mpsc::unbounded_channel();
-    let routed = before_turn(agent, &tx).await;
+    let routed = before_turn(agent, &tx, 0).await;
     // Nothing here re-routes after a failure, so the provider keeps its own
     // same-account retries.
     agent.retry_limits_in_place();
@@ -257,7 +287,11 @@ fn limits_fail_fast_when(agent: &mut Agent, another_account_can_serve: bool) {
     }
 }
 
-async fn apply(agent: &mut Agent, plan: Plan, event_tx: &mpsc::UnboundedSender<ServerEvent>) {
+async fn apply(
+    agent: &mut Agent,
+    plan: Plan,
+    event_tx: &mpsc::UnboundedSender<ServerEvent>,
+) -> anyhow::Result<()> {
     // A limit reaches routing at once only while another account can serve.
     limits_fail_fast_when(
         agent,
@@ -272,39 +306,20 @@ async fn apply(agent: &mut Agent, plan: Plan, event_tx: &mpsc::UnboundedSender<S
         Plan::Stay(outcome) => {
             let _ = event_tx.send(outcome.event());
         }
-        Plan::Move(outcome) => move_to(agent, outcome, event_tx),
+        Plan::Move(outcome) => move_to(agent, outcome, event_tx)?,
         Plan::CompactThenMove(mut outcome) => {
-            // Compact while the cache on the current account is still warm,
-            // so the move rewrites only the summary.
-            let from = current_account(agent)
-                .map_or_else(|| "the current account".to_string(), |id| id.to_string());
-            match agent.compact_on_current_account().await {
-                Ok(PreMoveCompaction::Compacted { before, after }) => {
-                    outcome.reason = format!(
-                        "compacted ~{}K to ~{}K on warm {from} first, then {}",
-                        before / 1000,
-                        after / 1000,
-                        outcome.reason
-                    );
-                }
-                // The move is forced either way; a missing precondition is no news.
-                Ok(PreMoveCompaction::Skipped(why)) => {
-                    crate::logging::info(&format!(
-                        "routing: no compaction before moving {}: {why}",
-                        agent.session_id()
-                    ));
-                }
-                Err(error) => {
-                    crate::logging::warn(&format!(
-                        "routing: compaction before moving {} failed: {error}",
-                        agent.session_id()
-                    ));
-                    outcome
-                        .warnings
-                        .push(format!("moved without compacting first: {error}"));
-                }
+            compact_for_move(agent, &mut outcome).await;
+            move_to(agent, outcome, event_tx)?;
+        }
+        Plan::GateSwitch {
+            mut outcome,
+            selection,
+            compact,
+        } => {
+            if compact {
+                compact_for_move(agent, &mut outcome).await;
             }
-            move_to(agent, outcome, event_tx);
+            apply_gate_switch(agent, &outcome, &selection, event_tx)?;
         }
         Plan::Inactive
         | Plan::Observed
@@ -312,33 +327,94 @@ async fn apply(agent: &mut Agent, plan: Plan, event_tx: &mpsc::UnboundedSender<S
         | Plan::Redeem { .. }
         | Plan::Block { .. } => {}
     }
+    Ok(())
 }
 
-/// Binds `outcome.account` and reports the decision. A bind that fails keeps
-/// the session where it is and reports the move as pending.
+async fn compact_for_move(agent: &mut Agent, outcome: &mut routing_service::Outcome) {
+    let from = current_account(agent)
+        .map_or_else(|| "the current account".to_string(), |id| id.to_string());
+    match agent.compact_on_current_account().await {
+        Ok(PreMoveCompaction::Compacted { before, after }) => {
+            outcome.reason = format!(
+                "compacted ~{}K to ~{}K on warm {from} first, then {}",
+                before / 1000,
+                after / 1000,
+                outcome.reason
+            );
+        }
+        Ok(PreMoveCompaction::Skipped(why)) => crate::logging::info(&format!(
+            "routing: no compaction before moving {}: {why}",
+            agent.session_id()
+        )),
+        Err(error) => outcome
+            .warnings
+            .push(format!("moved without compacting first: {error}")),
+    }
+}
+
+/// A failed bind must not send this turn on the account routing just rejected.
 fn move_to(
     agent: &mut Agent,
-    mut outcome: routing_service::Outcome,
+    outcome: routing_service::Outcome,
     event_tx: &mpsc::UnboundedSender<ServerEvent>,
-) {
+) -> anyhow::Result<()> {
     // The chat's one-line `old → new` row carries the routing reason.
     agent.set_setting_cause(format!("routing: {}", outcome.reason));
     let bound = bind(agent, &outcome.account, event_tx);
     agent.clear_setting_cause();
-    if let Err(error) = bound {
-        crate::logging::warn(&format!(
-            "routing: could not move {} to {}: {error}",
-            agent.session_id(),
-            outcome.account
-        ));
-        outcome
-            .warnings
-            .push(format!("could not move to {}: {error}", outcome.account));
-        if let Some(current) = current_account(agent) {
-            outcome.pending = Some(std::mem::replace(&mut outcome.account, current));
-        }
-    }
+    bound.map_err(|error| anyhow::anyhow!("could not move to {}: {error}", outcome.account))?;
     let _ = event_tx.send(outcome.event());
+    Ok(())
+}
+
+fn apply_gate_switch(
+    agent: &mut Agent,
+    outcome: &routing_service::Outcome,
+    selection: &crate::provider::RouteSelection,
+    event_tx: &mpsc::UnboundedSender<ServerEvent>,
+) -> anyhow::Result<()> {
+    agent.set_setting_cause(format!("routing: {}", outcome.reason));
+    let switched = (|| {
+        agent.set_route_selection(selection)?;
+        if crate::provider_catalog::api_key_provider_takes_labels(outcome.account.provider()) {
+            agent
+                .provider_handle()
+                .set_api_key_account(outcome.account.label())?;
+        }
+        anyhow::ensure!(
+            current_account(agent).as_ref() == Some(&outcome.account),
+            "could not bind the selected account {}",
+            outcome.account
+        );
+        anyhow::ensure!(
+            agent.provider_model() == selection.model,
+            "could not select the offered model {}",
+            selection.model
+        );
+        agent.reset_provider_session();
+        Ok(())
+    })();
+    agent.clear_setting_cause();
+    switched?;
+    agent.record_routed_account(&outcome.account);
+    if let Err(error) = routing_service::global().commit_gate_switch(agent.session_id(), outcome) {
+        crate::logging::warn(&format!(
+            "routing: could not remember the gate switch: {error}"
+        ));
+    }
+    let _ = event_tx.send(ServerEvent::ModelChanged {
+        id: 0,
+        model: agent.provider_model(),
+        provider_name: Some(agent.provider_name()),
+        context_window: Some(agent.provider_context_window() as u64),
+        error: None,
+        resolved_credential: agent.active_resolved_credential(),
+        provider_oauth_email: super::provider_oauth_email(agent.provider_handle().as_ref()),
+        provider_oauth_account_label: agent.provider_handle().serving_oauth_account_label(),
+        reasoning_effort: agent.provider_reasoning_effort(),
+    });
+    let _ = event_tx.send(outcome.event());
+    Ok(())
 }
 
 /// A completed turn clears the account's failure streak.
@@ -389,7 +465,30 @@ pub(super) async fn on_failure(
         // provider's own retries counts toward `evict_after` like any failure.
         service.record_failure(current, message);
     }
-    match service.route(&input, &EventSink(event_tx)).await {
+    let prompt_tokens = agent.routing_context_tokens();
+    match service
+        .route(
+            &input,
+            &EventSink {
+                events: event_tx,
+                agent,
+                source: &input.provider,
+                prompt_tokens,
+            },
+        )
+        .await
+    {
+        Ok(Plan::GateSwitch {
+            outcome, selection, ..
+        }) => match apply_gate_switch(agent, &outcome, &selection, event_tx) {
+            Ok(()) => {
+                limits_fail_fast_when(agent, outcome.alternative);
+                Some(FailureRoute::Retry)
+            }
+            Err(error) => Some(FailureRoute::Surface(Some(format!(
+                "routing could not apply the selected route: {error}"
+            )))),
+        },
         // A failed turn is a cold seam, so there is no warm cache to compact.
         Ok(Plan::Move(outcome) | Plan::CompactThenMove(outcome)) => {
             let target = outcome.account.clone();

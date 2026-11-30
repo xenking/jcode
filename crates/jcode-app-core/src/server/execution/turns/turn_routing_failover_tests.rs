@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::message::{Message, StreamEvent, ToolDefinition};
-use crate::provider::{EventStream, Provider, RouteSelection};
+use crate::provider::{EventStream, ModelRoute, Provider, RouteSelection};
 use async_trait::async_trait;
 use std::sync::Mutex as StdMutex;
 
@@ -54,6 +54,25 @@ impl Provider for Logins {
 
     fn model(&self) -> String {
         "claude-sonnet-4-6".into()
+    }
+
+    fn model_routes(&self) -> Vec<ModelRoute> {
+        ["primary", "spare"]
+            .into_iter()
+            .map(|label| ModelRoute {
+                model: self.model(),
+                provider: self.name().into(),
+                api_method: format!("claude-oauth@{label}"),
+                available: true,
+                detail: String::new(),
+                account: Some(format!("claude:{label}")),
+                speed_options: Vec::new(),
+                reasoning_efforts: None,
+                cheapness: None,
+                usage: None,
+                icon: None,
+            })
+            .collect()
     }
 
     fn oauth_account_label(&self) -> Option<String> {

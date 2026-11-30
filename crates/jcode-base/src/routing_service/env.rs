@@ -22,8 +22,15 @@ pub trait RoutingEnv: Send + Sync {
     fn now(&self) -> i64;
     /// `[routing]` and `[egress.*]` as configured right now.
     fn routing(&self) -> (RoutingConfig, BTreeMap<String, EgressConfig>);
+    fn fresh_routing(&self) -> (RoutingConfig, BTreeMap<String, EgressConfig>) {
+        self.routing()
+    }
     /// The measured meters, without network access.
     fn snapshot(&self, policy: &Policy, now: i64) -> Snapshot;
+    /// A gate answer must use the most recent cached meter readings.
+    fn fresh_snapshot(&self, policy: &Policy, now: i64) -> Snapshot {
+        self.snapshot(policy, now)
+    }
     /// Whether the account's egress proxy lets requests out.
     async fn availability(&self, account: &AccountId) -> Availability;
     /// The human intents file.
@@ -60,8 +67,24 @@ impl RoutingEnv for DaemonEnv {
         )
     }
 
+    fn fresh_routing(&self) -> (RoutingConfig, BTreeMap<String, EgressConfig>) {
+        let config = crate::config::config();
+        (
+            crate::routing_accounts::effective(
+                &config.routing,
+                &crate::routing_view::current_saved_accounts(),
+                &crate::auth::account_pool::AccountPool::load(),
+            ),
+            config.egress.clone(),
+        )
+    }
+
     fn snapshot(&self, policy: &Policy, now: i64) -> Snapshot {
         crate::routing_meters::snapshot(policy, now)
+    }
+
+    fn fresh_snapshot(&self, policy: &Policy, now: i64) -> Snapshot {
+        crate::routing_meters::fresh_snapshot(policy, now)
     }
 
     async fn availability(&self, account: &AccountId) -> Availability {

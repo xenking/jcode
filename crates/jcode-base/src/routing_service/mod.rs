@@ -13,6 +13,7 @@
 mod decisions_log;
 mod env;
 mod gate;
+mod gate_routes;
 mod intents;
 mod learned;
 
@@ -20,9 +21,9 @@ mod learned;
 mod tests;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
+use jcode_provider_core::RouteSelection;
 use jcode_routing_policy::config::RoutingMode;
 use jcode_routing_policy::{
     AccountId, Availability, Decision, GateOption, Intents, Policy, Request, Role, Snapshot, decide,
@@ -34,6 +35,8 @@ use crate::usage::ResetMode;
 
 pub use env::{DaemonEnv, RoutingEnv};
 pub use gate::GateSink;
+pub use gate_routes::GateRoute;
+use gate_routes::{GateFacts, OfferedRoute};
 use learned::Learned;
 
 fn seam_label(seam: Seam) -> &'static str {
@@ -91,6 +94,8 @@ impl Outcome {
 pub struct GateRequest {
     pub reason: String,
     pub options: Vec<GateOption>,
+    account: Option<AccountId>,
+    routes: Vec<gate_routes::OfferedRoute>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -107,6 +112,12 @@ pub enum Plan {
     /// Compact on the current account while its cache is warm, then bind
     /// `outcome.account` and run the turn with the smaller context.
     CompactThenMove(Outcome),
+    /// Apply the exact model and credential selected by the user at the gate.
+    GateSwitch {
+        outcome: Outcome,
+        selection: RouteSelection,
+        compact: bool,
+    },
     /// Redeem the reset grant on `account`, then decide again.
     /// [`RoutingService::route`] resolves this itself.
     Redeem {
@@ -126,8 +137,7 @@ const MAX_GATE_ROUNDS: usize = 4;
 pub struct RoutingService {
     env: Arc<dyn RoutingEnv>,
     learned: Mutex<Option<Learned>>,
-    gates: Mutex<HashMap<String, gate::Slot>>,
-    gate_seq: AtomicU64,
+    gates: gate::Registry,
     warmed: tokio::sync::OnceCell<()>,
     /// Reset grants already claimed once, by account and expiry. A failed or
     /// uncertain claim is never retried into a second grant.
@@ -170,8 +180,7 @@ impl RoutingService {
         Self {
             env,
             learned: Mutex::new(None),
-            gates: Mutex::new(HashMap::new()),
-            gate_seq: AtomicU64::new(1),
+            gates: gate::Registry::default(),
             warmed: tokio::sync::OnceCell::new(),
             claimed: Mutex::new(HashSet::new()),
             sessions: Mutex::new(HashMap::new()),
@@ -199,11 +208,33 @@ impl RoutingService {
     /// The configured mode and the policy narrowed to this session's provider,
     /// or `None` when routing must stay out of the way.
     fn active(&self, provider: &str, model: &str) -> Option<Active> {
-        let (routing, egress) = self.env.routing();
+        let mut active = self.configured()?;
+        active
+            .policy
+            .accounts
+            .retain(|account| family(account.id.provider()) == family(provider));
+        active
+            .policy
+            .accounts
+            .iter()
+            .any(|account| account.serves(model))
+            .then_some(active)
+    }
+
+    fn configured(&self) -> Option<Active> {
+        Self::configured_from(self.env.routing())
+    }
+
+    fn configured_from(
+        (routing, egress): (
+            jcode_routing_policy::config::RoutingConfig,
+            BTreeMap<String, jcode_routing_policy::config::EgressConfig>,
+        ),
+    ) -> Option<Active> {
         if routing.mode == RoutingMode::Off {
             return None;
         }
-        let mut policy = match Policy::from_config(&routing, &egress) {
+        let policy = match Policy::from_config(&routing, &egress) {
             Ok(policy) => policy,
             Err(errors) => {
                 // Every error is reported by `jcode routing status`.
@@ -215,17 +246,10 @@ impl RoutingService {
                 return None;
             }
         };
-        policy
-            .accounts
-            .retain(|account| family(account.id.provider()) == family(provider));
-        policy
-            .accounts
-            .iter()
-            .any(|account| account.serves(model))
-            .then_some(Active {
-                mode: routing.mode,
-                policy,
-            })
+        Some(Active {
+            mode: routing.mode,
+            policy,
+        })
     }
 
     /// Whether routing owns account choice for this provider and model, so the
@@ -236,7 +260,16 @@ impl RoutingService {
     }
 
     async fn snapshot(&self, policy: &Policy, now: i64) -> Snapshot {
-        let mut snapshot = self.env.snapshot(policy, now);
+        self.merge_availability(policy, now, self.env.snapshot(policy, now))
+            .await
+    }
+
+    async fn merge_availability(
+        &self,
+        policy: &Policy,
+        now: i64,
+        mut snapshot: Snapshot,
+    ) -> Snapshot {
         let mut egress = Vec::new();
         for account in &policy.accounts {
             egress.push((account.id.clone(), self.env.availability(&account.id).await));
@@ -296,7 +329,11 @@ impl RoutingService {
     /// One decision for the turn. A gate or a redemption in the result is for
     /// the caller to resolve with [`RoutingService::route`].
     pub async fn plan(&self, input: &TurnInput) -> Plan {
-        let Some(active) = self.active(&input.provider, &input.model) else {
+        self.plan_with_catalog(input, None).await
+    }
+
+    async fn plan_with_catalog(&self, input: &TurnInput, sink: Option<&dyn GateSink>) -> Plan {
+        let Some(mut active) = self.active(&input.provider, &input.model) else {
             return Plan::Inactive;
         };
         // A session on an account outside the Auto-switch list stays where its
@@ -309,8 +346,48 @@ impl RoutingService {
         }
         self.warm().await;
         let now = self.env.now();
-        let evaluation = self.evaluate(&active, input, now).await;
+        let mut evaluation = self.evaluate(&active, input, now).await;
         let auto = active.mode == RoutingMode::Auto;
+        // The policy's model globs are necessary, not proof that a saved
+        // account is entitled to the actual model. Read the catalog only if
+        // we would change credentials, not on every warm session turn.
+        if auto
+            && let Decision::Use { account, .. } | Decision::CompactThenMove { account, .. } =
+                &evaluation.decision
+            && input.current.as_ref() != Some(account)
+            && let Some(routes) = sink.and_then(GateSink::routes)
+        {
+            let eligible = |id: &AccountId| {
+                input.current.as_ref() == Some(id)
+                    || routes
+                        .iter()
+                        .any(|route| route.account == *id && route.selection.model == input.model)
+            };
+            if !eligible(account) {
+                if evaluation
+                    .intents
+                    .pin
+                    .as_ref()
+                    .is_some_and(|pin| !eligible(pin))
+                {
+                    return Plan::Block {
+                        reason: "pinned account has no available route for this turn".into(),
+                    };
+                }
+                active
+                    .policy
+                    .accounts
+                    .retain(|account| eligible(&account.id));
+                evaluation.decision = decide_with(
+                    &active.policy,
+                    &evaluation.snapshot,
+                    &evaluation.intents,
+                    input,
+                    evaluation.parent.as_ref(),
+                    now,
+                );
+            }
+        }
         let outcome = |account: &AccountId, reason: &str, warnings: &[String]| Outcome {
             account: account.clone(),
             reason: reason.to_string(),
@@ -350,10 +427,14 @@ impl RoutingService {
                 reason: reason.clone(),
             },
             Decision::Gate {
-                reason, options, ..
+                account,
+                reason,
+                options,
             } => Plan::Gate(GateRequest {
                 reason: reason.clone(),
                 options: options.clone(),
+                account: account.clone(),
+                routes: Vec::new(),
             }),
             Decision::Block { reason } => Plan::Block {
                 reason: reason.clone(),
@@ -367,9 +448,10 @@ impl RoutingService {
     /// Keeps the account a session runs on, for its children's first turn.
     fn remember(&self, input: &TurnInput, plan: &Plan) {
         let account = match plan {
-            Plan::Stay(outcome) | Plan::Move(outcome) | Plan::CompactThenMove(outcome) => {
-                &outcome.account
-            }
+            Plan::Stay(outcome)
+            | Plan::Move(outcome)
+            | Plan::CompactThenMove(outcome)
+            | Plan::GateSwitch { outcome, .. } => &outcome.account,
             _ => return,
         };
         lock(&self.sessions).insert(input.session_id.clone(), account.clone());
@@ -411,27 +493,57 @@ impl RoutingService {
     /// reason to fail the turn with.
     pub async fn route(&self, input: &TurnInput, sink: &dyn GateSink) -> Result<Plan, String> {
         for _ in 0..MAX_GATE_ROUNDS {
-            match self.plan(input).await {
-                Plan::Gate(request) => match self.ask(input, request, sink).await? {
-                    gate::Answer::Decided => {}
-                    gate::Answer::Redeem {
-                        account,
-                        expires_at,
-                    } => {
-                        self.redeem(&account, expires_at, ResetMode::AtWall).await;
+            match self.plan_with_catalog(input, Some(sink)).await {
+                Plan::Gate(mut request) => {
+                    if let Some(routes) = sink.routes() {
+                        self.add_gate_routes(input, &mut request, routes).await;
                     }
-                    gate::Answer::CompactSwitch { account } => {
-                        return Ok(Plan::CompactThenMove(Outcome {
-                            account: account.clone(),
-                            reason: format!(
-                                "compacting, then switching to {account}, chosen at the gate"
-                            ),
-                            warnings: Vec::new(),
-                            pending: None,
-                            alternative: true,
-                        }));
+                    if request.options.is_empty() {
+                        return Err(self.block_reason(input, request.reason));
                     }
-                },
+                    match self.ask(input, request, sink).await? {
+                        gate::Answer::Decided => {}
+                        gate::Answer::Redeem {
+                            account,
+                            expires_at,
+                        } => {
+                            self.redeem(&account, expires_at, ResetMode::AtWall).await;
+                        }
+                        gate::Answer::CompactSwitch { account } => {
+                            return Ok(Plan::CompactThenMove(Outcome {
+                                account: account.clone(),
+                                reason: format!(
+                                    "compacting, then switching to {account}, chosen at the gate"
+                                ),
+                                warnings: Vec::new(),
+                                pending: None,
+                                alternative: true,
+                            }));
+                        }
+                        gate::Answer::Route { offered, compact } => {
+                            let Some(route) =
+                                self.revalidate_gate_route(input, &offered, sink).await
+                            else {
+                                continue;
+                            };
+                            let outcome = Outcome {
+                                reason: format!(
+                                    "switching to {} on {}, chosen at the gate",
+                                    route.selection.model, route.account
+                                ),
+                                account: route.account,
+                                warnings: Vec::new(),
+                                pending: None,
+                                alternative: false,
+                            };
+                            return Ok(Plan::GateSwitch {
+                                outcome,
+                                selection: route.selection,
+                                compact,
+                            });
+                        }
+                    }
+                }
                 Plan::Redeem {
                     account,
                     expires_at,
@@ -439,24 +551,117 @@ impl RoutingService {
                 } => {
                     self.redeem(&account, expires_at, ResetMode::AtWall).await;
                 }
-                Plan::Block { mut reason } => {
-                    if let Some(account) = &input.current
-                        && let Some(window) =
-                            self.learned().evicted_quota_window(account, self.env.now())
-                    {
-                        use std::fmt::Write;
-                        if window == "unknown" {
-                            let _ = write!(reason, ": {account} usage limit reached");
-                        } else {
-                            let _ = write!(reason, ": {account} {window} usage limit reached");
-                        }
-                    }
-                    return Err(reason);
-                }
+                Plan::Block { reason } => return Err(self.block_reason(input, reason)),
                 other => return Ok(other),
             }
         }
         Err("routing gate was answered but the limit is still reached".into())
+    }
+
+    async fn add_gate_routes(
+        &self,
+        input: &TurnInput,
+        gate: &mut GateRequest,
+        routes: Vec<GateRoute>,
+    ) {
+        let Some(mut active) = self
+            .configured()
+            .filter(|active| active.mode == RoutingMode::Auto)
+        else {
+            gate.options.clear();
+            return;
+        };
+        active
+            .policy
+            .accounts
+            .retain(|account| routes.iter().any(|route| route.account == account.id));
+        let now = self.env.now();
+        let snapshot = self.snapshot(&active.policy, now).await;
+        let intents = self.gate_intents(input, now);
+        gate_routes::offer_routes(
+            gate,
+            routes,
+            |route| {
+                route.selection.model == input.model
+                    && family(route.account.provider()) == family(&input.provider)
+            },
+            GateFacts {
+                policy: &active.policy,
+                snapshot: &snapshot,
+                intents: &intents,
+                request: request(input, None, None),
+                now,
+            },
+        );
+    }
+
+    async fn revalidate_gate_route(
+        &self,
+        input: &TurnInput,
+        offered: &OfferedRoute,
+        sink: &dyn GateSink,
+    ) -> Option<GateRoute> {
+        let route = offered.find_latest(sink.routes()?)?;
+        let mut active = Self::configured_from(self.env.fresh_routing())
+            .filter(|active| active.mode == RoutingMode::Auto)?;
+        active
+            .policy
+            .accounts
+            .retain(|account| account.id == route.account);
+        let now = self.env.now();
+        let snapshot = self
+            .merge_availability(
+                &active.policy,
+                now,
+                self.env.fresh_snapshot(&active.policy, now),
+            )
+            .await;
+        let intents = self.gate_intents(input, now);
+        offered
+            .still_eligible(
+                &route,
+                &GateFacts {
+                    policy: &active.policy,
+                    snapshot: &snapshot,
+                    intents: &intents,
+                    request: request(input, None, None),
+                    now,
+                },
+            )
+            .then_some(route)
+    }
+
+    fn gate_intents(&self, input: &TurnInput, now: i64) -> Intents {
+        self.env.state().intents(
+            Some(&input.session_id),
+            input.parent_session.as_deref(),
+            input.current.as_ref(),
+            now,
+        )
+    }
+
+    fn block_reason(&self, input: &TurnInput, mut reason: String) -> String {
+        if let Some(account) = &input.current
+            && let Some(window) = self.learned().evicted_quota_window(account, self.env.now())
+        {
+            use std::fmt::Write;
+            if window == "unknown" {
+                let _ = write!(reason, ": {account} usage limit reached");
+            } else {
+                let _ = write!(reason, ": {account} {window} usage limit reached");
+            }
+        }
+        reason
+    }
+
+    /// Remember the user's explicit choice only after the daemon bound it.
+    pub fn commit_gate_switch(&self, session: &str, outcome: &Outcome) -> anyhow::Result<()> {
+        let now = self.env.now();
+        self.env.update_state(now, &mut |state| {
+            state.set_switch(session, Some(&outcome.account), now)
+        })?;
+        lock(&self.sessions).insert(session.to_string(), outcome.account.clone());
+        Ok(())
     }
 
     /// Claims the grant on `account` that lapses at `expires_at` once. Whatever
@@ -547,7 +752,7 @@ impl RoutingService {
                 outcome.warnings.as_slice(),
                 None,
             ),
-            Plan::Move(outcome) => (
+            Plan::Move(outcome) | Plan::GateSwitch { outcome, .. } => (
                 "move",
                 Some(&outcome.account),
                 outcome.reason.as_str(),
@@ -632,10 +837,6 @@ impl RoutingService {
         );
         self.flush(now);
         availability
-    }
-
-    fn next_gate_id(&self) -> String {
-        format!("gate-{}", self.gate_seq.fetch_add(1, Ordering::Relaxed))
     }
 }
 
@@ -747,13 +948,6 @@ impl RoutingService {
     /// The gate answer from a client. False when no such gate waits for that
     /// session.
     pub fn answer_gate(&self, session: &str, gate_id: &str, choice: RoutingGateChoice) -> bool {
-        let gates = self
-            .gates
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        gates
-            .get(gate_id)
-            .filter(|slot| slot.session == session)
-            .is_some_and(|slot| slot.answers.send(choice).is_ok())
+        self.gates.answer(session, gate_id, choice)
     }
 }

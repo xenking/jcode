@@ -51,7 +51,14 @@ pub(super) async fn process_reserved_message_with_role(
 ) -> Result<()> {
     agent.validate_server_turn(lease)?;
     let session_id = agent.session_id().to_string();
-    super::routing_turn::before_turn(agent, &event_tx).await?;
+    let pending_tokens = crate::mcp::budget::estimate_tokens(content)
+        .saturating_add(
+            system_reminder
+                .as_deref()
+                .map_or(0, crate::mcp::budget::estimate_tokens),
+        )
+        .saturating_add(estimated_image_tokens(agent, &images));
+    super::routing_turn::before_turn(agent, &event_tx, pending_tokens).await?;
     let result = agent
         .run_reserved_streaming_mpsc(
             lease,
@@ -80,4 +87,21 @@ pub(super) async fn process_reserved_message_with_role(
         );
     }
     result
+}
+
+fn estimated_image_tokens(agent: &Agent, images: &[(String, String)]) -> usize {
+    use crate::compaction::{TokenFamily, content_token_estimate};
+    use crate::message::ContentBlock;
+
+    let family = TokenFamily::from_model(&agent.provider_model());
+    images.iter().fold(0usize, |total, (media_type, data)| {
+        // The estimator only reads the PNG header, never the image body.
+        total.saturating_add(content_token_estimate(
+            family,
+            &[ContentBlock::Image {
+                media_type: media_type.clone(),
+                data: data.get(..32).unwrap_or_default().into(),
+            }],
+        ))
+    })
 }

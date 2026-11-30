@@ -195,6 +195,8 @@ struct Standing<'p> {
     /// It spends a balance that states no reset: after every pool that resets
     /// and, at equal priority, after every account that still has plan room.
     on_balance: bool,
+    /// The request would spend credits instead of its subscription window.
+    pays_past_wall: bool,
     /// `λ`: what one unit of its quota is worth now.
     price: f64,
     /// A reset grant that would lapse unused makes its room free.
@@ -206,7 +208,11 @@ struct Standing<'p> {
 
 impl Standing<'_> {
     fn usable(&self) -> bool {
-        self.ready && self.spent.is_none()
+        self.hard.is_empty() && self.spent.is_none()
+    }
+
+    fn paid(&self) -> bool {
+        self.account.kind.is_paid() || self.pays_past_wall
     }
 
     /// Rule 4, first step: at the wall, a reset that would expire unused is
@@ -270,7 +276,14 @@ pub fn decide(
             .map(|hold| (&hold.account, "held")),
     ];
     for (id, how) in chosen.into_iter().flatten() {
-        let Some(standing) = find(id) else { continue };
+        let Some(standing) = find(id) else {
+            if how == "pinned" {
+                return Decision::Block {
+                    reason: format!("pinned account {id} does not serve {}", request.model),
+                };
+            }
+            continue;
+        };
         if !standing.ready {
             if how == "pinned" {
                 return Decision::Block {
@@ -288,7 +301,7 @@ pub fn decide(
                 reason: reasons.join("; "),
             },
             // A human chose this account; spending past its limit is a question, not a switch.
-            Some((_, reasons)) => gate(&standings, Some(standing), reasons, request),
+            Some((_, reasons)) => gate(&standings, Some(standing), reasons, request, intents),
         };
     }
 
@@ -298,11 +311,9 @@ pub fn decide(
         PaidIntent::AllowUntil(until) => until > now,
         PaidIntent::Default => policy.paid == PaidMode::Auto,
     };
-    let allowed = |s: &Standing<'_>| s.usable() && (paid_allowed || !s.account.kind.is_paid());
+    let allowed = |s: &Standing<'_>| s.usable() && (paid_allowed || !s.paid());
     // A warm session keeps an account that can still serve, past its soft ceiling.
-    let serves_warm = |s: &Standing<'_>| {
-        s.ready && s.hard.is_empty() && (paid_allowed || !s.account.kind.is_paid())
-    };
+    let serves_warm = |s: &Standing<'_>| s.hard.is_empty() && (paid_allowed || !s.paid());
     let mut ranked: Vec<&Standing<'_>> = standings.iter().filter(|s| allowed(s)).collect();
     ranked.sort_by(|a, b| rank(a, b, request));
 
@@ -331,7 +342,7 @@ pub fn decide(
                     reason: reasons.join("; "),
                 };
             }
-            OnLimit::Ask => return gate(&standings, Some(current), reasons, request),
+            OnLimit::Ask => return gate(&standings, Some(current), reasons, request, intents),
             OnLimit::Switch => {}
         }
     }
@@ -394,7 +405,7 @@ pub fn decide(
                 };
             }
             let current = request.current.and_then(find);
-            gate(&standings, current, &reasons, request)
+            gate(&standings, current, &reasons, request, intents)
         }
     }
 }
@@ -486,6 +497,7 @@ fn gate(
     current: Option<&Standing<'_>>,
     reasons: &[String],
     request: Request<'_>,
+    intents: &Intents,
 ) -> Decision {
     let reason = reasons.join("; ");
     if request.role != Role::Interactive {
@@ -505,7 +517,7 @@ fn gate(
     let warm = current.filter(|_| request.cache.seam == Seam::Warm);
     for target in standings
         .iter()
-        .filter(|s| s.usable() && Some(&s.account.id) != current_id)
+        .filter(|s| can_offer(s, intents) && Some(&s.account.id) != current_id)
     {
         options.push(GateOption::Switch {
             account: target.account.id.clone(),
@@ -535,9 +547,6 @@ fn gate(
             account: current.account.id.clone(),
         });
     }
-    if options.is_empty() {
-        return Decision::Block { reason };
-    }
     Decision::Gate {
         account: current_id.cloned(),
         reason,
@@ -545,8 +554,48 @@ fn gate(
     }
 }
 
+fn can_offer(standing: &Standing<'_>, intents: &Intents) -> bool {
+    standing.usable()
+        && intents
+            .pin
+            .as_ref()
+            .is_none_or(|id| id == &standing.account.id)
+}
+
+/// Evaluate an explicitly selectable route's account with the target model's
+/// readings and budget scope. A prior acknowledgement cannot make a target
+/// eligible, and paid options must say so before the user can choose them.
+pub fn gate_switch(
+    policy: &Policy,
+    snapshot: &Snapshot,
+    intents: &Intents,
+    request: Request<'_>,
+    account: &AccountId,
+    now: i64,
+) -> Option<GateSwitch> {
+    let (index, account) = policy
+        .accounts
+        .iter()
+        .enumerate()
+        .find(|(_, candidate)| &candidate.id == account && candidate.serves(request.model))?;
+    let target = stand(policy, snapshot, account, index, request, false, now);
+    can_offer(&target, intents).then(|| GateSwitch {
+        paid: target.paid(),
+        detail: describe(&target),
+    })
+}
+
+pub struct GateSwitch {
+    pub paid: bool,
+    pub detail: String,
+}
+
 fn describe(standing: &Standing<'_>) -> String {
-    let kind = format!("{:?}", standing.account.kind).to_lowercase();
+    let kind = if standing.paid() {
+        format!("paid {:?}", standing.account.kind).to_lowercase()
+    } else {
+        "subscription".to_string()
+    };
     match standing.load {
         Some(load) => format!("{kind}, {load:.0}% used"),
         None => kind,
@@ -793,15 +842,16 @@ fn stand<'p>(
             .map(|(_, line)| line.clone()),
     );
     if !acked {
-        hard.extend(
-            readings
-                .iter()
-                .filter(|r| match r.unit {
-                    Unit::Percent => r.used >= HARD_LIMIT_PCT,
-                    _ => r.limit.is_some_and(|limit| r.used >= limit),
-                })
-                .map(|r| format!("{} {} {}", account.id, r.window, amount(r.unit, r.used))),
-        );
+        for r in readings.iter().filter(|r| match r.unit {
+            Unit::Percent => r.used >= HARD_LIMIT_PCT && !pays_past,
+            _ => r.limit.is_some_and(|limit| r.used >= limit),
+        }) {
+            let reason = format!("{} {} {}", account.id, r.window, amount(r.unit, r.used));
+            if hits.is_empty() {
+                hits.push((account.on_limit, reason.clone()));
+            }
+            hard.push(reason);
+        }
     }
     let spent = hits.iter().map(|(action, _)| *action).max().map(|action| {
         (
@@ -848,6 +898,10 @@ fn stand<'p>(
         resets_at,
         lost_room,
         on_balance,
+        pays_past_wall: pays_past
+            && readings
+                .iter()
+                .any(|r| r.unit == Unit::Percent && r.used >= ceiling.min(HARD_LIMIT_PCT)),
         price,
         free_grant: free_grant.is_some(),
         redeemable,

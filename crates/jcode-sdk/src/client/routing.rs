@@ -15,6 +15,9 @@ impl JcodeClient {
 
     /// Answer a `RoutingGate` event. Fails when the gate is no longer waiting,
     /// for example because another client answered first.
+    /// For a switch, display the option's `detail` (including model, provider
+    /// and any paid spend) and send its `account` unchanged. Success confirms
+    /// delivery, not route application. A stale route can open a new gate.
     pub fn answer_routing_gate(
         &self,
         session_id: &str,

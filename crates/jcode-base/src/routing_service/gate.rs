@@ -1,12 +1,15 @@
 //! The gate: a turn held at a reached limit until the human answers.
 
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use jcode_routing_policy::{AccountId, GateOption};
 use tokio::sync::mpsc;
 
-use super::{GateRequest, RoutingService, TurnInput, wire_option};
+use super::{GateRequest, GateRoute, RoutingService, TurnInput, lock, wire_option};
 use crate::protocol::{RoutingGateChoice, ServerEvent};
 
 /// A gate nobody answers fails the turn after this long.
@@ -21,28 +24,62 @@ const MAX_ACK_MINUTES: u32 = 24 * 60;
 #[async_trait]
 pub trait GateSink: Send + Sync {
     fn send(&self, event: ServerEvent);
+    /// Snapshot of concrete, compatible routes. Called again on selection.
+    fn routes(&self) -> Option<Vec<GateRoute>> {
+        None
+    }
     /// Resolves when the client that would answer is gone.
     async fn closed(&self);
 }
 
-pub(super) struct Slot {
-    pub session: String,
-    pub answers: mpsc::UnboundedSender<RoutingGateChoice>,
+struct Slot {
+    session: String,
+    answers: mpsc::UnboundedSender<RoutingGateChoice>,
+}
+
+#[derive(Default)]
+pub(super) struct Registry {
+    slots: Mutex<HashMap<String, Slot>>,
+    seq: AtomicU64,
+}
+
+impl Registry {
+    fn register<'a>(
+        &'a self,
+        session: String,
+        sink: &'a dyn GateSink,
+    ) -> (Registered<'a>, mpsc::UnboundedReceiver<RoutingGateChoice>) {
+        let next = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let gate_id = format!("gate-{next}");
+        let (answers, rx) = mpsc::unbounded_channel();
+        lock(&self.slots).insert(gate_id.clone(), Slot { session, answers });
+        (
+            Registered {
+                registry: self,
+                gate_id,
+                sink,
+            },
+            rx,
+        )
+    }
+
+    pub(super) fn answer(&self, session: &str, gate_id: &str, choice: RoutingGateChoice) -> bool {
+        lock(&self.slots)
+            .get(gate_id)
+            .filter(|slot| slot.session == session)
+            .is_some_and(|slot| slot.answers.send(choice).is_ok())
+    }
 }
 
 struct Registered<'a> {
-    service: &'a RoutingService,
+    registry: &'a Registry,
     gate_id: String,
     sink: &'a dyn GateSink,
 }
 
 impl Drop for Registered<'_> {
     fn drop(&mut self) {
-        self.service
-            .gates
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&self.gate_id);
+        lock(&self.registry.slots).remove(&self.gate_id);
         self.sink.send(ServerEvent::RoutingGateClosed {
             gate_id: self.gate_id.clone(),
         });
@@ -78,6 +115,10 @@ pub(super) enum Answer {
     Redeem { account: AccountId, expires_at: i64 },
     /// Compact on the current account, then move to `account`.
     CompactSwitch { account: AccountId },
+    Route {
+        offered: super::gate_routes::OfferedRoute,
+        compact: bool,
+    },
 }
 
 impl RoutingService {
@@ -89,25 +130,9 @@ impl RoutingService {
         request: GateRequest,
         sink: &dyn GateSink,
     ) -> Result<Answer, String> {
-        let gate_id = self.next_gate_id();
-        let (tx, mut answers) = mpsc::unbounded_channel();
-        self.gates
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(
-                gate_id.clone(),
-                Slot {
-                    session: input.session_id.clone(),
-                    answers: tx,
-                },
-            );
-        let _registered = Registered {
-            service: self,
-            gate_id: gate_id.clone(),
-            sink,
-        };
+        let (registered, mut answers) = self.gates.register(input.session_id.clone(), sink);
         sink.send(ServerEvent::RoutingGate {
-            gate_id: gate_id.clone(),
+            gate_id: registered.gate_id.clone(),
             reason: request.reason.clone(),
             options: request.options.iter().map(wire_option).collect(),
         });
@@ -119,6 +144,9 @@ impl RoutingService {
                     let Some(choice) = answer else {
                         return Err("routing gate closed without an answer".into());
                     };
+                    if let Some((offered, compact)) = request.offered_route(&choice) {
+                        return Ok(Answer::Route { offered: offered.clone(), compact });
+                    }
                     match self.apply_choice(input, &request, choice) {
                         Applied::Decided => return Ok(Answer::Decided),
                         Applied::Redeem { account, expires_at } => return Ok(Answer::Redeem { account, expires_at }),
@@ -232,5 +260,31 @@ impl RoutingService {
                 Applied::Ignored
             }
         }
+    }
+}
+
+impl GateRequest {
+    fn offered_route(
+        &self,
+        choice: &RoutingGateChoice,
+    ) -> Option<(&super::gate_routes::OfferedRoute, bool)> {
+        let (account, compact) = match choice {
+            RoutingGateChoice::Switch { account } => (account, false),
+            RoutingGateChoice::CompactSwitch { account } => (account, true),
+            _ => return None,
+        };
+        self.options.iter().find(|option| match option {
+            GateOption::Switch {
+                account: offered, ..
+            } => !compact && offered.as_str() == account,
+            GateOption::CompactSwitch {
+                account: offered, ..
+            } => compact && offered.as_str() == account,
+            _ => false,
+        })?;
+        self.routes
+            .iter()
+            .find(|offered| offered.route.account.as_str() == account)
+            .map(|offered| (offered, compact))
     }
 }
