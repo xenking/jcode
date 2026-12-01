@@ -570,6 +570,9 @@ impl ClaudeProfileResponse {
             ),
             "claude_pro" => Some("pro".to_owned()),
             "claude_free" => Some("free".to_owned()),
+            // A usage-based enterprise seat is paid in credits, not windows. Its
+            // plan must be known so the usage read keeps the `spend` block.
+            "claude_enterprise" => Some("enterprise".to_owned()),
             _ => None,
         }
     }

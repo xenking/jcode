@@ -9,6 +9,7 @@ fn claude_profile_live_organization_schema_detects_max_subscription_tiers() {
         ("claude_max", "future_rate", Some("max")),
         ("claude_pro", "default_claude_pro", Some("pro")),
         ("claude_free", "default", Some("free")),
+        ("claude_enterprise", "default_claude_zero", Some("enterprise")),
         ("future_org", "default_claude_max_20x", None),
     ] {
         let profile: ClaudeProfileResponse = serde_json::from_value(serde_json::json!({

@@ -91,6 +91,7 @@ pub(super) fn openai_credits(json: &Value) -> Option<CreditsReport> {
         limit,
         unlimited,
         resets_at: epoch_to_rfc3339(cap.and_then(|c| c.get("reset_at"))),
+        resets_estimated: false,
         bonus: None,
         on_demand: None,
     })
@@ -134,8 +135,29 @@ fn claude_spend_credits(spend: &Value) -> Option<CreditsReport> {
             .or_else(|| used.zip(limit).map(|(used, limit)| (limit - used).max(0.0))),
         used,
         limit,
-        ..Default::default()
+        ..monthly_cycle(limit)
     })
+}
+
+/// Claude states no billing-period end, but its spend caps are monthly. With a
+/// cap, the cycle ends at the next calendar-month boundary (UTC), flagged as
+/// an estimate so clients never present it as a stated date.
+fn monthly_cycle(limit: Option<f64>) -> CreditsReport {
+    use chrono::{Datelike, TimeZone, Utc};
+    let reset = limit.and_then(|_| {
+        let now = Utc::now();
+        let (year, month) = if now.month() == 12 {
+            (now.year() + 1, 1)
+        } else {
+            (now.year(), now.month() + 1)
+        };
+        Utc.with_ymd_and_hms(year, month, 1, 0, 0, 0).single()
+    });
+    CreditsReport {
+        resets_estimated: reset.is_some(),
+        resets_at: reset.map(|at| at.to_rfc3339()),
+        ..Default::default()
+    }
 }
 
 /// Claude `extra_usage`: a monthly spend allowance in minor currency units.
@@ -169,7 +191,7 @@ fn claude_extra_usage_credits(extra: &super::model::ExtraUsageResponse) -> Optio
         balance: used.zip(limit).map(|(used, limit)| (limit - used).max(0.0)),
         used,
         limit,
-        ..Default::default()
+        ..monthly_cycle(limit)
     })
 }
 
@@ -230,6 +252,7 @@ pub(super) fn cursor_credits(json: &Value) -> Option<CreditsReport> {
         resets_at: json
             .get("billingCycleEnd")
             .and_then(super::model::reset_timestamp_from_json_value),
+        resets_estimated: false,
         bonus,
         on_demand,
     })

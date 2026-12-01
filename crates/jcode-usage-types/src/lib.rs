@@ -156,6 +156,10 @@ pub struct CreditsReport {
     /// RFC3339 end of the billing period, when the provider reports one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<String>,
+    /// `resets_at` is the provider's usual cycle boundary (a calendar month),
+    /// not a date the provider stated. Clients show it as approximate.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resets_estimated: bool,
     /// Spend granted beyond the plan (Cursor bonus usage).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bonus: Option<f64>,

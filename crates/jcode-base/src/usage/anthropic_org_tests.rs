@@ -211,3 +211,43 @@ fn only_a_credits_plan_asks_for_its_spend_block() {
     }
     assert!(usage_query_for_plan(Some("enterprise")).contains("cedar_ember=1"));
 }
+
+/// Shape of a usage-based enterprise seat (`seat_tier: enterprise_usage_based`):
+/// no windows, a USD spend cap of $150 with $19.95 spent, and no reset date.
+const ENTERPRISE_SEAT: &str = r#"{"five_hour": null, "seven_day": null, "limits": [],
+    "spend": {"enabled": true, "percent": 13, "balance": null,
+      "cap": {"credits": {"amount_minor": 15000, "exponent": 2}, "money": null},
+      "limit": {"amount_minor": 15000, "currency": "USD", "exponent": 2},
+      "used": {"amount_minor": 1995, "currency": "USD", "exponent": 2}},
+    "extra_usage": {"is_enabled": true, "monthly_limit": 15000, "used_credits": 1995.0,
+      "currency": "USD", "decimal_places": 2, "utilization": 13.3}}"#;
+
+#[test]
+fn an_enterprise_seat_reports_its_monthly_cap_with_an_estimated_reset() {
+    use chrono::Datelike;
+    let credits = data(ENTERPRISE_SEAT).credits.expect("spend is read");
+    assert_eq!(credits.state, CreditsState::Known);
+    assert!((credits.used.unwrap() - 19.95).abs() < 1e-9);
+    assert!((credits.limit.unwrap() - 150.0).abs() < 1e-9);
+    assert!((credits.balance.unwrap() - 130.05).abs() < 1e-9);
+    assert!(credits.resets_estimated, "Claude states no reset date");
+    let reset = chrono::DateTime::parse_from_rfc3339(credits.resets_at.as_deref().unwrap())
+        .expect("rfc3339 reset");
+    assert_eq!(reset.day(), 1);
+    assert!(reset > chrono::Utc::now(), "the next boundary, not a past one");
+}
+
+#[test]
+fn an_uncapped_spend_states_no_reset_at_all() {
+    let credits = data(include_str!("fixtures/claude_usage_spend_uncapped.json"))
+        .credits
+        .expect("spend is read");
+    assert_eq!(credits.resets_at, None);
+    assert!(!credits.resets_estimated);
+}
+
+#[test]
+fn a_credits_seat_is_read_without_skip_spend() {
+    assert_eq!(usage_query_for_plan(Some("enterprise")), "cedar_ember=1");
+    assert_eq!(usage_query_for_plan(None), "cedar_ember=1&skip_spend=1");
+}
