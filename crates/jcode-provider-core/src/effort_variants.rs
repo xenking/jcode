@@ -90,83 +90,72 @@ pub fn group_effort_variant_routes(routes: Vec<ModelRoute>) -> Vec<ModelRoute> {
     use std::collections::HashMap;
 
     type Key = (String, String, Option<String>, String);
-    let key_of = |route: &ModelRoute| -> Option<Key> {
-        let (stem, _) = split_effort_variant(&route.model)?;
-        Some((
-            route.provider.clone(),
-            route.api_method.clone(),
-            route.account.clone(),
-            stem,
-        ))
+    // A route's group and its own level. An id with no level is the stem
+    // itself, so a bare `grok-4.7` beside `grok-4.7-low` is one model.
+    let member_of = |route: &ModelRoute| -> (Key, Option<&'static str>) {
+        let (stem, level) = match split_effort_variant(&route.model) {
+            Some((stem, level)) => (stem, Some(level)),
+            None => (route.model.trim().to_string(), None),
+        };
+        (
+            (
+                route.provider.clone(),
+                route.api_method.clone(),
+                route.account.clone(),
+                stem,
+            ),
+            level,
+        )
     };
     let mut levels: HashMap<Key, Vec<&'static str>> = HashMap::new();
     for route in &routes {
-        if let (Some(key), Some((_, level))) = (key_of(route), split_effort_variant(&route.model))
-        {
+        if let (key, Some(level)) = member_of(route) {
             let found = levels.entry(key).or_default();
             if !found.contains(&level) {
                 found.push(level);
             }
         }
     }
-    let mut grouped: HashMap<Key, ModelRoute> = HashMap::new();
-    let mut out = Vec::with_capacity(routes.len());
-    let mut order: Vec<Option<Key>> = Vec::with_capacity(routes.len());
+    levels.retain(|_, found| found.len() >= 2);
+
+    // Slot index per group, so the row keeps the position of its first member.
+    let mut slots: HashMap<Key, usize> = HashMap::new();
+    let mut out: Vec<ModelRoute> = Vec::with_capacity(routes.len());
     for route in routes {
-        let key = key_of(&route).filter(|key| levels.get(key).is_some_and(|l| l.len() >= 2));
-        match key {
-            None => {
-                out.push(route);
-                order.push(None);
-            }
-            Some(key) => {
-                let (stem, level) = split_effort_variant(&route.model).expect("keyed by a split");
-                match grouped.get_mut(&key) {
-                    Some(group) => {
-                        group.available |= route.available;
-                        if route.available {
-                            let efforts = group.reasoning_efforts.get_or_insert_with(Vec::new);
-                            if !efforts.iter().any(|known| known == level) {
-                                efforts.push(level.to_string());
-                            }
-                        }
-                        if group.usage.is_none() {
-                            group.usage = route.usage;
-                        }
-                    }
-                    None => {
-                        let mut group = route;
-                        group.model = stem;
-                        group.reasoning_efforts =
-                            Some(if group.available { vec![level.to_string()] } else { vec![] });
-                        grouped.insert(key.clone(), group);
-                        out.push(ModelRoute {
-                            speed_options: Vec::new(),
-                            reasoning_efforts: None,
-                            model: String::new(),
-                            provider: String::new(),
-                            api_method: String::new(),
-                            available: false,
-                            detail: String::new(),
-                            cheapness: None,
-                            usage: None,
-                            account: None,
-                            icon: None,
-                        });
-                        order.push(Some(key));
+        let (key, level) = member_of(&route);
+        if !levels.contains_key(&key) {
+            out.push(route);
+            continue;
+        }
+        match slots.get(&key) {
+            Some(&slot) => {
+                let group = &mut out[slot];
+                group.available |= route.available;
+                if let (Some(level), true) = (level, route.available) {
+                    let efforts = group.reasoning_efforts.get_or_insert_with(Vec::new);
+                    if !efforts.iter().any(|known| known == level) {
+                        efforts.push(level.to_string());
                     }
                 }
+                if group.usage.is_none() {
+                    group.usage = route.usage;
+                }
+            }
+            None => {
+                let mut group = route;
+                group.model = key.3.clone();
+                group.reasoning_efforts = Some(match level {
+                    Some(level) if group.available => vec![level.to_string()],
+                    _ => Vec::new(),
+                });
+                slots.insert(key, out.len());
+                out.push(group);
             }
         }
     }
-    for (slot, key) in out.iter_mut().zip(order) {
-        if let Some(key) = key
-            && let Some(mut group) = grouped.remove(&key)
-        {
-            if let Some(efforts) = &mut group.reasoning_efforts {
-                efforts.sort_by_key(|level| reasoning_effort_rank(level));
-            }
-            *slot = group;
+    for group in out.iter_mut() {
+        if let Some(efforts) = &mut group.reasoning_efforts {
+            efforts.sort_by_key(|level| reasoning_effort_rank(level));
         }
     }
     out
@@ -241,6 +230,24 @@ mod tests {
         );
         let ids: Vec<_> = grouped.iter().map(|r| r.model.as_str()).collect();
         assert_eq!(ids, ["g", "g-fast"]);
+    }
+
+    /// A catalog that lists the bare id beside its levelled siblings (`grok-4.7`
+    /// with `grok-4.7-low`/`-high`) names one model: the bare id is the row.
+    #[test]
+    fn a_bare_id_beside_its_levels_is_absorbed_into_the_row() {
+        let grouped = group_effort_variant_routes(
+            ["grok-4.7", "grok-4.7-low", "other", "grok-4.7-high"].map(route).into(),
+        );
+        let ids: Vec<_> = grouped.iter().map(|r| r.model.as_str()).collect();
+        assert_eq!(ids, ["grok-4.7", "other"]);
+        assert_eq!(
+            grouped[0].reasoning_efforts.as_deref(),
+            Some(&["low", "high"].map(String::from)[..])
+        );
+        // A lone level beside its bare id is no choice: both stay.
+        let lone = group_effort_variant_routes(["grok-4.7", "grok-4.7-low"].map(route).into());
+        assert_eq!(lone.len(), 2);
     }
 
     #[test]

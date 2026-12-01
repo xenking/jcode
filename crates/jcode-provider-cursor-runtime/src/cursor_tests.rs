@@ -1217,3 +1217,51 @@ fn the_chosen_level_routes_to_the_matching_concrete_id() {
     assert!(provider.available_efforts().is_empty());
     assert_eq!(provider.reasoning_effort(), None);
 }
+
+/// Restoring a saved session sets the stem, then the saved level. A stem set
+/// again (a model re-pick, a reload) keeps the level, a model that does not
+/// offer it falls back to its default, `default` clears the choice, and a model
+/// outside any group reports no effort at all.
+#[test]
+fn the_chosen_level_survives_a_re_pick_and_clears_on_default_or_another_model() {
+    let provider = grouped_provider();
+    *provider.fetched_models.write().unwrap() = [
+        "grok-4.7",
+        "grok-4.7-low",
+        "grok-4.7-high",
+        "m-low",
+        "m-medium",
+        "m-max",
+    ]
+    .map(String::from)
+    .into();
+    provider.set_model("grok-4.7").unwrap();
+    provider.set_reasoning_effort("low").unwrap();
+    provider.set_model("grok-4.7").unwrap();
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("low"));
+    assert_eq!(provider.concrete_model(), "grok-4.7-low");
+
+    // Another grouped model that offers `low` keeps the level.
+    provider.set_model("m").unwrap();
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("low"));
+    provider.set_reasoning_effort("max").unwrap();
+    provider.set_model("grok-4.7").unwrap();
+    // `max` is not offered by grok-4.7: fall back to its default.
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("high"));
+
+    provider.set_reasoning_effort("low").unwrap();
+    provider.set_reasoning_effort("default").unwrap();
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("high"));
+    assert_eq!(provider.concrete_model(), "grok-4.7-high");
+
+    // A bare id beside its levels is one row, not two.
+    let routes = provider.model_routes();
+    assert_eq!(
+        routes.iter().filter(|route| route.model == "grok-4.7").count(),
+        1
+    );
+
+    provider.set_model("composer-2.5").unwrap();
+    assert_eq!(provider.reasoning_effort(), None);
+    assert!(provider.set_reasoning_effort("low").is_err());
+}
