@@ -122,7 +122,13 @@ async fn applet_costs_nothing_until_the_mode_is_on_and_follows_it_both_ways() {
     let tool = applet(&on).expect("the mode adds the applet tool");
     assert_eq!(tool.description, TOOL_HINT);
     assert!(tool.input_schema["properties"].get("express").is_some());
-    assert_eq!(on.tools.len(), off.tools.len() + 1);
+    assert_eq!(
+        on.tools.len(),
+        off.tools.len() + 2,
+        "the mode adds applet and user_response"
+    );
+    assert!(on.tools.iter().any(|tool| tool.name == "user_response"));
+    assert!(!off.tools.iter().any(|tool| tool.name == "user_response"));
 
     fx.agent.mode_command("off").unwrap();
     Fixture::ask(&mut fx.agent).await;
