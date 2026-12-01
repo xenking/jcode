@@ -46,6 +46,9 @@ pub(super) fn restored_session_was_interrupted(
     previous_status: &crate::session::SessionStatus,
     agent: &Agent,
 ) -> bool {
+    if crate::turn_activity::session_is_stopped(session_id) {
+        return false;
+    }
     let last = last_turn_message_for_recovery(agent.iter_messages());
     let last_is_reload_interrupted = last.is_some_and(message_has_reload_interruption);
     let pending_turn = last.is_some_and(|message| {

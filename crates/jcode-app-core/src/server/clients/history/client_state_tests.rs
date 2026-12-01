@@ -1202,6 +1202,30 @@ fn history_reload_recovery_infers_pending_active_user_turn_during_reload() -> Re
 }
 
 #[test]
+fn history_reload_recovery_never_promises_a_stopped_turn() -> Result<()> {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::TempDir::new()?;
+    let runtime = tempfile::TempDir::new()?;
+    let _env = ReloadHistoryEnvGuard::new(home.path(), runtime.path());
+    let id = "session_stopped_pending_user";
+    write_pending_user_session(id, crate::session::SessionStatus::Active)?;
+    crate::server::write_reload_state(
+        "reload-test",
+        "test-hash",
+        crate::server::ReloadPhase::SocketReady,
+        Some(id.into()),
+    );
+    drop(crate::turn_activity::global().stop(id)?);
+    for interrupted in [None, Some(true)] {
+        assert!(super::history_reload_recovery_snapshot(id, interrupted).is_none());
+    }
+    assert!(crate::turn_activity::session_is_stopped(id));
+    crate::turn_activity::global().resume(id)?;
+    assert!(super::history_reload_recovery_snapshot(id, None).is_some());
+    Ok(())
+}
+
+#[test]
 fn history_reload_recovery_does_not_infer_pending_user_turn_without_reload_marker() -> Result<()> {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::TempDir::new()?;

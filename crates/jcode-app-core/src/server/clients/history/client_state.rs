@@ -623,6 +623,10 @@ fn history_reload_recovery_snapshot_with(
     was_interrupted: Option<bool>,
     infer_interrupted: impl FnOnce() -> bool,
 ) -> Option<crate::protocol::ReloadRecoverySnapshot> {
+    // Recovery admission honours an explicit stop; advertise the same state to clients.
+    if crate::turn_activity::session_is_stopped(session_id) {
+        return None;
+    }
     let recovery_start = Instant::now();
     let pending = super::reload_recovery::pending_directive_for_session(session_id);
     let pending_ms = recovery_start.elapsed().as_millis();

@@ -1288,6 +1288,15 @@ async fn attachments_reach_the_provider_over_daemon_socket() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restored_pinned_skill_does_not_start_a_turn_but_pending_work_recovers() {
+    check_restored_session(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restored_stopped_session_allows_only_the_next_explicit_send() {
+    check_restored_session(true).await;
+}
+
+async fn check_restored_session(stopped_case: bool) {
     use crate::server::reload_recovery;
     use crate::session::{Session, SessionStatus, StoredDisplayRole};
     use serde_json::json;
@@ -1331,6 +1340,14 @@ async fn restored_pinned_skill_does_not_start_a_turn_but_pending_work_recovers()
             true,
         ),
         (
+            Role::User,
+            ContentBlock::Text {
+                text: "Stopped before reload".into(),
+                cache_control: None,
+            },
+            false,
+        ),
+        (
             Role::Assistant,
             ContentBlock::ToolUse {
                 id: "pending-call".into(),
@@ -1341,6 +1358,10 @@ async fn restored_pinned_skill_does_not_start_a_turn_but_pending_work_recovers()
             true,
         ),
     ] {
+        let stopped = role == Role::User && !should_resume;
+        if stopped_case != stopped {
+            continue;
+        }
         let before = provider.calls.load(Ordering::SeqCst);
         let mut session = Session::create(None, None);
         session.apply_workspace(crate::session::Workspace {
@@ -1361,6 +1382,10 @@ async fn restored_pinned_skill_does_not_start_a_turn_but_pending_work_recovers()
         assert_eq!(session.status(), SessionStatus::Active);
         session.save().unwrap();
         let id = session.id().to_owned();
+        if stopped {
+            drop(crate::turn_activity::global().stop(&id).unwrap());
+        }
+        let mut saw_stopped_history = false;
 
         let (reader, mut writer) = crate::transport::Stream::connect(&socket)
             .await
@@ -1385,6 +1410,16 @@ async fn restored_pinned_skill_does_not_start_a_turn_but_pending_work_recovers()
                 let event: ServerEvent = serde_json::from_str(&line).unwrap();
                 match event {
                     ServerEvent::Done { id: 1 } => break,
+                    ServerEvent::History {
+                        was_interrupted,
+                        reload_recovery,
+                        session_id,
+                        ..
+                    } if stopped && session_id == id => {
+                        assert_ne!(was_interrupted, Some(true));
+                        assert!(reload_recovery.is_none());
+                        saw_stopped_history = true;
+                    }
                     ServerEvent::Error {
                         id: 1 | 10,
                         message,
@@ -1436,9 +1471,42 @@ async fn restored_pinned_skill_does_not_start_a_turn_but_pending_work_recovers()
             }));
         } else {
             assert_eq!(
-                after, before,
-                "restoring a finished turn contacted the provider"
+                after,
+                before,
+                "restoring a finished or stopped turn contacted the provider: {:?}",
+                provider.messages.lock().unwrap()
             );
+        }
+        if stopped {
+            assert!(saw_stopped_history);
+            assert!(crate::turn_activity::session_is_stopped(&id));
+            writer
+                .write_all(
+                    format!(
+                        "{}\n",
+                        json!({"type":"message", "id":42, "content":"explicit new prompt"})
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let mut line = String::new();
+                    assert!(reader.read_line(&mut line).await.unwrap() > 0);
+                    match serde_json::from_str::<ServerEvent>(&line).unwrap() {
+                        ServerEvent::Done { id: 42 } => break,
+                        ServerEvent::Error {
+                            id: 42, message, ..
+                        } => panic!("explicit send failed: {message}"),
+                        _ => {}
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(provider.calls.load(Ordering::SeqCst), before + 1);
+            assert!(!crate::turn_activity::session_is_stopped(&id));
         }
     }
 
