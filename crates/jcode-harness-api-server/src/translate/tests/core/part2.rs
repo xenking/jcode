@@ -1789,3 +1789,30 @@ fn archive_restore_and_retention_are_reversible_and_owner_only() {
         assert_eq!(home_mode, 0o700);
     }
 }
+
+#[test]
+fn unattached_peek_includes_journal_after_checkpoint_without_duplicates() {
+    let home = ScopedJcodeHome::new("peek-journal");
+    let dir = home.path.join("sessions");
+    std::fs::create_dir_all(&dir).unwrap();
+    let msg =
+        |id, text| json!({"id": id,"role":"assistant","content":[{"type":"text","text":text}]});
+    let old = msg("a", "old");
+    std::fs::write(dir.join("case.json"), json!({"messages":[old]}).to_string()).unwrap();
+    std::fs::write(dir.join("case.journal.jsonl"), format!("{}\n{}\n{{", json!({"append_messages":[old]}), json!({"append_messages":[msg("b","recent"), {"id":"c","role":"user","display_role":"system","content":"not a prompt"}]}))).unwrap();
+    let mut state = BridgeState::default();
+    let event = only_reply_event(state.api_request_to_legacy(
+        &json!({"req":"peek_session","session_id":"case","limit":12,"id":1}),
+    ));
+    let ApiEvent::History { messages, .. } = event else {
+        panic!("expected preview")
+    };
+    assert_eq!(
+        messages
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>(),
+        ["old", "recent"]
+    );
+    assert!(state.session_id.is_none());
+}

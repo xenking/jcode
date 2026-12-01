@@ -1579,47 +1579,74 @@ impl BridgeState {
         let Some(path) = Self::session_record_path(session_id) else {
             return vec![];
         };
-        let Ok(text) = std::fs::read_to_string(path) else {
+        let limit = limit.min(128);
+        if limit == 0 {
+            return vec![];
+        }
+        let Ok(snapshot) = std::fs::File::open(&path) else {
             return vec![];
         };
-        let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        let Ok(value) = serde_json::from_reader::<_, Value>(std::io::BufReader::new(snapshot))
+        else {
             return vec![];
         };
-        let Some(messages) = value["messages"].as_array() else {
-            return vec![];
+        let mut tail = std::collections::VecDeque::with_capacity(limit);
+        let mut seen = std::collections::HashSet::new();
+        let mut append = |message: &Value| {
+            let Some(role @ ("assistant" | "user")) = message["role"].as_str() else {
+                return;
+            };
+            if matches!(
+                message["display_role"].as_str(),
+                Some("system" | "background_task" | "file_activity")
+            ) {
+                return;
+            }
+            if let Some(id) = message["id"].as_str()
+                && !seen.insert(id.to_owned())
+            {
+                return;
+            }
+            let content = message["attachment_data"]["display_content"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| flatten_content(&message["content"]));
+            let attachments: Vec<jcode_session_types::StoredAttachment> =
+                serde_json::from_value(message["attachment_data"]["items"].clone())
+                    .unwrap_or_default();
+            if content.trim().is_empty() && attachments.is_empty() {
+                return;
+            }
+            if tail.len() == limit {
+                tail.pop_front();
+            }
+            tail.push_back(HistoryMessage {
+                attachments,
+                response_stats: None,
+                timestamp_ms: None,
+                role: role.to_owned(),
+                content,
+                tool: None,
+            });
         };
-        messages
-            .iter()
-            .rev()
-            .filter_map(|message| {
-                let role = message["role"].as_str()?;
-                // Only the conversation: a preview of tool traffic would be
-                // noise where the point is to recognise which conversation
-                // this is.
-                if role != "user" && role != "assistant" {
-                    return None;
+        for message in value["messages"].as_array().into_iter().flatten() {
+            append(message);
+        }
+        drop(value);
+        if let Ok(journal) = std::fs::File::open(path.with_extension("journal.jsonl")) {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(journal)
+                .lines()
+                .map_while(Result::ok)
+            {
+                if let Ok(entry) = serde_json::from_str::<Value>(&line) {
+                    for message in entry["append_messages"].as_array().into_iter().flatten() {
+                        append(message);
+                    }
                 }
-                let content = message["attachment_data"]["display_content"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| flatten_content(&message["content"]));
-                let attachments: Vec<jcode_session_types::StoredAttachment> =
-                    serde_json::from_value(message["attachment_data"]["items"].clone())
-                        .unwrap_or_default();
-                (!content.trim().is_empty() || !attachments.is_empty()).then(|| HistoryMessage {
-                    attachments,
-                    response_stats: None,
-                    timestamp_ms: None,
-                    role: role.to_string(),
-                    content,
-                    tool: None,
-                })
-            })
-            .take(limit)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect()
+            }
+        }
+        tail.into_iter().collect()
     }
 
     /// Record the session set the daemon reported, plus any working
