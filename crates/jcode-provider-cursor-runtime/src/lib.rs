@@ -450,6 +450,9 @@ pub struct CursorCliProvider {
     /// `/fast` override. `None` keeps the model's own default (Composer runs
     /// Fast, other models run Standard unless their id carries `-fast`).
     fast: Arc<RwLock<Option<bool>>>,
+    /// Reasoning level chosen for a model the catalog lists once per level.
+    /// `model` then holds the shared stem and this picks the concrete id.
+    effort: Arc<RwLock<Option<String>>>,
     multiplexer: ToolResultMultiplexer,
     result_tx: NativeToolResultSender,
     loop_started: Arc<std::sync::atomic::AtomicBool>,
@@ -488,6 +491,54 @@ impl CursorCliProvider {
         }
     }
 
+    /// Every concrete catalog id, fetched and built in, before any grouping.
+    fn catalog_ids(&self) -> Vec<String> {
+        let dynamic = self
+            .fetched_models
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        merge_cursor_models(&dynamic, "")
+    }
+
+    /// Levels the catalog offers for the current model, weakest first. Empty
+    /// unless the model is a stem shared by two or more levelled ids.
+    fn effort_levels(&self) -> Vec<&'static str> {
+        let ids = self.catalog_ids();
+        jcode_provider_core::effort_variants::variant_levels(
+            ids.iter().map(String::as_str),
+            &self.model(),
+        )
+    }
+
+    /// The id sent to Cursor: the current model, or for a grouped model the
+    /// concrete id at the chosen level.
+    fn concrete_model(&self) -> String {
+        let model = self.model();
+        let levels = self.effort_levels();
+        let Some(level) = self.reasoning_effort_in(&levels) else {
+            return model;
+        };
+        let ids = self.catalog_ids();
+        jcode_provider_core::effort_variants::concrete_variant_id(
+            ids.iter().map(String::as_str),
+            &model,
+            level,
+        )
+        .map_or(model, str::to_string)
+    }
+
+    fn reasoning_effort_in(&self, levels: &[&'static str]) -> Option<&'static str> {
+        let chosen = self
+            .effort
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        chosen
+            .and_then(|chosen| levels.iter().copied().find(|level| *level == chosen))
+            .or_else(|| jcode_provider_core::effort_variants::default_variant_effort(levels))
+    }
+
     fn seed_cached_catalog(&self) {
         if let Some(catalog) = Self::load_persisted_catalog()
             && let Ok(mut models) = self.fetched_models.write()
@@ -521,6 +572,7 @@ impl CursorCliProvider {
             model: Arc::new(RwLock::new(model)),
             fetched_models: Arc::new(RwLock::new(Vec::new())),
             fast: Arc::new(RwLock::new(None)),
+            effort: Arc::new(RwLock::new(None)),
             multiplexer,
             result_tx,
             loop_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -547,11 +599,7 @@ impl Provider for CursorCliProvider {
         resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
         let prompt = build_cli_prompt(system, messages);
-        let model = self
-            .model
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
+        let model = self.concrete_model();
         let payload = canonical_input_payload(&model, system, &prompt);
         let prompt_items = std::slice::from_ref(
             payload
@@ -636,11 +684,80 @@ impl Provider for CursorCliProvider {
         if trimmed.is_empty() {
             anyhow::bail!("Cursor model cannot be empty");
         }
+        // A concrete id of a grouped model (`m-low`) is that model's stem plus
+        // a level, so old sessions and picker rows reach the same state.
+        let ids = self.catalog_ids();
+        let (stem, level) = match jcode_provider_core::effort_variants::split_effort_variant(trimmed)
+        {
+            Some((stem, level))
+                if !jcode_provider_core::effort_variants::variant_levels(
+                    ids.iter().map(String::as_str),
+                    &stem,
+                )
+                .is_empty() =>
+            {
+                (stem, Some(level.to_string()))
+            }
+            _ => (trimmed.to_string(), None),
+        };
+        let grouped = !jcode_provider_core::effort_variants::variant_levels(
+            ids.iter().map(String::as_str),
+            &stem,
+        )
+        .is_empty();
         *self
             .model
             .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = trimmed.to_string();
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = stem;
+        let mut effort = self
+            .effort
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if level.is_some() || !grouped {
+            *effort = level;
+        }
         Ok(())
+    }
+
+    fn reasoning_effort(&self) -> Option<String> {
+        self.reasoning_effort_in(&self.effort_levels())
+            .map(str::to_string)
+    }
+
+    fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
+        let levels = self.effort_levels();
+        if levels.is_empty() {
+            anyhow::bail!(
+                "Cursor model '{}' does not support reasoning effort switching",
+                self.model()
+            );
+        }
+        let requested = effort.trim().to_ascii_lowercase();
+        let chosen = match requested.as_str() {
+            "" | "default" | "auto" => None,
+            level => Some(
+                levels
+                    .iter()
+                    .find(|candidate| **candidate == level)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "Invalid reasoning effort '{level}' for Cursor model '{}'. Valid values: {}",
+                            self.model(),
+                            levels.join(", ")
+                        )
+                    })?
+                    .to_string(),
+            ),
+        };
+        *self
+            .effort
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = chosen;
+        Ok(())
+    }
+
+    fn available_efforts(&self) -> Vec<&'static str> {
+        self.effort_levels()
     }
 
     fn available_models(&self) -> Vec<&'static str> {
@@ -652,16 +769,18 @@ impl Provider for CursorCliProvider {
     }
 
     fn available_models_display(&self) -> Vec<String> {
-        let dynamic = self
-            .fetched_models
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
-        merge_cursor_models(&dynamic, &self.model())
+        let mut names = Vec::new();
+        for route in self.model_routes() {
+            if !names.contains(&route.model) {
+                names.push(route.model);
+            }
+        }
+        names
     }
 
     fn model_routes(&self) -> Vec<jcode_provider_core::ModelRoute> {
-        self.available_models_display()
+        let routes = self
+            .catalog_ids()
             .into_iter()
             .map(|model| jcode_provider_core::ModelRoute {
                 speed_options: Vec::new(),
@@ -676,7 +795,33 @@ impl Provider for CursorCliProvider {
                 account: None,
                 icon: None,
             })
-            .collect()
+            .collect();
+        // One row per model: ids that differ only by reasoning level group
+        // under their stem, and the level is picked with the effort control.
+        let mut routes = jcode_provider_core::effort_variants::group_effort_variant_routes(routes);
+        let current = self.model();
+        if !current.trim().is_empty() && !routes.iter().any(|route| route.model == current) {
+            let mut route = routes
+                .first()
+                .cloned()
+                .unwrap_or_else(|| jcode_provider_core::ModelRoute {
+                    speed_options: Vec::new(),
+                    reasoning_efforts: None,
+                    model: String::new(),
+                    provider: "Cursor".to_string(),
+                    api_method: "cursor".to_string(),
+                    available: true,
+                    detail: String::new(),
+                    usage: None,
+                    cheapness: None,
+                    account: None,
+                    icon: None,
+                });
+            route.model = current;
+            route.reasoning_efforts = None;
+            routes.push(route);
+        }
+        routes
     }
 
     async fn prefetch_models(&self) -> Result<()> {
@@ -758,6 +903,12 @@ impl Provider for CursorCliProvider {
                     .read()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()),
             )),
+            effort: Arc::new(RwLock::new(
+                self.effort
+                    .read()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clone(),
+            )),
             multiplexer: self.multiplexer.clone(),
             result_tx: self.result_tx.clone(),
             loop_started: self.loop_started.clone(),
@@ -778,7 +929,7 @@ impl Provider for CursorCliProvider {
             .fast
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        agent_transport::resolve_model_id(&self.model(), fast_override)
+        agent_transport::resolve_model_id(&self.concrete_model(), fast_override)
             .fast
             .then(|| "priority".to_string())
     }

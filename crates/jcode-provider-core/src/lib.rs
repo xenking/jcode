@@ -4,6 +4,7 @@ pub mod auth_mode;
 pub mod cache_keepalive;
 pub mod catalog_refresh;
 pub mod context_pricing;
+pub mod effort_variants;
 pub mod failover;
 pub mod fallback_pick;
 pub mod fingerprint;

@@ -2555,6 +2555,7 @@ impl Provider for MultiProvider {
             ActiveProvider::OpenRouter => self
                 .active_openrouter_execution_provider()
                 .and_then(|o| o.reasoning_effort()),
+            ActiveProvider::Cursor => self.cursor_provider().and_then(|c| c.reasoning_effort()),
             _ => None,
         }
     }
@@ -2580,6 +2581,10 @@ impl Provider for MultiProvider {
             ActiveProvider::OpenRouter => self
                 .active_openrouter_execution_provider()
                 .ok_or_else(|| anyhow::anyhow!("OpenAI-compatible provider not available"))?
+                .set_reasoning_effort(effort),
+            ActiveProvider::Cursor => self
+                .cursor_provider()
+                .ok_or_else(|| anyhow::anyhow!("Cursor provider not available"))?
                 .set_reasoning_effort(effort),
             _ => Err(anyhow::anyhow!(
                 "Reasoning effort is only supported for OpenAI, Anthropic, Antigravity, and compatible reasoning models"
@@ -2609,6 +2614,10 @@ impl Provider for MultiProvider {
                 Some(provider) => provider.available_efforts(),
                 None => vec![],
             },
+            ActiveProvider::Cursor => self
+                .cursor_provider()
+                .map(|c| c.available_efforts())
+                .unwrap_or_default(),
             _ => vec![],
         }
     }
