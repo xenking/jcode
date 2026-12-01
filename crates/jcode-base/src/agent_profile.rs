@@ -62,9 +62,7 @@ const TASK_EXCLUDED_TOOLS: &[&str] = &["macos_computer_use", "desktop", "applet"
 /// Tools a session sees only while the named session mode (a pinned skill) is
 /// on. The built-in `native-ui` skill is that mode for `applet`: Express/applet authoring
 /// costs no tokens, in the tool list or the prompt, until a user selects it.
-/// `user_response` needs a Desktop that renders it inline, which shipped
-/// Desktop clients do not advertise, so it is offered only in that mode too.
-const MODE_GATED_TOOLS: &[(&str, &str)] = &[("applet", "native-ui"), ("user_response", "native-ui")];
+const MODE_GATED_TOOLS: &[(&str, &str)] = &[("applet", "native-ui")];
 
 /// Mode-gated tools that stay hidden for a session pinning `pinned`.
 pub fn tools_withheld_without_mode(pinned: &[String]) -> impl Iterator<Item = &'static str> {
