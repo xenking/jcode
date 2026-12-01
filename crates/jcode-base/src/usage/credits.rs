@@ -79,7 +79,7 @@ pub(super) fn openai_credits(json: &Value) -> Option<CreditsReport> {
         return None;
     }
     let known = unlimited || balance.is_some() || limit.is_some() || used.is_some();
-    Some(CreditsReport {
+    let mut report = CreditsReport {
         state: if known {
             CreditsState::Known
         } else {
@@ -94,7 +94,22 @@ pub(super) fn openai_credits(json: &Value) -> Option<CreditsReport> {
         resets_estimated: false,
         bonus: None,
         on_demand: None,
-    })
+    };
+    with_estimated_monthly_reset(&mut report);
+    Some(report)
+}
+
+/// A seat's monthly cap resets at the next calendar-month boundary, but the
+/// API does not always say when. Without a stated date, a capped report gets
+/// that boundary flagged as an estimate. A prepaid balance with no cap does
+/// not reset, and a stated date is never overwritten.
+pub(super) fn with_estimated_monthly_reset(report: &mut CreditsReport) {
+    if report.resets_at.is_some() {
+        return;
+    }
+    let cycle = monthly_cycle(report.limit);
+    report.resets_at = cycle.resets_at;
+    report.resets_estimated = cycle.resets_estimated;
 }
 
 /// A USD amount stated as `{amount_minor, exponent, currency}`. Anything else,

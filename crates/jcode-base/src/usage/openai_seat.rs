@@ -37,7 +37,8 @@ impl SeatMonthly {
 
 /// The wham report's credits with the seat's monthly figures laid over them.
 /// The monthly endpoint is the one that states a seat's spend, so it wins for
-/// `used` and `limit`. Balance, unlimited and the reset time stay wham's.
+/// `used` and `limit`. Balance, unlimited and a stated reset time stay wham's. A capped seat with no
+/// stated reset gets the estimated next monthly boundary.
 pub(super) fn with_seat_monthly(
     wham: Option<CreditsReport>,
     seat: Option<SeatMonthly>,
@@ -48,6 +49,7 @@ pub(super) fn with_seat_monthly(
     credits.unit = jcode_usage_types::CreditUnit::Credits;
     credits.used = Some(seat.used);
     credits.limit = seat.limit;
+    super::credits::with_estimated_monthly_reset(&mut credits);
     Some(credits)
 }
 

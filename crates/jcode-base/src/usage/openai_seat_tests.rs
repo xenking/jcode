@@ -128,6 +128,57 @@ fn an_unread_seat_leaves_wham_untouched() {
     assert_eq!(with_seat_monthly(Some(wham.clone()), None), Some(wham));
 }
 
+#[test]
+fn a_capped_seat_without_a_stated_reset_gets_an_estimated_monthly_one() {
+    use chrono::Datelike;
+    let wham = openai_credits_fixture(json!({
+        "credits": {"has_credits": true, "balance": "48031.65"},
+        "spend_control": {"individual_limit": {"limit": "50000", "used": "1968.35"}}
+    }));
+    assert!(wham.resets_estimated, "the API stated no reset_at");
+    let reset = chrono::DateTime::parse_from_rfc3339(wham.resets_at.as_deref().unwrap())
+        .expect("rfc3339 reset");
+    assert_eq!(reset.day(), 1);
+    assert!(reset > chrono::Utc::now(), "the next boundary, not a past one");
+}
+
+#[test]
+fn a_stated_reset_is_never_flagged_as_an_estimate() {
+    let wham = openai_credits_fixture(json!({
+        "spend_control": {"individual_limit": {
+            "limit": "1000", "used": "100", "reset_at": 1_796_083_200
+        }}
+    }));
+    assert!(!wham.resets_estimated);
+    assert_eq!(wham.resets_at.as_deref(), Some("2026-12-01T00:00:00+00:00"));
+}
+
+#[test]
+fn a_prepaid_balance_without_a_cap_has_no_monthly_reset() {
+    let wham = openai_credits_fixture(json!({"credits": {"has_credits": true, "balance": 3}}));
+    assert_eq!(wham.resets_at, None);
+    assert!(!wham.resets_estimated);
+}
+
+#[test]
+fn a_seat_cap_from_the_monthly_endpoint_gets_an_estimated_reset() {
+    let wham = openai_credits_fixture(json!({
+        "credits": {"has_credits": true, "balance": 3},
+        "spend_control": {"individual_limit": null}
+    }));
+    assert_eq!(wham.resets_at, None);
+    let merged = with_seat_monthly(
+        Some(wham),
+        Some(SeatMonthly {
+            used: 5.0,
+            limit: Some(100.0),
+        }),
+    )
+    .unwrap();
+    assert!(merged.resets_estimated);
+    assert!(merged.resets_at.is_some());
+}
+
 fn openai_credits_fixture(json: Value) -> CreditsReport {
     super::super::credits::openai_credits(&json).expect("credits")
 }
