@@ -169,6 +169,94 @@ pub fn group_effort_variant_routes(routes: Vec<ModelRoute>) -> Vec<ModelRoute> {
     out
 }
 
+/// The ids behind a grouped catalog, kept so a picked row maps back to the
+/// concrete id a provider knows.
+///
+/// A grouped row is named by its stem (`acme-think`), which no runtime
+/// recognises. The index holds every offered id of a stem that has two or more
+/// levels, so a selection or an effort change can name the real id again.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EffortVariantIndex {
+    ids: Vec<String>,
+}
+
+impl EffortVariantIndex {
+    /// Index the offered routes of a catalog. Only stems with two or more
+    /// levels are kept, with their members and their bare id when listed.
+    pub fn from_routes(routes: &[ModelRoute]) -> Self {
+        use std::collections::{HashMap, HashSet};
+        let offered: Vec<&str> = routes
+            .iter()
+            .filter(|route| route.available)
+            .map(|route| route.model.trim())
+            .collect();
+        let mut levels: HashMap<String, HashSet<&'static str>> = HashMap::new();
+        for id in &offered {
+            if let Some((stem, level)) = split_effort_variant(id) {
+                levels.entry(stem).or_default().insert(level);
+            }
+        }
+        levels.retain(|_, found| found.len() >= 2);
+        let mut ids: Vec<String> = offered
+            .into_iter()
+            .filter(|id| match split_effort_variant(id) {
+                Some((stem, _)) => levels.contains_key(&stem),
+                None => levels.contains_key(*id),
+            })
+            .map(str::to_string)
+            .collect();
+        ids.sort();
+        ids.dedup();
+        Self { ids }
+    }
+
+    fn stem_of(model: &str) -> String {
+        split_effort_variant(model)
+            .map_or_else(|| model.trim().to_string(), |(stem, _)| stem)
+    }
+
+    fn ids(&self) -> impl Iterator<Item = &str> {
+        self.ids.iter().map(String::as_str)
+    }
+
+    /// Levels the catalog offers for the model's stem, weakest first. Empty
+    /// when the model is not part of a grouped row.
+    pub fn levels(&self, model: &str) -> Vec<&'static str> {
+        variant_levels(self.ids(), &Self::stem_of(model))
+    }
+
+    /// The level a concrete id carries, when it belongs to a grouped row.
+    pub fn level_of(&self, model: &str) -> Option<&'static str> {
+        let (_, level) = split_effort_variant(model)?;
+        (!self.levels(model).is_empty()).then_some(level)
+    }
+
+    /// The concrete id to run when a grouped row (`picked`) is chosen. A model
+    /// already running at some level of the same row keeps that level.
+    /// `None` when `picked` is not a grouped stem, or is itself a listed id.
+    pub fn select(&self, picked: &str, current: &str) -> Option<String> {
+        let picked = picked.trim();
+        if split_effort_variant(picked).is_some() || self.ids().any(|id| id == picked) {
+            return None;
+        }
+        let levels = self.levels(picked);
+        if levels.is_empty() {
+            return None;
+        }
+        let kept = self
+            .level_of(current)
+            .filter(|_| Self::stem_of(current) == picked);
+        let level = kept.or_else(|| default_variant_effort(&levels))?;
+        concrete_variant_id(self.ids(), picked, level).map(str::to_string)
+    }
+
+    /// The concrete id for the row `current` belongs to, at `level`.
+    pub fn at_level(&self, current: &str, level: &str) -> Option<String> {
+        let level = level.trim().to_ascii_lowercase();
+        concrete_variant_id(self.ids(), &Self::stem_of(current), &level).map(str::to_string)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,5 +432,39 @@ mod tests {
         assert!(variant_levels(["m-high"], "m").is_empty());
         assert_eq!(default_variant_effort(&["low", "medium", "max"]), Some("medium"));
         assert_eq!(default_variant_effort(&["low", "max"]), Some("low"));
+    }
+
+    #[test]
+    fn the_index_maps_a_grouped_row_back_to_concrete_ids() {
+        let index = EffortVariantIndex::from_routes(
+            &["m-low", "m-high", "m-medium", "plain", "lone-high", "g", "g-low", "g-high"].map(route),
+        );
+        assert_eq!(index.levels("m-low"), ["low", "medium", "high"]);
+        assert_eq!(index.levels("plain"), Vec::<&str>::new());
+        assert_eq!(index.levels("lone-high"), Vec::<&str>::new());
+        assert_eq!(index.level_of("m-medium"), Some("medium"));
+        assert_eq!(index.level_of("plain"), None);
+        // The row opens on the default level, then keeps the one running.
+        assert_eq!(index.select("m", "plain").as_deref(), Some("m-high"));
+        assert_eq!(index.select("m", "m-low").as_deref(), Some("m-low"));
+        assert_eq!(index.select("m", "other-low").as_deref(), Some("m-high"));
+        // A concrete id, a lone level, an unknown id and a listed bare id pass through.
+        assert_eq!(index.select("m-low", "plain"), None);
+        assert_eq!(index.select("lone-high", "plain"), None);
+        assert_eq!(index.select("nope", "plain"), None);
+        assert_eq!(index.select("g", "plain"), None);
+        assert_eq!(index.at_level("m-high", " LOW ").as_deref(), Some("m-low"));
+        assert_eq!(index.at_level("g", "high").as_deref(), Some("g-high"));
+        assert_eq!(index.at_level("m-high", "max"), None);
+        assert_eq!(index.at_level("plain", "low"), None);
+    }
+
+    #[test]
+    fn the_index_leaves_out_unavailable_levels() {
+        let mut down = route("m-max");
+        down.available = false;
+        let index = EffortVariantIndex::from_routes(&[route("m-low"), down, route("m-high")]);
+        assert_eq!(index.levels("m"), ["low", "high"]);
+        assert_eq!(index.at_level("m-low", "max"), None);
     }
 }

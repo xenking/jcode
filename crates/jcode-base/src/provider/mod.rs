@@ -8,6 +8,7 @@ pub mod auto_reset_trigger;
 mod background_routes;
 pub mod bedrock;
 mod catalog_memo;
+mod effort_variant_catalog;
 pub use catalog_memo::unmatched_configured_models;
 mod catalog_refresh;
 mod catalog_routes;
@@ -2193,6 +2194,12 @@ impl Provider for MultiProvider {
         if requested_model.is_empty() {
             anyhow::bail!("Model cannot be empty");
         }
+        // A grouped catalog row is named by its stem. Select the concrete id.
+        if let Some(concrete) =
+            effort_variant_catalog::concrete_selection(requested_model, &self.model())
+        {
+            return self.set_model(&concrete);
+        }
 
         if let Some((prefix, target_model)) = requested_model.split_once(':')
             && let Some((method, label)) = prefix.split_once('@')
@@ -2543,6 +2550,9 @@ impl Provider for MultiProvider {
     }
 
     fn reasoning_effort(&self) -> Option<String> {
+        if let Some((level, _)) = effort_variant_catalog::ladder_of(&self.model()) {
+            return Some(level.to_string());
+        }
         match self.active_provider() {
             ActiveProvider::Claude => self
                 .anthropic_provider()
@@ -2561,6 +2571,16 @@ impl Provider for MultiProvider {
     }
 
     fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
+        // The level of a grouped row is part of the concrete id: switch ids on
+        // the runtime that already serves the row, keeping its login and route.
+        if effort_variant_catalog::ladder_of(&self.model()).is_some() {
+            let concrete = effort_variant_catalog::concrete_at_level(&self.model(), effort)
+                .ok_or_else(|| {
+                    anyhow::anyhow!("Model '{}' has no '{effort}' reasoning level", self.model())
+                })?;
+            self.invalidate_routes_memo();
+            return self.set_active_runtime_model(&concrete);
+        }
         match self.active_provider() {
             ActiveProvider::Claude => self
                 .anthropic_provider()
@@ -2593,6 +2613,9 @@ impl Provider for MultiProvider {
     }
 
     fn available_efforts(&self) -> Vec<&'static str> {
+        if let Some((_, levels)) = effort_variant_catalog::ladder_of(&self.model()) {
+            return levels;
+        }
         match self.active_provider() {
             ActiveProvider::Claude => self
                 .anthropic_provider()

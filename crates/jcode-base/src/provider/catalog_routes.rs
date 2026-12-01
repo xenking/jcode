@@ -614,7 +614,10 @@ pub(super) fn multiprovider_model_routes(provider: &MultiProvider) -> Vec<ModelR
             }
         }
     }
-    expand_saved_account_routes(routes)
+    // One row per model for any provider whose catalog lists a model once per
+    // reasoning level. After account expansion, so a grouped row keeps the
+    // levels of its members instead of a per-account capability guess.
+    super::effort_variant_catalog::group_and_publish(expand_saved_account_routes(routes))
 }
 
 /// Anthropic models via OAuth and/or API key.

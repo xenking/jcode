@@ -398,3 +398,74 @@ fn catalog_sharing_identity_tracks_auth_catalog_home_and_fork_scope() {
         crate::env::set_var("JCODE_HOME", old_home);
     });
 }
+
+/// Any provider's catalog may list one model once per reasoning level. The
+/// shared route catalog collapses those ids into one row whose levels are the
+/// effort ladder, and a selection still reaches the concrete id.
+#[test]
+fn effort_suffixed_ids_from_any_provider_collapse_to_one_row_and_select_the_concrete_id() {
+    with_clean_provider_test_env(|| {
+        let rt = enter_test_runtime();
+        let _runtime_guard = rt.enter();
+        let provider = test_multi_provider_with_openai();
+        // A runtime that serves the future ids the catalog lists.
+        let served: &'static [&'static str] = Box::leak(Box::new([
+            "gpt-future-plain",
+            "gpt-future-think-low",
+            "gpt-future-think-medium",
+            "gpt-future-think-high",
+            "gpt-future-lone-high",
+        ]));
+        *provider.openai.write().unwrap() = Some(Arc::new(StubExternalRuntime::new(
+            "openai", "OpenAI", "https", served,
+        )));
+        let scope = openai_catalog_scope_for_credential(false, "sk-test-openai-api-key");
+        persist_openai_model_catalog_for_scope(
+            &scope,
+            &models::OpenAIModelCatalog {
+                available_models: [
+                    "gpt-future-think-low",
+                    "gpt-future-think-medium",
+                    "gpt-future-think-high",
+                    "gpt-future-plain",
+                    "gpt-future-lone-high",
+                ]
+                .map(str::to_string)
+                .into(),
+                ..Default::default()
+            },
+        );
+        bump_catalog_generation();
+        let routes = provider.model_routes();
+        let rows = |name: &str| routes.iter().filter(|route| route.model == name).count();
+        assert_eq!(rows("gpt-future-think"), 1, "one row per model: {routes:?}");
+        for concrete in ["gpt-future-think-low", "gpt-future-think-medium", "gpt-future-think-high"] {
+            assert_eq!(rows(concrete), 0, "{concrete} folded into its row");
+        }
+        let row = routes
+            .iter()
+            .find(|route| route.model == "gpt-future-think")
+            .unwrap();
+        assert_eq!(
+            row.reasoning_efforts.as_deref(),
+            Some(&["low", "medium", "high"].map(String::from)[..])
+        );
+        // Ids with no level pair stay as they are.
+        assert_eq!(rows("gpt-future-plain"), 1);
+        assert_eq!(rows("gpt-future-lone-high"), 1);
+
+        provider.set_model("gpt-future-think").unwrap();
+        assert_eq!(provider.model(), "gpt-future-think-high");
+        assert_eq!(provider.reasoning_effort().as_deref(), Some("high"));
+        assert_eq!(provider.available_efforts(), ["low", "medium", "high"]);
+        provider.set_reasoning_effort("low").unwrap();
+        assert_eq!(provider.model(), "gpt-future-think-low");
+        assert_eq!(provider.reasoning_effort().as_deref(), Some("low"));
+        // Picking the row again keeps the level the session already runs at.
+        provider.set_model("openai:gpt-future-think").unwrap();
+        assert_eq!(provider.model(), "gpt-future-think-low");
+        // A concrete id from an old session passes straight through.
+        provider.set_model("gpt-future-think-medium").unwrap();
+        assert_eq!(provider.model(), "gpt-future-think-medium");
+    });
+}
