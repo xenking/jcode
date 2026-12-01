@@ -19,24 +19,32 @@ const LEVELS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "
 ///
 /// `cursor-grok-4.6-high-fast` is `("cursor-grok-4.6-fast", "high")`,
 /// `claude-opus-5-thinking-high` is `("claude-opus-5-thinking", "high")`. An id
-/// whose last token (ignoring `-fast`) is not a level has no variant split.
+/// whose last token (ignoring `-fast` and `-thinking`) is not a level has no
+/// variant split.
 pub fn split_effort_variant(id: &str) -> Option<(String, &'static str)> {
     let id = id.trim();
     let (body, fast) = match id.strip_suffix("-fast") {
         Some(body) => (body, true),
         None => (id, false),
     };
+    // Older Cursor ids put the level before `-thinking`
+    // (`claude-4.6-opus-high-thinking`), newer ones after it.
+    let (body, thinking) = match body.strip_suffix("-thinking") {
+        Some(body) => (body, true),
+        None => (body, false),
+    };
     let level = LEVELS.iter().copied().find(|level| {
         body.len() > level.len() + 1
             && body.ends_with(level)
             && body.as_bytes()[body.len() - level.len() - 1] == b'-'
     })?;
-    let head = &body[..body.len() - level.len() - 1];
-    let stem = if fast {
-        format!("{head}-fast")
-    } else {
-        head.to_string()
-    };
+    let mut stem = body[..body.len() - level.len() - 1].to_string();
+    if thinking {
+        stem.push_str("-thinking");
+    }
+    if fast {
+        stem.push_str("-fast");
+    }
     Some((stem, level))
 }
 
@@ -195,6 +203,16 @@ mod tests {
             split_effort_variant("claude-opus-5-thinking-xhigh"),
             Some(("claude-opus-5-thinking".into(), "xhigh"))
         );
+        // Cursor's older ids put the level before `-thinking`.
+        assert_eq!(
+            split_effort_variant("claude-4.6-opus-high-thinking"),
+            Some(("claude-4.6-opus-thinking".into(), "high"))
+        );
+        assert_eq!(
+            split_effort_variant("claude-4.6-opus-max-thinking-fast"),
+            Some(("claude-4.6-opus-thinking-fast".into(), "max"))
+        );
+        assert_eq!(split_effort_variant("claude-4.5-sonnet-thinking"), None);
         assert_eq!(split_effort_variant("composer-2.5"), None);
         assert_eq!(split_effort_variant("composer-2-fast"), None);
         assert_eq!(split_effort_variant("high"), None);
@@ -248,6 +266,52 @@ mod tests {
         // A lone level beside its bare id is no choice: both stay.
         let lone = group_effort_variant_routes(["grok-4.7", "grok-4.7-low"].map(route).into());
         assert_eq!(lone.len(), 2);
+    }
+
+    /// Ids taken from a real Cursor catalog: bare ids beside levelled ones, and
+    /// the older `<level>-thinking` order.
+    #[test]
+    fn a_real_cursor_catalog_slice_collapses_to_one_row_per_model() {
+        let grouped = group_effort_variant_routes(
+            [
+                "default",
+                "gpt-5.3-codex",
+                "gpt-5.3-codex-low",
+                "gpt-5.3-codex-high",
+                "gpt-5.3-codex-xhigh",
+                "composer-2.5",
+                "composer-2.5-fast",
+                "claude-4.6-opus-high",
+                "claude-4.6-opus-max",
+                "claude-4.6-opus-high-thinking",
+                "claude-4.6-opus-max-thinking",
+                "claude-4.5-sonnet",
+                "claude-4.5-sonnet-thinking",
+                "deepseek-v41-flash-1017-none",
+                "deepseek-v41-flash-1017-max",
+            ]
+            .map(route)
+            .into(),
+        );
+        let ids: Vec<_> = grouped.iter().map(|r| r.model.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "default",
+                "gpt-5.3-codex",
+                "composer-2.5",
+                "composer-2.5-fast",
+                "claude-4.6-opus",
+                "claude-4.6-opus-thinking",
+                "claude-4.5-sonnet",
+                "claude-4.5-sonnet-thinking",
+                "deepseek-v41-flash-1017",
+            ]
+        );
+        assert_eq!(
+            grouped[1].reasoning_efforts.as_deref(),
+            Some(&["low", "high", "xhigh"].map(String::from)[..])
+        );
     }
 
     #[test]
