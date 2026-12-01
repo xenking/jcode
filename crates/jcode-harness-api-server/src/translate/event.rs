@@ -1147,9 +1147,7 @@ impl BridgeState {
                 // Newer daemons report the effort the switched-to model runs
                 // with (`null` when the switch cleared it). Older ones omit
                 // the key, so the cached value is kept as before.
-                if event.get("reasoning_effort").is_some() {
-                    self.current_effort = event["reasoning_effort"].as_str().map(str::to_string);
-                }
+                self.note_effort(event);
                 let info = ApiEvent::ModelInfo {
                     session_id: session(self),
                     provider: self.current_provider.clone(),
@@ -1266,6 +1264,7 @@ impl BridgeState {
                     if let Some(model) = model {
                         self.current_model = Some(model);
                     }
+                    self.remember_effort();
                     moved
                 };
                 // A successful change is also broadcast as identity, mirroring

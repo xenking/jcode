@@ -267,6 +267,12 @@ pub struct BridgeState {
     /// Reasoning effort last reported by the daemon, so identity events can
     /// carry it without a round trip.
     current_effort: Option<String>,
+    /// The effort each model last reported, keyed by [`Self::effort_key`].
+    /// Catalog fanouts name a model and provider without its effort, and one
+    /// built around a switch can flip between the old and the new model. The
+    /// effort belongs to the model, so it is recalled when the model returns
+    /// instead of being lost with the provider move.
+    known_efforts: BTreeMap<String, String>,
     /// Legacy id of the model switch the daemon queued behind a running
     /// turn. Its `model_changed` settles it, and carries no reply to correlate.
     pending_model_switch: Option<u64>,
@@ -799,9 +805,7 @@ impl BridgeState {
             }
         }
         self.note_credential(event);
-        if event.get("reasoning_effort").is_some() {
-            self.current_effort = event["reasoning_effort"].as_str().map(str::to_string);
-        }
+        self.note_effort(event);
         if let Some(routes) = event["available_model_routes"]
             .as_array()
             .filter(|_| !stripped)
@@ -838,6 +842,48 @@ impl BridgeState {
                         .get_or_insert_with(Default::default)
                         .merge_observation(usage);
                 }
+            }
+        }
+    }
+
+    /// Key a model's remembered effort by its bare id: a provider pin
+    /// (`@account`) or case difference names the same model.
+    fn effort_key(model: &str) -> String {
+        model
+            .split('@')
+            .next()
+            .unwrap_or(model)
+            .trim()
+            .to_ascii_lowercase()
+    }
+
+    /// Take the effort an event reports, and remember it for the model that
+    /// runs it. An event that says nothing about effort recalls what the
+    /// current model last reported rather than leaving a provider move's
+    /// cleared value. An explicit `null` is a real clear.
+    fn note_effort(&mut self, event: &Value) {
+        if event.get("reasoning_effort").is_some() {
+            self.current_effort = event["reasoning_effort"].as_str().map(str::to_string);
+            self.remember_effort();
+        } else if self.current_effort.is_none()
+            && let Some(model) = &self.current_model
+        {
+            self.current_effort = self.known_efforts.get(&Self::effort_key(model)).cloned();
+        }
+    }
+
+    /// Record the current effort against the current model.
+    fn remember_effort(&mut self) {
+        let Some(model) = &self.current_model else {
+            return;
+        };
+        let key = Self::effort_key(model);
+        match &self.current_effort {
+            Some(effort) => {
+                self.known_efforts.insert(key, effort.clone());
+            }
+            None => {
+                self.known_efforts.remove(&key);
             }
         }
     }

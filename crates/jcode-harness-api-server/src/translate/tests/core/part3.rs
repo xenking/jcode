@@ -659,6 +659,56 @@ fn catalog_fanout_does_not_erase_the_effort_the_attach_probe_reported() {
     );
 }
 
+/// A queued switch lands at turn end with the effort the new model runs with.
+/// A catalog fanout computed around the same moment can still name the previous
+/// model and provider, then the new one again. Each flip looks like a provider
+/// move, and the effort that only `model_changed` carried was lost for good, so
+/// the Desktop composer's effort pill vanished after the switch.
+#[test]
+fn a_catalog_fanout_flipping_models_does_not_lose_the_switched_to_models_effort() {
+    let mut state = state_with_session();
+    state.note_models(&json!({
+        "provider_name": "OpenAI", "provider_model": "gpt-6.2-astra",
+        "reasoning_effort": "xhigh", "available_models": ["gpt-6.2-astra"]
+    }));
+    // The queued switch applies at turn end.
+    let frames = state.legacy_event_to_api(&json!({
+        "type": "model_changed", "id": 7, "model": "claude-opus-5-5",
+        "provider_name": "Claude", "reasoning_effort": "high",
+    }));
+    assert!(
+        matches!(&frames[0].event, ApiEvent::ModelInfo { reasoning_effort, .. }
+        if reasoning_effort.as_deref() == Some("high"))
+    );
+    // A fanout built before the switch still names the previous model...
+    state.legacy_event_to_api(&json!({
+        "type": "available_models_updated", "provider_name": "OpenAI",
+        "provider_model": "gpt-6.2-astra", "available_models": ["gpt-6.2-astra"]
+    }));
+    // ...and the next one names the new model again, without any effort.
+    let frames = state.legacy_event_to_api(&json!({
+        "type": "available_models_updated", "provider_name": "Claude",
+        "provider_model": "claude-opus-5-5", "available_models": ["claude-opus-5-5"]
+    }));
+    assert!(
+        matches!(&frames[0].event, ApiEvent::ModelInfo { model, reasoning_effort, .. }
+        if model.as_deref() == Some("claude-opus-5-5") && reasoning_effort.as_deref() == Some("high")),
+        "{:?}",
+        frames[0].event
+    );
+    // The previous model keeps its own level too.
+    let frames = state.legacy_event_to_api(&json!({
+        "type": "available_models_updated", "provider_name": "OpenAI",
+        "provider_model": "gpt-6.2-astra", "available_models": ["gpt-6.2-astra"]
+    }));
+    assert!(
+        matches!(&frames[0].event, ApiEvent::ModelInfo { reasoning_effort, .. }
+        if reasoning_effort.as_deref() == Some("xhigh")),
+        "{:?}",
+        frames[0].event
+    );
+}
+
 #[test]
 fn observer_and_server_initiated_turns_finish_without_a_local_message_id() {
     for id in [0, 999_999] {
