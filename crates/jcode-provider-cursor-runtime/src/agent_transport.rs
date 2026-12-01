@@ -677,8 +677,11 @@ fn extract_answer_text(payload: &[u8]) -> Option<String> {
 }
 
 /// Extract reasoning delta (thinking text) from one response message payload.
-/// The reasoning chunk shape is `f1 { f4 { f1: <str> } }`.
+/// The reasoning chunk shape is `f1 { f4 { f1: <str> } }`. Every thinking
+/// update and leaf in the message is joined in order, so a message carrying
+/// more than one never loses text.
 pub(crate) fn extract_thinking_text(payload: &[u8]) -> Option<String> {
+    let mut joined = String::new();
     for f1 in iter_fields(payload) {
         if f1.field != 1 || f1.wire != 2 {
             continue;
@@ -691,14 +694,112 @@ pub(crate) fn extract_thinking_text(payload: &[u8]) -> Option<String> {
                 if leaf.field == 1
                     && leaf.wire == 2
                     && let Ok(s) = std::str::from_utf8(leaf.data)
-                    && !s.is_empty()
                 {
-                    return Some(s.to_string());
+                    joined.push_str(s);
                 }
             }
         }
     }
-    None
+    (!joined.is_empty()).then_some(joined)
+}
+
+/// `thinking_completed` marker, `f1 { f5 { f1: duration_ms } }`. Cursor sends
+/// it when one reasoning block ends and a later block can follow in the same
+/// turn, so it is the only boundary between the blocks' deltas.
+pub(crate) fn is_thinking_completed(payload: &[u8]) -> bool {
+    iter_fields(payload).any(|f1| {
+        f1.field == 1
+            && f1.wire == 2
+            && iter_fields(f1.data).any(|update| update.field == 5 && update.wire == 2)
+    })
+}
+
+/// Turns Cursor's `f1.f4` thinking deltas and `f1.f5` thinking-completed
+/// markers into stream events.
+///
+/// A turn can hold several reasoning blocks, each ended by a completed marker
+/// and possibly cut mid-sentence by the server. The deltas of different blocks
+/// carry no separator, so concatenating them glued a block's tail to the next
+/// block's first word and left any code fence the cut interrupted open for the
+/// rest of the transcript. This keeps blocks apart: a paragraph break between
+/// them, and a closing fence for a block that ended inside one.
+pub(crate) struct ThinkingStream {
+    open: bool,
+    emitted: bool,
+    block: String,
+    trailing_newlines: usize,
+}
+
+impl ThinkingStream {
+    pub(crate) fn new() -> Self {
+        Self {
+            open: false,
+            emitted: false,
+            block: String::new(),
+            trailing_newlines: 0,
+        }
+    }
+
+    /// Events for a reasoning delta or completed marker, or `None` when the
+    /// frame carries neither.
+    pub(crate) fn frame(&mut self, payload: &[u8]) -> Option<Vec<StreamEvent>> {
+        if let Some(text) = extract_thinking_text(payload) {
+            return Some(self.delta(text));
+        }
+        is_thinking_completed(payload).then(|| self.close())
+    }
+
+    fn delta(&mut self, mut text: String) -> Vec<StreamEvent> {
+        let mut events = Vec::with_capacity(3);
+        if !self.open {
+            self.open = true;
+            events.push(StreamEvent::ThinkingStart);
+            if self.emitted {
+                let leading = text.bytes().take_while(|b| *b == b'\n').count();
+                let missing = 2usize.saturating_sub(self.trailing_newlines + leading);
+                text.insert_str(0, &"\n".repeat(missing));
+            }
+        }
+        let trailing = text.bytes().rev().take_while(|b| *b == b'\n').count();
+        self.trailing_newlines = if trailing == text.len() {
+            self.trailing_newlines + trailing
+        } else {
+            trailing
+        };
+        self.emitted = true;
+        self.block.push_str(&text);
+        events.push(StreamEvent::ThinkingDelta(text));
+        events
+    }
+
+    /// End the open block, if any. Used for completed markers, answer text,
+    /// tool calls and the end of the stream.
+    pub(crate) fn close(&mut self) -> Vec<StreamEvent> {
+        if !self.open {
+            return Vec::new();
+        }
+        self.open = false;
+        let fence_open = self
+            .block
+            .lines()
+            .filter(|line| line.trim_start().starts_with("```"))
+            .count()
+            % 2
+            == 1;
+        let mut events = Vec::with_capacity(2);
+        if fence_open {
+            let closer = if self.block.ends_with('\n') {
+                "```"
+            } else {
+                "\n```"
+            };
+            self.trailing_newlines = 0;
+            events.push(StreamEvent::ThinkingDelta(closer.to_string()));
+        }
+        self.block.clear();
+        events.push(StreamEvent::ThinkingEnd);
+        events
+    }
 }
 
 // --------------------------------------------------------------------------
@@ -933,7 +1034,7 @@ pub async fn run_agent_turn(
     let mut pending: Vec<u8> = Vec::new();
     let mut error_message: Option<String> = None;
     let mut got_text = false;
-    let mut in_thinking = false;
+    let mut thinking = ThinkingStream::new();
     let mut active_tool_calls: usize = 0;
     let mut blob_store: HashMap<Vec<u8>, Vec<u8>> = HashMap::new();
     let mut terminal_frame = false;
@@ -1054,9 +1155,8 @@ pub async fn run_agent_turn(
                 break 'read;
             }
             if let Some(text) = extract_answer_text(&payload) {
-                if in_thinking {
-                    let _ = tx.send(Ok(StreamEvent::ThinkingEnd)).await;
-                    in_thinking = false;
+                for event in thinking.close() {
+                    let _ = tx.send(Ok(event)).await;
                 }
                 got_text = true;
                 last_meaningful = Instant::now();
@@ -1065,18 +1165,12 @@ pub async fn run_agent_turn(
                 }
                 continue;
             }
-            if let Some(thinking) = extract_thinking_text(&payload) {
-                if !in_thinking {
-                    let _ = tx.send(Ok(StreamEvent::ThinkingStart)).await;
-                    in_thinking = true;
-                }
+            if let Some(events) = thinking.frame(&payload) {
                 last_meaningful = Instant::now();
-                if tx
-                    .send(Ok(StreamEvent::ThinkingDelta(thinking)))
-                    .await
-                    .is_err()
-                {
-                    break 'read;
+                for event in events {
+                    if tx.send(Ok(event)).await.is_err() {
+                        break 'read;
+                    }
                 }
                 continue;
             }
@@ -1164,9 +1258,8 @@ pub async fn run_agent_turn(
                 use crate::wire::ExecServerMessageVariant;
                 match msg.variant {
                     ExecServerMessageVariant::Mcp(mcp_args) => {
-                        if in_thinking {
-                            let _ = tx.send(Ok(StreamEvent::ThinkingEnd)).await;
-                            in_thinking = false;
+                        for event in thinking.close() {
+                            let _ = tx.send(Ok(event)).await;
                         }
                         // Cursor echoes the advertised wire name in `name`,
                         // but the original registry name is carried in
@@ -1436,8 +1529,8 @@ pub async fn run_agent_turn(
     let _ = sender.await;
     conn_task.abort();
 
-    if in_thinking {
-        let _ = tx.send(Ok(StreamEvent::ThinkingEnd)).await;
+    for event in thinking.close() {
+        let _ = tx.send(Ok(event)).await;
     }
 
     if let Some(err) = stream_error {
@@ -1863,6 +1956,144 @@ mod tests {
         assert_eq!(flag, 0);
         assert_eq!(consumed, frame.len());
         assert_eq!(out, payload);
+    }
+
+    fn thinking_frame(text: &str) -> Vec<u8> {
+        // Real shape: f1 { f4 { f1: text, f2: 1 (style) }, f25: timestamp }
+        let mut f4 = field_str(1, text);
+        f4.extend(field_varint(2, 1));
+        let mut f1 = field_ld(4, &f4);
+        f1.extend(field_varint(25, 1_796_129_739_812));
+        field_ld(1, &f1)
+    }
+
+    /// Captured from a live Grok 4.7 High turn: `f1 { f5 { f1: 4929 }, f25 }`.
+    fn thinking_completed_frame() -> Vec<u8> {
+        const HEX: &str = "0a0d2a0308c126c801a4a8b38da334";
+        (0..HEX.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&HEX[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    fn thinking_text(events: &[StreamEvent]) -> String {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                StreamEvent::ThinkingDelta(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn feed(stream: &mut ThinkingStream, payloads: &[Vec<u8>]) -> Vec<StreamEvent> {
+        let mut events = Vec::new();
+        for payload in payloads {
+            events.extend(stream.frame(payload).unwrap_or_default());
+        }
+        events.extend(stream.close());
+        events
+    }
+
+    #[test]
+    fn thinking_completed_frame_is_recognised() {
+        assert!(is_thinking_completed(&thinking_completed_frame()));
+        assert!(!is_thinking_completed(&thinking_frame("text")));
+    }
+
+    #[test]
+    fn thinking_blocks_are_separated_at_completion_markers() {
+        // Observed: the first block is cut mid-word by the server, a
+        // thinking-completed marker follows, and the next block starts with
+        // English. Without a separator the transcript read "точThe tools".
+        let mut stream = ThinkingStream::new();
+        let events = feed(
+            &mut stream,
+            &[
+                thinking_frame("Нужно изучить окружение, чтобы подготовить точ"),
+                thinking_completed_frame(),
+                thinking_frame("The tools failed and I need to re-issue."),
+                thinking_frame("\n\nУ меня нет инструмента."),
+            ],
+        );
+        assert_eq!(
+            thinking_text(&events),
+            "Нужно изучить окружение, чтобы подготовить точ\n\nThe tools failed and I need to re-issue.\n\nУ меня нет инструмента."
+        );
+        let starts = events
+            .iter()
+            .filter(|e| matches!(e, StreamEvent::ThinkingStart))
+            .count();
+        let ends = events
+            .iter()
+            .filter(|e| matches!(e, StreamEvent::ThinkingEnd))
+            .count();
+        assert_eq!((starts, ends), (2, 2));
+    }
+
+    #[test]
+    fn block_separator_does_not_double_existing_newlines() {
+        let mut stream = ThinkingStream::new();
+        let events = feed(
+            &mut stream,
+            &[
+                thinking_frame("first\n\n"),
+                thinking_completed_frame(),
+                thinking_frame("second"),
+            ],
+        );
+        assert_eq!(thinking_text(&events), "first\n\nsecond");
+    }
+
+    #[test]
+    fn unterminated_fence_is_closed_when_a_block_ends() {
+        // Observed: a block cut inside "```javascript" turned the rest of the
+        // reasoning into one code block.
+        let mut stream = ThinkingStream::new();
+        let events = feed(
+            &mut stream,
+            &[
+                thinking_frame("Ключ в resolver:\n```javascript\n"),
+                thinking_completed_frame(),
+                thinking_frame("Условие `if (await U())` возвращает I."),
+            ],
+        );
+        let text = thinking_text(&events);
+        assert_eq!(text.matches("```").count() % 2, 0, "{text:?}");
+        assert!(text.ends_with("Условие `if (await U())` возвращает I."));
+    }
+
+    #[test]
+    fn closed_fence_is_left_alone() {
+        let mut stream = ThinkingStream::new();
+        let events = feed(
+            &mut stream,
+            &[
+                thinking_frame("a\n```rust\nlet x = 1;\n```\nb"),
+                thinking_completed_frame(),
+            ],
+        );
+        assert_eq!(thinking_text(&events), "a\n```rust\nlet x = 1;\n```\nb");
+    }
+
+    #[test]
+    fn thinking_ends_when_the_stream_closes_without_a_marker() {
+        let mut stream = ThinkingStream::new();
+        let events = feed(&mut stream, &[thinking_frame("only")]);
+        assert!(matches!(events.last(), Some(StreamEvent::ThinkingEnd)));
+    }
+
+    #[test]
+    fn thinking_text_joins_every_leaf_of_a_frame() {
+        // One message may carry several thinking updates or leaves.
+        let mut f4 = field_str(1, "alpha ");
+        f4.extend(field_str(1, "beta"));
+        let mut payload = field_ld(1, &field_ld(4, &f4));
+        payload.extend(field_ld(1, &field_ld(4, &field_str(1, " gamma"))));
+        assert_eq!(
+            extract_thinking_text(&payload).as_deref(),
+            Some("alpha beta gamma")
+        );
     }
 
     #[test]
