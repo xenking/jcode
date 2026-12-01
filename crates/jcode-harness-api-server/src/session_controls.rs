@@ -257,25 +257,28 @@ pub(super) async fn daemon_account_usage(socket: &std::path::Path) -> ApiEvent {
     }
 }
 
+async fn account_report(socket: &Path, kind: &str) -> Result<Value> {
+    let mut stream = Stream::connect(socket).await?;
+    write_json_line(&mut stream, &serde_json::json!({"type": kind, "id": 1})).await?;
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    // Native lightweight requests send one receipt before their asynchronous report.
+    for frame in 0..2 {
+        anyhow::ensure!(read_frame(&mut reader, &mut line).await? > 0, "Missing usage report");
+        let reply: Value = serde_json::from_str(&line)?;
+        anyhow::ensure!(reply["id"] == 1, "Uncorrelated usage reply");
+        if frame == 0 && reply["type"] == "ack" { continue; }
+        anyhow::ensure!(reply["type"] == kind, "Unexpected usage reply");
+        return Ok(reply);
+    }
+    anyhow::bail!("Missing usage report")
+}
+
 async fn daemon_provider_usage(
     socket: &std::path::Path,
 ) -> Option<Vec<jcode_harness_api::RemoteProviderUsage>> {
     tokio::time::timeout(std::time::Duration::from_secs(130), async {
-        let mut stream = Stream::connect(socket).await.ok()?;
-        write_json_line(
-            &mut stream,
-            &serde_json::json!({"type":"provider_usage", "id":1}),
-        )
-        .await
-        .ok()?;
-        let mut line = String::new();
-        read_frame(&mut BufReader::new(stream), &mut line)
-            .await
-            .ok()?;
-        let reply: Value = serde_json::from_str(&line).ok()?;
-        if reply["id"] != 1 || reply["type"] != "provider_usage" {
-            return None;
-        }
+        let reply = account_report(socket, "provider_usage").await.ok()?;
         serde_json::from_value(reply["providers"].clone()).ok()
     })
     .await
@@ -285,19 +288,7 @@ async fn daemon_provider_usage(
 
 async fn daemon_oauth_usage(socket: &std::path::Path) -> ApiEvent {
     let response = tokio::time::timeout(std::time::Duration::from_secs(130), async {
-        let mut stream = Stream::connect(socket).await?;
-        write_json_line(
-            &mut stream,
-            &serde_json::json!({"type":"account_usage", "id":1}),
-        )
-        .await?;
-        let mut line = String::new();
-        read_frame(&mut BufReader::new(stream), &mut line).await?;
-        let reply: Value = serde_json::from_str(&line)?;
-        anyhow::ensure!(
-            reply["id"] == 1 && reply["type"] == "account_usage",
-            "Unexpected account usage reply"
-        );
+        let reply = account_report(socket, "account_usage").await?;
         Ok::<_, anyhow::Error>(ApiEvent::AccountUsage {
             anthropic: serde_json::from_value(reply["anthropic"].clone())?,
             openai: serde_json::from_value(reply["openai"].clone())?,
@@ -340,6 +331,7 @@ async fn account_usage_forwards_only_typed_daemon_snapshot() {
                 }
                 other => panic!("unexpected request {other}"),
             };
+            write_json_line(&mut stream, &serde_json::json!({"type":"ack", "id":1})).await.unwrap();
             write_json_line(&mut stream, &reply).await.unwrap();
         }
     });
