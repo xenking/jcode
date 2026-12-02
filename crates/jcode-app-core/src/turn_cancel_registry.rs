@@ -25,12 +25,17 @@
 
 use jcode_agent_runtime::InterruptSignal;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 /// All interrupt signals registered for one session's in-flight turns.
-type SessionTurnSignals = Vec<(u64, InterruptSignal, Arc<AtomicU8>)>;
+struct RegisteredTurn {
+    token: u64,
+    signal: InterruptSignal,
+    control: Arc<Mutex<TurnControl>>,
+}
+type SessionTurnSignals = Vec<RegisteredTurn>;
 static ACTIVE_TURNS: LazyLock<Mutex<HashMap<String, SessionTurnSignals>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -122,7 +127,27 @@ pub struct ActiveTurnGuard {
     session_id: String,
     token: u64,
     signal: InterruptSignal,
-    reason: Arc<AtomicU8>,
+    control: Arc<Mutex<TurnControl>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum StopIntent {
+    #[default]
+    None,
+    FinishNow {
+        reason: Arc<str>,
+    },
+    Abort,
+}
+
+#[derive(Default)]
+struct TurnControl {
+    intent: StopIntent,
+    interruption_reason: Option<TurnInterruptionReason>,
+}
+
+fn control_lock(control: &Mutex<TurnControl>) -> MutexGuard<'_, TurnControl> {
+    control.lock().unwrap_or_else(|error| error.into_inner())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -133,20 +158,47 @@ pub enum TurnInterruptionReason {
 
 impl ActiveTurnGuard {
     pub fn interruption_reason(&self) -> Option<TurnInterruptionReason> {
-        match self.reason.load(Ordering::Acquire) {
-            1 => Some(TurnInterruptionReason::Cancel),
-            2 => Some(TurnInterruptionReason::Reload),
-            _ => None,
+        control_lock(&self.control).interruption_reason
+    }
+
+    pub(crate) fn stop_intent(&self) -> StopIntent {
+        if self.signal.is_set() {
+            StopIntent::Abort
+        } else {
+            control_lock(&self.control).intent.clone()
         }
     }
+}
+
+/// Request a closing summary from a running turn without waking the abort signal.
+pub(crate) fn request_finish(session_id: &str, reason: &str) -> bool {
+    let turns = active_turns();
+    let Some(entries) = turns.get(session_id) else {
+        return false;
+    };
+    let mut accepted = false;
+    for turn in entries {
+        let mut control = control_lock(&turn.control);
+        if turn.signal.is_set() || control.intent == StopIntent::Abort {
+            continue;
+        }
+        if control.intent == StopIntent::None {
+            control.intent = StopIntent::FinishNow {
+                reason: reason.into(),
+            };
+        }
+        accepted = true;
+    }
+    accepted
 }
 
 /// Record the first interruption before firing the shared wake-up signal.
 pub fn mark_interruption(session_id: &str, reason: TurnInterruptionReason) {
     if let Some(entries) = active_turns().get(session_id) {
-        for (_, _, stored) in entries {
-            // Failure means a prior interruption already won, which must be preserved.
-            let _ = stored.compare_exchange(0, reason as u8, Ordering::Release, Ordering::Relaxed);
+        for turn in entries {
+            let mut control = control_lock(&turn.control);
+            control.intent = StopIntent::Abort;
+            control.interruption_reason.get_or_insert(reason);
         }
     }
 }
@@ -163,11 +215,11 @@ pub fn current_interruption_reason(session_id: &str) -> Option<TurnInterruptionR
     let entries = active_turns();
     let stored = entries.get(session_id)?;
     let mut reload = false;
-    for (_, _, reason) in stored {
-        match reason.load(Ordering::Acquire) {
-            1 => return Some(TurnInterruptionReason::Cancel),
-            2 => reload = true,
-            _ => {}
+    for turn in stored {
+        match control_lock(&turn.control).interruption_reason {
+            Some(TurnInterruptionReason::Cancel) => return Some(TurnInterruptionReason::Cancel),
+            Some(TurnInterruptionReason::Reload) => reload = true,
+            None => {}
         }
     }
     reload.then_some(TurnInterruptionReason::Reload)
@@ -189,12 +241,12 @@ pub(crate) fn capture_running_work_cancel(session_id: &str) -> impl Fn() -> bool
     let reason = active_turns().get(session_id).and_then(|entries| {
         entries
             .iter()
-            .max_by_key(|(token, _, _)| *token)
-            .map(|(_, _, reason)| Arc::clone(reason))
+            .max_by_key(|turn| turn.token)
+            .map(|turn| Arc::clone(&turn.control))
     });
     move || {
         reason.as_ref().is_none_or(|reason| {
-            reason.load(Ordering::Acquire) != TurnInterruptionReason::Reload as u8
+            control_lock(reason).interruption_reason != Some(TurnInterruptionReason::Reload)
         })
     }
 }
@@ -203,17 +255,25 @@ pub(crate) fn capture_running_work_cancel(session_id: &str) -> impl Fn() -> bool
 /// Call at turn start; keep the guard alive for the duration of the turn.
 pub fn register_active_turn(session_id: &str, signal: InterruptSignal) -> ActiveTurnGuard {
     let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
-    let reason = Arc::new(AtomicU8::new(0));
+    let control = Arc::new(Mutex::new(TurnControl::default()));
     let active = {
         let mut map = active_turns();
         let entry = map.entry(session_id.to_string()).or_default();
-        entry.push((token, signal.clone(), Arc::clone(&reason)));
+        entry.push(RegisteredTurn {
+            token,
+            signal: signal.clone(),
+            control: Arc::clone(&control),
+        });
         entry.len()
     };
     // Stop may land after the turn reserved admission but before the stream
     // registered its signal. Once registered, either side observes the stop.
     if crate::turn_activity::session_is_stopped(session_id) {
-        reason.store(TurnInterruptionReason::Cancel as u8, Ordering::Release);
+        let mut control = control_lock(&control);
+        control.intent = StopIntent::Abort;
+        control
+            .interruption_reason
+            .get_or_insert(TurnInterruptionReason::Cancel);
         signal.fire();
     }
     crate::logging::info(&format!(
@@ -225,7 +285,7 @@ pub fn register_active_turn(session_id: &str, signal: InterruptSignal) -> Active
         session_id: session_id.to_string(),
         token,
         signal,
-        reason,
+        control,
     }
 }
 
@@ -233,12 +293,7 @@ pub fn register_active_turn(session_id: &str, signal: InterruptSignal) -> Active
 pub fn active_turn_signals(session_id: &str) -> Vec<InterruptSignal> {
     active_turns()
         .get(session_id)
-        .map(|entries| {
-            entries
-                .iter()
-                .map(|(_, signal, _)| signal.clone())
-                .collect()
-        })
+        .map(|entries| entries.iter().map(|turn| turn.signal.clone()).collect())
         .unwrap_or_default()
 }
 
@@ -307,7 +362,7 @@ impl Drop for ActiveTurnGuard {
             // a later cancel.
             let mut remaining = 0usize;
             map.retain(|_, entries| {
-                entries.retain(|(token, _, _)| *token != self.token);
+                entries.retain(|turn| turn.token != self.token);
                 !entries.is_empty()
             });
             if let Some(entries) = map.get(&self.session_id) {

@@ -925,7 +925,7 @@ impl Request {
             | Request::ListTools { id }
             | Request::ToolResult { id, .. } => *id,
             Request::Message { id, .. } => *id,
-            Request::Cancel { id } => *id,
+            Request::Cancel { id } | Request::FinishNow { id } => *id,
             Request::ForceStopTurn { id, .. } => *id,
             Request::BackgroundTool { id } => *id,
             Request::BackgroundTasks { id, .. } => *id,

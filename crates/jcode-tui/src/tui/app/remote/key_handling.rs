@@ -153,6 +153,16 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
         }
         let trimmed = prepared.expanded.trim();
 
+        if trimmed == "/finish-now" {
+            if app.is_processing {
+                remote.finish_now().await?;
+                app.set_status_notice("Finishing the turn with a summary");
+            } else {
+                app.set_status_notice("No active turn to finish");
+            }
+            return Ok(());
+        }
+
         if trimmed.split_whitespace().next() == Some("/mode") {
             let argument = trimmed.strip_prefix("/mode").unwrap_or_default().trim();
             let args = if argument.is_empty() {

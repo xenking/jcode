@@ -1188,6 +1188,7 @@ pub(super) async fn handle_comm_stop(
         let mut pending = vec![target_session];
         let mut tree = HashMap::new();
         let reason = format!("Stopped by coordinator {req_session_id}");
+        let mut finishing = false;
         while let Some(session) = pending.pop() {
             if tree.contains_key(&session) {
                 continue;
@@ -1210,11 +1211,7 @@ pub(super) async fn handle_comm_stop(
                 );
                 guard
             };
-            crate::turn_cancel_registry::mark_interruption(
-                &session,
-                crate::turn_cancel_registry::TurnInterruptionReason::Cancel,
-            );
-            super::swarm::cancel_active_turns(&session);
+            finishing |= crate::turn_cancel_registry::request_finish(&session, &reason);
             super::reload_recovery::cancel(&session)?;
             tree.insert(session, guard);
         }
@@ -1223,6 +1220,18 @@ pub(super) async fn handle_comm_stop(
                 activity.wait_until_idle(session).await;
             }
         };
+        if finishing {
+            // The turn caps summary requests at two. A wall-clock deadline also
+            // covers a tool or provider that never yields a safe boundary.
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(30), idle()).await;
+        }
+        for session in tree.keys() {
+            crate::turn_cancel_registry::mark_interruption(
+                session,
+                crate::turn_cancel_registry::TurnInterruptionReason::Cancel,
+            );
+            super::swarm::cancel_active_turns(session);
+        }
         if tokio::time::timeout(std::time::Duration::from_secs(1), idle())
             .await
             .is_err()

@@ -159,6 +159,16 @@ fn test_request_roundtrip() -> Result<()> {
 }
 
 #[test]
+fn finish_now_uses_an_independent_wire_request() -> Result<()> {
+    let pending = r#"{"type":"finish_now","id":41}"#;
+    let request = parse_request_json(pending)?;
+    assert!(matches!(request, Request::FinishNow { id: 41 }));
+    assert_eq!(request.id(), 41);
+    assert_eq!(serde_json::to_string(&request)?, pending);
+    Ok(())
+}
+
+#[test]
 fn test_soft_interrupt_images_roundtrip_and_legacy_default() -> Result<()> {
     let req = Request::SoftInterrupt {
         id: 2,

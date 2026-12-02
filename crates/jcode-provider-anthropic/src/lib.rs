@@ -576,6 +576,8 @@ pub struct ApiRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<ApiToolParam>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_choice: Option<ApiToolChoice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<ApiMetadata>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking: Option<ApiThinking>,
@@ -591,6 +593,12 @@ pub struct ApiRequest {
     /// Local effort replay metadata, emitted with the response but absent from the request.
     #[serde(skip)]
     pub effort_record: Option<Value>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ApiToolChoice {
+    None,
 }
 
 #[derive(Serialize, Clone)]

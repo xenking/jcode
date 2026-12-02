@@ -1,7 +1,9 @@
 use super::response_recovery::MalformedToolCallInfo;
 use super::streaming::NetworkRecoveryAction;
 use super::streaming::{AttemptEnd, StreamUsageRecorder};
+use super::turn_loop_policy::{FINISH_TOOL_REFUSAL, FinishPhase, FinishRequest};
 use super::*;
+use crate::turn_cancel_registry::StopIntent;
 use crate::{terminal_eprintln as eprintln, terminal_print as print, terminal_println as println};
 
 #[path = "provider_prewarm.rs"]
@@ -159,12 +161,13 @@ impl Agent {
         let mut todo_nudge_sent = false;
         let mut consecutive_malformed_tool_rounds = 0u32;
         let mut network_recovery = crate::network_retry::NetworkRecoveryTracker::new();
+        let mut finish = FinishPhase::Open;
 
         'turn_loop: loop {
             // Do not start another provider request once a cancel has been
             // observed; the loop is re-entered by several recovery paths
             // (issue #732, regression of #428).
-            if self.is_graceful_shutdown() {
+            if _turn_cancel_guard.stop_intent() == StopIntent::Abort {
                 logging::info("Cancel observed at turn-loop head - not starting another request");
                 break;
             }
@@ -174,6 +177,12 @@ impl Agent {
                 ));
                 break;
             }
+            if matches!(finish, FinishPhase::Closed) {
+                break;
+            }
+            let finish_request = finish.start(&_turn_cancel_guard);
+            let finish_mode = finish_request.as_ref().map(|(mode, _)| *mode);
+            let tools_forbidden = finish_mode == Some(FinishRequest::NoTools);
             let repaired = self.repair_missing_tool_outputs();
             if repaired > 0 {
                 logging::warn(&format!(
@@ -221,6 +230,11 @@ impl Agent {
             }
 
             let tools = self.prepare_tools_for_request(tools, &messages)?;
+            let tools = if tools_forbidden && !self.provider.supports_tool_choice_none() {
+                Vec::new()
+            } else {
+                tools
+            };
             let messages: std::sync::Arc<[Message]> = messages.into();
             // Non-blocking memory: uses pending result from last turn, spawns check for next turn
             let memory_pending =
@@ -295,6 +309,7 @@ impl Agent {
             // only makes this particular continuation valid on the wire.
             messages_with_memory.extend(ephemeral_memory);
             messages_with_memory.extend(guardrail_retry_prompt.take());
+            messages_with_memory.extend(finish_request.map(|(_, message)| message));
             if let Some(mut nudge) =
                 super::messages::trailing_assistant_nudge(&messages_with_memory)
             {
@@ -340,12 +355,15 @@ impl Agent {
                     self.session.is_swarm_worker(),
                     jcode_provider_core::with_account_limit_fail_fast(
                         self.routing_fail_fast_limits,
-                        self.provider.complete_split(
-                            send_messages,
-                            &tools,
-                            &split_prompt.static_part,
-                            &split_prompt.dynamic_part,
-                            self.provider_session_id.as_deref(),
+                        jcode_provider_core::with_tools_forbidden(
+                            tools_forbidden,
+                            self.provider.complete_split(
+                                send_messages,
+                                &tools,
+                                &split_prompt.static_part,
+                                &split_prompt.dynamic_part,
+                                self.provider_session_id.as_deref(),
+                            ),
                         ),
                     ),
                 ),
@@ -428,6 +446,7 @@ impl Agent {
 
             let mut text_content = String::new();
             let mut tool_calls: Vec<ToolCall> = Vec::new();
+            let mut refused_native_tool = false;
             let mut current_tool: Option<String> = None;
             let mut streaming_tools: HashMap<String, (ToolCall, String)> = HashMap::new();
             let mut generated_image_contexts: Vec<Vec<ContentBlock>> = Vec::new();
@@ -939,6 +958,18 @@ impl Agent {
                         tool_name,
                         input,
                     } => {
+                        if finish_mode.is_some() {
+                            refused_native_tool = true;
+                            if let Some(sender) = self.provider.native_result_sender() {
+                                let _ = sender
+                                    .send(NativeToolResult::error(
+                                        request_id,
+                                        FINISH_TOOL_REFUSAL.into(),
+                                    ))
+                                    .await;
+                            }
+                            continue;
+                        }
                         executed_native_tool = true;
                         // Execute native tool and send result back to SDK bridge
                         if trace {
@@ -1251,7 +1282,8 @@ impl Agent {
                 None
             };
 
-            let cache_breaker_invalidated = !saw_message_end || openai_native_compaction.is_some();
+            let cache_breaker_invalidated =
+                tools_forbidden || !saw_message_end || openai_native_compaction.is_some();
             if let Some((encrypted_content, compacted_count)) = openai_native_compaction.take() {
                 let _ = self.apply_openai_native_compaction(encrypted_content, compacted_count)?;
             }
@@ -1266,6 +1298,25 @@ impl Agent {
                 &mut tool_calls,
                 assistant_message_id.as_ref(),
             );
+
+            if let Some(mode) = finish_mode {
+                self.refuse_finish_tools(&tool_calls)?;
+                if mode == FinishRequest::Summary && (!tool_calls.is_empty() || refused_native_tool)
+                {
+                    finish = FinishPhase::RetryWithoutTools;
+                    continue;
+                }
+                final_text = text_content;
+                break;
+            }
+            if tool_calls.is_empty()
+                && matches!(
+                    _turn_cancel_guard.stop_intent(),
+                    StopIntent::FinishNow { .. }
+                )
+            {
+                continue;
+            }
 
             if tool_calls.is_empty() && !generated_image_contexts.is_empty() {
                 for blocks in generated_image_contexts.drain(..) {
@@ -1341,6 +1392,12 @@ impl Agent {
             if self.provider.handles_tools_internally() {
                 tool_calls.retain(|tc| JCODE_NATIVE_TOOLS.contains(&tc.name.as_str()));
                 if tool_calls.is_empty() {
+                    if matches!(
+                        _turn_cancel_guard.stop_intent(),
+                        StopIntent::FinishNow { .. }
+                    ) {
+                        continue;
+                    }
                     if !generated_image_contexts.is_empty() {
                         for blocks in generated_image_contexts.drain(..) {
                             self.add_message(Role::User, blocks);

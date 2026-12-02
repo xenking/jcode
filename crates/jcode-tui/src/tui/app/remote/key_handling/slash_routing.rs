@@ -15,7 +15,7 @@ pub(in crate::tui::app) async fn submit_remote_slash_input(
 
     if matches!(
         prepared.expanded.split_whitespace().next(),
-        Some("/mode" | "/acct")
+        Some("/mode" | "/acct" | "/finish-now")
     ) {
         return Box::pin(submit_prepared_remote_enter_input(app, remote, prepared)).await;
     }

@@ -958,6 +958,10 @@ impl Provider for OpenAIProvider {
         Ok(Box::pin(ReceiverStream::new(rx)))
     }
 
+    fn supports_tool_choice_none(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> &str {
         "openai"
     }

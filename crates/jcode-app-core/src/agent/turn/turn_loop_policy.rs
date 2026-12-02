@@ -1,6 +1,67 @@
 //! Continuation retry limits and turn-loop nudges.
 
 use super::*;
+use crate::turn_cancel_registry::{ActiveTurnGuard, StopIntent};
+
+pub(super) const FINISH_TOOL_REFUSAL: &str =
+    "Tool not run: the turn is finishing. Summarize the completed work and what remains.";
+
+#[derive(Default)]
+pub(super) enum FinishPhase {
+    #[default]
+    Open,
+    RetryWithoutTools,
+    Closed,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FinishRequest {
+    Summary,
+    NoTools,
+}
+
+impl FinishPhase {
+    pub(super) fn start(&mut self, turn: &ActiveTurnGuard) -> Option<(FinishRequest, Message)> {
+        let StopIntent::FinishNow { reason } = turn.stop_intent() else {
+            return None;
+        };
+        let mode = match self {
+            Self::Open => FinishRequest::Summary,
+            Self::RetryWithoutTools => FinishRequest::NoTools,
+            Self::Closed => return None,
+        };
+        *self = Self::Closed;
+        Some((mode, finish_instruction(&reason)))
+    }
+}
+
+pub(in crate::agent) fn finish_instruction(reason: &str) -> Message {
+    let mut message = Message::user(&format!(
+        "<system-reminder>Finish the current turn now ({reason}). Do not call any tools. Summarize what is done and what remains in your final response.</system-reminder>"
+    ));
+    message.timestamp = None;
+    message.into_request_only()
+}
+
+impl Agent {
+    pub(super) fn refuse_finish_tools(&mut self, calls: &[ToolCall]) -> Result<()> {
+        if !calls.is_empty() {
+            self.add_message(
+                Role::User,
+                calls
+                    .iter()
+                    .map(|call| ContentBlock::ToolResult {
+                        tool_use_id: call.id.clone(),
+                        content: FINISH_TOOL_REFUSAL.into(),
+                        is_error: Some(true),
+                    })
+                    .collect::<Vec<_>>(),
+            );
+            self.session.save()?;
+        }
+        Ok(())
+    }
+}
 
 impl Agent {
     /// Stable opening of the continuation injected by

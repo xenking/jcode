@@ -578,6 +578,7 @@ fn http_retry_decision_with_policy(
                     system: None,
                     messages: vec![],
                     tools: None,
+                    tool_choice: None,
                     metadata: None,
                     thinking: None,
                     output_config: None,
