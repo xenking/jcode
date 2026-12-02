@@ -215,6 +215,13 @@ pub(crate) fn custom(session: &str, name: &str) -> bool {
     config(session).is_some_and(|c| c.custom.iter().any(|t| t.name == name))
 }
 
+pub(super) fn custom_definition(session: &str, name: &str) -> Option<SessionToolDefinition> {
+    config(session)?
+        .custom
+        .into_iter()
+        .find(|tool| tool.name == name)
+}
+
 pub(crate) fn apply_definitions(
     session: &str,
     mut tools: Vec<ToolDefinition>,

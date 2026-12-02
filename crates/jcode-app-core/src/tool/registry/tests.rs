@@ -30,7 +30,7 @@ impl Drop for TestHomeGuard {
     }
 }
 
-struct MockProvider;
+pub(super) struct MockProvider;
 
 #[async_trait]
 impl Provider for MockProvider {
@@ -570,6 +570,71 @@ async fn test_definitions_keep_batch_schema_generic() {
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn invalid_tool_arguments_do_not_reach_body_or_hooks() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Probe(Arc<AtomicUsize>);
+    #[async_trait]
+    impl Tool for Probe {
+        fn name(&self) -> &str {
+            "validation_probe"
+        }
+        fn description(&self) -> &str {
+            "Count calls reaching the body"
+        }
+        fn parameters_schema(&self) -> Value {
+            serde_json::json!({"type":"object", "properties":{"count":{"type":"integer"}}, "required":["count"]})
+        }
+        async fn execute(&self, _: Value, _: ToolContext) -> Result<ToolOutput> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(ToolOutput::new("called"))
+        }
+    }
+
+    let _env = crate::storage::lock_test_env();
+    let _hooks = jcode_base::hooks::TestHooksGuard::allow();
+    let dir = tempfile::TempDir::new().unwrap();
+    let marker = dir.path().join("hooks");
+    let path = dir.path().join("check.sh");
+    std::fs::write(&path, "#!/bin/sh\ncat >/dev/null\nif [ \"$JCODE_HOOK_TOOL_NAME\" = validation_probe ]; then printf 'called\\n' >> \"${0%/*}/hooks\"; fi\n").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _transform = set_hook_env("JCODE_HOOK_PRE_TOOL_TRANSFORM", &path);
+    let _pre = set_hook_env("JCODE_HOOK_PRE_TOOL", &path);
+    let _post = set_hook_env("JCODE_HOOK_POST_TOOL_FEEDBACK", &path);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let registry = Registry::empty();
+    registry
+        .register("validation_probe".into(), Arc::new(Probe(calls.clone())))
+        .await;
+    let ctx = mcp_test_context(dir.path());
+    let error = registry
+        .execute(
+            "validation_probe",
+            serde_json::json!({"count":"bad"}),
+            ctx.clone(),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("/count") && error.contains("'type'"),
+        "{error}"
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    assert!(!marker.exists());
+
+    let valid = registry
+        .execute("validation_probe", serde_json::json!({"count":1}), ctx)
+        .await
+        .unwrap();
+    assert_eq!(valid.output, "called");
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert_eq!(std::fs::read_to_string(marker).unwrap().lines().count(), 3);
+}
+
 #[test]
 fn resolve_tool_name_maps_communicate_to_swarm() {
     assert_eq!(Registry::resolve_tool_name("communicate"), "swarm");
@@ -894,6 +959,7 @@ async fn test_context_guard_small_output_passes_through() {
     let compaction = Arc::new(RwLock::new(CompactionManager::new().with_budget(200_000)));
     let registry = Registry {
         mcp_policy: Arc::default(),
+        validators: Arc::default(),
         mcp_manager: Default::default(),
         tools: Arc::new(RwLock::new(HashMap::new())),
         skills: Arc::new(RwLock::new(crate::skill::SkillRegistry::default())),
@@ -910,6 +976,7 @@ async fn test_context_guard_withholds_huge_single_output_by_default() {
     let compaction = Arc::new(RwLock::new(CompactionManager::new().with_budget(1000)));
     let registry = Registry {
         mcp_policy: Arc::default(),
+        validators: Arc::default(),
         mcp_manager: Default::default(),
         tools: Arc::new(RwLock::new(HashMap::new())),
         skills: Arc::new(RwLock::new(crate::skill::SkillRegistry::default())),
@@ -949,6 +1016,7 @@ async fn test_context_guard_returns_truncated_output_when_caller_accepts() {
     let compaction = Arc::new(RwLock::new(CompactionManager::new().with_budget(1000)));
     let registry = Registry {
         mcp_policy: Arc::default(),
+        validators: Arc::default(),
         mcp_manager: Default::default(),
         tools: Arc::new(RwLock::new(HashMap::new())),
         skills: Arc::new(RwLock::new(crate::skill::SkillRegistry::default())),
@@ -986,6 +1054,7 @@ async fn test_context_guard_reports_the_real_cost_and_affordable_size() {
     }
     let registry = Registry {
         mcp_policy: Arc::default(),
+        validators: Arc::default(),
         mcp_manager: Default::default(),
         tools: Arc::new(RwLock::new(HashMap::new())),
         skills: Arc::new(RwLock::new(crate::skill::SkillRegistry::default())),
@@ -1036,6 +1105,7 @@ async fn test_context_guard_truncates_when_context_nearly_full() {
     }
     let registry = Registry {
         mcp_policy: Arc::default(),
+        validators: Arc::default(),
         mcp_manager: Default::default(),
         tools: Arc::new(RwLock::new(HashMap::new())),
         skills: Arc::new(RwLock::new(crate::skill::SkillRegistry::default())),
@@ -1063,6 +1133,7 @@ async fn test_context_guard_still_refuses_when_context_is_exhausted() {
     }
     let registry = Registry {
         mcp_policy: Arc::default(),
+        validators: Arc::default(),
         mcp_manager: Default::default(),
         tools: Arc::new(RwLock::new(HashMap::new())),
         skills: Arc::new(RwLock::new(crate::skill::SkillRegistry::default())),
@@ -1090,6 +1161,7 @@ async fn test_context_guard_zero_budget_passes_through() {
     let compaction = Arc::new(RwLock::new(CompactionManager::new().with_budget(0)));
     let registry = Registry {
         mcp_policy: Arc::default(),
+        validators: Arc::default(),
         mcp_manager: Default::default(),
         tools: Arc::new(RwLock::new(HashMap::new())),
         skills: Arc::new(RwLock::new(crate::skill::SkillRegistry::default())),

@@ -391,7 +391,7 @@ async fn nested_argument_errors_show_field_and_one_runnable_example() {
           try { await run(); throw new Error('accepted malformed arguments'); }
           catch (error) {
             const message = error.message;
-            if (!message.startsWith(tool + ':') || !message.includes('parameter `' + field + '`')) throw error;
+            if (!message.startsWith(tool + ':') || !message.includes('JSON pointer "/' + field + '"')) throw error;
             const examples = message.match(/Example: (.*)/g);
             if (examples?.length !== 1) throw error;
             const result = await eval('(async () => ' + examples[0].slice(9) + ')()');

@@ -251,6 +251,9 @@ fn normalize_read_range(params: &ReadInput) -> Result<NormalizedReadRange> {
     })
 }
 
+pub(super) const ARGUMENT_EXAMPLE: &str =
+    "await tools.read({file_path: 'Cargo.toml', start_line: 1, limit: 10})";
+
 #[async_trait]
 impl Tool for ReadTool {
     fn effect(&self, input: &Value, ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
@@ -339,10 +342,7 @@ impl Tool for ReadTool {
                 gate.wait().await;
             }
         }
-        let params: ReadInput = super::parse_tool_args(
-            input,
-            "await tools.read({file_path: 'Cargo.toml', start_line: 1, limit: 10})",
-        )?;
+        let params: ReadInput = super::parse_tool_args(input, ARGUMENT_EXAMPLE)?;
         if let Some(id) = params.file_path.strip_prefix("session-image://") {
             let session = crate::session::Session::load_for_remote_startup(&ctx.session_id)?;
             let image = session

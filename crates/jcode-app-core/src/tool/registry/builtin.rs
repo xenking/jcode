@@ -189,6 +189,7 @@ impl Registry {
             mcp_policy: Arc::default(),
             mcp_manager: Default::default(),
             skills: skills.clone(),
+            validators: Arc::default(),
             compaction: compaction.clone(),
         };
         let registry_struct_ms = registry_struct_start.elapsed().as_millis();

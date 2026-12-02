@@ -226,7 +226,11 @@ async fn unified_mcp_hides_alias_schemas_but_preserves_execution() {
             .await
             .unwrap_err();
         assert!(
-            error.to_string().contains("missing field `server`"),
+            error.to_string().contains(if name == "mcp_call" {
+                "JSON pointer \"/server\""
+            } else {
+                "missing field `server`"
+            }),
             "{error}"
         );
     }

@@ -339,6 +339,7 @@ pub struct Registry {
     mcp_policy: Arc<StdRwLock<McpPolicyIndex>>,
     mcp_manager: session_mcp::ManagerSlot,
     skills: Arc<RwLock<SkillRegistry>>,
+    validators: Arc<validation::Validators>,
     compaction: Arc<RwLock<CompactionManager>>,
 }
 
@@ -349,6 +350,7 @@ impl Clone for Registry {
             mcp_policy: Arc::clone(&self.mcp_policy),
             mcp_manager: self.mcp_manager.clone(),
             skills: self.skills.clone(),
+            validators: self.validators.clone(),
             // Each clone gets a fresh CompactionManager to prevent parallel
             // subagents from corrupting each other's message history
             compaction: Arc::new(RwLock::new(CompactionManager::new())),
@@ -365,6 +367,8 @@ mod registry_lifecycle;
 #[path = "registry/session_mcp.rs"]
 mod session_mcp;
 pub(crate) use session_mcp::SessionMcpLease;
+#[path = "registry/validation.rs"]
+mod validation;
 
 enum Dispatch<'a> {
     Direct,
@@ -400,8 +404,28 @@ impl Registry {
         }
         let tool = self.tools.read().await.get(resolved).cloned();
         tool.map_or(ToolEffect::Unknown, |tool| {
+            if self
+                .check_registered_input(tool.as_ref(), resolved, input)
+                .is_err()
+            {
+                return ToolEffect::Unknown;
+            }
             dispatched_effect(tool.as_ref(), resolved, input, ctx)
         })
+    }
+
+    fn check_registered_input(
+        &self,
+        tool: &dyn Tool,
+        route: &str,
+        input: &Value,
+    ) -> Result<(), validation::Rejection> {
+        self.validators.check(
+            route,
+            validation::builtin_definition(tool, route),
+            validation::Contract::Builtin,
+            input,
+        )
     }
 
     /// A view for a *tool* sub-call (`batch`, `codemode`): same tool map, same
@@ -420,6 +444,7 @@ impl Registry {
             mcp_policy: Arc::clone(&self.mcp_policy),
             mcp_manager: self.mcp_manager.clone(),
             skills: Arc::clone(&self.skills),
+            validators: Arc::clone(&self.validators),
             compaction: Arc::clone(&self.compaction),
         }
     }
@@ -430,6 +455,7 @@ impl Registry {
         let mcp_policy = Arc::clone(&self.mcp_policy);
         let mcp_manager = self.mcp_manager.clone();
         let skills = Arc::clone(&self.skills);
+        let validators = Arc::clone(&self.validators);
         let compaction = Arc::clone(&self.compaction);
         WeakHost::new(move || {
             let registry = Registry {
@@ -437,6 +463,7 @@ impl Registry {
                 mcp_policy: Arc::clone(&mcp_policy),
                 mcp_manager: mcp_manager.clone(),
                 skills: Arc::clone(&skills),
+                validators: Arc::clone(&validators),
                 compaction: Arc::clone(&compaction),
             };
             Some(Arc::new(registry) as Arc<dyn ToolHost>)
@@ -451,6 +478,7 @@ impl Registry {
             mcp_policy: Arc::default(),
             mcp_manager: Default::default(),
             skills: Arc::new(RwLock::new(SkillRegistry::default())),
+            validators: Arc::default(),
             compaction: Arc::new(RwLock::new(CompactionManager::new())),
         }
     }
@@ -578,8 +606,14 @@ impl Registry {
         }
         let tool = self.tools.read().await.get(resolved).cloned();
         match tool {
-            Some(tool) => tool.mcp_approval(input).await.is_some(),
-            None => false,
+            Some(tool)
+                if self
+                    .check_registered_input(tool.as_ref(), resolved, input)
+                    .is_ok() =>
+            {
+                tool.mcp_approval(input).await.is_some()
+            }
+            _ => false,
         }
     }
 
@@ -587,9 +621,21 @@ impl Registry {
     /// because some registered MCP tool is gated. Its approval prompt belongs
     /// to the live turn, which ends the moment the call is moved to the
     /// background, so the call keeps its foreground until the blocking ceiling.
-    pub(crate) async fn may_await_human_inside(&self, name: &str, session_id: &str) -> bool {
+    pub(crate) async fn may_await_human_inside(
+        &self,
+        name: &str,
+        input: &Value,
+        session_id: &str,
+    ) -> bool {
         let resolved = Self::resolve_tool_name_for_session(session_id, name);
         if !matches!(resolved, "codemode" | "batch") {
+            return false;
+        }
+        let tool = self.tools.read().await.get(resolved).cloned();
+        if tool.is_some_and(|tool| {
+            self.check_registered_input(tool.as_ref(), resolved, input)
+                .is_err()
+        }) {
             return false;
         }
         let gated: Vec<Arc<dyn Tool>> = self
@@ -779,7 +825,8 @@ impl Registry {
             resolved_name,
             &ctx.tool_call_id,
         );
-        let is_custom = sdk::custom(&ctx.session_id, resolved_name);
+        let custom_definition = sdk::custom_definition(&ctx.session_id, resolved_name);
+        let is_custom = custom_definition.is_some();
         if is_custom && let Some(config) = sdk::config(&ctx.session_id) {
             let disabled = config.disabled.into_iter().collect();
             anyhow::ensure!(
@@ -849,6 +896,34 @@ impl Registry {
 
         // Drop the lock before executing
         drop(tools);
+
+        let schema = custom_definition.map_or_else(
+            || validation::builtin_definition(tool.as_ref(), resolved_name),
+            |definition| definition.parameters,
+        );
+        let contract = if is_custom {
+            validation::Contract::Sdk
+        } else {
+            validation::Contract::Builtin
+        };
+        if let Err(error) = self
+            .validators
+            .check(resolved_name, schema, contract, &input)
+        {
+            let rejected = Err(error.into());
+            if let Some((ledger, seq)) = codemode {
+                ledger.dispatched(
+                    seq,
+                    resolved_name,
+                    &input,
+                    &ctx.session_id,
+                    std::time::Instant::now(),
+                    !is_custom,
+                );
+                ledger.finished(seq, 0, &input, &rejected);
+            }
+            return rejected;
+        }
 
         let mut read_guard = None;
         let mut write_guard = None;

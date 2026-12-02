@@ -1347,6 +1347,28 @@ fn build_todo_output(
 mod normalize;
 use normalize::normalize_todo_input;
 
+pub(super) fn validation_input(mut input: Value) -> Value {
+    fn canonical<T: serde::de::DeserializeOwned + serde::Serialize>(field: &mut Value) {
+        if let Ok(value) = serde_json::from_value::<T>(field.clone())
+            && let Ok(value) = serde_json::to_value(value)
+        {
+            *field = value;
+        }
+    }
+    names::normalize_containers(&mut input);
+    if let Some(field) = input.pointer_mut("/plan/understands_user_intent") {
+        canonical::<crate::todo::IntentUnderstanding>(field);
+    }
+    if let Some(goals) = input.get_mut("goals").and_then(Value::as_array_mut) {
+        for goal in goals {
+            if let Some(field) = goal.get_mut("delivery_state") {
+                canonical::<crate::todo::DeliveryState>(field);
+            }
+        }
+    }
+    input
+}
+
 #[async_trait]
 impl Tool for TodoTool {
     fn effect(&self, _input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {

@@ -52,7 +52,10 @@ pub(crate) async fn foreground_limit(
     if registry.awaits_human(name, input, session_id).await {
         return None;
     }
-    if registry.may_await_human_inside(name, session_id).await {
+    if registry
+        .may_await_human_inside(name, input, session_id)
+        .await
+    {
         return Some(MAX_BLOCKING_TOOL_WAIT);
     }
     handoff_budget(name, input, foreground)
