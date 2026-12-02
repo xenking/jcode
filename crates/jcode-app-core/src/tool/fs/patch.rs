@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use similar::{ChangeTag, TextDiff};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub struct PatchTool;
 
@@ -74,7 +74,7 @@ impl Tool for PatchTool {
 
         // Watch config.toml across the whole invocation so an edit that lands
         // on it is reported regardless of which patch produced it.
-        let _locks = super::file_lock::lock_all(
+        let locks = super::file_commit::lock_all(
             patches
                 .iter()
                 .map(|patch| ctx.resolve_path(Path::new(&patch.path))),
@@ -86,20 +86,28 @@ impl Tool for PatchTool {
         // Validate every file and every hunk before any filesystem mutation.
         // Never apply a later failure after silently overwriting earlier files.
         let mut prepared = Vec::new();
+        let mut mutations = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for patch in &patches {
             let path = ctx.resolve_path(Path::new(&patch.path));
-            let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-            anyhow::ensure!(seen.insert(key), "duplicate patch path: {}", path.display());
-            prepared.push(prepare_patch(patch, path).await?);
+            let (snapshot, old) = super::file_commit::observe(path.clone()).await?;
+            anyhow::ensure!(
+                seen.insert(snapshot.target().to_owned()),
+                "duplicate patch path: {}",
+                path.display()
+            );
+            let old = old.map(String::from_utf8).transpose()?;
+            let file = prepare_patch(patch, &path, old)?;
+            mutations.push(if let Some(new) = &file.new {
+                snapshot.replace(new.as_bytes().to_vec())
+            } else {
+                snapshot.remove()
+            });
+            prepared.push(file);
         }
-        // The locks coordinate tools in this process. Recheck preimages too,
-        // so edits from an external writer during preflight reject the batch.
-        for file in &prepared {
-            file.verify_unchanged().await?;
-        }
+        super::file_commit::commit_all(locks, mutations).await?;
         for (patch, file) in patches.iter().zip(prepared) {
-            let (msg, diff) = file.apply(&ctx).await?;
+            let (msg, diff) = file.report(&ctx).await;
             if diff.is_empty() {
                 results.push(format!("✓ {}: {}", patch.path, msg));
             } else {
@@ -384,19 +392,13 @@ fn render_patch(patch: &FilePatch, old: &str) -> Result<String> {
 }
 
 struct PreparedPatch {
-    path: PathBuf,
     old: Option<String>,
     new: Option<String>,
     first_line: usize,
     message: String,
 }
 
-async fn prepare_patch(patch: &FilePatch, path: PathBuf) -> Result<PreparedPatch> {
-    let old = match tokio::fs::read_to_string(&path).await {
-        Ok(content) => Some(content),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
+fn prepare_patch(patch: &FilePatch, path: &Path, old: Option<String>) -> Result<PreparedPatch> {
     anyhow::ensure!(
         old.is_none() == patch.is_new,
         "{}: {}",
@@ -419,7 +421,6 @@ async fn prepare_patch(patch: &FilePatch, path: PathBuf) -> Result<PreparedPatch
         path.display()
     );
     Ok(PreparedPatch {
-        path,
         old,
         new: if patch.is_delete { None } else { Some(content) },
         first_line: patch.hunks.first().map_or(1, |h| h.old_start.max(1)),
@@ -434,34 +435,12 @@ async fn prepare_patch(patch: &FilePatch, path: PathBuf) -> Result<PreparedPatch
 }
 
 impl PreparedPatch {
-    async fn verify_unchanged(&self) -> Result<()> {
-        let current = match tokio::fs::read_to_string(&self.path).await {
-            Ok(content) => Some(content),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error.into()),
-        };
-        anyhow::ensure!(
-            current == self.old,
-            "{} changed during patch preflight; no files changed",
-            self.path.display()
-        );
-        Ok(())
-    }
-
-    async fn apply(self, ctx: &ToolContext) -> Result<(String, String)> {
-        if let Some(new) = &self.new {
-            if let Some(parent) = self.path.parent() {
-                tokio::fs::create_dir_all(parent).await?;
-            }
-            tokio::fs::write(&self.path, new).await?;
-        } else {
-            tokio::fs::remove_file(&self.path).await?;
-        }
+    async fn report(self, ctx: &ToolContext) -> (String, String) {
         let old = self.old.as_deref().unwrap_or("");
         let new = self.new.as_deref().unwrap_or("");
         super::edit_stats::record(ctx, old, new, false).await;
         let diff = generate_diff(old, new, self.first_line);
-        Ok((self.message, diff))
+        (self.message, diff)
     }
 }
 

@@ -205,12 +205,13 @@ impl Tool for EditTool {
         let edits = params.operations()?;
         let path = ctx.resolve_path(Path::new(&params.file_path));
 
-        if !path.exists() {
-            return Err(anyhow::anyhow!("File not found: {}", params.file_path));
-        }
-
-        let _lock = super::file_lock::lock(&path).await;
-        let content = tokio::fs::read_to_string(&path).await?;
+        let lock = super::file_commit::lock(&path).await;
+        let (snapshot, content) = super::file_commit::observe(path.clone()).await?;
+        let content = String::from_utf8(
+            content.ok_or_else(|| anyhow::anyhow!("File not found: {}", params.file_path))?,
+        )?;
+        #[cfg(test)]
+        tests::after_read(&path);
         let (new_content, applied) = if let Some(anchor) = params.anchor.as_deref() {
             anyhow::ensure!(
                 super::line_anchor::direct(&ctx),
@@ -240,7 +241,7 @@ impl Tool for EditTool {
             apply_edits(&content, &edits, &params.file_path)?
         };
 
-        tokio::fs::write(&path, &new_content).await?;
+        super::file_commit::commit(lock, snapshot, new_content.as_bytes().to_vec()).await?;
         super::edit_stats::record(&ctx, &content, &new_content, false).await;
 
         let intent = params
@@ -504,6 +505,53 @@ fn generate_diff_summary(old: &str, new: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        static EXTERNAL_EDIT: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn after_read(path: &Path) {
+        EXTERNAL_EDIT.with(|target| {
+            let mut target = target.borrow_mut();
+            if target.as_deref() == Some(path) {
+                target.take();
+                let path = path.to_owned();
+                std::thread::spawn(move || std::fs::write(path, "external\n").unwrap())
+                    .join()
+                    .unwrap();
+            }
+        });
+    }
+
+    #[tokio::test]
+    async fn edit_refuses_to_overwrite_a_change_made_after_reading() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("edit.txt");
+        std::fs::write(&path, "original\n").unwrap();
+        EXTERNAL_EDIT.with(|target| target.replace(Some(path.clone())));
+
+        let result = EditTool::new()
+            .execute(
+                json!({"file_path": "edit.txt", "edits": [{"old_string": "original", "new_string": "tool"}]}),
+                ToolContext {
+                    session_id: "edit-external-change".into(),
+                    message_id: "m".into(),
+                    tool_call_id: "c".into(),
+                    working_dir: Some(dir.path().to_owned()),
+                    stdin_request_tx: None,
+                    graceful_shutdown_signal: None,
+                    execution_mode: crate::tool::ToolExecutionMode::Direct,
+                },
+            )
+            .await;
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "external\n");
+        let error = result.unwrap_err().to_string();
+        assert!(
+            error.contains("changed") && error.contains("Read it again"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn schema_requires_canonical_nonempty_edits() {

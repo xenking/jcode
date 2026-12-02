@@ -3,15 +3,6 @@
 use super::ToolOutput;
 use similar::TextDiff;
 
-/// None means unreadable, not an empty file. Never fabricate its prior text.
-pub(super) async fn snapshot(path: &std::path::Path) -> Option<(bool, String)> {
-    match tokio::fs::read_to_string(path).await {
-        Ok(content) => Some((true, content)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some((false, String::new())),
-        Err(_) => None,
-    }
-}
-
 pub(super) fn unified(old_path: &str, new_path: &str, old: &str, new: &str) -> String {
     // Quote control characters in headers, rather than letting a filename inject
     // extra diff lines. Ordinary paths (including spaces) remain unchanged.
