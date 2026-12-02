@@ -330,6 +330,14 @@ pub struct TokenUsageTotals {
     pub cache_reported_input_tokens: u64,
     pub cache_read_input_tokens: u64,
     pub cache_creation_input_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub unknown_attempts: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub unknown_input_tokens_estimate: u64,
+}
+
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

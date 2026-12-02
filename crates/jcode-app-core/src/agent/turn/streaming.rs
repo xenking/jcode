@@ -1,6 +1,8 @@
-use super::STREAM_KEEPALIVE_PONG_ID;
+use super::{Agent, STREAM_KEEPALIVE_PONG_ID};
+use crate::message::{Message, TokenFamily, ToolDefinition};
 use crate::protocol::ServerEvent;
 use crate::stream_batching::UnbatchedSender;
+use jcode_session_types::{AttemptSpend, UnknownSpendReason, Usage};
 use std::time::Duration;
 use tokio::time::{self, MissedTickBehavior};
 
@@ -30,6 +32,104 @@ pub(super) fn send_stream_keepalive_mpsc(event_tx: &UnbatchedSender) {
     });
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum AttemptEnd {
+    NotSent,
+    Unreported(UnknownSpendReason),
+}
+
+impl AttemptEnd {
+    pub(super) fn error(error: &anyhow::Error, stream_open: bool) -> Self {
+        for cause in error.chain() {
+            if cause.is::<tokio::time::error::Elapsed>() {
+                return Self::Unreported(UnknownSpendReason::Timeout);
+            }
+            if let Some(http) = cause.downcast_ref::<reqwest::Error>() {
+                if http.is_connect() || http.is_builder() {
+                    return Self::NotSent;
+                }
+                if http.is_timeout() {
+                    return Self::Unreported(UnknownSpendReason::Timeout);
+                }
+                if http.status().is_some_and(|status| status.is_server_error()) {
+                    return Self::Unreported(UnknownSpendReason::ServerError);
+                }
+            }
+        }
+        Self::stream_status(&format!("{error:#}"), stream_open)
+    }
+
+    pub(super) fn stream_status(message: &str, stream_open: bool) -> Self {
+        let reason = if crate::network_retry::is_stream_idle_timeout_message(message) {
+            UnknownSpendReason::Timeout
+        } else if stream_open {
+            UnknownSpendReason::StreamInterrupted
+        } else {
+            UnknownSpendReason::UnconfirmedSend
+        };
+        Self::Unreported(reason)
+    }
+
+    pub(super) fn stream_finished(completed: bool, cancelled: bool) -> Self {
+        Self::Unreported(if completed {
+            UnknownSpendReason::NoUsageReported
+        } else if cancelled {
+            UnknownSpendReason::Cancelled
+        } else {
+            UnknownSpendReason::StreamInterrupted
+        })
+    }
+}
+
+#[derive(Clone)]
+struct AttemptAccounting {
+    provider: String,
+    model: String,
+    api_method: String,
+    metered_source: Option<String>,
+    routed_account: Option<String>,
+    estimated_input_tokens: u64,
+}
+
+impl AttemptAccounting {
+    fn record(self, agent: &mut Agent, spend: AttemptSpend, resolved_model: Option<&str>) {
+        let AttemptSpend::Unknown {
+            reason,
+            estimated_input_tokens,
+        } = spend
+        else {
+            return;
+        };
+        agent
+            .session
+            .record_unknown_spend(reason, estimated_input_tokens);
+        agent.persist_session_best_effort("unknown provider spend");
+        if agent.session.is_debug() || agent.session.is_ephemeral() {
+            return;
+        }
+
+        let model = resolved_model.unwrap_or(&self.model);
+        if let Err(error) = jcode_base::request_usage::record_unknown(
+            agent.session.id(),
+            &self.provider,
+            model,
+            &self.api_method,
+            reason,
+            estimated_input_tokens,
+        ) {
+            crate::logging::warn(&format!("Cannot record unknown request usage: {error:#}"));
+        }
+        if let Some(source) = &self.metered_source {
+            jcode_base::routing_meters::record_estimated_spend(
+                source,
+                self.routed_account.as_deref(),
+                model,
+                estimated_input_tokens,
+            );
+        }
+    }
+}
+
 type StreamUsageSink = fn(&str, &str, &str, Option<&str>, [Option<u64>; 4]);
 
 struct ObservedStreamUsage {
@@ -50,16 +150,101 @@ pub(super) struct StreamUsageRecorder<
     observed: Option<ObservedStreamUsage>,
     resolved_model: Option<String>,
     emit: F,
+    attempt: Option<AttemptAccounting>,
 }
 
 impl StreamUsageRecorder {
-    pub(super) fn new(session_id: &str) -> Self {
+    pub(super) fn new(
+        agent: &Agent,
+        messages: &[Message],
+        tools: &[ToolDefinition],
+        system: &crate::prompt::SplitSystemPrompt,
+    ) -> Self {
+        let provider = agent.provider.as_ref();
+        let model = provider.model();
+        let family = TokenFamily::from_model(&model);
+        let mut estimate =
+            jcode_message_types::estimate_text(family, &system.static_part).saturating_add(
+                jcode_message_types::estimate_text(family, &system.dynamic_part),
+            );
+        for message in messages {
+            estimate =
+                estimate.saturating_add(crate::compaction::message_token_estimate(family, message));
+        }
+        for tool in tools {
+            estimate = estimate.saturating_add(tool.prompt_token_estimate(family));
+        }
+        let runtime = provider.runtime_display_name();
+        let source = jcode_base::provider_activity::source_key_for_provider_label(&runtime, None);
+        let routed_account = agent.session.routed_key_account().map(str::to_owned);
+        let metered = match provider.active_resolved_credential() {
+            Some(credential) => !credential.is_subscription(),
+            None => {
+                routed_account.is_some()
+                    || source.starts_with("openai-compatible:")
+                    || matches!(source.as_str(), "openrouter" | "azure-openai" | "bedrock")
+            }
+        };
         Self {
-            session_id: session_id.to_string(),
+            session_id: agent.session.id().to_string(),
             observed: None,
             resolved_model: None,
             emit: record_partial_stream_usage,
+            attempt: Some(AttemptAccounting {
+                provider: provider.name().to_owned(),
+                model,
+                api_method: agent
+                    .session
+                    .route_api_method()
+                    .unwrap_or_default()
+                    .to_owned(),
+                metered_source: metered.then_some(source),
+                routed_account,
+                estimated_input_tokens: estimate.max(1) as u64,
+            }),
         }
+    }
+
+    pub(super) fn finish_attempt(&mut self, agent: &mut Agent, end: AttemptEnd) {
+        let Some(attempt) = self.attempt.take() else {
+            return;
+        };
+        let spend = match (&self.observed, end) {
+            (Some(usage), _) => {
+                let [input, output, cache_read, cache_creation] = usage.counters;
+                AttemptSpend::Reported(Usage {
+                    input,
+                    output,
+                    cache_read,
+                    cache_creation,
+                })
+            }
+            (None, AttemptEnd::NotSent) => AttemptSpend::NotSent,
+            (None, AttemptEnd::Unreported(reason)) => AttemptSpend::Unknown {
+                reason,
+                estimated_input_tokens: attempt.estimated_input_tokens,
+            },
+        };
+        attempt.record(agent, spend, self.resolved_model.as_deref());
+        self.finish();
+    }
+
+    pub(super) fn rollback(&mut self, agent: &mut Agent) {
+        let retry = self.attempt.clone().map(|mut attempt| {
+            attempt.provider = agent.provider.name().to_owned();
+            attempt.model = agent.provider.model();
+            attempt
+        });
+        self.finish_attempt(
+            agent,
+            AttemptEnd::Unreported(UnknownSpendReason::StreamInterrupted),
+        );
+        self.attempt = retry;
+    }
+
+    pub(super) fn finish_stream(&mut self, agent: &mut Agent, completed: bool) {
+        let end = AttemptEnd::stream_finished(completed, agent.is_graceful_shutdown());
+        self.finish_attempt(agent, end);
     }
 }
 
@@ -152,6 +337,7 @@ mod usage_capture_tests {
                 session_id: "session".into(),
                 observed: None,
                 resolved_model: None,
+                attempt: None,
                 emit: |_: &str, _: &str, requested: &str, resolved: Option<&str>, counts| {
                     reports.push((requested.to_string(), resolved.map(str::to_string), counts));
                 },
@@ -186,6 +372,7 @@ mod usage_capture_tests {
             session_id: "session".into(),
             observed: None,
             resolved_model: None,
+            attempt: None,
             emit: |_: &str, _: &str, _: &str, _: Option<&str>, _| panic!("metadata is not usage"),
         };
         recorder.resolve_model("actual-model".into());
@@ -199,6 +386,7 @@ mod usage_capture_tests {
                 session_id: "worker-session".to_string(),
                 observed: None,
                 resolved_model: None,
+                attempt: None,
                 emit: |session: &str, provider: &str, model: &str, _: Option<&str>, counts| {
                     reports.push((
                         session.to_string(),
@@ -231,6 +419,7 @@ mod usage_capture_tests {
                 session_id: "worker-session".to_string(),
                 observed: None,
                 resolved_model: None,
+                attempt: None,
                 emit: |_: &str, _: &str, _: &str, _: Option<&str>, counts| reports.push(counts),
             };
             recorder.observe("anthropic", "model", [None, None, None, Some(20)]);
@@ -243,6 +432,7 @@ mod usage_capture_tests {
                 session_id: "worker-session".to_string(),
                 observed: None,
                 resolved_model: None,
+                attempt: None,
                 emit: |_: &str, _: &str, _: &str, _: Option<&str>, _| {
                     panic!("invented unreported usage")
                 },
@@ -260,6 +450,7 @@ mod usage_capture_tests {
                 session_id: "worker-session".to_string(),
                 observed: None,
                 resolved_model: None,
+                attempt: None,
                 emit: move |_: &str, _: &str, _: &str, _: Option<&str>, counts| {
                     captured.lock().unwrap().push(counts)
                 },

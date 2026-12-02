@@ -167,6 +167,36 @@ pub fn record_priced_spend(source_key: &str, model: &str, usd: f64, tokens: u64)
     record_ledger_row(source_key, model, usd, tokens, now_unix());
 }
 
+/// Charge an estimated prompt to local routing caps only. An unavailable price
+/// is not a zero-dollar reading. Reported API-key activity and provider quotas
+/// remain separate.
+pub fn record_estimated_spend(
+    source_key: &str,
+    routed_account: Option<&str>,
+    model: &str,
+    input_tokens: u64,
+) {
+    let key = crate::provider_catalog::spend_ledger_key(source_key);
+    let Some(account) = routed_account
+        .and_then(AccountId::parse)
+        .or_else(|| account_id_for_source_key(&key))
+    else {
+        return;
+    };
+    let Some(ledger) = ledger() else {
+        return;
+    };
+    let usd = crate::provider::pricing::metered_pricing_for_source(source_key, model)
+        .and_then(|price| price.input_price_per_mtok_micros)
+        .map(|price| price as f64 * input_tokens as f64 / 1_000_000_000_000.0);
+    match ledger.record_estimate(now_unix(), &account, model, usd, input_tokens) {
+        Ok(()) => SNAPSHOTS.invalidate(),
+        Err(error) => {
+            crate::logging::warn(&format!("estimated spend ledger write failed: {error}"))
+        }
+    }
+}
+
 fn record_ledger_row(source_key: &str, model: &str, usd: f64, tokens: u64, at: i64) {
     let (Some(account), Some(ledger)) = (account_id_for_source_key(source_key), ledger()) else {
         return;

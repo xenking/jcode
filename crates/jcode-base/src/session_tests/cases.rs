@@ -106,6 +106,20 @@ fn session_loads_unknown_replay_event_without_losing_messages() {
 }
 
 #[test]
+fn legacy_session_round_trips_without_unknown_spend_metadata() {
+    let fixture = include_str!("../../tests/fixtures/session_with_legacy_ask_answers.json");
+    let old: serde_json::Value = serde_json::from_str(fixture).unwrap();
+    assert!(old.get("unknown_spend").is_none());
+    let session: Session = serde_json::from_value(old).unwrap();
+    assert_eq!(session.token_usage_totals().unknown_attempts, 0);
+    let snapshot = serde_json::to_value(&session).unwrap();
+    assert!(snapshot.get("unknown_spend").is_none());
+    let restored: Session = serde_json::from_value(snapshot).unwrap();
+    assert_eq!(restored.token_usage_totals(), session.token_usage_totals());
+    assert_eq!(restored.message_count(), session.message_count());
+}
+
+#[test]
 fn token_usage_totals_counts_cache_reported_inputs_only_when_cache_fields_exist() {
     let mut session = Session::create_with_id(
         "session_token_usage_totals_test".to_string(),

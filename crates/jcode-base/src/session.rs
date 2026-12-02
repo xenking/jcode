@@ -154,6 +154,11 @@ pub struct Session {
     /// Durable logical input turn identity for per-route usage deduplication.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model_usage_turn_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "jcode_session_types::UnknownSpendTotals::is_empty"
+    )]
+    unknown_spend: jcode_session_types::UnknownSpendTotals,
     /// Persisted compacted-view state so reload/resume can continue using the
     /// active summary + recent tail instead of re-sending the full transcript.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -522,6 +527,7 @@ impl Session {
         session.created_at = snapshot.created_at;
         session.updated_at = snapshot.updated_at;
         session.messages = snapshot.messages;
+        session.unknown_spend = snapshot.unknown_spend;
         session.compaction = snapshot.compaction;
         session.provider_session_id = snapshot.provider_session_id;
         session.provider_key = snapshot.provider_key;
@@ -777,6 +783,7 @@ impl Session {
             compaction_unchanged: false,
             provider_session_id: self.provider_session_id.clone(),
             model_usage_turn_id: self.model_usage_turn_id.clone(),
+            unknown_spend: self.unknown_spend,
             provider_key: self.provider_key.clone(),
             route_api_method: self.route_api_method.clone(),
             route_api_method_present: true,
@@ -997,6 +1004,7 @@ impl Session {
         }
         self.provider_session_id = meta.provider_session_id;
         self.model_usage_turn_id = meta.model_usage_turn_id;
+        self.unknown_spend = meta.unknown_spend;
         self.provider_key = meta.provider_key;
         if meta.route_api_method_present {
             self.route_api_method = meta.route_api_method;
@@ -1063,6 +1071,7 @@ impl Session {
             pinned_skills: Vec::new(),
             pinned_skill_arguments: Default::default(),
             model_usage_turn_id: None,
+            unknown_spend: Default::default(),
             compaction: None,
             provider_session_id: None,
             provider_key: None,
@@ -1139,6 +1148,7 @@ impl Session {
             pinned_skills: Vec::new(),
             pinned_skill_arguments: Default::default(),
             model_usage_turn_id: None,
+            unknown_spend: Default::default(),
             compaction: None,
             provider_session_id: None,
             provider_key: None,
@@ -1483,6 +1493,8 @@ impl Session {
     pub fn token_usage_totals(&self) -> crate::protocol::TokenUsageTotals {
         let mut totals = crate::protocol::TokenUsageTotals {
             cache_prompt_tokens: Some(0),
+            unknown_attempts: self.unknown_spend.unknown_attempts,
+            unknown_input_tokens_estimate: self.unknown_spend.unknown_input_tokens_estimate,
             ..Default::default()
         };
         for message in &self.messages {
@@ -1511,6 +1523,19 @@ impl Session {
                 .saturating_add(usage.cache_creation_input_tokens.unwrap_or(0));
         }
         totals
+    }
+
+    pub fn record_unknown_spend(
+        &mut self,
+        reason: jcode_session_types::UnknownSpendReason,
+        estimated_input_tokens: u64,
+    ) {
+        self.unknown_spend.record(reason, estimated_input_tokens);
+        self.updated_at = Utc::now();
+    }
+
+    pub fn unknown_spend_totals(&self) -> jcode_session_types::UnknownSpendTotals {
+        self.unknown_spend
     }
 
     /// Provider-reported prompt occupancy of the transcript the next request
@@ -2138,6 +2163,8 @@ use redaction::redact_json_value;
 
 #[derive(Debug, Deserialize)]
 struct RemoteStartupSessionSnapshot {
+    #[serde(default)]
+    unknown_spend: jcode_session_types::UnknownSpendTotals,
     id: String,
     #[serde(default)]
     parent_id: Option<String>,

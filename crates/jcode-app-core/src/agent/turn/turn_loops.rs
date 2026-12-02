@@ -1,6 +1,6 @@
 use super::response_recovery::MalformedToolCallInfo;
 use super::streaming::NetworkRecoveryAction;
-use super::streaming::StreamUsageRecorder;
+use super::streaming::{AttemptEnd, StreamUsageRecorder};
 use super::*;
 use crate::{terminal_eprintln as eprintln, terminal_print as print, terminal_println as println};
 
@@ -327,6 +327,8 @@ impl Agent {
                 .then(|| Message::with_timestamps(&messages_with_memory));
             let send_messages = stamped.as_deref().unwrap_or(&messages_with_memory);
             self.enforce_worker_request()?;
+            let mut usage_recorder =
+                StreamUsageRecorder::new(self, send_messages, &tools, &split_prompt);
             self.last_status_detail = None;
             self.provider.set_session_id(self.session.id());
             let cache_capture = cache_turn
@@ -353,6 +355,7 @@ impl Agent {
             let mut stream = match completion {
                 Ok(stream) => stream,
                 Err(e) => {
+                    usage_recorder.finish_attempt(self, AttemptEnd::error(&e, false));
                     let err_chain = crate::util::format_error_chain(&e);
                     if self.try_auto_compact_after_context_limit(&err_chain) {
                         self.record_failed_account_route(&err_chain);
@@ -432,7 +435,6 @@ impl Agent {
             let mut usage_output: Option<u64> = None;
             let mut usage_cache_read: Option<u64> = None;
             let mut usage_cache_creation: Option<u64> = None;
-            let mut usage_recorder = StreamUsageRecorder::new(self.session.id());
             let mut saw_message_end = false;
             let mut stop_reason: Option<String> = None;
             let mut _thinking_start: Option<Instant> = None;
@@ -459,7 +461,7 @@ impl Agent {
                     Ok(event) => event,
                     Err(e) => {
                         let err_str = crate::util::format_error_chain(&e);
-                        usage_recorder.finish();
+                        usage_recorder.finish_attempt(self, AttemptEnd::error(&e, true));
                         if self.try_auto_compact_after_context_limit(&err_str) {
                             self.record_failed_account_route(&err_str);
                             Agent::log_agent_provider_stream_lifecycle(
@@ -812,7 +814,7 @@ impl Agent {
                     StreamEvent::RetryRollback { attempt, max } => {
                         // Preserve reported usage from the failed attempt, but
                         // never let its model or counters bleed into the retry.
-                        usage_recorder.finish();
+                        usage_recorder.rollback(self);
                         usage_input = None;
                         usage_output = None;
                         usage_cache_read = None;
@@ -981,7 +983,8 @@ impl Agent {
                         if trace {
                             eprintln!("[trace] stream_error {}", message);
                         }
-                        usage_recorder.finish();
+                        usage_recorder
+                            .finish_attempt(self, AttemptEnd::stream_status(&message, true));
                         if self.try_auto_compact_after_context_limit(&message) {
                             Agent::log_agent_provider_stream_lifecycle(
                                 logging::LogLevel::Warn,
@@ -1059,7 +1062,7 @@ impl Agent {
                 }
             }
 
-            usage_recorder.finish();
+            usage_recorder.finish_stream(self, saw_message_end);
             if retry_after_compaction {
                 Agent::log_agent_provider_stream_lifecycle(
                     logging::LogLevel::Debug,
@@ -1218,7 +1221,15 @@ impl Agent {
 
             let assistant_message_id = if !content_blocks.is_empty() {
                 crate::telemetry::record_assistant_response();
-                let token_usage = Some(crate::session::StoredTokenUsage {
+                let token_usage = [
+                    usage_input,
+                    usage_output,
+                    usage_cache_read,
+                    usage_cache_creation,
+                ]
+                .iter()
+                .any(Option::is_some)
+                .then(|| crate::session::StoredTokenUsage {
                     prompt_tokens: Some(self.effective_context_tokens_from_usage(
                         self.last_usage.input_tokens,
                         self.last_usage.cache_read_input_tokens,

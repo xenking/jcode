@@ -1,6 +1,5 @@
-//! Durable per-request usage: one row per completed provider request, with the
-//! cached and uncached prompt tokens and, for a cache miss, why. Totals per
-//! route survive daemon restarts and are read by `jcode usage --requests`.
+//! Durable reported usage and unconfirmed spend, summarized by route for
+//! `jcode usage --requests`.
 use anyhow::Result;
 use rusqlite::{Connection, params};
 use serde::Serialize;
@@ -42,6 +41,8 @@ pub struct RouteSummary {
     /// had to process (cache writes included).
     pub expected_rewrites: u64,
     pub rewritten_tokens: u64,
+    pub unknown_attempts: u64,
+    pub unknown_input_tokens_estimate: u64,
     pub first_request: String,
     pub last_request: String,
 }
@@ -63,7 +64,11 @@ fn open(path: &Path) -> Result<Connection> {
           provider TEXT NOT NULL, model TEXT NOT NULL, api_method TEXT NOT NULL,
           cached_input INTEGER NOT NULL, uncached_input INTEGER NOT NULL, output INTEGER NOT NULL,
           miss_reason TEXT, missed_tokens INTEGER NOT NULL);
-        CREATE INDEX IF NOT EXISTS requests_route ON requests(provider, model, api_method);",
+        CREATE INDEX IF NOT EXISTS requests_route ON requests(provider, model, api_method);
+        CREATE TABLE IF NOT EXISTS unknown_attempts (
+          session_id TEXT NOT NULL, at TEXT NOT NULL,
+          provider TEXT NOT NULL, model TEXT NOT NULL, api_method TEXT NOT NULL,
+          reason TEXT NOT NULL, estimated_input_tokens INTEGER NOT NULL);",
     )?;
     Ok(db)
 }
@@ -71,6 +76,29 @@ fn open(path: &Path) -> Result<Connection> {
 /// Record a completed request. A repeated `request_id` is counted once.
 pub fn record(request: &RequestRecord) -> Result<()> {
     record_at(&path()?, request)
+}
+
+pub fn record_unknown(
+    session_id: &str,
+    provider: &str,
+    model: &str,
+    api_method: &str,
+    reason: jcode_session_types::UnknownSpendReason,
+    estimated_input_tokens: u64,
+) -> Result<()> {
+    open(&path()?)?.execute(
+        "INSERT INTO unknown_attempts VALUES (?1,?2,?3,?4,?5,?6,?7)",
+        params![
+            session_id,
+            chrono::Utc::now().to_rfc3339(),
+            provider,
+            model,
+            api_method,
+            serde_json::to_string(&reason)?,
+            i64::try_from(estimated_input_tokens).unwrap_or(i64::MAX),
+        ],
+    )?;
+    Ok(())
 }
 
 fn record_at(path: &Path, request: &RequestRecord) -> Result<()> {
@@ -109,14 +137,22 @@ fn summarize_at(path: &Path) -> Result<Vec<RouteSummary>> {
     let db = open(path)?;
     let mut routes = db
         .prepare(&format!(
-            "SELECT provider, model, api_method, COUNT(*), SUM(cached_input), SUM(uncached_input),
+            "WITH combined AS (
+                SELECT provider, model, api_method, at, cached_input, uncached_input,
+                       output, miss_reason, missed_tokens, 0 AS unknown, 0 AS estimate FROM requests
+                UNION ALL
+                SELECT provider, model, api_method, at, 0, 0, 0, NULL, 0, 1, estimated_input_tokens
+                FROM unknown_attempts
+             )
+             SELECT provider, model, api_method, COUNT(*), SUM(cached_input), SUM(uncached_input),
                 SUM(output),
                 COUNT(CASE WHEN miss_reason NOT IN {EXPECTED} THEN 1 END),
                 SUM(CASE WHEN miss_reason NOT IN {EXPECTED} THEN missed_tokens ELSE 0 END),
                 MIN(at), MAX(at),
                 COUNT(CASE WHEN miss_reason IN {EXPECTED} THEN 1 END),
-                SUM(CASE WHEN miss_reason IN {EXPECTED} THEN uncached_input ELSE 0 END)
-             FROM requests GROUP BY provider, model, api_method ORDER BY COUNT(*) DESC, model"
+                SUM(CASE WHEN miss_reason IN {EXPECTED} THEN uncached_input ELSE 0 END),
+                SUM(unknown), SUM(estimate)
+             FROM combined GROUP BY provider, model, api_method ORDER BY COUNT(*) DESC, model"
         ))?
         .query_map([], |row| {
             Ok(RouteSummary {
@@ -134,6 +170,8 @@ fn summarize_at(path: &Path) -> Result<Vec<RouteSummary>> {
                 last_request: row.get(10)?,
                 expected_rewrites: row.get(11)?,
                 rewritten_tokens: row.get(12)?,
+                unknown_attempts: row.get(13)?,
+                unknown_input_tokens_estimate: row.get(14)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
