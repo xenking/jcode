@@ -72,6 +72,10 @@ fn is_unified_diff(text: &str) -> bool {
 
 #[async_trait]
 impl Tool for ApplyPatchTool {
+    fn effect(&self, _input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
+        jcode_tool_core::ToolEffect::WorkspaceWrite
+    }
+
     fn name(&self) -> &str {
         "apply_patch"
     }

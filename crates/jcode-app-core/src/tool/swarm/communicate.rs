@@ -742,6 +742,17 @@ mod swarm_model_schema;
 use swarm_model_schema::apply_swarm_model_policy;
 #[async_trait]
 impl Tool for CommunicateTool {
+    fn effect(&self, input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
+        use jcode_tool_core::ToolEffect;
+        match input.get("action").and_then(Value::as_str) {
+            Some(
+                "await_members" | "list" | "status" | "summary" | "plan_status" | "list_models"
+                | "list_swarms" | "sessions",
+            ) => ToolEffect::HostRead,
+            _ => ToolEffect::Unknown,
+        }
+    }
+
     fn name(&self) -> &str {
         "swarm"
     }

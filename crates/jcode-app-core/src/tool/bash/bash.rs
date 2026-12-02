@@ -1001,6 +1001,10 @@ mod destructive_gate;
 use destructive_gate::destructive_command_refusal;
 #[async_trait]
 impl Tool for BashTool {
+    fn effect(&self, _input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
+        jcode_tool_core::ToolEffect::HostProcess
+    }
+
     fn name(&self) -> &str {
         "bash"
     }

@@ -259,7 +259,7 @@ async fn batch_fails_cleanly_after_registry_tool_map_is_dropped() {
 
 #[test]
 fn description_is_compact_and_explains_nested_and_flat_calls() {
-    assert!(BATCH_DESCRIPTION.contains("Run independent tool calls in parallel"));
+    assert!(BATCH_DESCRIPTION.contains("Read-only calls can run in parallel"));
     assert!(BATCH_DESCRIPTION.contains("parameters for child input"));
     assert!(BATCH_DESCRIPTION.contains("Flat calls still work"));
     assert!(BATCH_DESCRIPTION.contains("tool, intent"));

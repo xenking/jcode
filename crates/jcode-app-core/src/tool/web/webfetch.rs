@@ -36,6 +36,10 @@ struct WebFetchInput {
 
 #[async_trait]
 impl Tool for WebFetchTool {
+    fn effect(&self, _input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
+        jcode_tool_core::ToolEffect::NetworkRead
+    }
+
     fn name(&self) -> &str {
         "webfetch"
     }

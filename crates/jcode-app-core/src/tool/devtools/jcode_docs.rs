@@ -75,6 +75,10 @@ struct Section<'a> {
 
 #[async_trait]
 impl Tool for JcodeDocsTool {
+    fn effect(&self, _input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
+        jcode_tool_core::ToolEffect::Pure
+    }
+
     fn name(&self) -> &str {
         "jcode_docs"
     }

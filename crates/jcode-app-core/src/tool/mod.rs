@@ -199,7 +199,7 @@ use tokio::sync::RwLock;
 
 pub use communicate::working_members_spawned_by;
 pub(crate) use jcode_tool_core::intent_schema_property;
-pub use jcode_tool_core::{StdinInputRequest, Tool, ToolContext, ToolExecutionMode};
+pub use jcode_tool_core::{StdinInputRequest, Tool, ToolContext, ToolEffect, ToolExecutionMode};
 pub use jcode_tool_types::{ToolImage, ToolOutput};
 pub(crate) use session_search::spawn_recent_index_warmup;
 
@@ -366,30 +366,41 @@ mod registry_lifecycle;
 mod session_mcp;
 pub(crate) use session_mcp::SessionMcpLease;
 
+enum Dispatch<'a> {
+    Direct,
+    ParallelRead,
+    Replay,
+    Group(&'a RwLock<()>),
+}
+
+fn tool_hooks_configured() -> bool {
+    crate::config::config()
+        .hooks
+        .pre_tool_transform
+        .as_ref()
+        .is_some_and(|v| v.iter().any(|s| !s.trim().is_empty()))
+        || ["pre_tool", "post_tool", "post_tool_feedback"]
+            .iter()
+            .any(|event| crate::hooks::hook_configured(event))
+}
+
+fn dispatched_effect(tool: &dyn Tool, name: &str, input: &Value, ctx: &ToolContext) -> ToolEffect {
+    if remote_exec::routes(name, &ctx.session_id) || tool_hooks_configured() {
+        ToolEffect::Unknown
+    } else {
+        tool.effect(input, ctx)
+    }
+}
+
 impl Registry {
-    pub(crate) async fn parallel_read_allowed(
-        &self,
-        name: &str,
-        input: &Value,
-        ctx: &ToolContext,
-    ) -> bool {
+    pub(crate) async fn effect(&self, name: &str, input: &Value, ctx: &ToolContext) -> ToolEffect {
         let resolved = Self::resolve_tool_name_for_session(&ctx.session_id, name);
-        let hooks = &crate::config::config().hooks;
-        if sdk::custom(&ctx.session_id, resolved)
-            || remote_exec::routes(resolved, &ctx.session_id)
-            || hooks
-                .pre_tool_transform
-                .as_ref()
-                .is_some_and(|v| v.iter().any(|s| !s.trim().is_empty()))
-            || ["pre_tool", "post_tool", "post_tool_feedback"]
-                .iter()
-                .any(|event| crate::hooks::hook_configured(event))
-        {
-            return false;
+        if sdk::custom(&ctx.session_id, resolved) {
+            return ToolEffect::Unknown;
         }
-        let tools = self.tools.read().await;
-        tools.get(resolved).is_some_and(|tool| {
-            tool.execution_class(input, ctx) == jcode_tool_core::ExecutionClass::ParallelRead
+        let tool = self.tools.read().await.get(resolved).cloned();
+        tool.map_or(ToolEffect::Unknown, |tool| {
+            dispatched_effect(tool.as_ref(), resolved, input, ctx)
         })
     }
 
@@ -692,7 +703,8 @@ impl Registry {
 
     /// Execute a tool by name
     pub async fn execute(&self, name: &str, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
-        self.execute_inner(name, input, ctx, false, None).await
+        self.execute_inner(name, input, ctx, Dispatch::Direct, None)
+            .await
     }
 
     pub(crate) async fn execute_parallel_read(
@@ -701,7 +713,29 @@ impl Registry {
         input: Value,
         ctx: ToolContext,
     ) -> Result<ToolOutput> {
-        self.execute_inner(name, input, ctx, true, None).await
+        self.execute_inner(name, input, ctx, Dispatch::ParallelRead, None)
+            .await
+    }
+
+    pub(crate) async fn execute_replay(
+        &self,
+        name: &str,
+        input: Value,
+        ctx: ToolContext,
+    ) -> Result<ToolOutput> {
+        self.execute_inner(name, input, ctx, Dispatch::Replay, None)
+            .await
+    }
+
+    async fn execute_batch_subcall(
+        &self,
+        name: &str,
+        input: Value,
+        ctx: ToolContext,
+        group: &RwLock<()>,
+    ) -> Result<ToolOutput> {
+        self.execute_inner(name, input, ctx, Dispatch::Group(group), None)
+            .await
     }
 
     async fn execute_codemode_subcall(
@@ -711,9 +745,16 @@ impl Registry {
         ctx: ToolContext,
         ledger: &codemode_ledger::CallLedger,
         seq: usize,
+        group: &RwLock<()>,
     ) -> Result<ToolOutput> {
-        self.execute_inner(name, input, ctx, false, Some((ledger, seq)))
-            .await
+        self.execute_inner(
+            name,
+            input,
+            ctx,
+            Dispatch::Group(group),
+            Some((ledger, seq)),
+        )
+        .await
     }
 
     async fn execute_inner(
@@ -721,7 +762,7 @@ impl Registry {
         name: &str,
         input: Value,
         ctx: ToolContext,
-        parallel_read: bool,
+        dispatch: Dispatch<'_>,
         codemode: Option<(&codemode_ledger::CallLedger, usize)>,
     ) -> Result<ToolOutput> {
         let _runtime_activity =
@@ -809,14 +850,27 @@ impl Registry {
         // Drop the lock before executing
         drop(tools);
 
-        if parallel_read
-            && (is_custom
-                || tool.execution_class(&input, &ctx)
-                    != jcode_tool_core::ExecutionClass::ParallelRead
-                || !self.parallel_read_allowed(name, &input, &ctx).await)
-        {
-            anyhow::bail!("Parallel read eligibility changed before execution");
+        let mut read_guard = None;
+        let mut write_guard = None;
+        match dispatch {
+            Dispatch::Direct => {}
+            Dispatch::ParallelRead => anyhow::ensure!(
+                dispatched_effect(tool.as_ref(), resolved_name, &input, &ctx).parallel_safe(),
+                "Parallel read eligibility changed before execution"
+            ),
+            Dispatch::Replay => anyhow::ensure!(
+                dispatched_effect(tool.as_ref(), resolved_name, &input, &ctx).replay_safe(),
+                "Replay eligibility changed before execution"
+            ),
+            Dispatch::Group(group) => {
+                if dispatched_effect(tool.as_ref(), resolved_name, &input, &ctx).group_exclusive() {
+                    write_guard = Some(group.write().await);
+                } else {
+                    read_guard = Some(group.read().await);
+                }
+            }
         }
+        let _dispatch_guards = (read_guard, write_guard);
 
         let working_dir = ctx
             .working_dir
@@ -1431,3 +1485,7 @@ mod mcp_allow_list_tests;
 #[cfg(test)]
 #[path = "registry/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "registry/effect_tests.rs"]
+mod effect_tests;

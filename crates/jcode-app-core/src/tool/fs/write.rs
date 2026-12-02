@@ -28,6 +28,10 @@ struct WriteInput {
 
 #[async_trait]
 impl Tool for WriteTool {
+    fn effect(&self, _input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
+        jcode_tool_core::ToolEffect::WorkspaceWrite
+    }
+
     fn name(&self) -> &str {
         "write"
     }

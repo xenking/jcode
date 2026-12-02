@@ -40,6 +40,10 @@ impl DebugSocketTool {
 
 #[async_trait]
 impl Tool for DebugSocketTool {
+    fn effect(&self, _input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
+        jcode_tool_core::ToolEffect::External
+    }
+
     fn name(&self) -> &str {
         "debug_socket"
     }

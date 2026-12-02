@@ -27,22 +27,6 @@ fn tool_call(name: &str, input: serde_json::Value) -> ToolCall {
 }
 
 #[test]
-fn waits_are_replayed_but_mutating_tools_are_not() {
-    let tc = tool_call(
-        "bg",
-        json!({"action": "wait", "task_id": "bg-123", "max_wait_seconds": 300}),
-    );
-
-    assert!(crate::agent::tool_handoff::is_reload_replayable_wait(
-        &tc.name, &tc.input
-    ));
-    assert!(!crate::agent::tool_handoff::is_reload_replayable_wait(
-        "bg",
-        &json!({"action":"cancel"})
-    ));
-}
-
-#[test]
 fn reload_interrupted_non_wait_tool_remains_error() {
     let tc = tool_call("bash", json!({"command": "sleep 10"}));
 

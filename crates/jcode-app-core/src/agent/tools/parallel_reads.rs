@@ -54,8 +54,9 @@ impl Agent {
             };
             if !self
                 .registry
-                .parallel_read_allowed(&call.name, &call.input, &ctx)
+                .effect(&call.name, &call.input, &ctx)
                 .await
+                .parallel_safe()
             {
                 break;
             }

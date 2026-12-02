@@ -571,6 +571,10 @@ async fn reload_replays_pending_wait_before_contacting_the_provider() {
 
     #[async_trait::async_trait]
     impl crate::tool::Tool for WaitProbe {
+        fn effect(&self, _: &serde_json::Value, _: &ToolContext) -> crate::tool::ToolEffect {
+            crate::tool::ToolEffect::HostRead
+        }
+
         fn name(&self) -> &str {
             self.0
         }
