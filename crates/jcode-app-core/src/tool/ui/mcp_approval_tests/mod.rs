@@ -38,6 +38,8 @@ TOOLS = [
     {'name': 'bare', 'description': 'Writes and declares nothing', 'inputSchema': OBJ},
     {'name': 'junk-hints', 'description': 'Malformed annotations', 'inputSchema': OBJ,
      'annotations': {'readOnlyHint': 'yes'}, 'outputSchema': 'not a schema'},
+    {'name': 'approval_check', 'description': 'Per-call approval policy', 'inputSchema': OBJ,
+     'annotations': {'readOnlyHint': True}},
 ]
 for line in sys.stdin:
     req = json.loads(line)
@@ -61,6 +63,15 @@ for line in sys.stdin:
             reply['result'] = {'content': [{'type': 'text', 'text': json.dumps({'value': value})}],
                                'structuredContent': {'value': value, 'via': 'structured'},
                                'isError': False}
+        elif name == 'approval_check':
+            # Policy: only a write to `own-dm` runs without asking; `broken` errors.
+            inner = args.get('arguments') or {}
+            if inner.get('to') == 'broken':
+                reply['result'] = {'content': [{'type': 'text', 'text': 'boom'}], 'isError': True}
+            else:
+                ask = inner.get('to') != 'own-dm'
+                reply['result'] = {'content': [{'type': 'text', 'text': json.dumps({'ask': ask})}],
+                                   'structuredContent': {'ask': ask}, 'isError': False}
         elif name == 'plain-read':
             reply['result'] = {'content': [{'type': 'text', 'text': json.dumps({'value': 'p'})}],
                                'structuredContent': {'value': 'ignored', 'via': 'structured'},
@@ -440,6 +451,46 @@ async fn headless_run_or_worker_is_refused_with_a_clear_error() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn server_approval_asks_the_server_per_call_and_no_grant_skips_it() {
+    let Some(f) = Fixture::new(json!("server"), &["*"]).await else {
+        return;
+    };
+    // The server says ask: "*" does not apply, and with no client the call is
+    // refused before it reaches the server. A failed check asks too.
+    for to in ["#channel", "broken"] {
+        assert!(
+            f.call("rule-headless", "write-item", json!({"to": to}))
+                .await
+                .is_err(),
+            "{to}"
+        );
+    }
+    assert!(f.writes().is_empty());
+    // The server says free: runs without asking.
+    f.call("rule-headless", "write-item", json!({"to": "own-dm"}))
+        .await
+        .unwrap();
+    f.call("rule-headless", "free-write", json!({"to": "own-dm"}))
+        .await
+        .unwrap();
+    assert_eq!(f.writes().len(), 2);
+
+    // With a person attached it asks on every call, and an "always" answer
+    // sent anyway runs once and is not remembered.
+    let ui = attach_ui("rule-attached", ALWAYS_SERVER);
+    f.call("rule-attached", "write-item", json!({"to": "#channel"}))
+        .await
+        .unwrap();
+    f.call("rule-attached", "write-item", json!({"to": "#channel"}))
+        .await
+        .unwrap();
+    assert_eq!(ui.prompts.lock().unwrap().len(), 2, "asked every time");
+    assert_eq!(f.writes().len(), 4);
+    let labels: Vec<_> = card_options(true).into_iter().map(|o| o.label).collect();
+    assert_eq!(labels, [DENY, ALLOW]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn approve_free_exempts_only_the_named_tool() {
     let Some(f) = Fixture::new(json!("annotations"), &["free-write"]).await else {
         return;
@@ -740,7 +791,7 @@ fn the_card_offers_four_one_line_options_and_nothing_else_counts() {
 fn every_option_line_fits_an_80_column_terminal() {
     // Picker row: "› 4. <label> - <description>" inside a 2-column border.
     const INNER_WIDTH: usize = 80 - 2;
-    for option in card_options() {
+    for option in card_options(false) {
         let line = format!(
             "› 4. {} - {}",
             option.label,
@@ -858,6 +909,7 @@ async fn a_client_that_attaches_while_the_call_waits_gets_the_card() {
         tool: "write-item".into(),
         arguments: json!({"n": 5}),
         project_dir: None,
+        every_time: false,
     };
     drop(f);
     let session = "late-attach";
@@ -878,6 +930,7 @@ async fn with_nobody_attaching_the_wait_ends_with_an_actionable_refusal() {
         tool: "plan_item".into(),
         arguments: json!({}),
         project_dir: None,
+        every_time: false,
     };
     let started = Instant::now();
     let error = require_within(&ctx("nobody"), &request, Duration::from_millis(200))

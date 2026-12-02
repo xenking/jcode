@@ -45,14 +45,16 @@ impl Tool for McpTool {
     async fn mcp_approval(&self, input: &Value) -> Option<McpApprovalRequest> {
         let manager = self.manager.read().await;
         let config = manager.live_server_config(&self.server_name)?;
-        config
-            .requires_approval(&self.tool_def)
-            .then(|| McpApprovalRequest {
-                server: self.server_name.clone(),
-                tool: self.tool_def.name.clone(),
-                arguments: input.clone(),
-                project_dir: manager.project_dir().map(std::path::Path::to_path_buf),
-            })
+        let decision = manager
+            .call_approval(&self.server_name, &config, &self.tool_def, input)
+            .await;
+        (decision != super::protocol::CallApproval::Free).then(|| McpApprovalRequest {
+            server: self.server_name.clone(),
+            tool: self.tool_def.name.clone(),
+            arguments: input.clone(),
+            project_dir: manager.project_dir().map(std::path::Path::to_path_buf),
+            every_time: decision == super::protocol::CallApproval::AskEveryTime,
+        })
     }
 
     fn description(&self) -> &str {

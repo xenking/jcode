@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
 use super::args::{ApprovalsCommand, McpCommand};
-use crate::mcp::{McpConfig, McpServerConfig, approvals, oauth};
+use crate::mcp::{McpApproval, McpConfig, McpServerConfig, approvals, oauth};
 use std::path::Path;
 
 fn remote_server<'a>(config: &'a McpConfig, name: &str) -> Result<(&'a McpServerConfig, &'a str)> {
@@ -104,7 +104,7 @@ fn approval_rows(config: &McpConfig, project_dir: Option<&Path>) -> Vec<Value> {
             let server = &config.servers[name];
             json!({
                 "name": name,
-                "approval": if server.approval.is_off() { "off" } else { "annotations" },
+                "approval": server.approval,
                 "approve_free": server.approve_free,
                 "file": approvals::locate(project_dir, name).map(|found| found.path.display().to_string()),
             })
@@ -126,6 +126,9 @@ fn render_approvals(rows: &[Value]) -> String {
             .collect();
         let allowed = match (free.as_slice(), row["approval"].as_str()) {
             (_, Some("off")) => "every tool runs without asking".to_string(),
+            (_, Some("server")) => {
+                "the server's approval_check decides each call; no grant applies".to_string()
+            }
             ([], _) => "no tool is always allowed".to_string(),
             (free, _) if free.contains(&approvals::ALL_TOOLS) => {
                 "every tool is always allowed".to_string()
@@ -238,8 +241,16 @@ pub(crate) async fn run(action: McpCommand) -> Result<()> {
                     .filter(|tool| server.requires_approval(tool))
                     .count();
                 println!(
-                    "Approval: annotations ({asking} of {} tools ask a human first)",
-                    tools.len()
+                    "Approval: {} ({asking} of {} tools ask a human first{})",
+                    serde_json::to_value(server.approval)?
+                        .as_str()
+                        .unwrap_or("?"),
+                    tools.len(),
+                    if server.approval == McpApproval::Server {
+                        " unless the server's approval_check frees the call"
+                    } else {
+                        ""
+                    }
                 );
             }
             for tool in tools {
@@ -345,7 +356,7 @@ mod tests {
 
     #[test]
     fn mcp_test_rows_show_what_the_server_declared_and_what_will_ask() {
-        use crate::mcp::{McpApproval, McpToolAnnotations, McpToolDef};
+        use crate::mcp::{McpToolAnnotations, McpToolDef};
         let tool = |name: &str, read_only: Option<bool>, typed: bool| McpToolDef {
             name: name.into(),
             input_schema: json!({"type": "object"}),

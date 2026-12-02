@@ -356,12 +356,31 @@ pub struct McpServerConfig {
     /// Human approval policy for this server's tool calls. `off` (default)
     /// runs every tool as before. `annotations` lets only tools that declare
     /// `readOnlyHint = true` run freely; every other call needs a human yes.
+    /// `server` asks the server's own [`APPROVAL_CHECK_TOOL`] before every
+    /// call that is not read-only and asks the human whenever it says so, with
+    /// no "always allow" and no `approve_free`.
     #[serde(default, skip_serializing_if = "McpApproval::is_off")]
     pub approval: McpApproval,
     /// Raw MCP tool names (as listed by the server) exempt from approval. The
-    /// entry `"*"` exempts every tool of the server.
+    /// entry `"*"` exempts every tool of the server. Ignored by `server`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approve_free: Vec<String>,
+}
+
+/// The read-only tool an `approval = "server"` server exposes. It takes
+/// `{"tool": <raw name>, "arguments": <the call's arguments>}` and answers
+/// `{"ask": bool}` in `structuredContent`; anything else counts as `ask`.
+pub const APPROVAL_CHECK_TOOL: &str = "approval_check";
+
+/// What one call needs before it runs, see [`McpServerConfig::call_approval`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallApproval {
+    /// Runs without asking.
+    Free,
+    /// Asks; the person may answer "always allow".
+    Ask,
+    /// The server decides per call: asks every time, no "always allow".
+    AskEveryTime,
 }
 
 /// Per-server approval policy, see [`McpServerConfig::approval`].
@@ -371,6 +390,7 @@ pub enum McpApproval {
     #[default]
     Off,
     Annotations,
+    Server,
 }
 
 impl McpApproval {
@@ -388,9 +408,10 @@ impl<'de> Deserialize<'de> for McpApproval {
         Ok(match raw.as_str().map(|s| s.trim().to_ascii_lowercase()) {
             Some(mode) if mode == "off" => Self::Off,
             Some(mode) if mode == "annotations" => Self::Annotations,
+            Some(mode) if mode == "server" => Self::Server,
             _ => {
                 crate::logging::warn(&format!(
-                    "MCP: unknown approval value {raw}; using \"annotations\" (valid: \"off\", \"annotations\")"
+                    "MCP: unknown approval value {raw}; using \"annotations\" (valid: \"off\", \"annotations\", \"server\")"
                 ));
                 Self::Annotations
             }
@@ -399,11 +420,24 @@ impl<'de> Deserialize<'de> for McpApproval {
 }
 
 impl McpServerConfig {
+    /// What a call to `tool` needs before the server is consulted. Under
+    /// `server` every call that is not read-only asks every time until the
+    /// server's [`APPROVAL_CHECK_TOOL`] frees it (see `McpManager::call_approval`).
+    pub fn call_approval(&self, tool: &McpToolDef) -> CallApproval {
+        match self.approval {
+            McpApproval::Server if !tool.is_read_only() => CallApproval::AskEveryTime,
+            McpApproval::Server => CallApproval::Free,
+            _ if self.requires_approval(tool) => CallApproval::Ask,
+            _ => CallApproval::Free,
+        }
+    }
+
     /// Whether a call to `tool` on this server needs a human yes: the server
     /// opted in, the tool is not declared read-only, and it is not exempt.
     pub fn requires_approval(&self, tool: &McpToolDef) -> bool {
         match self.approval {
             McpApproval::Off => false,
+            McpApproval::Server => !tool.is_read_only(),
             McpApproval::Annotations => {
                 !tool.is_read_only()
                     && !self

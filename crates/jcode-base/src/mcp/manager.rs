@@ -7,7 +7,10 @@
 use super::client::{McpClient, McpHandle};
 use super::failure_ledger;
 use super::pool::SharedMcpPool;
-use super::protocol::{McpConfig, McpServerConfig, McpToolDef, ToolCallResult};
+use super::protocol::{
+    APPROVAL_CHECK_TOOL, CallApproval, McpApproval, McpConfig, McpServerConfig, McpToolDef,
+    ToolCallResult,
+};
 use anyhow::{Context, Result};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
@@ -752,6 +755,42 @@ impl McpManager {
         let mut config = self.config.servers.get(name)?.clone();
         super::approvals::refresh_policy(&mut config, self.project_dir(), name);
         Some(config)
+    }
+
+    /// What a call to `tool` with `input` on `server` needs before it runs.
+    /// Under `approval = "server"` the server's `approval_check` answers per
+    /// call; an error, a missing tool or an unreadable answer asks.
+    pub async fn call_approval(
+        &self,
+        server: &str,
+        config: &McpServerConfig,
+        tool: &McpToolDef,
+        input: &serde_json::Value,
+    ) -> CallApproval {
+        let decision = config.call_approval(tool);
+        if config.approval != McpApproval::Server || decision == CallApproval::Free {
+            return decision;
+        }
+        let query = serde_json::json!({"tool": tool.name, "arguments": input});
+        let free = match self.call_tool(server, APPROVAL_CHECK_TOOL, query).await {
+            Ok(result) if !result.is_error => {
+                result
+                    .structured_content
+                    .as_ref()
+                    .and_then(|answer| answer.get("ask"))
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(false)
+            }
+            Ok(_) => false,
+            Err(error) => {
+                crate::logging::warn(&format!(
+                    "MCP: {server}/{APPROVAL_CHECK_TOOL} failed for {}: {error}; asking",
+                    tool.name
+                ));
+                false
+            }
+        };
+        if free { CallApproval::Free } else { decision }
     }
 
     /// Project directory project-local MCP config is resolved against.

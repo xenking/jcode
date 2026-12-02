@@ -181,6 +181,9 @@ pub struct McpApprovalRequest {
     /// Directory the server's project-local config was resolved against; where
     /// an "always allow" answer finds the file to record itself in.
     pub project_dir: Option<std::path::PathBuf>,
+    /// The server decided this call needs a yes (`approval = "server"`): ask
+    /// on every call and offer no "always allow" answer.
+    pub every_time: bool,
 }
 
 /// A tool that can be executed by the agent.

@@ -42,6 +42,7 @@ fn request(tool: &str) -> jcode_tool_core::McpApprovalRequest {
         tool: tool.into(),
         arguments: json!({"n": 7}),
         project_dir: None,
+        every_time: false,
     }
 }
 

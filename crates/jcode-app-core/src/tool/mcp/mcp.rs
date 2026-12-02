@@ -364,9 +364,6 @@ impl Tool for McpCallTool {
         let params: McpCallInput = serde_json::from_value(input.clone()).ok()?;
         let manager = self.manager.read().await;
         let config = manager.live_server_config(&params.server)?;
-        if config.approval.is_off() {
-            return None;
-        }
         // A tool absent from the catalog counts as unannotated (not read-only).
         let tool_def = manager
             .searchable_tools()
@@ -378,14 +375,18 @@ impl Tool for McpCallTool {
                 name: params.tool.clone(),
                 ..Default::default()
             });
-        config
-            .requires_approval(&tool_def)
-            .then_some(jcode_tool_core::McpApprovalRequest {
+        let decision = manager
+            .call_approval(&params.server, &config, &tool_def, &params.arguments)
+            .await;
+        (decision != crate::mcp::CallApproval::Free).then_some(
+            jcode_tool_core::McpApprovalRequest {
                 server: params.server,
                 tool: params.tool,
                 arguments: params.arguments,
                 project_dir: manager.project_dir().map(std::path::Path::to_path_buf),
-            })
+                every_time: decision == crate::mcp::CallApproval::AskEveryTime,
+            },
+        )
     }
 
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {

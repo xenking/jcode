@@ -132,19 +132,23 @@ tokio::task_local! {
     pub(crate) static HUMAN_WAIT: Arc<jcode_codemode::PauseClock>;
 }
 
-/// The four answers, in the order the card shows them. Each fits one line of an
+/// The answers, in the order the card shows them. Each fits one line of an
 /// 80-column terminal next to the picker's `› 4. ` prefix, so none is cut.
-fn card_options() -> Vec<AskOption> {
+/// A call the server gates (`approval = "server"`) offers no "always allow".
+fn card_options(every_time: bool) -> Vec<AskOption> {
     let option = |label: &str, description: &str| AskOption {
         label: label.into(),
         description: Some(description.into()),
     };
-    vec![
+    let mut options = vec![
         option(DENY, "Do not run this call"),
         option(ALLOW, "Run this one call only"),
-        option(ALWAYS_TOOL, "Run it now; never ask again"),
-        option(ALWAYS_SERVER, "Run it now; never ask again"),
-    ]
+    ];
+    if !every_time {
+        options.push(option(ALWAYS_TOOL, "Run it now; never ask again"));
+        options.push(option(ALWAYS_SERVER, "Run it now; never ask again"));
+    }
+    options
 }
 
 /// Ask for a yes to one call, or fail. The arguments are shown as given, minus
@@ -164,6 +168,7 @@ async fn require_within(
         tool,
         arguments,
         project_dir,
+        every_time,
     } = request;
     // A swarm worker has no client; its approvals go to the nearest client up
     // its spawn chain (see `interactive::ask`).
@@ -183,7 +188,7 @@ async fn require_within(
             render_arguments(arguments)
         ),
         header: Some("MCP approval".into()),
-        options: card_options(),
+        options: card_options(*every_time),
         multi_select: false,
         allow_other: false,
     }];
@@ -226,6 +231,16 @@ async fn require_within(
                 ),
                 None => format!("session {} has no attached client", ctx.session_id),
             };
+            if *every_time {
+                return Err(Refusal::error(
+                    "Needs a human yes",
+                    format!(
+                        "MCP server '{server}' requires a human yes for this call to '{tool}' \
+                         (`approval = \"server\"`): it runs only after a person answers \"{ALLOW}\", \
+                         and {nobody}, so the call was refused. No grant can change that."
+                    ),
+                ));
+            }
             return Err(Refusal::error(
                 "Needs a human yes",
                 format!(
@@ -263,6 +278,9 @@ async fn require_within(
             ));
         }
         Decision::Once => None,
+        // Not offered for a server-gated call; an answer that names it anyway
+        // runs the call once and records nothing.
+        Decision::AlwaysTool | Decision::AlwaysServer if *every_time => None,
         Decision::AlwaysTool => Some(Grant::Tool(tool.as_str())),
         Decision::AlwaysServer => Some(Grant::Server),
     };
