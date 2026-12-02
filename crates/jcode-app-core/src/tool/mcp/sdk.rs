@@ -348,6 +348,10 @@ pub(crate) fn complete(
 pub(super) struct CallbackTool(pub String);
 #[async_trait::async_trait]
 impl Tool for CallbackTool {
+    fn effect(&self, _input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
+        jcode_tool_core::ToolEffect::Unknown
+    }
+
     fn name(&self) -> &str {
         &self.0
     }

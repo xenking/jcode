@@ -15,10 +15,19 @@ use jcode_message_types::ToolDefinition;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
+use tokio::sync::RwLock;
 
 #[async_trait]
 pub(super) trait ToolHost: Send + Sync {
     async fn execute(&self, name: &str, input: Value, ctx: ToolContext) -> Result<ToolOutput>;
+
+    async fn execute_batch_subcall(
+        &self,
+        name: &str,
+        input: Value,
+        ctx: ToolContext,
+        group: &RwLock<()>,
+    ) -> Result<ToolOutput>;
 
     async fn execute_codemode_subcall(
         &self,
@@ -27,6 +36,7 @@ pub(super) trait ToolHost: Send + Sync {
         ctx: ToolContext,
         ledger: &CallLedger,
         seq: usize,
+        group: &RwLock<()>,
     ) -> Result<ToolOutput>;
 
     /// A view for a tool sub-call that reports into the caller's transcript.
@@ -94,6 +104,16 @@ impl ToolHost for Registry {
         Registry::execute(self, name, input, ctx).await
     }
 
+    async fn execute_batch_subcall(
+        &self,
+        name: &str,
+        input: Value,
+        ctx: ToolContext,
+        group: &RwLock<()>,
+    ) -> Result<ToolOutput> {
+        Registry::execute_batch_subcall(self, name, input, ctx, group).await
+    }
+
     async fn execute_codemode_subcall(
         &self,
         name: &str,
@@ -101,8 +121,9 @@ impl ToolHost for Registry {
         ctx: ToolContext,
         ledger: &CallLedger,
         seq: usize,
+        group: &RwLock<()>,
     ) -> Result<ToolOutput> {
-        Registry::execute_codemode_subcall(self, name, input, ctx, ledger, seq).await
+        Registry::execute_codemode_subcall(self, name, input, ctx, ledger, seq, group).await
     }
 
     fn for_tool_subcall(&self) -> Arc<dyn ToolHost> {

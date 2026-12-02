@@ -163,10 +163,40 @@ fn parent_tool_call_id(tool_call_id: &str) -> Option<&str> {
     Some(parent)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ExecutionClass {
-    ParallelRead,
-    Barrier,
+/// The strongest effect a tool call can have, excluding registry bookkeeping.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ToolEffect {
+    Pure,
+    WorkspaceRead,
+    HostRead,
+    NetworkRead,
+    WorkspaceWrite,
+    HostProcess,
+    External,
+    #[default]
+    Unknown,
+}
+
+impl ToolEffect {
+    /// Whether the call can overlap another read-only call in the same group.
+    pub const fn parallel_safe(self) -> bool {
+        matches!(
+            self,
+            Self::Pure | Self::WorkspaceRead | Self::HostRead | Self::NetworkRead
+        )
+    }
+
+    /// Whether the call must run alone inside a `batch` or `codemode` group.
+    /// Only workspace writes do: the model asked for the other calls together,
+    /// and they overlapped before effects existed.
+    pub const fn group_exclusive(self) -> bool {
+        matches!(self, Self::WorkspaceWrite)
+    }
+
+    /// Whether an interrupted call can run again without repeating an external request or mutation.
+    pub const fn replay_safe(self) -> bool {
+        matches!(self, Self::Pure | Self::WorkspaceRead | Self::HostRead)
+    }
 }
 
 /// An MCP call waiting on a human decision, see [`Tool::mcp_approval`].
@@ -231,8 +261,9 @@ pub trait Tool: Send + Sync {
         None
     }
 
-    fn execution_class(&self, _input: &Value, _ctx: &ToolContext) -> ExecutionClass {
-        ExecutionClass::Barrier
+    /// Inspect a call without executing it. Use `Unknown` if its effect cannot be established.
+    fn effect(&self, _input: &Value, _ctx: &ToolContext) -> ToolEffect {
+        ToolEffect::Unknown
     }
 
     /// Execute the tool with the given input.

@@ -906,25 +906,22 @@ impl Agent {
                         .session
                         .message_at(tool.message_index)
                         .expect("transcript message");
-                    let wait = message.content.iter().find_map(|block| match block {
-                        ContentBlock::ToolUse { id, input, .. }
-                            if *id == tool.id
-                                && super::tool_handoff::is_reload_replayable_wait(
-                                    &tool.name, input,
-                                ) =>
-                        {
-                            Some(input.clone())
-                        }
+                    let input = message.content.iter().find_map(|block| match block {
+                        ContentBlock::ToolUse { id, input, .. } if *id == tool.id => Some(input),
                         _ => None,
                     });
-                    if let Some(input) = wait {
+                    if let Some(input) = input
+                        && self
+                            .reload_replay_safe(&tool.name, input, &message.id, &tool.id)
+                            .await
+                    {
                         let input = if tool.name == "bg" {
-                            crate::tool::replay_bg_wait_input(input, message.timestamp)
+                            crate::tool::replay_bg_wait_input(input.clone(), message.timestamp)
                         } else {
-                            input
+                            input.clone()
                         };
                         if !self
-                            .replay_pending_wait(tool, message.id.clone(), input, &event_tx)
+                            .replay_pending_tool(tool, message.id.clone(), input, &event_tx)
                             .await?
                         {
                             return Ok(ResumeOutcome::Continued);

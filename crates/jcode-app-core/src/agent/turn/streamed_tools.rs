@@ -419,9 +419,13 @@ impl Agent {
                 tool_handle.abort();
 
                 // Leave the real tool_use unanswered: recovery runs the same
-                // wait before calling the model. A placeholder result would
+                // replay-safe call before calling the model. A placeholder result would
                 // acknowledge it and make it disappear from the resume plan.
-                if is_reload && tool_handoff::is_reload_replayable_wait(&tc.name, &tc.input) {
+                if is_reload
+                    && self
+                        .reload_replay_safe(&tc.name, &tc.input, &message_id, &tc.id)
+                        .await
+                {
                     self.session.save()?;
                     return Ok(ToolRoundEnd::TurnOver);
                 }
@@ -478,10 +482,14 @@ impl Agent {
                 // Add results for any remaining tools too
                 for remaining_tc in &tool_calls[(tool_index + 1)..] {
                     if is_reload
-                        && tool_handoff::is_reload_replayable_wait(
-                            &remaining_tc.name,
-                            &remaining_tc.input,
-                        )
+                        && self
+                            .reload_replay_safe(
+                                &remaining_tc.name,
+                                &remaining_tc.input,
+                                &message_id,
+                                &remaining_tc.id,
+                            )
+                            .await
                     {
                         continue;
                     }

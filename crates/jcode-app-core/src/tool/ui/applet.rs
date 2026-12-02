@@ -196,6 +196,10 @@ fn parse_view(view: Value) -> Result<View> {
 
 #[async_trait]
 impl Tool for AppletTool {
+    fn effect(&self, _input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
+        jcode_tool_core::ToolEffect::External
+    }
+
     fn name(&self) -> &str {
         "applet"
     }

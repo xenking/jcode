@@ -247,6 +247,14 @@ impl CalendarTool {
 
 #[async_trait]
 impl Tool for CalendarTool {
+    fn effect(&self, input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
+        use jcode_tool_core::ToolEffect;
+        match input.get("action").and_then(Value::as_str) {
+            Some("calendars" | "list" | "search" | "get") => ToolEffect::NetworkRead,
+            _ => ToolEffect::External,
+        }
+    }
+
     fn name(&self) -> &str {
         "calendar"
     }

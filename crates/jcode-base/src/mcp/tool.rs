@@ -33,6 +33,15 @@ impl McpTool {
 
 #[async_trait]
 impl Tool for McpTool {
+    fn effect(&self, _input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
+        use jcode_tool_core::ToolEffect;
+        if self.tool_def.is_read_only() {
+            ToolEffect::NetworkRead
+        } else {
+            ToolEffect::Unknown
+        }
+    }
+
     fn name(&self) -> &str {
         // This will be overridden in registration with prefixed name
         &self.tool_def.name

@@ -41,6 +41,10 @@ struct Hunk {
 
 #[async_trait]
 impl Tool for PatchTool {
+    fn effect(&self, _input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
+        jcode_tool_core::ToolEffect::WorkspaceWrite
+    }
+
     fn name(&self) -> &str {
         "patch"
     }

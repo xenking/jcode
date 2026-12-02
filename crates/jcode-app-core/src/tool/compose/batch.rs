@@ -15,7 +15,7 @@ use input::normalize_batch_input;
 
 const MAX_PARALLEL: usize = 10;
 
-const BATCH_DESCRIPTION: &str = "Run independent tool calls in parallel (1-10). Use tool, intent, and parameters for child input. Flat calls still work. Do not batch dependent calls or nest batch. For dependent chains, loops over results, or 10+ calls use `codemode`.";
+const BATCH_DESCRIPTION: &str = "Run independent tool calls (1-10). Read-only calls can run in parallel. Use tool, intent, and parameters for child input. Flat calls still work. Do not batch dependent calls or nest batch. For dependent chains, loops over results, or 10+ calls use `codemode`.";
 
 pub(crate) fn generic_batch_schema() -> Value {
     json!({
@@ -95,6 +95,10 @@ impl BatchTool {
 
 #[async_trait]
 impl Tool for BatchTool {
+    fn effect(&self, _input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
+        jcode_tool_core::ToolEffect::Unknown
+    }
+
     fn name(&self) -> &str {
         "batch"
     }
@@ -126,7 +130,6 @@ impl Tool for BatchTool {
             }
         }
 
-        // Execute all tools in parallel, emitting progress events as each completes
         let num_tools = params.tool_calls.len();
         use futures::StreamExt;
         let subcalls: Vec<(usize, String, Value)> = params
@@ -176,6 +179,7 @@ impl Tool for BatchTool {
             },
         ));
 
+        let group = &tokio::sync::RwLock::new(());
         let mut stream: futures::stream::FuturesUnordered<_> = subcalls
             .iter()
             .map(|(i, tool_name, parameters)| {
@@ -188,7 +192,9 @@ impl Tool for BatchTool {
                 let parameters = parameters.clone();
                 let sub_ctx = ctx.for_subcall(format!("batch-{}-{}", i + 1, tool_name.clone()));
                 async move {
-                    let result = registry.execute(&tool_name, parameters, sub_ctx).await;
+                    let result = registry
+                        .execute_batch_subcall(&tool_name, parameters, sub_ctx, group)
+                        .await;
                     (i, tool_name, result)
                 }
             })

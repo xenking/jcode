@@ -49,6 +49,10 @@ struct BackendClients<'a> {
 
 #[async_trait]
 impl Tool for WebSearchTool {
+    fn effect(&self, _input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
+        jcode_tool_core::ToolEffect::NetworkRead
+    }
+
     fn name(&self) -> &str {
         "websearch"
     }

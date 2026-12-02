@@ -123,6 +123,10 @@ struct NextScheduleInput {
 
 #[async_trait]
 impl Tool for EndAmbientCycleTool {
+    fn effect(&self, _input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
+        jcode_tool_core::ToolEffect::External
+    }
+
     fn name(&self) -> &str {
         "end_ambient_cycle"
     }
@@ -275,6 +279,10 @@ struct ScheduleInput {
 
 #[async_trait]
 impl Tool for ScheduleAmbientTool {
+    fn effect(&self, _input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
+        jcode_tool_core::ToolEffect::External
+    }
+
     fn name(&self) -> &str {
         "schedule_ambient"
     }
@@ -525,6 +533,10 @@ fn build_permission_review_context(
 
 #[async_trait]
 impl Tool for RequestPermissionTool {
+    fn effect(&self, _input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
+        jcode_tool_core::ToolEffect::External
+    }
+
     fn name(&self) -> &str {
         "request_permission"
     }
@@ -730,6 +742,10 @@ struct ScheduleToolInput {
 
 #[async_trait]
 impl Tool for ScheduleTool {
+    fn effect(&self, _input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
+        jcode_tool_core::ToolEffect::External
+    }
+
     fn name(&self) -> &str {
         "schedule"
     }
@@ -1019,6 +1035,10 @@ impl SendChannelMessageTool {
 
 #[async_trait]
 impl Tool for SendChannelMessageTool {
+    fn effect(&self, _input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
+        jcode_tool_core::ToolEffect::External
+    }
+
     fn name(&self) -> &str {
         "send_message"
     }

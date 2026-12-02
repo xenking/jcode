@@ -91,6 +91,14 @@ struct MemoryInput {
 
 #[async_trait]
 impl Tool for MemoryTool {
+    fn effect(&self, input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
+        use jcode_tool_core::ToolEffect;
+        match input.get("action").and_then(Value::as_str) {
+            Some("list" | "search") => ToolEffect::HostRead,
+            _ => ToolEffect::External,
+        }
+    }
+
     fn name(&self) -> &str {
         "memory"
     }

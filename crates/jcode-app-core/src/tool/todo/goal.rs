@@ -105,6 +105,10 @@ fn goal_milestone_schema() -> Value {
 
 #[async_trait]
 impl Tool for InitiativeTool {
+    fn effect(&self, _input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
+        jcode_tool_core::ToolEffect::External
+    }
+
     fn name(&self) -> &str {
         "initiative"
     }

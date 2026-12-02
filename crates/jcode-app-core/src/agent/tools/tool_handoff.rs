@@ -62,15 +62,10 @@ pub(super) fn auto_background_allowed(name: &str, input: &serde_json::Value) -> 
     // Human decisions belong to the live turn that owns the response channel.
     !(is_human_decision(name)
         || name == "macos_computer_use"
-        || is_reload_replayable_wait(name, input))
-}
-
-pub(in crate::agent) fn is_reload_replayable_wait(name: &str, input: &serde_json::Value) -> bool {
-    name == crate::tool::rollout_wait::NAME
         || matches!(
             (name, input.get("action").and_then(|value| value.as_str())),
             ("bg", Some("wait")) | ("swarm", Some("await_members"))
-        )
+        ))
 }
 
 /// Name a handed-off task after the call's `intent`, so wait rows read

@@ -691,6 +691,10 @@ impl SelfDevTool {
 
 #[async_trait]
 impl Tool for SelfDevTool {
+    fn effect(&self, _input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
+        jcode_tool_core::ToolEffect::HostProcess
+    }
+
     fn name(&self) -> &str {
         "selfdev"
     }

@@ -102,6 +102,16 @@ struct GmailInput {
 
 #[async_trait]
 impl Tool for GmailTool {
+    fn effect(&self, input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
+        use jcode_tool_core::ToolEffect;
+        match input.get("action").and_then(Value::as_str) {
+            Some("search" | "list" | "read" | "threads" | "thread" | "labels" | "list_drafts") => {
+                ToolEffect::NetworkRead
+            }
+            _ => ToolEffect::External,
+        }
+    }
+
     fn name(&self) -> &str {
         "gmail"
     }

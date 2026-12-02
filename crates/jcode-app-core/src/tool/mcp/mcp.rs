@@ -174,6 +174,10 @@ impl McpSearchTool {
 
 #[async_trait]
 impl Tool for McpSearchTool {
+    fn effect(&self, _input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
+        jcode_tool_core::ToolEffect::NetworkRead
+    }
+
     fn model_visible(&self) -> bool {
         false
     }
@@ -332,6 +336,10 @@ impl McpCallTool {
 
 #[async_trait]
 impl Tool for McpCallTool {
+    fn effect(&self, _input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
+        jcode_tool_core::ToolEffect::Unknown
+    }
+
     fn model_visible(&self) -> bool {
         false
     }
@@ -622,6 +630,15 @@ impl McpManagementTool {
 
 #[async_trait]
 impl Tool for McpManagementTool {
+    fn effect(&self, input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
+        use jcode_tool_core::ToolEffect;
+        match input.get("action").and_then(Value::as_str) {
+            Some("list") => ToolEffect::HostRead,
+            Some("connect" | "disconnect" | "reload" | "logout" | "login") => ToolEffect::External,
+            _ => ToolEffect::Unknown,
+        }
+    }
+
     fn name(&self) -> &str {
         "mcp"
     }

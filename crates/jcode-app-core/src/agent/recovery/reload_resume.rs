@@ -227,7 +227,36 @@ impl Agent {
         Ok(changed)
     }
 
-    pub(super) async fn replay_pending_wait(
+    pub(super) async fn reload_replay_safe(
+        &self,
+        name: &str,
+        input: &serde_json::Value,
+        message_id: &str,
+        tool_call_id: &str,
+    ) -> bool {
+        self.registry
+            .effect(
+                name,
+                input,
+                &self.reload_tool_context(message_id, tool_call_id),
+            )
+            .await
+            .replay_safe()
+    }
+
+    fn reload_tool_context(&self, message_id: &str, tool_call_id: &str) -> ToolContext {
+        ToolContext {
+            session_id: self.session.id().to_owned(),
+            message_id: message_id.to_owned(),
+            tool_call_id: tool_call_id.to_owned(),
+            working_dir: self.working_dir().map(std::path::PathBuf::from),
+            stdin_request_tx: self.stdin_request_tx.clone(),
+            graceful_shutdown_signal: Some(self.graceful_shutdown.clone()),
+            execution_mode: ToolExecutionMode::AgentTurn,
+        }
+    }
+
+    pub(super) async fn replay_pending_tool(
         &mut self,
         tool: &PendingToolUse,
         message_id: String,
@@ -236,15 +265,7 @@ impl Agent {
     ) -> Result<bool> {
         self.validate_tool_allowed(&tool.name)?;
         let shutdown = self.graceful_shutdown.clone();
-        let ctx = ToolContext {
-            session_id: self.session.id().to_owned(),
-            message_id,
-            tool_call_id: tool.id.clone(),
-            working_dir: self.working_dir().map(std::path::PathBuf::from),
-            stdin_request_tx: self.stdin_request_tx.clone(),
-            graceful_shutdown_signal: Some(shutdown.clone()),
-            execution_mode: ToolExecutionMode::AgentTurn,
-        };
+        let ctx = self.reload_tool_context(&message_id, &tool.id);
         let _running =
             crate::running_tool_registry::register(self.session.id(), &tool.id, &tool.name);
         let started = Instant::now();
@@ -259,7 +280,7 @@ impl Agent {
                 .count()
                 == 1;
         let replay = async {
-            let execution = self.registry.execute(&tool.name, input, ctx);
+            let execution = self.registry.execute_replay(&tool.name, input, ctx);
             if sole_rollout_wait {
                 crate::tool::rollout_wait::SOLE_CALL
                     .scope((), execution)

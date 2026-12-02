@@ -253,10 +253,10 @@ fn normalize_read_range(params: &ReadInput) -> Result<NormalizedReadRange> {
 
 #[async_trait]
 impl Tool for ReadTool {
-    fn execution_class(&self, input: &Value, ctx: &ToolContext) -> jcode_tool_core::ExecutionClass {
-        use jcode_tool_core::ExecutionClass::{Barrier, ParallelRead};
+    fn effect(&self, input: &Value, ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
+        use jcode_tool_core::ToolEffect::{HostRead, Unknown, WorkspaceRead};
         let Some(object) = input.as_object() else {
-            return Barrier;
+            return Unknown;
         };
         if object.keys().any(|key| {
             !matches!(
@@ -270,28 +270,35 @@ impl Tool for ReadTool {
                     | "accept_large_output"
             )
         }) {
-            return Barrier;
+            return Unknown;
         }
         let Ok(params) = serde_json::from_value::<ReadInput>(input.clone()) else {
-            return Barrier;
+            return Unknown;
         };
         if normalize_read_range(&params).is_err() {
-            return Barrier;
+            return Unknown;
         }
         let Some(file_path) = object.get("file_path").and_then(Value::as_str) else {
-            return Barrier;
+            return Unknown;
         };
         if file_path.contains("://") {
-            return Barrier;
+            return Unknown;
         }
         let path = ctx.resolve_path(Path::new(file_path));
         if is_image_file(&path)
             || is_pdf_file(&path)
             || !std::fs::metadata(&path).is_ok_and(|m| m.is_file())
         {
-            return Barrier;
+            return Unknown;
         }
-        ParallelRead
+        if ctx.working_dir.as_ref().is_some_and(|root| {
+            root.canonicalize()
+                .is_ok_and(|root| path.canonicalize().is_ok_and(|path| path.starts_with(root)))
+        }) {
+            WorkspaceRead
+        } else {
+            HostRead
+        }
     }
 
     fn name(&self) -> &str {

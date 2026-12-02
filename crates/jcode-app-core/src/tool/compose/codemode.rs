@@ -61,6 +61,7 @@ struct RegistryHost {
     ctx: ToolContext,
     counter: AtomicUsize,
     ledger: Arc<CallLedger>,
+    group: Arc<tokio::sync::RwLock<()>>,
     /// Time spent waiting on a person, excluded from the script's deadline.
     human_wait: Arc<jcode_codemode::PauseClock>,
 }
@@ -74,6 +75,7 @@ impl Host for RegistryHost {
         let n = self.counter.fetch_add(1, Ordering::SeqCst) + 1;
         let registry = self.registry.clone();
         let ledger = self.ledger.clone();
+        let group = self.group.clone();
         let human_wait = self.human_wait.clone();
         let sub_ctx = self.ctx.for_subcall(format!("codemode-{n}-{name}"));
         Box::pin(async move {
@@ -92,7 +94,7 @@ impl Host for RegistryHost {
             match super::mcp_approval::HUMAN_WAIT
                 .scope(
                     human_wait,
-                    registry.execute_codemode_subcall(&name, args, sub_ctx, &ledger, n),
+                    registry.execute_codemode_subcall(&name, args, sub_ctx, &ledger, n, &group),
                 )
                 .await
             {
@@ -391,6 +393,10 @@ fn render_report(out: &jcode_codemode::RunOutput) -> String {
 
 #[async_trait]
 impl Tool for CodemodeTool {
+    fn effect(&self, _input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
+        jcode_tool_core::ToolEffect::Unknown
+    }
+
     fn name(&self) -> &str {
         "codemode"
     }
@@ -463,6 +469,7 @@ impl Tool for CodemodeTool {
             ctx: ctx.clone(),
             counter: AtomicUsize::new(0),
             ledger: ledger.clone(),
+            group: Arc::default(),
             human_wait: Arc::default(),
         });
         let store = load_store(&ctx.session_id)?;
