@@ -693,10 +693,15 @@ async fn gated_calls_are_flagged_so_they_stay_in_the_foreground() {
     assert!(
         gated
             .registry
-            .may_await_human_inside("codemode", "fg")
+            .may_await_human_inside("codemode", &json!({"code":"return 1"}), "fg")
             .await
     );
-    assert!(!gated.registry.may_await_human_inside("bash", "fg").await);
+    assert!(
+        !gated
+            .registry
+            .may_await_human_inside("bash", &json!({"command":"true"}), "fg")
+            .await
+    );
 
     let off = Fixture::new(json!(null), &[]).await.unwrap();
     assert!(
@@ -704,7 +709,11 @@ async fn gated_calls_are_flagged_so_they_stay_in_the_foreground() {
             .awaits_human("mcp__fake__write_item", &json!({}), "fg")
             .await
     );
-    assert!(!off.registry.may_await_human_inside("codemode", "fg").await);
+    assert!(
+        !off.registry
+            .may_await_human_inside("codemode", &json!({"code":"return 1"}), "fg")
+            .await
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

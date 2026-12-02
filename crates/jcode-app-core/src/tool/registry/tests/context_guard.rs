@@ -26,6 +26,7 @@ async fn test_context_guard_never_spends_more_than_it_reports() {
                     }
                     let registry = Registry {
                         mcp_policy: Arc::default(),
+                        validators: Arc::default(),
                         mcp_manager: Default::default(),
                         tools: Arc::new(RwLock::new(HashMap::new())),
                         skills: Arc::new(RwLock::new(crate::skill::SkillRegistry::default())),
@@ -82,6 +83,7 @@ async fn test_context_guard_refusal_reads_clearly_for_todays_regression() {
     }
     let registry = Registry {
         mcp_policy: Arc::default(),
+        validators: Arc::default(),
         mcp_manager: Default::default(),
         tools: Arc::new(RwLock::new(HashMap::new())),
         skills: Arc::new(RwLock::new(crate::skill::SkillRegistry::default())),
@@ -525,6 +527,7 @@ async fn test_guard_withholds_large_output_on_a_million_token_window() {
     }
     let registry = Registry {
         mcp_policy: Arc::default(),
+        validators: Arc::default(),
         mcp_manager: Default::default(),
         tools: Arc::new(RwLock::new(HashMap::new())),
         skills: Arc::new(RwLock::new(crate::skill::SkillRegistry::default())),
@@ -561,6 +564,7 @@ async fn test_single_output_ceiling_is_absolute_not_only_proportional() {
         let compaction = Arc::new(RwLock::new(CompactionManager::new().with_budget(budget)));
         let registry = Registry {
             mcp_policy: Arc::default(),
+            validators: Arc::default(),
             mcp_manager: Default::default(),
             tools: Arc::new(RwLock::new(HashMap::new())),
             skills: Arc::new(RwLock::new(crate::skill::SkillRegistry::default())),

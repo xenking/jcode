@@ -702,39 +702,37 @@ pub(super) fn canonical_swarm_action(action: &str) -> &str {
     }
 }
 
+pub(super) const LEGACY_SWARM_ACTIONS: &[&str] = &[
+    "share",
+    "share_append",
+    "read",
+    "broadcast",
+    "channel",
+    "set_swarm_label",
+    "list_channels",
+    "channel_members",
+    "propose_plan",
+    "approve_plan",
+    "reject_plan",
+    "cleanup",
+    "assign_role",
+    "report",
+    "read_context",
+    "resync_plan",
+    "assign_task",
+    "assign_next",
+    "start",
+    "start_task",
+    "wake",
+    "reassign",
+    "replace",
+    "subscribe_channel",
+    "unsubscribe_channel",
+];
+
 pub(super) fn display_swarm_action(action: &str) -> Option<&str> {
-    ADVERTISED_SWARM_ACTIONS
-        .iter()
-        .copied()
-        .find(|known| *known == action)
-        .or(match action {
-            "share"
-            | "share_append"
-            | "read"
-            | "broadcast"
-            | "channel"
-            | "set_swarm_label"
-            | "list_channels"
-            | "channel_members"
-            | "propose_plan"
-            | "approve_plan"
-            | "reject_plan"
-            | "cleanup"
-            | "assign_role"
-            | "report"
-            | "read_context"
-            | "resync_plan"
-            | "assign_task"
-            | "assign_next"
-            | "start"
-            | "start_task"
-            | "wake"
-            | "reassign"
-            | "replace"
-            | "subscribe_channel"
-            | "unsubscribe_channel" => Some(action),
-            _ => None,
-        })
+    (ADVERTISED_SWARM_ACTIONS.contains(&action) || LEGACY_SWARM_ACTIONS.contains(&action))
+        .then_some(action)
 }
 
 #[path = "swarm_model_schema.rs"]

@@ -32,7 +32,7 @@ const OUTLINE_EXAMPLE: &str = "await tools.agentgrep({mode: 'outline', file: 'sr
 const TRACE_EXAMPLE: &str =
     "await tools.agentgrep({mode: 'trace', terms: ['subject:auth_status', 'relation:rendered']})";
 
-fn example_for_mode(mode: &str) -> &'static str {
+pub(super) fn example_for_mode(mode: &str) -> &'static str {
     match mode {
         "find" => FIND_EXAMPLE,
         "outline" => OUTLINE_EXAMPLE,

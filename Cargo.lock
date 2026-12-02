@@ -3834,6 +3834,7 @@ dependencies = [
  "jcode-tool-types",
  "jcode-update-core",
  "jcode-usage-types",
+ "jsonschema",
  "libc",
  "rand 0.9.3",
  "regex",
