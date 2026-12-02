@@ -2164,6 +2164,13 @@ impl Provider for MultiProvider {
         }
     }
 
+    fn supports_tool_choice_none(&self) -> bool {
+        matches!(
+            self.active_provider(),
+            ActiveProvider::Claude | ActiveProvider::OpenAI
+        )
+    }
+
     fn supports_deferred_tools(&self) -> bool {
         // Anthropic, OpenAI Responses, and the Gemini Developer API
         // Interactions path (tool retrieval) implement provider-native

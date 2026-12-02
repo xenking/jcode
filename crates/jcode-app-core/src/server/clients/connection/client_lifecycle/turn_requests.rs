@@ -318,6 +318,22 @@ impl ClientConnection {
                     }
                 }
             }
+            Request::FinishNow { id } => {
+                if !crate::turn_cancel_registry::request_finish(
+                    &self.client_session_id,
+                    "Requested by the user",
+                ) {
+                    send_client_event_best_effort(
+                        &self.client_event_tx,
+                        ServerEvent::Error {
+                            id,
+                            message: "No active turn to finish.".into(),
+                            retry_after_secs: None,
+                        },
+                        "client_lifecycle: FinishNow",
+                    );
+                }
+            }
             Request::SoftInterrupt {
                 jarvis_voice,
                 id,

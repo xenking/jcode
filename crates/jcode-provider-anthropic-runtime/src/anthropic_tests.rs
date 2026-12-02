@@ -1636,6 +1636,7 @@ fn opus_55_request_json_supports_api_and_oauth_without_forced_tools() {
                         system: None,
                         messages: vec![],
                         tools: None,
+                        tool_choice: None,
                         metadata: None,
                         thinking,
                         output_config,

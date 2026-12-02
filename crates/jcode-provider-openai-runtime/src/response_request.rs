@@ -136,7 +136,14 @@ impl OpenAIProvider {
                 ("instructions", Value::String(instructions)),
                 ("input", Value::Array(input.into_owned())),
                 ("tools", Value::Array(tools)),
-                ("tool_choice", Value::from("auto")),
+                (
+                    "tool_choice",
+                    Value::from(if jcode_provider_core::tools_forbidden() {
+                        "none"
+                    } else {
+                        "auto"
+                    }),
+                ),
                 ("parallel_tool_calls", Value::Bool(false)),
                 ("stream", Value::Bool(true)),
                 ("store", Value::Bool(false)),

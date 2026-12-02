@@ -226,6 +226,9 @@ pub enum Request {
     /// Cancel current generation
     #[serde(rename = "cancel")]
     Cancel { id: u64 },
+    /// Finish the running turn at the next safe boundary.
+    #[serde(rename = "finish_now")]
+    FinishNow { id: u64 },
 
     /// Abort the current turn of the attached session, without waiting for it.
     #[serde(rename = "force_stop_turn")]

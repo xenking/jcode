@@ -141,6 +141,7 @@ mod tests {
             system: None,
             messages: vec![],
             tools: None,
+            tool_choice: None,
             metadata: None,
             thinking: None,
             output_config: None,

@@ -133,6 +133,7 @@ A blocked command must not silently execute against the laptop.
 | `/login` | Remote login | Dedicated SSH login flow. Never use the laptop provider login picker as fallback. |
 | `/account`, `/accounts` | Remote account flow | Host inventory/switches, doctor/settings/defaults and account removal use daemon APIs. Removal requires a review before confirmation. Named logins use the SSH bridge. Never enumerate laptop account storage. |
 | `/acct` | Wire request | Sends a routing intent to the daemon (`status`, `pin`, `switch`, `hold`, `ack`, `paid`, `unstick`) and prints its reply. Nothing is read from or written to the laptop. |
+| `/finish-now` | Wire request | Asks the daemon to end the running turn at the next safe boundary with a summary instead of cancelling it. Nothing is read from or written to the laptop. |
 | `/cache` | Runtime | VM provider usage and Anthropic TTL setting. No cache eviction/prewarming or precise expiry guarantee. |
 | `/debug-visual`, `/screenshot-mode`, `/screenshot`, `/record` | Client UI | Debug and capture the displaying terminal using the existing local capture facilities. Capture files intentionally stay on the client. |
 | `/continue`, `/resumeall`, `/resume-all` | Wire | Resume interrupted daemon sessions using `ResumeAllSessions`, not laptop session enumeration. |

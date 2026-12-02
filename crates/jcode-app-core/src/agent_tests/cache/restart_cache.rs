@@ -61,17 +61,28 @@ async fn request(agent: &mut Agent, dialect: Dialect) -> Value {
     let (history, _) = agent.messages_for_provider(None).await.unwrap();
     let tools = agent.prepare_tools_for_request(tools, &history).unwrap();
     let messages = Message::with_timestamps(&history);
+    wire_request(
+        dialect,
+        &messages,
+        &tools,
+        &prompt.static_part,
+        &prompt.dynamic_part,
+    )
+}
+
+fn wire_request(
+    dialect: Dialect,
+    messages: &[Message],
+    tools: &[ToolDefinition],
+    system: &str,
+    dynamic: &str,
+) -> Value {
     match dialect {
         Dialect::Anthropic => {
             use jcode_provider_anthropic as wire;
-            let tools = wire::format_tools(&tools, false, true);
+            let tools = wire::format_tools(tools, false, true);
             let mut items = serde_json::to_value(wire::format_messages_for_request(
-                &messages,
-                false,
-                &tools,
-                true,
-                &prompt.dynamic_part,
-                true,
+                messages, false, &tools, true, dynamic, true,
             ))
             .unwrap();
             // Breakpoints deliberately move as stable history grows. Compare
@@ -81,16 +92,19 @@ async fn request(agent: &mut Agent, dialect: Dialect) -> Value {
                     block.as_object_mut().unwrap().remove("cache_control");
                 }
             }
-            json!({"system": wire::build_system_param(&prompt.static_part, false, true), "tools": tools, "items": items})
+            json!({"system": wire::build_system_param(system, false, true), "tools": tools, "items": items})
         }
         Dialect::Responses => {
             use crate::provider::openai_request as wire;
-            let mut items = wire::build_responses_input(&messages);
-            wire::insert_additional_tools(&mut items, &messages, &tools);
-            json!({"system": prompt.static_part, "tools": wire::build_tools(&tools), "items": items})
+            let mut items = wire::build_responses_input(messages);
+            wire::insert_additional_tools(&mut items, messages, tools);
+            json!({"system": system, "tools": wire::build_tools(tools), "items": items})
         }
     }
 }
+
+#[path = "restart_cache_finish_tests.rs"]
+mod finish_tests;
 
 fn append_text(agent: &mut Agent, role: Role, text: &str) {
     agent.add_message(role, Message::user(text).content.to_vec());

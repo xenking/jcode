@@ -1411,6 +1411,7 @@ mod canonical_input_tests {
                     }],
                 }],
                 tools: present.then(Vec::new),
+                tool_choice: None,
                 metadata: None,
                 thinking: None,
                 output_config: None,
@@ -1526,6 +1527,8 @@ impl Provider for AnthropicProvider {
             system: jcode_provider_anthropic::build_system_param(system, is_oauth, cache_ttl_1h),
             messages: api_messages,
             tools: jcode_provider_anthropic::request_tools(api_tools, server_tools),
+            tool_choice: jcode_provider_core::tools_forbidden()
+                .then_some(jcode_provider_anthropic::ApiToolChoice::None),
             metadata: if is_oauth {
                 Some(oauth_request_metadata(&self.oauth_session_id))
             } else {
@@ -1921,6 +1924,10 @@ impl Provider for AnthropicProvider {
         ))
     }
 
+    fn supports_tool_choice_none(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> &'static str {
         "anthropic"
     }
@@ -2045,6 +2052,8 @@ impl Provider for AnthropicProvider {
             ),
             messages: api_messages,
             tools: jcode_provider_anthropic::request_tools(api_tools, server_tools),
+            tool_choice: jcode_provider_core::tools_forbidden()
+                .then_some(jcode_provider_anthropic::ApiToolChoice::None),
             metadata: if is_oauth {
                 Some(oauth_request_metadata(&self.oauth_session_id))
             } else {

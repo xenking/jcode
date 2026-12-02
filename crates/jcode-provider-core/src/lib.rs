@@ -118,6 +118,25 @@ pub use selection::{
 
 use anyhow::Result;
 use async_trait::async_trait;
+
+tokio::task_local! {
+    static TOOLS_FORBIDDEN: bool;
+}
+
+pub async fn with_tools_forbidden<F: std::future::Future>(
+    forbidden: bool,
+    request: F,
+) -> F::Output {
+    if forbidden {
+        TOOLS_FORBIDDEN.scope(true, request).await
+    } else {
+        request.await
+    }
+}
+
+pub fn tools_forbidden() -> bool {
+    TOOLS_FORBIDDEN.try_with(|value| *value).unwrap_or(false)
+}
 use futures::Stream;
 use jcode_message_types::{
     ContentBlock, Message, Role, StreamEvent, ToolDefinition, messages_with_dynamic_system_context,
@@ -530,6 +549,10 @@ pub trait Provider: Send + Sync {
     }
 
     /// Returns true if the provider executes tools internally.
+    fn supports_tool_choice_none(&self) -> bool {
+        false
+    }
+
     fn handles_tools_internally(&self) -> bool {
         false
     }

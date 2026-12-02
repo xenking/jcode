@@ -188,6 +188,7 @@ fn cache_keepalive_replays_the_accepted_messages_request_without_generation() {
             ),
             vec![],
         ),
+        tool_choice: None,
         metadata: None,
         thinking: Some(ApiThinking::Adaptive {
             display: None,

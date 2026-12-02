@@ -1282,6 +1282,12 @@ impl RemoteConnection {
         self.send_request(request).await
     }
 
+    pub async fn finish_now(&mut self) -> Result<()> {
+        let id = self.next_request_id;
+        self.next_request_id += 1;
+        self.send_request(Request::FinishNow { id }).await
+    }
+
     /// Cancel the current generation on the server
     pub async fn cancel(&mut self) -> Result<()> {
         self.cancel_with_reason("remote.cancel").await

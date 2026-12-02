@@ -1,6 +1,8 @@
 use super::response_recovery::MalformedToolCallInfo;
 use super::streaming::NetworkRecoveryAction;
+use super::turn_loop_policy::{FINISH_TOOL_REFUSAL, FinishPhase, FinishRequest};
 use super::*;
+use crate::turn_cancel_registry::StopIntent;
 
 use super::streaming::{AttemptEnd, StreamUsageRecorder};
 
@@ -173,6 +175,7 @@ impl Agent {
         let mut guardrail_retry_prompt = None;
         let mut consecutive_malformed_tool_rounds = 0u32;
         let mut network_recovery = crate::network_retry::NetworkRecoveryTracker::new();
+        let mut finish = FinishPhase::Open;
 
         'turn_loop: loop {
             // Never open a new provider request after a cancel. Several paths
@@ -181,7 +184,7 @@ impl Agent {
             // and without this check an Esc that landed during a stream could
             // be followed by another full request, which looks to the user like
             // the interrupt was ignored (issue #732, regression of #428).
-            if self.is_graceful_shutdown() {
+            if turn_cancel_guard.stop_intent() == StopIntent::Abort {
                 logging::info("Cancel observed at turn-loop head - not starting another request");
                 break;
             }
@@ -191,6 +194,12 @@ impl Agent {
                 ));
                 break;
             }
+            if matches!(finish, FinishPhase::Closed) {
+                break;
+            }
+            let finish_request = finish.start(&turn_cancel_guard);
+            let finish_mode = finish_request.as_ref().map(|(mode, _)| *mode);
+            let tools_forbidden = finish_mode == Some(FinishRequest::NoTools);
             let repaired = self.repair_missing_tool_outputs();
             if repaired > 0 {
                 logging::warn(&format!(
@@ -202,6 +211,11 @@ impl Agent {
             self.log_unrecorded_setting_changes();
             self.ensure_session_speed()?;
             let (tools, split_prompt, messages) = self.prepare_stream_request(&event_tx).await?;
+            let tools = if tools_forbidden && !self.provider.supports_tool_choice_none() {
+                Vec::new()
+            } else {
+                tools
+            };
 
             let messages: std::sync::Arc<[Message]> = messages.into();
             // Non-blocking memory: uses pending result from last turn, spawns check for next turn
@@ -268,6 +282,7 @@ impl Agent {
             let durable_message_count = messages_with_memory.len();
             messages_with_memory.extend(ephemeral_memory);
             messages_with_memory.extend(guardrail_retry_prompt.take());
+            messages_with_memory.extend(finish_request.map(|(_, message)| message));
             if let Some(mut nudge) =
                 super::messages::trailing_assistant_nudge(&messages_with_memory)
             {
@@ -360,7 +375,7 @@ impl Agent {
                                 self.session.is_swarm_worker(),
                                 jcode_provider_core::with_account_limit_fail_fast(
                                     self.routing_fail_fast_limits,
-                                    async {
+                                    jcode_provider_core::with_tools_forbidden(tools_forbidden, async {
                                         request_polled.store(true, Relaxed);
                                         provider
                                             .complete_split(
@@ -371,7 +386,7 @@ impl Agent {
                                                 resume_session_id.as_deref(),
                                             )
                                             .await
-                                    },
+                                    }),
                                 ),
                             )
                         )
@@ -490,6 +505,7 @@ impl Agent {
                 .checked_sub(std::time::Duration::from_secs(10))
                 .unwrap_or_else(Instant::now);
             let mut tool_calls: Vec<ToolCall> = Vec::new();
+            let mut refused_native_tool = false;
             let mut current_tool: Option<String> = None;
             let mut streaming_tools: HashMap<String, (ToolCall, String)> = HashMap::new();
             let mut generated_image_contexts: Vec<Vec<ContentBlock>> = Vec::new();
@@ -1273,6 +1289,18 @@ impl Agent {
                         tool_name,
                         input,
                     } => {
+                        if finish_mode.is_some() {
+                            refused_native_tool = true;
+                            if let Some(sender) = self.provider.native_result_sender() {
+                                let _ = sender
+                                    .send(NativeToolResult::error(
+                                        request_id,
+                                        FINISH_TOOL_REFUSAL.into(),
+                                    ))
+                                    .await;
+                            }
+                            continue;
+                        }
                         executed_native_tool = true;
                         // Execute native tool and send result back to SDK bridge
                         let ctx = ToolContext {
@@ -1552,8 +1580,10 @@ impl Agent {
                 }
             }
 
-            let cache_breaker_invalidated =
-                !saw_message_end || openai_native_compaction.is_some() || expected_rewrite;
+            let cache_breaker_invalidated = tools_forbidden
+                || !saw_message_end
+                || openai_native_compaction.is_some()
+                || expected_rewrite;
             if saw_message_end {
                 if let (Some(turn), Some(capture)) = (&cache_turn, cache_capture) {
                     turn.accept(capture);
@@ -1731,6 +1761,34 @@ impl Agent {
                 assistant_message_id.as_ref(),
             );
 
+            if let Some(mode) = finish_mode {
+                self.refuse_finish_tools(&tool_calls)?;
+                for call in &tool_calls {
+                    let _ = event_tx.send(ServerEvent::ToolDone {
+                        id: call.id.clone(),
+                        name: call.name.clone(),
+                        output: FINISH_TOOL_REFUSAL.into(),
+                        error: Some(FINISH_TOOL_REFUSAL.into()),
+                        codemode: None,
+                        ask: None,
+                    });
+                }
+                if mode == FinishRequest::Summary && (!tool_calls.is_empty() || refused_native_tool)
+                {
+                    finish = FinishPhase::RetryWithoutTools;
+                    continue;
+                }
+                break;
+            }
+            if tool_calls.is_empty()
+                && matches!(
+                    turn_cancel_guard.stop_intent(),
+                    StopIntent::FinishNow { .. }
+                )
+            {
+                continue;
+            }
+
             if tool_calls.is_empty() && !generated_image_contexts.is_empty() {
                 for blocks in generated_image_contexts.drain(..) {
                     self.add_message(Role::User, blocks);
@@ -1865,6 +1923,12 @@ impl Agent {
             if self.provider.handles_tools_internally() {
                 tool_calls.retain(|tc| JCODE_NATIVE_TOOLS.contains(&tc.name.as_str()));
                 if tool_calls.is_empty() {
+                    if matches!(
+                        turn_cancel_guard.stop_intent(),
+                        StopIntent::FinishNow { .. }
+                    ) {
+                        continue;
+                    }
                     // === INJECTION POINT D: After provider-handled tools, before next API call ===
                     let injected = self.inject_soft_interrupts();
                     if !injected.is_empty() {
