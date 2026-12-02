@@ -176,7 +176,7 @@ async fn begin_remote_send_with_attachments(
     }
     app.last_stream_activity = Some(Instant::now());
     app.remote_resume_activity = None;
-    app.reset_streaming_tps();
+    app.reset_stream_metrics();
     // New turn -> new API call: the next usage report must replace, not merge
     // into, the previous call's cache counters (issue #441). Newer servers
     // also emit KvCacheRequest per call, which re-arms this flag per call.
@@ -437,7 +437,7 @@ pub(in crate::tui::app) fn begin_remote_split_launch(app: &mut App, label: &str)
     app.processing_started = Some(started_at);
     app.last_stream_activity = Some(started_at);
     app.remote_resume_activity = None;
-    app.reset_streaming_tps();
+    app.reset_stream_metrics();
     app.thought_line_inserted = false;
     app.thinking_prefix_emitted = false;
     app.thinking_buffer.clear();
@@ -458,7 +458,7 @@ pub(in crate::tui::app) fn finish_remote_split_launch(app: &mut App) {
     app.processing_started = None;
     app.clear_visible_turn_started();
     app.last_stream_activity = None;
-    app.reset_streaming_tps();
+    app.reset_stream_metrics();
     app.current_message_id = None;
 }
 
@@ -488,7 +488,7 @@ pub(super) async fn submit_remote_input_shell(
     app.visible_turn_started = Some(Instant::now());
     app.last_stream_activity = Some(Instant::now());
     app.remote_resume_activity = None;
-    app.reset_streaming_tps();
+    app.reset_stream_metrics();
     app.thought_line_inserted = false;
     app.thinking_prefix_emitted = false;
     app.thinking_buffer.clear();

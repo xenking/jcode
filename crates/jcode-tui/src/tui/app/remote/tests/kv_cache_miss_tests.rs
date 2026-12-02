@@ -196,6 +196,7 @@ fn remote_kv_cache_miss_deduplicates_token_usage_local_classification() {
     handle_server_event(
         &mut app,
         ServerEvent::TokenUsage {
+            output_tps_milli: None,
             effective_budget: None,
             input: 10_000,
             output: 10,
@@ -209,6 +210,7 @@ fn remote_kv_cache_miss_deduplicates_token_usage_local_classification() {
     handle_server_event(
         &mut app,
         ServerEvent::TokenUsage {
+            output_tps_milli: None,
             effective_budget: None,
             input: 10_000,
             output: 10,
@@ -267,6 +269,7 @@ fn remote_warm_shortfall_keeps_usage_without_a_miss_and_preserves_wire_invalidat
             handle_server_event(
                 &mut app,
                 ServerEvent::TokenUsage {
+                    output_tps_milli: None,
                     effective_budget: None,
                     input,
                     output: 10,

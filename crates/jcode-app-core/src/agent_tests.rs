@@ -802,6 +802,7 @@ fn compaction_usage_event_is_a_plain_post_compaction_report() {
             cache_read_input,
             cache_creation_input,
             effective_budget,
+            ..
         }) => {
             assert_eq!(input, 58_400);
             assert_eq!(output, 0);

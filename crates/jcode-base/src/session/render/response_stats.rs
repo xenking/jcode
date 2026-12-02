@@ -131,6 +131,7 @@ mod tests {
             cache_read_input_tokens: Some(3),
             cache_creation_input_tokens: Some(4),
             request_elapsed_ms: None,
+            attempt_timings: Vec::new(),
         })
     }
     fn row(index: usize) -> RenderedMessage {

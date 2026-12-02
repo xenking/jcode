@@ -1,3 +1,6 @@
+mod attempt_timing;
+pub use attempt_timing::{AttemptClock, AttemptTiming, output_tps_milli};
+
 use chrono::{DateTime, Utc};
 use jcode_message_types::{ContentBlock, Message, Role, SharedContent, ToolCall};
 use serde::{Deserialize, Serialize};
@@ -555,11 +558,11 @@ pub struct StoredTokenUsage {
     pub cache_read_input_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_creation_input_tokens: Option<u64>,
-    /// Wall-clock time for the provider request that produced this usage,
-    /// in milliseconds. Raw input for throughput calculations; absent for
-    /// older records.
+    /// Legacy elapsed time for the provider request that produced this usage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_elapsed_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attempt_timings: Vec<AttemptTiming>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

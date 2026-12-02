@@ -135,6 +135,35 @@ impl InfoWidgetData {
             });
         }
 
+        if let Some(timing) = &self.attempt_timing {
+            let mut add = |text| {
+                rows.push(RuntimeRow {
+                    icon: "◷",
+                    icon_color: accent,
+                    text,
+                    text_color: muted,
+                })
+            };
+            if let Some(ms) = timing.first_text_ms {
+                add(format!("TTFT {ms} ms"));
+            }
+            if let Some(ms) = timing.first_reasoning_ms {
+                add(format!("Reasoning {ms} ms"));
+            }
+            if let Some(ms) = timing.first_event_ms {
+                add(format!("First event {ms} ms"));
+            }
+            add(format!(
+                "Active {} / total {} ms",
+                timing.active_stream_ms, timing.total_ms
+            ));
+            if let (Some(accepted), Some(completed)) =
+                (timing.cancel_accepted_ms, timing.cancel_completed_ms)
+            {
+                add(format!("Cancel {accepted} → {completed} ms"));
+            }
+        }
+
         // The initial remote snapshot normally supplies the tier row.
         // Keep two transient slots so applying it does not push Changes down. Never
         // guess either value, and never retain slots after the owner clears pending.

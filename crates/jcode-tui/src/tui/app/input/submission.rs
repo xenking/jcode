@@ -322,12 +322,7 @@ impl App {
         self.kv_cache.current_api_usage_recorded = false;
         self.upstream_provider = None;
         self.status_detail = None;
-        self.streaming.streaming_tps_start = None;
-        self.streaming.streaming_tps_elapsed = Duration::ZERO;
-        self.streaming.streaming_tps_collect_output = false;
-        self.streaming.streaming_total_output_tokens = 0;
-        self.streaming.streaming_tps_observed_output_tokens = 0;
-        self.streaming.streaming_tps_observed_elapsed = Duration::ZERO;
+        self.reset_stream_metrics();
         self.processing_started = Some(Instant::now());
         self.visible_turn_started = Some(Instant::now());
         self.pending_turn = true;
@@ -404,12 +399,7 @@ impl App {
             self.kv_cache.current_api_usage_recorded = false;
             self.upstream_provider = None;
             self.status_detail = None;
-            self.streaming.streaming_tps_start = None;
-            self.streaming.streaming_tps_elapsed = Duration::ZERO;
-            self.streaming.streaming_tps_collect_output = false;
-            self.streaming.streaming_total_output_tokens = 0;
-            self.streaming.streaming_tps_observed_output_tokens = 0;
-            self.streaming.streaming_tps_observed_elapsed = Duration::ZERO;
+            self.reset_stream_metrics();
             self.processing_started = Some(Instant::now());
             if has_combined {
                 if preserve_visible_turn {

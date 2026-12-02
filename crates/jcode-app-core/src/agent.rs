@@ -40,6 +40,8 @@ mod profile;
 mod setting_log;
 use profile::effective_tool_selection;
 pub(crate) use setting_log::SettingCause;
+#[path = "agent/turn/attempt_recorder.rs"]
+mod attempt_recorder;
 #[path = "agent/context/prompt_context.rs"]
 mod prompt_context;
 #[path = "agent/context/prompting.rs"]
@@ -370,6 +372,7 @@ pub(crate) fn compaction_context_usage_event(
 ) -> Option<ServerEvent> {
     let post_tokens = post_tokens?;
     Some(ServerEvent::TokenUsage {
+        output_tps_milli: None,
         input: post_tokens,
         output: 0,
         cache_read_input: Some(0),

@@ -684,6 +684,7 @@ pub struct InfoWidgetData {
     pub usage_display_used: bool,
     /// Streaming output tokens per second (approximate)
     pub tokens_per_second: Option<f32>,
+    pub attempt_timing: Option<jcode_session_types::AttemptTiming>,
     /// Active provider name (openrouter/openai/anthropic/...)
     pub provider_name: Option<String>,
     /// Authentication method used to access the model

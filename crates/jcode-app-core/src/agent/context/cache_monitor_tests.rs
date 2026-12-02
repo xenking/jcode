@@ -89,6 +89,7 @@ async fn request_usage_counts_completed_calls_not_stream_snapshots() {
                 output,
                 cache_read_input,
                 cache_creation_input,
+                ..
             } => {
                 assert_eq!(session_id, agent.session.id());
                 assert!(!request_id.is_empty());

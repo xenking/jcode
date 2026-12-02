@@ -1,3 +1,4 @@
+use super::attempt_recorder::AttemptRecorder;
 use super::response_recovery::MalformedToolCallInfo;
 use super::streaming::NetworkRecoveryAction;
 use super::streaming::{AttemptEnd, StreamUsageRecorder};
@@ -162,6 +163,7 @@ impl Agent {
         let mut consecutive_malformed_tool_rounds = 0u32;
         let mut network_recovery = crate::network_retry::NetworkRecoveryTracker::new();
         let mut finish = FinishPhase::Open;
+        let mut attempt_timings = Vec::new();
 
         'turn_loop: loop {
             // Do not start another provider request once a cancel has been
@@ -349,6 +351,7 @@ impl Agent {
             let cache_capture = cache_turn
                 .as_ref()
                 .map(crate::cache_keepalive::Turn::request);
+            let mut attempt = AttemptRecorder::new(&mut attempt_timings, &_turn_cancel_guard);
             let completion = jcode_provider_core::cache_keepalive::Capture::scope(
                 cache_capture.clone(),
                 jcode_provider_core::with_pinned_worker_request(
@@ -373,6 +376,7 @@ impl Agent {
             let mut stream = match completion {
                 Ok(stream) => stream,
                 Err(e) => {
+                    attempt.stop();
                     usage_recorder.finish_attempt(self, AttemptEnd::error(&e, false));
                     let err_chain = crate::util::format_error_chain(&e);
                     if self.try_auto_compact_after_context_limit(&err_chain) {
@@ -479,6 +483,7 @@ impl Agent {
                 let event = match event {
                     Ok(event) => event,
                     Err(e) => {
+                        attempt.stop();
                         let err_str = crate::util::format_error_chain(&e);
                         usage_recorder.finish_attempt(self, AttemptEnd::error(&e, true));
                         if self.try_auto_compact_after_context_limit(&err_str) {
@@ -548,6 +553,7 @@ impl Agent {
                     }
                 };
 
+                attempt.observe(&event);
                 let input_tool_id = match &event {
                     StreamEvent::ToolInputDeltaFor { id, .. }
                     | StreamEvent::ToolUseEndFor { id } => Some(id.clone()),
@@ -988,6 +994,7 @@ impl Agent {
                             execution_mode: ToolExecutionMode::AgentTurn,
                         };
                         crate::telemetry::record_tool_call();
+                        attempt.pause();
                         let tool_result = super::tool_handoff::execute_with_background(
                             self.registry.clone(),
                             tool_name.clone(),
@@ -1006,11 +1013,13 @@ impl Agent {
                         if let Some(sender) = self.provider.native_result_sender() {
                             let _ = sender.send(native_result).await;
                         }
+                        attempt.resume();
                     }
                     StreamEvent::Error {
                         message,
                         retry_after_secs,
                     } => {
+                        attempt.stop();
                         if trace {
                             eprintln!("[trace] stream_error {}", message);
                         }
@@ -1093,6 +1102,7 @@ impl Agent {
                 }
             }
 
+            attempt.stop();
             usage_recorder.finish_stream(self, saw_message_end);
             if retry_after_compaction {
                 Agent::log_agent_provider_stream_lifecycle(
@@ -1144,6 +1154,7 @@ impl Agent {
             }
             network_recovery.record_success();
             let api_elapsed = api_start.elapsed();
+            let _timing = attempt.finish();
 
             Agent::log_agent_provider_stream_lifecycle(
                 logging::LogLevel::Info,
@@ -1271,6 +1282,7 @@ impl Agent {
                     cache_read_input_tokens: self.last_usage.cache_read_input_tokens,
                     cache_creation_input_tokens: self.last_usage.cache_creation_input_tokens,
                     request_elapsed_ms: Some(api_elapsed.as_millis() as u64),
+                    attempt_timings: std::mem::take(&mut attempt_timings),
                 });
                 let message_id =
                     self.add_message_ext(Role::Assistant, content_blocks, None, token_usage);

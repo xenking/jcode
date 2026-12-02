@@ -4,7 +4,9 @@
 use crate::protocol::{ServerEvent, SwarmLiveStatus};
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
+#[cfg(test)]
+use std::time::Duration;
+use std::time::Instant;
 
 static LIVE: LazyLock<Mutex<HashMap<String, Projection>>> = LazyLock::new(Mutex::default);
 static CHANGED: LazyLock<tokio::sync::watch::Sender<u64>> =
@@ -18,11 +20,6 @@ struct Projection {
     value: SwarmLiveStatus,
     started: Instant,
     ended: Option<Instant>,
-    streaming_started: Option<Instant>,
-    streaming_elapsed: Duration,
-    total_output: u64,
-    call_output: u64,
-    new_call: bool,
     tool_inputs: HashMap<String, String>,
     last_tool_id: Option<String>,
     interruption_reason: Option<String>,
@@ -37,24 +34,13 @@ impl Projection {
             },
             started: now,
             ended: None,
-            streaming_started: None,
-            streaming_elapsed: Duration::ZERO,
-            total_output: 0,
-            call_output: 0,
-            new_call: true,
             tool_inputs: HashMap::new(),
             last_tool_id: None,
             interruption_reason: None,
         }
     }
 
-    fn pause(&mut self, now: Instant) {
-        if let Some(start) = self.streaming_started.take() {
-            self.streaming_elapsed += now.saturating_duration_since(start);
-        }
-    }
-
-    fn observe(&mut self, event: &ServerEvent, now: Instant) {
+    fn observe(&mut self, event: &ServerEvent, _now: Instant) {
         let event = match event {
             ServerEvent::TurnEvent { event, .. } => event.as_ref(),
             event => event,
@@ -66,10 +52,8 @@ impl Projection {
             ServerEvent::StatusDetail { detail } => self.value.status_detail = Some(detail.clone()),
             ServerEvent::ConnectionPhase { phase } => {
                 if phase == "streaming" {
-                    self.streaming_started.get_or_insert(now);
                     self.value.phase = "streaming".into();
                 } else {
-                    self.pause(now);
                     self.value.phase = "connecting".into();
                 }
                 self.value.connection_phase = Some(phase.clone());
@@ -79,7 +63,6 @@ impl Projection {
                 self.tool_inputs.insert(id.clone(), String::new());
                 self.last_tool_id = Some(id.clone());
                 self.value.phase = "streaming".into();
-                self.streaming_started.get_or_insert(now);
             }
             ServerEvent::ToolInput { id, delta } => {
                 if let Some(id) = id.as_ref().or(self.last_tool_id.as_ref()) {
@@ -98,27 +81,16 @@ impl Projection {
                 }
                 .into();
                 self.value.stream_message_ended = false;
-                self.streaming_started.get_or_insert(now);
             }
-            ServerEvent::TokenUsage { input, output, .. } => {
-                if self.new_call {
-                    self.call_output = 0;
-                    self.new_call = false;
-                }
-                self.total_output = self
-                    .total_output
-                    .saturating_add(output.saturating_sub(self.call_output));
-                self.call_output = self.call_output.max(*output);
+            ServerEvent::TokenUsage {
+                input,
+                output,
+                output_tps_milli,
+                ..
+            } => {
                 self.value.input_tokens = Some(*input);
                 self.value.output_tokens = Some(*output);
-                let elapsed = self.streaming_elapsed
-                    + self
-                        .streaming_started
-                        .map(|s| now.saturating_duration_since(s))
-                        .unwrap_or(Duration::ZERO);
-                self.value.output_tps_milli = (elapsed.as_secs_f64() > 0.1
-                    && self.total_output > 0)
-                    .then(|| (self.total_output as f64 * 1000.0 / elapsed.as_secs_f64()) as u64);
+                self.value.output_tps_milli = *output_tps_milli;
             }
             ServerEvent::ToolCall { name, input, .. } => {
                 self.value.tool_name = Some(name.clone());
@@ -128,7 +100,6 @@ impl Projection {
                     .map(str::to_owned);
             }
             ServerEvent::ToolExec { id, name } => {
-                self.pause(now);
                 self.value.phase = "running_tool".into();
                 self.value.tool_name = Some(name.clone());
                 self.value.tool_intent = self
@@ -151,19 +122,17 @@ impl Projection {
                 self.value.phase = "sending".into();
             }
             ServerEvent::MessageEnd { .. } => {
-                self.pause(now);
                 self.value.stream_message_ended = true;
                 // Provider stop tokens describe one response, not why the
                 // worker is idle/stopped. Only lifecycle/interrupt reasons
                 // belong in the user-facing stop explanation.
             }
-            ServerEvent::KvCacheRequest { .. } => self.new_call = true,
+            ServerEvent::KvCacheRequest { .. } => self.value.output_tps_milli = None,
             ServerEvent::RetryRollback { .. } => {
-                self.pause(now);
                 self.value.phase = "connecting".into();
                 self.value.input_tokens = None;
                 self.value.output_tokens = None;
-                self.new_call = true;
+                self.value.output_tps_milli = None;
             }
             ServerEvent::TurnStopped { message, .. } => {
                 self.interruption_reason = Some(message.clone());
@@ -181,19 +150,17 @@ impl Projection {
     /// status changed.
     fn observe_live(&mut self, event: &ServerEvent, now: Instant) -> bool {
         let previous = self.value.clone();
-        let final_phase = self.ended.map(|ended| (ended, self.value.phase.clone()));
+        let final_phase = self.ended.map(|_| self.value.phase.clone());
         self.observe(event, now);
         // The forwarding task can drain trailing usage after the lifecycle
         // completed. Keep those counts without reviving a stopped spinner.
-        if let Some((ended, phase)) = final_phase {
-            self.pause(ended);
+        if let Some(phase) = final_phase {
             self.value.phase = phase;
         }
         previous != self.value
     }
 
     fn finish(&mut self, status: &str, reason: Option<&str>, now: Instant) {
-        self.pause(now);
         self.ended.get_or_insert(now);
         self.value.phase = status.into();
         self.value.tool_name = None;
@@ -318,10 +285,11 @@ mod tests {
     }
 
     #[test]
-    fn live_status_usage_resets_only_on_request_or_retry() {
+    fn live_status_clears_rate_on_request_or_retry() {
         let now = Instant::now();
         let mut p = Projection::new(now);
         let usage = |output| ServerEvent::TokenUsage {
+            output_tps_milli: Some(17_000),
             input: 100,
             output,
             cache_read_input: None,
@@ -330,7 +298,6 @@ mod tests {
         };
         p.observe(&request(), now);
         p.observe(&usage(20), now);
-        p.observe(&usage(10), now); // Stale report must not lower the watermark.
         p.observe(
             &ServerEvent::ConnectionPhase {
                 phase: "connecting".into(),
@@ -349,17 +316,19 @@ mod tests {
             now,
         );
         p.observe(&usage(20), now);
-        assert_eq!(p.total_output, 20);
+        assert_eq!(p.value.output_tps_milli, Some(17_000));
         p.observe(&request(), now);
+        assert_eq!(p.value.output_tps_milli, None);
         p.observe(&usage(5), now);
-        assert_eq!(p.total_output, 25);
+        assert_eq!(p.value.output_tokens, Some(5));
         p.observe(&ServerEvent::RetryRollback { attempt: 1, max: 2 }, now);
+        assert_eq!(p.value.output_tps_milli, None);
         p.observe(&usage(5), now);
-        assert_eq!(p.total_output, 30);
+        assert_eq!(p.value.output_tokens, Some(5));
     }
 
     #[test]
-    fn live_status_projects_counts_and_excludes_tool_time_from_tps() {
+    fn live_status_relays_provider_rate_without_remeasuring() {
         let start = Instant::now();
         let mut p = Projection::new(start);
         p.observe(
@@ -376,6 +345,7 @@ mod tests {
         );
         p.observe(
             &ServerEvent::TokenUsage {
+                output_tps_milli: Some(10_000),
                 input: 1200,
                 output: 20,
                 cache_read_input: Some(900),
@@ -388,6 +358,7 @@ mod tests {
         assert_eq!(p.value.input_tokens, Some(1200)); // Not input + cache + output.
         p.observe(
             &ServerEvent::TokenUsage {
+                output_tps_milli: Some(10_000),
                 input: 1200,
                 output: 20,
                 cache_read_input: None,
@@ -396,7 +367,7 @@ mod tests {
             },
             start + Duration::from_secs(2),
         );
-        assert_eq!(p.total_output, 20); // Duplicate final usage isn't counted twice.
+        assert_eq!(p.value.output_tokens, Some(20));
         p.observe(
             &ServerEvent::MessageEnd {
                 stop_reason: Some("tool_use".into()),
@@ -405,6 +376,7 @@ mod tests {
         );
         p.observe(
             &ServerEvent::TokenUsage {
+                output_tps_milli: Some(10_000),
                 input: 1200,
                 output: 20,
                 cache_read_input: None,
@@ -413,7 +385,7 @@ mod tests {
             },
             start + Duration::from_secs(2),
         );
-        assert_eq!(p.total_output, 20); // MessageEnd precedes the final usage event.
+        assert_eq!(p.value.output_tps_milli, Some(10_000));
         p.observe(
             &ServerEvent::ToolStart {
                 id: "t".into(),
@@ -456,6 +428,7 @@ mod tests {
         );
         p.observe(
             &ServerEvent::TokenUsage {
+                output_tps_milli: Some(10_000),
                 input: 1300,
                 output: 10,
                 cache_read_input: None,

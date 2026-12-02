@@ -597,6 +597,7 @@ pub(super) fn handle_token_usage_event(
         output,
         cache_read_input,
         cache_creation_input,
+        output_tps_milli,
         ..
     } = event
     else {
@@ -608,6 +609,7 @@ pub(super) fn handle_token_usage_event(
     let previous_cache_creation = app.streaming.streaming_cache_creation_tokens;
     let was_recorded = app.kv_cache.current_api_usage_recorded;
     app.accumulate_streaming_output_tokens(output, call_output_tokens_seen);
+    app.streaming.streaming_output_tps_milli = output_tps_milli;
     // Per-call replace semantics for input/cache counters: a stale
     // cache-read figure from a previous call must not leak into this
     // call's context accounting (issue #441).

@@ -91,7 +91,7 @@ pub(super) fn handle_generated_image(
     output_format: String,
     revised_prompt: Option<String>,
 ) -> bool {
-    app.pause_streaming_tps(false);
+    app.set_stream_output_counting(false);
     app.commit_pending_streaming_assistant_message();
     let input = crate::message::generated_image_tool_input(
         &path,

@@ -157,6 +157,9 @@ impl App {
             );
 
             // Make API call non-blocking - poll it in select! so we can handle input while waiting
+            let mut attempt_clock =
+                jcode_session_types::AttemptClock::new(Instant::now(), chrono::Utc::now());
+            let mut attempt_timings = Vec::new();
             let mut api_future = std::pin::pin!(provider.complete_split(
                 &request_messages,
                 &tools,
@@ -557,6 +560,8 @@ impl App {
                     stream_event = stream.next() => {
                         match stream_event {
                             Some(Ok(event)) => {
+                                let event_at = Instant::now();
+                                attempt_clock.observe(&event, event_at);
                                 // Track activity for status display
                                 crate::logging::watchdog::beat("turn.stream");
                                 self.last_stream_activity = Some(Instant::now());
@@ -572,7 +577,7 @@ impl App {
                                         }
                                         self.status = ProcessingStatus::Streaming;
                                         text_content.push_str(&text);
-                                        self.resume_streaming_tps();
+                                        self.set_stream_output_counting(true);
                                         // The buffer queues a CloseReasoning marker ahead of real
                                         // output so any open reasoning region closes in order as
                                         // the paced stream reveals.
@@ -622,7 +627,7 @@ impl App {
                                         // included in provider output-token usage. Keep the TPS timer
                                         // running until the tool call has finished streaming; actual
                                         // tool execution is excluded below at ToolUseEnd.
-                                        self.resume_streaming_tps();
+                                        self.set_stream_output_counting(true);
                                         self.clear_active_experimental_feature_notice();
                                         self.broadcast_debug(crate::tui::backend::DebugEvent::ToolStart {
                                             id: id.clone(),
@@ -677,7 +682,7 @@ impl App {
                                         // collecting output-token deltas while excluding tool runtime.
                                         if let Some(tool) = pending_tools.finish(id) {
                                             if pending_tools.is_empty() {
-                                                self.pause_streaming_tps(true);
+                                                self.set_stream_output_counting(true);
                                             }
                                             if let Some(key) = Self::experimental_feature_key_for_tool(&tool) {
                                                 self.note_experimental_feature_use(key);
@@ -756,6 +761,7 @@ impl App {
                                             );
                                         if let Some(output) = output_tokens {
                                             self.streaming.streaming_output_tokens = output;
+                                            self.streaming.streaming_output_tps_milli = attempt_clock.output_tps_milli(output, event_at);
                                             self.accumulate_streaming_output_tokens(
                                                 output,
                                                 &mut call_output_tokens_seen,
@@ -816,7 +822,7 @@ impl App {
                                     StreamEvent::TextDone => {}
                     StreamEvent::MessageEnd { stop_reason } => {
                                         self.streaming.response_output.finish(stop_reason.as_deref());
-                                        self.pause_streaming_tps(true);
+                                        self.set_stream_output_counting(true);
                                         self.stream_message_ended = true;
                                         saw_message_end = true;
                                         if eager_stream_redraw {
@@ -827,6 +833,8 @@ impl App {
                                         call_usage.resolved_model = jcode_provider_core::nonempty_response_model(Some(&model)).map(str::to_string);
                                     }
                                     StreamEvent::RetryRollback { attempt, max } => {
+                                        attempt_timings.push(attempt_clock.finish(event_at, None));
+                                        attempt_clock = jcode_session_types::AttemptClock::new(event_at, chrono::Utc::now());
                                         // Account for any observed failed-attempt usage, then
                                         // clear its response model before the next attempt.
                                         crate::telemetry::record_simple_completion_usage(
@@ -902,7 +910,7 @@ impl App {
                                     }
                                     StreamEvent::ThinkingStart => {
                                         let start = Instant::now();
-                                        self.resume_streaming_tps();
+                                        self.set_stream_output_counting(true);
                                         self.thinking_start = Some(start);
                                         self.thinking_buffer.clear();
                                         self.thinking_prefix_emitted = false;
@@ -917,7 +925,7 @@ impl App {
                                         reasoning.push_signature(&signature);
                                     }
                                     StreamEvent::ThinkingDelta(thinking_text) => {
-                                        self.resume_streaming_tps();
+                                        self.set_stream_output_counting(true);
                                         // Reflect active reasoning in the status line even when the
                                         // provider streams reasoning deltas without an explicit
                                         // ThinkingStart (e.g. OpenRouter, Bedrock) or when the
@@ -952,7 +960,7 @@ impl App {
                                     }
                                     StreamEvent::ThinkingEnd => {
                                         reasoning.finish_block(&mut provider_native_items, text_content.len());
-                                        self.pause_streaming_tps(true);
+                                        self.set_stream_output_counting(true);
                                         self.thinking_start = None;
                                         self.thinking_buffer.clear();
                                         self.broadcast_debug(crate::tui::backend::DebugEvent::ThinkingEnd);
@@ -1053,7 +1061,7 @@ impl App {
                                             )
                                             && let Some(output) = display.output
                                         {
-                                            self.pause_streaming_tps(false);
+                                            self.set_stream_output_counting(false);
                                             self.commit_pending_streaming_assistant_message();
                                             let input = display
                                                 .input
@@ -1086,7 +1094,7 @@ impl App {
                                         output_format,
                                         revised_prompt,
                                     } => {
-                                        self.pause_streaming_tps(false);
+                                        self.set_stream_output_counting(false);
                                         self.commit_pending_streaming_assistant_message();
                                         let input = crate::message::generated_image_tool_input(
                                             &path,
@@ -1157,6 +1165,7 @@ impl App {
                                             graceful_shutdown_signal: None,
                                             execution_mode: crate::tool::ToolExecutionMode::AgentTurn,
                                         };
+                                        attempt_clock.pause(event_at);
                                         let tool_result = self
                                             .registry
                                             .execute(
@@ -1176,6 +1185,7 @@ impl App {
                                         if let Some(sender) = self.provider.native_result_sender() {
                                             let _ = sender.send(native_result).await;
                                         }
+                                        attempt_clock.resume(Instant::now());
                                     }
                                 }
                             }
@@ -1234,6 +1244,14 @@ impl App {
                 }
             }
 
+            let timing = attempt_clock.finish(Instant::now(), None);
+            self.streaming.streaming_output_tps_milli =
+                call_usage.output_tokens.and_then(|output| {
+                    jcode_session_types::output_tps_milli(output, timing.active_stream_ms)
+                });
+            self.streaming.attempt_timing = Some(timing.clone());
+            attempt_timings.push(timing);
+
             // Record before the interleave early-continue: an interrupted call
             // still consumed whatever the provider reported.
             crate::telemetry::record_simple_completion_usage(
@@ -1276,7 +1294,20 @@ impl App {
                     timestamp: Some(chrono::Utc::now()),
                     tool_duration_ms: None,
                 });
-                let message_id = self.session.add_message(Role::Assistant, content_clone);
+                let message_id = self.session.add_message_ext(
+                    Role::Assistant,
+                    content_clone,
+                    None,
+                    Some(crate::session::StoredTokenUsage {
+                        prompt_tokens: None,
+                        input_tokens: self.streaming.streaming_input_tokens,
+                        output_tokens: self.streaming.streaming_output_tokens,
+                        cache_read_input_tokens: self.streaming.streaming_cache_read_tokens,
+                        cache_creation_input_tokens: self.streaming.streaming_cache_creation_tokens,
+                        request_elapsed_ms: Some(api_start.elapsed().as_millis() as u64),
+                        attempt_timings,
+                    }),
+                );
                 let _ = self.session.save();
                 for tc in &tool_calls {
                     self.tool_result_ids.insert(tc.id.clone());

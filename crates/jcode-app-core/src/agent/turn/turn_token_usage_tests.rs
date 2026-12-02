@@ -26,6 +26,7 @@ fn assistant_message(
             cache_read_input_tokens,
             cache_creation_input_tokens,
             request_elapsed_ms: None,
+            attempt_timings: Vec::new(),
         }),
     }
 }

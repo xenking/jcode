@@ -269,6 +269,8 @@ pub enum ServerEvent {
         /// Authoritative session context budget after applying its override.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effective_budget: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_tps_milli: Option<u64>,
     },
 
     /// Final counters for one completed provider request, not a stream snapshot.
@@ -280,6 +282,8 @@ pub enum ServerEvent {
         model: String,
         input: Option<u64>,
         output: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attempt_timing: Option<jcode_session_types::AttemptTiming>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cache_read_input: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -38,7 +38,9 @@ impl App {
             self.kv_cache.kv_cache_turn_call_index,
             baseline.as_ref(),
         );
-        self.pause_streaming_tps(false);
+        self.set_stream_output_counting(false);
+        self.streaming.streaming_output_tps_milli = None;
+        self.streaming.attempt_timing = None;
         self.kv_cache.current_api_usage_recorded = false;
         self.mark_stream_usage_call_boundary();
 
