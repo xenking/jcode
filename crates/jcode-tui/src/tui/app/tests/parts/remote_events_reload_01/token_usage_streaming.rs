@@ -5,10 +5,11 @@ fn test_handle_server_event_token_usage_uses_per_call_deltas() {
     let _guard = rt.enter();
     let mut remote = crate::tui::backend::RemoteConnection::dummy();
 
-    app.streaming.streaming_tps_collect_output = true;
+    app.streaming.count_stream_output = true;
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            output_tps_milli: None,
             effective_budget: None,
             input: 100,
             output: 10,
@@ -19,6 +20,7 @@ fn test_handle_server_event_token_usage_uses_per_call_deltas() {
     );
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            output_tps_milli: None,
             effective_budget: None,
             input: 100,
             output: 30,
@@ -29,6 +31,7 @@ fn test_handle_server_event_token_usage_uses_per_call_deltas() {
     );
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            output_tps_milli: None,
             effective_budget: None,
             input: 100,
             output: 30,
@@ -45,13 +48,11 @@ fn test_handle_server_event_token_usage_uses_per_call_deltas() {
 }
 
 #[test]
-fn test_handle_server_event_tool_exec_pauses_tps_but_collects_final_tool_usage() {
+fn test_handle_server_event_tool_exec_still_collects_final_tool_usage() {
     let mut app = create_test_app();
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();
     let mut remote = crate::tui::backend::RemoteConnection::dummy();
-
-    app.streaming.streaming_tps_elapsed = Duration::from_secs(2);
 
     app.handle_server_event(
         crate::protocol::ServerEvent::ToolStart {
@@ -61,10 +62,7 @@ fn test_handle_server_event_tool_exec_pauses_tps_but_collects_final_tool_usage()
         &mut remote,
     );
 
-    assert!(app.streaming.streaming_tps_collect_output);
-    assert!(app.streaming.streaming_tps_start.is_some());
-
-    app.streaming.streaming_tps_start = Some(Instant::now() - Duration::from_secs(3));
+    assert!(app.streaming.count_stream_output);
 
     app.handle_server_event(
         crate::protocol::ServerEvent::ToolExec {
@@ -74,12 +72,11 @@ fn test_handle_server_event_tool_exec_pauses_tps_but_collects_final_tool_usage()
         &mut remote,
     );
 
-    assert!(app.streaming.streaming_tps_collect_output);
-    assert!(app.streaming.streaming_tps_start.is_none());
-    assert!(app.streaming.streaming_tps_elapsed >= Duration::from_secs(5));
+    assert!(app.streaming.count_stream_output);
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            output_tps_milli: None,
             effective_budget: None,
             input: 100,
             output: 25,
@@ -90,7 +87,6 @@ fn test_handle_server_event_tool_exec_pauses_tps_but_collects_final_tool_usage()
     );
 
     assert_eq!(app.streaming.streaming_total_output_tokens, 25);
-    assert_eq!(app.streaming.streaming_tps_observed_output_tokens, 25);
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TextDelta {
@@ -99,8 +95,7 @@ fn test_handle_server_event_tool_exec_pauses_tps_but_collects_final_tool_usage()
         &mut remote,
     );
 
-    assert!(app.streaming.streaming_tps_collect_output);
-    assert!(app.streaming.streaming_tps_start.is_some());
+    assert!(app.streaming.count_stream_output);
 }
 
 #[test]
@@ -110,10 +105,11 @@ fn test_handle_server_event_kv_cache_request_resets_tps_output_watermark_for_nex
     let _guard = rt.enter();
     let mut remote = crate::tui::backend::RemoteConnection::dummy();
 
-    app.streaming.streaming_tps_collect_output = true;
+    app.streaming.count_stream_output = true;
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            output_tps_milli: None,
             effective_budget: None,
             input: 100,
             output: 40,
@@ -141,7 +137,7 @@ fn test_handle_server_event_kv_cache_request_resets_tps_output_watermark_for_nex
         &mut remote,
     );
 
-    assert!(!app.streaming.streaming_tps_collect_output);
+    assert!(!app.streaming.count_stream_output);
 
     app.handle_server_event(
         crate::protocol::ServerEvent::ConnectionPhase {
@@ -150,10 +146,11 @@ fn test_handle_server_event_kv_cache_request_resets_tps_output_watermark_for_nex
         &mut remote,
     );
 
-    assert!(app.streaming.streaming_tps_collect_output);
+    assert!(app.streaming.count_stream_output);
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            output_tps_milli: None,
             effective_budget: None,
             input: 120,
             output: 15,
@@ -164,7 +161,6 @@ fn test_handle_server_event_kv_cache_request_resets_tps_output_watermark_for_nex
     );
 
     assert_eq!(app.streaming.streaming_total_output_tokens, 55);
-    assert_eq!(app.streaming.streaming_tps_observed_output_tokens, 55);
 }
 
 #[test]
@@ -176,7 +172,7 @@ fn test_handle_server_event_message_end_marks_stream_as_finalizing_without_stall
 
     app.is_processing = true;
     app.status = ProcessingStatus::Streaming;
-    app.streaming.streaming_tps_collect_output = true;
+    app.streaming.count_stream_output = true;
 
     let needs_redraw = app.handle_server_event(
         crate::protocol::ServerEvent::MessageEnd { stop_reason: None },
@@ -186,7 +182,7 @@ fn test_handle_server_event_message_end_marks_stream_as_finalizing_without_stall
     assert!(needs_redraw);
     assert!(app.stream_message_ended);
     assert!(matches!(app.status, ProcessingStatus::Streaming));
-    assert!(app.streaming.streaming_tps_collect_output);
+    assert!(app.streaming.count_stream_output);
 }
 
 #[test]
@@ -210,7 +206,10 @@ fn test_remote_done_flushes_paced_backlog_immediately() {
     );
     app.handle_server_event(crate::protocol::ServerEvent::Done { id: 42 }, &mut remote);
 
-    assert!(app.stream_buffer.is_empty(), "Done should flush remaining backlog immediately");
+    assert!(
+        app.stream_buffer.is_empty(),
+        "Done should flush remaining backlog immediately"
+    );
     assert!(!app.is_processing);
     assert_eq!(app.deferred_stream_done_id, None);
     assert!(
@@ -234,8 +233,7 @@ fn test_handle_server_event_tps_connection_phase_streaming_starts_collection_onl
         &mut remote,
     );
 
-    assert!(!app.streaming.streaming_tps_collect_output);
-    assert!(app.streaming.streaming_tps_start.is_none());
+    assert!(!app.streaming.count_stream_output);
 
     app.handle_server_event(
         crate::protocol::ServerEvent::ConnectionPhase {
@@ -244,8 +242,7 @@ fn test_handle_server_event_tps_connection_phase_streaming_starts_collection_onl
         &mut remote,
     );
 
-    assert!(app.streaming.streaming_tps_collect_output);
-    assert!(app.streaming.streaming_tps_start.is_some());
+    assert!(app.streaming.count_stream_output);
     assert!(matches!(app.status, ProcessingStatus::Streaming));
 }
 
@@ -308,7 +305,7 @@ fn test_connection_phase_elapsed_resets_per_attempt_not_per_turn() {
 }
 
 #[test]
-fn test_handle_server_event_tps_message_end_counts_late_usage_without_timer_running() {
+fn test_handle_server_event_uses_wire_rate_from_late_final_usage() {
     let mut app = create_test_app();
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();
@@ -320,19 +317,17 @@ fn test_handle_server_event_tps_message_end_counts_late_usage_without_timer_runn
         },
         &mut remote,
     );
-    app.streaming.streaming_tps_start = Some(Instant::now() - Duration::from_secs(4));
 
     app.handle_server_event(
         crate::protocol::ServerEvent::MessageEnd { stop_reason: None },
         &mut remote,
     );
 
-    assert!(app.streaming.streaming_tps_collect_output);
-    assert!(app.streaming.streaming_tps_start.is_none());
-    assert!(app.streaming.streaming_tps_elapsed >= Duration::from_secs(4));
+    assert!(app.streaming.count_stream_output);
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            output_tps_milli: Some(5_000),
             effective_budget: None,
             input: 100,
             output: 20,
@@ -343,9 +338,7 @@ fn test_handle_server_event_tps_message_end_counts_late_usage_without_timer_runn
     );
 
     assert_eq!(app.streaming.streaming_total_output_tokens, 20);
-    assert_eq!(app.streaming.streaming_tps_observed_output_tokens, 20);
-    assert!(app.streaming.streaming_tps_observed_elapsed >= Duration::from_secs(4));
-    assert!(app.streaming.streaming_tps_start.is_none());
+    assert_eq!(app.compute_streaming_tps(), Some(5.0));
 }
 
 #[test]
@@ -361,10 +354,10 @@ fn test_handle_server_event_tps_redundant_late_usage_after_message_end_does_not_
         },
         &mut remote,
     );
-    app.streaming.streaming_tps_start = Some(Instant::now() - Duration::from_secs(5));
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            output_tps_milli: None,
             effective_budget: None,
             input: 100,
             output: 10,
@@ -379,6 +372,7 @@ fn test_handle_server_event_tps_redundant_late_usage_after_message_end_does_not_
     );
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            output_tps_milli: None,
             effective_budget: None,
             input: 100,
             output: 30,
@@ -389,6 +383,7 @@ fn test_handle_server_event_tps_redundant_late_usage_after_message_end_does_not_
     );
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            output_tps_milli: None,
             effective_budget: None,
             input: 100,
             output: 30,
@@ -399,6 +394,5 @@ fn test_handle_server_event_tps_redundant_late_usage_after_message_end_does_not_
     );
 
     assert_eq!(app.streaming.streaming_total_output_tokens, 30);
-    assert_eq!(app.streaming.streaming_tps_observed_output_tokens, 30);
     assert_eq!(*remote.call_output_tokens_seen(), 30);
 }

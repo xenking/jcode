@@ -140,6 +140,7 @@ fn token_usage_totals_counts_cache_reported_inputs_only_when_cache_fields_exist(
             cache_read_input_tokens: None,
             cache_creation_input_tokens: None,
             request_elapsed_ms: None,
+            attempt_timings: Vec::new(),
         }),
     );
     session.add_message_ext(
@@ -156,6 +157,7 @@ fn token_usage_totals_counts_cache_reported_inputs_only_when_cache_fields_exist(
             cache_read_input_tokens: Some(150),
             cache_creation_input_tokens: Some(25),
             request_elapsed_ms: None,
+            attempt_timings: Vec::new(),
         }),
     );
 
@@ -2976,6 +2978,7 @@ fn cache_prompt_totals_preserve_mixed_provider_accounting_and_legacy_unknown() {
             cache_read_input_tokens: Some(6_000),
             cache_creation_input_tokens: Some(2_000),
             request_elapsed_ms: Some(1_234),
+            attempt_timings: Vec::new(),
         },
         // Anthropic uncached input: read and write are disjoint.
         StoredTokenUsage {
@@ -2985,6 +2988,7 @@ fn cache_prompt_totals_preserve_mixed_provider_accounting_and_legacy_unknown() {
             cache_read_input_tokens: Some(7_000),
             cache_creation_input_tokens: Some(2_000),
             request_elapsed_ms: Some(1_234),
+            attempt_timings: Vec::new(),
         },
     ] {
         let json = serde_json::to_string(&usage).unwrap();

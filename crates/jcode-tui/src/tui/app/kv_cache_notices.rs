@@ -64,7 +64,7 @@ impl App {
             self.kv_cache.kv_cache_turn_call_index,
             baseline.as_ref(),
         );
-        self.pause_streaming_tps(false);
+        self.set_stream_output_counting(false);
         self.kv_cache.current_api_usage_recorded = false;
         self.mark_stream_usage_call_boundary();
         self.kv_cache.pending_kv_cache_request = Some(PendingKvCacheRequest {

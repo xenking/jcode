@@ -9,6 +9,7 @@ enum MockCallScript {
     StreamErrorAfterPartial { partial: String, error: String },
     StreamEventError { message: String },
     SuccessText(String),
+    TimedRetry,
 }
 
 struct ScriptedNetworkProvider {
@@ -73,6 +74,49 @@ impl Provider for ScriptedNetworkProvider {
                 })];
                 Ok(Box::pin(futures::stream::iter(events)))
             }
+            MockCallScript::TimedRetry => {
+                let events = vec![
+                    (20, StreamEvent::ThinkingDelta("discarded reasoning".into())),
+                    (10, StreamEvent::TextDelta("discarded text".into())),
+                    (30, StreamEvent::RetryRollback { attempt: 2, max: 2 }),
+                    (
+                        15,
+                        StreamEvent::TokenUsage {
+                            input_tokens: Some(10),
+                            output_tokens: None,
+                            cache_read_input_tokens: None,
+                            cache_creation_input_tokens: None,
+                        },
+                    ),
+                    (10, StreamEvent::ThinkingDelta("kept reasoning".into())),
+                    (25, StreamEvent::TextDelta("kept text".into())),
+                    (
+                        20,
+                        StreamEvent::TokenUsage {
+                            input_tokens: Some(10),
+                            output_tokens: Some(11),
+                            cache_read_input_tokens: None,
+                            cache_creation_input_tokens: None,
+                        },
+                    ),
+                    (
+                        0,
+                        StreamEvent::MessageEnd {
+                            stop_reason: Some("end_turn".into()),
+                        },
+                    ),
+                ];
+                Ok(Box::pin(futures::stream::unfold(
+                    events.into_iter(),
+                    |mut events| async move {
+                        let (delay_ms, event) = events.next()?;
+                        if delay_ms != 0 {
+                            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                        }
+                        Some((Ok(event), events))
+                    },
+                )))
+            }
             MockCallScript::SuccessText(text) => {
                 let events: Vec<Result<StreamEvent>> = vec![
                     Ok(StreamEvent::TextDelta(text)),
@@ -95,6 +139,61 @@ impl Provider for ScriptedNetworkProvider {
             calls: self.calls.clone(),
         })
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn stream_retry_persists_distinct_attempt_timings() {
+    let _guard = crate::storage::lock_test_env();
+    let provider = Arc::new(ScriptedNetworkProvider::new(vec![
+        MockCallScript::TimedRetry,
+    ]));
+    let mut agent = Agent::new(provider, Registry::empty());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    agent
+        .run_once_streaming_mpsc("Observe two attempts", vec![], None, tx)
+        .await
+        .unwrap();
+    let history = agent.session.cloned_messages();
+    let usage = history
+        .iter()
+        .rev()
+        .find_map(|row| row.token_usage.as_ref())
+        .unwrap();
+    let [first, second] = usage.attempt_timings.as_slice() else {
+        panic!("expected two attempts")
+    };
+    assert_eq!(
+        (
+            first.first_event_ms,
+            first.first_reasoning_ms,
+            first.first_text_ms
+        ),
+        (Some(20), Some(20), Some(30))
+    );
+    assert_eq!((first.active_stream_ms, first.total_ms), (40, 60));
+    assert_eq!(
+        (
+            second.first_event_ms,
+            second.first_reasoning_ms,
+            second.first_text_ms
+        ),
+        (Some(15), Some(25), Some(50))
+    );
+    assert_eq!((second.active_stream_ms, second.total_ms), (55, 70));
+    assert_eq!(
+        (second.cancel_accepted_ms, second.cancel_completed_ms),
+        (None, None)
+    );
+    let mut final_rate = None;
+    while let Ok(event) = rx.try_recv() {
+        if let ServerEvent::TokenUsage {
+            output_tps_milli, ..
+        } = event
+        {
+            final_rate = output_tps_milli;
+        }
+    }
+    assert_eq!(final_rate, Some(200_000));
 }
 
 #[tokio::test]

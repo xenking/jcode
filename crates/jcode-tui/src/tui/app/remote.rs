@@ -912,7 +912,7 @@ pub(super) fn handle_disconnect(
             app.pending_soft_interrupts.len()
         ));
     }
-    app.reset_streaming_tps();
+    app.reset_stream_metrics();
     app.is_processing = false;
     app.status = ProcessingStatus::Idle;
     app.stream_message_ended = false;

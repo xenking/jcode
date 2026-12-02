@@ -297,6 +297,7 @@ fn handle_server_event_inner(
             | ServerEvent::GeneratedImage { .. }
             | ServerEvent::BatchProgress { .. }
             | ServerEvent::TokenUsage { .. }
+            | ServerEvent::RequestUsage { .. }
             | ServerEvent::KvCacheRequest { .. }
             | ServerEvent::ConnectionType { .. }
             | ServerEvent::ConnectionPhase { .. }
@@ -338,7 +339,7 @@ fn handle_server_event_inner(
                 app.status = ProcessingStatus::Streaming;
                 needs_redraw = true;
             }
-            app.resume_streaming_tps();
+            app.set_stream_output_counting(true);
             let ops = app.stream_buffer.push_text(&text);
             if app.apply_stream_ops(ops) {
                 needs_redraw = true;
@@ -351,7 +352,7 @@ fn handle_server_event_inner(
             let ops = app.stream_buffer.flush();
             app.apply_stream_ops(ops);
             app.replace_streaming_text(text);
-            app.resume_streaming_tps();
+            app.set_stream_output_counting(true);
             true
         }
         ServerEvent::TextSuffixReplace { old_text, new_text } => {
@@ -382,7 +383,7 @@ fn handle_server_event_inner(
                     app.status = ProcessingStatus::Thinking(thinking_start);
                 }
             }
-            app.resume_streaming_tps();
+            app.set_stream_output_counting(true);
             // The server always streams reasoning; whether to *render* it is
             // this client's choice (mirroring the local-turn path, which gates
             // on the same config). Hidden reasoning still drives the status
@@ -409,7 +410,7 @@ fn handle_server_event_inner(
             // Tool-call JSON is provider-generated output and is included in output-token
             // usage. Keep the TPS timer running until the server reports ToolExec; actual
             // tool execution time is excluded after that point.
-            app.resume_streaming_tps();
+            app.set_stream_output_counting(true);
             app.clear_active_experimental_feature_notice();
             remote.tool_events().handle_tool_start(&id, &name);
             app.commit_pending_streaming_assistant_message();
@@ -449,7 +450,7 @@ fn handle_server_event_inner(
             // Provider output generation for this tool call is complete, but final usage
             // snapshots often arrive later. Keep collecting deltas while excluding tool
             // runtime from the elapsed TPS denominator.
-            app.pause_streaming_tps(true);
+            app.set_stream_output_counting(true);
             let parsed_input = remote.tool_events().tool_input_json(&id);
             let tool_call = ToolCall {
                 id: id.clone(),
@@ -530,6 +531,10 @@ fn handle_server_event_inner(
             message,
             crate::config::config().features.kv_cache_miss_notices,
         ),
+        ServerEvent::RequestUsage { attempt_timing, .. } => {
+            app.streaming.attempt_timing = attempt_timing;
+            true
+        }
         event @ ServerEvent::TokenUsage { .. } => {
             handle_token_usage_event(app, event, call_output_tokens_seen, eager_stream_redraw)
         }
@@ -600,7 +605,7 @@ fn handle_server_event_inner(
             };
             app.stream_message_ended = false;
             app.status = if matches!(cp, crate::message::ConnectionPhase::Streaming) {
-                app.resume_streaming_tps();
+                app.set_stream_output_counting(true);
                 app.connection_phase_started = None;
                 ProcessingStatus::Streaming
             } else {
@@ -665,7 +670,7 @@ fn handle_server_event_inner(
         ServerEvent::TextDone => false,
         ServerEvent::MessageEnd { stop_reason } => {
             app.streaming.response_output.finish(stop_reason.as_deref());
-            app.pause_streaming_tps(true);
+            app.set_stream_output_counting(true);
             app.stream_message_ended = true;
             true
         }

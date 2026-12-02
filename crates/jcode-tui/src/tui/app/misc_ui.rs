@@ -98,42 +98,16 @@ fn remote_provider_is_inherently_billed(provider_name: &str) -> bool {
 
 /// Update cost calculation based on token usage (for API-key providers)
 impl App {
-    pub(super) fn current_streaming_tps_elapsed(&self) -> Duration {
-        let mut elapsed = self.streaming.streaming_tps_elapsed;
-        if let Some(start) = self.streaming.streaming_tps_start {
-            elapsed += start.elapsed();
-        }
-        elapsed
+    pub(super) fn set_stream_output_counting(&mut self, keep_collecting_output: bool) {
+        self.streaming.count_stream_output = keep_collecting_output;
     }
 
-    pub(super) fn snapshot_streaming_tps(&mut self) {
-        self.streaming.streaming_tps_observed_output_tokens =
-            self.streaming.streaming_total_output_tokens;
-        self.streaming.streaming_tps_observed_elapsed = self.current_streaming_tps_elapsed();
-    }
-
-    pub(super) fn resume_streaming_tps(&mut self) {
-        self.streaming.streaming_tps_collect_output = true;
-        if self.streaming.streaming_tps_start.is_none() {
-            self.streaming.streaming_tps_start = Some(Instant::now());
-        }
-    }
-
-    pub(super) fn pause_streaming_tps(&mut self, keep_collecting_output: bool) {
-        if let Some(start) = self.streaming.streaming_tps_start.take() {
-            self.streaming.streaming_tps_elapsed += start.elapsed();
-        }
-        self.streaming.streaming_tps_collect_output = keep_collecting_output;
-    }
-
-    pub(super) fn reset_streaming_tps(&mut self) {
+    pub(super) fn reset_stream_metrics(&mut self) {
         self.streaming.response_output.reset();
-        self.streaming.streaming_tps_start = None;
-        self.streaming.streaming_tps_elapsed = Duration::ZERO;
-        self.streaming.streaming_tps_collect_output = false;
+        self.streaming.count_stream_output = false;
         self.streaming.streaming_total_output_tokens = 0;
-        self.streaming.streaming_tps_observed_output_tokens = 0;
-        self.streaming.streaming_tps_observed_elapsed = Duration::ZERO;
+        self.streaming.streaming_output_tps_milli = None;
+        self.streaming.attempt_timing = None;
     }
 
     pub(super) fn open_usage_inline_loading(&mut self) {
@@ -485,13 +459,9 @@ impl App {
     }
 
     pub(super) fn compute_streaming_tps(&self) -> Option<f32> {
-        let elapsed_secs = self.streaming.streaming_tps_observed_elapsed.as_secs_f32();
-        let total_tokens = self.streaming.streaming_tps_observed_output_tokens;
-        if elapsed_secs > 0.1 && total_tokens > 0 {
-            Some(total_tokens as f32 / elapsed_secs)
-        } else {
-            None
-        }
+        self.streaming
+            .streaming_output_tps_milli
+            .map(|rate| rate as f32 / 1000.0)
     }
 
     pub(super) fn handle_changelog_key(&mut self, code: KeyCode) -> Result<()> {

@@ -437,7 +437,7 @@ pub(super) fn handle_done_event(
         if app.reasoning_streaming {
             app.close_reasoning_region(None);
         }
-        app.pause_streaming_tps(false);
+        app.set_stream_output_counting(false);
         if !app.streaming.streaming_text.is_empty() {
             let duration = app.display_turn_duration_secs();
             let content = app.take_streaming_text();

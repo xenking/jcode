@@ -552,6 +552,7 @@ pub fn timeline_to_replay_events(timeline: &[TimelineEvent]) -> Vec<(u64, Replay
                 out.push((
                     delay,
                     ReplayEvent::Server(ServerEvent::TokenUsage {
+                        output_tps_milli: None,
                         input: *input,
                         output: *output,
                         cache_read_input: *cache_read,

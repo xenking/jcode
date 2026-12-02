@@ -165,6 +165,8 @@ impl App {
     /// replayed from the top, so everything from the aborted attempt must
     /// disappear or the replay would render duplicated output.
     pub(in super::super) fn rollback_streaming_attempt(&mut self) {
+        self.streaming.streaming_output_tps_milli = None;
+        self.streaming.attempt_timing = None;
         self.streaming.response_output.reset();
         self.stream_buffer.clear();
         self.clear_streaming_render_state();
@@ -247,11 +249,8 @@ impl App {
             // treat this as a reset and count the full value once.
             output_tokens
         };
-        if self.streaming.streaming_tps_collect_output {
+        if self.streaming.count_stream_output {
             self.streaming.streaming_total_output_tokens += delta;
-            if delta > 0 {
-                self.snapshot_streaming_tps();
-            }
         }
         *call_output_tokens_seen = output_tokens;
     }

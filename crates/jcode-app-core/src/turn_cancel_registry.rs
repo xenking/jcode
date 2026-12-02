@@ -144,6 +144,7 @@ pub(crate) enum StopIntent {
 struct TurnControl {
     intent: StopIntent,
     interruption_reason: Option<TurnInterruptionReason>,
+    cancel_accepted: Option<std::time::Instant>,
 }
 
 fn control_lock(control: &Mutex<TurnControl>) -> MutexGuard<'_, TurnControl> {
@@ -159,6 +160,10 @@ pub enum TurnInterruptionReason {
 impl ActiveTurnGuard {
     pub fn interruption_reason(&self) -> Option<TurnInterruptionReason> {
         control_lock(&self.control).interruption_reason
+    }
+
+    pub(crate) fn cancel_accepted_at(&self) -> Option<std::time::Instant> {
+        control_lock(&self.control).cancel_accepted
     }
 
     pub(crate) fn stop_intent(&self) -> StopIntent {
@@ -198,7 +203,12 @@ pub fn mark_interruption(session_id: &str, reason: TurnInterruptionReason) {
         for turn in entries {
             let mut control = control_lock(&turn.control);
             control.intent = StopIntent::Abort;
-            control.interruption_reason.get_or_insert(reason);
+            if *control.interruption_reason.get_or_insert(reason) == TurnInterruptionReason::Cancel
+            {
+                control
+                    .cancel_accepted
+                    .get_or_insert_with(|| tokio::time::Instant::now().into_std());
+            }
         }
     }
 }

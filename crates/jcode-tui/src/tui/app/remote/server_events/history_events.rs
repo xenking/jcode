@@ -300,7 +300,7 @@ pub(super) fn handle_history_event(
         }
         app.replay_processing_started_ms = None;
         app.replay_elapsed_override = None;
-        app.reset_streaming_tps();
+        app.reset_stream_metrics();
         app.stream_message_ended = false;
         app.remote_resume_activity = None;
         app.follow_chat_bottom();
@@ -674,7 +674,7 @@ pub(super) fn handle_history_event(
                         app.streaming.streaming_output_tokens = 0;
                         app.streaming.streaming_cache_read_tokens = None;
                         app.streaming.streaming_cache_creation_tokens = None;
-                        app.reset_streaming_tps();
+                        app.reset_stream_metrics();
                     }
                 }
                 record_applied_history_fingerprint(

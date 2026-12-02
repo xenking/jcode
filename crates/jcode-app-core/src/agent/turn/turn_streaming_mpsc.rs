@@ -1,3 +1,4 @@
+use super::attempt_recorder::AttemptRecorder;
 use super::response_recovery::MalformedToolCallInfo;
 use super::streaming::NetworkRecoveryAction;
 use super::turn_loop_policy::{FINISH_TOOL_REFUSAL, FinishPhase, FinishRequest};
@@ -176,6 +177,7 @@ impl Agent {
         let mut consecutive_malformed_tool_rounds = 0u32;
         let mut network_recovery = crate::network_retry::NetworkRecoveryTracker::new();
         let mut finish = FinishPhase::Open;
+        let mut attempt_timings = Vec::new();
 
         'turn_loop: loop {
             // Never open a new provider request after a cancel. Several paths
@@ -363,6 +365,7 @@ impl Agent {
             let cache_capture = cache_turn
                 .as_ref()
                 .map(crate::cache_keepalive::Turn::request);
+            let mut attempt = AttemptRecorder::new(&mut attempt_timings, &turn_cancel_guard);
             let (mut stream, mut canonical_input) = {
                 provider.set_session_id(self.session.id());
                 let request_polled = std::sync::atomic::AtomicBool::new(false);
@@ -412,6 +415,7 @@ impl Agent {
                             match result {
                                 Ok(stream) => break (stream, canonical_input),
                                 Err(e) => {
+                                    attempt.stop();
                                     usage_recorder.finish_attempt(self, AttemptEnd::error(&e, false));
                                     let err_chain = crate::util::format_error_chain(&e);
                                     if self.try_auto_compact_after_context_limit(&err_chain) {
@@ -599,6 +603,7 @@ impl Agent {
                     crate::session_metrics::record_activity(self.session.id());
                 }
                 let Some(event) = event else {
+                    attempt.stop();
                     usage_recorder.finish_stream(self, saw_message_end);
                     Agent::log_agent_provider_stream_lifecycle(
                         if saw_message_end {
@@ -651,6 +656,7 @@ impl Agent {
                 let event = match event {
                     Ok(event) => event,
                     Err(e) => {
+                        attempt.stop();
                         usage_recorder.finish_attempt(self, AttemptEnd::error(&e, true));
                         let err_str = crate::util::format_error_chain(&e);
                         if self.try_auto_compact_after_context_limit(&err_str) {
@@ -735,6 +741,7 @@ impl Agent {
                     }
                 };
 
+                attempt.observe(&event);
                 let input_tool_id = match &event {
                     StreamEvent::ToolInputDeltaFor { id, .. }
                     | StreamEvent::ToolUseEndFor { id } => Some(id.clone()),
@@ -1099,6 +1106,7 @@ impl Agent {
                                 output,
                                 cache_read_input: usage_cache_read,
                                 cache_creation_input: usage_cache_creation,
+                                output_tps_milli: attempt.output_tps_milli(output),
                                 effective_budget: Some(self.effective_context_budget().await),
                             });
                         }
@@ -1313,6 +1321,7 @@ impl Agent {
                             execution_mode: ToolExecutionMode::AgentTurn,
                         };
                         crate::telemetry::record_tool_call();
+                        attempt.pause();
                         let tool_result = super::tool_handoff::execute_with_background(
                             self.registry.clone(),
                             tool_name.clone(),
@@ -1336,6 +1345,7 @@ impl Agent {
                                 ));
                             }
                         }
+                        attempt.resume();
                     }
                     StreamEvent::UpstreamProvider { provider } => {
                         self.last_upstream_provider = Some(provider.clone());
@@ -1345,6 +1355,7 @@ impl Agent {
                         message,
                         retry_after_secs,
                     } => {
+                        attempt.stop();
                         usage_recorder
                             .finish_attempt(self, AttemptEnd::stream_status(&message, true));
                         if self.try_auto_compact_after_context_limit(&message) {
@@ -1464,6 +1475,7 @@ impl Agent {
             }
             network_recovery.record_success();
             let api_elapsed = api_start.elapsed();
+            let timing = attempt.finish();
 
             Agent::log_agent_provider_stream_lifecycle(
                 logging::LogLevel::Info,
@@ -1490,6 +1502,7 @@ impl Agent {
                 let _ = event_tx.send(ServerEvent::RequestUsage {
                     session_id: self.session.id().to_owned(),
                     request_id: request_id.clone(),
+                    attempt_timing: Some(timing.clone()),
                     provider: provider.name().into(),
                     model: reported_model.unwrap_or_else(|| provider.model()),
                     input: usage_input,
@@ -1533,6 +1546,9 @@ impl Agent {
                 let _ = event_tx.send(ServerEvent::TokenUsage {
                     input: usage_input.unwrap_or(0),
                     output: usage_output.unwrap_or(0),
+                    output_tps_milli: usage_output.and_then(|output| {
+                        jcode_session_types::output_tps_milli(output, timing.active_stream_ms)
+                    }),
                     cache_read_input: usage_cache_read,
                     cache_creation_input: usage_cache_creation,
                     effective_budget: Some(self.effective_context_budget().await),
@@ -1693,6 +1709,7 @@ impl Agent {
                     cache_read_input_tokens: self.last_usage.cache_read_input_tokens,
                     cache_creation_input_tokens: self.last_usage.cache_creation_input_tokens,
                     request_elapsed_ms: Some(api_elapsed.as_millis() as u64),
+                    attempt_timings: std::mem::take(&mut attempt_timings),
                 });
                 let message_id =
                     self.add_message_ext(Role::Assistant, content_blocks, None, token_usage);

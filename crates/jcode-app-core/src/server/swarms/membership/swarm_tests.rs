@@ -436,6 +436,7 @@ async fn live_status_fanout_projects_worker_events_into_broadcast() {
             phase: "streaming".into(),
         },
         ServerEvent::TokenUsage {
+            output_tps_milli: None,
             input: 123,
             output: 45,
             cache_read_input: Some(999),
@@ -481,6 +482,7 @@ async fn live_status_fanout_projects_worker_events_into_broadcast() {
         &members,
         sid,
         ServerEvent::TokenUsage {
+            output_tps_milli: None,
             input: 124,
             output: 46,
             cache_read_input: None,

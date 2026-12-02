@@ -1374,6 +1374,7 @@ impl crate::tui::TuiState for App {
             usage_info,
             usage_display_used: crate::config::config().display.usage_display_used(),
             tokens_per_second,
+            attempt_timing: self.streaming.attempt_timing.clone(),
             provider_name: if uses_remote_widget_metadata {
                 self.remote_provider_name
                     .clone()
