@@ -469,6 +469,21 @@ pub(crate) fn resolve_model_id_with_catalog(
     }
 }
 
+/// `SelectedContext { repeated SelectedImage selected_images = 1 }`, each image
+/// as `SelectedImage { uuid = 2, mime_type = 7, data = 8 }`, the inline shape
+/// cursor-agent's ACP mode sends.
+fn encode_selected_context(images: &[crate::CursorImage]) -> Vec<u8> {
+    images
+        .iter()
+        .flat_map(|image| {
+            let mut selected = field_str(2, &Uuid::new_v4().to_string());
+            selected.extend(field_str(7, &image.mime_type));
+            selected.extend(field_ld(8, &image.data));
+            field_ld(1, &selected)
+        })
+        .collect()
+}
+
 /// Build the request frames for a single-shot prompt turn.
 ///
 /// Returns the initial Connect frame for the streamed `RunInput`.
@@ -480,6 +495,7 @@ pub(crate) fn resolve_model_id_with_catalog(
 /// tool turns to remain in an unacknowledged state.
 fn build_run_frames(
     prompt: &str,
+    images: &[crate::CursorImage],
     model: &ResolvedModel,
     _cwd: &str,
     tools: &[jcode_message_types::ToolDefinition],
@@ -491,10 +507,10 @@ fn build_run_frames(
     let msg = Uuid::new_v4().to_string();
 
     // frame 0: field 1 = RunRequest
-    // messages: f2 { f1 { f1 { f1:prompt, f2:msg_id, f3:'', f4:1 } } }
+    // messages: f2 { f1 { f1 { f1:prompt, f2:msg_id, f3:selected_context, f4:1 } } }
     let mut inner = field_str(1, prompt);
     inner.extend(field_str(2, &msg));
-    inner.extend(field_str(3, ""));
+    inner.extend(field_ld(3, &encode_selected_context(images)));
     inner.extend(field_varint(4, 1));
     let messages = field_ld(2, &field_ld(1, &field_ld(1, &inner)));
 
@@ -858,6 +874,7 @@ pub(crate) fn resolve_native_tool_name(
 pub async fn run_agent_turn(
     access_token: &str,
     prompt: &str,
+    images: &[crate::CursorImage],
     model: &str,
     fast_override: Option<bool>,
     model_catalog: &[String],
@@ -962,7 +979,7 @@ pub async fn run_agent_turn(
         "model requested={model} resolved={} fast={}",
         resolved_model.id, resolved_model.fast
     ));
-    let frames = build_run_frames(&prompt, &resolved_model, &cwd, tools, &request_id);
+    let frames = build_run_frames(&prompt, images, &resolved_model, &cwd, tools, &request_id);
     let sender = tokio::spawn(async move {
         for (idx, frame) in frames.into_iter().enumerate() {
             if send_stream.send_data(Bytes::from(frame), false).is_err() {
@@ -1679,6 +1696,7 @@ mod tests {
     fn run_request_encodes_base_id_and_fast_param() {
         let frame = build_run_frames(
             "hi",
+            &[],
             &resolve_model_id("cursor-grok-4.6-high-fast", None),
             "/tmp",
             &[],
@@ -1709,9 +1727,42 @@ mod tests {
     }
 
     #[test]
+    fn user_message_carries_images_in_selected_context() {
+        let png = vec![0x89, b'P', b'N', b'G', 0, 1, 2, 3];
+        let images = [crate::CursorImage {
+            mime_type: "image/png".to_string(),
+            data: png.clone(),
+        }];
+        let frame = build_run_frames(
+            "look",
+            &images,
+            &resolve_model_id("composer-2.5", None),
+            "/tmp",
+            &[],
+            "request-id",
+        )
+        .remove(0);
+        let (_, payload, _) = next_frame(&frame).unwrap().unwrap();
+        let nested = |data: &'static [u8], field: u64| {
+            iter_fields(data)
+                .find(move |f| f.field == field && f.wire == 2)
+                .unwrap()
+                .data
+        };
+        let payload: &'static [u8] = Box::leak(payload.into_boxed_slice());
+        let run_request = nested(payload, 1);
+        let user_message = nested(nested(nested(run_request, 2), 1), 1);
+        assert_eq!(nested(user_message, 1), b"look");
+        let selected = nested(nested(user_message, 3), 1);
+        assert_eq!(nested(selected, 7), b"image/png");
+        assert_eq!(nested(selected, 8), png.as_slice());
+    }
+
+    #[test]
     fn run_request_uses_current_model_metadata_shape() {
         let frame = build_run_frames(
             "hello",
+            &[],
             &resolve_model_id("composer-2.5", Some(false)),
             "/tmp",
             &[],
@@ -1850,6 +1901,7 @@ mod tests {
     fn frames_are_well_formed_connect_frames() {
         let frames = build_run_frames(
             "hi",
+            &[],
             &resolve_model_id("composer-2.5", None),
             "/tmp",
             &[],
@@ -1872,6 +1924,7 @@ mod tests {
     fn frame0_contains_prompt_and_model() {
         let frames = build_run_frames(
             "PROMPT_MARKER",
+            &[],
             &resolve_model_id("composer-2.5", None),
             "/tmp",
             &[],
@@ -1893,6 +1946,7 @@ mod tests {
         };
         let frames = build_run_frames(
             "hi",
+            &[],
             &resolve_model_id("composer-2.5", None),
             "/tmp",
             &[tool],

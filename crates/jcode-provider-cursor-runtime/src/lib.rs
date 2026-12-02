@@ -45,7 +45,57 @@ fn canonical_input_payload(model: &str, system: &str, prompt: &str) -> Value {
     })
 }
 
-fn build_cli_prompt(system: &str, messages: &[Message]) -> String {
+/// Images sent to Cursor per request. Every turn is a fresh Cursor
+/// conversation carrying the whole flattened history, so only the newest
+/// images travel as bytes and older ones stay as text markers.
+const MAX_ATTACHED_IMAGES: usize = 8;
+
+/// An image for `UserMessage.selected_context.selected_images`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CursorImage {
+    pub(crate) mime_type: String,
+    pub(crate) data: Vec<u8>,
+}
+
+/// The flattened conversation text plus the image bytes its markers refer to.
+pub(crate) struct CursorPrompt {
+    pub(crate) text: String,
+    pub(crate) images: Vec<CursorImage>,
+}
+
+fn is_attachable_mime(media_type: &str) -> bool {
+    // Cursor's agent accepts only these formats.
+    matches!(
+        media_type,
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+    )
+}
+
+fn decode_attachable_image(media_type: &str, data: &str) -> Option<CursorImage> {
+    use base64::Engine as _;
+    if !is_attachable_mime(media_type) {
+        return None;
+    }
+    let data = base64::engine::general_purpose::STANDARD
+        .decode(data.trim())
+        .ok()?;
+    Some(CursorImage {
+        mime_type: media_type.to_string(),
+        data,
+    })
+}
+
+fn build_cli_prompt(system: &str, messages: &[Message]) -> CursorPrompt {
+    let total_images = messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .filter(|block| {
+            matches!(block, ContentBlock::Image { media_type, .. } if is_attachable_mime(media_type))
+        })
+        .count();
+    let first_attached = total_images.saturating_sub(MAX_ATTACHED_IMAGES);
+    let mut image_index = 0usize;
+    let mut images = Vec::new();
     let mut out = String::new();
 
     if !system.trim().is_empty() {
@@ -98,8 +148,31 @@ fn build_cli_prompt(system: &str, messages: &[Message]) -> String {
                     out.push_str(content);
                     out.push('\n');
                 }
-                ContentBlock::Image { .. } => {
-                    out.push_str("[image]\n");
+                ContentBlock::Image { media_type, data } => {
+                    let candidate = is_attachable_mime(media_type);
+                    let attached = (candidate && image_index >= first_attached)
+                        .then(|| decode_attachable_image(media_type, data))
+                        .flatten();
+                    if candidate {
+                        image_index += 1;
+                    }
+                    match attached {
+                        Some(image) => {
+                            images.push(image);
+                            out.push_str(&format!(
+                                "[image {}: attached to this request]\n",
+                                images.len()
+                            ));
+                        }
+                        None if candidate && image_index <= first_attached => {
+                            out.push_str(&format!(
+                            "[image not attached: only the newest {MAX_ATTACHED_IMAGES} images are sent]\n"
+                        ))
+                        }
+                        None => out.push_str(&format!(
+                            "[image not attached: unsupported or unreadable {media_type}]\n"
+                        )),
+                    }
                 }
                 ContentBlock::OpenAICompaction { .. } => {
                     out.push_str("[openai native compaction]\n");
@@ -115,16 +188,19 @@ fn build_cli_prompt(system: &str, messages: &[Message]) -> String {
     out.push_str("Assistant:\n");
 
     if out.chars().count() <= MAX_PROMPT_CHARS {
-        return out;
+        return CursorPrompt { text: out, images };
     }
 
     let mut kept = out.chars().rev().take(MAX_PROMPT_CHARS).collect::<Vec<_>>();
     kept.reverse();
     let tail: String = kept.into_iter().collect();
-    format!(
-        "[Earlier conversation truncated to fit prompt limits]\n\n{}",
-        tail
-    )
+    CursorPrompt {
+        text: format!(
+            "[Earlier conversation truncated to fit prompt limits]\n\n{}",
+            tail
+        ),
+        images,
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -598,7 +674,10 @@ impl Provider for CursorCliProvider {
         system: &str,
         resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
-        let prompt = build_cli_prompt(system, messages);
+        let CursorPrompt {
+            text: prompt,
+            images,
+        } = build_cli_prompt(system, messages);
         let model = self.concrete_model();
         let payload = canonical_input_payload(&model, system, &prompt);
         let prompt_items = std::slice::from_ref(
@@ -646,6 +725,7 @@ impl Provider for CursorCliProvider {
                 client,
                 tx.clone(),
                 &prompt,
+                &images,
                 &model,
                 fast_override,
                 &model_catalog,
@@ -687,19 +767,19 @@ impl Provider for CursorCliProvider {
         // A concrete id of a grouped model (`m-low`) is that model's stem plus
         // a level, so old sessions and picker rows reach the same state.
         let ids = self.catalog_ids();
-        let (stem, level) = match jcode_provider_core::effort_variants::split_effort_variant(trimmed)
-        {
-            Some((stem, level))
-                if !jcode_provider_core::effort_variants::variant_levels(
-                    ids.iter().map(String::as_str),
-                    &stem,
-                )
-                .is_empty() =>
-            {
-                (stem, Some(level.to_string()))
-            }
-            _ => (trimmed.to_string(), None),
-        };
+        let (stem, level) =
+            match jcode_provider_core::effort_variants::split_effort_variant(trimmed) {
+                Some((stem, level))
+                    if !jcode_provider_core::effort_variants::variant_levels(
+                        ids.iter().map(String::as_str),
+                        &stem,
+                    )
+                    .is_empty() =>
+                {
+                    (stem, Some(level.to_string()))
+                }
+                _ => (trimmed.to_string(), None),
+            };
         let grouped = !jcode_provider_core::effort_variants::variant_levels(
             ids.iter().map(String::as_str),
             &stem,
@@ -801,22 +881,23 @@ impl Provider for CursorCliProvider {
         let mut routes = jcode_provider_core::effort_variants::group_effort_variant_routes(routes);
         let current = self.model();
         if !current.trim().is_empty() && !routes.iter().any(|route| route.model == current) {
-            let mut route = routes
-                .first()
-                .cloned()
-                .unwrap_or_else(|| jcode_provider_core::ModelRoute {
-                    speed_options: Vec::new(),
-                    reasoning_efforts: None,
-                    model: String::new(),
-                    provider: "Cursor".to_string(),
-                    api_method: "cursor".to_string(),
-                    available: true,
-                    detail: String::new(),
-                    usage: None,
-                    cheapness: None,
-                    account: None,
-                    icon: None,
-                });
+            let mut route =
+                routes
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| jcode_provider_core::ModelRoute {
+                        speed_options: Vec::new(),
+                        reasoning_efforts: None,
+                        model: String::new(),
+                        provider: "Cursor".to_string(),
+                        api_method: "cursor".to_string(),
+                        available: true,
+                        detail: String::new(),
+                        usage: None,
+                        cheapness: None,
+                        account: None,
+                        icon: None,
+                    });
             route.model = current;
             route.reasoning_efforts = None;
             routes.push(route);
@@ -960,6 +1041,7 @@ async fn run_native_text_command(
     client: reqwest::Client,
     tx: mpsc::Sender<Result<StreamEvent>>,
     prompt: &str,
+    images: &[CursorImage],
     model: &str,
     fast_override: Option<bool>,
     model_catalog: &[String],
@@ -998,6 +1080,7 @@ async fn run_native_text_command(
     let first_result = crate::agent_transport::run_agent_turn(
         &tokens.access_token,
         prompt,
+        images,
         model,
         fast_override,
         model_catalog,
@@ -1021,6 +1104,7 @@ async fn run_native_text_command(
             crate::agent_transport::run_agent_turn(
                 &refreshed.access_token,
                 prompt,
+                images,
                 model,
                 fast_override,
                 model_catalog,
@@ -1087,10 +1171,47 @@ mod canonical_input_tests {
     use jcode_provider_core::fingerprint::stable_hash_json;
 
     #[test]
+    fn prompt_sends_newest_screenshots_as_bytes_and_marks_the_rest() {
+        use base64::Engine as _;
+        let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        let mut messages = (0..MAX_ATTACHED_IMAGES as u8)
+            .map(|n| Message::user_with_images("shot", vec![("image/png".into(), encode(&[n]))]))
+            .collect::<Vec<_>>();
+        messages.insert(
+            0,
+            Message::user_with_images("old", vec![("image/png".into(), encode(b"old"))]),
+        );
+        messages.push(Message::user_with_images(
+            "tiff",
+            vec![("image/tiff".into(), encode(b"tiff"))],
+        ));
+
+        let prompt = build_cli_prompt("", &messages);
+
+        let sent = prompt
+            .images
+            .iter()
+            .map(|i| i.data.clone())
+            .collect::<Vec<_>>();
+        let newest = (0..MAX_ATTACHED_IMAGES as u8)
+            .map(|n| vec![n])
+            .collect::<Vec<_>>();
+        assert_eq!(sent, newest);
+        assert!(prompt.text.contains("[image 1: attached to this request]"));
+        assert!(
+            prompt
+                .text
+                .contains(&format!("[image {MAX_ATTACHED_IMAGES}: attached"))
+        );
+        assert!(prompt.text.contains("only the newest"));
+        assert!(prompt.text.contains("unsupported or unreadable image/tiff"));
+    }
+
+    #[test]
     fn borrowed_cursor_fingerprint_matches_legacy_payload() {
         for system in ["", " \t\n", "  系統 🦀\nkeep whitespace  "] {
             let model = "cursor-test-model";
-            let prompt = build_cli_prompt(system, &[]);
+            let prompt = build_cli_prompt(system, &[]).text;
             let original_prompt = prompt.clone();
             let original_ptr = prompt.as_ptr();
             let legacy_items = vec![Value::String(prompt.clone())];
@@ -1142,3 +1263,103 @@ mod canonical_input_tests {
 #[cfg(test)]
 #[path = "cursor_tests.rs"]
 mod cursor_tests;
+
+#[cfg(test)]
+mod live_image_tests {
+    use super::*;
+
+    fn solid_png(rgb: [u8; 3], side: u32) -> Vec<u8> {
+        use std::io::Write as _;
+        fn crc32(bytes: &[u8]) -> u32 {
+            let mut crc = !0u32;
+            for &b in bytes {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    crc = if crc & 1 == 1 {
+                        0xEDB8_8320 ^ (crc >> 1)
+                    } else {
+                        crc >> 1
+                    };
+                }
+            }
+            !crc
+        }
+        fn chunk(out: &mut Vec<u8>, kind: &[u8], data: &[u8]) {
+            out.extend((data.len() as u32).to_be_bytes());
+            let mut body = kind.to_vec();
+            body.extend(data);
+            out.extend(&body);
+            out.extend(crc32(&body).to_be_bytes());
+        }
+        let mut ihdr = side.to_be_bytes().to_vec();
+        ihdr.extend(side.to_be_bytes());
+        ihdr.extend([8, 2, 0, 0, 0]);
+        let mut raw = Vec::new();
+        for _ in 0..side {
+            raw.push(0);
+            for _ in 0..side {
+                raw.extend(rgb);
+            }
+        }
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        z.write_all(&raw).unwrap();
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        chunk(&mut png, b"IHDR", &ihdr);
+        chunk(&mut png, b"IDAT", &z.finish().unwrap());
+        chunk(&mut png, b"IEND", &[]);
+        png
+    }
+
+    /// Live: `JCODE_CURSOR_LIVE_MODEL=grok-4.6 cargo test -p jcode-provider-cursor-runtime
+    /// --lib live_cursor_model_sees_the_attached_image -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore = "needs a logged-in Cursor account"]
+    async fn live_cursor_model_sees_the_attached_image() {
+        use base64::Engine as _;
+        let _ = tokio_rustls::rustls::crypto::ring::default_provider().install_default();
+        let png = solid_png([220, 20, 20], 64);
+        let message = Message::user_with_images(
+            "What single colour fills the attached image? Answer with one word.",
+            vec![(
+                "image/png".into(),
+                base64::engine::general_purpose::STANDARD.encode(png),
+            )],
+        );
+        let prompt = build_cli_prompt("", &[message]);
+        assert_eq!(prompt.images.len(), 1);
+        let model = std::env::var("JCODE_CURSOR_LIVE_MODEL").unwrap_or("composer-2.5".into());
+        let (tx, mut rx) = mpsc::channel(256);
+        let (_tool_tx, tool_rx) = mpsc::channel(1);
+        let run = run_native_text_command(
+            reqwest::Client::new(),
+            tx,
+            &prompt.text,
+            &prompt.images,
+            &model,
+            None,
+            &[],
+            None,
+            None,
+            "live-image",
+            &[],
+            "",
+            tool_rx,
+        );
+        let collect = async {
+            let mut text = String::new();
+            while let Some(event) = rx.recv().await {
+                match event {
+                    Ok(StreamEvent::TextDelta(delta)) => text.push_str(&delta),
+                    Ok(StreamEvent::MessageEnd { .. }) => break,
+                    Err(err) => panic!("stream error: {err:#}"),
+                    _ => {}
+                }
+            }
+            text
+        };
+        let (result, text) = tokio::join!(run, collect);
+        result.unwrap();
+        println!("{model} answered: {text}");
+        assert!(text.to_lowercase().contains("red"), "{text}");
+    }
+}

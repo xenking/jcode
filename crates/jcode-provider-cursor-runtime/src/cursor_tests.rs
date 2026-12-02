@@ -1257,7 +1257,10 @@ fn the_chosen_level_survives_a_re_pick_and_clears_on_default_or_another_model() 
     // A bare id beside its levels is one row, not two.
     let routes = provider.model_routes();
     assert_eq!(
-        routes.iter().filter(|route| route.model == "grok-4.7").count(),
+        routes
+            .iter()
+            .filter(|route| route.model == "grok-4.7")
+            .count(),
         1
     );
 
