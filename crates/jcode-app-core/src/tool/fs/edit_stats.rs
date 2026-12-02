@@ -164,7 +164,16 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(stats().added, 302);
-        crate::tool::apply_patch::ApplyPatchTool.execute(json!({"patch_text":"*** Begin Patch\n*** Add File: h\n+one\n*** Update File: absent\n@@\n-bad\n+new\n*** End Patch"}), ctx.clone()).await.unwrap();
+        assert!(crate::tool::apply_patch::ApplyPatchTool.execute(json!({"patch_text":"*** Begin Patch\n*** Add File: h\n+one\n*** Update File: absent\n@@\n-bad\n+new\n*** End Patch"}), ctx.clone()).await.is_err());
+        assert!(!home.path().join("h").exists());
+        assert_eq!(stats().added, 302);
+        crate::tool::apply_patch::ApplyPatchTool
+            .execute(
+                json!({"patch_text":"*** Begin Patch\n*** Add File: h\n+one\n*** End Patch"}),
+                ctx.clone(),
+            )
+            .await
+            .unwrap();
         assert_eq!(stats().added, 303);
         crate::tool::apply_patch::ApplyPatchTool
             .execute(
@@ -208,13 +217,14 @@ mod tests {
                 approximate: false
             }
         );
-        // A later fatal filesystem error must not erase an earlier mutation.
+        // A filesystem error during preflight leaves every file untouched.
         std::fs::write(home.path().join("blocker"), "external file").unwrap();
         assert!(crate::tool::apply_patch::ApplyPatchTool.execute(json!({"patch_text":"*** Begin Patch\n*** Add File: before_failure\n+saved\n*** Add File: blocker/child\n+never\n*** End Patch"}), ctx.clone()).await.is_err());
+        assert!(!home.path().join("before_failure").exists());
         assert_eq!(
             stats(),
             SessionEditStats {
-                added: 306,
+                added: 305,
                 removed: 203,
                 approximate: false
             }
@@ -228,6 +238,6 @@ mod tests {
             .execute(json!({"file_path":"g","content":"else\n"}), other)
             .await
             .unwrap();
-        assert_eq!(stats().added, 306);
+        assert_eq!(stats().added, 305);
     }
 }

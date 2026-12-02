@@ -66,10 +66,10 @@ mod edit;
 mod edit_stats;
 #[path = "devtools/feedback.rs"]
 mod feedback;
+#[path = "fs/file_commit.rs"]
+mod file_commit;
 #[path = "fs/file_diff.rs"]
 mod file_diff;
-#[path = "fs/file_lock.rs"]
-pub(crate) mod file_lock;
 #[path = "web/gmail.rs"]
 mod gmail;
 // The initiative tool is intentionally unregistered (4928a1c92) but kept for re-enable.

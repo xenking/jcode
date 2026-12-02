@@ -59,24 +59,11 @@ impl Tool for WriteTool {
 
         let path = ctx.resolve_path(Path::new(&params.file_path));
 
-        // Create parent directories if needed
-        if let Some(parent) = path.parent()
-            && !parent.exists()
-        {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-
-        // Check if file existed before and read old content for diff
-        let _lock = super::file_lock::lock(&path).await;
-        let existed = path.exists();
-        let old_content = if existed {
-            tokio::fs::read_to_string(&path).await.ok()
-        } else {
-            None
-        };
-
-        // Write the file
-        tokio::fs::write(&path, &params.content).await?;
+        let lock = super::file_commit::lock(&path).await;
+        let (snapshot, old) = super::file_commit::observe(path.clone()).await?;
+        let existed = old.is_some();
+        let old_content = old.and_then(|bytes| String::from_utf8(bytes).ok());
+        super::file_commit::commit(lock, snapshot, params.content.as_bytes().to_vec()).await?;
         super::edit_stats::record(
             &ctx,
             old_content.as_deref().unwrap_or(""),

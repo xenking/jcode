@@ -1,12 +1,4 @@
 use super::*;
-use std::io::Write;
-use tempfile::NamedTempFile;
-
-fn write_temp(content: &str) -> NamedTempFile {
-    let mut f = NamedTempFile::new().unwrap();
-    f.write_all(content.as_bytes()).unwrap();
-    f
-}
 
 #[test]
 fn test_parse_add_file() {
@@ -112,23 +104,22 @@ fn test_parse_end_of_file() {
     }
 }
 
-#[tokio::test]
-async fn test_apply_update_simple() {
-    let f = write_temp("foo\nbar\n");
+#[test]
+fn test_apply_update_simple() {
+    let original = "foo\nbar\n";
     let chunks = vec![UpdateFileChunk {
         change_context: None,
         old_lines: vec!["foo".to_string(), "bar".to_string()],
         new_lines: vec!["foo".to_string(), "baz".to_string()],
         is_end_of_file: false,
     }];
-    let (old_result, new_result) = apply_update_chunks(f.path(), &chunks).await.unwrap();
-    assert_eq!(old_result, "foo\nbar\n");
+    let new_result = render_update(Path::new("file"), original, &chunks).unwrap();
     assert_eq!(new_result, "foo\nbaz\n");
 }
 
-#[tokio::test]
-async fn test_apply_update_multiple_chunks() {
-    let f = write_temp("foo\nbar\nbaz\nqux\n");
+#[test]
+fn test_apply_update_multiple_chunks() {
+    let original = "foo\nbar\nbaz\nqux\n";
     let chunks = vec![
         UpdateFileChunk {
             change_context: None,
@@ -143,39 +134,37 @@ async fn test_apply_update_multiple_chunks() {
             is_end_of_file: false,
         },
     ];
-    let (old_result, new_result) = apply_update_chunks(f.path(), &chunks).await.unwrap();
-    assert_eq!(old_result, "foo\nbar\nbaz\nqux\n");
+    let new_result = render_update(Path::new("file"), original, &chunks).unwrap();
     assert_eq!(new_result, "foo\nBAR\nbaz\nQUX\n");
 }
 
-#[tokio::test]
-async fn test_apply_update_with_context_header() {
-    let f = write_temp(
-        "class Foo:\n    def bar(self):\n        pass\n    def baz(self):\n        pass\n",
-    );
+#[test]
+fn test_apply_update_with_context_header() {
+    let original =
+        "class Foo:\n    def bar(self):\n        pass\n    def baz(self):\n        pass\n";
     let chunks = vec![UpdateFileChunk {
         change_context: Some("def baz(self):".to_string()),
         old_lines: vec!["        pass".to_string()],
         new_lines: vec!["        return 42".to_string()],
         is_end_of_file: false,
     }];
-    let (_old_result, new_result) = apply_update_chunks(f.path(), &chunks).await.unwrap();
+    let new_result = render_update(Path::new("file"), original, &chunks).unwrap();
     assert_eq!(
         new_result,
         "class Foo:\n    def bar(self):\n        pass\n    def baz(self):\n        return 42\n"
     );
 }
 
-#[tokio::test]
-async fn test_apply_update_append_at_eof() {
-    let f = write_temp("foo\nbar\nbaz\n");
+#[test]
+fn test_apply_update_append_at_eof() {
+    let original = "foo\nbar\nbaz\n";
     let chunks = vec![UpdateFileChunk {
         change_context: None,
         old_lines: vec![],
         new_lines: vec!["quux".to_string()],
         is_end_of_file: false,
     }];
-    let (_old_result, new_result) = apply_update_chunks(f.path(), &chunks).await.unwrap();
+    let new_result = render_update(Path::new("file"), original, &chunks).unwrap();
     assert_eq!(new_result, "foo\nbar\nbaz\nquux\n");
 }
 
@@ -327,4 +316,33 @@ async fn apply_patch_still_deletes_ordinary_files() {
         .expect("ordinary delete should succeed");
 
     assert!(!target.exists(), "an ordinary file should still be deleted");
+}
+
+#[tokio::test]
+async fn apply_patch_rejects_a_later_unmatched_hunk_before_publishing_any_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first");
+    let second = dir.path().join("second");
+    std::fs::write(&first, "original\n").unwrap();
+    std::fs::write(&second, "other\n").unwrap();
+
+    let result = ApplyPatchTool
+        .execute(
+            json!({"patch_text": "*** Begin Patch\n*** Update File: first\n@@\n-original\n+replacement\n*** Update File: second\n@@\n-missing\n+replacement\n*** End Patch"}),
+            ToolContext {
+                session_id: "patch-preflight".into(),
+                message_id: "m".into(),
+                tool_call_id: "c".into(),
+                working_dir: Some(dir.path().to_owned()),
+                stdin_request_tx: None,
+                graceful_shutdown_signal: None,
+                execution_mode: crate::tool::ToolExecutionMode::Direct,
+            },
+        )
+        .await;
+
+    assert_eq!(std::fs::read_to_string(first).unwrap(), "original\n");
+    assert_eq!(std::fs::read_to_string(second).unwrap(), "other\n");
+    assert!(result.unwrap_err().to_string().contains("second"));
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
 }
