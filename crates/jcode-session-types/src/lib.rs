@@ -493,6 +493,56 @@ impl StoredMessage {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttemptSpend {
+    Reported(Usage),
+    Unknown {
+        reason: UnknownSpendReason,
+        estimated_input_tokens: u64,
+    },
+    NotSent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Usage {
+    pub input: Option<u64>,
+    pub output: Option<u64>,
+    pub cache_read: Option<u64>,
+    pub cache_creation: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnknownSpendReason {
+    StreamInterrupted,
+    ServerError,
+    Cancelled,
+    Timeout,
+    NoUsageReported,
+    UnconfirmedSend,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnknownSpendTotals {
+    pub unknown_attempts: u64,
+    pub unknown_input_tokens_estimate: u64,
+    pub last_reason: Option<UnknownSpendReason>,
+}
+
+impl UnknownSpendTotals {
+    pub fn is_empty(&self) -> bool {
+        self.unknown_attempts == 0
+    }
+
+    pub fn record(&mut self, reason: UnknownSpendReason, estimated_input_tokens: u64) {
+        self.unknown_attempts = self.unknown_attempts.saturating_add(1);
+        self.unknown_input_tokens_estimate = self
+            .unknown_input_tokens_estimate
+            .saturating_add(estimated_input_tokens);
+        self.last_reason = Some(reason);
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredTokenUsage {
     /// Full prompt size resolved per request, before provider identity can change.

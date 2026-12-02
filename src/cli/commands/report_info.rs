@@ -550,6 +550,12 @@ pub(super) fn run_request_usage_command(emit_json: bool) -> Result<()> {
             "  {} requests, {} cached + {} uncached input tokens ({hit:.0}% cached), {} output",
             route.requests, route.cached_input, route.uncached_input, route.output
         );
+        if route.unknown_attempts > 0 {
+            println!(
+                "  Spend unknown for {} attempts (estimated {} input tokens, not included above)",
+                route.unknown_attempts, route.unknown_input_tokens_estimate
+            );
+        }
         if route.misses > 0 {
             let reasons: Vec<_> = route
                 .miss_reasons

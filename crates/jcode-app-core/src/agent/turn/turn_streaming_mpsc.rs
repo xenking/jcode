@@ -2,7 +2,7 @@ use super::response_recovery::MalformedToolCallInfo;
 use super::streaming::NetworkRecoveryAction;
 use super::*;
 
-use super::streaming::StreamUsageRecorder;
+use super::streaming::{AttemptEnd, StreamUsageRecorder};
 
 #[path = "stream_request_preparation.rs"]
 mod stream_request_preparation;
@@ -293,6 +293,8 @@ impl Agent {
                 .then(|| Message::with_timestamps(&messages_with_memory));
             let send_messages = stamped.as_deref().unwrap_or(&messages_with_memory);
             self.enforce_worker_request()?;
+            let mut usage_recorder =
+                StreamUsageRecorder::new(self, send_messages, &tools, &split_prompt);
             let provider = Arc::clone(&self.provider);
             // Capture the model id the request was issued with. A provider may
             // transparently switch models mid-request (e.g. Anthropic's retired
@@ -348,6 +350,8 @@ impl Agent {
                 .map(crate::cache_keepalive::Turn::request);
             let (mut stream, mut canonical_input) = {
                 provider.set_session_id(self.session.id());
+                let request_polled = std::sync::atomic::AtomicBool::new(false);
+                use std::sync::atomic::Ordering::Relaxed;
                 let mut complete_future =
                     std::pin::pin!(super::cache_request::capture_canonical_input(
                         jcode_provider_core::cache_keepalive::Capture::scope(
@@ -356,13 +360,18 @@ impl Agent {
                                 self.session.is_swarm_worker(),
                                 jcode_provider_core::with_account_limit_fail_fast(
                                     self.routing_fail_fast_limits,
-                                    provider.complete_split(
-                                        send_messages,
-                                        &tools,
-                                        &split_prompt.static_part,
-                                        &split_prompt.dynamic_part,
-                                        resume_session_id.as_deref(),
-                                    ),
+                                    async {
+                                        request_polled.store(true, Relaxed);
+                                        provider
+                                            .complete_split(
+                                                send_messages,
+                                                &tools,
+                                                &split_prompt.static_part,
+                                                &split_prompt.dynamic_part,
+                                                resume_session_id.as_deref(),
+                                            )
+                                            .await
+                                    },
                                 ),
                             )
                         )
@@ -373,6 +382,11 @@ impl Agent {
                             send_stream_keepalive_mpsc(&event_tx.unbatched());
                         }
                         _ = self.graceful_shutdown.notified() => {
+                            usage_recorder.finish_attempt(self, if request_polled.load(Relaxed) {
+                                AttemptEnd::stream_finished(false, true)
+                            } else {
+                                AttemptEnd::NotSent
+                            });
                             logging::info(
                                 "Graceful shutdown/cancel before API stream opened - stopping turn",
                             );
@@ -383,6 +397,7 @@ impl Agent {
                             match result {
                                 Ok(stream) => break (stream, canonical_input),
                                 Err(e) => {
+                                    usage_recorder.finish_attempt(self, AttemptEnd::error(&e, false));
                                     let err_chain = crate::util::format_error_chain(&e);
                                     if self.try_auto_compact_after_context_limit(&err_chain) {
                                         self.record_failed_account_route(&err_chain);
@@ -482,7 +497,6 @@ impl Agent {
             let mut usage_output: Option<u64> = None;
             let mut usage_cache_read: Option<u64> = None;
             let mut usage_cache_creation: Option<u64> = None;
-            let mut usage_recorder = StreamUsageRecorder::new(self.session.id());
             let mut saw_message_end = false;
             let mut openai_ws_delta = false;
             let mut executed_native_tool = false;
@@ -569,6 +583,7 @@ impl Agent {
                     crate::session_metrics::record_activity(self.session.id());
                 }
                 let Some(event) = event else {
+                    usage_recorder.finish_stream(self, saw_message_end);
                     Agent::log_agent_provider_stream_lifecycle(
                         if saw_message_end {
                             logging::LogLevel::Debug
@@ -620,7 +635,7 @@ impl Agent {
                 let event = match event {
                     Ok(event) => event,
                     Err(e) => {
-                        usage_recorder.finish();
+                        usage_recorder.finish_attempt(self, AttemptEnd::error(&e, true));
                         let err_str = crate::util::format_error_chain(&e);
                         if self.try_auto_compact_after_context_limit(&err_str) {
                             self.record_failed_account_route(&err_str);
@@ -1125,7 +1140,7 @@ impl Agent {
                         openai_ws_delta = false;
                         // Preserve reported usage from the failed attempt, but
                         // never let its model or counters bleed into the retry.
-                        usage_recorder.finish();
+                        usage_recorder.rollback(self);
                         usage_input = None;
                         usage_output = None;
                         usage_cache_read = None;
@@ -1302,7 +1317,8 @@ impl Agent {
                         message,
                         retry_after_secs,
                     } => {
-                        usage_recorder.finish();
+                        usage_recorder
+                            .finish_attempt(self, AttemptEnd::stream_status(&message, true));
                         if self.try_auto_compact_after_context_limit(&message) {
                             Agent::log_agent_provider_stream_lifecycle(
                                 logging::LogLevel::Warn,
@@ -1397,7 +1413,7 @@ impl Agent {
 
             // The stream is over, so no timer will flush what is still held.
             event_tx.flush();
-            usage_recorder.finish();
+            usage_recorder.finish_stream(self, saw_message_end);
             if retry_after_compaction {
                 Agent::log_agent_provider_stream_lifecycle(
                     logging::LogLevel::Debug,
@@ -1632,7 +1648,15 @@ impl Agent {
 
             let assistant_message_id = if !content_blocks.is_empty() {
                 crate::telemetry::record_assistant_response();
-                let token_usage = Some(crate::session::StoredTokenUsage {
+                let token_usage = [
+                    usage_input,
+                    usage_output,
+                    usage_cache_read,
+                    usage_cache_creation,
+                ]
+                .iter()
+                .any(Option::is_some)
+                .then(|| crate::session::StoredTokenUsage {
                     prompt_tokens: (saw_message_end && prompt_tokens > 0).then_some(prompt_tokens),
                     input_tokens: self.last_usage.input_tokens,
                     output_tokens: self.last_usage.output_tokens,

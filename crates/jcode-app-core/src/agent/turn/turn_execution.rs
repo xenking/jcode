@@ -37,11 +37,17 @@ impl Agent {
         }
         let turn_started_at = Instant::now();
         let start_message_index = self.message_count();
+        let start_unknown_spend = self.session.unknown_spend_totals();
         self.fire_turn_start_hook("run");
         let result = self.run_turn(true).await.map(|_| ());
         // `jcode run` uses this path, so headless turns fire the same
         // lifecycle hooks as streaming turns (docs/HOOKS.md).
-        self.fire_turn_end_hook(&result, turn_started_at, start_message_index);
+        self.fire_turn_end_hook(
+            &result,
+            turn_started_at,
+            start_message_index,
+            start_unknown_spend,
+        );
         if result.is_ok() {
             self.refresh_session_title(None).await;
         }
@@ -349,11 +355,17 @@ impl Agent {
         crate::telemetry::record_turn();
         let turn_started_at = Instant::now();
         let start_message_index = self.message_count();
+        let start_unknown_spend = self.session.unknown_spend_totals();
         self.fire_turn_start_hook("chat");
         let title_event_tx = event_tx.clone();
         let result = self.run_turn_streaming_mpsc(event_tx).await;
         self.acknowledge_requested_checkpoint();
-        self.fire_turn_end_hook(&result, turn_started_at, start_message_index);
+        self.fire_turn_end_hook(
+            &result,
+            turn_started_at,
+            start_message_index,
+            start_unknown_spend,
+        );
         if result.is_ok() {
             self.refresh_session_title(Some(&title_event_tx)).await;
         }
@@ -403,11 +415,17 @@ impl Agent {
         let _ = system_reminder;
         let turn_started_at = Instant::now();
         let start_message_index = self.message_count();
+        let start_unknown_spend = self.session.unknown_spend_totals();
         self.fire_turn_start_hook("failover");
         let title_event_tx = event_tx.clone();
         let result = self.run_turn_streaming_mpsc(event_tx).await;
         self.acknowledge_requested_checkpoint();
-        self.fire_turn_end_hook(&result, turn_started_at, start_message_index);
+        self.fire_turn_end_hook(
+            &result,
+            turn_started_at,
+            start_message_index,
+            start_unknown_spend,
+        );
         if result.is_ok() {
             self.refresh_session_title(Some(&title_event_tx)).await;
         }
@@ -595,6 +613,7 @@ impl Agent {
         result: &Result<()>,
         started_at: Instant,
         start_message_index: usize,
+        start_unknown_spend: jcode_session_types::UnknownSpendTotals,
     ) {
         self.spawn_advisor_auto_review(result.is_ok(), start_message_index);
         if !crate::hooks::hook_configured("turn_end") {
@@ -629,6 +648,18 @@ impl Agent {
             if let Some(value) = usage.cache_creation_input_tokens {
                 event = event.field("CACHE_WRITE_TOKENS", value.to_string());
             }
+        }
+        let unknown = self.session.unknown_spend_totals();
+        let attempts = unknown
+            .unknown_attempts
+            .saturating_sub(start_unknown_spend.unknown_attempts);
+        if attempts > 0 {
+            let estimate = unknown
+                .unknown_input_tokens_estimate
+                .saturating_sub(start_unknown_spend.unknown_input_tokens_estimate);
+            event = event
+                .field("UNKNOWN_ATTEMPTS", attempts.to_string())
+                .field("UNKNOWN_INPUT_TOKENS_ESTIMATE", estimate.to_string());
         }
         if let Err(error) = result {
             const ERROR_LIMIT: usize = 1000;
@@ -950,11 +981,17 @@ impl Agent {
 
         let turn_started_at = Instant::now();
         let start_message_index = self.message_count();
+        let start_unknown_spend = self.session.unknown_spend_totals();
         self.fire_turn_start_hook("reload_resume");
         let title_event_tx = event_tx.clone();
         let result = self.run_turn_streaming_mpsc(event_tx).await;
         self.acknowledge_requested_checkpoint();
-        self.fire_turn_end_hook(&result, turn_started_at, start_message_index);
+        self.fire_turn_end_hook(
+            &result,
+            turn_started_at,
+            start_message_index,
+            start_unknown_spend,
+        );
         if result.is_ok() {
             self.refresh_session_title(Some(&title_event_tx)).await;
         }

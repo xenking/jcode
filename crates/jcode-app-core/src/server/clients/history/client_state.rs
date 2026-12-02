@@ -33,7 +33,7 @@ pub(crate) use crate::provider_identity::provider_oauth_email;
 use crate::provider_identity::selected_provider_oauth_email;
 
 fn optional_token_usage_totals(totals: TokenUsageTotals) -> Option<TokenUsageTotals> {
-    (totals.messages_with_token_usage > 0).then_some(totals)
+    (totals.messages_with_token_usage > 0 || totals.unknown_attempts > 0).then_some(totals)
 }
 
 fn optional_total_tokens(totals: TokenUsageTotals) -> Option<(u64, u64)> {
