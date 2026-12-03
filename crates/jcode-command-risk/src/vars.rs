@@ -154,7 +154,7 @@ impl VarEnv {
 
     /// Whether a declaration or `source` makes every variable unknown.
     pub(crate) fn untrust_variables(&mut self) {
-        self.learn(&Lookup::nothing_trusted());
+        self.learn(&Lookup::unreadable_code());
         self.pin_all();
     }
 
@@ -291,7 +291,7 @@ impl VarEnv {
             } else if let Some(template) = self.mktemp(value) {
                 taint = (!checked).then_some(Unchecked::Direct);
                 Some(vec![template])
-            } else if matches!(value, "$(pwd)" | "`pwd`") && self.facts.trusts("pwd") {
+            } else if matches!(value, "$(pwd)" | "`pwd`") && self.facts.path_program_known("pwd") {
                 self.values.get("PWD").cloned()
             } else {
                 if self.unchecked_reference(value).is_some() {
@@ -500,7 +500,7 @@ impl VarEnv {
         let words = tokenize::tokenize(body);
         let (program, args) = words.split_first()?;
         if !matches!(program.text.as_str(), "mktemp" | "/usr/bin/mktemp")
-            || !self.facts.trusts("mktemp")
+            || !self.facts.path_program_known("mktemp")
             || args
                 .iter()
                 .any(|arg| arg.literal_dollar || arg.is_operator || arg.is_redirect_target)
@@ -665,7 +665,7 @@ impl VarEnv {
         // `date` is looked up on PATH, and a definition can take it over.
         let date = self
             .facts
-            .trusts("date")
+            .path_program_known("date")
             .then(|| word_ops::date_substitution(tail))
             .flatten();
         if let Some((value, end)) = word_ops::special_parameter(tail).or(date) {

@@ -169,17 +169,6 @@ impl Plan {
         plan
     }
 
-    /// A copy of the whole-command facts, for the walk to hand to a
-    /// recogniser. It is a copy so no recogniser works on this plan's field.
-    /// Code the gate cannot read, anywhere, may define any word.
-    pub(crate) fn facts(&self) -> Lookup {
-        let mut facts = self.facts.clone();
-        if self.unreadable {
-            facts.untrust_words();
-        }
-        facts
-    }
-
     /// Whether PATH has changed by the time straight-line segment `index` runs.
     pub(crate) fn path_changed_before(&self, index: usize) -> bool {
         self.path_sites.iter().any(|site| *site < index)

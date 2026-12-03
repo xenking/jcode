@@ -56,8 +56,6 @@ mod unchecked_mktemp;
 mod vars;
 mod word_ops;
 
-use lookup::Trust;
-
 pub use gate::{GateOutcome, Justification, gate};
 pub use grammar::in_closed_grammar;
 pub use paths::{ProtectedPaths, is_catastrophic_target};
@@ -268,7 +266,6 @@ fn push_finding(findings: &mut Vec<RiskFinding>, finding: RiskFinding) {
 fn assess_segment(
     tokens: &[Token],
     ctx: &RiskContext,
-    trust: &Trust,
     simple: bool,
     findings: &mut Vec<RiskFinding>,
 ) {
@@ -302,9 +299,6 @@ fn assess_segment(
     }
     let mut wrapped_by: Option<String> = None;
     let mut chdir: Option<Option<std::path::PathBuf>> = None;
-    // `builtin` and `command` bypass functions and aliases, so the word after
-    // one is judged by the facts that can still defeat it.
-    let mut reached_by_builtin = false;
     loop {
         let Some(first) = tokens.first() else {
             // Ran off the end while unwrapping: the payload is invisible.
@@ -321,21 +315,9 @@ fn assess_segment(
             return;
         };
         let name = first.basename();
-        let trusted = if reached_by_builtin {
-            trust.trusts_builtin(&name)
-        } else {
-            trust.trusts(&name)
-        };
-        if !trusted {
-            // A definition in this command has taken the word over, so the
-            // program the gate knows is not the one this call runs.
-            findings.push(lookup::redefined(&name));
-            return;
-        }
         if !WRAPPER_COMMANDS.contains(&name.as_str()) {
             break;
         }
-        reached_by_builtin = matches!(name.as_str(), "builtin" | "command");
         // `command -v/-V` describes names, including names of wrappers. Only
         // inspect the option prefix, never options belonging to its payload.
         if name == "command"
@@ -699,7 +681,7 @@ fn assess_find(tokens: &[Token], ctx: &RiskContext, simple: bool, findings: &mut
                     let mut nested = Vec::new();
                     // `find -exec` runs its payload as a new program, so a
                     // function or alias in this command cannot reach it.
-                    assess_segment(payload, ctx, &Trust::All, simple, &mut nested);
+                    assess_segment(payload, ctx, simple, &mut nested);
                     if payload.iter().any(|t| t.text.contains("{}")) {
                         for root in roots
                             .iter()
@@ -714,7 +696,7 @@ fn assess_find(tokens: &[Token], ctx: &RiskContext, simple: bool, findings: &mut
                                     token
                                 })
                                 .collect();
-                            assess_segment(&substituted, ctx, &Trust::All, simple, &mut nested);
+                            assess_segment(&substituted, ctx, simple, &mut nested);
                         }
                     }
                     findings.extend(nested);
