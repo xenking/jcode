@@ -71,12 +71,28 @@ fn walk(command: &str, ctx: &RiskContext, findings: &mut Vec<RiskFinding>, mut s
         if defining_function && let Some(name) = texts.last() {
             functions.push((*name).to_owned());
             pending_name = Some((*name).to_owned());
+            state.env.shadow(name);
         }
         if first == Some("function")
             && let Some(name) = texts.get(1)
         {
             functions.push((*name).to_owned());
             pending_name = Some((*name).to_owned());
+            state.env.shadow(name);
+        }
+        if functions::program_word(&words) == Some("alias")
+            && words.iter().any(|word| word.text.contains('='))
+        {
+            push_finding(
+                findings,
+                RiskFinding {
+                    level: RiskLevel::Confirm,
+                    reason: "`alias` can make any later command run something else; run the \
+                             command directly instead"
+                        .into(),
+                    target: Some("alias".into()),
+                },
+            );
         }
         if pending_name.is_some()
             && !defining_function

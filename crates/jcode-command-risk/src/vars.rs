@@ -18,7 +18,7 @@
 //! splices them into a larger word: `for w in gro` used as `~/.jcode/wt/$w`
 //! means `~/.jcode/wt/gro`, not `<cwd>/gro` glued onto a prefix.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{RiskContext, Token, tokenize, word_ops};
 
@@ -69,11 +69,14 @@ pub(crate) struct VarEnv {
     lookup_changed: bool,
     unchecked: BTreeMap<String, Unchecked>,
     runtime_home: Option<Vec<String>>,
+    /// Trusted command names a function in this command has taken over.
+    shadowed: BTreeSet<String>,
 }
 
 impl VarEnv {
     pub(crate) fn join(&mut self, other: Self) {
         self.lookup_changed |= other.lookup_changed;
+        self.shadowed.extend(other.shadowed);
         for (name, taint) in other.unchecked {
             let entry = self.unchecked.entry(name).or_insert(taint);
             if taint == Unchecked::Derived {
@@ -235,7 +238,7 @@ impl VarEnv {
             } else if let Some(template) = self.mktemp(value) {
                 taint = (!checked).then_some(Unchecked::Direct);
                 Some(vec![template])
-            } else if matches!(value, "$(pwd)" | "`pwd`") {
+            } else if matches!(value, "$(pwd)" | "`pwd`") && !self.is_shadowed("pwd") {
                 self.values.get("PWD").cloned()
             } else {
                 if self.unchecked_reference(value).is_some() {
@@ -416,6 +419,7 @@ impl VarEnv {
         let words = tokenize::tokenize(body);
         let (program, args) = words.split_first()?;
         if !matches!(program.text.as_str(), "mktemp" | "/usr/bin/mktemp")
+            || self.is_shadowed("mktemp")
             || (program.text == "mktemp" && self.lookup_changed)
             || args
                 .iter()
@@ -578,9 +582,11 @@ impl VarEnv {
     }
 
     fn expansion(&self, tail: &str) -> Option<(Vec<String>, usize)> {
-        if let Some((value, end)) =
-            word_ops::special_parameter(tail).or_else(|| word_ops::date_substitution(tail))
-        {
+        // `date` is looked up on PATH and can be shadowed by a function.
+        let date = (!self.lookup_changed && !self.is_shadowed("date"))
+            .then(|| word_ops::date_substitution(tail))
+            .flatten();
+        if let Some((value, end)) = word_ops::special_parameter(tail).or(date) {
             return Some((vec![value], end));
         }
         if let Some((name, end)) = parse_var(tail) {
