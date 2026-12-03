@@ -1150,8 +1150,7 @@ pub(super) struct ActionCx<'a> {
     client_session_id: &'a str,
     client_is_processing: bool,
     stdin_responses: &'a Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<String>>>>,
-    local_jcode_peer: bool,
-    connection_client_name: Option<&'a str>,
+    stdin_attachment: Option<&'a crate::tool::interactive::Attachment>,
     friendly_name: &'a Option<String>,
     swarm_enabled: &'a mut bool,
 }
@@ -1168,8 +1167,7 @@ impl<'a> ActionCx<'a> {
         client_session_id: &'a str,
         client_is_processing: bool,
         stdin_responses: &'a Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<String>>>>,
-        local_jcode_peer: bool,
-        connection_client_name: Option<&'a str>,
+        stdin_attachment: Option<&'a crate::tool::interactive::Attachment>,
         friendly_name: &'a Option<String>,
         swarm_enabled: &'a mut bool,
     ) -> Self {
@@ -1180,8 +1178,7 @@ impl<'a> ActionCx<'a> {
             client_session_id,
             client_is_processing,
             stdin_responses,
-            local_jcode_peer,
-            connection_client_name,
+            stdin_attachment,
             friendly_name,
             swarm_enabled,
         }
@@ -1294,44 +1291,16 @@ impl<'a> ActionCx<'a> {
                 request_id,
                 response,
             } => {
-                if crate::tool::interactive::kind_of(&request_id)
-                    .is_some_and(crate::protocol::AskKind::is_owner_approval)
-                    && !(self.local_jcode_peer && self.connection_client_name == Some("jcode-tui"))
-                {
-                    send_client_event_best_effort(
-                        self.client_event_tx,
-                        ServerEvent::Error {
-                            id,
-                            message: "This client cannot answer owner approvals".into(),
-                            retry_after_secs: None,
-                        },
-                        "client_lifecycle: owner approval",
-                    );
-                    return Ok(Outcome::SkipEpilogue);
-                }
-                let input = match serde_json::to_string(&response) {
-                    Ok(input) => input,
-                    Err(error) => {
-                        if let Err(delivery_error) = self.client_event_tx.send(ServerEvent::Error {
-                            id,
-                            message: format!("Cannot encode ask response: {error}"),
-                            retry_after_secs: None,
-                        }) {
-                            crate::logging::debug(&format!(
-                                "Ask response error receiver closed: {delivery_error}"
-                            ));
-                        }
-                        return Ok(Outcome::SkipEpilogue);
-                    }
+                let result = self
+                    .stdin_attachment
+                    .filter(|attachment| attachment.session_is(self.client_session_id))
+                    .ok_or(crate::protocol::AskAnswerRejection::NotPending)
+                    .and_then(|attachment| attachment.answer(&request_id, response));
+                let event = match result {
+                    Ok(()) => ServerEvent::Done { id },
+                    Err(reason) => ServerEvent::AskAnswerRejected { id, reason },
                 };
-                handle_stdin_response(
-                    id,
-                    request_id,
-                    input,
-                    self.stdin_responses,
-                    self.client_event_tx,
-                )
-                .await;
+                let _ = self.client_event_tx.send(event);
             }
             Request::AgentTask { id, task, .. } => {
                 handle_agent_task(

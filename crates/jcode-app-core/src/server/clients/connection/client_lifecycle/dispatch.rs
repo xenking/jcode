@@ -177,8 +177,7 @@ impl ClientConnection {
                     &self.client_session_id,
                     self.client_is_processing,
                     &self.stdin_responses,
-                    self.local_jcode_peer,
-                    self.connection_client_name.as_deref(),
+                    self.stdin_attachment.as_ref(),
                     &self.friendly_name,
                     &mut self.swarm_enabled,
                 );

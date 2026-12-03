@@ -80,6 +80,7 @@ fn open_approval_prompt(app: &mut App) {
             allow_other: false,
             approval: None,
         }],
+        None,
     );
 }
 

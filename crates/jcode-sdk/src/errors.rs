@@ -143,6 +143,8 @@ impl ErrorKind {
                 jcode_harness_api::ErrorCode::UnknownSkill => "unknown_skill",
                 jcode_harness_api::ErrorCode::InvalidRequest => "invalid_request",
                 jcode_harness_api::ErrorCode::Internal => "internal",
+                jcode_harness_api::ErrorCode::AskNotPending => "ask_not_pending",
+                jcode_harness_api::ErrorCode::AskRevisionChanged => "ask_revision_changed",
                 jcode_harness_api::ErrorCode::TranscriptionNotConfigured => {
                     "transcription_not_configured"
                 }
@@ -205,9 +207,10 @@ impl From<jcode_harness_api::FrameError> for Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 pub(crate) fn classify_ask_response_error(mut error: Error) -> Error {
-    if error.kind == ErrorKind::Harness(jcode_harness_api::ErrorCode::Internal)
-        && error.message
-            == "The input request is no longer pending on this connection; your answer was not accepted"
+    if error.kind == ErrorKind::Harness(jcode_harness_api::ErrorCode::AskNotPending)
+        || (error.kind == ErrorKind::Harness(jcode_harness_api::ErrorCode::Internal)
+            && error.message
+                == "The input request is no longer pending on this connection; your answer was not accepted")
     {
         error.kind = ErrorKind::AskNotPending;
     }

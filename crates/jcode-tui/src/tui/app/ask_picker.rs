@@ -10,6 +10,7 @@ pub(crate) struct AskPickerState {
     request_id: String,
     tool_call_id: String,
     kind: AskKind,
+    revision: Option<u64>,
     pub questions: Vec<AskQuestion>,
     /// Index of the question currently shown.
     pub current: usize,
@@ -43,6 +44,7 @@ impl AskPickerState {
             request_id,
             tool_call_id,
             kind,
+            revision: None,
             questions,
             current: 0,
             cursor: 0,
@@ -53,7 +55,7 @@ impl AskPickerState {
 
     /// Whether this picker is the open question for tool call `id`.
     pub(crate) fn answers_tool_call(&self, id: &str) -> bool {
-        self.tool_call_id == id
+        self.tool_call_id == id && self.revision.is_none()
     }
 
     /// Approval prompts raised by the client itself. They must be answered at the terminal.
@@ -116,6 +118,7 @@ impl AskPickerState {
             })
             .collect();
         AskResponse {
+            revision: None,
             answers: Some(answers),
         }
     }
@@ -232,11 +235,13 @@ impl super::App {
         tool_call_id: String,
         kind: AskKind,
         questions: Vec<AskQuestion>,
+        revision: Option<u64>,
     ) {
         if questions.is_empty() {
             return;
         }
-        let picker = AskPickerState::for_tool_call(request_id, tool_call_id, kind, questions);
+        let mut picker = AskPickerState::for_tool_call(request_id, tool_call_id, kind, questions);
+        picker.revision = revision;
         self.inline_interactive_state = None;
         self.set_inline_view(picker.view());
         self.ask_picker = Some(picker);
@@ -252,8 +257,9 @@ impl super::App {
                 self.set_inline_view(view);
                 None
             }
-            AskKeyOutcome::Done(response) => {
+            AskKeyOutcome::Done(mut response) => {
                 let request_id = picker.request_id.clone();
+                response.revision = picker.revision;
                 self.dismiss_ask_picker();
                 Some((request_id, response))
             }

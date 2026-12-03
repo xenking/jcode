@@ -141,6 +141,7 @@ async fn answers_and_decline_round_trip_through_the_client() {
         (
             "ask-round-trip-answer",
             AskResponse {
+                revision: None,
                 answers: Some(vec![AskAnswer {
                     selected: vec!["B".into()],
                     ..AskAnswer::default()

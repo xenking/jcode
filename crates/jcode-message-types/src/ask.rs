@@ -157,12 +157,22 @@ pub struct AskAnswer {
 pub struct AskResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answers: Option<Vec<AskAnswer>>,
+    /// Revision of the card the person answered. Older clients omit revision zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
 }
 
 impl AskResponse {
     pub fn declined() -> Self {
-        Self { answers: None }
+        Self::default()
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AskAnswerRejection {
+    NotPending,
+    RevisionChanged,
 }
 
 /// Why an ask shown on a client stopped waiting for that client's answer. Sent to
@@ -397,6 +407,7 @@ impl AskRecord {
         Some(Self {
             questions,
             response: AskResponse {
+                revision: None,
                 answers: Some(answers),
             },
         })

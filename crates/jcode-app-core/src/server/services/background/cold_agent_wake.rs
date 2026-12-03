@@ -344,6 +344,7 @@ mod tests {
                 let questions = request.ask_questions.unwrap();
                 assert!(questions[0]["question"].as_str().unwrap().contains("80%"));
                 let response = serde_json::to_string(&AskResponse {
+                    revision: None,
                     answers: Some(vec![AskAnswer {
                         selected: vec![label.into()],
                         ..Default::default()

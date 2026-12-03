@@ -7,6 +7,7 @@ use super::{Tool, ToolContext, ToolOutput};
 use crate::protocol::{AskKind, AskQuestion, AskRecord, validate_ask_questions};
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
+use jcode_applet_types::{Document, Limits, NodeKind, View};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -25,9 +26,74 @@ pub(crate) fn output_record(name: &str, output: &ToolOutput) -> Option<Box<AskRe
         .map(Box::new)
 }
 
+#[derive(Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+enum Action {
+    #[default]
+    Ask,
+    Open,
+    Wait,
+    Update,
+    Withdraw,
+    List,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Body {
+    view: Option<View>,
+    express: Option<String>,
+}
+
+impl Body {
+    fn compile(self) -> Result<Box<View>> {
+        let view = match (self.view, self.express) {
+            (Some(view), None) => view,
+            (None, Some(source)) => {
+                jcode_applet_types::compile_express(&source).map_err(|e| anyhow!(e))?
+            }
+            _ => anyhow::bail!("ask body requires exactly one of view or express"),
+        };
+        let document = Document {
+            revision: 0,
+            title: String::new(),
+            view,
+            state: json!({}),
+            assets: vec![],
+        };
+        let mut manifest = jcode_applet_types::agent::manifest();
+        manifest.capabilities.clear();
+        jcode_applet_types::validate_document(&document, &manifest, &Limits::default())?;
+        fn presentation_only(node: &View) -> bool {
+            node.actions().is_empty()
+                && !matches!(
+                    node.kind,
+                    NodeKind::Input { .. }
+                        | NodeKind::Toggle { .. }
+                        | NodeKind::Select { .. }
+                        | NodeKind::Tabs { .. }
+                        | NodeKind::Html { .. }
+                )
+                && node.children().into_iter().all(presentation_only)
+        }
+        anyhow::ensure!(
+            presentation_only(&document.view),
+            "ask body is read-only; put choices in questions"
+        );
+        Ok(Box::new(document.view))
+    }
+}
+
 #[derive(Deserialize)]
 struct Input {
-    questions: Vec<AskQuestion>,
+    #[serde(default)]
+    action: Action,
+    questions: Option<Vec<AskQuestion>>,
+    body: Option<Body>,
+    #[serde(default)]
+    clear_body: bool,
+    request_id: Option<String>,
+    reason: Option<String>,
 }
 
 #[async_trait]
@@ -46,7 +112,10 @@ impl Tool for AskTool {
          can look up. Batch pending decisions into one call and label your recommended option \
          \"(Recommended)\". The user may skip questions; do not treat a skip as a selection. \
          A swarm worker's question is shown to the user attached to its spawner or the swarm root; \
-         it waits, however long that takes, and is never answered for the user."
+         it waits, however long that takes, and is never answered for the user. Use action=open to \
+         show the card and continue work; retain its request_id and use wait to read the answer. \
+         Use update to replace questions or the native body, withdraw with a user-visible reason, \
+         or list to find your pending cards. Approval identity and choices cannot be edited."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -54,6 +123,18 @@ impl Tool for AskTool {
             "type": "object",
             "additionalProperties": false,
             "properties": {
+                "action": {"enum": ["ask", "open", "wait", "update", "withdraw", "list"], "default": "ask"},
+                "request_id": {"type": "string"},
+                "reason": {"type": "string", "description": "User-visible reason for withdrawal."},
+                "clear_body": {"type": "boolean", "description": "Remove the native layout on update."},
+                "body": {
+                    "type": "object", "additionalProperties": false,
+                    "description": "Optional read-only native layout. Put answers in questions, not body controls.",
+                    "properties": {
+                        "express": {"type": "string", "description": "Native Express, e.g. root = Markdown(\"## Context\")"},
+                        "view": {"type": "object", "description": "Applet node tree: text, markdown, code, stack, grid, table, progress and other read-only nodes. Same shape as applet view."}
+                    }
+                },
                 "questions": {
                     "type": "array", "minItems": 1, "maxItems": 4,
                     "items": {
@@ -81,66 +162,144 @@ impl Tool for AskTool {
                     }
                 },
                 "intent": super::intent_schema_property()
-            },
-            "required": ["questions"]
+            }
         })
     }
 
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
         let input: Input = serde_json::from_value(input)?;
-        validate_ask_questions(&input.questions).map_err(|e| anyhow!(e))?;
-        let response = super::interactive::ask(super::interactive::AskRequest {
+        if let Some(questions) = &input.questions {
+            validate_ask_questions(questions).map_err(|e| anyhow!(e))?;
+            anyhow::ensure!(
+                questions.iter().all(|q| q.approval.is_none()),
+                "ask questions cannot carry a tool approval"
+            );
+        }
+        let require_id = || {
+            input
+                .request_id
+                .as_deref()
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| anyhow!("request_id is required"))
+        };
+        let body = input.body.map(Body::compile).transpose()?;
+        match input.action {
+            Action::Wait => {
+                return Ok(answered_output(
+                    super::interactive::wait(
+                        &ctx.session_id,
+                        &ctx.tool_call_id,
+                        require_id()?.to_owned(),
+                    )
+                    .await?,
+                ));
+            }
+            Action::Withdraw => {
+                let reason = input.reason.as_deref().map(str::trim).unwrap_or_default();
+                anyhow::ensure!(
+                    !reason.is_empty() && reason.len() <= 1000,
+                    "withdraw needs a reason of 1 to 1000 bytes"
+                );
+                super::interactive::withdraw_ask(
+                    &ctx.session_id,
+                    require_id()?,
+                    reason.to_owned(),
+                )?;
+                return Ok(ToolOutput::new("Ask withdrawn."));
+            }
+            Action::Update => {
+                anyhow::ensure!(
+                    !input.clear_body || body.is_none(),
+                    "use body or clear_body, not both"
+                );
+                anyhow::ensure!(
+                    input.questions.is_some() || body.is_some() || input.clear_body,
+                    "update needs questions, body, or clear_body"
+                );
+                let id = require_id()?;
+                let body = if input.clear_body {
+                    Some(None)
+                } else {
+                    body.map(Some)
+                };
+                let revision =
+                    super::interactive::update(&ctx.session_id, id, input.questions, body)?;
+                return Ok(ToolOutput::new(
+                    json!({"request_id":id,"revision":revision}).to_string(),
+                ));
+            }
+            Action::List => {
+                let asks = super::interactive::owned_pending(&ctx.session_id).into_iter()
+                    .map(|(id, kind, revision)| json!({"request_id": id, "kind": kind, "revision": revision})).collect::<Vec<_>>();
+                return Ok(ToolOutput::new(json!({"pending":asks}).to_string()));
+            }
+            Action::Ask | Action::Open => {}
+        }
+        let request = super::interactive::AskRequest {
             requester: ctx.session_id.clone(),
             call: ctx.tool_call_id.clone(),
-            questions: input.questions.clone(),
+            questions: input
+                .questions
+                .ok_or_else(|| anyhow!("questions are required"))?,
             kind: AskKind::Question,
             chain: None,
             direct: ctx.stdin_request_tx.clone(),
             attach_wait: None,
             parks_turn: true,
-        })
-        .await
-        .map_err(|error| anyhow!(error))?;
-        let record = AskRecord::new(input.questions, response.clone());
-        let declined = record.declined();
-        let mut output =
-            ToolOutput::new(record.model_text()).with_metadata(json!({ METADATA_KEY: record }));
-        if let Some(answers) = response.answers {
-            for (question_index, answer) in answers.into_iter().enumerate() {
-                for (index, (media_type, data)) in answer.other_images.into_iter().enumerate() {
+        };
+        if input.action == Action::Open {
+            let request_id = super::interactive::open(request, body).await?;
+            return Ok(ToolOutput::new(
+                json!({"request_id":request_id,"revision":0}).to_string(),
+            ));
+        }
+        Ok(answered_output(
+            super::interactive::ask_with_body(request, body).await?,
+        ))
+    }
+}
+
+fn answered_output(ask: super::interactive::AnsweredAsk) -> ToolOutput {
+    let response = ask.response;
+    let record = AskRecord::new(ask.questions, response.clone());
+    let declined = record.declined();
+    let mut output =
+        ToolOutput::new(record.model_text()).with_metadata(json!({ METADATA_KEY: record }));
+    if let Some(answers) = response.answers {
+        for (question_index, answer) in answers.into_iter().enumerate() {
+            for (index, (media_type, data)) in answer.other_images.into_iter().enumerate() {
+                output = output.with_labeled_image(
+                    media_type,
+                    data,
+                    format!(
+                        "Question {} free answer, image {}",
+                        question_index + 1,
+                        index + 1
+                    ),
+                );
+            }
+            for (option, images) in answer.comment_images {
+                for (index, (media_type, data)) in images.into_iter().enumerate() {
                     output = output.with_labeled_image(
                         media_type,
                         data,
                         format!(
-                            "Question {} free answer, image {}",
+                            "Question {} option {:?} comment, image {}",
                             question_index + 1,
+                            option,
                             index + 1
                         ),
                     );
                 }
-                for (option, images) in answer.comment_images {
-                    for (index, (media_type, data)) in images.into_iter().enumerate() {
-                        output = output.with_labeled_image(
-                            media_type,
-                            data,
-                            format!(
-                                "Question {} option {:?} comment, image {}",
-                                question_index + 1,
-                                option,
-                                index + 1
-                            ),
-                        );
-                    }
-                }
             }
         }
-        output.title = Some(if declined {
-            "User declined".into()
-        } else {
-            "User answered".into()
-        });
-        Ok(output)
     }
+    output.title = Some(if declined {
+        "User declined".into()
+    } else {
+        "User answered".into()
+    });
+    output
 }
 
 #[cfg(test)]

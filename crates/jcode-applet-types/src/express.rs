@@ -11,6 +11,7 @@
 //!   carries `recipient`. Action names are dot-separated ASCII identifiers and
 //!   cannot start with `host.`.
 //! - `TaskTable(title)`: read-only native table bound to this session's tasks.
+//! - `Markdown(text)`: read-only formatted text.
 //!
 //! All arguments above are JSON strings. Input state is sent by the host along
 //! with actions; the note is not copied into action arguments.
@@ -46,6 +47,11 @@ catalog! {
     ReviewChange(title, body, change_id) => review;
     GreetingButton(label, event, recipient) => greeting;
     TaskTable(title) => tasks;
+    Markdown(text) => markdown;
+}
+
+fn markdown([text]: [String; 1]) -> Result<View, String> {
+    Ok(Node::new(NodeKind::Markdown { text }).keyed("root"))
 }
 
 fn tasks([title]: [String; 1]) -> Result<View, String> {

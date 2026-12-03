@@ -61,7 +61,6 @@ pub(super) struct ClientConnection {
     pub(super) stdin_responses: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<String>>>>,
     pub(super) bus_rx: tokio::sync::broadcast::Receiver<BusEvent>,
     pub(super) stdin_req_tx: mpsc::UnboundedSender<crate::tool::StdinInputRequest>,
-    pub(super) ask_closed_tx: mpsc::UnboundedSender<crate::tool::interactive::AskClosedNotice>,
     pub(super) stdin_forwarder: tokio::task::JoinHandle<()>,
     pub(super) client_subscribed: bool,
     pub(super) stdin_attachment: Option<crate::tool::interactive::Attachment>,
@@ -324,10 +323,6 @@ impl ClientConnection {
         // Set up stdin request forwarding: tools send StdinInputRequest, we forward to TUI
         let (stdin_req_tx, mut stdin_req_rx) =
             tokio::sync::mpsc::unbounded_channel::<crate::tool::StdinInputRequest>();
-        // Asks shown here that closed elsewhere (answered on another client, or
-        // their call stopped), so the card does not stay answerable.
-        let (ask_closed_tx, mut ask_closed_rx) =
-            tokio::sync::mpsc::unbounded_channel::<crate::tool::interactive::AskClosedNotice>();
         {
             let mut agent_guard = agent.lock().await;
             agent_guard.set_stdin_request_tx(stdin_req_tx.clone());
@@ -337,32 +332,7 @@ impl ClientConnection {
             let stdin_responses = stdin_responses.clone();
             let tool_call_id = String::new();
             tokio::spawn(async move {
-                loop {
-                    // Requests first: a card is queued before its own closure.
-                    let req = tokio::select! {
-                        biased;
-                        req = stdin_req_rx.recv() => match req {
-                            Some(req) => req,
-                            None => break,
-                        },
-                        Some(notice) = ask_closed_rx.recv() => {
-                            // The same ask id may have been asked again since; then
-                            // its card here is current, not closed.
-                            if crate::tool::interactive::kind_of(&notice.request_id).is_some() {
-                                continue;
-                            }
-                            stdin_responses.lock().await.remove(&notice.request_id);
-                            send_client_event_best_effort(
-                                &client_event_tx,
-                                ServerEvent::AskClosed {
-                                    request_id: notice.request_id,
-                                    closure: notice.closure,
-                                },
-                                "client_lifecycle: AskClosed",
-                            );
-                            continue;
-                        }
-                    };
+                while let Some(req) = stdin_req_rx.recv().await {
                     let request_id = req.request_id.clone();
                     {
                         let mut responses = stdin_responses.lock().await;
@@ -381,6 +351,8 @@ impl ClientConnection {
                                         questions,
                                         tool_call_id: req.prompt,
                                         kind,
+                                        revision: None,
+                                        body: None,
                                     },
                                     "client_lifecycle: AskUserRequest",
                                 );
@@ -464,7 +436,6 @@ impl ClientConnection {
             stdin_responses,
             bus_rx,
             stdin_req_tx,
-            ask_closed_tx,
             stdin_forwarder,
             client_subscribed,
             stdin_attachment,

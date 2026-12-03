@@ -414,17 +414,23 @@ impl BridgeState {
                         .cloned()
                         .map(serde_json::from_value)
                         .transpose()?;
-                    Ok((questions, kind.unwrap_or_default()))
+                    let revision = serde_json::from_value(event["revision"].clone())?;
+                    let body = serde_json::from_value(event["body"].clone())?;
+                    Ok((questions, kind.unwrap_or_default(), revision, body))
                 }) {
-                    Ok((questions, kind)) => vec![ServerFrame::event(ApiEvent::AskRequest {
-                        // The daemon can replay a pending ask before the correlated
-                        // state reply establishes this new connection's identity.
-                        session_id: self.event_session_id(),
-                        request_id: event["request_id"].as_str().unwrap_or("").to_string(),
-                        tool_call_id: event["tool_call_id"].as_str().unwrap_or("").to_string(),
-                        questions,
-                        kind,
-                    })],
+                    Ok((questions, kind, revision, body)) => {
+                        vec![ServerFrame::event(ApiEvent::AskRequest {
+                            // The daemon can replay a pending ask before the correlated
+                            // state reply establishes this new connection's identity.
+                            session_id: self.event_session_id(),
+                            request_id: event["request_id"].as_str().unwrap_or("").to_string(),
+                            tool_call_id: event["tool_call_id"].as_str().unwrap_or("").to_string(),
+                            questions,
+                            kind,
+                            revision,
+                            body,
+                        })]
+                    }
                     Err(error) => Self::invalid_daemon_event(
                         None,
                         format!("invalid daemon ask questions: {error}"),
@@ -441,6 +447,33 @@ impl BridgeState {
                     Self::invalid_daemon_event(None, format!("invalid daemon ask closure: {error}"))
                 }
             },
+            "ask_answer_rejected" => {
+                let id = event["id"].as_u64().unwrap_or(0);
+                let Some(api_id) = self.take_simple(id, SimpleKind::OkOnDone) else {
+                    return vec![];
+                };
+                let (code, message) = match event["reason"].as_str() {
+                    Some("not_pending") => (
+                        ErrorCode::AskNotPending,
+                        "This card is no longer pending; your answer was not accepted",
+                    ),
+                    Some("revision_changed") => (
+                        ErrorCode::AskRevisionChanged,
+                        "This card changed; review its new contents before answering",
+                    ),
+                    _ => (
+                        ErrorCode::Internal,
+                        "The daemon returned an unknown ask rejection",
+                    ),
+                };
+                vec![ServerFrame::reply(
+                    api_id,
+                    ApiEvent::Error {
+                        code,
+                        message: message.to_owned(),
+                    },
+                )]
+            }
             "tool_start" => vec![ServerFrame::event(ApiEvent::ToolStart {
                 session_id: session(self),
                 call_id: event["id"].as_str().unwrap_or("").to_string(),

@@ -31,8 +31,8 @@ pub use rewind::{RewindAnchor, RewindMessageKey};
 mod title;
 pub use jcode_message_types::ask::{
     ASK_DECLINED_MESSAGE, ASK_MAX_OPTIONS, ASK_MAX_QUESTIONS, ASK_MIN_OPTIONS, ASK_TOOL_NAME,
-    ApprovalChoice, AskAnswer, AskClosure, AskKind, AskOption, AskQuestion, AskRecord, AskResponse,
-    ToolApproval, is_ask_tool, validate_ask_questions,
+    ApprovalChoice, AskAnswer, AskAnswerRejection, AskClosure, AskKind, AskOption, AskQuestion,
+    AskRecord, AskResponse, ToolApproval, is_ask_tool, validate_ask_questions,
 };
 pub use memory::{memory_injection_content, memory_injection_label};
 mod transcription;

@@ -167,6 +167,15 @@ Both return the effective budget. Live `token_usage` events also carry an option
 `effective_budget` from the daemon, allowing clients to render a context meter
 without treating the model's full window as the active compaction budget.
 
+## Live ask cards
+
+A daemon advertising `ask_live_cards` sends `ask_request` snapshots with a
+`revision` and optional native applet `body`. Upsert by `request_id`. Show
+only the latest snapshot and include its `revision` in `ask_response.response`,
+including when declining. `ask_revision_changed` leaves the card pending.
+`ask_not_pending` means the answer cannot be retried. `ask_closed` still removes
+the card and carries the message for the user. Reattach replays the current snapshot.
+
 ## Account routing
 
 A daemon that advertises the `routing_v1` capability (harness API minor 24) carries

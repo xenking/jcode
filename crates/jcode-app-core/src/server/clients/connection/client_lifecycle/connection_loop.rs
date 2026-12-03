@@ -1185,17 +1185,15 @@ impl ClientConnection {
                     .as_ref()
                     .is_none_or(|route| !route.session_is(&self.client_session_id));
                 if newly_attached {
-                    let attachment = crate::tool::interactive::attach_client(
+                    let attachment = crate::tool::interactive::attach_connection(
                         &self.client_session_id,
                         self.stdin_req_tx.clone(),
                         self.local_jcode_peer
                             && self.connection_client_name.as_deref() == Some("jcode-tui"),
-                    );
-                    attachment.announce_closures(
                         crate::tool::interactive::client_label(
                             self.connection_client_name.as_deref(),
                         ),
-                        self.ask_closed_tx.clone(),
+                        Some(self.client_event_tx.clone()),
                     );
                     self.stdin_attachment = Some(attachment);
                 }

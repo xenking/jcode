@@ -186,6 +186,7 @@ async fn nothing_the_coordinator_can_send_answers_a_workers_card() {
     );
     // Only the client's structured answer resolves it.
     let reply = AskResponse {
+        revision: None,
         answers: Some(vec![AskAnswer {
             selected: vec![ALLOW.into()],
             ..AskAnswer::default()

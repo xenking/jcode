@@ -679,11 +679,14 @@ fn test_ask_user_request_and_response_roundtrip() -> Result<()> {
         allow_other: true,
         approval: None,
     }];
+    let body = jcode_applet_types::compile_express(r#"root = Markdown("Details")"#).unwrap();
     let event = ServerEvent::AskUserRequest {
         request_id: "ask-1".to_string(),
         questions: questions.clone(),
         tool_call_id: "call_1".to_string(),
         kind: AskKind::PremiumSpawn,
+        revision: Some(4),
+        body: Some(Box::new(body.clone())),
     };
     let json = encode_event(&event);
     assert!(json.contains("\"type\":\"ask_user_request\""));
@@ -693,14 +696,17 @@ fn test_ask_user_request_and_response_roundtrip() -> Result<()> {
     )?;
     assert!(matches!(old, ServerEvent::AskUserRequest { kind: AskKind::Question, .. }));
     let decoded: ServerEvent = serde_json::from_str(json.trim())?;
-    let ServerEvent::AskUserRequest { request_id, questions: q, kind, .. } = decoded else {
+    let ServerEvent::AskUserRequest { request_id, questions: q, kind, revision, body: rendered, .. } = decoded else {
         return Err(anyhow!("expected AskUserRequest"));
     };
     assert_eq!(request_id, "ask-1");
     assert_eq!(kind, AskKind::PremiumSpawn);
     assert_eq!(q, questions);
+    assert_eq!(revision, Some(4));
+    assert_eq!(rendered.as_deref(), Some(&body));
 
     let response = AskResponse {
+        revision: Some(4),
         answers: Some(vec![AskAnswer {
             selected: vec!["SQLite".to_string()],
             other: Some("libsql".to_string()),

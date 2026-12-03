@@ -675,7 +675,7 @@ pub enum ApiEvent {
         image_ordinals: Vec<usize>,
     },
 
-    /// The `ask` tool is blocked on the user answering these questions.
+    /// Current snapshot of the ask. A higher revision replaces the prior card.
     /// Reply with `AskResponse`: omitted `answers` declines; an empty entry
     /// in the positional answer list skips that question.
     AskRequest {
@@ -689,6 +689,10 @@ pub enum ApiEvent {
             skip_serializing_if = "jcode_session_types::AskKind::is_question"
         )]
         kind: jcode_session_types::AskKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<Box<jcode_applet_types::View>>,
     },
 
     /// An `AskRequest` this connection was shown no longer takes an answer:
@@ -967,6 +971,10 @@ pub enum ErrorCode {
     UnknownSkill,
     InvalidRequest,
     Internal,
+    /// The connection no longer has a pending ask with this ID.
+    AskNotPending,
+    /// The submitted answer was for an older revision. The ask remains pending.
+    AskRevisionChanged,
     /// `TranscribeAudio`: the selected dictation backend has no key or account
     /// on this machine, or cannot take uploaded audio at all.
     TranscriptionNotConfigured,

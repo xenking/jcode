@@ -222,6 +222,8 @@ export type ErrorCode =
   | "unknown_skill"
   | "invalid_request"
   | "internal"
+  | "ask_not_pending"
+  | "ask_revision_changed"
   | "transcription_not_configured"
   | "transcription_unavailable"
   | "transcription_timeout"
@@ -1027,6 +1029,10 @@ export type ApiEvent =
       request_id: string;
       tool_call_id: string;
       questions: AskQuestion[];
+      /** Replace the card for the same request ID when this increases. */
+      revision?: number;
+      /** Read-only native applet node. */
+      body?: { type: string; [key: string]: unknown };
       /** Who may answer; omitted means a plain question. */
       kind?: "mcp_approval" | "worker_mcp_approval" | "premium_spawn" | "cold_wake";
     }
@@ -1398,6 +1404,8 @@ export interface AskAnswer {
 
 /** `answers` absent means the user declined. */
 export interface AskResponse {
+  /** Revision shown on the card, if supplied by the daemon. */
+  revision?: number;
   answers?: AskAnswer[];
 }
 

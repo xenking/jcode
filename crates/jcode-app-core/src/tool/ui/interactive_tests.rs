@@ -74,6 +74,7 @@ async fn quiet(rx: &mut mpsc::UnboundedReceiver<StdinInputRequest>) {
 
 fn pick(label: &str) -> String {
     serde_json::to_string(&AskResponse {
+        revision: None,
         answers: Some(vec![AskAnswer {
             selected: vec![label.into()],
             ..AskAnswer::default()
@@ -285,6 +286,99 @@ fn clients_are_named_by_where_they_run() {
     );
     assert_eq!(client_label(Some("jcode-tui")), "the terminal");
     assert_eq!(client_label(None), "another client");
+}
+
+#[tokio::test]
+async fn live_ask_approval_keeps_authority_and_withdraws_on_every_connection() {
+    let session = "live-approval-owner";
+    let (legacy_tx, _legacy_rx) = mpsc::unbounded_channel();
+    let (event_tx, mut events) = mpsc::unbounded_channel();
+    let first = attach_connection(session, legacy_tx, false, "Desktop".into(), Some(event_tx));
+    let mut prompt = question("Run this command?");
+    let approval = crate::protocol::ToolApproval {
+        server: "fixture".into(),
+        tool: "write".into(),
+        arguments: serde_json::json!({"path":"test.txt"}),
+        worker: None,
+        choices: vec![
+            crate::protocol::ApprovalChoice::Deny,
+            crate::protocol::ApprovalChoice::AllowOnce,
+        ],
+    };
+    prompt.approval = Some(approval.clone());
+    let waiter = spawn_ask(AskRequest {
+        kind: AskKind::McpApproval,
+        questions: vec![prompt],
+        ..request(session, "live-approval")
+    });
+    let ServerEvent::AskUserRequest {
+        request_id,
+        revision: Some(0),
+        ..
+    } = tokio::time::timeout(Duration::from_secs(2), events.recv())
+        .await
+        .unwrap()
+        .unwrap()
+    else {
+        panic!("initial revision")
+    };
+    assert!(update("other-session", &request_id, None, Some(None)).is_err());
+    assert!(withdraw_ask("other-session", &request_id, "Wrong owner".into()).is_err());
+    assert!(
+        update(
+            session,
+            &request_id,
+            Some(vec![question("Different call?")]),
+            None
+        )
+        .is_err()
+    );
+    let body =
+        jcode_applet_types::compile_express(r#"root = Markdown("Additional context")"#).unwrap();
+    assert_eq!(
+        update(
+            session,
+            &request_id,
+            None,
+            Some(Some(Box::new(body.clone())))
+        )
+        .unwrap(),
+        1
+    );
+    assert!(
+        matches!(events.try_recv(), Ok(ServerEvent::AskUserRequest { revision: Some(1), questions, body: Some(view), .. }) if questions[0].approval.as_ref() == Some(&approval) && *view == body)
+    );
+
+    let (legacy_tx, _late_legacy_rx) = mpsc::unbounded_channel();
+    let (event_tx, mut late_events) = mpsc::unbounded_channel();
+    let late = attach_connection(session, legacy_tx, false, "Paired".into(), Some(event_tx));
+    assert!(
+        matches!(late_events.try_recv(), Ok(ServerEvent::AskUserRequest { revision: Some(1), body: Some(view), .. }) if *view == body)
+    );
+    assert_eq!(
+        first.answer(&request_id, AskResponse::default()),
+        Err(AskAnswerRejection::RevisionChanged)
+    );
+    let reason = "The write is no longer needed.";
+    withdraw_ask(session, &request_id, reason.into()).unwrap();
+    for queue in [&mut events, &mut late_events] {
+        assert!(
+            matches!(queue.try_recv(), Ok(ServerEvent::AskClosed { closure: AskClosure::Withdrawn { reason: text }, .. }) if text == reason)
+        );
+    }
+    assert_eq!(
+        late.answer(
+            &request_id,
+            AskResponse {
+                revision: Some(1),
+                ..AskResponse::default()
+            }
+        ),
+        Err(AskAnswerRejection::NotPending)
+    );
+    assert!(
+        matches!(waiter.await.unwrap(), Err(AskFailure::WithdrawnWithReason(text)) if text == reason)
+    );
 }
 
 #[tokio::test]

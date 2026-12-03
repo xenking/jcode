@@ -20,7 +20,10 @@
 //! persisted interrupted call is replayed through [`ask`] again.
 
 use super::StdinInputRequest;
-use crate::protocol::{AskClosure, AskKind, AskQuestion, AskResponse};
+use crate::protocol::{
+    AskAnswerRejection, AskClosure, AskKind, AskQuestion, AskResponse, ServerEvent,
+};
+use jcode_applet_types::View;
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,13 +36,14 @@ use tokio_util::sync::CancellationToken;
 type ClientTx = UnboundedSender<StdinInputRequest>;
 
 /// Tells a client that an ask it was shown no longer takes its answer.
+#[cfg(test)]
 #[derive(Debug)]
 pub(crate) struct AskClosedNotice {
     pub(crate) request_id: String,
     pub(crate) closure: AskClosure,
 }
 
-type NoticeTx = UnboundedSender<AskClosedNotice>;
+type EventTx = UnboundedSender<ServerEvent>;
 
 /// What the swarm knows about a session that runs without a client.
 #[derive(Default)]
@@ -69,6 +73,7 @@ pub(crate) fn worker_name(session_id: &str, label: Option<&str>) -> String {
 struct State {
     /// Pending asks by ask id.
     pending: HashMap<String, Pending>,
+    deferred: HashMap<String, Deferred>,
     /// Attached clients by session id.
     clients: HashMap<String, Vec<Client>>,
     /// Sessions that run without a client of their own and how to find their
@@ -92,7 +97,9 @@ struct Client {
     who: String,
     /// Where to say that an ask shown here closed; `None` for clients that
     /// cannot show it.
-    notices: Option<NoticeTx>,
+    events: Option<EventTx>,
+    #[cfg(test)]
+    notices: Option<UnboundedSender<AskClosedNotice>>,
 }
 
 impl Client {
@@ -116,6 +123,8 @@ struct Pending {
     /// What the card calls the requester when it is shown away from it.
     worker: String,
     questions: Vec<AskQuestion>,
+    revision: u64,
+    body: Option<Box<View>>,
     kind: AskKind,
     /// The requester's own channel when it has no registered client.
     direct: Option<ClientTx>,
@@ -123,7 +132,7 @@ struct Pending {
     presented_to: Option<String>,
     /// The registered clients the card was sent to, told when it closes.
     shown_on: Vec<u64>,
-    answer: Option<oneshot::Sender<String>>,
+    answer: oneshot::Sender<Result<AnsweredAsk, AskFailure>>,
     closed: CancellationToken,
 }
 
@@ -141,6 +150,27 @@ impl Pending {
             format!("The {stopped} that asked this question stopped before anyone answered.")
         };
         AskClosure::Withdrawn { reason }
+    }
+
+    fn questions_for(&self, session: &str) -> Vec<AskQuestion> {
+        let mut questions = self.questions.clone();
+        if session != self.requester && self.kind.is_question() {
+            for question in &mut questions {
+                question.question = format!("Worker \"{}\": {}", self.worker, question.question);
+            }
+        }
+        questions
+    }
+
+    fn snapshot(&self, session: &str) -> ServerEvent {
+        ServerEvent::AskUserRequest {
+            request_id: self.request_id.clone(),
+            questions: self.questions_for(session),
+            tool_call_id: self.call.clone(),
+            kind: self.kind,
+            revision: Some(self.revision),
+            body: self.body.clone(),
+        }
     }
 }
 
@@ -185,8 +215,17 @@ fn client_by_id(state: &State, id: u64) -> Option<&Client> {
 /// that it no longer takes an answer.
 fn announce_closed(state: &State, pending: &Pending, closure: &AskClosure, except: Option<u64>) {
     for id in pending.shown_on.iter().filter(|id| Some(**id) != except) {
-        if let Some(notices) = client_by_id(state, *id).and_then(|client| client.notices.as_ref()) {
-            // A client that is going away needs no notice.
+        let Some(client) = client_by_id(state, *id) else {
+            continue;
+        };
+        if let Some(events) = &client.events {
+            let _ = events.send(ServerEvent::AskClosed {
+                request_id: pending.request_id.clone(),
+                closure: closure.clone(),
+            });
+        }
+        #[cfg(test)]
+        if let Some(notices) = &client.notices {
             let _ = notices.send(AskClosedNotice {
                 request_id: pending.request_id.clone(),
                 closure: closure.clone(),
@@ -200,7 +239,14 @@ fn show(state: &mut State, request_id: &str, session: &str, target: &Target) -> 
     let Some(pending) = state.pending.get(request_id) else {
         return false;
     };
-    let shown = dispatch(pending, session, target);
+    let shown = match target
+        .0
+        .and_then(|id| client_by_id(state, id))
+        .and_then(|client| client.events.as_ref())
+    {
+        Some(events) => events.send(pending.snapshot(session)).is_ok(),
+        None => dispatch(pending, session, target),
+    };
     if shown
         && let Some(id) = target.0
         && let Some(pending) = state.pending.get_mut(request_id)
@@ -222,13 +268,7 @@ enum Answerer {
 
 /// Send the card to one client and route its reply back to the entry.
 fn dispatch(pending: &Pending, session: &str, (client, target): &Target) -> bool {
-    let mut questions = pending.questions.clone();
-    if session != pending.requester && pending.kind == AskKind::Question {
-        for question in &mut questions {
-            question.question = format!("Worker \"{}\": {}", pending.worker, question.question);
-        }
-    }
-    let questions = match serde_json::to_value(&questions) {
+    let questions = match serde_json::to_value(pending.questions_for(session)) {
         Ok(questions) => questions,
         Err(error) => {
             crate::logging::error(&format!(
@@ -300,47 +340,55 @@ fn by_generation(state: &State, filter: impl Fn(&Pending) -> bool) -> Vec<String
 /// generation (the ask was asked again) is ignored. Every other client the
 /// card was shown on is told who answered it.
 fn resolve(request_id: &str, generation: u64, raw: String, answerer: Answerer) {
-    let pending = {
-        let mut state = state();
-        if state
-            .pending
-            .get(request_id)
-            .is_none_or(|pending| pending.generation != generation)
-        {
-            return;
-        }
-        let pending = state.pending.remove(request_id);
-        if let Some(pending) = &pending {
-            let (by, except) = match answerer {
-                Answerer::Client(id) => (
-                    id.and_then(|id| client_by_id(&state, id))
-                        .map_or_else(|| "another client".to_owned(), |client| client.who.clone()),
-                    id,
-                ),
-                Answerer::Text => ("a message typed in the chat".to_owned(), None),
-            };
-            announce_closed(&state, pending, &AskClosure::Answered { by }, except);
-        }
-        pending
-    };
-    if let Some(mut pending) = pending {
-        pending.closed.cancel();
-        if let Some(answer) = pending.answer.take()
-            && answer.send(raw).is_err()
-        {
-            crate::logging::debug("Ask answer arrived after its waiting tool was cancelled");
-        }
+    let mut state = state();
+    if state.pending.get(request_id).is_none_or(|pending| {
+        pending.generation != generation
+            || (pending.revision != 0 && !matches!(answerer, Answerer::Text))
+    }) {
+        return;
     }
+    let response =
+        serde_json::from_str(&raw).map_err(|error| AskFailure::Invalid(error.to_string()));
+    finish_answer(&mut state, request_id, response, answerer);
+}
+
+fn finish_answer(
+    state: &mut State,
+    request_id: &str,
+    response: Result<AskResponse, AskFailure>,
+    answerer: Answerer,
+) {
+    let Some(pending) = state.pending.remove(request_id) else {
+        return;
+    };
+    let (by, except) = match answerer {
+        Answerer::Client(id) => (
+            id.and_then(|id| client_by_id(state, id))
+                .map_or_else(|| "another client".to_owned(), |client| client.who.clone()),
+            id,
+        ),
+        Answerer::Text => ("a message typed in the chat".to_owned(), None),
+    };
+    announce_closed(state, &pending, &AskClosure::Answered { by }, except);
+    pending.closed.cancel();
+    let _ = pending.answer.send(response.map(|response| AnsweredAsk {
+        questions: pending.questions,
+        response,
+    }));
 }
 
 /// Removes the entry when the waiting call is dropped (cancelled turn, reload).
 struct Entry {
     request_id: String,
     generation: u64,
+    withdraw_on_drop: bool,
 }
 
 impl Drop for Entry {
     fn drop(&mut self) {
+        if !self.withdraw_on_drop {
+            return;
+        }
         let mut state = state();
         if state
             .pending
@@ -380,6 +428,7 @@ pub(crate) enum AskFailure {
     NoClient,
     /// The entry was withdrawn: the asker stopped or the ask was asked again.
     Withdrawn,
+    WithdrawnWithReason(String),
     /// A client replied with something that is not an `AskResponse`.
     Invalid(String),
 }
@@ -389,6 +438,7 @@ impl std::fmt::Display for AskFailure {
         match self {
             Self::NoClient => f.write_str("no interactive client is attached"),
             Self::Withdrawn => f.write_str("ask was withdrawn before it was answered"),
+            Self::WithdrawnWithReason(reason) => write!(f, "ask was withdrawn: {reason}"),
             Self::Invalid(error) => write!(f, "invalid interactive ask response: {error}"),
         }
     }
@@ -398,6 +448,56 @@ impl std::error::Error for AskFailure {}
 
 /// Ask a person and wait for their answer.
 pub(crate) async fn ask(request: AskRequest) -> Result<AskResponse, AskFailure> {
+    Ok(ask_with_body(request, None).await?.response)
+}
+
+pub(super) struct AnsweredAsk {
+    pub questions: Vec<AskQuestion>,
+    pub response: AskResponse,
+}
+
+type AnswerRx = oneshot::Receiver<Result<AnsweredAsk, AskFailure>>;
+
+struct Deferred {
+    requester: String,
+    generation: u64,
+    answer: AnswerRx,
+}
+
+pub(super) async fn ask_with_body(
+    request: AskRequest,
+    body: Option<Box<View>>,
+) -> Result<AnsweredAsk, AskFailure> {
+    let (requester, call, attach_wait, parks_turn) = (
+        request.requester.clone(),
+        request.call.clone(),
+        request.attach_wait,
+        request.parks_turn,
+    );
+    let (entry, answer_rx) = register(request, body, false).await?;
+    wait_for_answer(
+        entry,
+        answer_rx.expect("blocking ask has a receiver"),
+        &requester,
+        &call,
+        attach_wait,
+        parks_turn,
+    )
+    .await
+}
+
+pub(super) async fn open(
+    request: AskRequest,
+    body: Option<Box<View>>,
+) -> Result<String, AskFailure> {
+    Ok(register(request, body, true).await?.0.request_id.clone())
+}
+
+async fn register(
+    request: AskRequest,
+    body: Option<Box<View>>,
+    deferred: bool,
+) -> Result<(Entry, Option<AnswerRx>), AskFailure> {
     let AskRequest {
         requester,
         call,
@@ -405,17 +505,42 @@ pub(crate) async fn ask(request: AskRequest) -> Result<AskResponse, AskFailure> 
         kind,
         chain,
         direct,
-        attach_wait,
-        parks_turn,
+        ..
     } = request;
     let info = spawn_info(&requester).await;
     let worker = worker_name(&requester, info.label.as_deref());
     let chain = chain.unwrap_or(info.ancestors);
-    let request_id = format!("ask-{call}");
     let generation = NEXT.fetch_add(1, Ordering::Relaxed);
+    let request_id = if deferred {
+        format!("ask-{call}-{generation}")
+    } else {
+        format!("ask-{call}")
+    };
     let (answer_tx, answer_rx) = oneshot::channel();
+    let mut answer_rx = Some(answer_rx);
     {
         let mut state = state();
+        if deferred {
+            if state
+                .deferred
+                .values()
+                .filter(|ask| ask.requester == requester)
+                .count()
+                >= 8
+            {
+                return Err(AskFailure::Invalid(
+                    "wait on or withdraw an open ask before opening another (limit: 8)".into(),
+                ));
+            }
+            state.deferred.insert(
+                request_id.clone(),
+                Deferred {
+                    requester: requester.clone(),
+                    generation,
+                    answer: answer_rx.take().expect("ask receiver"),
+                },
+            );
+        }
         let previous = state.pending.insert(
             request_id.clone(),
             Pending {
@@ -426,11 +551,13 @@ pub(crate) async fn ask(request: AskRequest) -> Result<AskResponse, AskFailure> 
                 chain,
                 worker,
                 questions,
+                revision: 0,
+                body,
                 kind,
                 direct,
                 presented_to: None,
                 shown_on: Vec::new(),
-                answer: Some(answer_tx),
+                answer: answer_tx,
                 closed: CancellationToken::new(),
             },
         );
@@ -439,35 +566,152 @@ pub(crate) async fn ask(request: AskRequest) -> Result<AskResponse, AskFailure> 
         }
         present(&mut state, &request_id);
     }
-    let _entry = Entry {
+    let entry = Entry {
         request_id: request_id.clone(),
         generation,
+        withdraw_on_drop: !deferred,
     };
+    Ok((entry, answer_rx))
+}
+
+async fn wait_for_answer(
+    entry: Entry,
+    answer_rx: AnswerRx,
+    requester: &str,
+    call: &str,
+    attach_wait: Option<Duration>,
+    parks_turn: bool,
+) -> Result<AnsweredAsk, AskFailure> {
     let wait = async {
         let mut answer_rx = std::pin::pin!(answer_rx);
         if let Some(bound) = attach_wait {
             tokio::select! {
-                answer = &mut answer_rx => return answer.map_err(|_| AskFailure::Withdrawn),
+                answer = &mut answer_rx => return answer.map_err(|_| AskFailure::Withdrawn)?,
                 _ = tokio::time::sleep(bound) => {}
             }
             // An entry that is gone was answered or withdrawn: its waiter says which.
-            let unshown = state().pending.get(&request_id).is_some_and(|pending| {
-                pending.generation == generation && pending.presented_to.is_none()
-            });
+            let unshown = state()
+                .pending
+                .get(&entry.request_id)
+                .is_some_and(|pending| {
+                    pending.generation == entry.generation && pending.presented_to.is_none()
+                });
             if unshown {
                 return Err(AskFailure::NoClient);
             }
         }
-        answer_rx.await.map_err(|_| AskFailure::Withdrawn)
+        answer_rx.await.map_err(|_| AskFailure::Withdrawn)?
     };
-    let raw = if parks_turn {
+    if parks_turn {
         crate::turn_activity::global()
-            .wait_for_ask(&requester, &call, wait)
+            .wait_for_ask(requester, call, wait)
             .await
     } else {
         wait.await
-    }?;
-    serde_json::from_str(&raw).map_err(|error| AskFailure::Invalid(error.to_string()))
+    }
+}
+
+pub(super) async fn wait(
+    requester: &str,
+    call: &str,
+    request_id: String,
+) -> Result<AnsweredAsk, AskFailure> {
+    let deferred = {
+        let mut state = state();
+        if state
+            .deferred
+            .get(&request_id)
+            .is_none_or(|ask| ask.requester != requester)
+        {
+            return Err(AskFailure::Invalid(
+                "no open ask with that ID in this session".into(),
+            ));
+        }
+        state.deferred.remove(&request_id).expect("owned ask")
+    };
+    let entry = Entry {
+        request_id,
+        generation: deferred.generation,
+        withdraw_on_drop: true,
+    };
+    wait_for_answer(entry, deferred.answer, requester, call, None, true).await
+}
+
+pub(super) fn owned_pending(requester: &str) -> Vec<(String, AskKind, u64)> {
+    let state = state();
+    by_generation(&state, |pending| pending.requester == requester)
+        .into_iter()
+        .map(|id| {
+            let pending = &state.pending[&id];
+            (id, pending.kind, pending.revision)
+        })
+        .collect()
+}
+
+pub(super) fn update(
+    requester: &str,
+    request_id: &str,
+    questions: Option<Vec<AskQuestion>>,
+    body: Option<Option<Box<View>>>,
+) -> anyhow::Result<u64> {
+    let mut state = state();
+    let pending = state
+        .pending
+        .get_mut(request_id)
+        .filter(|pending| pending.requester == requester)
+        .ok_or_else(|| anyhow::anyhow!("no pending ask with that ID in this session"))?;
+    if let Some(questions) = questions {
+        anyhow::ensure!(
+            pending.kind.is_question(),
+            "approval questions and choices cannot be changed"
+        );
+        pending.questions = questions;
+    }
+    if let Some(body) = body {
+        pending.body = body;
+    }
+    pending.revision += 1;
+    let pending = &state.pending[request_id];
+    if let Some(session) = &pending.presented_to {
+        for id in &pending.shown_on {
+            if let Some(events) =
+                client_by_id(&state, *id).and_then(|client| client.events.as_ref())
+            {
+                let _ = events.send(pending.snapshot(session));
+            }
+        }
+    }
+    Ok(pending.revision)
+}
+
+pub(super) fn withdraw_ask(
+    requester: &str,
+    request_id: &str,
+    reason: String,
+) -> anyhow::Result<()> {
+    let mut state = state();
+    anyhow::ensure!(
+        state
+            .pending
+            .get(request_id)
+            .is_some_and(|pending| pending.requester == requester),
+        "no pending ask with that ID in this session"
+    );
+    let pending = state.pending.remove(request_id).expect("owned ask");
+    announce_closed(
+        &state,
+        &pending,
+        &AskClosure::Withdrawn {
+            reason: reason.clone(),
+        },
+        None,
+    );
+    pending.closed.cancel();
+    let _ = pending
+        .answer
+        .send(Err(AskFailure::WithdrawnWithReason(reason)));
+    state.deferred.remove(request_id);
+    Ok(())
 }
 
 /// Withdraw everything `session_id` asked and forget its spawn chain. Called when
@@ -476,6 +720,7 @@ pub(crate) fn withdraw(session_id: &str) {
     let withdrawn: Vec<Pending> = {
         let mut state = state();
         state.spawn_chains.remove(session_id);
+        state.deferred.retain(|_, ask| ask.requester != session_id);
         let ids = by_generation(&state, |pending| pending.requester == session_id);
         let withdrawn: Vec<Pending> = ids
             .iter()
@@ -569,9 +814,33 @@ impl Attachment {
         self.session_id == session_id
     }
 
+    pub(crate) fn answer(
+        &self,
+        request_id: &str,
+        response: AskResponse,
+    ) -> Result<(), AskAnswerRejection> {
+        let mut state = state();
+        let pending = state
+            .pending
+            .get(request_id)
+            .filter(|pending| pending.shown_on.contains(&self.id))
+            .ok_or(AskAnswerRejection::NotPending)?;
+        if pending.revision != response.revision.unwrap_or(0) {
+            return Err(AskAnswerRejection::RevisionChanged);
+        }
+        finish_answer(
+            &mut state,
+            request_id,
+            Ok(response),
+            Answerer::Client(Some(self.id)),
+        );
+        Ok(())
+    }
+
     /// Name this client for the others and have it told when an ask it shows
     /// closes elsewhere.
-    pub(crate) fn announce_closures(&self, who: String, notices: NoticeTx) {
+    #[cfg(test)]
+    pub(crate) fn announce_closures(&self, who: String, notices: UnboundedSender<AskClosedNotice>) {
         let mut state = state();
         if let Some(client) = state
             .clients
@@ -642,7 +911,24 @@ pub(crate) fn attach_desktop(
 /// Register a client for `session_id`. Every pending ask it can see is shown on
 /// it: the ones already shown on this session again, in the order they were
 /// asked, and the ones nobody could see yet if this is now the nearest client.
+#[cfg(test)]
 pub(crate) fn attach_client(session_id: &str, sender: ClientTx, owner_ui: bool) -> Attachment {
+    attach_connection(
+        session_id,
+        sender,
+        owner_ui,
+        "another client".to_owned(),
+        None,
+    )
+}
+
+pub(crate) fn attach_connection(
+    session_id: &str,
+    sender: ClientTx,
+    owner_ui: bool,
+    who: String,
+    events: Option<EventTx>,
+) -> Attachment {
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let mut state = state();
     state
@@ -654,7 +940,9 @@ pub(crate) fn attach_client(session_id: &str, sender: ClientTx, owner_ui: bool) 
             target: sender.clone(),
             owner_ui,
             desktop: DesktopCapabilities::default(),
-            who: "another client".to_owned(),
+            who,
+            events,
+            #[cfg(test)]
             notices: None,
         });
     for request_id in by_generation(&state, |_| true) {
@@ -745,29 +1033,20 @@ pub(crate) fn answer_with_text(
             other_images: images,
             ..Default::default()
         }]),
+        revision: None,
     };
-    let response = match serde_json::to_string(&response) {
-        Ok(response) => response,
-        Err(error) => {
-            crate::logging::error(&format!(
-                "Failed to serialize text answer for {session_id}: {error}"
-            ));
-            return false;
-        }
+    let mut state = state();
+    let Some(request_id) = by_generation(&state, |pending| {
+        pending.presented_to.as_deref() == Some(session_id)
+            && pending.kind.accepts_typed_text()
+            && pending.revision == 0
+            && !state.deferred.contains_key(&pending.request_id)
+    })
+    .into_iter()
+    .next() else {
+        return false;
     };
-    let (request_id, generation) = {
-        let state = state();
-        let Some(request_id) = by_generation(&state, |pending| {
-            pending.presented_to.as_deref() == Some(session_id) && pending.kind.accepts_typed_text()
-        })
-        .into_iter()
-        .next() else {
-            return false;
-        };
-        let generation = state.pending[&request_id].generation;
-        (request_id, generation)
-    };
-    resolve(&request_id, generation, response, Answerer::Text);
+    finish_answer(&mut state, &request_id, Ok(response), Answerer::Text);
     true
 }
 

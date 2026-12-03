@@ -1348,7 +1348,7 @@ pub enum ServerEvent {
         message: String,
     },
 
-    /// The `ask` tool is blocked on the user answering these questions.
+    /// Current snapshot of the ask. A higher revision replaces the prior card.
     /// Reply with `Request::AskUserResponse`.
     #[serde(rename = "ask_user_request")]
     AskUserRequest {
@@ -1358,6 +1358,10 @@ pub enum ServerEvent {
         /// Who may answer; older daemons omit it, which means a plain question.
         #[serde(default, skip_serializing_if = "AskKind::is_question")]
         kind: AskKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<Box<jcode_applet_types::View>>,
     },
 
     /// An `ask_user_request` this client was shown no longer takes an answer:
@@ -1366,6 +1370,12 @@ pub enum ServerEvent {
     AskClosed {
         request_id: String,
         closure: AskClosure,
+    },
+
+    #[serde(rename = "ask_answer_rejected")]
+    AskAnswerRejected {
+        id: u64,
+        reason: crate::AskAnswerRejection,
     },
 
     /// The routing policy chose the account for the turn just decided.

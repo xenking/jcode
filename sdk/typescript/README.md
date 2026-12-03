@@ -604,6 +604,8 @@ try {
 | `transcription_not_configured` | The selected `[dictation] backend` has no key or account on that machine, or records on its own (`command`) and cannot take uploaded audio. | Configure the backend on the machine; falling back to typed text is up to the caller. |
 | `transcription_unavailable` | The dictation backend failed, rejected the key or audio, or could not be reached. | Retry later; check the machine's network and provider balance. |
 | `transcription_timeout` | The backend gave no answer within `[dictation] timeout_secs` (at most 600 seconds). | Retry with a shorter recording. |
+| `ask_not_pending` | The ask was answered, withdrawn, or is no longer visible on this connection. | Close the card. Do not retry its answer. |
+| `ask_revision_changed` | The answer refers to an older version of the card. | Show the newest `ask_request` and let the user answer again. |
 | `audio_too_large` | The recording is over 10 MiB. | Record a shorter clip (five minutes of 16 kHz mono is 9.6 MB). |
 | `internal` | The bridge or daemon failed unexpectedly while handling a valid request. | Preserve the message and jcode logs, retry once if safe, then report it if reproducible. |
 
