@@ -16,6 +16,9 @@ type Directories = Vec<Option<PathBuf>>;
 struct State {
     env: vars::VarEnv,
     directories: Directories,
+    /// The walk covers the whole command, so its plan sees every function
+    /// and assignment a literal loop body could meet.
+    whole_command: bool,
 }
 
 impl State {
@@ -30,6 +33,7 @@ pub(super) fn collect_findings(command: &str, ctx: &RiskContext, findings: &mut 
     let state = State {
         env: vars::VarEnv::runtime(ctx),
         directories: vec![ctx.working_dir.clone()],
+        whole_command: true,
     };
     walk_source(
         command,
@@ -67,8 +71,21 @@ fn walk_source(
         }
     }
     let state = walk(&segments, ctx, findings, state, scope);
+    // A backtick or heredoc body can call this command's functions, which
+    // its own plan does not see.
     for body in outside {
-        collect_findings(&body, ctx, findings);
+        let fresh = State {
+            env: vars::VarEnv::runtime(ctx),
+            directories: vec![ctx.working_dir.clone()],
+            whole_command: false,
+        };
+        walk_source(
+            &body,
+            ctx,
+            findings,
+            fresh,
+            &mut functions::Scope::default(),
+        );
     }
     state
 }
@@ -93,6 +110,10 @@ fn walk(
     let mut written = Vec::new();
     let mut skip_exit = false;
     let plan = super::plan::Plan::new(segments);
+    // Code walked from here on (bodies, `eval`, substitutions) is part of a
+    // larger command its own plan cannot see.
+    let whole_command = std::mem::replace(&mut state.whole_command, false);
+    let mut open_loops: Vec<(String, usize)> = Vec::new();
     if plan.unreadable {
         state.env.pin_all();
     }
@@ -106,6 +127,11 @@ fn walk(
         let end = end.as_str();
         if skip_until.is_some_and(|last| i <= last) {
             continue;
+        }
+        // After its `done` a literal loop's variable is unknown again.
+        while let Some(position) = open_loops.iter().position(|(_, done)| *done == i) {
+            let (name, _) = open_loops.remove(position);
+            state.env.pin_unknown([name.as_str()]);
         }
         // A `cd` inside a construct, body or trap moves the shell on some
         // passes only, so from there on the directory is unknown.
@@ -395,6 +421,10 @@ fn walk(
         }
         // A trap action may run after any command, with the state then.
         calls::run_traps(&state, ctx, findings, scope);
+        if whole_command && let Some((name, words, done)) = plan.literal_loop(i) {
+            state.env.bind_loop(name, words);
+            open_loops.push((name.clone(), *done));
+        }
     }
     state
 }
