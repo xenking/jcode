@@ -18,6 +18,8 @@ pub struct Token {
     pub is_truncating_redirect_target: bool,
     /// True for control operators like `&&`, which are never path targets.
     pub is_operator: bool,
+    pub(crate) literal_dollar: bool,
+    pub(crate) unquoted_dollar: bool,
 }
 
 impl Token {
@@ -28,6 +30,8 @@ impl Token {
             is_redirect_target: false,
             is_truncating_redirect_target: false,
             is_operator: false,
+            literal_dollar: false,
+            unquoted_dollar: false,
         }
     }
 
@@ -64,6 +68,13 @@ const SEGMENT_SEPARATORS: &[&str] = &["&&", "||", ";", "&", "|", "|&", "\n", "("
 /// `rm -rf a && rm -rf b` yields two segments so both are assessed. Without
 /// this, chaining would be a trivial bypass.
 pub fn split_segments(command: &str) -> Vec<Vec<Token>> {
+    segments_with_terminators(command)
+        .into_iter()
+        .filter_map(|(words, _)| (!words.is_empty()).then_some(words))
+        .collect()
+}
+
+pub(crate) fn segments_with_terminators(command: &str) -> Vec<(Vec<Token>, String)> {
     let tokens = tokenize(command);
     let mut segments = Vec::new();
     let mut current = Vec::new();
@@ -71,12 +82,10 @@ pub fn split_segments(command: &str) -> Vec<Vec<Token>> {
     let mut next_receives_pipe = false;
     for token in tokens {
         if token.is_operator && SEGMENT_SEPARATORS.contains(&token.text.as_str()) {
-            if !current.is_empty() {
-                segments.push(std::mem::take(&mut current));
-            }
             // The command after `|` consumes the previous one's output as
             // operands, which this parser cannot see (#604 review).
             next_receives_pipe = matches!(token.text.as_str(), "|" | "|&");
+            segments.push((std::mem::take(&mut current), token.text));
             continue;
         }
         let mut token = token;
@@ -84,7 +93,7 @@ pub fn split_segments(command: &str) -> Vec<Vec<Token>> {
         current.push(token);
     }
     if !current.is_empty() {
-        segments.push(current);
+        segments.push((current, String::new()));
     }
     segments
 }
@@ -106,14 +115,18 @@ pub fn tokenize(command: &str) -> Vec<Token> {
     let mut tokens: Vec<Token> = Vec::new();
     let mut current = String::new();
     let mut has_content = false;
-    let mut chars = command.chars().peekable();
+    let mut chars = command.char_indices().peekable();
     let mut pending_redirect = None;
     let mut io_number_eligible = true;
+    let mut literal_dollar = false;
+    let mut unquoted_dollar = false;
 
     macro_rules! flush {
         () => {
             if has_content {
                 let mut token = Token::word(std::mem::take(&mut current));
+                token.literal_dollar = std::mem::take(&mut literal_dollar);
+                token.unquoted_dollar = std::mem::take(&mut unquoted_dollar);
                 #[allow(unused_assignments)]
                 {
                     if let Some(redirect) = pending_redirect.take() {
@@ -136,45 +149,56 @@ pub fn tokenize(command: &str) -> Vec<Token> {
         };
     }
 
-    while let Some(c) = chars.next() {
+    while let Some((position, c)) = chars.next() {
         match c {
             '\'' => {
                 io_number_eligible = false;
                 has_content = true;
-                for q in chars.by_ref() {
+                for (_, q) in chars.by_ref() {
                     if q == '\'' {
                         break;
                     }
+                    literal_dollar |= q == '$';
                     current.push(q);
                 }
             }
             '"' => {
                 io_number_eligible = false;
                 has_content = true;
-                while let Some(q) = chars.next() {
+                while let Some((position, q)) = chars.next() {
                     if q == '"' {
                         break;
                     }
                     if q == '\\'
-                        && let Some(&next) = chars.peek()
+                        && let Some(&(_, next)) = chars.peek()
                         && matches!(next, '"' | '\\' | '$' | '`')
                     {
                         current.push(next);
+                        literal_dollar |= next == '$';
                         chars.next();
+                        continue;
+                    }
+                    if q == '$' && take_substitution(&command, position, &mut chars, &mut current) {
                         continue;
                     }
                     current.push(q);
                 }
             }
             '\\' => {
-                if let Some(next) = chars.next() {
+                if let Some((_, next)) = chars.next() {
                     if next == '\n' {
                         continue;
                     }
                     io_number_eligible = false;
                     has_content = true;
                     current.push(next);
+                    literal_dollar |= next == '$';
                 }
+            }
+            '$' if take_substitution(&command, position, &mut chars, &mut current) => {
+                has_content = true;
+                io_number_eligible = false;
+                unquoted_dollar = true;
             }
             ' ' | '\t' => flush!(),
             '\n' | ';' => {
@@ -184,10 +208,10 @@ pub fn tokenize(command: &str) -> Vec<Token> {
                 op.is_operator = true;
                 tokens.push(op);
             }
-            '&' if chars.peek() == Some(&'>') => {
+            '&' if chars.peek().is_some_and(|&(_, ch)| ch == '>') => {
                 flush!();
                 chars.next();
-                pending_redirect = Some(if chars.peek() == Some(&'>') {
+                pending_redirect = Some(if chars.peek().is_some_and(|&(_, ch)| ch == '>') {
                     chars.next();
                     Redirect::Other
                 } else {
@@ -198,7 +222,9 @@ pub fn tokenize(command: &str) -> Vec<Token> {
                 flush!();
                 pending_redirect = None;
                 let mut text = c.to_string();
-                if let Some(next) = chars.next_if(|next| *next == c || (c == '|' && *next == '&')) {
+                if let Some((_, next)) =
+                    chars.next_if(|&(_, next)| next == c || (c == '|' && next == '&'))
+                {
                     text.push(next);
                 }
                 let mut op = Token::word(text);
@@ -219,7 +245,7 @@ pub fn tokenize(command: &str) -> Vec<Token> {
                 } else {
                     flush!();
                 }
-                pending_redirect = Some(match (c, chars.peek().copied()) {
+                pending_redirect = Some(match (c, chars.peek().map(|&(_, ch)| ch)) {
                     ('>', Some('>')) => {
                         chars.next();
                         Redirect::Other
@@ -236,7 +262,7 @@ pub fn tokenize(command: &str) -> Vec<Token> {
                     }
                     ('<', Some('<')) => {
                         chars.next();
-                        chars.next_if(|next| matches!(next, '-' | '<'));
+                        chars.next_if(|&(_, next)| matches!(next, '-' | '<'));
                         Redirect::Other
                     }
                     (_, next) => {
@@ -250,6 +276,7 @@ pub fn tokenize(command: &str) -> Vec<Token> {
             _ => {
                 has_content = true;
                 io_number_eligible &= c.is_ascii_digit();
+                unquoted_dollar |= c == '$';
                 current.push(c);
             }
         }
@@ -257,6 +284,47 @@ pub fn tokenize(command: &str) -> Vec<Token> {
     flush!();
 
     tokens
+}
+
+fn take_substitution(
+    source: &str,
+    start: usize,
+    chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
+    current: &mut String,
+) -> bool {
+    if !source[start..].starts_with("$(") {
+        return false;
+    }
+    let mut scan = chars.clone();
+    scan.next();
+    let mut depth = 1;
+    let mut quote = None;
+    let mut end = None;
+    while let Some((index, ch)) = scan.next() {
+        match (quote, ch) {
+            (Some('\''), '\'') | (Some('"'), '"') => quote = None,
+            (Some('\''), _) => {}
+            (_, '\\') => {
+                scan.next();
+            }
+            (None, '\'' | '"') => quote = Some(ch),
+            (None, '(') => depth += 1,
+            (None, ')') => {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(index + 1);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(end) = end else {
+        return false;
+    };
+    current.push_str(&source[start..end]);
+    while chars.next_if(|&(index, _)| index < end).is_some() {}
+    true
 }
 
 /// Remove heredoc payloads before tokenizing shell source.

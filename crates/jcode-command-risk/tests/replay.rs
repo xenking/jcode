@@ -61,6 +61,9 @@ fn replay_destructive_commands() {
             assert!(row["rule"].as_str().is_some_and(|rule| !rule.is_empty()));
             if (expected == "safe") != (verdict == "allow") {
                 mismatches.push((id, expected.to_owned(), verdict, class));
+                if env::var_os("RISK_REPLAY_EXPLAIN").is_some() {
+                    eprintln!("row {id}: {}", assessment.explanation());
+                }
             }
         }
     }

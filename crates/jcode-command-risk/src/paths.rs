@@ -83,19 +83,25 @@ impl ProtectedPaths {
 /// This is lexical only: it never touches the filesystem, so it is safe to call
 /// on paths that do not exist and cannot be slowed down by a hostile argument.
 pub fn expand(raw: &str, ctx: &RiskContext) -> PathBuf {
-    let text = expand_known_prefix(raw, ctx);
+    let path = unnormalized(raw, ctx);
     // Never normalize unresolved substitutions away (e.g. `$UNKNOWN/..`).
-    if text.contains(['$', '`']) {
-        return PathBuf::from(text);
+    if path.is_absolute() && !path.as_os_str().to_string_lossy().contains(['$', '`']) {
+        normalize(&path)
+    } else {
+        path
     }
+}
 
-    let path = PathBuf::from(&text);
-    if path.is_absolute() {
-        return normalize(&path);
-    }
-    match &ctx.working_dir {
-        Some(cwd) => normalize(&cwd.join(path)),
-        None => path,
+fn unnormalized(raw: &str, ctx: &RiskContext) -> PathBuf {
+    let text = expand_known_prefix(raw, ctx);
+    let path = PathBuf::from(text);
+    if !path.is_absolute()
+        && !path.as_os_str().to_string_lossy().contains(['$', '`'])
+        && let Some(cwd) = &ctx.working_dir
+    {
+        cwd.join(path)
+    } else {
+        path
     }
 }
 
@@ -105,6 +111,7 @@ fn expand_known_prefix(raw: &str, ctx: &RiskContext) -> String {
     for (name, value) in [
         ("HOME", &ctx.home_dir),
         ("JCODE_SCRATCH_DIR", &ctx.scratch_dir),
+        ("TMPDIR", &ctx.temp_dir),
     ] {
         let Some(value) = value else { continue };
         for prefix in [format!("${name}"), format!("${{{name}}}")] {
@@ -205,6 +212,16 @@ pub fn classify_target(
             target: Some(raw.to_string()),
         });
     }
+    let disposable = disposable_containment(&unnormalized(raw, ctx), ctx);
+    if disposable == Some(false) && !is_catastrophic_target(expanded, ctx) {
+        return Some(RiskFinding {
+            level: RiskLevel::Confirm,
+            reason: format!(
+                "`{raw}` could escape its temporary directory; use a literal path within that directory instead"
+            ),
+            target: Some(raw.to_string()),
+        });
+    }
     // Glob and variable expansion we did not perform: we cannot know the
     // footprint, so escalate rather than guess.
     if (raw.contains('*') || raw.contains('?'))
@@ -230,20 +247,28 @@ pub fn classify_target(
         // is not the actual expansion boundary (`/home/u/*/node_modules`).
         if let Some(parent) = expanded.parent()
             && !parent.to_string_lossy().contains(['*', '?'])
+            && (disposable_containment(parent, ctx) == Some(true)
+                || (!recursive
+                    && ctx
+                        .working_dir
+                        .as_ref()
+                        .is_some_and(|cwd| parent.starts_with(normalize(cwd)))))
+            && std::fs::read_dir(parent).map_or_else(
+                |error| error.kind() == std::io::ErrorKind::NotFound,
+                |mut entries| {
+                    entries.all(|entry| {
+                        entry
+                            .and_then(|entry| entry.file_type())
+                            .is_ok_and(|kind| !kind.is_symlink())
+                    })
+                },
+            )
         {
-            let inside_cwd = ctx
-                .working_dir
-                .as_ref()
-                .is_some_and(|cwd| parent.starts_with(normalize(cwd)));
-            if inside_cwd || is_disposable_path(parent, ctx) {
-                return Some(RiskFinding {
-                    level: RiskLevel::Low,
-                    reason: format!(
-                        "`{raw}` is a glob bounded to the working or temporary directory"
-                    ),
-                    target: Some(raw.to_string()),
-                });
-            }
+            return Some(RiskFinding {
+                level: RiskLevel::Low,
+                reason: format!("`{raw}` is a glob bounded to a working or temporary directory"),
+                target: Some(raw.to_string()),
+            });
         }
         return Some(RiskFinding {
             level: RiskLevel::Confirm,
@@ -316,6 +341,20 @@ pub fn classify_target(
         .as_ref()
         .is_some_and(|cwd| expanded.starts_with(normalize(cwd)));
 
+    if disposable == Some(true) && !is_shared_temp_root(expanded) {
+        return None;
+    }
+
+    if recursive && !(inside_cwd && is_workspace_artifact(expanded, ctx)) {
+        return Some(RiskFinding {
+            level: RiskLevel::Confirm,
+            reason: format!(
+                "`{raw}` deletes recursively outside a throwaway directory; move it to scratch or name a narrower target instead"
+            ),
+            target: Some(expanded.display().to_string()),
+        });
+    }
+
     if inside_cwd {
         // The routine case: an agent tidying up its own workspace.
         return recursive.then(|| RiskFinding {
@@ -323,10 +362,6 @@ pub fn classify_target(
             reason: "recursive delete inside the working directory".to_string(),
             target: Some(expanded.display().to_string()),
         });
-    }
-
-    if is_disposable_path(expanded, ctx) {
-        return None;
     }
 
     // A concrete path being outside the workspace is not, by itself, a reason
@@ -343,51 +378,121 @@ pub fn classify_target(
     })
 }
 
-/// Directories that exist to be thrown away: the session scratch directory, a
-/// worktree's build output, and the platform temp directory.
-fn is_disposable_path(path: &Path, ctx: &RiskContext) -> bool {
-    if is_temp_path(path, ctx) {
-        return true;
-    }
-    if let Some(scratch) = &ctx.scratch_dir
-        && path.starts_with(normalize(scratch))
-    {
-        return true;
-    }
-    let Some(home) = &ctx.home_dir else {
+fn is_workspace_artifact(path: &Path, ctx: &RiskContext) -> bool {
+    let Some(cwd) = &ctx.working_dir else {
         return false;
     };
-    let home = normalize(home);
-    // The conventional scratch location, whether or not the caller passed it.
-    if path.starts_with(home.join(".jcode").join("scratch")) {
-        return true;
-    }
-    // `~/.jcode/wt/<name>/target`: a worktree's own build directory. The
-    // worktree itself is not disposable this way, only its build output.
-    if let Ok(rest) = path.strip_prefix(home.join(".jcode").join("wt")) {
-        let mut components = rest.components();
-        if let (Some(_name), Some(Component::Normal(second))) =
-            (components.next(), components.next())
-            && second == "target"
-        {
-            return true;
-        }
-    }
-    false
+    path.strip_prefix(cwd).ok().and_then(|p| p.components().next()).is_some_and(|component| {
+        matches!(component, Component::Normal(name) if ["target", "node_modules", "build", "dist", ".cache"].iter().any(|artifact| name == *artifact))
+    })
 }
 
-/// Temp directories are conventionally disposable, so deleting inside them is
-/// not worth a reflection turn.
-fn is_temp_path(path: &Path, ctx: &RiskContext) -> bool {
-    if let Some(temp) = &ctx.temp_dir
-        && path.starts_with(normalize(temp))
-    {
-        return true;
+pub(crate) fn is_proven_disposable_word(word: &str, ctx: &RiskContext) -> bool {
+    if word.contains(['$', '`', '*', '?', '[', '{']) {
+        return false;
     }
-    ["/tmp", "/var/tmp", "/private/tmp", "/var/folders"]
-        .iter()
-        .any(|prefix| path.starts_with(prefix))
+    let path = unnormalized(word, ctx);
+    !is_catastrophic_target(&path, ctx)
+        && !is_shared_temp_root(&normalize(&path))
+        && disposable_containment(&path, ctx) == Some(true)
 }
+
+fn is_shared_temp_root(path: &Path) -> bool {
+    SYSTEM_TEMP_ROOTS.iter().any(|name| path == Path::new(name))
+}
+
+pub(crate) fn disposable_escape(word: &str, ctx: &RiskContext) -> bool {
+    disposable_containment(&unnormalized(word, ctx), ctx) == Some(false)
+}
+
+fn disposable_containment(path: &Path, ctx: &RiskContext) -> Option<bool> {
+    let conventional = ctx
+        .home_dir
+        .as_ref()
+        .map(|home| home.join(".jcode/scratch"));
+    let worktree_target = ctx.home_dir.as_ref().and_then(|home| {
+        let base = home.join(".jcode/wt");
+        let mut relative = path.strip_prefix(&base).ok()?.components();
+        let Component::Normal(worktree) = relative.next()? else {
+            return None;
+        };
+        (relative.next()? == Component::Normal("target".as_ref()))
+            .then(|| base.join(worktree).join("target"))
+    });
+    let root = [
+        ctx.temp_dir.as_deref(),
+        ctx.scratch_dir.as_deref(),
+        conventional.as_deref(),
+        worktree_target.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .chain(SYSTEM_TEMP_ROOTS.iter().map(Path::new))
+    .filter(|root| root.is_absolute() && path.starts_with(root))
+    .max_by_key(|root| root.components().count())?;
+    if is_catastrophic_target(root, ctx)
+        || ctx
+            .working_dir
+            .as_ref()
+            .is_some_and(|cwd| cwd == root && cwd.join(".git").exists())
+    {
+        return Some(false);
+    }
+    let relative = path.strip_prefix(root).ok()?;
+    if !is_physical_root(root, ctx) {
+        return Some(false);
+    }
+    let mut resolved = root.to_path_buf();
+    for component in relative.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir if resolved != root => {
+                resolved.pop();
+            }
+            Component::Normal(part) => {
+                resolved.push(part);
+                match std::fs::symlink_metadata(&resolved) {
+                    Ok(meta) if meta.file_type().is_symlink() => return Some(false),
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                        return Some(false);
+                    }
+                    _ => {}
+                }
+            }
+            _ => return Some(false),
+        }
+    }
+    Some(true)
+}
+
+fn is_physical_root(root: &Path, ctx: &RiskContext) -> bool {
+    root.ancestors()
+        .all(|part| match std::fs::symlink_metadata(part) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                #[cfg(target_os = "macos")]
+                if let Some(expected) = match part.to_str() {
+                    Some("/tmp") => Some(Path::new("/private/tmp")),
+                    Some("/var") => Some(Path::new("/private/var")),
+                    Some("/home") => Some(Path::new("/System/Volumes/Data/home")),
+                    _ => None,
+                } {
+                    return std::fs::canonicalize(part).ok().as_deref() == Some(expected);
+                }
+                ctx.home_dir.as_deref() == Some(part)
+                    && root.starts_with(part.join(".jcode/scratch"))
+            }
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+            _ => true,
+        })
+}
+
+const SYSTEM_TEMP_ROOTS: &[&str] = &[
+    "/tmp",
+    "/var/tmp",
+    "/private/tmp",
+    "/var/folders",
+    "/private/var/folders",
+];
 
 #[cfg(test)]
 #[path = "paths_tests.rs"]
