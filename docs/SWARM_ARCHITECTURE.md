@@ -44,7 +44,17 @@ To enable nesting, configure `[agents.nesting]`. `default_depth` defaults to 1.
 `max_depth` limits what a root can request, up to the hard ceiling of 3. A root
 request above `default_depth` requires approval from that root's attached owner.
 Approval applies to that session only. It does not let an existing worker raise
-its grant. Without a nesting table there is no depth approval path.
+its grant. Nested escalation is unsupported: a worker that asks for more depth
+than its grant leaves is refused and must ask its parent for a deeper grant.
+Without a nesting table there is no depth approval path.
+
+Owner approvals (this depth card and premium worker spawns) are shown to and
+answered by the owner's own UI only. That is the local TUI, verified as a
+same-user Jcode build, or a local Desktop panel, verified as a same-user process
+named `jcode-desktop-panel` or `jcode-desktop-private-seat`. Remote, paired, SDK
+and other non-interactive clients cannot see or answer them. The owner accepted
+that an agent driving Desktop through the `desktop` tool can therefore answer
+these cards too, so that tool gets no extra restriction.
 
 ```toml
 [agents.nesting]

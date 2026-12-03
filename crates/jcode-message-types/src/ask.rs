@@ -28,7 +28,8 @@ pub enum AskKind {
     McpApproval,
     /// An MCP call approval for a swarm worker, shown on its root's client.
     WorkerMcpApproval,
-    /// Approval to spend on a premium worker; only the owner's terminal answers.
+    /// Approval to spend on a premium worker or to nest a swarm deeper; only
+    /// the owner's local UI answers.
     PremiumSpawn,
     /// Whether a message may wake a cold session.
     ColdWake,
@@ -45,7 +46,7 @@ impl AskKind {
         self != Self::Question
     }
 
-    /// Only the owner's own terminal UI may answer.
+    /// Only the owner's local UI, the TUI or a Desktop panel, may answer.
     pub fn is_owner_approval(self) -> bool {
         self == Self::PremiumSpawn
     }
