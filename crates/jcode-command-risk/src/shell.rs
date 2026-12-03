@@ -146,7 +146,14 @@ fn walk(command: &str, ctx: &RiskContext, findings: &mut Vec<RiskFinding>, mut s
                 errexit = enabled;
             }
         }
-        let exit_on_failure = end == "||"
+        // `! cmd` inverts success: neither `&&`, `|| exit` nor errexit then
+        // prove that `cmd` ran, so a negated `cd` leaves both directories.
+        let negated = texts
+            .iter()
+            .take_while(|word| SHELL_CONTROL_PREFIXES.contains(word) || matches!(**word, "{" | "!"))
+            .any(|word| *word == "!");
+        let exit_on_failure = !negated
+            && end == "||"
             && compound == 0
             && branch.is_none()
             && segments
@@ -157,6 +164,7 @@ fn walk(command: &str, ctx: &RiskContext, findings: &mut Vec<RiskFinding>, mut s
                     matches!(end.as_str(), ";" | "\n" | "") && is_exit(next)
                 });
         let on_error_exit = errexit
+            && !negated
             && frames.is_empty()
             && functions.is_empty()
             && branch.is_none()
@@ -248,11 +256,12 @@ fn walk(command: &str, ctx: &RiskContext, findings: &mut Vec<RiskFinding>, mut s
                 }
             }
         }
+        let succeeded = exit_on_failure || on_error_exit || (end == "&&" && !negated);
         state.env.absorb(
             &words,
             (compound == 0 || loops.last().is_some_and(|(depth, _)| *depth == compound))
                 && !matches!(end, "&" | "|" | "|&"),
-            exit_on_failure || on_error_exit || end == "&&",
+            succeeded,
         );
         let called = functions::program_word(&words)
             .filter(|program| !defining_function && functions.iter().any(|name| name == program));
@@ -276,7 +285,7 @@ fn walk(command: &str, ctx: &RiskContext, findings: &mut Vec<RiskFinding>, mut s
             add_directories(&mut state.directories, [None]);
         }
         if !changes.is_empty() {
-            if compound == 0 && !unchecked_cd && (end == "&&" || exit_on_failure || on_error_exit) {
+            if compound == 0 && !unchecked_cd && succeeded {
                 state.directories = changes;
             } else {
                 add_directories(&mut state.directories, changes);
