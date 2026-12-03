@@ -321,7 +321,7 @@ jobs:
           python3 .github/scripts/run_with_timeout.py 900 \
             bash scripts/justrust_ci_run.sh test --locked --target ${{ matrix.target }} --lib --bins --no-run
 
-      - name: Run deterministic retention-readiness cohort
+      - name: Run deterministic retention and restore cohorts
         shell: bash
         env:
           JCODE_API_KEY: ${{ secrets.JUSTRUST_API_KEY }}
@@ -331,7 +331,8 @@ jobs:
           # cohort itself runs in under a second once the lib test is built.
           python3 .github/scripts/run_with_timeout.py 600 \
             bash scripts/justrust_ci_run.sh test --locked --target ${{ matrix.target }} \
-            -p jcode-app-core --lib retention_readiness -- --nocapture
+            -p jcode-app-core --lib -- --nocapture \
+            retention_readiness restored_active_bootstrap_context_is_not_an_interrupted_turn
 
       - name: Run secret-input pty cohort (all platforms with a pty)
         if: runner.os != 'Windows'
@@ -425,7 +426,7 @@ jobs:
         # implementations are entirely separate (`/proc/PID/syscall` on Linux,
         # `proc_pidinfo` + thread state on macOS). They were never gated: the
         # only `jcode-app-core --lib` run above is filtered to
-        # `retention_readiness`, and the broader suite is Linux-only, so the
+        # retention and restore, and the broader suite is Linux-only, so the
         # macOS detector had no coverage at all. `TH_STATE_WAITING` was defined
         # as 2 (`TH_STATE_STOPPED`) rather than 3, which silently disabled
         # macOS stdin forwarding entirely until #651.
