@@ -646,6 +646,27 @@ fn test_reload_force_roundtrip() -> Result<()> {
 }
 
 #[test]
+fn ask_closed_wire_shape_is_stable() -> Result<()> {
+    let event = ServerEvent::AskClosed {
+        request_id: "ask-c1".to_string(),
+        closure: crate::AskClosure::Answered { by: "Jcode Desktop on a remote machine".to_string() },
+    };
+    // The harness bridge parses exactly this shape.
+    assert_eq!(
+        serde_json::to_value(&event)?,
+        serde_json::json!({
+            "type": "ask_closed", "request_id": "ask-c1",
+            "closure": {"outcome": "answered", "by": "Jcode Desktop on a remote machine"}
+        })
+    );
+    let withdrawn: ServerEvent = serde_json::from_str(
+        r#"{"type":"ask_closed","request_id":"ask-c2","closure":{"outcome":"withdrawn","reason":"The turn stopped."}}"#,
+    )?;
+    assert!(matches!(withdrawn, ServerEvent::AskClosed { closure: crate::AskClosure::Withdrawn { .. }, .. }));
+    Ok(())
+}
+
+#[test]
 fn test_ask_user_request_and_response_roundtrip() -> Result<()> {
     let questions = vec![AskQuestion {
         question: "Which DB?".to_string(),

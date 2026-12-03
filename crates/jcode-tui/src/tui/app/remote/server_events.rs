@@ -1796,6 +1796,13 @@ fn handle_server_event_inner(
             app.open_ask_picker(request_id, tool_call_id, kind, questions);
             true
         }
+        ServerEvent::AskClosed {
+            request_id,
+            closure,
+        } => {
+            app.close_ask_picker(&request_id, closure.notice());
+            true
+        }
         ServerEvent::RoutingDecision {
             account,
             reason,

@@ -51,8 +51,8 @@ pub use jcode_session_types::desktop_state::{
     DESKTOP_STATE_CAPABILITY, DesktopStateChange, DesktopStateEntry, DesktopStateRejection,
 };
 pub use jcode_session_types::{
-    ASK_DECLINED_MESSAGE, ASK_MAX_OPTIONS, ASK_MAX_QUESTIONS, ASK_MIN_OPTIONS, AskAnswer, AskKind,
-    AskOption, AskQuestion, AskRecord, AskResponse, validate_ask_questions,
+    ASK_DECLINED_MESSAGE, ASK_MAX_OPTIONS, ASK_MAX_QUESTIONS, ASK_MIN_OPTIONS, AskAnswer,
+    AskClosure, AskKind, AskOption, AskQuestion, AskRecord, AskResponse, validate_ask_questions,
 };
 pub use notifications::{FeatureToggle, NotificationType};
 

@@ -1360,6 +1360,14 @@ pub enum ServerEvent {
         kind: AskKind,
     },
 
+    /// An `ask_user_request` this client was shown no longer takes an answer:
+    /// it was answered on another client or its call stopped. Close its card.
+    #[serde(rename = "ask_closed")]
+    AskClosed {
+        request_id: String,
+        closure: AskClosure,
+    },
+
     /// The routing policy chose the account for the turn just decided.
     /// `pending` names an account a warm session would move to at its next
     /// cache-cold seam, so the header chip can show the intended move.

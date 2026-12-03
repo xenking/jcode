@@ -259,6 +259,19 @@ impl super::App {
         }
     }
 
+    /// The ask closed elsewhere: drop its picker and say why, so no keypress
+    /// answers a question that is gone.
+    pub(super) fn close_ask_picker(&mut self, request_id: &str, notice: String) {
+        if self
+            .ask_picker
+            .as_ref()
+            .is_some_and(|picker| picker.request_id == request_id)
+        {
+            self.dismiss_ask_picker();
+            self.set_status_notice(notice);
+        }
+    }
+
     pub(super) fn dismiss_ask_picker(&mut self) {
         if self.ask_picker.take().is_some() {
             self.clear_inline_view();

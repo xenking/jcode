@@ -60,6 +60,33 @@ fn pending_ask_replay_uses_the_requested_attachment_identity() {
 }
 
 #[test]
+fn an_ask_closed_elsewhere_reaches_the_client_with_who_answered() {
+    let mut state = BridgeState {
+        session_id: Some("s1".into()),
+        ..Default::default()
+    };
+    // The daemon's wire shape, pinned by the protocol crate's round-trip test.
+    let wire = json!({
+        "type": "ask_closed", "request_id": "ask-c1",
+        "closure": {"outcome": "answered", "by": "Jcode Desktop on a remote machine"}
+    });
+    let frames = state.legacy_event_to_api(&wire);
+    let jcode_harness_api::ApiEvent::AskClosed {
+        session_id,
+        request_id,
+        closure,
+    } = &frames[0].event
+    else {
+        panic!("expected AskClosed, got {frames:?}");
+    };
+    assert_eq!((session_id.as_str(), request_id.as_str()), ("s1", "ask-c1"));
+    assert_eq!(
+        closure.notice(),
+        "This question was answered from Jcode Desktop on a remote machine."
+    );
+}
+
+#[test]
 fn ask_request_and_response_bridge_both_ways() {
     let mut state = BridgeState {
         session_id: Some("s1".into()),

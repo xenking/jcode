@@ -691,6 +691,14 @@ pub enum ApiEvent {
         kind: jcode_session_types::AskKind,
     },
 
+    /// An `AskRequest` this connection was shown no longer takes an answer:
+    /// it was answered on another client or the call that asked stopped.
+    AskClosed {
+        session_id: String,
+        request_id: String,
+        closure: jcode_session_types::AskClosure,
+    },
+
     /// The harness needs a permission decision from the user.
     PermissionRequest {
         session_id: String,

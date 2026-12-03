@@ -855,15 +855,14 @@ impl ClientConnection {
                         )
                     }
                     Request::InterruptQueuedPrompts { id, ids } => {
-                        let result = self
-                            .session_control
-                            .interrupt_user_prompts(&ids)
-                            .map(|(pending, delivered)| {
+                        let result = self.session_control.interrupt_user_prompts(&ids).map(
+                            |(pending, delivered)| {
                                 interrupt = pending;
                                 if !delivered.is_empty() {
                                     already_delivered = Some((delivered, String::new()));
                                 }
-                            });
+                            },
+                        );
                         (id, result)
                     }
                     Request::GetQueuedPrompts { id } => {
@@ -1186,12 +1185,19 @@ impl ClientConnection {
                     .as_ref()
                     .is_none_or(|route| !route.session_is(&self.client_session_id));
                 if newly_attached {
-                    self.stdin_attachment = Some(crate::tool::interactive::attach_client(
+                    let attachment = crate::tool::interactive::attach_client(
                         &self.client_session_id,
                         self.stdin_req_tx.clone(),
                         self.local_jcode_peer
                             && self.connection_client_name.as_deref() == Some("jcode-tui"),
-                    ));
+                    );
+                    attachment.announce_closures(
+                        crate::tool::interactive::client_label(
+                            self.connection_client_name.as_deref(),
+                        ),
+                        self.ask_closed_tx.clone(),
+                    );
+                    self.stdin_attachment = Some(attachment);
                 }
                 if let Some(attachment) = self.stdin_attachment.as_mut() {
                     attachment.set_desktop_capabilities(self.desktop);
