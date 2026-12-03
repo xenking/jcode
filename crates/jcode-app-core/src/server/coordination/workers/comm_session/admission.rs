@@ -12,6 +12,12 @@ fn swarm_member_status_is_stale_for_coordination(status: &str) -> bool {
     )
 }
 
+fn publish_spawn_event(sender: &mpsc::UnboundedSender<ServerEvent>, event: ServerEvent) {
+    if sender.send(event).is_err() {
+        crate::logging::debug("Spawn requester disconnected before receiving its swarm event");
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(in crate::server) async fn ensure_spawn_coordinator_swarm(
     id: u64,
@@ -48,9 +54,8 @@ pub(in crate::server) async fn ensure_spawn_coordinator_swarm(
         // Count both all live members for the absolute hard cap and live spawned
         // agents for the configurable RAM-safety cap. User-created roots do not
         // consume worker slots; every recursively spawned descendant does.
-        let (live_member_count, live_spawned_agent_count) = swarm_id
-            .as_ref()
-            .map(|swarm_id| {
+        let (live_member_count, live_spawned_agent_count) =
+            swarm_id.as_ref().map_or((0, 0), |swarm_id| {
                 members
                     .values()
                     .filter(|member| member.swarm_id.as_deref() == Some(swarm_id.as_str()))
@@ -65,8 +70,7 @@ pub(in crate::server) async fn ensure_spawn_coordinator_swarm(
                                 ),
                         )
                     })
-            })
-            .unwrap_or_default();
+            });
         let coordinator_id = if let Some(ref swarm_id) = swarm_id {
             let coordinators = swarm_coordinators.read().await;
             coordinators.get(swarm_id).cloned()
@@ -101,34 +105,43 @@ pub(in crate::server) async fn ensure_spawn_coordinator_swarm(
     };
 
     let Some(swarm_id) = swarm_id else {
-        let _ = client_event_tx.send(ServerEvent::Error {
-            id,
-            message: "Not in a swarm.".to_string(),
-            retry_after_secs: None,
-        });
+        publish_spawn_event(
+            client_event_tx,
+            ServerEvent::Error {
+                id,
+                message: "Not in a swarm.".to_string(),
+                retry_after_secs: None,
+            },
+        );
         return None;
     };
 
     let is_root = is_root && !grants::was_spawned(req_session_id);
     if !is_root && !has_spawn_right {
-        let _ = client_event_tx.send(ServerEvent::Error {
-            id,
-            message: jcode_swarm_core::GrantError::NoSpawnRight.to_string(),
-            retry_after_secs: None,
-        });
+        publish_spawn_event(
+            client_event_tx,
+            ServerEvent::Error {
+                id,
+                message: jcode_swarm_core::GrantError::NoSpawnRight.to_string(),
+                retry_after_secs: None,
+            },
+        );
         return None;
     }
 
     // Keep an absolute hard ceiling even when the configurable limit is disabled.
     if live_member_count >= MAX_SWARM_MEMBERS {
-        let _ = client_event_tx.send(ServerEvent::Error {
-            id,
-            message: format!(
-                "Swarm member limit reached (hard max {}). This swarm already has {live_member_count} live members; it cannot spawn more. Let existing agents finish and free up capacity, or narrow the task decomposition before spawning further.",
-                MAX_SWARM_MEMBERS
-            ),
-            retry_after_secs: None,
-        });
+        publish_spawn_event(
+            client_event_tx,
+            ServerEvent::Error {
+                id,
+                message: format!(
+                    "Swarm member limit reached (hard max {}). This swarm already has {live_member_count} live members; it cannot spawn more. Let existing agents finish and free up capacity, or narrow the task decomposition before spawning further.",
+                    MAX_SWARM_MEMBERS
+                ),
+                retry_after_secs: None,
+            },
+        );
         return None;
     }
 
@@ -139,13 +152,16 @@ pub(in crate::server) async fn ensure_spawn_coordinator_swarm(
         .then(|| configured_live_agent_limit.min(MAX_SWARM_MEMBERS));
     if live_agent_limit.is_some_and(|limit| live_spawned_agent_count >= limit) {
         let limit = live_agent_limit.unwrap_or(MAX_SWARM_MEMBERS);
-        let _ = client_event_tx.send(ServerEvent::Error {
-            id,
-            message: format!(
-                "Swarm live-agent limit reached (max {limit}, configured by agents.swarm_max_concurrent_agents). This swarm already has {live_spawned_agent_count} active spawned agents. Let existing agents finish or stop them before spawning more."
-            ),
-            retry_after_secs: None,
-        });
+        publish_spawn_event(
+            client_event_tx,
+            ServerEvent::Error {
+                id,
+                message: format!(
+                    "Swarm live-agent limit reached (max {limit}, configured by agents.swarm_max_concurrent_agents). This swarm already has {live_spawned_agent_count} active spawned agents. Let existing agents finish or stop them before spawning more."
+                ),
+                retry_after_secs: None,
+            },
+        );
         return None;
     }
 
@@ -189,16 +205,19 @@ pub(in crate::server) async fn ensure_spawn_coordinator_swarm(
                 };
                 persist_swarm_state_for(&swarm_id, &swarm_state).await;
                 broadcast_swarm_status(&swarm_id, swarm_members, swarms_by_id).await;
-                let _ = client_event_tx.send(ServerEvent::Notification {
-                    from_session: req_session_id.to_string(),
-                    from_name,
-                    notification_type: NotificationType::Message {
-                        scope: Some("swarm".to_string()),
-                        channel: None,
-                        tldr: None,
+                publish_spawn_event(
+                    client_event_tx,
+                    ServerEvent::Notification {
+                        from_session: req_session_id.to_string(),
+                        from_name,
+                        notification_type: NotificationType::Message {
+                            scope: Some("swarm".to_string()),
+                            channel: None,
+                            tldr: None,
+                        },
+                        message: "You are the coordinator for this swarm.".to_string(),
                     },
-                    message: "You are the coordinator for this swarm.".to_string(),
-                });
+                );
             }
         }
     }

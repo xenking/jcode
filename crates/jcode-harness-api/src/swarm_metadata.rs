@@ -21,6 +21,8 @@ struct Member {
     #[serde(default)]
     task_label: Option<String>,
     #[serde(default)]
+    spawn_grant: Option<jcode_session_types::SpawnGrant>,
+    #[serde(default)]
     status: Option<String>,
     #[serde(default)]
     stalled_secs: Option<u64>,
@@ -177,6 +179,9 @@ pub fn enrich_sessions_from_swarm_state(sessions: &mut [SessionInfo], dir: impl 
                 .task_label
                 .clone()
                 .filter(|label| !label.trim().is_empty());
+        }
+        if session.spawn_grant.is_none() {
+            session.spawn_grant.clone_from(&member.spawn_grant);
         }
         if session.swarm_status.is_none() {
             let fresh_stall = member.status.as_deref() == Some("running")

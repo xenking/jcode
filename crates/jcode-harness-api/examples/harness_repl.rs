@@ -128,6 +128,7 @@ fn run_demo() {
                             user_connected: false,
                             parent_session_id: None,
                             agent_label: None,
+                            spawn_grant: None,
                             swarm_status: None,
                             session_id: "demo-1".into(),
                             working_dir: None,

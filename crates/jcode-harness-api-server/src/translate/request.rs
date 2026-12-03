@@ -845,6 +845,9 @@ impl BridgeState {
                         ),
                         parent_session_id: None,
                         agent_label: None,
+                        spawn_grant: metadata
+                            .get(&session_id)
+                            .and_then(|record| record.spawn_grant.clone()),
                         swarm_status: None,
                         working_dir: self
                             .session_dirs
@@ -888,6 +891,9 @@ impl BridgeState {
                     let Some(record) = Self::resolve_session_metadata(&session.session_id) else {
                         continue;
                     };
+                    if session.spawn_grant.is_none() {
+                        session.spawn_grant = record.spawn_grant;
+                    }
                     if !record.is_debug || record.hidden {
                         continue;
                     }

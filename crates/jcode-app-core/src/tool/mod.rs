@@ -1363,27 +1363,6 @@ impl Registry {
             .any(|(owner, _)| owner == server)
     }
 
-    fn mcp_dispatch_is_allowed(
-        &self,
-        session: &str,
-        server: &str,
-        raw: &str,
-        alias: &str,
-        surface: &str,
-    ) -> bool {
-        let Some(policy) = session_tool_policy(session) else {
-            return true;
-        };
-        let mut names = self.mcp_policy_names(server, raw);
-        names.insert(alias.to_string());
-        policy.allowed_tools.as_ref().is_none_or(|allowed| {
-            (!policy.grant_locked && allowed.contains(surface))
-                || names.iter().any(|name| tool_name_is_allowed(allowed, name))
-        }) && !names
-            .iter()
-            .any(|name| tool_name_is_disabled(&policy.disabled_tools, name))
-    }
-
     /// True when every fresh MCP tool already exists with an identical
     /// description and input schema, so replacing it would change nothing.
     fn mcp_tools_match(

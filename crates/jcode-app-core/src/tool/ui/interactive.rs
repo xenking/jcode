@@ -173,6 +173,7 @@ fn dispatch(pending: &Pending, session: &str, target: &ClientTx) -> bool {
         prompt: pending.call.clone(),
         is_password: false,
         ask_questions: Some(questions),
+        ask_requester_label: (session != pending.requester).then(|| pending.worker.clone()),
         response_tx,
     };
     if target.send(request).is_err() {

@@ -68,6 +68,7 @@ mod persistence;
 mod pinned_skill;
 mod spawn_budget;
 mod spawn_modes;
+mod swarm_replay;
 pub use spawn_modes::resolve_spawn_modes;
 mod presence;
 pub mod prewarm;
@@ -143,6 +144,9 @@ pub struct Session {
     /// Immutable after the initial fork. Hidden is visibility, not provenance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     side_question_message_start: Option<usize>,
+    /// Kept in the header for bounded session metadata reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spawn_grant: Option<jcode_session_types::SpawnGrant>,
     #[serde(deserialize_with = "parallel_messages::deserialize")]
     messages: Vec<StoredMessage>,
     /// Full assembled system prompt replacement, including an intentionally empty prompt.
@@ -210,8 +214,6 @@ pub struct Session {
     /// `jcode_base::agent_profile`). Re-applied from here on restore.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     agent_profile: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    spawn_grant: Option<jcode_session_types::SpawnGrant>,
     #[serde(
         default,
         skip_serializing_if = "jcode_session_types::SpawnUsage::is_empty"
@@ -2002,57 +2004,6 @@ impl Session {
             summary,
             idle: event.trigger == crate::compaction::IDLE_PRECOMPACTION_TRIGGER,
         };
-        let event = StoredReplayEvent {
-            timestamp: Utc::now(),
-            kind,
-        };
-        self.memory_profile_cache.replay_events_count += 1;
-        self.memory_profile_cache.replay_events_json_bytes += estimate_json_bytes(&event);
-        self.replay_events.push(event);
-        self.mark_replay_events_append_dirty();
-    }
-
-    pub fn record_swarm_status_event(&mut self, members: Vec<crate::protocol::SwarmMemberStatus>) {
-        let kind = StoredReplayEventKind::SwarmStatus { members };
-        if self
-            .replay_events
-            .last()
-            .is_some_and(|last| last.kind == kind)
-        {
-            return;
-        }
-        let event = StoredReplayEvent {
-            timestamp: Utc::now(),
-            kind,
-        };
-        self.memory_profile_cache.replay_events_count += 1;
-        self.memory_profile_cache.replay_events_json_bytes += estimate_json_bytes(&event);
-        self.replay_events.push(event);
-        self.mark_replay_events_append_dirty();
-    }
-
-    pub fn record_swarm_plan_event(
-        &mut self,
-        swarm_id: String,
-        version: u64,
-        items: Vec<crate::plan::PlanItem>,
-        participants: Vec<String>,
-        reason: Option<String>,
-    ) {
-        let kind = StoredReplayEventKind::SwarmPlan {
-            swarm_id,
-            version,
-            items,
-            participants,
-            reason,
-        };
-        if self
-            .replay_events
-            .last()
-            .is_some_and(|last| last.kind == kind)
-        {
-            return;
-        }
         let event = StoredReplayEvent {
             timestamp: Utc::now(),
             kind,

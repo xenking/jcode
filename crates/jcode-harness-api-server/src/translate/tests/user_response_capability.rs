@@ -67,11 +67,13 @@ fn ask_request_and_response_bridge_both_ways() {
     };
     let frames = state.legacy_event_to_api(&json!({
         "type": "ask_user_request", "request_id": "ask-c1", "tool_call_id": "c1",
+        "requester_label": "root > lead > leaf",
         "questions": [{"question": "Q?", "options": [{"label": "A"}, {"label": "B"}]}]
     }));
     let jcode_harness_api::ApiEvent::AskRequest {
         session_id,
         request_id,
+        requester_label,
         questions,
         ..
     } = &frames[0].event
@@ -79,6 +81,7 @@ fn ask_request_and_response_bridge_both_ways() {
         panic!("expected AskRequest, got {frames:?}");
     };
     assert_eq!((session_id.as_str(), request_id.as_str()), ("s1", "ask-c1"));
+    assert_eq!(requester_label.as_deref(), Some("root > lead > leaf"));
     assert_eq!(questions[0].options[1].label, "B");
 
     let out = state.api_request_to_legacy(&json!({

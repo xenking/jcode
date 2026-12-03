@@ -1,6 +1,30 @@
 use std::collections::HashSet;
 
 use super::name_policy::is_mcp_tool_name;
+use super::{Registry, session_tool_policy, tool_name_is_allowed, tool_name_is_disabled};
+
+impl Registry {
+    pub(super) fn mcp_dispatch_is_allowed(
+        &self,
+        session: &str,
+        server: &str,
+        raw: &str,
+        alias: &str,
+        surface: &str,
+    ) -> bool {
+        let Some(policy) = session_tool_policy(session) else {
+            return true;
+        };
+        let mut names = self.mcp_policy_names(server, raw);
+        names.insert(alias.to_string());
+        policy.allowed_tools.as_ref().is_none_or(|allowed| {
+            (!policy.grant_locked && allowed.contains(surface))
+                || names.iter().any(|name| tool_name_is_allowed(allowed, name))
+        }) && !names
+            .iter()
+            .any(|name| tool_name_is_disabled(&policy.disabled_tools, name))
+    }
+}
 
 /// Whether an allowlist selector includes another selector, not whether the
 /// model may see an MCP discovery or dispatch wrapper.

@@ -16,10 +16,7 @@ pub(super) fn spawner_tool_selection(session_id: &str) -> ToolSelection {
             session.pinned_skill_names(),
             session.spawn_grant(),
         ),
-        Err(error) if !crate::session::session_exists(session_id) => {
-            let _ = error;
-            (None, &[][..], None)
-        }
+        Err(_) if !crate::session::session_exists(session_id) => (None, &[][..], None),
         Err(error) => {
             crate::logging::warn(&format!(
                 "cannot recover tool authority for {session_id}: {error}"

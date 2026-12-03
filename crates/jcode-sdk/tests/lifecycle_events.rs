@@ -24,6 +24,7 @@ fn session(id: &str) -> SessionInfo {
         user_connected: false,
         parent_session_id: (id == "persisted-2").then(|| "persisted-1".into()),
         agent_label: (id == "persisted-2").then(|| "API reviewer".into()),
+        spawn_grant: None,
         swarm_status: (id == "persisted-2").then(|| "running".into()),
         session_id: id.to_string(),
         working_dir: None,

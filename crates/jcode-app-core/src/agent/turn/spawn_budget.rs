@@ -108,7 +108,7 @@ impl WorkerBudget {
 
 fn age_secs(agent: &Agent) -> u64 {
     let age = chrono::Utc::now().signed_duration_since(agent.session.created_at());
-    age.to_std().unwrap_or_default().as_secs()
+    age.num_seconds().max(0).unsigned_abs()
 }
 
 fn at_finish(limit: u64) -> u64 {

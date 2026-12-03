@@ -682,6 +682,7 @@ fn test_ask_user_request_and_response_roundtrip() -> Result<()> {
         request_id: "ask-1".to_string(),
         questions: questions.clone(),
         tool_call_id: "call_1".to_string(),
+        requester_label: Some("root > lead > leaf".into()),
         kind: AskKind::PremiumSpawn,
     };
     let json = encode_event(&event);
@@ -694,6 +695,7 @@ fn test_ask_user_request_and_response_roundtrip() -> Result<()> {
         old,
         ServerEvent::AskUserRequest {
             kind: AskKind::Question,
+            requester_label: None,
             ..
         }
     ));
@@ -702,12 +704,14 @@ fn test_ask_user_request_and_response_roundtrip() -> Result<()> {
         request_id,
         questions: q,
         kind,
+        requester_label,
         ..
     } = decoded
     else {
         return Err(anyhow!("expected AskUserRequest"));
     };
     assert_eq!(request_id, "ask-1");
+    assert_eq!(requester_label.as_deref(), Some("root > lead > leaf"));
     assert_eq!(kind, AskKind::PremiumSpawn);
     assert_eq!(q, questions);
 

@@ -9,6 +9,7 @@ mod desktop_state;
 mod event;
 mod request;
 mod search_hooks;
+mod swarm_status;
 mod turn_identity;
 #[cfg(test)]
 #[path = "translate/tests/turn_identity.rs"]
@@ -350,6 +351,8 @@ struct ArchiveState {
 #[derive(Debug, Default, Deserialize)]
 struct PersistedSessionMetadata {
     #[serde(default)]
+    spawn_grant: Option<jcode_session_types::SpawnGrant>,
+    #[serde(default)]
     working_dir: Option<String>,
     /// Generated or imported title.
     #[serde(default)]
@@ -421,6 +424,7 @@ impl From<&RecentSessionIndexEntry> for PersistedSessionMetadata {
             title: entry.generated_title.clone(),
             custom_title: entry.custom_title.clone(),
             todo_title: entry.todo_title.clone(),
+            spawn_grant: None,
             saved: entry.saved,
             save_label: entry.save_label.clone(),
             parent_id: None,
@@ -1025,6 +1029,15 @@ impl BridgeState {
             Vec::new()
         };
         Some(PersistedSessionMetadata {
+            spawn_grant: Self::head_top_level_value(&head, "spawn_grant").and_then(|value| {
+                match Option::deserialize(&mut serde_json::Deserializer::from_slice(value)) {
+                    Ok(grant) => grant,
+                    Err(error) => {
+                        eprintln!("harness cannot read persisted session grant: {error}");
+                        None
+                    }
+                }
+            }),
             title: Self::metadata_string(&head, "title", false),
             custom_title: Self::metadata_string(&tail, "custom_title", true)
                 .or_else(|| Self::metadata_string(&head, "custom_title", true)),

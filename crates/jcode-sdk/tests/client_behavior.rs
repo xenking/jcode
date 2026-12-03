@@ -43,6 +43,7 @@ fn session(id: &str) -> SessionInfo {
         user_connected: false,
         parent_session_id: None,
         agent_label: None,
+        spawn_grant: None,
         swarm_status: None,
         session_id: id.to_string(),
         working_dir: None,

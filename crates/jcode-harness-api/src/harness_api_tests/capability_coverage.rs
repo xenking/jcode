@@ -59,6 +59,10 @@ const LEDGER: &[(&str, Disposition)] = &[
     ("ConfigureTools", Covered),
     ("CycleModel", ClientInternal),
     ("EditQueuedPrompt", Covered),
+    (
+        "FinishNow",
+        Gap("clients cannot ask the current turn to produce a final response without more tools"),
+    ),
     ("ForceStopTurn", Covered),
     ("GetCompactedHistory", ClientInternal),
     ("GetHistory", Covered),

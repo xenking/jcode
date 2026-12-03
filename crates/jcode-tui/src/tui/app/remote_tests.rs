@@ -70,6 +70,7 @@ fn live_ask_result_preserves_questions_without_tool_input_event() {
             tool_call_id: "call-1".into(),
             questions,
             kind: Default::default(),
+            requester_label: None,
         },
         &mut remote,
     );
@@ -131,6 +132,7 @@ fn rex_status_tracks_question_resume_success_and_acknowledgement() {
             ]))
             .unwrap(),
             kind: Default::default(),
+            requester_label: None,
         },
         &mut remote,
     );

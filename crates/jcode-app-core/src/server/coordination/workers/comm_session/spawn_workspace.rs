@@ -16,7 +16,7 @@ pub(super) async fn check(
     let requested = path
         .map_or_else(std::env::current_dir, |path| Path::new(path).canonicalize())
         .context("cannot resolve spawn working directory")?;
-    let Some(requested) = checkout(&requested) else {
+    let Some(requested) = checkout(&requested)? else {
         return Ok(());
     };
     let occupants: Vec<_> = members
@@ -33,7 +33,7 @@ pub(super) async fn check(
             continue;
         }
         ensure!(
-            checkout(&path).as_ref() != Some(&requested),
+            checkout(&path)?.as_ref() != Some(&requested),
             "worktree {} is already held by {owner}; give the worker its own checkout",
             requested.display()
         );
@@ -41,11 +41,18 @@ pub(super) async fn check(
     Ok(())
 }
 
-fn checkout(path: &Path) -> Option<PathBuf> {
-    let path = path.canonicalize().ok()?;
-    path.ancestors()
+fn checkout(path: &Path) -> Result<Option<PathBuf>> {
+    let path = match path.canonicalize() {
+        Ok(path) => path,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(error).with_context(|| format!("cannot inspect {}", path.display()));
+        }
+    };
+    Ok(path
+        .ancestors()
         .find(|ancestor| ancestor.join(".git").exists())
-        .map(Path::to_path_buf)
+        .map(Path::to_path_buf))
 }
 
 fn read_only(grant: &SpawnGrant) -> bool {
@@ -78,13 +85,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            checkout(&primary.join("src")),
+            checkout(&primary.join("src")).unwrap(),
             Some(primary.canonicalize().unwrap())
         );
         assert_eq!(
-            checkout(&linked.join("src")),
+            checkout(&linked.join("src")).unwrap(),
             Some(linked.canonicalize().unwrap())
         );
-        assert_ne!(checkout(&primary), checkout(&linked));
+        assert_ne!(checkout(&primary).unwrap(), checkout(&linked).unwrap());
     }
 }

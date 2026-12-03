@@ -350,6 +350,7 @@ impl ClientConnection {
                                         request_id,
                                         questions,
                                         tool_call_id: req.prompt,
+                                        requester_label: req.ask_requester_label,
                                         kind,
                                     },
                                     "client_lifecycle: AskUserRequest",

@@ -37,7 +37,12 @@ fn old_session_wire_shape_defaults_and_omits_swarm_fields() {
     assert_eq!(session.agent_label, None);
     assert_eq!(session.swarm_status, None);
     let value = serde_json::to_value(session).unwrap();
-    for field in ["parent_session_id", "agent_label", "swarm_status"] {
+    for field in [
+        "parent_session_id",
+        "agent_label",
+        "swarm_status",
+        "spawn_grant",
+    ] {
         assert!(value.get(field).is_none());
     }
 }
@@ -55,7 +60,8 @@ fn enrichment_maps_only_swarm_ownership_and_preserves_title() {
     let dir = TempDir::new();
     dir.write("swarm.json", json!({"updated_at_unix_ms": 1, "members": [
         {"session_id": "root", "status": "running"},
-        {"session_id": "worker", "report_back_to_session_id": "root", "task_label": "review", "status": "ready"},
+        {"session_id": "worker", "report_back_to_session_id": "root", "task_label": "review", "status": "ready",
+         "spawn_grant": {"modes": ["swarm"], "spawn": {"depth": 1, "max_agents": 2}}},
         {"session_id": "grandchild", "report_back_to_session_id": "worker", "status": "completed"}
     ]}));
     let mut sessions = vec![
@@ -76,6 +82,9 @@ fn enrichment_maps_only_swarm_ownership_and_preserves_title() {
     assert_eq!(sessions[1].swarm_status.as_deref(), Some("ready"));
     assert_eq!(sessions[1].title.as_deref(), Some("Custom title"));
     assert_eq!(sessions[1].status, "idle");
+    let grant = sessions[1].spawn_grant.as_ref().unwrap();
+    assert_eq!(grant.modes, ["swarm"]);
+    assert_eq!(grant.spawn.as_ref().unwrap().depth, 1);
     assert_eq!(sessions[2].parent_session_id.as_deref(), Some("worker"));
     assert_eq!(sessions[3].parent_session_id, None);
     assert_eq!(sessions[3].swarm_status, None);

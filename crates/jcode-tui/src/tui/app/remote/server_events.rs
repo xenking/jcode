@@ -1767,6 +1767,7 @@ fn handle_server_event_inner(
             questions,
             tool_call_id,
             kind,
+            ..
         } => {
             if !tool_call_id.is_empty() {
                 let input = serde_json::json!({"questions": questions});

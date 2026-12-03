@@ -3,6 +3,7 @@ use crate::agent::provider::spawn_model_policy;
 use crate::config::AgentsConfig;
 use crate::server::{member_consumes_swarm_capacity, swarm_ancestry::swarm_ancestors};
 use anyhow::{Result, ensure};
+use jcode_config_types::NestingLevel;
 use jcode_session_types::{SpawnGrant, SpawnLimits, SpawnRights};
 use jcode_swarm_core::{GrantError, MAX_SWARM_DEPTH, MAX_SWARM_MEMBERS, SpawnAuthority};
 
@@ -102,8 +103,9 @@ pub(super) async fn admit(
     let level = config
         .nesting
         .as_ref()
-        .map(|policy| policy.policy_at(parent_depth.saturating_add(1)))
-        .unwrap_or_default();
+        .map_or_else(NestingLevel::default, |policy| {
+            policy.policy_at(parent_depth.saturating_add(1))
+        });
     if let Some(max_agents) = level.max_agents {
         ensure!(
             agents_at_level < usize::from(max_agents),
@@ -111,7 +113,7 @@ pub(super) async fn admit(
             parent_depth.saturating_add(1)
         );
     }
-    let mut request = request.unwrap_or_default();
+    let mut request = request.unwrap_or_else(SpawnGrant::default);
     request.profile = profile;
     request.modes = crate::session::resolve_spawn_modes(&request.modes, cwd)?;
     if let Some(tools) = request.tools.as_mut() {
@@ -155,7 +157,7 @@ pub(super) async fn admit(
         parent.as_ref().map(|grant| &grant.model_policy),
         [
             rights.map_or(&[][..], |rights| rights.models.as_slice()),
-            level.models.as_deref().unwrap_or_default(),
+            level.models.as_deref().unwrap_or(&[]),
         ],
         level.effort_cap.as_deref(),
     )?;
@@ -203,7 +205,7 @@ fn committed_slots(members: &HashMap<String, SwarmMember>, parent: &str, depth: 
         .sum()
 }
 
-fn level_limits(level: &crate::config::NestingLevel, parent: SpawnLimits) -> Result<SpawnLimits> {
+fn level_limits(level: &NestingLevel, parent: SpawnLimits) -> Result<SpawnLimits> {
     let cost = level.cost_usd.unwrap_or(0.0);
     ensure!(
         cost.is_finite() && cost >= 0.0 && cost * 1000.0 < u64::MAX as f64,
