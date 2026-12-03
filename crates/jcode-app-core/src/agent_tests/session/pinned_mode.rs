@@ -24,6 +24,27 @@ fn mode_announcements(messages: &[Message]) -> usize {
 }
 
 #[tokio::test]
+async fn runtime_skills_list_reports_the_winning_skill_origin() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let (project, agent) = mode_agent();
+    let snapshot = agent.runtime_skills_snapshot();
+    let rows = snapshot["skills"].as_array().unwrap();
+    let find = |name| rows.iter().find(|row| row["name"] == name).unwrap();
+    let local = find("pinned-probe");
+    assert_eq!(local["description"], "Mode test");
+    assert_eq!(local["mode"], false);
+    assert_eq!(local["source"], "project");
+    assert_eq!(
+        local["path"],
+        serde_json::json!(project.path().join(".jcode/skills/pinned-probe/SKILL.md"))
+    );
+    let bundled = find("native-ui");
+    assert_eq!(bundled["mode"], true);
+    assert_eq!(bundled["source"], "bundled");
+    assert_eq!(bundled["path"], "builtin:native-ui/SKILL.md");
+}
+
+#[tokio::test]
 async fn pinned_mode_restores_without_duplicate_announcements_or_prompt_changes() {
     let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let (_project, mut agent) = mode_agent();
