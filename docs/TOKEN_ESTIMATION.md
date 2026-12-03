@@ -33,6 +33,13 @@ wrong. Reasoning text, thinking signatures, encrypted reasoning and provider-nat
 charged per byte, text blocks and tool calls (the call plus its result) per block, and images
 and OpenAI compaction blobs a flat token cost.
 
+An OpenAI Responses `web_search_call` is charged a flat 4,000 tokens instead of its JSON
+size. The stored item is only the call metadata; the provider fetches pages server-side and
+replays their content into later requests without storing it, so the transcript cannot
+account for it. On consecutive request deltas each new call raised the provider prompt by a
+median of 4.1k tokens (446 pairs with one call, 8.4k with two, 13.6k with three). A reasoning
+*trace* is charged nothing: it is kept for display and never replayed.
+
 API (`jcode_base::message` re-exports it): `estimate_text(family, &str)`; `Estimator`, which
 accumulates pieces and is also a `fmt::Write` so a serializer can stream into it;
 `TokenFamily::{tokens_for_bytes, bytes_for_tokens, prefix_within, system_overhead_tokens}`.

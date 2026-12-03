@@ -86,6 +86,16 @@ fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 
+/// An OpenAI Responses web-search call.
+///
+/// The item carries only the call metadata (`action`, `status`); the search
+/// result pages are replayed by the provider and billed as input without ever
+/// entering the transcript. Callers that estimate context charge a per-call
+/// cost for it instead of the item's JSON size.
+pub fn is_openai_web_search_call(provider: &str, item: &Value) -> bool {
+    provider == PROVIDER_NATIVE_OPENAI && str_field(item, "type") == Some("web_search_call")
+}
+
 fn openai_search_query(action: &Value) -> String {
     str_field(action, "query")
         .map(str::to_string)

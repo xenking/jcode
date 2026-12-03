@@ -70,7 +70,7 @@ pub use jcode_compaction_core::{
     RECENT_TURNS_TO_KEEP, SEMANTIC_EMBED_CACHE_CAPACITY, SUMMARY_PROMPT, Summary,
     TOKEN_HISTORY_WINDOW, TOOL_IMAGE_DECAY_KEEP_CHARS, build_compaction_prompt,
     build_emergency_summary_text, compacted_summary_text_block, content_token_estimate,
-    effective_context_tokens_from_usage, emergency_strip_large_images,
+    conversation_block_tokens, effective_context_tokens_from_usage, emergency_strip_large_images,
     emergency_truncate_large_payloads, estimate_compaction_tokens, is_context_limit_error,
     is_image_rejection_error, is_request_payload_too_large_error, mean_embedding,
     message_token_estimate, reusable_cache_tokens_from_usage, safe_compaction_cutoff,

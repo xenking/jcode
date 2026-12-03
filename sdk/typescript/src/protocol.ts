@@ -780,6 +780,34 @@ export interface ContextBreakdownCategory {
   tokens: number | null;
 }
 
+export type ConversationPart =
+  | "tool_results"
+  | "reasoning"
+  | "tool_calls"
+  | "assistant_text"
+  | "user_messages"
+  | "reminders"
+  | "images"
+  | "provider_native";
+
+export interface ContextConversationTool {
+  /** Tool name only; never arguments or result content. */
+  name: string;
+  tokens: number;
+}
+
+export interface ContextConversationPart {
+  kind: ConversationPart;
+  tokens: number;
+  /** Top tools by tokens, on the tool-results part only. */
+  tools?: ContextConversationTool[];
+}
+
+export interface ContextConversationBreakdown {
+  total_tokens?: number;
+  parts: ContextConversationPart[];
+}
+
 export type ContextActionSavings =
   | { kind: "no_change" }
   | { kind: "estimate"; tokens: number }
@@ -866,6 +894,8 @@ export type ApiEvent =
       meter?: ContextMeter;
       /** Occupancy minus estimated categories. A signed discrepancy, not a category. */
       residual_tokens?: number;
+      /** Sub-rows of the Conversation category; absent on older payloads. */
+      conversation?: ContextConversationBreakdown;
     }
   | { ev: "shake_tools"; session_id: string; result: ShakeToolsResult }
   | { ev: "user_image_ids"; session_id: string; original_content: string; content: string; image_ids: string[]; image_ordinals?: number[] }

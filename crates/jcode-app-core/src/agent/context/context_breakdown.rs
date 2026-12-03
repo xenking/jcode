@@ -7,9 +7,11 @@ use crate::provider::models::{
 };
 use crate::session_telemetry::{self, SessionTelemetry};
 use jcode_message_types::TokenFamily;
+use jcode_message_types::ConversationPart;
 use jcode_session_types::{
     ContextActionForecast, ContextActionMeasurement, ContextActionSavings, ContextActionStatus,
-    ContextBreakdown, ContextBreakdownCategory, ContextBreakdownKind as Kind, ContextMeter,
+    ContextBreakdown, ContextBreakdownCategory, ContextBreakdownKind as Kind,
+    ContextConversationBreakdown, ContextConversationPart, ContextConversationTool, ContextMeter,
     ContextMeterState as State, ContextOccupancySource as Source,
 };
 use std::path::Path;
@@ -385,6 +387,7 @@ fn meter_only(
         meter: Some(meter),
         residual_tokens: None,
         action_forecast: None,
+        conversation: None,
     }
 }
 
@@ -504,6 +507,8 @@ struct Counts {
     dynamic_tokens: Option<usize>,
     agent_tokens: Option<usize>,
     conversation_tokens: Option<usize>,
+    conversation_parts: [usize; ConversationPart::ALL.len()],
+    conversation_tools: HashMap<String, usize>,
     snapcompact_tokens: Option<usize>,
     dynamic_reminder_tokens: usize,
     unattributed_tokens: usize,
@@ -534,18 +539,43 @@ impl Counts {
         projection: &CompactionProjection,
         snapcompact_known: bool,
     ) {
-        let reminders: HashSet<_> = session
-            .iter_messages()
-            .filter_map(|message| {
-                if message.display_role != Some(StoredDisplayRole::System) {
-                    return None;
+        // Every system-display message is harness-injected context, not a user
+        // turn. Skill and MCP announcements keep their own categories; the rest
+        // is reported as conversation reminders.
+        let mut injected = HashSet::new();
+        let mut special = HashMap::new();
+        for message in session.iter_messages() {
+            if message.display_role != Some(StoredDisplayRole::System) {
+                continue;
+            }
+            let [ContentBlock::Text { text, .. }] = message.content.as_ref() else {
+                continue;
+            };
+            let key = (message.timestamp, text.as_str());
+            injected.insert(key);
+            if let Some(kind) = reminder_kind(text) {
+                special.insert(key, kind);
+            }
+        }
+        // Tool results carry only the call id. Resolve it to the tool name once
+        // so the breakdown can show the top tools by tokens.
+        let mut tool_names: HashMap<&str, &str> = HashMap::new();
+        for message in &projection.messages {
+            for block in message.content.iter() {
+                match block {
+                    ContentBlock::ToolUse { id, name, .. } => {
+                        tool_names.insert(id.as_str(), name.as_str());
+                    }
+                    ContentBlock::ToolReference {
+                        tool_use_id,
+                        tool_name,
+                    } => {
+                        tool_names.entry(tool_use_id.as_str()).or_insert(tool_name);
+                    }
+                    _ => {}
                 }
-                let [ContentBlock::Text { text, .. }] = message.content.as_ref() else {
-                    return None;
-                };
-                reminder_kind(text).map(|kind| ((message.timestamp, text.as_str()), kind))
-            })
-            .collect();
+            }
+        }
         let mut tokens = 0;
         self.snapcompact_tokens = projection.snapcompact_message_index.is_none().then_some(0);
         for (index, message) in projection.messages.iter().enumerate() {
@@ -555,15 +585,17 @@ impl Counts {
                 continue;
             }
             let size = compaction::message_token_estimate(self.family, message);
-            let kind = match (&message.role, message.content.as_ref()) {
-                (Role::User, [ContentBlock::Text { text, .. }]) => {
-                    reminder_kind(text).filter(|kind| {
-                        reminders.contains(&((message.timestamp, text.as_str()), *kind))
-                    })
+            // A reminder is one injected text block whose exact timestamp and
+            // text are on the session record.
+            let reminder = match (&message.role, message.content.as_ref()) {
+                (Role::User, [ContentBlock::Text { text, .. }])
+                    if injected.contains(&(message.timestamp, text.as_str())) =>
+                {
+                    Some(text.as_str())
                 }
                 _ => None,
             };
-            match kind {
+            match reminder.and_then(|text| special.get(&(message.timestamp, text)).copied()) {
                 Some(Reminder::Skill) => {
                     if let Some(skills) = &mut self.skill_tokens {
                         *skills += size;
@@ -572,7 +604,60 @@ impl Counts {
                     }
                 }
                 Some(Reminder::Mcp) => self.dynamic_reminder_tokens += size,
-                None => tokens += size,
+                None => {
+                    let is_reminder = reminder.is_some();
+                    let before = tokens;
+                    let mut largest = None;
+                    for block in message.content.iter() {
+                        let (part, cost) = compaction::conversation_block_tokens(
+                            self.family,
+                            message.role.clone(),
+                            block,
+                            is_reminder,
+                        );
+                        self.conversation_parts[part.index()] += cost;
+                        largest = match largest {
+                            Some((index, best)) if best >= cost => Some((index, best)),
+                            _ => Some((part.index(), cost)),
+                        };
+                        if let ContentBlock::ToolResult { tool_use_id, .. } = block {
+                            let name = tool_names
+                                .get(tool_use_id.as_str())
+                                .copied()
+                                .unwrap_or("unknown");
+                            *self.conversation_tools.entry(name.to_owned()).or_default() += cost;
+                        }
+                        tokens += cost;
+                    }
+                    // Per-block rounding can differ from the one-message
+                    // estimate by a token or two. Keep the Conversation total
+                    // byte-identical to the previous accounting by putting the
+                    // difference on the largest part.
+                    if let Some((index, _)) = largest {
+                        let part_sum = tokens - before;
+                        let mut delta = size as i64 - part_sum as i64;
+                        if delta != 0 {
+                            let mut order: Vec<_> = (0..ConversationPart::ALL.len())
+                                .filter(|index| self.conversation_parts[*index] > 0)
+                                .collect();
+                            order.sort_by_key(|index| {
+                                std::cmp::Reverse(self.conversation_parts[*index])
+                            });
+                            order.retain(|slot| *slot != index);
+                            order.insert(0, index);
+                            for slot in order {
+                                let next = self.conversation_parts[slot] as i64 + delta;
+                                if next >= 0 {
+                                    self.conversation_parts[slot] = next as usize;
+                                    break;
+                                }
+                                self.conversation_parts[slot] = 0;
+                                delta = next;
+                            }
+                        }
+                        tokens = before + size;
+                    }
+                }
             }
         }
         self.conversation_tokens = Some(tokens);
@@ -686,6 +771,42 @@ impl Counts {
             .ok()
         })
         .flatten();
+        let conversation = self.conversation_tokens.map(|total| {
+            let mut parts: Vec<_> = ConversationPart::ALL
+                .into_iter()
+                .zip(self.conversation_parts)
+                .filter_map(|(kind, tokens)| {
+                    (tokens > 0).then_some(ContextConversationPart {
+                        kind,
+                        tokens: tokens as u64,
+                        tools: Vec::new(),
+                    })
+                })
+                .collect();
+            // The tool-results row carries the top tools by tokens. Names only:
+            // never arguments, paths or result content.
+            let mut tools: Vec<_> = self
+                .conversation_tools
+                .into_iter()
+                .map(|(name, tokens)| ContextConversationTool {
+                    name,
+                    tokens: tokens as u64,
+                })
+                .collect();
+            tools.sort_by(|a, b| b.tokens.cmp(&a.tokens).then_with(|| a.name.cmp(&b.name)));
+            tools.truncate(8);
+            if let Some(row) = parts
+                .iter_mut()
+                .find(|part| part.kind == ConversationPart::ToolResults)
+                && !tools.is_empty()
+            {
+                row.tools = tools;
+            }
+            ContextConversationBreakdown {
+                total_tokens: Some(total as u64),
+                parts,
+            }
+        });
         ContextBreakdown {
             session_id,
             model,
@@ -699,6 +820,7 @@ impl Counts {
             }),
             meter: Some(meter),
             residual_tokens,
+            conversation,
         }
     }
 }
@@ -769,3 +891,4 @@ impl Agent {
         projection
     }
 }
+

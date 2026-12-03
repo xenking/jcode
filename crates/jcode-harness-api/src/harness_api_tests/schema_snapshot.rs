@@ -792,6 +792,17 @@ fn typescript_context_breakdown_matches_flattened_wire_payload() {
                 compact_status: None,
                 shake_status: Some(ContextActionStatus::NoEligible),
             }),
+            conversation: Some(ContextConversationBreakdown {
+                total_tokens: Some(30_000),
+                parts: vec![ContextConversationPart {
+                    kind: jcode_message_types::ConversationPart::ToolResults,
+                    tokens: 30_000,
+                    tools: vec![ContextConversationTool {
+                        name: "bash".into(),
+                        tokens: 12_000,
+                    }],
+                }],
+            }),
         },
     };
     let wire = serde_json::to_value(event).unwrap();

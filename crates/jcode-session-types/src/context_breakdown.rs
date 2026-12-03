@@ -2,7 +2,8 @@ use serde::{Deserialize, Serialize};
 
 pub const CONTEXT_BREAKDOWN_CAPABILITY: &str = "session_context_breakdown";
 
-/// Counts only. No prompt fragments, tool names, paths or message contents.
+/// Counts only, plus tool names in `conversation`. No prompt fragments, paths
+/// or message contents.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextBreakdown {
     pub session_id: Option<String>,
@@ -23,6 +24,38 @@ pub struct ContextBreakdown {
     /// Read-only plans from the same live snapshot as the breakdown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action_forecast: Option<ContextActionForecast>,
+    /// Sub-rows of the Conversation category. Absent on older payloads and
+    /// ignored by older clients; the Conversation category still carries the
+    /// total.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<ContextConversationBreakdown>,
+}
+
+/// The parts of the Conversation category. Counts only, plus tool names for
+/// tool-result attribution (never arguments, paths or message content).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextConversationBreakdown {
+    /// Sum of `parts`; mirrors the Conversation category.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_tokens: Option<u64>,
+    #[serde(default)]
+    pub parts: Vec<ContextConversationPart>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextConversationPart {
+    pub kind: jcode_message_types::ConversationPart,
+    pub tokens: u64,
+    /// Top tools by tokens. Present on the tool-results part only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<ContextConversationTool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextConversationTool {
+    pub name: String,
+    /// Tokens charged to this tool's results.
+    pub tokens: u64,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]

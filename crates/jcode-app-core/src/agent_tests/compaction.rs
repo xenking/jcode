@@ -264,3 +264,107 @@ async fn messages_for_provider_applies_manual_compaction_in_native_auto_mode() {
 }
 
 // ── InterruptSignal tests ────────────────────────────────────────────────
+
+/// A session carrying every conversation class reports one sub-row per class,
+/// attributes tool results to their tool, and keeps the Conversation category
+/// equal to the sum of its parts.
+#[tokio::test]
+async fn conversation_breakdown_splits_each_block_class_and_sums_to_the_total() {
+    use jcode_message_types::ConversationPart;
+    use jcode_session_types::ContextBreakdownKind;
+
+    let provider: Arc<dyn Provider> = Arc::new(ArchiveReplayProvider { images: true });
+    let mut agent = Agent::new(provider, Registry::empty());
+    agent.add_message(
+        Role::User,
+        vec![ContentBlock::Text {
+            text: "please check the build".into(),
+            cache_control: None,
+        }],
+    );
+    agent.add_message_with_display_role(
+        Role::User,
+        vec![ContentBlock::Text {
+            text: "<system-reminder>\n<todo>one</todo>\n</system-reminder>".into(),
+            cache_control: None,
+        }],
+        Some(crate::session::StoredDisplayRole::System),
+    );
+    agent.add_message(
+        Role::Assistant,
+        vec![
+            ContentBlock::AnthropicThinking {
+                thinking: "The build log points at a missing field.".into(),
+                signature: "sig".into(),
+            },
+            ContentBlock::Text {
+                text: "Running the check".into(),
+                cache_control: None,
+            },
+            ContentBlock::ToolUse {
+                id: "call_1".into(),
+                name: "bash".into(),
+                input: serde_json::json!({"command": "cargo check"}),
+                thought_signature: None,
+            },
+        ],
+    );
+    agent.add_message(
+        Role::User,
+        vec![
+            ContentBlock::ToolResult {
+                tool_use_id: "call_1".into(),
+                content: "Finished dev profile in 3.2s".into(),
+                is_error: None,
+            },
+            ContentBlock::Image {
+                media_type: "image/png".into(),
+                data: "aGVsbG8=".into(),
+            },
+        ],
+    );
+    agent.add_message(
+        Role::Assistant,
+        vec![ContentBlock::ProviderNative {
+            provider: "openai".into(),
+            item: serde_json::json!({
+                "type": "web_search_call",
+                "id": "ws_1",
+                "status": "completed",
+            }),
+        }],
+    );
+
+    let breakdown = agent.inspect_context_breakdown(false, true).await;
+    let conversation = breakdown
+        .conversation
+        .as_ref()
+        .expect("conversation sub-rows");
+    let part = |kind: ConversationPart| {
+        conversation
+            .parts
+            .iter()
+            .find(|part| part.kind == kind)
+            .unwrap_or_else(|| panic!("missing {kind:?}"))
+            .tokens
+    };
+    for kind in ConversationPart::ALL {
+        assert!(part(kind) > 0, "{kind:?} must be reported");
+    }
+    let sum: u64 = conversation.parts.iter().map(|part| part.tokens).sum();
+    assert_eq!(conversation.total_tokens, Some(sum));
+    let category = breakdown
+        .categories
+        .iter()
+        .find(|category| category.kind == ContextBreakdownKind::Conversation)
+        .and_then(|category| category.tokens)
+        .expect("conversation category");
+    assert_eq!(category, sum, "the category mirrors the sub-rows");
+    let tool_results = conversation
+        .parts
+        .iter()
+        .find(|part| part.kind == ConversationPart::ToolResults)
+        .expect("tool results");
+    assert_eq!(tool_results.tools.first().map(|tool| tool.name.as_str()), Some("bash"));
+    assert!(tool_results.tools[0].tokens > 0);
+}
