@@ -71,7 +71,7 @@ pub(crate) struct VarEnv {
     unchecked: BTreeMap<String, Unchecked>,
     runtime_home: Option<Vec<String>>,
     /// What the whole command defines. Every trust decision reads it.
-    lookup: Lookup,
+    facts: Lookup,
     /// Variables some command assigns outside straight-line code. They stay
     /// unknown whatever straight-line code assigns them.
     pinned: BTreeSet<String>,
@@ -82,7 +82,7 @@ pub(crate) struct VarEnv {
 
 impl VarEnv {
     pub(crate) fn join(&mut self, other: Self) {
-        self.lookup.merge(&other.lookup);
+        self.facts.merge(&other.facts);
         self.pinned.extend(other.pinned);
         self.pinned_all |= other.pinned_all;
         for (name, taint) in other.unchecked {
@@ -128,12 +128,14 @@ impl VarEnv {
 
     /// Add facts the whole command establishes, such as the ones a pre-pass
     /// already read from a function body.
-    pub(crate) fn learn(&mut self, lookup: &Lookup) {
-        self.lookup.merge(lookup);
+    pub(crate) fn learn(&mut self, facts: &Lookup) {
+        self.facts.merge(facts);
     }
 
-    pub(crate) fn lookup(&self) -> &Lookup {
-        &self.lookup
+    /// A copy of the facts, so a caller cannot work on this environment's
+    /// field.
+    pub(crate) fn facts(&self) -> Lookup {
+        self.facts.clone()
     }
 
     /// Whether a declaration or `source` makes every variable unknown.
@@ -145,7 +147,7 @@ impl VarEnv {
     /// PATH was assigned by code that has now run, so a PATH lookup is no
     /// longer the inherited one.
     pub(crate) fn note_path_change(&mut self) {
-        self.lookup.note_path_change();
+        self.facts.note_path_change();
     }
 
     pub(crate) fn runtime(ctx: &RiskContext) -> Self {
@@ -272,7 +274,7 @@ impl VarEnv {
             } else if let Some(template) = self.mktemp(value) {
                 taint = (!checked).then_some(Unchecked::Direct);
                 Some(vec![template])
-            } else if matches!(value, "$(pwd)" | "`pwd`") && self.lookup.trusts("pwd") {
+            } else if matches!(value, "$(pwd)" | "`pwd`") && self.facts.trusts("pwd") {
                 self.values.get("PWD").cloned()
             } else {
                 if self.unchecked_reference(value).is_some() {
@@ -478,7 +480,7 @@ impl VarEnv {
         let words = tokenize::tokenize(body);
         let (program, args) = words.split_first()?;
         if !matches!(program.text.as_str(), "mktemp" | "/usr/bin/mktemp")
-            || !self.lookup.trusts("mktemp")
+            || !self.facts.trusts("mktemp")
             || args
                 .iter()
                 .any(|arg| arg.literal_dollar || arg.is_operator || arg.is_redirect_target)
@@ -642,7 +644,7 @@ impl VarEnv {
     fn expansion(&self, tail: &str) -> Option<(Vec<String>, usize)> {
         // `date` is looked up on PATH, and a definition can take it over.
         let date = self
-            .lookup
+            .facts
             .trusts("date")
             .then(|| word_ops::date_substitution(tail))
             .flatten();

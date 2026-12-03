@@ -58,7 +58,7 @@ pub(crate) struct Plan {
     /// words and the `done` segment. See [`Plan::literal_loop`].
     loops: BTreeMap<usize, (String, Vec<String>, usize)>,
     /// What a definition anywhere in the command takes away. See [`Lookup`].
-    lookup: Lookup,
+    facts: Lookup,
     /// Segments that assign PATH, in source order.
     path_sites: Vec<usize>,
 }
@@ -74,11 +74,11 @@ enum Frame {
 
 impl Plan {
     pub(crate) fn new(segments: &[(Vec<Token>, String)], outer: &Lookup) -> Self {
-        let mut lookup = outer.clone();
-        lookup.scan(segments);
+        let mut facts = outer.clone();
+        facts.scan(segments);
         let mut plan = Plan {
             straight: vec![false; segments.len()],
-            lookup,
+            facts,
             ..Plan::default()
         };
         for Definition { name, body } in definitions(segments) {
@@ -169,9 +169,10 @@ impl Plan {
         plan
     }
 
-    /// The whole-command facts every recogniser consults.
-    pub(crate) fn lookup(&self) -> &Lookup {
-        &self.lookup
+    /// A copy of the whole-command facts, for the walk to hand to a
+    /// recogniser. It is a copy so no recogniser works on this plan's field.
+    pub(crate) fn facts(&self) -> Lookup {
+        self.facts.clone()
     }
 
     /// Whether PATH has changed by the time straight-line segment `index` runs.
@@ -229,7 +230,7 @@ impl Plan {
         }
         if let Some(action) = effect.trap {
             // The action runs later and can assign or move like nested code.
-            let inner = Plan::new(&tokenize::segments_with_terminators(&action), &self.lookup);
+            let inner = Plan::new(&tokenize::segments_with_terminators(&action), &self.facts);
             self.tainted
                 .extend(inner.sites.into_keys().chain(inner.tainted));
             if !inner.cd_sites.is_empty() {
@@ -267,13 +268,18 @@ impl Plan {
         self.tainted
             .iter()
             .map(String::as_str)
-            .chain(self.lookup.readonly_names())
+            .chain(self.facts.readonly_names())
     }
 
     /// Whether a declaration whose name cannot be read, or a nameref, means
     /// every variable may be written under another name.
     pub(crate) fn variables_unknown(&self) -> bool {
-        self.lookup.variables_unknown()
+        self.facts.variables_unknown()
+    }
+
+    /// Whether `BASH_ENV` or `ENV` is set, so child shells run startup code.
+    pub(crate) fn shell_startup(&self) -> bool {
+        self.facts.shell_startup()
     }
 
     /// Whether code the gate cannot read may assign any variable.
