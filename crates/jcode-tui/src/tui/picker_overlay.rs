@@ -4,7 +4,7 @@
 use ratatui::prelude::Frame;
 
 /// A full-screen session picker overlay as the renderer and scheduler see it.
-pub(crate) trait SessionPickerOverlay {
+pub trait SessionPickerOverlay {
     /// Draw the picker over the whole frame.
     fn render(&mut self, frame: &mut Frame);
     /// Whether a running-session spinner is on screen and needs repaints.

@@ -27,6 +27,7 @@ pub(crate) enum AskKeyOutcome {
 }
 
 impl AskPickerState {
+    #[cfg(test)]
     pub fn new(request_id: String, questions: Vec<AskQuestion>) -> Self {
         Self::for_tool_call(request_id, String::new(), AskKind::Question, questions)
     }

@@ -1880,6 +1880,7 @@ mod kv_cache_notices;
 
 impl App {
     /// Whether a split child launch is staged and still owes its startup message.
+    #[cfg(test)]
     fn split_startup_staged(&self) -> bool {
         self.pending_split_startup_message.is_some()
     }

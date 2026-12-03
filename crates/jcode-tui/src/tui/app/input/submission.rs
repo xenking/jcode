@@ -290,7 +290,7 @@ impl App {
             self.session.add_message(Role::User, blocks);
         }
         let reminder = merge_turn_reminders(
-            mission_turn_reminder(&self.session.id()),
+            mission_turn_reminder(self.session.id()),
             self.take_cloud_recovery_reminder(),
         );
         self.append_turn_system_reminder(reminder);
@@ -369,7 +369,7 @@ impl App {
             }
 
             let turn_reminder =
-                merge_turn_reminders(reminder, mission_turn_reminder(&self.session.id()));
+                merge_turn_reminders(reminder, mission_turn_reminder(self.session.id()));
             let turn_reminder =
                 merge_turn_reminders(turn_reminder, self.take_cloud_recovery_reminder());
 

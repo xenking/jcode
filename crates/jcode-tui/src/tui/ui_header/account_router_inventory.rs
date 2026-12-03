@@ -79,7 +79,7 @@ pub(super) fn inventory_lines(
         let mut row = detail(
             oauth_credential_status(expired, usage.as_ref()),
             account_label(
-                &account.provider,
+                account.provider,
                 &account.label,
                 name,
                 account.email.as_deref(),
