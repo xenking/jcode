@@ -541,7 +541,7 @@ async fn test_aborted_server_stops_accepting_connections() -> Result<()> {
 
     let deadline = Instant::now() + Duration::from_secs(5);
     let stopped = loop {
-        if tokio::net::UnixStream::connect(&socket_path).await.is_err() {
+        if server::connect_socket(&socket_path).await.is_err() {
             break true;
         }
         if Instant::now() >= deadline {
