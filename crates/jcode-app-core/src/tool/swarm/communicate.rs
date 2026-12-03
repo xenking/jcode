@@ -420,6 +420,17 @@ fn format_plan_status(summary: &PlanGraphStatus) -> ToolOutput {
     if let Some(usage) = summary.usage {
         text.push_str(&format!("\nUsage {usage}"));
     }
+    for node in &summary.tree {
+        let indent = "  ".repeat(node.depth);
+        let label = node.label.as_deref().unwrap_or(&node.session_id);
+        text.push_str(&format!("\n{indent}{label} [{}]", node.status));
+        if let Some((done, total)) = node.todo_progress {
+            text.push_str(&format!(" {done}/{total} todos"));
+        }
+        for item in &node.todo_items {
+            text.push_str(&format!("\n{indent}  [{}] {}", item.status, item.content));
+        }
+    }
     ToolOutput::new(text)
 }
 

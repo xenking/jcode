@@ -340,15 +340,17 @@ own. Its `ask` is routed to a person, never to a model:
 1. The question is registered once, keyed by its ask id, with the spawn chain
    above the worker (`report_back_to_session_id` ancestry: spawner first, root
    last). The worker's tool call parks on it and spends no tokens.
-2. The card is shown on the nearest client in `[worker, spawner, .., root]` as an
-   ordinary `ask_user_request`. The question text names the worker
+2. A first-level worker's card is shown on the nearest client in
+   `[worker, root]`. A deeper worker's card is shown only on the root's
+   client, never on an intermediate orchestrator session. It is an ordinary
+   `ask_user_request`. The question text names the worker
    (`Worker "rabbit": ...`) when the card is shown away from it. When several
    clients are attached to that session all of them see it; the first answer
    wins and the others are dismissed. The client answers with
    `ask_user_response`, and the answer is the worker's ordinary `ask` tool
    result.
 3. If no client is reachable the ask stays pending, with no timeout, and is shown
-   as soon as a client attaches to any session in the chain. Nothing answers it
+   as soon as a client attaches to a session that may show it. Nothing answers it
    for the owner: there is no recommended-option fallback and no escalation to a
    coordinator model. A card whose clients all go away moves to the next
    reachable client.

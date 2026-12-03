@@ -260,6 +260,9 @@ pub(super) async fn handle_comm_list(
             swarm_session_ids
                 .iter()
                 .filter_map(|sid| {
+                    if !super::swarm_ancestry::visible_to(&members, &req_session_id, sid) {
+                        return None;
+                    }
                     members.get(sid).map(|member| {
                         let mut files: Vec<String> = touches
                             .get(sid)

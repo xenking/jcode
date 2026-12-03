@@ -496,21 +496,21 @@ async fn an_ask_with_no_client_stays_pending_however_long_and_shows_when_one_att
 }
 
 #[tokio::test]
-async fn the_nearest_client_up_the_spawn_chain_is_shown_the_ask() {
+async fn a_deep_workers_ask_is_shown_on_the_root_not_its_spawner() {
     let chain = ["near-spawner", "near-root"];
     let (_spawner, mut spawner_rx) = client("near-spawner", false);
     let (_root, mut root_rx) = client("near-root", false);
     let (_stranger, mut stranger_rx) = client("near-stranger", false);
 
     let waiter = spawn_ask(chained("near-worker", "near-1", &chain));
-    let shown = next(&mut spawner_rx).await;
+    let shown = next(&mut root_rx).await;
     assert!(
         serde_json::to_string(&shown.ask_questions)
             .unwrap()
             .contains("Worker"),
         "a card shown away from its asker says who asked"
     );
-    quiet(&mut root_rx).await;
+    quiet(&mut spawner_rx).await;
     quiet(&mut stranger_rx).await;
     shown.response_tx.send(pick("B")).unwrap();
     assert!(waiter.await.unwrap().is_ok());

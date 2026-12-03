@@ -44,3 +44,17 @@ pub(super) fn swarm_is_self_or_ancestor(
             .iter()
             .any(|candidate| candidate == ancestor)
 }
+
+pub(super) fn scoped_to_subtree(members: &HashMap<String, SwarmMember>, requester: &str) -> bool {
+    members
+        .get(requester)
+        .is_some_and(|member| member.runtime.spawn_grant.is_some())
+}
+
+pub(super) fn visible_to(
+    members: &HashMap<String, SwarmMember>,
+    requester: &str,
+    target: &str,
+) -> bool {
+    !scoped_to_subtree(members, requester) || swarm_is_self_or_ancestor(members, requester, target)
+}

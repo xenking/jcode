@@ -22,6 +22,8 @@ mod depth_approval;
 mod granted_tools;
 #[path = "comm_session/grants.rs"]
 mod grants;
+#[path = "comm_session/spawn_workspace.rs"]
+mod spawn_workspace;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex, OnceLock, Weak};
@@ -665,6 +667,14 @@ pub(super) async fn spawn_swarm_agent(
     {
         return existing_spawn_worker(worker, swarm_members).await;
     }
+    spawn_workspace::check(
+        resolved_working_dir.as_deref(),
+        req_session_id,
+        swarm_id,
+        prepared.grant.as_ref(),
+        swarm_members,
+    )
+    .await?;
     let replay = if prepared.approval.is_some() {
         prepared.recheck_approved_route()?;
         replay.start()?;
@@ -1199,7 +1209,7 @@ pub(super) async fn handle_comm_stop(
         members
             .get(&target_session)
             .map(|member| {
-                force
+                (force && !super::swarm_ancestry::scoped_to_subtree(&members, &req_session_id))
                     || req_session_id == target_session
                     || owns_worker(&members, &req_session_id, member)
             })
@@ -1209,7 +1219,7 @@ pub(super) async fn handle_comm_stop(
         let _ = client_event_tx.send(ServerEvent::Error {
             id,
             message: format!(
-                "Refusing to stop session '{target_session}' because it was not spawned by this coordinator. Pass force=true to stop a non-owned/user-created swarm session explicitly."
+                "Refusing to stop session '{target_session}' outside this subtree. Only a root session may use force=true for a non-owned session."
             ),
             retry_after_secs: None,
         });

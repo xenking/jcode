@@ -19,7 +19,7 @@ async fn awaited_member_snapshot(
     swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
     swarms_by_id: &Arc<RwLock<HashMap<String, HashSet<String>>>>,
 ) -> Option<Vec<AwaitedMemberStatus>> {
-    let watch_ids: Vec<String> = if requested_ids.is_empty() {
+    let mut watch_ids: Vec<String> = if requested_ids.is_empty() {
         let mut watch_ids: Vec<String> = {
             let swarms = swarms_by_id.read().await;
             swarms
@@ -37,19 +37,38 @@ async fn awaited_member_snapshot(
 
     let live = {
         let members = swarm_members.read().await;
+        if requested_ids.is_empty() {
+            watch_ids.retain(|target| {
+                super::swarm_ancestry::visible_to(&members, req_session_id, target)
+            });
+        }
         watch_ids
             .iter()
             .map(|session_id| {
                 let mut ambiguous = false;
-                let member = members.get(session_id).or_else(|| {
-                    let mut matches = members.values().filter(|member| {
-                        member.swarm_id.as_deref() == Some(swarm_id)
-                            && member.friendly_name.as_deref() == Some(session_id.as_str())
+                let member = members
+                    .get(session_id)
+                    .filter(|member| {
+                        super::swarm_ancestry::visible_to(
+                            &members,
+                            req_session_id,
+                            &member.session_id,
+                        )
+                    })
+                    .or_else(|| {
+                        let mut matches = members.values().filter(|member| {
+                            member.swarm_id.as_deref() == Some(swarm_id)
+                                && super::swarm_ancestry::visible_to(
+                                    &members,
+                                    req_session_id,
+                                    &member.session_id,
+                                )
+                                && member.friendly_name.as_deref() == Some(session_id.as_str())
+                        });
+                        let first = matches.next()?;
+                        ambiguous = matches.next().is_some();
+                        (!ambiguous).then_some(first)
                     });
-                    let first = matches.next()?;
-                    ambiguous = matches.next().is_some();
-                    (!ambiguous).then_some(first)
-                });
                 (
                     member.map(|member| {
                         (
