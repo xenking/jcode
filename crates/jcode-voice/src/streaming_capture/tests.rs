@@ -1,6 +1,58 @@
 use super::*;
 
 #[tokio::test]
+async fn account_capture_uploads_the_recording_on_stop() {
+    let (base, server) = crate::tests::mock(
+        200,
+        "",
+        br#"{"text":"a reviewable dictation"}"#.to_vec(),
+        Duration::ZERO,
+    );
+    let recording = NariRecording::start_capture(
+        Arc::new(AtomicBool::new(false)),
+        CaptureTarget::Subscription(SubscriptionVoice {
+            base,
+            key: "account-test-token".into(),
+        }),
+        |cancel| {
+            PcmRecording::start_worker(cancel, |tx, ready, cancel, stop, _level| {
+                tx.blocking_send(vec![128, -128, 256, -256])
+                    .map_err(|_| VoiceError::CaptureFailed)?;
+                ready.send(Ok(())).map_err(|_| VoiceError::Cancelled)?;
+                while !stop.load(Ordering::SeqCst) && !cancel.load(Ordering::SeqCst) {
+                    thread::park_timeout(Duration::from_millis(10));
+                }
+                Ok(())
+            })
+        },
+    )
+    .unwrap();
+    let next = || async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(event) = recording.try_event() {
+                    break event;
+                }
+                recording.event_ready().await;
+            }
+        })
+        .await
+        .expect("account capture event")
+    };
+    assert!(matches!(next().await, NariEvent::Started));
+    assert!(recording.try_event().is_none());
+    recording.stop();
+    assert!(
+        matches!(next().await, NariEvent::Finished(Ok(text)) if text == "a reviewable dictation")
+    );
+    let request = server.join().unwrap();
+    assert!(request.starts_with(b"POST /v1/audio/transcriptions"));
+    assert!(String::from_utf8_lossy(&request).contains("authorization: Bearer account-test-token"));
+    let wav = encode_wav(&[128, -128, 256, -256], 16_000).unwrap();
+    assert!(request.windows(wav.len()).any(|part| part == wav));
+}
+
+#[tokio::test]
 async fn poisoned_event_queue_preserves_original_wakeup_and_finished_event() {
     let events = Arc::new(Mutex::new(Events::default()));
     let ready = events.lock().unwrap().ready.clone();
