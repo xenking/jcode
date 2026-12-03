@@ -196,9 +196,6 @@ impl Agent {
                 ));
                 break;
             }
-            if matches!(finish, FinishPhase::Closed) {
-                break;
-            }
             let finish_request = finish.start(&turn_cancel_guard);
             let finish_mode = finish_request.as_ref().map(|(mode, _)| *mode);
             let tools_forbidden = finish_mode == Some(FinishRequest::NoTools);
@@ -378,18 +375,21 @@ impl Agent {
                                 self.session.is_swarm_worker(),
                                 jcode_provider_core::with_account_limit_fail_fast(
                                     self.routing_fail_fast_limits,
-                                    jcode_provider_core::with_tools_forbidden(tools_forbidden, async {
-                                        request_polled.store(true, Relaxed);
-                                        provider
-                                            .complete_split(
-                                                send_messages,
-                                                &tools,
-                                                &split_prompt.static_part,
-                                                &split_prompt.dynamic_part,
-                                                resume_session_id.as_deref(),
-                                            )
-                                            .await
-                                    }),
+                                    jcode_provider_core::with_tools_forbidden(
+                                        tools_forbidden,
+                                        async {
+                                            request_polled.store(true, Relaxed);
+                                            provider
+                                                .complete_split(
+                                                    send_messages,
+                                                    &tools,
+                                                    &split_prompt.static_part,
+                                                    &split_prompt.dynamic_part,
+                                                    resume_session_id.as_deref(),
+                                                )
+                                                .await
+                                        }
+                                    ),
                                 ),
                             )
                         )
@@ -1297,7 +1297,12 @@ impl Agent {
                         tool_name,
                         input,
                     } => {
-                        if finish_mode.is_some() {
+                        if finish_mode.is_some()
+                            || matches!(
+                                turn_cancel_guard.stop_intent(),
+                                StopIntent::FinishNow { .. }
+                            )
+                        {
                             refused_native_tool = true;
                             if let Some(sender) = self.provider.native_result_sender() {
                                 let _ = sender
@@ -1498,7 +1503,7 @@ impl Agent {
                 },
             );
 
-            if saw_message_end {
+            if saw_message_end || timing.cancel_accepted_ms.is_some() {
                 let _ = event_tx.send(ServerEvent::RequestUsage {
                     session_id: self.session.id().to_owned(),
                     request_id: request_id.clone(),

@@ -1,4 +1,5 @@
 use super::*;
+use crate::network_retry::test_hooks::{TestNetworkHooks, with_test_network_hooks};
 use crate::tool::Tool;
 use std::sync::Mutex;
 
@@ -7,6 +8,7 @@ enum Reaction {
     Summarize,
     Ignore,
     Abort,
+    LoseClosingRequestOnce,
 }
 
 #[derive(Clone)]
@@ -43,6 +45,12 @@ impl Provider for FinishFixture {
             prompt_suffix: wire_request(self.dialect, messages, tools, system, dynamic).to_string(),
             tools_forbidden: jcode_provider_core::tools_forbidden(),
         });
+        if sequence == 1 && matches!(self.reaction, Reaction::LoseClosingRequestOnce) {
+            return Ok(Box::pin(futures::stream::iter([Ok(StreamEvent::Error {
+                message: "client error (SendRequest): http2 error: stream error received".into(),
+                retry_after_secs: None,
+            })])));
+        }
         let events = if sequence == 0 || matches!(self.reaction, Reaction::Ignore) {
             let id = format!("finish-fixture-{sequence}");
             vec![
@@ -168,11 +176,14 @@ async fn run(
         );
         release.notify_one();
     };
-    tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(turn, stop) })
-        .await
-        .expect("fixture tool did not reach its safe boundary")
-        .0
-        .unwrap();
+    with_test_network_hooks(
+        TestNetworkHooks::from_probe_sequence(vec![false, true]),
+        tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(turn, stop) }),
+    )
+    .await
+    .expect("fixture tool did not reach its safe boundary")
+    .0
+    .unwrap();
     let stored = agent.session.cloned_messages();
     (
         Arc::try_unwrap(calls)
@@ -273,4 +284,21 @@ async fn abort_still_interrupts_the_active_tool_without_a_summary_request() {
             .iter()
             .all(|(_, text, _)| *text != "original tool completed")
     );
+}
+
+#[tokio::test]
+async fn finish_now_still_summarizes_after_the_closing_request_is_lost() {
+    let (calls, history) = run(Dialect::Responses, Reaction::LoseClosingRequestOnce).await;
+    assert_eq!(calls.len(), 3, "the lost closing request must be retried");
+    assert!(
+        calls[2]
+            .prompt_suffix
+            .contains("Finish the current turn now")
+    );
+    assert!(!calls[2].tools_forbidden);
+    let summary = history
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .any(|block| matches!(block, ContentBlock::Text { text, .. } if text.contains("Completed the fixture")));
+    assert!(summary, "the turn ended without the requested summary");
 }

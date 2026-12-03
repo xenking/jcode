@@ -276,14 +276,21 @@ async fn user_cancel_after_first_event_records_unknown_spend() {
     ]));
     let registry = Registry::new(provider.clone()).await;
     let mut agent = Agent::new(provider.clone(), registry);
-    agent.session.set_custom_title_for_tests(Some("Spend test".into()));
+    agent
+        .session
+        .set_custom_title_for_tests(Some("Spend test".into()));
     let shutdown = agent.graceful_shutdown_signal();
+    let session_id = agent.session_id().to_owned();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let cancel = async {
         while let Some(event) = rx.recv().await {
             if let ServerEvent::TextDelta { text } = event
                 && text.contains("stream started")
             {
+                crate::turn_cancel_registry::mark_interruption(
+                    &session_id,
+                    crate::turn_cancel_registry::TurnInterruptionReason::Cancel,
+                );
                 shutdown.fire();
                 return;
             }
@@ -301,6 +308,20 @@ async fn user_cancel_after_first_event_records_unknown_spend() {
     turn.unwrap();
     assert_eq!(*provider.calls.lock().unwrap(), 1);
     assert_unknown_spend(&agent, "cancelled");
+    let mut cancel_timing_sent = false;
+    while let Ok(event) = rx.try_recv() {
+        if let ServerEvent::RequestUsage {
+            attempt_timing: Some(timing),
+            ..
+        } = event
+        {
+            cancel_timing_sent |= timing.cancel_accepted_ms.is_some();
+        }
+    }
+    assert!(
+        cancel_timing_sent,
+        "a cancelled stream must still report its attempt timing to clients"
+    );
 }
 
 #[tokio::test]

@@ -11,7 +11,6 @@ pub(super) enum FinishPhase {
     #[default]
     Open,
     RetryWithoutTools,
-    Closed,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -21,16 +20,14 @@ pub(super) enum FinishRequest {
 }
 
 impl FinishPhase {
-    pub(super) fn start(&mut self, turn: &ActiveTurnGuard) -> Option<(FinishRequest, Message)> {
+    pub(super) fn start(&self, turn: &ActiveTurnGuard) -> Option<(FinishRequest, Message)> {
         let StopIntent::FinishNow { reason } = turn.stop_intent() else {
             return None;
         };
         let mode = match self {
             Self::Open => FinishRequest::Summary,
             Self::RetryWithoutTools => FinishRequest::NoTools,
-            Self::Closed => return None,
         };
-        *self = Self::Closed;
         Some((mode, finish_instruction(&reason)))
     }
 }
