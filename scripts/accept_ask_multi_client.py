@@ -349,7 +349,7 @@ def run(binary):
             return f"local {on_local['closure']}; remote {on_remote['closure']}"
 
         def live(mode):
-            primary = unix_client(f"local-{mode}", run_dir / "a.sock")
+            primary = unix_client(f"local-{mode}", Path("run/a.sock"))
             hello(primary, "jcode-desktop-panel/acceptance")
             attached = primary.request("create_session", "attached", working_dir=str(root))
             sid = attached["session"]["session_id"]
