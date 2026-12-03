@@ -327,7 +327,14 @@ fn walk(
                 modified_ifs = true;
             }
             calls::exported_functions(&words, &state, ctx, findings, scope);
-            calls::stdin_scripts(segment, &state, ctx, findings, scope);
+            calls::stdin_scripts(
+                segment,
+                end == "(" && !defining_function,
+                &state,
+                ctx,
+                findings,
+                scope,
+            );
             if program.as_deref() == Some("trap") {
                 calls::record_trap(segment, &state, scope);
             }

@@ -274,6 +274,7 @@ pub(super) fn unwrap_program<'a>(
 /// body as code, so that body is walked. A script piped in cannot be read.
 pub(super) fn stdin_scripts(
     segment: &[Token],
+    process_substitution: bool,
     state: &State,
     ctx: &RiskContext,
     findings: &mut Vec<RiskFinding>,
@@ -286,14 +287,25 @@ pub(super) fn stdin_scripts(
     else {
         return;
     };
-    if !super::super::SHELL_COMMANDS.contains(&program.basename().as_str()) {
+    let name = program.basename();
+    let sources = matches!(name.as_str(), "." | "source");
+    if !sources && !super::super::SHELL_COMMANDS.contains(&name.as_str()) {
         return;
     }
-    let reads_stdin = args.iter().any(|arg| arg.text == "-s")
+    // `bash <(cmd)` and `source <(cmd)` run what cmd prints.
+    if process_substitution {
+        unseen_script(findings);
+        return;
+    }
+    let reads_stdin = (!sources && args.iter().any(|arg| arg.text == "-s"))
         || args
             .iter()
-            .find(|arg| !arg.is_flag())
-            .is_none_or(|arg| matches!(arg.text.as_str(), "-" | "/dev/stdin"));
+            .find(|arg| sources || !arg.is_flag())
+            .is_none_or(|arg| {
+                matches!(arg.text.as_str(), "-" | "/dev/stdin")
+                    || arg.text.starts_with("/dev/fd/")
+                    || arg.text.starts_with("/proc/self/fd/")
+            });
     if !reads_stdin {
         return;
     }

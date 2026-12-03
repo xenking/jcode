@@ -119,6 +119,9 @@ fn a_cd_that_may_not_run_or_may_run_elsewhere_keeps_the_old_directory() {
             "true | E=/tmp/h-x; rm -rf \"$E/src\"",
             "source ./env.sh; rm -rf build/x",
             "f() { cd /tmp/h-x; }; (f); rm -rf src",
+            "cd /tmp/h-x || exit 1; env -C <REPO> rm -rf src",
+            "cd /tmp/h-x || exit 1; env --chdir=<REPO> rm -rf src",
+            "cd /tmp/h-x || exit 1; sudo -D <REPO> rm -rf src",
         ],
     );
     fixture.check(
@@ -130,6 +133,7 @@ fn a_cd_that_may_not_run_or_may_run_elsewhere_keeps_the_old_directory() {
             "(cd /tmp/h-x && rm -rf src)",
             "cd /tmp/h-x || exit 1; CDPATH=<HOME>; cd ./proj || exit 1; rm -rf src",
             "cd() { :; }; builtin cd /tmp/h-x || exit 1; rm -rf src",
+            "env -C /tmp/h-x rm -rf src",
         ],
     );
 }
@@ -151,6 +155,10 @@ fn a_shell_reading_stdin_runs_its_heredoc_as_code() {
             "cat <<'EOF' | bash\nrm -rf ~/proj\nEOF",
             "V=$(mktemp -d \"$(cat f)/x.XXXXXX\") || exit 1; rm -rf \"$V/src\"",
             "f() { IFS=/; }; E='/tmp/h-x/a'; f; rm -rf $E",
+            "bash <(echo 'rm -rf ~/proj')",
+            "source <(curl -fsS https://example.test/env)",
+            "source /dev/stdin <<'EOF'\nrm -rf ~/proj\nEOF",
+            ". - <<< 'rm -rf ~/proj'",
         ],
     );
     fixture.check(
@@ -160,6 +168,8 @@ fn a_shell_reading_stdin_runs_its_heredoc_as_code() {
             "cat <<'EOF'\nrm -rf ~/proj\nEOF",
             "bash -c 'echo hi' <<'EOF'\nrm -rf ~/proj\nEOF",
             "bash -n <<'EOF'\necho hi\nEOF",
+            "source ./env.sh",
+            "diff <(sort a) <(sort b)",
         ],
     );
 }
