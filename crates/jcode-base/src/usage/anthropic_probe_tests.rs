@@ -44,14 +44,19 @@ fn a_saved_login_without_a_known_plan_still_gets_its_monthly_budget() {
                 if line.contains("skip_spend=1") {
                     return (200, json!({"spend": null, "extra_usage": null}));
                 }
-                (200, json!({"extra_usage": {
-                    "is_enabled": true, "currency": "USD", "decimal_places": 2,
-                    "monthly_limit": 15000, "used_credits": 1995.0
-                }}))
+                (
+                    200,
+                    json!({"extra_usage": {
+                        "is_enabled": true, "currency": "USD", "decimal_places": 2,
+                        "monthly_limit": 15000, "used_credits": 1995.0
+                    }}),
+                )
             })
             .await;
             let base = format!("{}/api/oauth", server.base);
-            let usage = read(&base, "label:probe-budget", "probe-budget").await.unwrap();
+            let usage = read(&base, "label:probe-budget", "probe-budget")
+                .await
+                .unwrap();
             let budget = usage.credits.expect("the saved login's spend allowance");
             assert_eq!(budget.limit, Some(150.0));
             assert!((budget.used.unwrap() - 19.95).abs() < 1e-9);
@@ -85,10 +90,7 @@ fn saved_resets_are_read_with_the_reset_program_identity_in_one_request() {
                 "a usable grant needs no session lookup: {:?}",
                 server.lines()
             );
-            assert_eq!(
-                server.lines()[0],
-                "GET /api/oauth/usage?cedar_ember=1"
-            );
+            assert_eq!(server.lines()[0], "GET /api/oauth/usage?cedar_ember=1");
             let agent = header(&raw[0], "user-agent").unwrap();
             assert!(
                 agent.starts_with("claude-cli/") && agent.ends_with(" (external, cli)"),
