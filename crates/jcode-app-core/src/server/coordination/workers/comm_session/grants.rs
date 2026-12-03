@@ -1,7 +1,8 @@
 use super::{HashMap, RwLock, Session, SwarmMember, depth_approval::DepthApproval, granted_tools};
+use crate::agent::provider::spawn_model_policy;
 use crate::config::AgentsConfig;
 use crate::server::{member_consumes_swarm_capacity, swarm_ancestry::swarm_ancestors};
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Result, ensure};
 use jcode_session_types::{SpawnGrant, SpawnLimits, SpawnRights};
 use jcode_swarm_core::{GrantError, MAX_SWARM_DEPTH, MAX_SWARM_MEMBERS, SpawnAuthority};
 
@@ -150,28 +151,17 @@ pub(super) async fn admit(
         .provider_key
         .as_deref()
         .unwrap_or_else(|| prepared.provider.name());
-    let allowed_models = rights.map_or(&[][..], |rights| rights.models.as_slice());
-    if !route_allowed(allowed_models, route, &prepared.model)
-        || !route_allowed(
+    effective.model_policy = spawn_model_policy::narrow(
+        parent.as_ref().map(|grant| &grant.model_policy),
+        [
+            rights.map_or(&[][..], |rights| rights.models.as_slice()),
             level.models.as_deref().unwrap_or_default(),
-            route,
-            &prepared.model,
-        )
-    {
-        return Err(GrantError::Model(format!("{route}:{}", prepared.model)).into());
-    }
-    if let Some(cap) = level.effort_cap.as_deref() {
-        let cap_rank = jcode_provider_core::reasoning_effort_rank(cap)
-            .ok_or_else(|| anyhow!("invalid nesting effort cap `{cap}`"))?;
-        let actual_rank = prepared
-            .effort
-            .as_deref()
-            .and_then(jcode_provider_core::reasoning_effort_rank);
-        ensure!(
-            actual_rank.is_some_and(|rank| rank <= cap_rank),
-            "worker effort exceeds nesting cap `{cap}`"
-        );
-    }
+        ],
+        level.effort_cap.as_deref(),
+    )?;
+    spawn_model_policy::check_route(&effective.model_policy, route, &prepared.model)
+        .map_err(|_| GrantError::Model(format!("{route}:{}", prepared.model)))?;
+    spawn_model_policy::check_effort(&effective.model_policy, prepared.effort.as_deref())?;
     if let Some(approval) = approval {
         approval
             .authorize(session_id, is_headless, config.nesting.as_ref())
@@ -211,23 +201,6 @@ fn committed_slots(members: &HashMap<String, SwarmMember>, parent: &str, depth: 
             }
         })
         .sum()
-}
-
-fn route_allowed(allowed: &[String], route: &str, model: &str) -> bool {
-    let model = model.split_once('@').map_or(model, |(model, _)| model);
-    allowed.is_empty()
-        || allowed
-            .iter()
-            .any(|entry| match entry.trim().split_once(':') {
-                Some((provider, allowed_model)) => {
-                    allowed_model == model
-                        && (route == provider
-                            || route
-                                .strip_prefix(provider)
-                                .is_some_and(|suffix| suffix.starts_with('-')))
-                }
-                None => entry.trim() == model,
-            })
 }
 
 fn level_limits(level: &crate::config::NestingLevel, parent: SpawnLimits) -> Result<SpawnLimits> {

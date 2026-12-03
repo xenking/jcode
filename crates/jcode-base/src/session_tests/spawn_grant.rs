@@ -1,6 +1,6 @@
 use super::*;
 use anyhow::Result;
-use jcode_session_types::{SpawnGrant, SpawnLimits, SpawnRights};
+use jcode_session_types::{SpawnGrant, SpawnLimits, SpawnModelPolicy, SpawnRights};
 
 #[test]
 fn spawn_grant_survives_snapshot_journal_and_startup_restore() -> Result<()> {
@@ -24,6 +24,10 @@ fn spawn_grant_survives_snapshot_journal_and_startup_restore() -> Result<()> {
         limits: SpawnLimits {
             requests: Some(40),
             ..SpawnLimits::default()
+        },
+        model_policy: SpawnModelPolicy {
+            route_allowlists: vec![vec!["provider:model".into()]],
+            effort_cap: Some("low".into()),
         },
     };
     session.spawn_grant = Some(grant.clone());

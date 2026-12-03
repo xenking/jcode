@@ -19,6 +19,25 @@ pub struct SpawnGrant {
     pub spawn: Option<SpawnRights>,
     #[serde(skip_serializing_if = "SpawnLimits::is_empty")]
     pub limits: SpawnLimits,
+    /// Derived by the daemon at admission, never trusted as caller input.
+    #[serde(skip_serializing_if = "SpawnModelPolicy::is_empty")]
+    pub model_policy: SpawnModelPolicy,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SpawnModelPolicy {
+    /// Every list must match, so overlapping route prefixes still intersect correctly.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub route_allowlists: Vec<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort_cap: Option<String>,
+}
+
+impl SpawnModelPolicy {
+    pub fn is_empty(&self) -> bool {
+        self.route_allowlists.is_empty() && self.effort_cap.is_none()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

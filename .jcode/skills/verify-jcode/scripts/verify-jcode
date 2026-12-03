@@ -63,7 +63,9 @@ def prepare_nested_swarm(root, env):
          "commit", "-qm", "Seed isolated fixtures"], cwd=workspace, env=env)
     for role in ("lead", "a", "b"):
         run(["git", "worktree", "add", "-qd", root / f"nested-{role}", "HEAD"], cwd=workspace, env=env)
-    (root / "data/config.toml").write_text("[agents.nesting]\ndefault_depth = 2\n")
+    (root / "data/config.toml").write_text(
+        '[agents.nesting]\ndefault_depth = 2\n'
+        '[agents.nesting.level.1]\nmodels = ["openai-compatible:fake-model"]\n')
 
 
 def identity(pid):
@@ -601,6 +603,8 @@ class Harness:
             grant = before["lead"]["spawn_grant"]
             require(grant["spawn"]["depth"] == 1 and grant["spawn"]["max_agents"] == 2,
                     f"Wrong orchestrator grant: {grant}")
+            require(all(m["spawn_grant"]["model_policy"]["route_allowlists"] == [["openai-compatible:fake-model"]]
+                        for m in before.values()), "Level model ceiling was not applied to the tree")
             wait_for(lambda: any("call_nested_wait" in replies(r) for r in requests("lead")),
                      "orchestrator registered background await")
             self.persisted(lead, f"[e2e:nested:lead:{token}]", "Waiting for both workers.")
