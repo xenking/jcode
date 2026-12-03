@@ -23,7 +23,8 @@ class JustrustCiRunTest(unittest.TestCase):
             out = root / 'calls.log'
             self._make_stub(root, 'justrust', out)
             self._make_stub(root, 'cargo', out)
-            env = dict(os.environ, PATH=f'{root}:{os.environ["PATH"]}', JCODE_API_KEY='test-key')
+            env = dict(os.environ, PATH=f'{root}:{os.environ["PATH"]}', JCODE_API_KEY='test-key',
+                       JUSTRUST_CI_DISABLE='0')
             subprocess.check_call(
                 ['bash', str(SCRIPT), 'clippy', '--locked', '--all-targets', '--', '-D', 'warnings'],
                 env=env,
@@ -41,6 +42,7 @@ class JustrustCiRunTest(unittest.TestCase):
             self._make_stub(root, 'cargo', out)
             env = dict(os.environ, PATH=f'{root}:{os.environ["PATH"]}')
             env.pop('JCODE_API_KEY', None)
+            env['JUSTRUST_CI_DISABLE'] = '0'
             subprocess.check_call(
                 ['bash', str(SCRIPT), 'check', '--locked', '--all-targets'],
                 env=env,
@@ -77,7 +79,8 @@ class JustrustCiRunTest(unittest.TestCase):
             out = root / 'calls.log'
             self._make_stub(root, 'justrust', out)
             self._make_stub(root, 'cargo', out)
-            env = dict(os.environ, PATH=f'{root}:{os.environ["PATH"]}', JCODE_API_KEY='test-key')
+            env = dict(os.environ, PATH=f'{root}:{os.environ["PATH"]}', JCODE_API_KEY='test-key',
+                       JUSTRUST_CI_DISABLE='0')
             subprocess.check_call(
                 ['bash', str(SCRIPT), 'build', '--locked', '--release', '--target', 'aarch64-apple-darwin'],
                 env=env,
