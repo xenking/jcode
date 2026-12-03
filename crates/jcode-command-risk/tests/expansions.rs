@@ -18,6 +18,8 @@ fn function_arguments_bind_to_the_literal_call_sites() {
             "E=/tmp/fn-x; f() { E=<REPO>; }; rm -rf $E/src",
             "f() { E=<REPO>; }; E=/tmp/fn-x; rm -rf $E/src",
             "bash -c 'f() { cmd > \"/tmp/fn-x/$1.log\"; }; f a'",
+            // A body nobody calls never runs.
+            "f() { rm -rf \"$1\"; }",
         ],
     );
     fixture.check(
@@ -26,7 +28,6 @@ fn function_arguments_bind_to_the_literal_call_sites() {
             "f() { rm -rf \"$1\"; }; f <REPO>",
             "f() { rm -rf \"$1/src\"; }; f \"$UNKNOWN\"",
             "f() { rm -rf \"$1\"; }; f ~/proj",
-            "f() { rm -rf \"$1\"; }",
             "f() { rm -rf \"$2\"; }; f /tmp/fn-x",
             "export HOME=/tmp/x; f() ( : ); { HOME=<HOME>; }; rm -rf ~/proj",
             "f() { PATH=/x; }; f; d=$(mktemp -d) || exit 1; rm -rf \"$d/x\" \"$HOME/proj\"",
