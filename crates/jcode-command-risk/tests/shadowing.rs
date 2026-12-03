@@ -140,6 +140,10 @@ fn declaration_and_lookup_forms_are_each_read() {
             "source ./env.sh; cd /tmp && rm -rf .ssh",
             // Code a function runs later may source one before this use.
             "f() { source ./env.sh; }; cd /tmp && rm -rf .ssh",
+            // A wrapper that runs the builtin in this shell moves too.
+            "cd /tmp/def-x || exit 1; time cd <HOME>; rm -rf .ssh",
+            "cd /tmp/def-x || exit 1; time -p cd <HOME>; rm -rf .ssh",
+            "cd /tmp/def-x || exit 1; command -p cd <HOME>; rm -rf .ssh",
         ],
     );
     Fixture::new().check(
@@ -153,6 +157,9 @@ fn declaration_and_lookup_forms_are_each_read() {
             "X='cd() { :; }'; trap \"$X\" EXIT; cd /tmp && rm -rf .ssh",
             // A source after the delete cannot change it.
             "cd /tmp/def-x && rm -rf notes; source ./env.sh",
+            // A wrapper that does not move leaves the known directory.
+            "cd /tmp/def-x || exit 1; time true; rm -rf .ssh",
+            "cd /tmp/def-x || exit 1; command -p cd /tmp/def-y || exit 1; rm -rf .ssh",
         ],
     );
 }
