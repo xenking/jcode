@@ -197,8 +197,13 @@ fn midstream_fault_endpoint() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
     (format!("http://{address}"), posts)
 }
 
-#[tokio::test]
-async fn a_cost_limited_worker_refuses_a_transport_replay_of_an_unpriced_attempt() {
+/// Runs one turn of a worker with `limits` and `seeded` priced requests already
+/// spent, against a provider whose every attempt fails after partial output.
+/// Returns how many requests reached the provider, the turn error and usage.
+async fn faulty_worker_turn(
+    limits: jcode_session_types::SpawnLimits,
+    seeded: u32,
+) -> (usize, anyhow::Error, jcode_session_types::SpawnUsage) {
     let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let (base, posts) = midstream_fault_endpoint();
     std::fs::write(
@@ -232,15 +237,16 @@ async fn a_cost_limited_worker_refuses_a_transport_replay_of_an_unpriced_attempt
                 speed_selection: None,
                 profile: None,
                 grant: Some(jcode_session_types::SpawnGrant {
-                    limits: jcode_session_types::SpawnLimits {
-                        cost_usd_milli: Some(1_000_000),
-                        ..Default::default()
-                    },
+                    limits,
                     ..Default::default()
                 }),
             },
         )
         .unwrap();
+    for _ in 0..seeded {
+        worker.session.reserve_spawn_request().unwrap();
+        worker.session.book_spawn_attempt(0, 0, Some(0)).unwrap();
+    }
 
     let error = tokio::time::timeout(Duration::from_secs(60), worker.run_once_capture("go"))
         .await
@@ -248,17 +254,72 @@ async fn a_cost_limited_worker_refuses_a_transport_replay_of_an_unpriced_attempt
         .unwrap_err();
     // A replay would arrive after the provider's one-second backoff.
     tokio::time::sleep(Duration::from_millis(2500)).await;
+    crate::config::invalidate_config_cache();
+    let posts = posts.load(std::sync::atomic::Ordering::SeqCst);
+    (posts, error, worker.session.spawn_usage())
+}
+
+#[tokio::test]
+async fn a_cost_limited_worker_refuses_a_transport_replay_of_an_unpriced_attempt() {
+    let (posts, error, usage) = faulty_worker_turn(
+        jcode_session_types::SpawnLimits {
+            cost_usd_milli: Some(1_000_000),
+            ..Default::default()
+        },
+        0,
+    )
+    .await;
     assert_eq!(
-        posts.load(std::sync::atomic::Ordering::SeqCst),
-        1,
+        posts, 1,
         "the unpriced partial attempt was replayed: {error:#}"
     );
     assert!(format!("{error:#}").contains("limit: cost"), "{error:#}");
-    let usage = worker.session.spawn_usage();
     assert_eq!(
         (usage.requests, usage.unknown_cost_attempts),
         (1, 1),
         "{usage:?}"
     );
-    crate::config::invalidate_config_cache();
+}
+
+#[tokio::test]
+async fn a_worker_in_its_closing_window_refuses_a_replay_of_an_unpriced_attempt() {
+    // Two priced requests against a limit of one: the turn opens at 150%,
+    // so its first request is a closing request.
+    let (posts, error, usage) = faulty_worker_turn(
+        jcode_session_types::SpawnLimits {
+            requests: Some(1),
+            cost_usd_milli: Some(1_000_000),
+            ..Default::default()
+        },
+        2,
+    )
+    .await;
+    assert_eq!(
+        posts, 1,
+        "the unpriced closing request was replayed: {error:#}"
+    );
+    assert!(format!("{error:#}").contains("limit: cost"), "{error:#}");
+    assert_eq!(
+        (usage.requests, usage.unknown_cost_attempts),
+        (3, 1),
+        "{usage:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_zero_limit_grants_no_request_and_no_closing_window() {
+    let (posts, error, usage) = faulty_worker_turn(
+        jcode_session_types::SpawnLimits {
+            requests: Some(0),
+            ..Default::default()
+        },
+        0,
+    )
+    .await;
+    assert_eq!(posts, 0, "a zero request limit sent a request: {error:#}");
+    assert!(
+        format!("{error:#}").contains("limit: requests"),
+        "{error:#}"
+    );
+    assert_eq!(usage.requests, 0, "{usage:?}");
 }
