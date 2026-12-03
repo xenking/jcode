@@ -300,7 +300,7 @@ impl App {
 mod tests {
     use super::*;
 
-    /// This fork has no hosted model service.
+    // This fork has no hosted model service.
 
     fn todo(
         status: &str,

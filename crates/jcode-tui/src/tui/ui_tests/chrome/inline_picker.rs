@@ -260,22 +260,25 @@ fn an_approval_question_wraps_so_the_arguments_and_options_stay_visible() {
         .chain(["\"last\":\"tail-marker\"".to_string()])
         .collect::<Vec<_>>()
         .join(",");
-    let mut state = TestState::default();
-    state.display_messages = vec![DisplayMessage::user("hello".to_string())];
-    state.inline_view_state = Some(crate::tui::InlineViewState {
-        title: "Ask · MCP approval".to_string(),
-        status: Some("↑↓ move · Enter choose · Esc decline".to_string()),
-        lines: vec![
-            format!(
-                "Allow MCP tool \"write-item\" on server \"fixture\" with arguments {{{args}}}?"
-            ),
-            "› 1. Deny - Do not run this call".to_string(),
-            "  2. Allow once - Run this one call only".to_string(),
-            "  3. Always allow this tool - Run it now; never ask again".to_string(),
-            "  4. Always allow every tool on this server - Run it now; never ask again".to_string(),
-        ],
-        wrap_head: true,
-    });
+    let state = TestState {
+        display_messages: vec![DisplayMessage::user("hello".to_string())],
+        inline_view_state: Some(crate::tui::InlineViewState {
+            title: "Ask · MCP approval".to_string(),
+            status: Some("↑↓ move · Enter choose · Esc decline".to_string()),
+            lines: vec![
+                format!(
+                    "Allow MCP tool \"write-item\" on server \"fixture\" with arguments {{{args}}}?"
+                ),
+                "› 1. Deny - Do not run this call".to_string(),
+                "  2. Allow once - Run this one call only".to_string(),
+                "  3. Always allow this tool - Run it now; never ask again".to_string(),
+                "  4. Always allow every tool on this server - Run it now; never ask again"
+                    .to_string(),
+            ],
+            wrap_head: true,
+        }),
+        ..Default::default()
+    };
     let mut terminal = Terminal::new(TestBackend::new(80, 40)).unwrap();
     terminal
         .draw(|frame| crate::tui::ui::draw(frame, &state))
