@@ -163,12 +163,19 @@ include!("comm_control_tests/await_reload_deadline.rs");
 include!("comm_control_tests/await_reload_final.rs");
 include!("comm_control_tests/await_lagged.rs");
 include!("comm_control_tests/await_resume_expired.rs");
-include!("comm_control_tests/await_persist_failure.rs");
-include!("comm_control_tests/await_failed_worker_wake.rs");
-include!("comm_control_tests/await_checkin.rs");
 include!("comm_control_tests/await_recovery_spam.rs");
 include!("comm_control_tests/await_background_expired.rs");
 include!("comm_control_tests/await_upgrade_background.rs");
 include!("comm_control_tests/await_cache_keepalive.rs");
 include!("comm_control_tests/auto_worker_filter.rs");
 include!("comm_control_tests/client_attached_dispatch.rs");
+
+/// These make a directory reject writes through Unix mode bits.
+#[cfg(unix)]
+mod read_only_state_dir {
+    use super::*;
+
+    include!("comm_control_tests/await_persist_failure.rs");
+    include!("comm_control_tests/await_failed_worker_wake.rs");
+    include!("comm_control_tests/await_checkin.rs");
+}

@@ -1,9 +1,7 @@
 /// Makes the await state directory reject new files, the way a full disk
 /// does: existing records stay readable but no write can commit.
-#[cfg(unix)]
 struct StateDirRejectsWrites(std::path::PathBuf);
 
-#[cfg(unix)]
 impl StateDirRejectsWrites {
     fn new(dir: std::path::PathBuf) -> Self {
         use std::os::unix::fs::PermissionsExt;
@@ -12,7 +10,6 @@ impl StateDirRejectsWrites {
     }
 }
 
-#[cfg(unix)]
 impl Drop for StateDirRejectsWrites {
     fn drop(&mut self) {
         use std::os::unix::fs::PermissionsExt;
@@ -54,7 +51,6 @@ fn pending_background_await(
     )
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn background_await_wake_survives_a_failed_completion_write() {
     let (_env, runtime_dir) = RuntimeEnvGuard::new();
@@ -75,7 +71,6 @@ async fn background_await_wake_survives_a_failed_completion_write() {
     assert!(event.wake && event.notify);
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn unpersisted_completion_counts_as_resolved_and_commits_once_disk_recovers() {
     use crate::server::await_members_state::load_state;
