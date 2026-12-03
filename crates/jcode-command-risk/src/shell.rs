@@ -1,10 +1,12 @@
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use super::{
     RiskContext, RiskFinding, RiskLevel, SHELL_CONTROL_PREFIXES, Token, assess_segment,
     command_words, functions, paths, push_finding, tokenize, vars,
 };
+
+#[path = "shell_calls.rs"]
+mod calls;
 
 const MAX_DIRECTORIES: usize = 16;
 
@@ -29,20 +31,59 @@ pub(super) fn collect_findings(command: &str, ctx: &RiskContext, findings: &mut 
         env: vars::VarEnv::runtime(ctx),
         directories: vec![ctx.working_dir.clone()],
     };
-    walk(command, ctx, findings, state);
+    walk_source(
+        command,
+        ctx,
+        findings,
+        state,
+        &mut functions::Scope::default(),
+    );
 }
 
-/// Assess `command` as a shell starting in `state` would run it.
-fn walk(command: &str, ctx: &RiskContext, findings: &mut Vec<RiskFinding>, mut state: State) {
-    let segments = tokenize::segments_with_terminators(command);
-    // `$(...)` bodies run with the variables of the word they sit in. Any body
-    // not found in a word (a heredoc, a backtick) is assessed at the end.
-    let mut substitutions = tokenize::embedded_substitutions(command);
-    let defined = functions::definitions(&segments);
-    let call_arguments = functions::call_arguments(&segments, &defined);
-    let mut effects: BTreeMap<String, functions::Effects> = BTreeMap::new();
-    let mut body: Option<(String, State, bool, bool)> = None;
+/// Assess shell source as a shell starting in `state` would run it, and
+/// return the state it leaves behind.
+fn walk_source(
+    source: &str,
+    ctx: &RiskContext,
+    findings: &mut Vec<RiskFinding>,
+    state: State,
+    scope: &mut functions::Scope,
+) -> State {
+    let segments = tokenize::segments_with_terminators(source);
+    // `$(...)` bodies inside a word run with the variables around them, and
+    // `walk` assesses them there. A body outside any word (a heredoc, a
+    // backtick) is assessed here with a fresh shell.
+    let mut outside = tokenize::embedded_substitutions(source);
+    for (words, _) in &segments {
+        for token in words
+            .iter()
+            .filter(|token| !token.literal_dollar && token.text.contains("$("))
+        {
+            for body in tokenize::embedded_substitutions(&token.text) {
+                if let Some(index) = outside.iter().position(|known| *known == body) {
+                    outside.swap_remove(index);
+                }
+            }
+        }
+    }
+    let state = walk(&segments, ctx, findings, state, scope);
+    for body in outside {
+        collect_findings(&body, ctx, findings);
+    }
+    state
+}
+
+/// Assess `segments` as a shell starting in `state` would run them, and
+/// return the state they leave behind.
+fn walk(
+    segments: &[(Vec<Token>, String)],
+    ctx: &RiskContext,
+    findings: &mut Vec<RiskFinding>,
+    mut state: State,
+    scope: &mut functions::Scope,
+) -> State {
     let mut pending_name: Option<String> = None;
+    let mut skip_until: Option<usize> = None;
     let mut frames = Vec::new();
     let mut compound = 0usize;
     let mut branch = None;
@@ -52,11 +93,12 @@ fn walk(command: &str, ctx: &RiskContext, findings: &mut Vec<RiskFinding>, mut s
     let mut written = Vec::new();
     let mut skip_exit = false;
     let mut modified_ifs = false;
-    let mut functions = Vec::new();
     let mut loops = Vec::new();
-    let mut function_depth = 0usize;
     for (i, (segment, end)) in segments.iter().enumerate() {
         let end = end.as_str();
+        if skip_until.is_some_and(|last| i <= last) {
+            continue;
+        }
         if skip_exit && !segment.is_empty() {
             skip_exit = false;
             continue;
@@ -69,14 +111,12 @@ fn walk(command: &str, ctx: &RiskContext, findings: &mut Vec<RiskFinding>, mut s
                 .get(i + 1)
                 .is_some_and(|(tokens, end)| tokens.is_empty() && end == ")");
         if defining_function && let Some(name) = texts.last() {
-            functions.push((*name).to_owned());
             pending_name = Some((*name).to_owned());
             state.env.shadow(name);
         }
         if first == Some("function")
             && let Some(name) = texts.get(1)
         {
-            functions.push((*name).to_owned());
             pending_name = Some((*name).to_owned());
             state.env.shadow(name);
         }
@@ -99,33 +139,18 @@ fn walk(command: &str, ctx: &RiskContext, findings: &mut Vec<RiskFinding>, mut s
             && !segment.is_empty()
             && !texts.contains(&"{")
         {
-            // `f() ( ... )` has no brace body to bind.
+            // `f() ( ... )` has no brace body to record.
             pending_name = None;
         }
-        // A body runs only when called. Walk it once here with `$1`..`$9`
-        // bound to the calls' arguments, then restore the caller's state.
+        // A body runs when the function is called, with the caller's state at
+        // that point, so it is recorded here and walked at each call.
         if texts.contains(&"{")
             && let Some(name) = pending_name.take()
         {
-            if function_depth == 0 {
-                let mut inside = state.clone();
-                inside
-                    .env
-                    .bind_positional(call_arguments.get(&name).map_or(&[][..], Vec::as_slice));
-                body = Some((
-                    name,
-                    std::mem::replace(&mut state, inside),
-                    modified_ifs,
-                    errexit,
-                ));
-            }
-            function_depth += 1;
-        } else if function_depth > 0 && first == Some("{") {
-            function_depth += 1;
-        }
-        let closes_body = function_depth > 0 && first == Some("}");
-        if closes_body {
-            function_depth -= 1;
+            let (body, last) = functions::extract_body(segments, i);
+            scope.define(&name, body);
+            skip_until = Some(last);
+            continue;
         }
         modified_ifs |= texts.iter().any(|arg| arg.starts_with("IFS="));
         if matches!(
@@ -182,7 +207,7 @@ fn walk(command: &str, ctx: &RiskContext, findings: &mut Vec<RiskFinding>, mut s
         let on_error_exit = errexit
             && !negated
             && frames.is_empty()
-            && functions.is_empty()
+            && scope.is_empty()
             && branch.is_none()
             && matches!(end, ";" | "\n" | "");
         if matches!(end, "&&" | "||") && branch.is_none() && !exit_on_failure {
@@ -266,40 +291,59 @@ fn walk(command: &str, ctx: &RiskContext, findings: &mut Vec<RiskFinding>, mut s
             .filter(|token| !token.literal_dollar && token.text.contains("$("))
         {
             for source in tokenize::embedded_substitutions(&token.text) {
-                if let Some(index) = substitutions.iter().position(|known| *known == source) {
-                    substitutions.swap_remove(index);
-                    walk(&source, ctx, findings, state.clone());
-                }
+                walk_source(&source, ctx, findings, state.clone(), scope);
             }
         }
         let succeeded = exit_on_failure || on_error_exit || (end == "&&" && !negated);
-        state.env.absorb(
-            &words,
-            (compound == 0 || loops.last().is_some_and(|(depth, _)| *depth == compound))
-                && !matches!(end, "&" | "|" | "|&"),
-            succeeded,
-        );
-        let called = functions::program_word(&words)
-            .filter(|program| !defining_function && functions.iter().any(|name| name == program));
-        if let Some(effect) = called
-            .and_then(|name| effects.get(name))
-            .filter(|effect| !effect.changes_lookup)
-        {
-            state.env.forget(&effect.assigned);
-            errexit = false;
-            modified_ifs |= effect.changes_ifs;
-            if effect.changes_directory {
-                add_directories(&mut state.directories, [None]);
-                state.env.set_pwd(&state.directories);
+        // A pipeline element or background job runs in a subshell, so what it
+        // changes does not reach the next command.
+        let subshell = matches!(end, "&" | "|" | "|&")
+            || segment.first().is_some_and(|token| token.receives_pipe);
+        let program = (!defining_function)
+            .then(|| functions::program_word(&words))
+            .flatten()
+            .map(str::to_owned);
+        let called = program
+            .clone()
+            .filter(|name| !functions::bypasses_functions(&words) && scope.body(name).is_some());
+        if let Some(name) = called {
+            let after = calls::call_function(&name, segment, &state, ctx, findings, scope);
+            if !subshell {
+                state = after;
             }
-        } else if called.is_some()
-            || (!defining_function && matches!(first, Some("." | "source" | "eval")))
-        {
-            state.env.invalidate();
             errexit = false;
-            modified_ifs = true;
-            add_directories(&mut state.directories, [None]);
+            changes.clear();
+        } else if program.as_deref() == Some("eval") {
+            let after = calls::run_eval(segment, &state, ctx, findings, scope);
+            if !subshell {
+                state = after;
+            }
+            changes.clear();
+        } else {
+            if calls::dynamic_calls(segment, &words, &state, ctx, findings, scope) {
+                state = calls::unknown(&state);
+                errexit = false;
+                modified_ifs = true;
+            }
+            calls::exported_functions(&words, &state, ctx, findings, scope);
+            if program.as_deref() == Some("trap") {
+                calls::record_trap(segment, &state, scope);
+            }
+            state.env.absorb(
+                &words,
+                (compound == 0 || loops.last().is_some_and(|(depth, _)| *depth == compound))
+                    && !matches!(end, "&" | "|" | "|&"),
+                succeeded,
+            );
+            if !defining_function && matches!(first, Some("." | "source")) {
+                state.env.invalidate();
+                errexit = false;
+                modified_ifs = true;
+                add_directories(&mut state.directories, [None]);
+            }
         }
+        // A function or `eval` may have assigned IFS.
+        modified_ifs |= state.env.value("IFS").is_some();
         if !changes.is_empty() {
             if compound == 0 && !unchecked_cd && succeeded {
                 state.directories = changes;
@@ -334,26 +378,10 @@ fn walk(command: &str, ctx: &RiskContext, findings: &mut Vec<RiskFinding>, mut s
             }
             _ => {}
         }
-        if closes_body
-            && function_depth == 0
-            && let Some((name, caller, caller_ifs, caller_errexit)) = body.take()
-        {
-            let effect = functions::Effects {
-                assigned: state.env.changed_since(&caller.env),
-                changes_directory: state.directories != caller.directories,
-                changes_ifs: modified_ifs && !caller_ifs,
-                changes_lookup: state.env.lookup_changed() && !caller.env.lookup_changed(),
-            };
-            effects.insert(name, effect);
-            state = caller;
-            modified_ifs = caller_ifs;
-            errexit = caller_errexit;
-        }
+        // A trap action may run after any command, with the state then.
+        calls::run_traps(&state, ctx, findings, scope);
     }
-
-    for source in substitutions {
-        collect_findings(&source, ctx, findings);
-    }
+    state
 }
 
 fn add_directories(dirs: &mut Directories, candidates: impl IntoIterator<Item = Option<PathBuf>>) {
@@ -371,27 +399,7 @@ fn add_directories(dirs: &mut Directories, candidates: impl IntoIterator<Item = 
 /// The script an interpreter runs, unless it only checks syntax. Wrappers
 /// such as `env -i PATH=... bun x.ts` still run the interpreter.
 fn executed_script<'a>(program: &'a Token, args: &'a [Token]) -> Option<&'a Token> {
-    let mut words = std::iter::once(program).chain(args).peekable();
-    let mut wrapper: Option<String> = None;
-    let program = loop {
-        let word = words.next()?;
-        let name = word.basename();
-        if super::WRAPPER_COMMANDS.contains(&name.as_str()) {
-            wrapper = Some(name);
-        } else if word.is_flag() {
-            if wrapper
-                .as_deref()
-                .is_some_and(|wrapper| super::wrapper_flag_takes_value(wrapper, &word.text))
-            {
-                words.next();
-            }
-        } else if !(vars::is_assignment_word(&word.text)
-            || (wrapper.is_some() && word.text.bytes().all(|b| b.is_ascii_digit() || b == b'.')))
-        {
-            break word;
-        }
-    };
-    let args: Vec<&Token> = words.collect();
+    let (program, args) = calls::unwrap_program(program, args)?;
     let name = program.basename();
     let shell = super::SHELL_COMMANDS.contains(&name.as_str());
     if !shell && !matches!(name.as_str(), "node" | "bun" | "python" | "python3") {

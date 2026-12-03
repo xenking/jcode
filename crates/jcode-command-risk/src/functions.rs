@@ -1,42 +1,114 @@
 //! Shell functions defined and called in the same command.
 //!
-//! A body runs only when the function is called, with `$1`..`$9` bound to the
-//! call's arguments. The assessor walks each body once, where it is written,
-//! with each positional parameter bound to every literal argument any call in
-//! the command passes in that position. After the body, the caller's state is
-//! restored, and each call forgets only the variables the body assigns.
+//! A function body runs when it is called, in the caller's shell, with the
+//! caller's variables and directory at that moment. The assessor therefore
+//! records each body where it is defined and walks it at every call site, with
+//! `$1`..`$9` bound to that call's arguments. A body nobody calls never runs.
 
 use std::collections::BTreeMap;
 
 use super::{SHELL_CONTROL_PREFIXES, Token, command_words, vars};
 
-/// What calling a function may change in the caller.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Effects {
-    pub(crate) assigned: Vec<String>,
-    pub(crate) changes_directory: bool,
-    pub(crate) changes_ifs: bool,
-    pub(crate) changes_lookup: bool,
+pub(crate) type Segments = Vec<(Vec<Token>, String)>;
+
+/// Functions and traps known at a point in the command.
+#[derive(Debug, Default)]
+pub(crate) struct Scope {
+    bodies: BTreeMap<String, Segments>,
+    /// Functions being walked, to stop recursion.
+    active: Vec<String>,
+    /// Trap actions with the variables at the point they were set. An action
+    /// may run after any later command.
+    pub(crate) traps: Vec<(String, vars::VarEnv)>,
+    /// Set while walking a trap action, so it does not re-run traps.
+    pub(crate) in_trap: bool,
 }
 
-/// Names of functions defined in `segments`.
-pub(crate) fn definitions(segments: &[(Vec<Token>, String)]) -> Vec<String> {
-    segments
-        .iter()
-        .enumerate()
-        .filter_map(|(index, (words, end))| {
-            let words = command_words(words);
-            let texts: Vec<&str> = words.iter().map(|word| word.text.as_str()).collect();
-            if let ["function", name, ..] = texts.as_slice() {
-                return Some((*name).to_owned());
+impl Scope {
+    pub(crate) fn define(&mut self, name: &str, body: Segments) {
+        self.bodies.insert(name.to_owned(), body);
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.bodies.is_empty()
+    }
+
+    pub(crate) fn body(&self, name: &str) -> Option<Segments> {
+        self.bodies.get(name).cloned()
+    }
+
+    pub(crate) fn names(&self) -> Vec<String> {
+        self.bodies.keys().cloned().collect()
+    }
+
+    /// Mark `name` as running. Returns false when it already is (recursion).
+    pub(crate) fn enter(&mut self, name: &str) -> bool {
+        if self.active.iter().any(|active| active == name) {
+            return false;
+        }
+        self.active.push(name.to_owned());
+        true
+    }
+
+    pub(crate) fn leave(&mut self) {
+        self.active.pop();
+    }
+}
+
+/// The body that starts in `segments[start]`, after its opening `{`, and the
+/// index of the segment holding the matching `}`.
+pub(crate) fn extract_body(segments: &[(Vec<Token>, String)], start: usize) -> (Segments, usize) {
+    let mut depth = 0usize;
+    let mut opened = false;
+    let mut last = segments.len().saturating_sub(1);
+    for (index, (words, _)) in segments.iter().enumerate().skip(start) {
+        for word in command_words(words).iter() {
+            match word.text.as_str() {
+                "{" => {
+                    depth += 1;
+                    opened = true;
+                }
+                "}" => depth = depth.saturating_sub(1),
+                _ => {}
             }
-            let parens = end == "("
-                && segments
-                    .get(index + 1)
-                    .is_some_and(|(next, end)| next.is_empty() && end == ")");
-            parens.then(|| texts.last().map(|name| (*name).to_owned()))?
-        })
-        .collect()
+        }
+        if opened && depth == 0 {
+            last = index;
+            break;
+        }
+    }
+    let mut body: Segments = segments[start..=last].to_vec();
+    if let Some((words, _)) = body.first_mut()
+        && let Some(open) = words.iter().position(|word| word.text == "{")
+    {
+        words.drain(..=open);
+    }
+    (body, last)
+}
+
+/// Names a body declares with `local`, `declare` or `typeset`. Inside a
+/// function those are local, so the caller's value comes back after the call.
+pub(crate) fn local_names(body: &Segments) -> Vec<String> {
+    let mut names = Vec::new();
+    for (words, _) in body {
+        let words = command_words(words);
+        let mut words = words
+            .iter()
+            .skip_while(|word| SHELL_CONTROL_PREFIXES.contains(&word.text.as_str()));
+        if !words
+            .next()
+            .is_some_and(|word| matches!(word.text.as_str(), "local" | "declare" | "typeset"))
+        {
+            continue;
+        }
+        for word in words.filter(|word| !word.is_flag()) {
+            let name = word.text.split(['=', '+']).next().unwrap_or_default();
+            if !name.is_empty() && !names.iter().any(|known| known == name) {
+                names.push(name.to_owned());
+            }
+        }
+    }
+    names
 }
 
 /// The word a segment runs, after control words and assignment prefixes.
@@ -48,65 +120,17 @@ pub(crate) fn program_word(words: &[Token]) -> Option<&str> {
     })
 }
 
-/// For each function, the values every call passes in each position. A call
-/// with a computed argument makes that position unknown.
-pub(crate) fn call_arguments(
-    segments: &[(Vec<Token>, String)],
-    names: &[String],
-) -> BTreeMap<String, Vec<Vec<String>>> {
-    let mut calls: BTreeMap<String, (usize, Vec<Vec<String>>)> = BTreeMap::new();
-    for (words, end) in segments {
-        // `name()` opens a definition, not a call.
-        if end == "(" {
-            continue;
-        }
-        let words = command_words(words);
-        let Some(program) = program_word(&words) else {
-            continue;
-        };
-        if !names.iter().any(|name| name == program) {
-            continue;
-        }
-        let start = words
-            .iter()
-            .position(|word| word.text == program)
-            .map_or(words.len(), |index| index + 1);
-        let arguments: Vec<String> = words[start..]
-            .iter()
-            .map(|word| {
-                if word.literal_dollar || word.text.contains(['$', '`', '*', '?', '[', '{', '~']) {
-                    vars::UNKNOWN.to_owned()
-                } else {
-                    word.text.clone()
-                }
-            })
-            .collect();
-        let count_arguments = arguments.len();
-        let (count, positions) = calls.entry(program.to_owned()).or_default();
-        for (index, value) in arguments.into_iter().take(9).enumerate() {
-            if positions.len() <= index {
-                // Earlier calls passed nothing here, so the value was empty.
-                positions.push(if *count > 0 {
-                    vec![String::new()]
-                } else {
-                    Vec::new()
-                });
-            }
-            if !positions[index].contains(&value) {
-                positions[index].push(value);
-            }
-        }
-        for column in positions.iter_mut().skip(count_arguments) {
-            if !column.contains(&String::new()) {
-                column.push(String::new());
-            }
-        }
-        *count += 1;
-    }
-    calls
-        .into_iter()
-        .map(|(name, (_, positions))| (name, positions))
-        .collect()
+/// Whether `builtin` or `command` makes the shell skip functions here.
+pub(crate) fn bypasses_functions(words: &[Token]) -> bool {
+    words
+        .iter()
+        .map(|word| word.text.as_str())
+        .find(|word| {
+            !SHELL_CONTROL_PREFIXES.contains(word)
+                && !matches!(*word, "{" | "!")
+                && !vars::is_assignment_word(word)
+        })
+        .is_some_and(|word| matches!(word, "builtin" | "command"))
 }
 
 #[cfg(test)]
@@ -114,16 +138,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn positions_collect_every_literal_argument() {
+    fn a_body_ends_at_its_matching_brace() {
+        let segments =
+            crate::tokenize::segments_with_terminators("f() { if x; then { a; }; fi; b; }; c");
+        let start = segments
+            .iter()
+            .position(|(words, _)| words.first().is_some_and(|word| word.text == "{"))
+            .unwrap();
+        let (body, last) = extract_body(&segments, start);
+        let texts: Vec<String> = body
+            .iter()
+            .flat_map(|(words, _)| words.iter().map(|word| word.text.clone()))
+            .collect();
+        assert!(texts.contains(&"b".to_owned()), "{texts:?}");
+        assert!(!texts.contains(&"c".to_owned()), "{texts:?}");
+        assert_eq!(segments[last].0[0].text, "}");
+    }
+
+    #[test]
+    fn local_declarations_are_found() {
         let segments = crate::tokenize::segments_with_terminators(
-            "run() { echo \"$1\"; }; run a x; run b; run \"$c\"",
+            "local a=1 b; declare -x HOME=/x; typeset c+=d; e=1",
         );
-        let names = definitions(&segments);
-        assert_eq!(names, ["run"]);
-        let calls = call_arguments(&segments, &names);
-        let positions = &calls["run"];
-        assert_eq!(positions[0], ["a", "b", vars::UNKNOWN]);
-        assert!(positions[1].contains(&"x".to_owned()));
-        assert!(positions[1].contains(&String::new()));
+        assert_eq!(local_names(&segments), ["a", "b", "HOME", "c"]);
     }
 }

@@ -1,6 +1,6 @@
 //! Positional parameters and the state a function call may change.
 
-use super::{Token, UNKNOWN, VarEnv};
+use super::{ONE_BRANCH, Token, UNKNOWN, VarEnv};
 
 impl VarEnv {
     /// `set -- WORDS` assigns `$1`..`$9`. Words that split at runtime must
@@ -73,26 +73,52 @@ impl VarEnv {
         }
     }
 
-    /// Names whose value differs from `before`, for a function body that may
-    /// run at each call.
-    pub(crate) fn changed_since(&self, before: &Self) -> Vec<String> {
-        self.values
-            .iter()
-            .filter(|(name, value)| before.values.get(*name) != Some(value))
-            .map(|(name, _)| name.clone())
-            .chain(
-                self.unchecked
-                    .keys()
-                    .filter(|name| !before.unchecked.contains_key(*name))
-                    .cloned(),
-            )
-            .collect()
+    /// The values `name` may hold, when it was assigned in this command.
+    pub(crate) fn value(&self, name: &str) -> Option<&Vec<String>> {
+        self.values.get(name)
     }
 
-    /// A call to a function whose body assigns `names`.
-    pub(crate) fn forget(&mut self, names: &[String]) {
-        for name in names {
-            self.set(name, vec![UNKNOWN.into()]);
+    /// A trap set inside a branch exists only where that branch ran, so a
+    /// variable assigned only on that branch holds what the branch assigned.
+    pub(crate) fn settle_branches(&mut self, set_with: &Self) {
+        for (name, value) in &mut self.values {
+            if value.len() > 1
+                && value.iter().any(|v| v == ONE_BRANCH)
+                && set_with
+                    .values
+                    .get(name)
+                    .is_some_and(|known| known.iter().all(|v| v != ONE_BRANCH))
+            {
+                value.retain(|v| v != ONE_BRANCH);
+            }
+        }
+    }
+
+    /// After a call, `$1`..`$9` are the caller's again, and a variable the
+    /// body declared local has the caller's value unless the declaration did
+    /// not run, so it may hold either.
+    pub(crate) fn return_to(&mut self, caller: &Self, locals: &[String]) {
+        for index in 1..=9 {
+            let name = index.to_string();
+            match caller.values.get(&name) {
+                Some(value) => self.set(&name, value.clone()),
+                None => {
+                    self.values.remove(&name);
+                }
+            }
+        }
+        for name in locals {
+            let mut before = caller.clone();
+            before.values.retain(|key, _| key == name);
+            let mut after = self.clone();
+            after.values.retain(|key, _| key == name);
+            before.join(after);
+            match before.values.remove(name) {
+                Some(value) => self.set(name, value),
+                None => {
+                    self.values.remove(name);
+                }
+            }
         }
     }
 

@@ -46,3 +46,50 @@ fn a_shadowed_trusted_command_is_not_trusted() {
         ],
     );
 }
+
+#[test]
+fn a_function_body_runs_with_the_state_at_its_call() {
+    let fixture = Fixture::new();
+    fixture.check(
+        false,
+        &[
+            "HOME=/tmp/fn-x; f() { rm -rf ~/proj; }; HOME=<HOME>; f",
+            "E=/tmp/fn-x; f() { rm -rf \"$E/src\"; }; E=<REPO>; f",
+            "cd /tmp/fn-x || exit 1; f() { rm -rf src; }; cd <REPO> || exit 1; f",
+            "f() { rm -rf \"$E/src\"; }; E=<REPO>; f",
+            "cd() { builtin cd <REPO>; }; cd /tmp/fn-x || exit 1; rm -rf src",
+            "f() { cd <REPO>; }; cd /tmp/fn-x || exit 1; f; rm -rf src",
+            "f() { E=<REPO>; }; E=/tmp/fn-x; f; rm -rf \"$E/src\"",
+            "f() { rm -rf \"$1\"; }; g() { f \"$1/src\"; }; g <REPO>",
+            "f() { f; rm -rf ~/proj; }; f",
+            "f() { rm -rf ~/proj; }; n=f; $n",
+            "f() { rm -rf ~/proj; }; $(cat name)",
+            "f() { rm -rf ~/proj; }; export -f f; bash -c f",
+            "f() { rm -rf ~/proj; }; trap f EXIT",
+            "X=/tmp/fn-x; trap 'rm -rf \"$X/src\"' EXIT; X=<REPO>",
+            "X=<REPO>; trap \"rm -rf $X/src\" EXIT; X=/tmp/fn-x",
+            "trap 'rm -rf src' EXIT; cd /tmp/fn-x || exit 1",
+            "eval 'rm -rf ~/proj'",
+            "X='rm -rf ~/proj'; eval \"$X\"",
+            "eval \"$(cat cmd)\"",
+        ],
+    );
+    fixture.check(
+        true,
+        &[
+            "f() { rm -rf ~/proj; }",
+            "f() { rm -rf \"$1\"; }; f /tmp/fn-x/a",
+            "E=/tmp/fn-x; f() { rm -rf \"$E/src\"; }; f",
+            "f() { local HOME=/tmp/fn-x; rm -rf ~/proj; }; f",
+            "run() { n=$1; shift; \"$@\" > \"/tmp/fn-x/$n.log\"; }; run a echo hi",
+            "V=$(mktemp -d) || exit 1; trap 'rm -rf \"$V\"' EXIT; echo x > \"$V/a\"",
+            "eval 'echo hi > /tmp/fn-x/a.log'",
+        ],
+    );
+    // A local is the caller's again after the call, unless its declaration
+    // may not have run.
+    fixture.check(
+        false,
+        &["E=<REPO>; f() { local E=/tmp/fn-x; }; f; rm -rf \"$E/src\""],
+    );
+}

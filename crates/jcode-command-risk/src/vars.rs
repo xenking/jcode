@@ -98,13 +98,14 @@ impl VarEnv {
                     }
                 }
                 Some(_) => *value = vec![UNKNOWN.into()],
-                None => *value = vec![ONE_BRANCH.into()],
+                None => one_branch(value),
             }
         }
-        for name in other.values.into_keys() {
-            self.values
-                .entry(name)
-                .or_insert_with(|| vec![ONE_BRANCH.into()]);
+        for (name, mut theirs) in other.values {
+            if !self.values.contains_key(&name) {
+                one_branch(&mut theirs);
+                self.values.insert(name, theirs);
+            }
         }
     }
 
@@ -267,12 +268,6 @@ impl VarEnv {
             };
             self.set(name, values.unwrap_or_else(|| vec![UNKNOWN.into()]));
         }
-    }
-
-    /// Whether `PATH`, an alias or the command hash may now resolve programs
-    /// differently.
-    pub(crate) fn lookup_changed(&self) -> bool {
-        self.lookup_changed
     }
 
     /// The single known directory `cd` with no argument would enter.
@@ -635,6 +630,16 @@ impl VarEnv {
             }
             (None, None) => None,
         }
+    }
+}
+
+/// A value set on only one side of a join keeps what that side assigned and
+/// gains the marker for the side that left it to the environment.
+fn one_branch(value: &mut Vec<String>) {
+    if value.iter().any(|v| v.contains(['$', '`'])) || value.len() >= MAX_VARIANTS {
+        *value = vec![ONE_BRANCH.into()];
+    } else {
+        value.push(ONE_BRANCH.into());
     }
 }
 
