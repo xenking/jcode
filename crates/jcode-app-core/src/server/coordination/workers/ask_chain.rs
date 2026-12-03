@@ -138,6 +138,7 @@ pub(in crate::server) mod tests {
             .expect("the worker's card reaches the root client")
             .unwrap();
         let text = shown.ask_questions.unwrap().to_string();
+        assert_eq!(shown.ask_requester_label, Some(worker_name(worker, label)));
         waiter.abort();
         withdraw_worker(worker);
         text

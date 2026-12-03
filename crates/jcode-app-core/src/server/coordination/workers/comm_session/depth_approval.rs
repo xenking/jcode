@@ -17,7 +17,7 @@ pub(super) struct DepthApproval {
 impl DepthApproval {
     pub(super) fn check(
         root: &str,
-        policy: Option<&crate::config::NestingConfig>,
+        policy: Option<&jcode_config_types::NestingConfig>,
         requested: u8,
     ) -> Result<Self> {
         let Some(policy) = policy else {
@@ -64,7 +64,7 @@ impl DepthApproval {
         self,
         root: &str,
         is_headless: bool,
-        policy: Option<&crate::config::NestingConfig>,
+        policy: Option<&jcode_config_types::NestingConfig>,
     ) -> Result<()> {
         let Some(path) = self.pending else {
             return Ok(());
@@ -135,7 +135,7 @@ mod tests {
     #[tokio::test]
     async fn spawn_grant_depth_approval_requires_owner_and_persists_per_session() {
         let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
-        let policy = crate::config::NestingConfig::default();
+        let policy = jcode_config_types::NestingConfig::default();
         let root = "root-with-depth-approval";
         assert!(DepthApproval::check(root, None, 2).is_err());
         assert!(DepthApproval::check(root, Some(&policy), 4).is_err());

@@ -72,6 +72,7 @@ fn live_ask_result_preserves_questions_without_tool_input_event() {
             kind: Default::default(),
             revision: None,
             body: None,
+            requester_label: None,
         },
         &mut remote,
     );
@@ -135,6 +136,7 @@ fn rex_status_tracks_question_resume_success_and_acknowledgement() {
             kind: Default::default(),
             revision: None,
             body: None,
+            requester_label: None,
         },
         &mut remote,
     );

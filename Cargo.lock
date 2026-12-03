@@ -3805,6 +3805,7 @@ dependencies = [
  "jcode-codemode",
  "jcode-command-risk",
  "jcode-computer",
+ "jcode-config-types",
  "jcode-core",
  "jcode-docs-data",
  "jcode-harness-api",

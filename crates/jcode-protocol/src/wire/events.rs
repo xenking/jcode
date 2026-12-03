@@ -1355,6 +1355,8 @@ pub enum ServerEvent {
         request_id: String,
         questions: Vec<AskQuestion>,
         tool_call_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        requester_label: Option<String>,
         /// Who may answer; older daemons omit it, which means a plain question.
         #[serde(default, skip_serializing_if = "AskKind::is_question")]
         kind: AskKind,

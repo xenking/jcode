@@ -6,6 +6,25 @@ use anyhow::Result;
 
 type ToolSelection = (Option<HashSet<String>>, HashSet<String>);
 
+pub(super) fn register_session_selection(
+    base: &ToolSelection,
+    session: &crate::session::Session,
+) -> (ToolSelection, crate::tool::SessionToolPolicyRegistration) {
+    let (allowed, disabled) = effective_tool_selection(
+        base,
+        session.agent_profile(),
+        session.pinned_skill_names(),
+        session.spawn_grant(),
+    );
+    let registration = crate::tool::register_granted_tool_policy(
+        session.id(),
+        allowed.clone(),
+        disabled.clone(),
+        session.spawn_grant().is_some(),
+    );
+    ((allowed, disabled), registration)
+}
+
 /// Narrow `base` by the named profile and by the session's pinned modes: a
 /// mode-gated tool (see `tools_withheld_without_mode`) is disabled unless its
 /// mode is pinned. A stored profile that no longer resolves (for example a

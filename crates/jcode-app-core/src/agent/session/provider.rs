@@ -339,69 +339,6 @@ impl Agent {
         )
     }
 
-    /// Refuse a swarm worker turn on a route outside `agents.spawn_allowed_models`.
-    /// Every switch path (spawn, account failover, model fallback, resume of an
-    /// older session) ends here before a request, so a worker can never spend
-    /// on a model the user did not allow, whatever moved it there.
-    pub(super) fn enforce_worker_model(&self) -> Result<()> {
-        if !self.session.is_swarm_worker() {
-            return Ok(());
-        }
-        let provider_key = self.session.provider_key().unwrap_or(self.provider.name());
-        self.validate_granted_worker_route(provider_key, &self.provider_model())
-    }
-
-    fn validate_granted_worker_route(&self, provider_key: &str, model: &str) -> Result<()> {
-        Self::validate_worker_route(provider_key, model)?;
-        if let Some(grant) = self.session.spawn_grant() {
-            spawn_model_policy::check_route(&grant.model_policy, provider_key, model)?;
-        }
-        Ok(())
-    }
-
-    fn validate_granted_worker_effort(&self, effort: Option<&str>) -> Result<()> {
-        if let Some(grant) = self.session.spawn_grant() {
-            spawn_model_policy::check_effort(&grant.model_policy, effort)?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn validate_worker_route(provider_key: &str, model: &str) -> Result<()> {
-        let allowed = &crate::config::config().agents.spawn_allowed_models;
-        if worker_route_allowed(allowed, provider_key, model) {
-            return Ok(());
-        }
-        anyhow::bail!(
-            "Swarm worker refused to run on {provider_key}:{model}: not in agents.spawn_allowed_models ({})",
-            allowed.join(", ")
-        )
-    }
-
-    pub(crate) fn enforce_worker_request(&self) -> Result<()> {
-        if !self.session.is_swarm_worker() {
-            return Ok(());
-        }
-        self.enforce_worker_model()?;
-        self.enforce_worker_effort()?;
-        self.validate_granted_worker_effort(self.provider.reasoning_effort().as_deref())?;
-        let speed = self.provider.speed_mode();
-        self.ensure_worker_speed_allowed(speed)?;
-        let model = self.provider_model();
-        if speed == jcode_provider_core::SpeedMode::Standard
-            && !crate::session::WorkerModelApproval::required_for(&model)
-        {
-            return Ok(());
-        }
-        let effort = self.provider.reasoning_effort();
-        anyhow::ensure!(
-            self.session
-                .is_worker_model_approved(&model, self.provider.name(), effort.as_deref()),
-            "Swarm worker refused to run {model} at {} without matching owner approval",
-            effort.as_deref().unwrap_or("unknown effort")
-        );
-        Ok(())
-    }
-
     fn ensure_worker_speed_allowed(&self, mode: jcode_provider_core::SpeedMode) -> Result<()> {
         use jcode_provider_core::SpeedMode;
         if !self.session.is_swarm_worker() || mode == SpeedMode::Standard {

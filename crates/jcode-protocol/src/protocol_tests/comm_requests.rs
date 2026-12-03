@@ -705,6 +705,7 @@ fn test_ask_user_request_and_response_roundtrip() -> Result<()> {
         request_id: "ask-1".to_string(),
         questions: questions.clone(),
         tool_call_id: "call_1".to_string(),
+        requester_label: Some("root > lead > leaf".into()),
         kind: AskKind::PremiumSpawn,
         revision: Some(4),
         body: Some(Box::new(body.clone())),
@@ -719,14 +720,25 @@ fn test_ask_user_request_and_response_roundtrip() -> Result<()> {
         old,
         ServerEvent::AskUserRequest {
             kind: AskKind::Question,
+            requester_label: None,
             ..
         }
     ));
     let decoded: ServerEvent = serde_json::from_str(json.trim())?;
-    let ServerEvent::AskUserRequest { request_id, questions: q, kind, revision, body: rendered, .. } = decoded else {
+    let ServerEvent::AskUserRequest {
+        request_id,
+        questions: q,
+        kind,
+        requester_label,
+        revision,
+        body: rendered,
+        ..
+    } = decoded
+    else {
         return Err(anyhow!("expected AskUserRequest"));
     };
     assert_eq!(request_id, "ask-1");
+    assert_eq!(requester_label.as_deref(), Some("root > lead > leaf"));
     assert_eq!(kind, AskKind::PremiumSpawn);
     assert_eq!(q, questions);
     assert_eq!(revision, Some(4));

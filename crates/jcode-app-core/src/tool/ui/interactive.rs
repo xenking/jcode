@@ -167,6 +167,7 @@ impl Pending {
             request_id: self.request_id.clone(),
             questions: self.questions_for(session),
             tool_call_id: self.call.clone(),
+            requester_label: (session != self.requester).then(|| self.worker.clone()),
             kind: self.kind,
             revision: Some(self.revision),
             body: self.body.clone(),
@@ -299,6 +300,7 @@ fn dispatch(pending: &Pending, session: &str, (client, target): &Target) -> bool
         prompt: pending.call.clone(),
         is_password: false,
         ask_questions: Some(questions),
+        ask_requester_label: (session != pending.requester).then(|| pending.worker.clone()),
         response_tx,
     };
     if target.send(request).is_err() {
