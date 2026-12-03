@@ -441,27 +441,6 @@ fn output_preview(output: &str, tail: Option<usize>) -> (String, bool) {
     }
 }
 
-const USER_INPUT_WAIT_NOTE: &str = "Wait ended early because the user sent a message. The task is still running in the background. Respond to the user first, then wait again if still needed.";
-
-async fn user_input_wait_output(
-    manager: &background::BackgroundTaskManager,
-    task_id: &str,
-) -> ToolOutput {
-    let task = manager.status(task_id).await;
-    let mut output = format!("{USER_INPUT_WAIT_NOTE}\n\n");
-    if let Some(task) = &task {
-        output.push_str(&format_task_details(task));
-    }
-    ToolOutput::new(output)
-        .with_title(format!("bg wait {}", task_id))
-        .with_metadata(json!({
-            "task_id": task_id,
-            "wait_reason": "user_message",
-            "timed_out": false,
-            "status": task.as_ref().map(|task| status_label(&task.status)),
-        }))
-}
-
 fn wait_reason_label(reason: background::BackgroundTaskWaitReason) -> &'static str {
     match reason {
         background::BackgroundTaskWaitReason::AlreadyFinished => "already_finished",
