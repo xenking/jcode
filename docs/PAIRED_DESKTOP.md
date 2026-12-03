@@ -13,7 +13,7 @@ Run Jcode on the Mac that owns the projects. Run Desktop on the Mac you use. Bot
    bind_addr = "127.0.0.1"
    port = 7643
    harness_enabled = true
-   max_harness_connections = 16   # optional: one WebSocket per open remote session
+   max_harness_connections = 128  # optional (default 128): one WebSocket per open remote session
    ```
 
 3. Start the daemon with `jcode --socket "$JCODE_HOME/daemon.sock" serve`. Use a short absolute `JCODE_HOME` path so the Unix socket path fits. Confirm that the new loopback port answers `curl --fail http://127.0.0.1:7643/health`. An existing wildcard phone gateway is not a paired Desktop endpoint.
@@ -38,6 +38,7 @@ Desktop shows the cause inside the machine's row, with the next step:
 | The token was revoked or is unknown (HTTP 401 or 403) | The machine no longer accepts this device | Re-pair |
 | The address does not serve Jcode (HTTP 404) | The saved address does not serve Jcode | Re-pair |
 | The gateway has no `harness_v1` | Its Jcode is too old for Desktop | Update Jcode there, then Retry |
+| Every paired socket is in use (HTTP 503, `max_harness_connections`) | The machine has all its Desktop connections in use | Close some of its tabs, or raise `max_harness_connections` there |
 
 **Details** shows the technical cause. **Re-pair** keeps the machine's id, label and project path and replaces its token, so sessions and the default keep pointing at it. A failed name lookup fails at once. Other failures end within the 15 second connect deadline.
 

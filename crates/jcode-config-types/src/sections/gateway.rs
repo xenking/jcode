@@ -8,8 +8,10 @@ pub struct GatewayConfig {
     pub enabled: bool,
     /// Enable paired Harness clients on a loopback-only gateway.
     pub harness_enabled: bool,
-    /// Concurrent paired Harness WebSockets, one per open remote session
-    /// (default: 16, clamped to 1..=256). The 17th client gets HTTP 503.
+    /// Concurrent paired Harness WebSockets (default: 128, clamped to
+    /// 1..=256). A paired Desktop holds one per open remote session plus its
+    /// Desktop state link and short listing requests, so a machine with 17
+    /// open tabs already needs about 20. A client over the limit gets HTTP 503.
     pub max_harness_connections: usize,
     /// TCP port to listen on (default: 7643)
     pub port: u16,
@@ -18,7 +20,7 @@ pub struct GatewayConfig {
 }
 
 /// Default for [`GatewayConfig::max_harness_connections`].
-pub const DEFAULT_MAX_HARNESS_CONNECTIONS: usize = 16;
+pub const DEFAULT_MAX_HARNESS_CONNECTIONS: usize = 128;
 
 impl Default for GatewayConfig {
     fn default() -> Self {

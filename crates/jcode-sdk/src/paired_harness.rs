@@ -186,6 +186,7 @@ fn paired_error(failure: PairedFailure) -> Error {
         PairedFailure::Revoked => "The gateway no longer accepts this device's token",
         PairedFailure::WrongOrigin => "This address does not serve a Harness gateway",
         PairedFailure::UpgradeRejected => "The gateway rejected the Harness connection",
+        PairedFailure::AtCapacity => "The gateway has all its Harness connections in use",
         PairedFailure::TooOld => "The gateway is too old to serve Harness",
         PairedFailure::NoToken => "This device has no saved token for the gateway",
     };
@@ -222,13 +223,40 @@ async fn dial(
     match tokio::time::timeout(remaining, tokio_tungstenite::connect_async_with_config(request, Some(websocket_config()), false)).await {
         Err(_) => Err(paired_error(PairedFailure::TimedOut)),
         Ok(Ok((ws, _))) => Ok(ws),
-        Ok(Err(error)) => Err(paired_error(
-            classify_handshake(error, origin, secure).await,
-        )),
+        Ok(Err(error)) => Err(classify_handshake(error, origin, secure).await),
     }
 }
 
+/// The text a Jcode gateway answers when every paired socket is in use
+/// (`[gateway] max_harness_connections`). Gateways since the first paired
+/// release send it, so an old gateway is recognized too.
+const AT_CAPACITY_REASON: &str = "Harness connection limit reached";
+
 async fn classify_handshake(
+    error: tokio_tungstenite::tungstenite::Error,
+    origin: &str,
+    secure: bool,
+) -> Error {
+    use tokio_tungstenite::tungstenite::Error as Ws;
+    if let Ws::Http(response) = &error
+        && response.status().as_u16() == 503
+        && let Some(reason) = response
+            .body()
+            .as_deref()
+            .map(String::from_utf8_lossy)
+            .filter(|body| body.contains(AT_CAPACITY_REASON))
+    {
+        let reason: String = reason.trim().chars().take(240).collect();
+        let summary = paired_error(PairedFailure::AtCapacity).message;
+        return Error::new(
+            ErrorKind::Paired(PairedFailure::AtCapacity),
+            format!("{summary} ({reason})"),
+        );
+    }
+    paired_error(classify_failure(error, origin, secure).await)
+}
+
+async fn classify_failure(
     error: tokio_tungstenite::tungstenite::Error,
     origin: &str,
     secure: bool,
@@ -692,6 +720,39 @@ mod tests {
         let (kind, _) = failed_kind(&format!("http://{address}"), Duration::from_secs(5));
         assert_eq!(kind, ErrorKind::Paired(PairedFailure::UpgradeRejected));
         let address = serve(|_| http("502 Bad Gateway", ""), 1);
+        let (kind, _) = failed_kind(&format!("http://{address}"), Duration::from_secs(5));
+        assert_eq!(kind, ErrorKind::Paired(PairedFailure::UpgradeRejected));
+    }
+
+    #[test]
+    fn a_full_gateway_says_it_is_at_capacity_and_keeps_the_reason() {
+        // Exactly what a 48f78dc88 gateway answers once its paired sockets are
+        // all in use; newer gateways append the limit and the setting.
+        let address = serve(
+            |_| {
+                http(
+                    "503 Service Unavailable",
+                    "Harness connection limit reached\n",
+                )
+            },
+            1,
+        );
+        let error = connect_within(
+            &format!("http://{address}"),
+            &"a".repeat(64),
+            Duration::from_secs(5),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error.kind, ErrorKind::Paired(PairedFailure::AtCapacity));
+        assert!(
+            error
+                .to_string()
+                .contains("Harness connection limit reached"),
+            "{error}"
+        );
+        // A proxy's own 503 is not the gateway's limit.
+        let address = serve(|_| http("503 Service Unavailable", "upstream down"), 1);
         let (kind, _) = failed_kind(&format!("http://{address}"), Duration::from_secs(5));
         assert_eq!(kind, ErrorKind::Paired(PairedFailure::UpgradeRejected));
     }

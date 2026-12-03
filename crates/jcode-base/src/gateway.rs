@@ -50,6 +50,8 @@ struct HarnessConnectionState {
     enabled: bool,
     daemon_socket: std::path::PathBuf,
     slots: Arc<tokio::sync::Semaphore>,
+    /// The semaphore's size, named in the refusal so the owner knows what to raise.
+    limit: usize,
 }
 
 pub use crate::config::GatewayConfig;
@@ -90,12 +92,12 @@ pub async fn run_gateway(
 
     let registry = Arc::new(tokio::sync::RwLock::new(DeviceRegistry::load()));
     let pair_attempts: PairAttempts = Arc::default();
+    let limit = harness_connection_limit(config.max_harness_connections);
     let harness = HarnessConnectionState {
         enabled: harness_enabled,
         daemon_socket,
-        slots: Arc::new(tokio::sync::Semaphore::new(harness_connection_limit(
-            config.max_harness_connections,
-        ))),
+        slots: Arc::new(tokio::sync::Semaphore::new(limit)),
+        limit,
     };
 
     loop {
@@ -160,16 +162,7 @@ async fn handle_connection(
     });
 
     if is_websocket {
-        handle_ws_connection(
-            tcp_stream,
-            peer_addr,
-            registry,
-            client_tx,
-            harness.enabled,
-            harness.daemon_socket,
-            harness.slots,
-        )
-        .await
+        handle_ws_connection(tcp_stream, peer_addr, registry, client_tx, harness).await
     } else {
         handle_http(
             tcp_stream,
@@ -202,10 +195,14 @@ async fn handle_ws_connection(
     peer_addr: SocketAddr,
     registry: Arc<tokio::sync::RwLock<DeviceRegistry>>,
     client_tx: tokio::sync::mpsc::UnboundedSender<GatewayClient>,
-    harness_enabled: bool,
-    daemon_socket: std::path::PathBuf,
-    harness_slots: Arc<tokio::sync::Semaphore>,
+    harness_state: HarnessConnectionState,
 ) -> Result<()> {
+    let HarnessConnectionState {
+        enabled: harness_enabled,
+        daemon_socket,
+        slots: harness_slots,
+        limit: harness_limit,
+    } = harness_state;
     // Perform WebSocket handshake with a callback to inspect headers.
     // Prefer Authorization headers, but continue accepting ?token= for browser clients.
     // Token validation happens HERE, before the handshake completes, so
@@ -263,11 +260,13 @@ async fn handle_ws_connection(
                     Arc::clone(&harness_slots)
                         .try_acquire_owned()
                         .map_err(|_| {
-                            ws_error_response(
-                                503,
-                                "Service Unavailable",
-                                "Harness connection limit reached",
-                            )
+                            // The reason's first words are what clients match on.
+                            let reason = format!(
+                                "Harness connection limit reached: all {harness_limit} in use. \
+                                 Close remote tabs or raise [gateway] max_harness_connections"
+                            );
+                            logging::warn(&format!("Gateway: refused {peer_addr}: {reason}"));
+                            ws_error_response(503, "Service Unavailable", &reason)
                         })?,
                 )
             } else {

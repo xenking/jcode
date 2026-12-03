@@ -80,6 +80,9 @@ pub enum PairedFailure {
     WrongOrigin,
     /// The gateway answered the websocket upgrade with something unusable.
     UpgradeRejected,
+    /// The gateway has every paired Harness socket in use (HTTP 503 with its
+    /// connection-limit reason). Each open remote session holds one.
+    AtCapacity,
     /// The gateway is reachable but too old to serve Harness (`harness_v1` missing).
     TooOld,
     /// This device holds no saved token for the gateway, so there is nothing to present.
@@ -98,6 +101,7 @@ impl PairedFailure {
             Self::Revoked => "paired_revoked",
             Self::WrongOrigin => "paired_wrong_origin",
             Self::UpgradeRejected => "paired_upgrade_rejected",
+            Self::AtCapacity => "paired_at_capacity",
             Self::TooOld => "paired_too_old",
             Self::NoToken => "paired_no_token",
         }

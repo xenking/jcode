@@ -172,7 +172,8 @@ fn test_authorize_ws_device_rejects_unknown_and_revoked_with_401() {
 #[test]
 fn the_harness_connection_limit_defaults_and_is_bounded() {
     assert_eq!(harness_connection_limit(16), 16);
-    assert_eq!(harness_connection_limit(0), 16);
+    // One paired Desktop showing a machine's 17 tabs needs about 20 sockets.
+    assert!(harness_connection_limit(0) >= 64);
     assert_eq!(harness_connection_limit(40), 40);
     assert_eq!(harness_connection_limit(1_000_000), 256);
 }

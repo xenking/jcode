@@ -95,10 +95,13 @@ capability fails with `UnsupportedCapability` ("Update Jcode on that machine").
 - Desktop client: one `Space` per machine, push/pull, draft lease. See the
   Desktop repository's remote-workspaces plan.
 - One connection per machine for all session panels. Today a paired Desktop
-  opens one gateway WebSocket per open session, and the gateway admits 16
+  opens one gateway WebSocket per open session, plus the Desktop state
+  connection and short session and account listings. The gateway admits 128
   concurrent harness sockets by default (`[gateway] max_harness_connections`,
-  1 to 256), so the Desktop state connection takes one of
-  them. Multiplexing needs a channel id on harness frames, a bridge that holds
+  1 to 256). The old default of 16 was below one Desktop showing a machine
+  with 17 tabs: its state link and new sessions got HTTP 503, which Desktop
+  now reports as the machine being at its connection limit (SDK
+  `PairedFailure::AtCapacity`). Multiplexing needs a channel id on harness frames, a bridge that holds
   one daemon connection per channel, a `multiplex_v1` capability and the
   matching change in the SDK's paired transport and Desktop, so it cannot ship
   from the daemon side alone. Until then raise `max_harness_connections` if a machine

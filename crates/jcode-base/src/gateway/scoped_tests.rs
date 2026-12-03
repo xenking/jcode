@@ -65,6 +65,7 @@ async fn scoped_pairing_loopback_and_revocation() {
                         enabled: true,
                         daemon_socket: "/missing/test.sock".into(),
                         slots,
+                        limit: 1,
                     },
                 )
                 .await;
@@ -91,8 +92,24 @@ async fn scoped_pairing_loopback_and_revocation() {
     request
         .headers_mut()
         .insert("Authorization", format!("Bearer {token}").parse().unwrap());
-    let (mut ws, _) = tokio_tungstenite::connect_async(request).await.unwrap();
-    assert!(!dial(address, "/harness/v1", Some(&token)).await);
+    let (mut ws, _) = tokio_tungstenite::connect_async(request.clone())
+        .await
+        .unwrap();
+    // The one slot is taken: the refusal names the limit and the setting.
+    match tokio_tungstenite::connect_async(request).await {
+        Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
+            assert_eq!(response.status().as_u16(), 503);
+            let body = String::from_utf8_lossy(response.body().as_deref().unwrap_or_default())
+                .into_owned();
+            assert!(
+                body.starts_with("Harness connection limit reached"),
+                "{body}"
+            );
+            assert!(body.contains("all 1 in use"), "{body}");
+            assert!(body.contains("max_harness_connections"), "{body}");
+        }
+        other => panic!("expected a 503 refusal, got {:?}", other.map(|_| ())),
+    }
     stored.devices.retain(|device| device.id != "desktop");
     stored.save().unwrap();
     let closed = tokio::time::timeout(Duration::from_secs(3), async {
@@ -196,6 +213,7 @@ async fn harness_websocket_uses_versioned_bridge_and_selected_daemon_socket() {
                 enabled: true,
                 daemon_socket: daemon_path,
                 slots: Arc::new(tokio::sync::Semaphore::new(1)),
+                limit: 1,
             },
         )
         .await
