@@ -5,6 +5,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::assign;
+
 use super::{SHELL_CONTROL_PREFIXES, Token, command_words, vars};
 
 pub(crate) type Segments = Vec<(Vec<Token>, String)>;
@@ -85,7 +87,7 @@ pub(crate) fn program_word(words: &[Token]) -> Option<&str> {
     words.iter().map(|word| word.text.as_str()).find(|word| {
         !SHELL_CONTROL_PREFIXES.contains(word)
             && !matches!(*word, "{" | "!" | "builtin" | "command")
-            && !vars::is_assignment_word(word)
+            && !assign::is_assignment_word(word)
     })
 }
 

@@ -20,7 +20,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{RiskContext, Token, tokenize, word_ops};
+use crate::lookup::Lookup;
+
+use super::{RiskContext, Token, assign, tokenize, word_ops};
 
 #[path = "vars_positional.rs"]
 mod positional;
@@ -48,7 +50,7 @@ pub(crate) const ONE_BRANCH: &str = "$__jcode_assigned_on_one_branch";
 
 /// Special builtins. In POSIX mode an assignment written before one of them
 /// outlives the command, so `HOME=/x :` may rebind HOME for the rest of the line.
-const SPECIAL_BUILTINS: &[&str] = &[
+pub(crate) const SPECIAL_BUILTINS: &[&str] = &[
     ":", ".", "eval", "exec", "export", "readonly", "set", "shift", "trap", "unset", "return",
     "exit", "break", "continue", "times", "source",
 ];
@@ -66,11 +68,10 @@ pub(crate) enum Unchecked {
 #[derive(Debug, Default, Clone)]
 pub(crate) struct VarEnv {
     values: BTreeMap<String, Vec<String>>,
-    lookup_changed: bool,
     unchecked: BTreeMap<String, Unchecked>,
     runtime_home: Option<Vec<String>>,
-    /// Trusted command names a function in this command has taken over.
-    shadowed: BTreeSet<String>,
+    /// What the whole command defines. Every trust decision reads it.
+    lookup: Lookup,
     /// Variables some command assigns outside straight-line code. They stay
     /// unknown whatever straight-line code assigns them.
     pinned: BTreeSet<String>,
@@ -81,8 +82,7 @@ pub(crate) struct VarEnv {
 
 impl VarEnv {
     pub(crate) fn join(&mut self, other: Self) {
-        self.lookup_changed |= other.lookup_changed;
-        self.shadowed.extend(other.shadowed);
+        self.lookup.merge(&other.lookup);
         self.pinned.extend(other.pinned);
         self.pinned_all |= other.pinned_all;
         for (name, taint) in other.unchecked {
@@ -124,7 +124,28 @@ impl VarEnv {
         for name in TRUSTED_VARS {
             self.set(name, vec![UNKNOWN.into()]);
         }
-        self.lookup_changed = true;
+    }
+
+    /// Add facts the whole command establishes, such as the ones a pre-pass
+    /// already read from a function body.
+    pub(crate) fn learn(&mut self, lookup: &Lookup) {
+        self.lookup.merge(lookup);
+    }
+
+    pub(crate) fn lookup(&self) -> &Lookup {
+        &self.lookup
+    }
+
+    /// Whether a declaration or `source` makes every variable unknown.
+    pub(crate) fn untrust_variables(&mut self) {
+        self.learn(&Lookup::nothing_trusted());
+        self.pin_all();
+    }
+
+    /// PATH was assigned by code that has now run, so a PATH lookup is no
+    /// longer the inherited one.
+    pub(crate) fn note_path_change(&mut self) {
+        self.lookup.note_path_change();
     }
 
     pub(crate) fn runtime(ctx: &RiskContext) -> Self {
@@ -152,7 +173,7 @@ impl VarEnv {
         let mut env = Self::default();
         for segment in segments {
             env.collect_loops(segment);
-            env.absorb(segment, true, false);
+            env.absorb(segment, true, false, true);
         }
         env
     }
@@ -160,13 +181,19 @@ impl VarEnv {
     /// Fold one segment's assignments into the environment. Callers that assess
     /// segments in source order should do this just before expanding the
     /// segment, so a variable used *before* it is assigned stays unresolved.
-    pub(crate) fn absorb(&mut self, segment: &[Token], definite: bool, abort_on_failure: bool) {
+    pub(crate) fn absorb(
+        &mut self,
+        segment: &[Token],
+        definite: bool,
+        abort_on_failure: bool,
+        local_declares: bool,
+    ) {
         let segment = trim_control(segment);
         // `X=1 cmd` scopes X to cmd. Only the words after the prefix decide
         // whether this shell's own variables change.
         let prefix = segment
             .iter()
-            .take_while(|word| is_assignment_word(&word.text))
+            .take_while(|word| assign::is_assignment_word(&word.text))
             .count();
         let mut rest = &segment[prefix..];
         while rest
@@ -176,36 +203,29 @@ impl VarEnv {
             rest = &rest[1..];
         }
         let first = rest.first().map(|word| word.text.as_str());
-        self.lookup_changed |= matches!(first, Some("hash" | "alias" | "enable"))
-            || segment.iter().any(|word| word.text.starts_with("PATH="));
         if definite || first == Some("for") {
             self.collect_loops(segment);
         }
-        if first.is_some_and(|first| ASSIGNMENT_PREFIXES.contains(&first))
-            && rest.iter().any(|word| {
-                word.is_flag() && !word.text.starts_with("--") && word.text.contains('n')
-            })
-        {
-            // A nameref makes later plain assignments write another variable.
-            self.invalidate();
-            return;
-        }
+        // `local` outside a function is an error: it sets nothing.
+        let declares =
+            |name: &str| ASSIGNMENT_PREFIXES.contains(&name) && (name != "local" || local_declares);
         if matches!(
             first,
             Some("unset" | "read" | "readarray" | "mapfile" | "getopts" | "printf" | "let")
         ) {
             for word in rest.iter().skip(1) {
-                let name = split_assignment(&word.text).map_or(word.text.as_str(), |(n, _)| n);
+                let name =
+                    assign::split_assignment(&word.text).map_or(word.text.as_str(), |(n, _)| n);
                 if self.values.contains_key(name) {
                     self.set(name, vec![UNKNOWN.into()]);
                 }
             }
         }
-        let export = first.is_some_and(|first| ASSIGNMENT_PREFIXES.contains(&first));
+        let export = first.is_some_and(declares);
         let standalone = rest.is_empty();
         if !standalone && first.is_some_and(|first| SPECIAL_BUILTINS.contains(&first)) {
             for word in &segment[..prefix] {
-                if let Some((name, _)) = split_assignment(&word.text) {
+                if let Some((name, _)) = assign::split_assignment(&word.text) {
                     self.set(name, vec![UNKNOWN.into()]);
                     self.unchecked.remove(name);
                 }
@@ -242,7 +262,7 @@ impl VarEnv {
         };
         let checked = abort_on_failure && standalone && segment.len() == 1;
         for word in words {
-            let Some((name, value)) = split_assignment(&word.text) else {
+            let Some((name, value)) = assign::split_assignment(&word.text) else {
                 continue;
             };
             let append = word.text[name.len()..].starts_with("+=");
@@ -252,7 +272,7 @@ impl VarEnv {
             } else if let Some(template) = self.mktemp(value) {
                 taint = (!checked).then_some(Unchecked::Direct);
                 Some(vec![template])
-            } else if matches!(value, "$(pwd)" | "`pwd`") && !self.is_shadowed("pwd") {
+            } else if matches!(value, "$(pwd)" | "`pwd`") && self.lookup.trusts("pwd") {
                 self.values.get("PWD").cloned()
             } else {
                 if self.unchecked_reference(value).is_some() {
@@ -368,7 +388,7 @@ impl VarEnv {
             let Some(name) = segment.get(index + 1).map(|t| t.text.as_str()) else {
                 continue;
             };
-            if !is_identifier(name) {
+            if !assign::is_identifier(name) {
                 continue;
             }
             self.unchecked.remove(name);
@@ -458,8 +478,7 @@ impl VarEnv {
         let words = tokenize::tokenize(body);
         let (program, args) = words.split_first()?;
         if !matches!(program.text.as_str(), "mktemp" | "/usr/bin/mktemp")
-            || self.is_shadowed("mktemp")
-            || (program.text == "mktemp" && self.lookup_changed)
+            || !self.lookup.trusts("mktemp")
             || args
                 .iter()
                 .any(|arg| arg.literal_dollar || arg.is_operator || arg.is_redirect_target)
@@ -621,8 +640,10 @@ impl VarEnv {
     }
 
     fn expansion(&self, tail: &str) -> Option<(Vec<String>, usize)> {
-        // `date` is looked up on PATH and can be shadowed by a function.
-        let date = (!self.lookup_changed && !self.is_shadowed("date"))
+        // `date` is looked up on PATH, and a definition can take it over.
+        let date = self
+            .lookup
+            .trusts("date")
             .then(|| word_ops::date_substitution(tail))
             .flatten();
         if let Some((value, end)) = word_ops::special_parameter(tail).or(date) {
@@ -649,7 +670,7 @@ impl VarEnv {
         let used = end + 3;
         let name_end = inner.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))?;
         let (name, operator) = inner.split_at(name_end);
-        if !is_identifier(name) {
+        if !assign::is_identifier(name) {
             return None;
         }
         let known = self
@@ -719,37 +740,6 @@ fn trim_control(mut segment: &[Token]) -> &[Token] {
     segment
 }
 
-pub(crate) fn is_assignment_word(text: &str) -> bool {
-    split_assignment(text).is_some()
-}
-
-/// Exposed so the assessor can skip `X=1 rm -rf ...` prefixes and see `rm`.
-pub(crate) fn starts_with_assignment(tokens: &[Token]) -> bool {
-    tokens
-        .first()
-        .is_some_and(|token| is_assignment_word(&token.text))
-}
-
-/// `NAME=value` or `NAME+=value`, returning the bare name and the value.
-fn split_assignment(text: &str) -> Option<(&str, &str)> {
-    let (name, value) = text.split_once('=')?;
-    let name = name.strip_suffix('+').unwrap_or(name);
-    // `--opt=value` and `dd of=...` are options/operands, not assignments.
-    if !is_identifier(name) {
-        return None;
-    }
-    Some((name, value))
-}
-
-pub(crate) fn is_identifier(name: &str) -> bool {
-    let mut chars = name.chars();
-    match chars.next() {
-        Some(first) if first.is_ascii_alphabetic() || first == '_' => {}
-        _ => return false,
-    }
-    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
 /// Parse `$NAME` or `${NAME}` at the start of `text`, returning the name and the
 /// number of bytes consumed.
 fn parse_var(text: &str) -> Option<(&str, usize)> {
@@ -758,7 +748,7 @@ fn parse_var(text: &str) -> Option<(&str, usize)> {
         let end = body.find('}')?;
         let name = &body[..end];
         let positional = !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit());
-        return (is_identifier(name) || positional).then_some((name, end + 3));
+        return (assign::is_identifier(name) || positional).then_some((name, end + 3));
     }
     // `$1x` is the first positional parameter followed by `x`.
     if rest.starts_with(|c: char| c.is_ascii_digit()) {
@@ -770,7 +760,7 @@ fn parse_var(text: &str) -> Option<(&str, usize)> {
         .map(|(index, _)| index)
         .unwrap_or(rest.len());
     let name = &rest[..end];
-    is_identifier(name).then_some((name, end + 1))
+    assign::is_identifier(name).then_some((name, end + 1))
 }
 
 #[cfg(test)]

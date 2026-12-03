@@ -2,6 +2,8 @@
 //! command defined, `eval`, trap actions, and bodies handed to child shells.
 //! Each runs with the state at the point it runs, not where it was written.
 
+use crate::assign;
+
 use super::{
     RiskContext, RiskFinding, RiskLevel, State, Token, add_directories, command_words, functions,
     push_finding, vars, walk, walk_source,
@@ -10,7 +12,7 @@ use super::{
 /// `state` after code the gate cannot follow has run in it.
 pub(super) fn unknown(state: &State) -> State {
     let mut unknown = state.clone();
-    unknown.env.invalidate();
+    unknown.env.untrust_variables();
     add_directories(&mut unknown.directories, [None]);
     unknown.env.set_pwd(&unknown.directories);
     unknown
@@ -137,7 +139,7 @@ pub(super) fn unwrap_program<'a>(
             {
                 words.next();
             }
-        } else if !(vars::is_assignment_word(&word.text)
+        } else if !(assign::is_assignment_word(&word.text)
             || (wrapper.is_some() && word.text.bytes().all(|b| b.is_ascii_digit() || b == b'.')))
         {
             break word;
@@ -185,12 +187,14 @@ pub(super) fn stdin_scripts(
     if !reads_stdin {
         return;
     }
-    let fresh = State {
+    let mut fresh = State {
         env: vars::VarEnv::runtime(ctx),
         directories: state.directories.clone(),
+        in_function: false,
         // A child shell may run functions exported from this command.
         whole_command: false,
     };
+    fresh.env.learn(state.env.lookup());
     let mut fed = false;
     for token in segment
         .iter()

@@ -42,9 +42,11 @@
 //! only when its existing ancestors stay inside the disposable directory.
 //! The filesystem check is a snapshot, not an execution sandbox.
 
+mod assign;
 mod checkout;
 mod functions;
 mod gate;
+mod lookup;
 mod mutations;
 mod paths;
 mod shell;
@@ -240,7 +242,7 @@ pub fn assess(command: &str, ctx: &RiskContext) -> RiskAssessment {
     RiskAssessment::from_findings(findings)
 }
 
-fn command_words(tokens: &[Token]) -> std::borrow::Cow<'_, [Token]> {
+pub(crate) fn command_words(tokens: &[Token]) -> std::borrow::Cow<'_, [Token]> {
     if tokens.iter().any(|token| token.is_redirect_target) {
         tokens
             .iter()
@@ -259,7 +261,12 @@ fn push_finding(findings: &mut Vec<RiskFinding>, finding: RiskFinding) {
     }
 }
 
-fn assess_segment(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFinding>) {
+fn assess_segment(
+    tokens: &[Token],
+    ctx: &RiskContext,
+    lookup: &lookup::Lookup,
+    findings: &mut Vec<RiskFinding>,
+) {
     // Shell redirects happen even when a wrapper only prints information.
     for target in tokens.iter().filter(|t| t.is_truncating_redirect_target) {
         if !is_safe_redirect_sink(&target.text) {
@@ -285,11 +292,14 @@ fn assess_segment(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFi
     }
     // `X=1 rm -rf ~` puts an assignment where the program name belongs. Skip
     // those words, or the destructive verb is never seen at all.
-    while tokens.len() > 1 && vars::starts_with_assignment(tokens) {
+    while tokens.len() > 1 && assign::starts_with_assignment(tokens) {
         tokens = &tokens[1..];
     }
     let mut wrapped_by: Option<String> = None;
     let mut chdir: Option<Option<std::path::PathBuf>> = None;
+    // `builtin` and `command` bypass functions and aliases, so the word after
+    // one is judged by the facts that can still defeat it.
+    let mut reached_by_builtin = false;
     loop {
         let Some(first) = tokens.first() else {
             // Ran off the end while unwrapping: the payload is invisible.
@@ -306,9 +316,21 @@ fn assess_segment(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFi
             return;
         };
         let name = first.basename();
+        let trusted = if reached_by_builtin {
+            lookup.trusts_builtin(&name)
+        } else {
+            lookup.trusts(&name)
+        };
+        if !trusted {
+            // A definition in this command has taken the word over, so the
+            // program the gate knows is not the one this call runs.
+            findings.push(lookup::redefined(&name));
+            return;
+        }
         if !WRAPPER_COMMANDS.contains(&name.as_str()) {
             break;
         }
+        reached_by_builtin = matches!(name.as_str(), "builtin" | "command");
         // `command -v/-V` describes names, including names of wrappers. Only
         // inspect the option prefix, never options belonging to its payload.
         if name == "command"
@@ -665,7 +687,9 @@ fn assess_find(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFindi
                 let payload = &tokens[start..end];
                 if !read_only_find_payload(payload) || end == tokens.len() {
                     let mut nested = Vec::new();
-                    assess_segment(payload, ctx, &mut nested);
+                    // `find -exec` runs its payload as a new program, so a
+                    // function or alias in this command cannot reach it.
+                    assess_segment(payload, ctx, &lookup::Lookup::default(), &mut nested);
                     if payload.iter().any(|t| t.text.contains("{}")) {
                         for root in roots
                             .iter()
@@ -680,7 +704,12 @@ fn assess_find(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFindi
                                     token
                                 })
                                 .collect();
-                            assess_segment(&substituted, ctx, &mut nested);
+                            assess_segment(
+                                &substituted,
+                                ctx,
+                                &lookup::Lookup::default(),
+                                &mut nested,
+                            );
                         }
                     }
                     findings.extend(nested);
