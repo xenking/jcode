@@ -466,7 +466,6 @@ pub(crate) fn render_tool_message(
             }
         }
     }
-    lines.extend(tools_ui::codemode_preview(tc, row_width));
     if tools_ui::canonical_tool_name(&tc.name) == "codemode" {
         lines.extend(tools_ui::codemode_call_rows(
             msg.codemode.as_deref(),
