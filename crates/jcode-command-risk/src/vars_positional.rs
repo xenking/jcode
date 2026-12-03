@@ -95,4 +95,14 @@ impl VarEnv {
             self.set(name, vec![UNKNOWN.into()]);
         }
     }
+
+    /// A function now answers to `name`, so the gate stops trusting what the
+    /// command of that name would print (`mktemp`, `pwd`, `date`).
+    pub(crate) fn shadow(&mut self, name: &str) {
+        self.shadowed.insert(name.to_owned());
+    }
+
+    pub(crate) fn is_shadowed(&self, name: &str) -> bool {
+        self.shadowed.contains(name)
+    }
 }
