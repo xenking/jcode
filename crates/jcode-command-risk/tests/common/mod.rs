@@ -58,6 +58,8 @@ impl Fixture {
         )
     }
 
+    // Not every test binary that includes this module compares outcomes.
+    #[allow(dead_code)]
     pub fn check(&self, allow: bool, commands: &[&str]) {
         let wrong: Vec<String> = commands
             .iter()

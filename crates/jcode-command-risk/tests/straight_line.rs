@@ -28,6 +28,9 @@ fn values_changed_outside_straight_line_code_are_unknown() {
             "V=/tmp/sl-x; if true; then V=<HOME>; fi; rm -rf \"$V/notes\"",
             "V=/tmp/sl-x; for i in 1; do read V <<< <HOME>; done; rm -rf \"$V/notes\"",
             "V=/tmp/sl-x; f() { rm -rf \"$V/notes\"; }; V=<HOME>; f",
+            // A function definition is outside the grammar: the body is still
+            // assessed, but no variable value is available to it.
+            "V=/tmp/sl-x; f() { rm -rf \"$V/notes\"; }; f",
             "cd /tmp/sl-x || exit 1; f() { cd <HOME>; }; f; rm -rf notes",
             "cd /tmp/sl-x || exit 1; for i in 1 2; do rm -rf notes; cd <HOME>; done",
             "set -e; f() { set +e; }; f; cd /tmp/sl-x; rm -rf notes",
@@ -43,7 +46,7 @@ fn straight_line_values_stay_known() {
         true,
         &[
             "V=/tmp/sl-x; rm -rf \"$V/notes\"",
-            "V=/tmp/sl-x; f() { rm -rf \"$V/notes\"; }; f",
+            "V=/tmp/sl-x; f() { rm -rf /tmp/sl-x/notes; }; f",
             "cd /tmp/sl-x || exit 1; rm -rf notes; for i in 1 2; do cd /tmp; done",
             "V=/tmp/sl-x; rm -rf \"$V/notes\"; if true; then echo ok; fi",
             // The one exception: a loop variable over literal words.
@@ -218,10 +221,25 @@ fn recorder() -> tempfile::TempDir {
          *) echo \"$PWD/$a\" >> \"$RM_LOG\";; esac; done\n",
     )
     .unwrap();
-    let mut permissions = std::fs::metadata(&recorder).unwrap().permissions();
-    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
-    std::fs::set_permissions(&recorder, permissions).unwrap();
+    executable(&recorder);
     bin
+}
+
+/// `sudo` without the privilege: skip its options and run the payload.
+fn sudo_shim(bin: &Path) {
+    let shim = bin.join("sudo");
+    std::fs::write(
+        &shim,
+        "#!/bin/sh\nwhile [ \"${1#-}\" != \"$1\" ]; do shift; done\nexec \"$@\"\n",
+    )
+    .unwrap();
+    executable(&shim);
+}
+
+fn executable(path: &Path) {
+    let mut permissions = std::fs::metadata(path).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+    std::fs::set_permissions(path, permissions).unwrap();
 }
 
 fn run(script: &str, fixture: &Fixture, bin: &Path, log: &Path) -> Vec<String> {
@@ -249,6 +267,69 @@ fn run(script: &str, fixture: &Fixture, bin: &Path, log: &Path) -> Vec<String> {
         .lines()
         .map(str::to_owned)
         .collect()
+}
+
+/// The wrapper dimension, against real bash: a wrapper word runs the command
+/// it wraps, and some of them (`command`, `builtin`) run it in this shell. The
+/// gate may allow a delete under the home only when it named that target.
+#[test]
+fn the_gate_never_allows_what_a_wrapper_makes_bash_delete_under_home() {
+    let fixture = Fixture::new();
+    let bin = recorder();
+    sudo_shim(bin.path());
+    let log = bin.path().join("log");
+    // Each wrapper is a template around one command; `time` and `env` are
+    // modelled, the rest fall back.
+    let wrappers = [
+        "{c}",
+        "command {c}",
+        "builtin {c}",
+        "env {c}",
+        "time {c}",
+        "nice {c}",
+        "sudo {c}",
+        "eval '{c}'",
+        "bash -c '{c}'",
+    ];
+    let changes = ["V=<HOME>", "cd <HOME>", "read V <<< <HOME>"];
+    let deletes = ["rm -rf \"$V/notes\"", "rm -rf notes"];
+    let (mut scripts, mut allowed, mut unsound) = (0, 0, Vec::new());
+    for wrapper in wrappers {
+        for change in changes {
+            for delete in deletes {
+                let wrapped_delete = wrapper.replace("{c}", delete);
+                let wrapped_change = wrapper.replace("{c}", change);
+                let bodies = [
+                    format!("{wrapped_change}; {delete}"),
+                    format!("{delete}; {wrapped_change}"),
+                    format!("{wrapped_delete}; {change}"),
+                    format!("{change}; {wrapped_delete}"),
+                ];
+                for body in bodies {
+                    let template = format!("V={SANDBOX}; cd {SANDBOX} || exit 1; {body}");
+                    scripts += 1;
+                    let (verdict, why) = fixture.verdict(&template);
+                    if !matches!(verdict, GateOutcome::Allow) {
+                        continue;
+                    }
+                    allowed += 1;
+                    let targets = run(&fixture.command(&template), &fixture, bin.path(), &log);
+                    if targets.iter().any(|target| {
+                        Path::new(target).starts_with(fixture.home())
+                            && !why.contains(&format!("target: {target})"))
+                    }) {
+                        unsound.push(format!("{template}\n  bash: {targets:?}\n  gate: {why}"));
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("wrappers: {scripts} scripts, {allowed} allowed");
+    assert!(
+        allowed > 0,
+        "the wrapper sweep never reached an allowed script"
+    );
+    assert!(unsound.is_empty(), "{}", unsound.join("\n"));
 }
 
 /// A word the gate trusts, together with a definition that moves the delete

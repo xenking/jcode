@@ -74,10 +74,13 @@ fn a_function_body_runs_with_the_state_at_its_call() {
             "eval \"$(cat cmd)\"",
         ],
     );
+    fixture.check(false, &["E=/tmp/fn-x; f() { rm -rf \"$E/src\"; }; f"]);
     fixture.check(
         true,
         &[
-            "E=/tmp/fn-x; f() { rm -rf \"$E/src\"; }; f",
+            // Without a construct outside the grammar the body's variable is
+            // known, and the trap action keeps the value it was set with.
+            "E=/tmp/fn-x; f() { rm -rf /tmp/fn-x/src; }; f",
             "V=$(mktemp -d) || exit 1; trap 'rm -rf \"$V\"' EXIT; echo x > \"$V/a\"",
             "eval 'echo hi > /tmp/fn-x/a.log'",
         ],
@@ -118,6 +121,9 @@ fn a_cd_that_may_not_run_or_may_run_elsewhere_keeps_the_old_directory() {
             "cd /tmp/h-x || exit 1; env -C <REPO> rm -rf src",
             "cd /tmp/h-x || exit 1; env --chdir=<REPO> rm -rf src",
             "cd /tmp/h-x || exit 1; sudo -D <REPO> rm -rf src",
+            // `builtin` is outside the grammar, so the directory is unknown and
+            // a relative target cannot be cleared.
+            "cd() { :; }; builtin cd /tmp/h-x || exit 1; rm -rf src",
         ],
     );
     fixture.check(
@@ -128,7 +134,7 @@ fn a_cd_that_may_not_run_or_may_run_elsewhere_keeps_the_old_directory() {
             "set -e; cd /tmp/h-x; rm -rf src",
             "(cd /tmp/h-x && rm -rf src)",
             "cd /tmp/h-x || exit 1; CDPATH=<HOME>; cd ./proj || exit 1; rm -rf src",
-            "cd() { :; }; builtin cd /tmp/h-x || exit 1; rm -rf src",
+            "cd() { :; }; builtin cd /tmp/h-x || exit 1; rm -rf /tmp/h-x/src",
             "env -C /tmp/h-x rm -rf src",
         ],
     );

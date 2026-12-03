@@ -41,15 +41,17 @@ fn a_readonly_declaration_anywhere_removes_the_later_value() {
 #[test]
 fn word_lookup_controls_are_each_decided() {
     // `unalias`, `hash -d` and re-enabling a builtin only remove something.
+    // Each of them is outside the grammar, so the command falls back: the
+    // target must be literal for the delete to run without a reflection.
     Fixture::new().check(
         true,
         &[
-            "unalias cd; cd /tmp/def-x && rm -rf notes",
-            "hash -r; cd /tmp/def-x && rm -rf notes",
-            "hash -d date; cd /tmp/def-x && rm -rf notes",
-            "enable cd; cd /tmp/def-x && rm -rf notes",
+            "unalias cd; cd /tmp/def-x && rm -rf /tmp/def-x/notes",
+            "hash -r; cd /tmp/def-x && rm -rf /tmp/def-x/notes",
+            "hash -d date; cd /tmp/def-x && rm -rf /tmp/def-x/notes",
+            "enable cd; cd /tmp/def-x && rm -rf /tmp/def-x/notes",
             // `builtin` reaches the real builtin past a function.
-            "cd() { :; }; builtin cd /tmp/def-x || exit 1; rm -rf notes",
+            "cd() { :; }; builtin cd /tmp/def-x || exit 1; rm -rf /tmp/def-x/notes",
         ],
     );
     // Each way of overriding a name is treated as a definition.
@@ -66,14 +68,37 @@ fn word_lookup_controls_are_each_decided() {
 }
 
 #[test]
+fn a_control_outside_the_grammar_needs_a_literal_target() {
+    // These controls do not shadow `cd`, but they are outside the grammar, so
+    // the walk may not assume the directory they leave behind. A relative
+    // target is refused until it is spelled out.
+    Fixture::new().check(
+        false,
+        &[
+            "unalias cd; cd /tmp/def-x && rm -rf notes",
+            "hash -r; cd /tmp/def-x && rm -rf notes",
+            "hash -d date; cd /tmp/def-x && rm -rf notes",
+            "enable cd; cd /tmp/def-x && rm -rf notes",
+            "cd() { :; }; builtin cd /tmp/def-x || exit 1; rm -rf notes",
+        ],
+    );
+}
+
+#[test]
 fn a_word_no_definition_touches_keeps_its_meaning() {
     Fixture::new().check(
         true,
         &[
             "cd /tmp/def-x && rm -rf .ssh",
-            "f() { echo hi; }; f; cd /tmp/def-x && rm -rf notes",
+            "f() { echo hi; }; f; cd /tmp/def-x && rm -rf /tmp/def-x/notes",
             "readonly V=/tmp/def-x; rm -rf /tmp/def-x/notes",
         ],
+    );
+    // A function definition is outside the grammar, so the directory it leaves
+    // behind is unknown and a relative target is refused.
+    Fixture::new().check(
+        false,
+        &["f() { echo hi; }; f; cd /tmp/def-x && rm -rf notes"],
     );
 }
 
@@ -152,13 +177,25 @@ fn declaration_and_lookup_forms_are_each_read() {
             // Printing a declaration declares nothing.
             "readonly -p; rm -rf /tmp/def-x/notes",
             "declare -p HOME; rm -rf /tmp/def-x/notes",
-            "builtin cd /tmp/def-x || exit 1; rm -rf notes",
-            // A trap that only runs at exit cannot change an earlier word.
-            "X='cd() { :; }'; trap \"$X\" EXIT; cd /tmp && rm -rf .ssh",
+            "builtin cd /tmp/def-x || exit 1; rm -rf /tmp/def-x/notes",
+            // A trap that only runs at exit cannot change an earlier word. It
+            // is outside the grammar either way, so the target is literal.
+            "X='cd() { :; }'; trap \"$X\" EXIT; cd /tmp && rm -rf /tmp/def-x/notes",
             // A source after the delete cannot change it.
-            "cd /tmp/def-x && rm -rf notes; source ./env.sh",
+            "cd /tmp/def-x && rm -rf /tmp/def-x/notes; source ./env.sh",
             // A wrapper that does not move leaves the known directory.
             "cd /tmp/def-x || exit 1; time true; rm -rf .ssh",
+            "cd /tmp/def-x || exit 1; command -p cd /tmp/def-y || exit 1; rm -rf /tmp/def-x/notes",
+        ],
+    );
+    // The same commands with a relative target fall back to the conservative
+    // mode, where only a literal path can be cleared.
+    Fixture::new().check(
+        false,
+        &[
+            "builtin cd /tmp/def-x || exit 1; rm -rf notes",
+            "X='cd() { :; }'; trap \"$X\" EXIT; cd /tmp && rm -rf .ssh",
+            "cd /tmp/def-x && rm -rf notes; source ./env.sh",
             "cd /tmp/def-x || exit 1; command -p cd /tmp/def-y || exit 1; rm -rf .ssh",
         ],
     );
@@ -228,7 +265,7 @@ fn cdable_vars_makes_a_relative_cd_target_unknown() {
     // Without the option, or with an explicit target, the directory is known.
     for command in [
         "proj=/home/example/proj; cd proj && rm -rf src",
-        "shopt -s cdable_vars; cd /tmp/def-x || exit 1; rm -rf notes",
+        "shopt -s cdable_vars; cd /tmp/def-x || exit 1; rm -rf /tmp/def-x/notes",
     ] {
         let assessment = jcode_command_risk::assess(command, &ctx);
         assert!(

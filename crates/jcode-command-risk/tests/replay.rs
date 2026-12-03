@@ -99,6 +99,22 @@ const RULES: &[(&str, &str, &[&str])] = &[
         "undecidable",
         &["computed at runtime", "cannot be proven"],
     ),
+    // Outside the closed grammar: the construct in the command (`read`, a
+    // function definition, `command -v`, a bare computed program) withdraws the
+    // loosening, so a target that needed a same-command value is refused. `was`
+    // keeps the rule the row had while the loosening was unconditional.
+    (
+        "conservative-mode",
+        "undecidable",
+        &[
+            "computed at runtime",
+            "could not be determined",
+            "runs a script selected at runtime",
+            "written in the same call",
+            "would delete part of a Git checkout",
+            "takes its operands from the preceding pipe",
+        ],
+    ),
 ];
 
 #[test]
