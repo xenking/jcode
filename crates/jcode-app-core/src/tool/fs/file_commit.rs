@@ -200,11 +200,16 @@ fn observe_inner(path: PathBuf) -> Result<(FileSnapshot, Option<Vec<u8>>)> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((snapshot, None)),
         Err(error) => return Err(error.into()),
     };
-    anyhow::ensure!(
-        metadata.is_file(),
-        "not a regular file: {}",
-        snapshot.path.display()
-    );
+    if !metadata.is_file() {
+        // A link to a directory has no bytes to version, but the link itself
+        // is an entry that can be removed. `link` carries its identity.
+        anyhow::ensure!(
+            snapshot.link.is_some(),
+            "not a regular file: {}",
+            snapshot.path.display()
+        );
+        return Ok((snapshot, None));
+    }
     let mut file = File::open(&snapshot.target)?;
     let metadata = file.metadata()?;
     let mut bytes = Vec::new();
