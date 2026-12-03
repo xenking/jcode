@@ -3,6 +3,7 @@ set -euo pipefail
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 admission="$repo_root/scripts/build-admission.py"
+export JUSTRUST_BUILD_ADMISSION="${JUSTRUST_BUILD_ADMISSION:-$admission}"
 
 # `selfdev test` installs a shell-level `cargo` shim so raw `cargo test/check`
 # commands receive this wrapper's memory, linker, feature, and toolchain policy.
