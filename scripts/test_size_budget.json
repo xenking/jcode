@@ -31,7 +31,7 @@
     "crates/jcode-harness-api-server/src/translate/tests/core/part1.rs": 1795,
     "crates/jcode-harness-api-server/src/translate/tests/core/part2.rs": 1818,
     "crates/jcode-harness-api-server/src/translate/tests/core/part3.rs": 1944,
-    "crates/jcode-harness-api/src/harness_api_tests/schema_snapshot.rs": 1290,
+    "crates/jcode-harness-api/src/harness_api_tests/schema_snapshot.rs": 1301,
     "crates/jcode-provider-anthropic-runtime/src/anthropic_tests.rs": 1691,
     "crates/jcode-provider-antigravity-runtime/src/antigravity_tests.rs": 1241,
     "crates/jcode-provider-cursor-runtime/src/cursor_tests.rs": 1270,
