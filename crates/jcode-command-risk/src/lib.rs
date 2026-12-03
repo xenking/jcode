@@ -289,6 +289,7 @@ fn assess_segment(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFi
         tokens = &tokens[1..];
     }
     let mut wrapped_by: Option<String> = None;
+    let mut chdir: Option<Option<std::path::PathBuf>> = None;
     loop {
         let Some(first) = tokens.first() else {
             // Ran off the end while unwrapping: the payload is invisible.
@@ -329,6 +330,34 @@ fn assess_segment(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFi
         let mut idx = 0;
         while idx < rest.len() {
             let token = &rest[idx];
+            // `env -C DIR` and `sudo -D DIR` run the program in DIR.
+            let chdir_flag = match name.as_str() {
+                "env" => ["-C", "--chdir"],
+                "sudo" => ["-D", "--chdir"],
+                _ => ["", ""],
+            };
+            if !chdir_flag[0].is_empty() {
+                let value = if chdir_flag.contains(&token.text.as_str()) {
+                    idx += 1;
+                    rest.get(idx).map(|value| value.text.as_str())
+                } else {
+                    token.text.strip_prefix("--chdir=").or_else(|| {
+                        token
+                            .text
+                            .strip_prefix(chdir_flag[0])
+                            .filter(|v| !v.is_empty())
+                    })
+                };
+                if let Some(value) = value {
+                    let path = paths::expand(value, ctx);
+                    chdir = Some(
+                        (path.is_absolute() && !value.contains(['$', '`', '*', '?', '~']))
+                            .then_some(path),
+                    );
+                    idx += 1;
+                    continue;
+                }
+            }
             if name == "env"
                 && (token.text.starts_with("--split-string")
                     || (token.text.starts_with('-')
@@ -373,6 +402,17 @@ fn assess_segment(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFi
         }
         tokens = &rest[idx..];
     }
+    let moved;
+    let ctx = match chdir {
+        Some(directory) => {
+            moved = RiskContext {
+                working_dir: directory,
+                ..ctx.clone()
+            };
+            &moved
+        }
+        None => ctx,
+    };
 
     let Some(program) = tokens.first() else {
         // A wrapper with nothing recognizable after it hides its payload.
