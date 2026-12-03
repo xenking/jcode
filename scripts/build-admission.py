@@ -13,6 +13,7 @@ from pathlib import Path
 import plistlib
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -261,6 +262,10 @@ NAMED_TARGETS = {"--bin": "bin", "--test": "integration-test", "--bench": "bench
 TARGET_GROUPS = {"--lib": "lib", "--bins": "bin", "--examples": "example", "--benches": "bench"}
 GROUP_TARGETS = {*TARGET_GROUPS, "--tests", "--all-targets", "--doc"}
 LIB_TARGETS = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
+VALUE_OPTIONS = {"--package", "-p", "--profile", "--target", "--manifest-path", "--target-dir",
+                 "--jobs", "-j", "--color", "--message-format", *NAMED_TARGETS}
+SWITCH_OPTIONS = {"--release", "-r", "--no-run", "--no-fail-fast", "--locked", "--offline", "--frozen",
+                  "--keep-going", "--quiet", "-q", "--verbose", "-v", "-vv", "--timings", *GROUP_TARGETS}
 
 
 def agent_budget(args, target_dir, build_dir, metadata):
@@ -268,30 +273,40 @@ def agent_budget(args, target_dir, build_dir, metadata):
     profile = "release" if action in {"bench", "zigbuild"} else "debug"
     packages, targets = [], []
     selectors, manifest = [], None
-    selective = True
+    selective = action in {"build", "b", "check", "c", "clippy", "test", "t"}
+    seen_action = False
     it = iter(args)
     for arg in it:
         if arg == "--":
             break
         key, eq, value = arg.partition("=")
-        if key in {"--package", "-p", "--profile", "--target", "--manifest-path", *NAMED_TARGETS}:
+        if key in VALUE_OPTIONS:
             value = value if eq else next(it, "")
+        elif key.startswith("-p") and not key.startswith("--"):
+            key, value = "-p", key[2:]
+        elif not seen_action and key == action:
+            seen_action = True
+            continue
+        elif key in {"--config", "-Z", "--features", "-F"}:
+            if not eq:
+                next(it, None)
+            selective = False
+        elif key not in SWITCH_OPTIONS and (key.startswith("-") or action not in {"test", "t"}):
+            selective = False
         if key in {"--package", "-p"}:
-            packages.append(value.split("@", 1)[0])
+            packages.append(value)
         elif key == "--profile":
             profile = {"dev": "debug", "test": "debug", "bench": "release"}.get(value, value)
         elif key in {"--release", "-r"}:
             profile = "release"
         elif key == "--target":
-            targets.append(Path(value).stem)
+            targets.append(value)
         elif key in NAMED_TARGETS or key in GROUP_TARGETS:
             selectors.append((key, value))
         elif key == "--manifest-path":
             manifest = value
-        elif key in {"--workspace", "--all", "--features", "-F", "--all-features", "--no-default-features"}:
-            selective = False
     if profile in {"release", "release-lto"} or action in {"bench", "zigbuild"}:
-        return "release"
+        return "release", None
     if action in {"check", "c", "clippy"}:
         workload = "check"
     elif action in {"test", "t", "nextest"}:
@@ -301,20 +316,28 @@ def agent_budget(args, target_dir, build_dir, metadata):
     else:
         workload = "build"
     if not targets and os.environ.get("CARGO_BUILD_TARGET"):
-        targets.append(Path(os.environ["CARGO_BUILD_TARGET"]).stem)
+        targets.append(os.environ["CARGO_BUILD_TARGET"])
     if (not selective or not packages or len(targets) > 1
             or not all(re.fullmatch(r"[\w-]+", part) for part in [profile, *targets, *packages])):
-        return f"{workload}_cold"
+        return f"{workload}_cold", None
     profile_dir = Path(build_dir).joinpath(*targets, profile)
     units = requested_units(metadata, set(packages), selectors, workload)
-    warm = bool(units) and all(completed_unit(profile_dir, package, kind, name, harness,
-                                              require_codegen=workload != "check")
-                               for package, kind, name, harness in units)
-    if warm and workload == "selfdev":
+    if not units:
+        return f"{workload}_cold", None
+    files = []
+    for package, kind, name, harness in sorted(units):
+        units_for_target = completed_units(profile_dir, package, kind, name, harness,
+                                           require_codegen=workload != "check")
+        if not units_for_target:
+            return f"{workload}_cold", []
+        files.extend(units_for_target)
+    if workload == "selfdev":
         binaries = {name for _, kind, name, harness in units if kind == "bin" and not harness}
-        warm = bool(binaries) and all(selfdev_depfile_matches(
-            Path(target_dir).joinpath(*targets, profile, name + ".d"), manifest) for name in binaries)
-    return f"{workload}_{'warm' if warm else 'cold'}"
+        if not binaries or not all(selfdev_depfile_matches(
+            Path(target_dir).joinpath(*targets, profile, name + ".d"), manifest
+        ) for name in binaries):
+            return f"{workload}_cold", []
+    return f"{workload}_warm", files
 
 
 def requested_units(metadata, packages, selectors, workload):
@@ -352,6 +375,9 @@ def package_target_units(targets, selectors, workload):
         if not re.fullmatch(r"[\w-]+", name):
             return None
         entries.append((kind, name, target))
+    identities = {(kind, name.replace("-", "_")) for kind, name, _ in entries}
+    if len(identities) != len(entries):
+        return None
 
     units = set()
     tests = workload == "test"
@@ -362,13 +388,17 @@ def package_target_units(targets, selectors, workload):
             return None
         selectors = [("--default", "")]
     for option, name in selectors:
+        if option not in NAMED_TARGETS and name:
+            return None
         if option in NAMED_TARGETS:
             matches = [(k, n, t) for k, n, t in entries if k == NAMED_TARGETS[option] and n == name]
         elif option == "--tests":
             matches = [(k, n, t) for k, n, t in entries if t.get("test") is True]
         elif option == "--default":
             matches = [(k, n, t) for k, n, t in entries
-                       if k in {"lib", "bin"} or tests and (k == "example" or t.get("test") is True)]
+                       if (k in {"lib", "bin"} if not tests else (
+                           k == "example" or t.get("test") is True and k != "bench"
+                       ))]
         elif option == "--all-targets":
             matches = entries
         elif option == "--doc":
@@ -379,8 +409,11 @@ def package_target_units(targets, selectors, workload):
             return None
         for kind, name, target in matches:
             harness = (kind in {"integration-test", "bench"} or option == "--tests"
+                       or option == "--all-targets" and kind in {"lib", "bin", "example"}
                        or tests and (option != "--default" or target.get("test") is True))
             units.add((kind, name, harness))
+            if option == "--all-targets" and kind in {"lib", "bin", "example"}:
+                units.add((kind, name, False))
     # Integration tests can execute any of the package's normally built bins.
     if any(k in {"integration-test", "bench"} for k, _, _ in units):
         units.update((k, n, False) for k, n, _ in entries if k in {"lib", "bin"})
@@ -429,9 +462,10 @@ def codegen_artifact(profile, marker, package, stock, kind, name, harness):
                for stem in stems)
 
 
-def completed_unit(profile, package, kind, name, harness, require_codegen):
+def completed_units(profile, package, kind, name, harness, require_codegen):
     stock_name = re.compile(rf"{re.escape(package)}-[0-9a-f]{{16}}")
     prefix = ("test-" if harness else "") + kind + "-"
+    result = set()
     for pattern in {prefix + name, prefix + name.replace('-', '_')}:
         # Both stock Cargo and current per-unit build-dir layout. A JSON
         # descriptor alone is not evidence that Cargo finished this unit.
@@ -445,8 +479,8 @@ def completed_unit(profile, package, kind, name, harness, require_codegen):
                 if nonempty_file(path) and (not require_codegen or codegen_artifact(
                     profile, path, package, stock, kind, name, harness
                 )):
-                    return True
-    return False
+                    result.add(path)
+    return sorted(result)
 
 
 def cargo_metadata(cargo, args):
@@ -497,6 +531,193 @@ def optional_metadata(args):
         return cargo_metadata(cargo, args)
     except (Blocked, OSError, ValueError, StopIteration, subprocess.SubprocessError):
         return None
+
+
+def native_system_cargo():
+    selection = os.environ.get("JUSTRUST_TOOLCHAIN")
+    if selection is not None:
+        return selection.strip() in {"", "system", "off", "0", "none"}
+    cwd = Path.cwd()
+    if any((root / "justrust.toml").is_file() for root in (cwd, *cwd.parents)):
+        return False
+    home = Path(os.environ.get("JUSTRUST_HOME") or Path.home() / ".justrust")
+    try:
+        with os.scandir(home / "toolchains") as entries:
+            return not any(entries)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
+def warm_context(cargo, args, metadata, state, command):
+    # Stable Cargo can list targets without compiling, but does not expose its
+    # expected fingerprint/profile/dependency hashes. Reuse only the artifact
+    # evidence of an already completed invocation in the same build context.
+    if not metadata or not args or args[0].startswith("+"):
+        return None
+    cargo = shutil.which(cargo)
+    if cargo is None or cargo_proxy(cargo):
+        return None
+    context_args = args[:args.index("--")] if "--" in args else args
+    is_test = cargo_action(args) in {"test", "t"}
+    if is_test:
+        context_args = [arg for arg in context_args if arg not in {"--no-run", "--no-fail-fast"}]
+    if any(arg == "--config" or arg.startswith(("--config=", "-Z"))
+           for arg in context_args):
+        return None
+    env = {**os.environ, "RUSTUP_AUTO_INSTALL": "0"}
+    cargo_home = Path(env.get("CARGO_HOME") or Path.home() / ".cargo").resolve()
+    rustup_home = Path(env.get("RUSTUP_HOME") or Path.home() / ".rustup").resolve()
+    cwd = Path.cwd()
+    ancestors = (cwd, *cwd.parents)
+    configs = {base / name for base in (cargo_home, *(p / ".cargo" for p in ancestors))
+               for name in ("config", "config.toml")}
+    rustup = {p / name for p in ancestors for name in ("rust-toolchain", "rust-toolchain.toml")}
+    rustup.add(rustup_home / "settings.toml")
+    try:
+        workspace = Path(metadata["workspace_root"])
+        manifests = {workspace / "Cargo.lock", workspace / "Cargo.toml"}
+        manifests.update(Path(p["manifest_path"]) for p in metadata["packages"])
+        inputs = []
+        for path in sorted(configs | rustup | manifests):
+            try:
+                with path.open("rb") as stream:
+                    data = stream.read(1024 * 1024 + 1)
+            except FileNotFoundError:
+                continue
+            if len(data) > 1024 * 1024:
+                return None
+            # Relative custom compilers/targets and nested config includes
+            # could pick inputs we did not fingerprint. Do not guess their identity.
+            if path in configs:
+                try:
+                    import tomllib
+                    config = tomllib.loads(data.decode())
+                except (ImportError, ValueError):
+                    return None
+                build = config.get("build", {})
+                compiler_env_overrides = {"RUSTC", "RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_TARGET", "RUSTUP_TOOLCHAIN"}
+                if ("include" in config or {"rustc", "rustc-workspace-wrapper", "target"} & build.keys()
+                        or compiler_env_overrides & config.get("env", {}).keys()):
+                    return None
+            inputs.append((str(path), hashlib.sha256(data).hexdigest()))
+        compiler_env = {k: v for k, v in env.items() if k.startswith((
+            "CARGO_", "RUST", "JUSTRUST_", "JCODE_PARALLEL_FRONTEND", "CC", "CXX", "CFLAGS", "LDFLAGS",
+            "MACOSX_DEPLOYMENT_TARGET", "SDKROOT",
+        )) and k not in {"CARGO_BUILD_JOBS", "CARGO_TERM_COLOR", "JUSTRUST_LOCAL_REASON"}}
+        if any(compiler_env.get(k) for k in ("CARGO_BUILD_RUSTC", "RUSTC_WORKSPACE_WRAPPER",
+                                             "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER")):
+            return None
+        executable = shutil.which(command[0])
+        if executable is None:
+            return None
+        cargo_version = bounded_output([cargo, "-Vv"], env).decode()
+        rustc = env.get("RUSTC") or "rustc"
+        rustc_version = bounded_output([rustc, "-vV"], env).decode()
+        if not cargo_version.startswith("cargo ") or not rustc_version.startswith("rustc "):
+            return None
+        tool_files = [Path(cargo).resolve(), Path(shutil.which(rustc) or rustc).resolve(),
+                      Path(executable).resolve()]
+        for name in ("RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"):
+            if value := compiler_env.get(name):
+                tool_files.append(Path(shutil.which(value) or value).resolve())
+        if command[1:] == args:
+            launch = []
+        elif command[1:2] == ["__admitted-local"] and command[-len(args):] == args:
+            launch = command[1:5]
+        else:
+            # Native callers can use a different argument protocol. The
+            # executable still forms part of the proof, but don't try to split it.
+            launch = ["native"]
+        key = [str(cwd), warm_files(tool_files), cargo_version, rustc_version, env.get("PATH"),
+               compiler_env, launch, context_args, inputs]
+        digest = hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
+        return state / f"warm-v1-{digest}.json"
+    except (OSError, ValueError, AttributeError, KeyError, TypeError, Blocked, subprocess.SubprocessError):
+        return None
+
+
+def warm_files(files):
+    # Bind the receipt to the artifact identities, not just the words that
+    # were built. A replaced fingerprint, even under the same name, is cold.
+    result = []
+    for path in files:
+        info = path.stat()
+        result.append([str(path), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns])
+    return result
+
+
+def has_warm_receipt(receipt, files):
+    try:
+        with os.fdopen(file_fd(receipt, os.O_RDONLY), "rb") as stream:
+            return json.loads(stream.read(256 * 1024)) == warm_files(files)
+    except (OSError, ValueError, Blocked):
+        return False
+
+
+def supervise_build(command, finish):
+    # Stay in Cargo's process group. Terminal signals reach both processes;
+    # forward signals sent directly to the admission PID as well.
+    child = subprocess.Popen(command, close_fds=False)
+
+    def forward(signum, _):
+        if child.poll() is None:
+            try:
+                child.send_signal(signum)
+            except ProcessLookupError:
+                pass
+
+    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
+        signal.signal(signum, forward)
+    code = child.wait()
+    if code == 0:
+        finish()
+    if code < 0:
+        if -code not in {signal.SIGKILL, signal.SIGSTOP}:
+            signal.signal(-code, signal.SIG_DFL)
+        os.kill(os.getpid(), -code)
+        return 128 - code
+    return code
+
+
+def write_warm_receipt(receipt, files):
+    if not files:
+        return
+    tmp = receipt.with_name(f".warm-{uuid.uuid4()}.tmp")
+    try:
+        data = json.dumps(warm_files(files)).encode()
+        if len(data) > 256 * 1024:
+            return
+        with os.fdopen(file_fd(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL), "wb") as stream:
+            stream.write(data)
+        tmp.replace(receipt)
+    except (OSError, Blocked):
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def expire_warm_receipts(state, now):
+    cutoff = now - 7 * 86400
+    for path in state.glob("warm-v1-*.json"):
+        try:
+            if path.lstat().st_mtime < cutoff:
+                path.unlink()
+        except OSError:
+            pass
+
+
+def refresh_warm_receipt(receipt, cargo, cargo_args, metadata, state, command, paths, direct):
+    try:
+        if (direct or native_system_cargo()) and warm_context(
+            cargo, cargo_args, metadata, state, command
+        ) == receipt:
+            _, files = agent_budget(cargo_args, paths[0], paths[-1], metadata)
+            write_warm_receipt(receipt, files)
+    except (OSError, TypeError, ValueError, KeyError):
+        pass
 
 
 def read_policy(state):
@@ -725,6 +946,7 @@ def main(argv=None, free_space=available, now=time.time):
     kind = args.kind
     try:
         metadata = None
+        receipt = None
         if args.cargo:
             cargo_args = command[1:]
             action_args = cargo_args[:cargo_args.index("--")] if "--" in cargo_args else cargo_args
@@ -754,8 +976,21 @@ def main(argv=None, free_space=available, now=time.time):
         if not args.path or not 1 <= args.units <= 8:
             raise Blocked("expected resolved build paths and 1–8 build units")
         if args.agent:
-            kind = agent_budget(cargo_args if args.cargo else args.agent_arg, args.path[0], args.path[-1],
-                                metadata if args.cargo else optional_metadata(args.agent_arg))
+            cargo_args = cargo_args if args.cargo else args.agent_arg
+            cargo = command[0] if args.cargo else os.environ.get("JUSTRUST_REAL_CARGO", "cargo")
+            native_system = not args.cargo and native_system_cargo()
+            if native_system:
+                metadata = optional_metadata(cargo_args)
+            kind, matched = agent_budget(cargo_args, args.path[0], args.path[-1], metadata)
+            if (not args.check_inherited and LEASE_FD not in os.environ
+                    and (args.cargo or native_system) and matched is not None):
+                receipt = warm_context(cargo, cargo_args, metadata, state, command)
+            reuse_parent = (not args.cargo and LEASE_FD in os.environ
+                            and os.environ.get("JCODE_BUILD_ADMISSION_WARM") == "1")
+            if kind.endswith("_warm") and not reuse_parent and (
+                receipt is None or not has_warm_receipt(receipt, matched)
+            ):
+                kind = kind.removesuffix("_warm") + "_cold"
         else:
             kind = args.kind
         auxiliary = args.aux_path[:]
@@ -792,6 +1027,11 @@ def main(argv=None, free_space=available, now=time.time):
         elif not args.check_inherited:
             if args.agent:
                 os.environ["JCODE_BUILD_ADMISSION_WARM"] = "1" if kind.endswith("_warm") else "0"
+            if receipt is not None:
+                expire_warm_receipts(state, now())
+                return supervise_build(command, lambda: refresh_warm_receipt(
+                    receipt, cargo, cargo_args, metadata, state, command, args.path, args.cargo
+                ))
             execute(command)
     except Short as error:
         build_usage = usage(sorted({Path(path).resolve() for path in args.path}

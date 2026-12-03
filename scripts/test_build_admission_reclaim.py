@@ -97,17 +97,29 @@ class ManagedSlots(unittest.TestCase):
         self.slots.mkdir(parents=True)
         self.built = self.root / "cargo-started"
         self.now = time.time() + 3600  # Fixture creation is stale without changing ctime.
-        metadata = {"packages": [], "workspace_members": []}
+        self.artifact(self.root / "Cargo.toml")
+        metadata = {"packages": [], "workspace_members": [], "workspace_root": str(self.root)}
         for package in ("small", "app-core", "jcode", "legacy", "unit"):
             metadata["workspace_members"].append(package)
-            metadata["packages"].append({"id": package, "name": package, "targets": [{
+            metadata["packages"].append({"id": package, "name": package,
+                                         "manifest_path": str(self.root / "Cargo.toml"), "targets": [{
                 "name": package if package == "jcode" else package.replace("-", "_"),
                 "kind": ["bin" if package == "jcode" else "lib"], "test": True, "doctest": False,
             }]})
         fake_cargo = self.root / "fixture-cargo"
-        fake_cargo.write_text(f"#!/bin/sh\nprintf '%s\\n' '{json.dumps(metadata)}'\n")
+        fake_cargo.write_text(f"#!/bin/sh\nif [ \"$1\" = '-Vv' ]; then echo 'cargo fixture'; else\n"
+                              f"printf '%s\\n' '{json.dumps(metadata)}'\nfi\n")
         fake_cargo.chmod(0o755)
         self.fake_cargo = fake_cargo
+        self.fake_rustc = self.root / "fixture-rustc"
+        self.fake_rustc.write_text("#!/bin/sh\necho 'rustc fixture'\n")
+        self.fake_rustc.chmod(0o755)
+        self.fixture_build = self.root / "fixture-build"
+        self.fixture_build.write_text('#!/bin/sh\ncase "$1" in\n'
+                                      'hold) echo ready; read _;;\n'
+                                      'touch) /usr/bin/touch "$2";;\n'
+                                      'esac\n')
+        self.fixture_build.chmod(0o755)
 
     def slot(self, number):
         slot = self.slots / str(number)
@@ -130,12 +142,13 @@ sys.exit(runpy.run_path(helper)['main'](args, probe, lambda: float(now)))
         env = {key: value for key, value in os.environ.items() if not key.startswith("JCODE_")}
         env.update(HOME=str(self.home), TMPDIR=str(self.root), CARGO_HOME=str(self.home / ".cargo"),
                    RUSTUP_HOME=str(self.home / ".rustup"), SCCACHE_DIR="", XDG_CACHE_HOME="",
-                   JCODE_BUILD_WAIT_SECONDS=str(wait), JUSTRUST_REAL_CARGO=str(self.fake_cargo))
+                   JCODE_BUILD_WAIT_SECONDS=str(wait), JUSTRUST_REAL_CARGO=str(self.fake_cargo),
+                   JUSTRUST_TOOLCHAIN="system", RUSTC=str(self.fake_rustc))
         flags = ["--dry-run"] if dry_run else []
         flags.extend(f"--agent-arg={arg}" for arg in agent_args)
         return ([sys.executable, "-c", source, ADMISSION, str(free), str(self.now),
                  str(reclaimed_slot or ""), "--owner", owner, "--path", self.target, "--agent", *flags,
-                 "--", *(command or ["/usr/bin/touch", self.built])], env)
+                 "--", *(command or [self.fixture_build, "touch", self.built])], env)
 
     def admit(self, free, **kwargs):
         cmd, env = self.probe_command(free, **kwargs)
@@ -223,11 +236,16 @@ sys.exit(runpy.run_path(helper)['main'](args, probe, lambda: float(now)))
         return child
 
     def hold(self, free, **kwargs):
-        command = ["/bin/sh", "-c", "echo ready; read line"]
+        command = [self.fixture_build, "hold"]
         child = self.launch(free, command=command, **kwargs)
         self.assertTrue(select.select([child.stdout], [], [], 5)[0], "holder did not start")
         self.assertEqual(child.stdout.readline().strip(), "ready")
         return child
+
+    def warm(self, args):
+        completed = self.admit(64 * GIB, agent_args=args)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.built.unlink()
 
     def test_three_warm_agent_builds_are_admitted_at_40_gib(self):
         workloads = [(["check", "-p", "small"], "debug/.fingerprint/small-0123456789abcdef/lib-small", "check_warm"),
@@ -247,6 +265,7 @@ sys.exit(runpy.run_path(helper)['main'](args, probe, lambda: float(now)))
                 cold = self.admit(40 * GIB, agent_args=args, dry_run=True)
                 self.assertIn("(selfdev_cold)", cold.stdout)
                 depfile.write_text(f"jcode: {self.root / 'Cargo.toml'}\n")
+            self.warm(args)
             preview = self.admit(40 * GIB, agent_args=args, dry_run=True)
             self.assertIn(f"({kind})", preview.stdout)
             holders.append(self.hold(40 * GIB, agent_args=args, owner=f"warm-{n}"))
@@ -262,7 +281,9 @@ sys.exit(runpy.run_path(helper)['main'](args, probe, lambda: float(now)))
             unit = fingerprints / f"{package}-0123456789abcdef"
             unit.mkdir(parents=True)
             (unit / "test-bin-jcode").write_text("completed")
-            preview = self.admit(40 * GIB, agent_args=["test", "-p", "jcode", "--bin", "jcode"], dry_run=True)
+            args = ["test", "-p", "jcode", "--bin", "jcode"]
+            self.warm(args)
+            preview = self.admit(40 * GIB, agent_args=args, dry_run=True)
             self.assertEqual(preview.returncode, 0, preview.stderr)
             self.assertIn(f"({kind})", preview.stdout)
 
@@ -282,18 +303,21 @@ sys.exit(runpy.run_path(helper)['main'](args, probe, lambda: float(now)))
             with self.subTest(package=package):
                 self.artifact(fingerprints / f"lib-{package}")
                 self.artifact(artifacts / f"lib{package}-{digest}.rmeta")
+                self.warm(["check", "-p", package])
                 check = self.admit(40 * GIB, agent_args=["check", "-p", package], dry_run=True)
                 self.assertIn("(check_warm)", check.stdout)
                 for action in ("build", "test"):
                     preview = self.admit(40 * GIB, agent_args=[action, "-p", package], dry_run=True)
                     self.assertIn(f"({action}_cold)", preview.stdout)
                 self.artifact(artifacts / f"lib{package}-{digest}.rlib")
+                self.warm(["build", "-p", package])
                 built = self.admit(40 * GIB, agent_args=["build", "-p", package], dry_run=True)
                 self.assertIn("(build_warm)", built.stdout)
                 self.artifact(fingerprints / f"test-lib-{package}")
                 not_linked = self.admit(40 * GIB, agent_args=["test", "-p", package], dry_run=True)
                 self.assertIn("(test_cold)", not_linked.stdout)
                 self.artifact(artifacts / f"{package}-{digest}", executable=True)
+                self.warm(["test", "-p", package])
                 linked = self.admit(40 * GIB, agent_args=["test", "-p", package], dry_run=True)
                 self.assertIn("(test_warm)", linked.stdout)
 
