@@ -97,6 +97,17 @@ class ManagedSlots(unittest.TestCase):
         self.slots.mkdir(parents=True)
         self.built = self.root / "cargo-started"
         self.now = time.time() + 3600  # Fixture creation is stale without changing ctime.
+        metadata = {"packages": [], "workspace_members": []}
+        for package in ("small", "app-core", "jcode", "legacy", "unit"):
+            metadata["workspace_members"].append(package)
+            metadata["packages"].append({"id": package, "name": package, "targets": [{
+                "name": package if package == "jcode" else package.replace("-", "_"),
+                "kind": ["bin" if package == "jcode" else "lib"], "test": True, "doctest": False,
+            }]})
+        fake_cargo = self.root / "fixture-cargo"
+        fake_cargo.write_text(f"#!/bin/sh\nprintf '%s\\n' '{json.dumps(metadata)}'\n")
+        fake_cargo.chmod(0o755)
+        self.fake_cargo = fake_cargo
 
     def slot(self, number):
         slot = self.slots / str(number)
@@ -119,7 +130,7 @@ sys.exit(runpy.run_path(helper)['main'](args, probe, lambda: float(now)))
         env = {key: value for key, value in os.environ.items() if not key.startswith("JCODE_")}
         env.update(HOME=str(self.home), TMPDIR=str(self.root), CARGO_HOME=str(self.home / ".cargo"),
                    RUSTUP_HOME=str(self.home / ".rustup"), SCCACHE_DIR="", XDG_CACHE_HOME="",
-                   JCODE_BUILD_WAIT_SECONDS=str(wait))
+                   JCODE_BUILD_WAIT_SECONDS=str(wait), JUSTRUST_REAL_CARGO=str(self.fake_cargo))
         flags = ["--dry-run"] if dry_run else []
         flags.extend(f"--agent-arg={arg}" for arg in agent_args)
         return ([sys.executable, "-c", source, ADMISSION, str(free), str(self.now),
@@ -250,8 +261,8 @@ sys.exit(runpy.run_path(helper)['main'](args, probe, lambda: float(now)))
         for package, kind in (("jcode-app-core", "test_cold"), ("jcode", "test_warm")):
             unit = fingerprints / f"{package}-0123456789abcdef"
             unit.mkdir(parents=True)
-            (unit / "test-lib-jcode").write_text("completed")
-            preview = self.admit(40 * GIB, agent_args=["test", "-p", "jcode"], dry_run=True)
+            (unit / "test-bin-jcode").write_text("completed")
+            preview = self.admit(40 * GIB, agent_args=["test", "-p", "jcode", "--bin", "jcode"], dry_run=True)
             self.assertEqual(preview.returncode, 0, preview.stderr)
             self.assertIn(f"({kind})", preview.stdout)
 

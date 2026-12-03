@@ -257,18 +257,24 @@ def cargo_action(args):
     return None
 
 
-def agent_budget(args, target_dir, build_dir):
+NAMED_TARGETS = {"--bin": "bin", "--test": "integration-test", "--bench": "bench", "--example": "example"}
+TARGET_GROUPS = {"--lib": "lib", "--bins": "bin", "--examples": "example", "--benches": "bench"}
+GROUP_TARGETS = {*TARGET_GROUPS, "--tests", "--all-targets", "--doc"}
+LIB_TARGETS = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
+
+
+def agent_budget(args, target_dir, build_dir, metadata):
     action = cargo_action(args)
     profile = "release" if action in {"bench", "zigbuild"} else "debug"
     packages, targets = [], []
-    binary, manifest = None, None
+    selectors, manifest = [], None
     selective = True
     it = iter(args)
     for arg in it:
         if arg == "--":
             break
         key, eq, value = arg.partition("=")
-        if key in {"--package", "-p", "--profile", "--target", "--bin", "--manifest-path"}:
+        if key in {"--package", "-p", "--profile", "--target", "--manifest-path", *NAMED_TARGETS}:
             value = value if eq else next(it, "")
         if key in {"--package", "-p"}:
             packages.append(value.split("@", 1)[0])
@@ -278,8 +284,8 @@ def agent_budget(args, target_dir, build_dir):
             profile = "release"
         elif key == "--target":
             targets.append(Path(value).stem)
-        elif key == "--bin":
-            binary = value
+        elif key in NAMED_TARGETS or key in GROUP_TARGETS:
+            selectors.append((key, value))
         elif key == "--manifest-path":
             manifest = value
         elif key in {"--workspace", "--all", "--features", "-F", "--all-features", "--no-default-features"}:
@@ -287,28 +293,100 @@ def agent_budget(args, target_dir, build_dir):
     if profile in {"release", "release-lto"} or action in {"bench", "zigbuild"}:
         return "release"
     if action in {"check", "c", "clippy"}:
-        workload, markers = "check", ("lib-*", "bin-*")
+        workload = "check"
     elif action in {"test", "t", "nextest"}:
-        workload, markers = "test", ("test-*",)
+        workload = "test"
     elif profile == "selfdev":
-        workload, markers = "selfdev", ("bin-*",)
+        workload = "selfdev"
     else:
-        workload, markers = "build", ("lib-*", "bin-*")
+        workload = "build"
     if not targets and os.environ.get("CARGO_BUILD_TARGET"):
         targets.append(Path(os.environ["CARGO_BUILD_TARGET"]).stem)
     if (not selective or not packages or len(targets) > 1
-            or not all(re.fullmatch(r"[\w-]+", part) for part in [profile, *targets, *packages])
-            or (binary is not None and not re.fullmatch(r"[\w-]+", binary))):
+            or not all(re.fullmatch(r"[\w-]+", part) for part in [profile, *targets, *packages])):
         return f"{workload}_cold"
     profile_dir = Path(build_dir).joinpath(*targets, profile)
-    if binary is not None and workload in {"build", "selfdev"}:
-        markers = (f"bin-{binary}", f"bin-{binary.replace('-', '_')}")
-    warm = all(completed_unit(profile_dir, package, markers, require_codegen=workload != "check")
-               for package in set(packages))
+    units = requested_units(metadata, set(packages), selectors, workload)
+    warm = bool(units) and all(completed_unit(profile_dir, package, kind, name, harness,
+                                              require_codegen=workload != "check")
+                               for package, kind, name, harness in units)
     if warm and workload == "selfdev":
-        depfile = Path(target_dir).joinpath(*targets, profile, (binary or packages[0]) + ".d")
-        warm = selfdev_depfile_matches(depfile, manifest)
+        binaries = {name for _, kind, name, harness in units if kind == "bin" and not harness}
+        warm = bool(binaries) and all(selfdev_depfile_matches(
+            Path(target_dir).joinpath(*targets, profile, name + ".d"), manifest) for name in binaries)
     return f"{workload}_{'warm' if warm else 'cold'}"
+
+
+def requested_units(metadata, packages, selectors, workload):
+    if not metadata:
+        return None
+    units = set()
+    members = set(metadata.get("workspace_members", ()))
+    catalog = [p for p in metadata.get("packages", ()) if p["id"] in members and p["name"] in packages]
+    if len(catalog) != len(packages) or {p["name"] for p in catalog} != packages:
+        return None
+    for package in catalog:
+        package_units = package_target_units(package["targets"], selectors, workload)
+        if not package_units:
+            return None
+        units.update((package["name"], *unit) for unit in package_units)
+    return units
+
+
+def package_target_units(targets, selectors, workload):
+    # (Cargo fingerprint kind, target name, compiled with the test harness)
+    entries = []
+    for target in targets:
+        kinds = set(target["kind"])
+        if kinds == {"custom-build"}:
+            continue
+        if kinds and kinds <= LIB_TARGETS:
+            kind = "lib"
+        elif len(kinds) == 1 and next(iter(kinds)) in {"bin", "test", "bench", "example"}:
+            kind = next(iter(kinds))
+            if kind == "test":
+                kind = "integration-test"
+        else:
+            return None
+        name = target["name"]
+        if not re.fullmatch(r"[\w-]+", name):
+            return None
+        entries.append((kind, name, target))
+
+    units = set()
+    tests = workload == "test"
+    # No selector on test also builds doctests and compile-only examples.
+    # There is no reusable test executable for doctests.
+    if not selectors:
+        if tests and any(t.get("doctest", True) for k, _, t in entries if k == "lib"):
+            return None
+        selectors = [("--default", "")]
+    for option, name in selectors:
+        if option in NAMED_TARGETS:
+            matches = [(k, n, t) for k, n, t in entries if k == NAMED_TARGETS[option] and n == name]
+        elif option == "--tests":
+            matches = [(k, n, t) for k, n, t in entries if t.get("test") is True]
+        elif option == "--default":
+            matches = [(k, n, t) for k, n, t in entries
+                       if k in {"lib", "bin"} or tests and (k == "example" or t.get("test") is True)]
+        elif option == "--all-targets":
+            matches = entries
+        elif option == "--doc":
+            return None
+        else:
+            matches = [(k, n, t) for k, n, t in entries if k == TARGET_GROUPS[option]]
+        if not matches:
+            return None
+        for kind, name, target in matches:
+            harness = (kind in {"integration-test", "bench"} or option == "--tests"
+                       or tests and (option != "--default" or target.get("test") is True))
+            units.add((kind, name, harness))
+    # Integration tests can execute any of the package's normally built bins.
+    if any(k in {"integration-test", "bench"} for k, _, _ in units):
+        units.update((k, n, False) for k, n, _ in entries if k in {"lib", "bin"})
+    elif any(k != "lib" for k, _, _ in units):
+        units.update((k, n, False) for k, n, _ in entries if k == "lib")
+    return units
 
 
 def selfdev_depfile_matches(depfile, manifest):
@@ -332,21 +410,18 @@ def nonempty_file(path, executable=False):
     return stat.S_ISREG(info.st_mode) and info.st_size > 0 and (not executable or info.st_mode & 0o111 != 0)
 
 
-def codegen_artifact(profile, marker, package, stock):
+def codegen_artifact(profile, marker, package, stock, kind, name, harness):
     unit = marker.parent
     if stock:
         digest = unit.name[len(package) + 1:]
-        output = profile / "deps"
+        output = profile / ("examples" if kind == "example" else "deps")
     else:
         digest = unit.parent.name
         output = unit.parent / "out"
-    kind, _, name = marker.name.removeprefix("test-").partition("-")
-    if not name:
-        return False
     stems = [f"{part}-{digest}" for part in {name, name.replace('-', '_')}]
-    if not stock and not marker.name.startswith("test-"):
+    if not stock and not harness:
         stems.extend([name, name.replace('-', '_')])
-    if kind == "lib" and not marker.name.startswith("test-"):
+    if kind == "lib" and not harness:
         return any(nonempty_file(output / f"{prefix}{stem}{ext}") for stem in stems
                    for prefix, ext in (("lib", ".rlib"), ("lib", ".a"), ("lib", ".so"),
                                        ("lib", ".dylib"), ("", ".dll"), ("", ".lib")))
@@ -354,9 +429,10 @@ def codegen_artifact(profile, marker, package, stock):
                for stem in stems)
 
 
-def completed_unit(profile, package, markers, require_codegen):
+def completed_unit(profile, package, kind, name, harness, require_codegen):
     stock_name = re.compile(rf"{re.escape(package)}-[0-9a-f]{{16}}")
-    for pattern in markers:
+    prefix = ("test-" if harness else "") + kind + "-"
+    for pattern in {prefix + name, prefix + name.replace('-', '_')}:
         # Both stock Cargo and current per-unit build-dir layout. A JSON
         # descriptor alone is not evidence that Cargo finished this unit.
         for layout in (f".fingerprint/{package}-*/{pattern}", f"build/{package}/*/fingerprint/{pattern}"):
@@ -366,12 +442,14 @@ def completed_unit(profile, package, markers, require_codegen):
                 stock = path.parent.parent.name == ".fingerprint"
                 if stock and not stock_name.fullmatch(path.parent.name):
                     continue
-                if nonempty_file(path) and (not require_codegen or codegen_artifact(profile, path, package, stock)):
+                if nonempty_file(path) and (not require_codegen or codegen_artifact(
+                    profile, path, package, stock, kind, name, harness
+                )):
                     return True
     return False
 
 
-def cargo_storage(cargo, args):
+def cargo_metadata(cargo, args):
     metadata_args, toolchain, override = [], [], None
     iterator = iter(args)
     for arg in iterator:
@@ -398,11 +476,27 @@ def cargo_storage(cargo, args):
         cargo, *toolchain, "metadata", "--offline", "--no-deps", "--format-version", "1",
         *metadata_args,
     ], env))
+    return metadata
+
+
+def cargo_storage(metadata):
     target = metadata["target_directory"]
     build = metadata.get("build_directory", target)
     if not Path(target).is_absolute() or not Path(build).is_absolute():
         raise Blocked("Cargo metadata did not give absolute target/build directories")
     return target, build
+
+
+def optional_metadata(args):
+    if not args:
+        return None
+    cargo = os.environ.get("JUSTRUST_REAL_CARGO", "cargo")
+    if cargo_proxy(cargo):
+        return None
+    try:
+        return cargo_metadata(cargo, args)
+    except (Blocked, OSError, ValueError, StopIteration, subprocess.SubprocessError):
+        return None
 
 
 def read_policy(state):
@@ -630,6 +724,7 @@ def main(argv=None, free_space=available, now=time.time):
     reclaimed = []
     kind = args.kind
     try:
+        metadata = None
         if args.cargo:
             cargo_args = command[1:]
             action_args = cargo_args[:cargo_args.index("--")] if "--" in cargo_args else cargo_args
@@ -649,16 +744,18 @@ def main(argv=None, free_space=available, now=time.time):
                                                     "--profile=release-lto", "release-lto")
                                           for word in action_args):
                 args.kind = "release"
-            args.path.extend(cargo_storage(command[0], cargo_args))
+            metadata = cargo_metadata(command[0], cargo_args)
+            args.path.extend(cargo_storage(metadata))
         for manifest in args.workspace:
-            args.path.extend(cargo_storage("cargo", ["--manifest-path", manifest]))
+            args.path.extend(cargo_storage(cargo_metadata("cargo", ["--manifest-path", manifest])))
         home = Path.home()
         state = home / ".local/state/jcode/build-admission"
         prepare_state(state)
         if not args.path or not 1 <= args.units <= 8:
             raise Blocked("expected resolved build paths and 1–8 build units")
         if args.agent:
-            kind = agent_budget(cargo_args if args.cargo else args.agent_arg, args.path[0], args.path[-1])
+            kind = agent_budget(cargo_args if args.cargo else args.agent_arg, args.path[0], args.path[-1],
+                                metadata if args.cargo else optional_metadata(args.agent_arg))
         else:
             kind = args.kind
         auxiliary = args.aux_path[:]
