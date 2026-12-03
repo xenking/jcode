@@ -1300,5 +1300,5 @@ async fn daemon_saved_flag_survives_later_session_writes() {
     }
 }
 
-#[path = "../../../client_actions_resume_tests.rs"]
+#[path = "client_actions_resume_tests.rs"]
 mod client_actions_resume_tests;
