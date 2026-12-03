@@ -7,36 +7,6 @@ use super::{
     push_finding, vars, walk, walk_source,
 };
 
-/// Walk a function body as its call runs it: in the caller's shell, with
-/// `$1`..`$9` from this call. The returned state is the caller's after the
-/// call, with locals and positional parameters restored.
-pub(super) fn call_function(
-    name: &str,
-    segment: &[Token],
-    caller: &State,
-    ctx: &RiskContext,
-    findings: &mut Vec<RiskFinding>,
-    scope: &mut functions::Scope,
-) -> State {
-    let Some(body) = scope.body(name) else {
-        return caller.clone();
-    };
-    if !scope.enter(name) {
-        // Recursion: what the inner call does is not followed.
-        return unknown(caller);
-    }
-    let mut inside = caller.clone();
-    inside
-        .env
-        .bind_positional(&call_arguments(&caller.env, segment, name));
-    let mut after = walk(&body, ctx, findings, inside, scope);
-    scope.leave();
-    after
-        .env
-        .return_to(&caller.env, &functions::local_names(&body));
-    after
-}
-
 /// `state` after code the gate cannot follow has run in it.
 pub(super) fn unknown(state: &State) -> State {
     let mut unknown = state.clone();
@@ -44,47 +14,6 @@ pub(super) fn unknown(state: &State) -> State {
     add_directories(&mut unknown.directories, [None]);
     unknown.env.set_pwd(&unknown.directories);
     unknown
-}
-
-/// The values each call variant passes in `$1`..`$9`. A word that splits at
-/// runtime makes its position and every later one unknown.
-fn call_arguments(env: &vars::VarEnv, segment: &[Token], name: &str) -> Vec<Vec<String>> {
-    let mut columns: Vec<Vec<String>> = Vec::new();
-    let mut calls = 0usize;
-    for expanded in env.expand_segment(segment) {
-        let words = command_words(&expanded);
-        let Some(start) = words.iter().position(|word| word.text == name) else {
-            continue;
-        };
-        let mut arguments: Vec<String> = Vec::new();
-        for word in words[start + 1..].iter().take(9) {
-            let splits = word.unquoted_dollar && word.text.contains([' ', '\t', '\n']);
-            if splits || word.text.contains(['$', '`']) || word.literal_dollar {
-                arguments.push(vars::UNKNOWN.to_owned());
-                if splits {
-                    arguments.resize(9, vars::UNKNOWN.to_owned());
-                    break;
-                }
-            } else {
-                arguments.push(word.text.clone());
-            }
-        }
-        for index in 0..columns.len().max(arguments.len()) {
-            if columns.len() <= index {
-                columns.push(if calls > 0 {
-                    vec![String::new()]
-                } else {
-                    Vec::new()
-                });
-            }
-            let value = arguments.get(index).cloned().unwrap_or_default();
-            if !columns[index].contains(&value) {
-                columns[index].push(value);
-            }
-        }
-        calls += 1;
-    }
-    columns
 }
 
 /// `eval` runs its arguments, joined, as shell source in this shell.
@@ -126,59 +55,6 @@ pub(super) fn run_eval(
         }
     }
     result.unwrap_or_else(|| state.clone())
-}
-
-/// A program word computed at runtime may name any function defined so far.
-/// Each such body is walked with unknown arguments. Returns whether any may
-/// have run, which leaves the caller's state unknown.
-pub(super) fn dynamic_calls(
-    segment: &[Token],
-    words: &[Token],
-    state: &State,
-    ctx: &RiskContext,
-    findings: &mut Vec<RiskFinding>,
-    scope: &mut functions::Scope,
-) -> bool {
-    let Some(raw) = functions::program_word(words) else {
-        return false;
-    };
-    if scope.is_empty() || !raw.contains('$') {
-        return false;
-    }
-    let mut candidates: Vec<String> = Vec::new();
-    if matches!(raw, "$@" | "${@}" | "$*" | "${*}") {
-        candidates.extend(state.env.value("1").into_iter().flatten().cloned());
-    } else {
-        for expanded in state.env.expand_segment(segment) {
-            let words = command_words(&expanded);
-            if let Some(program) = functions::program_word(&words) {
-                candidates.push(program.to_owned());
-            }
-        }
-    }
-    if candidates.is_empty() {
-        candidates.push(vars::UNKNOWN.to_owned());
-    }
-    let names = scope.names();
-    let called: Vec<String> = if candidates.iter().any(|name| name.contains(['$', '`'])) {
-        names
-    } else {
-        names
-            .into_iter()
-            .filter(|name| candidates.contains(name))
-            .collect()
-    };
-    for name in &called {
-        if let Some(body) = scope.body(name)
-            && scope.enter(name)
-        {
-            let mut inside = state.clone();
-            inside.env.bind_positional(&[]);
-            walk(&body, ctx, findings, inside, scope);
-            scope.leave();
-        }
-    }
-    !called.is_empty()
 }
 
 /// `export -f NAME` hands the body to child shells, which may call it with

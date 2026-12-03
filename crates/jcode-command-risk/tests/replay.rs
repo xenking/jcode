@@ -59,6 +59,17 @@ const RULES: &[(&str, &str, &[&str])] = &[
             "cannot be proven",
         ],
     ),
+    // The straight-line rule: a value a loop, function body or call sets is
+    // unknown. `was` keeps the rule these rows had before it.
+    (
+        "set-outside-straight-line",
+        "undecidable",
+        &[
+            "computed at runtime",
+            "could not be determined",
+            "selected at runtime",
+        ],
+    ),
     (
         "assignment-on-one-branch",
         "undecidable",

@@ -92,12 +92,27 @@ fn walk(
     let mut links = Vec::new();
     let mut written = Vec::new();
     let mut skip_exit = false;
-    let mut modified_ifs = false;
-    let mut loops = Vec::new();
+    let plan = super::plan::Plan::new(segments);
+    if plan.unreadable {
+        state.env.pin_all();
+    }
+    state
+        .env
+        .pin_unknown(plan.tainted.iter().map(String::as_str));
+    let mut modified_ifs = plan.assigns("IFS");
+    // A function, trap or `eval` may turn errexit off before a `cd` fails.
+    let errexit_trusted = plan.functions.is_empty() && plan.traps.is_empty() && !plan.unreadable;
     for (i, (segment, end)) in segments.iter().enumerate() {
         let end = end.as_str();
         if skip_until.is_some_and(|last| i <= last) {
             continue;
+        }
+        // A `cd` inside a construct, body or trap moves the shell on some
+        // passes only, so from there on the directory is unknown.
+        if plan.unknown_directory_from.is_some_and(|from| i >= from) && state.directories != [None]
+        {
+            state.directories = vec![None];
+            state.env.set_pwd(&state.directories);
         }
         if skip_exit && !segment.is_empty() {
             skip_exit = false;
@@ -135,6 +150,17 @@ fn walk(
             );
         }
         if pending_name.is_some()
+            && segment.is_empty()
+            && end == "("
+            && let Some((_, last)) = plan.bodies.get(&i)
+        {
+            // `f() ( ... )`: a subshell body that runs when called.
+            pending_name = None;
+            walk_later(&segments[i..=*last], i, &plan, &state, ctx, findings, scope);
+            skip_until = Some(*last);
+            continue;
+        }
+        if pending_name.is_some()
             && !defining_function
             && !segment.is_empty()
             && !texts.contains(&"{")
@@ -142,12 +168,13 @@ fn walk(
             // `f() ( ... )` has no brace body to record.
             pending_name = None;
         }
-        // A body runs when the function is called, with the caller's state at
-        // that point, so it is recorded here and walked at each call.
+        // A body runs when the function is called, so it is assessed here,
+        // once, with every value later code may change unknown.
         if texts.contains(&"{")
             && let Some(name) = pending_name.take()
         {
             let (body, last) = functions::extract_body(segments, i);
+            walk_later(&body, i, &plan, &state, ctx, findings, scope);
             scope.define(&name, body);
             skip_until = Some(last);
             continue;
@@ -158,17 +185,8 @@ fn walk(
             Some("if" | "for" | "while" | "until" | "case" | "select")
         ) {
             compound += 1;
-            if first == Some("for") {
-                loops.push((compound, state.env.clone()));
-            }
         }
         if matches!(first, Some("fi" | "done" | "esac")) {
-            if first == Some("done")
-                && loops.last().is_some_and(|(depth, _)| *depth == compound)
-                && let Some((_, before)) = loops.pop()
-            {
-                state.env.join(before);
-            }
             compound = compound.saturating_sub(1);
         }
         let program = texts.iter().position(|word| {
@@ -184,7 +202,7 @@ fn walk(
                 && branch.is_none()
                 && matches!(end, ";" | "\n" | "");
             if let Some(enabled) = errexit_option(&texts[index + 1..], unconditional) {
-                errexit = enabled;
+                errexit = enabled && errexit_trusted;
             }
         }
         // `! cmd` inverts success: neither `&&`, `|| exit` nor errexit then
@@ -304,28 +322,13 @@ fn walk(
             .then(|| functions::program_word(&words))
             .flatten()
             .map(str::to_owned);
-        let called = program
-            .clone()
-            .filter(|name| !functions::bypasses_functions(&words) && scope.body(name).is_some());
-        if let Some(name) = called {
-            let after = calls::call_function(&name, segment, &state, ctx, findings, scope);
-            if !subshell {
-                state = after;
-            }
-            errexit = false;
-            changes.clear();
-        } else if program.as_deref() == Some("eval") {
+        if program.as_deref() == Some("eval") {
             let after = calls::run_eval(segment, &state, ctx, findings, scope);
             if !subshell {
                 state = after;
             }
             changes.clear();
         } else {
-            if calls::dynamic_calls(segment, &words, &state, ctx, findings, scope) {
-                state = calls::unknown(&state);
-                errexit = false;
-                modified_ifs = true;
-            }
             calls::exported_functions(&words, &state, ctx, findings, scope);
             calls::stdin_scripts(
                 segment,
@@ -340,9 +343,7 @@ fn walk(
             }
             state.env.absorb(
                 &words,
-                (compound == 0 || loops.last().is_some_and(|(depth, _)| *depth == compound))
-                    && !subshell
-                    && !matches!(end, "&" | "|" | "|&"),
+                compound == 0 && !subshell && !matches!(end, "&" | "|" | "|&"),
                 succeeded,
             );
             if !defining_function && matches!(first, Some("." | "source")) {
@@ -396,6 +397,32 @@ fn walk(
         calls::run_traps(&state, ctx, findings, scope);
     }
     state
+}
+
+/// Assess code that runs later, a function body, once where it is written.
+/// It runs with what the shell holds at the call, so every value later
+/// straight-line code may change, `$1`.. and a later directory are unknown.
+fn walk_later(
+    body: &[(Vec<Token>, String)],
+    at: usize,
+    plan: &super::plan::Plan,
+    state: &State,
+    ctx: &RiskContext,
+    findings: &mut Vec<RiskFinding>,
+    scope: &mut functions::Scope,
+) {
+    let mut inside = state.clone();
+    if plan.opaque_after(at) {
+        inside.env.pin_all();
+    }
+    inside
+        .env
+        .pin_unknown(plan.assigned_after_any(at).chain(["1"]));
+    if plan.moves_after(at) {
+        inside.directories = vec![None];
+        inside.env.set_pwd(&inside.directories);
+    }
+    walk(body, ctx, findings, inside, scope);
 }
 
 fn add_directories(dirs: &mut Directories, candidates: impl IntoIterator<Item = Option<PathBuf>>) {
