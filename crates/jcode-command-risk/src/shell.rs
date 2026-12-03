@@ -120,7 +120,7 @@ fn walk(
     let plan = plan::Plan::new(segments, &outer);
     let facts = plan.facts();
     state.env.learn(&facts);
-    let trust = Trust::Facts(&facts);
+    let mut trust = Trust::Facts(&facts);
     // Code walked from here on (bodies, `eval`, substitutions) is part of a
     // larger command its own plan cannot see.
     let whole_command = std::mem::replace(&mut state.whole_command, false);
@@ -432,6 +432,8 @@ fn walk(
             }
             if trusted && !defining_function && matches!(first, Some("." | "source")) {
                 state.env.untrust_variables();
+                // The file may define any word for the commands after it.
+                trust = Trust::Nothing;
                 errexit = false;
                 modified_ifs = true;
                 add_directories(&mut state.directories, [None]);

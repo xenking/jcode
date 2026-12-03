@@ -129,6 +129,17 @@ fn declaration_and_lookup_forms_are_each_read() {
             "hash -p /bin/false date; command date +%s > /dev/null; rm -rf \"/tmp/$(date +%s)/.ssh\"",
             // A disabled builtin cannot be reached with `builtin` either.
             "enable -n cd; builtin cd /tmp || exit 1; rm -rf .ssh",
+            // A DEBUG trap runs before later commands, so its runtime action
+            // may define the word they use.
+            "X='cd() { :; }'; trap \"$X\" DEBUG; cd /tmp && rm -rf .ssh",
+            "trap 'cd() { :; }' DEBUG; cd /tmp && rm -rf .ssh",
+            // A trap that runs before later commands may source a file the
+            // gate cannot read.
+            "trap 'source ./env.sh' DEBUG; cd /tmp && rm -rf .ssh",
+            // A sourced file may define the word a later command uses.
+            "source ./env.sh; cd /tmp && rm -rf .ssh",
+            // Code a function runs later may source one before this use.
+            "f() { source ./env.sh; }; cd /tmp && rm -rf .ssh",
         ],
     );
     Fixture::new().check(
@@ -138,6 +149,10 @@ fn declaration_and_lookup_forms_are_each_read() {
             "readonly -p; rm -rf /tmp/def-x/notes",
             "declare -p HOME; rm -rf /tmp/def-x/notes",
             "builtin cd /tmp/def-x || exit 1; rm -rf notes",
+            // A trap that only runs at exit cannot change an earlier word.
+            "X='cd() { :; }'; trap \"$X\" EXIT; cd /tmp && rm -rf .ssh",
+            // A source after the delete cannot change it.
+            "cd /tmp/def-x && rm -rf notes; source ./env.sh",
         ],
     );
 }
