@@ -41,10 +41,6 @@ pub(crate) struct AskClosedNotice {
 
 type NoticeTx = UnboundedSender<AskClosedNotice>;
 
-const TURN_STOPPED: &str = "The turn that asked this question stopped before anyone answered.";
-const SESSION_STOPPED: &str =
-    "The session that asked this question stopped before anyone answered.";
-
 /// What the swarm knows about a session that runs without a client.
 #[derive(Default)]
 pub(crate) struct SpawnInfo {
@@ -134,6 +130,17 @@ struct Pending {
 impl Pending {
     fn sessions(&self) -> impl Iterator<Item = &str> {
         std::iter::once(self.requester.as_str()).chain(self.chain.iter().map(String::as_str))
+    }
+
+    fn withdrawal(&self, stopped: &str) -> AskClosure {
+        let reason = if self.kind.is_human_approval() {
+            format!(
+                "This approval was withdrawn because the {stopped} stopped before anyone answered."
+            )
+        } else {
+            format!("The {stopped} that asked this question stopped before anyone answered.")
+        };
+        AskClosure::Withdrawn { reason }
     }
 }
 
@@ -341,10 +348,7 @@ impl Drop for Entry {
             .is_some_and(|pending| pending.generation == self.generation)
             && let Some(pending) = state.pending.remove(&self.request_id)
         {
-            let closure = AskClosure::Withdrawn {
-                reason: TURN_STOPPED.to_owned(),
-            };
-            announce_closed(&state, &pending, &closure, None);
+            announce_closed(&state, &pending, &pending.withdrawal("turn"), None);
             pending.closed.cancel();
         }
     }
@@ -477,11 +481,8 @@ pub(crate) fn withdraw(session_id: &str) {
             .iter()
             .filter_map(|id| state.pending.remove(id))
             .collect();
-        let closure = AskClosure::Withdrawn {
-            reason: SESSION_STOPPED.to_owned(),
-        };
         for pending in &withdrawn {
-            announce_closed(&state, pending, &closure, None);
+            announce_closed(&state, pending, &pending.withdrawal("session"), None);
         }
         withdrawn
     };

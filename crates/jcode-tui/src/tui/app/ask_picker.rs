@@ -2,7 +2,7 @@
 //!
 //! Pure state machine: keys in, an optional `AskResponse` out. Rendered as an
 //! inline view above the composer, so it reuses the passive inline renderer.
-use crate::protocol::{AskAnswer, AskKind, AskQuestion, AskResponse};
+use crate::protocol::{AskAnswer, AskClosure, AskKind, AskQuestion, AskResponse};
 use crossterm::event::KeyCode;
 
 #[derive(Debug, Clone)]
@@ -261,12 +261,13 @@ impl super::App {
 
     /// The ask closed elsewhere: drop its picker and say why, so no keypress
     /// answers a question that is gone.
-    pub(super) fn close_ask_picker(&mut self, request_id: &str, notice: String) {
-        if self
+    pub(super) fn close_ask_picker(&mut self, request_id: &str, closure: &AskClosure) {
+        if let Some(picker) = self
             .ask_picker
             .as_ref()
-            .is_some_and(|picker| picker.request_id == request_id)
+            .filter(|picker| picker.request_id == request_id)
         {
+            let notice = closure.notice(picker.kind);
             self.dismiss_ask_picker();
             self.set_status_notice(notice);
         }

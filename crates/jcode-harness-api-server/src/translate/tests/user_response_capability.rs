@@ -81,7 +81,7 @@ fn an_ask_closed_elsewhere_reaches_the_client_with_who_answered() {
     };
     assert_eq!((session_id.as_str(), request_id.as_str()), ("s1", "ask-c1"));
     assert_eq!(
-        closure.notice(),
+        closure.notice(jcode_session_types::AskKind::Question),
         "This question was answered from Jcode Desktop on a remote machine."
     );
 }

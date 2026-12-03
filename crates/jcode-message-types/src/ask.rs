@@ -181,8 +181,11 @@ pub enum AskClosure {
 
 impl AskClosure {
     /// The sentence a client shows in place of the card.
-    pub fn notice(&self) -> String {
+    pub fn notice(&self, kind: AskKind) -> String {
         match self {
+            Self::Answered { by } if kind.is_human_approval() => {
+                format!("This approval was answered from {by}.")
+            }
             Self::Answered { by } => format!("This question was answered from {by}."),
             Self::Withdrawn { reason } => reason.clone(),
         }

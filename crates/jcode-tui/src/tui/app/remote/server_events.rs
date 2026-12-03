@@ -1800,7 +1800,7 @@ fn handle_server_event_inner(
             request_id,
             closure,
         } => {
-            app.close_ask_picker(&request_id, closure.notice());
+            app.close_ask_picker(&request_id, &closure);
             true
         }
         ServerEvent::RoutingDecision {

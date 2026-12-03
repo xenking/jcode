@@ -169,7 +169,7 @@ async fn an_answer_on_one_client_closes_the_card_on_every_other_and_names_who() 
         }
     );
     assert_eq!(
-        notice.closure.notice(),
+        notice.closure.notice(AskKind::Question),
         "This question was answered from Jcode Desktop on a remote machine."
     );
     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -209,7 +209,47 @@ async fn a_stopped_turn_tells_every_client_its_question_is_gone() {
     for notices in [&mut one_notices, &mut two_notices] {
         let notice = closure(notices).await;
         assert_eq!(notice.request_id, "ask-closure-stop");
-        assert!(matches!(notice.closure, AskClosure::Withdrawn { .. }));
+        assert_eq!(
+            notice.closure,
+            AskClosure::Withdrawn {
+                reason: "The turn that asked this question stopped before anyone answered.".into(),
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_stopped_ask_names_the_withdrawn_approval_and_what_stopped() {
+    for (session, stop_session, expected) in [
+        (
+            "withdraw-approval-turn",
+            false,
+            "This approval was withdrawn because the turn stopped before anyone answered.",
+        ),
+        (
+            "withdraw-approval-session",
+            true,
+            "This approval was withdrawn because the session stopped before anyone answered.",
+        ),
+    ] {
+        let (_client, mut asks, mut notices) = announcing_client(session, "the terminal");
+        let waiter = spawn_ask(AskRequest {
+            kind: AskKind::McpApproval,
+            ..request(session, session)
+        });
+        next(&mut asks).await;
+        if stop_session {
+            withdraw(session);
+        } else {
+            waiter.abort();
+        }
+        assert_eq!(
+            closure(&mut notices).await.closure,
+            AskClosure::Withdrawn {
+                reason: expected.into()
+            },
+        );
+        let _ = waiter.await;
     }
 }
 
