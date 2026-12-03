@@ -82,6 +82,8 @@ next round includes a reminder. At 150% it uses FinishNow, with a bounded closin
 window. A zero limit grants no request and no closing window. A context cap
 rejects an over-cap estimate before provider dispatch. An omitted field adds no
 limit at every source (level, spawn request, parent grant); zero is a limit.
+A level `max_agents` of zero, or a spawn right with no agents, refuses the spawn
+for good instead of queueing it until capacity frees.
 Known cost is estimated from reported usage and route pricing, not a billing
 guarantee. With a cost limit, unpriced previous usage blocks another request.
 Each request is saved as unsettled before dispatch and settled when its usage is

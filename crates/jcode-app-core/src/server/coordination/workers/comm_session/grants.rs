@@ -106,16 +106,24 @@ pub(super) async fn admit(
         .map_or_else(NestingLevel::default, |policy| {
             policy.policy_at(parent_depth.saturating_add(1))
         });
-    if let Some(max_agents) = level.max_agents {
-        if agents_at_level >= usize::from(max_agents) {
+    let level_number = parent_depth.saturating_add(1);
+    match level.max_agents {
+        Some(0) => {
+            return Err(GrantError::LevelClosed {
+                level: level_number,
+            }
+            .into());
+        }
+        Some(max_agents) if agents_at_level >= usize::from(max_agents) => {
             return Err(GrantError::LevelFull {
-                level: parent_depth.saturating_add(1),
+                level: level_number,
                 max_agents,
             }
             .into());
         }
+        _ => {}
     }
-    let mut request = request.unwrap_or_else(SpawnGrant::default);
+    let mut request = request.unwrap_or_default();
     request.profile = profile;
     request.modes = crate::session::resolve_spawn_modes(&request.modes, cwd)?;
     if let Some(tools) = request.tools.as_mut() {
@@ -234,3 +242,7 @@ fn lower<T: Ord>(parent: Option<T>, level: Option<T>) -> Option<T> {
         (parent, level) => parent.or(level),
     }
 }
+
+#[cfg(test)]
+#[path = "grants_tests.rs"]
+mod tests;

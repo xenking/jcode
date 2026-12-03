@@ -12,6 +12,7 @@ pub enum GrantError {
     RootDepth { requested: u8, available: u8 },
     Capacity { requested: usize, available: usize },
     LevelFull { level: u8, max_agents: u16 },
+    LevelClosed { level: u8 },
     Tool(String),
     Profile(String),
     Model(String),
@@ -61,6 +62,7 @@ impl fmt::Display for GrantError {
                 f,
                 "spawn level {level} reached its cap of {max_agents} agents"
             ),
+            Self::LevelClosed { level } => write!(f, "spawn level {level} allows no agents"),
             Self::Tool(tool) => write!(f, "the spawner cannot grant tool `{tool}`"),
             Self::Profile(profile) => write!(f, "the spawner cannot grant profile `{profile}`"),
             Self::Model(model) => write!(f, "the spawner cannot grant model `{model}`"),
@@ -85,9 +87,10 @@ impl SpawnAuthority<'_> {
         mut requested: SpawnGrant,
         allows_tool: impl Fn(&str) -> bool,
     ) -> Result<SpawnGrant, GrantError> {
+        // A right with no agent slots is no right: nothing would ever free one.
         let parent = self
             .rights
-            .filter(|rights| rights.depth > 0)
+            .filter(|rights| rights.depth > 0 && rights.max_agents > 0)
             .ok_or(GrantError::NoSpawnRight)?;
         let available = parent.depth.min(self.remaining_depth).min(MAX_SWARM_DEPTH);
         let child_depth = requested.spawn.as_ref().map_or(0, |spawn| spawn.depth);
