@@ -669,11 +669,12 @@ fn scheduling_and_remote_done_accept_documented_stops_and_requested_only_results
                 goals[0].stopping_evidence = Some(
                     "USB read-back passed. Target laptop is unavailable; no further check is possible.".into(),
                 );
-                // Documented stops may retain delivery and check limitations.
-                // Requested-only success needs no additional ownership work.
+                // A documented validation stop is not itself a delivery blocker.
                 if maturity == crate::todo::IterationMaturity::OutcomeReached {
                     goals[0].delivery_state = Some(crate::todo::DeliveryState::Delivered);
                     goals[0].stopping_evidence = None;
+                } else {
+                    goals[0].cannot_complete = Some("Target laptop is unavailable.".into());
                 }
                 goals[0].difficulty = Some(crate::todo::Difficulty::Complex);
                 crate::todo::save_goals(&session_id, &goals).unwrap();
