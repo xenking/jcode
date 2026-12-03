@@ -427,10 +427,13 @@ Earned resets are separate from routing: `openai_auto_banked_reset` (default
 `required = true` (default). `[[routing.accounts]] egress = "<name>"` sends every
 request of that credential (inference, token refresh, usage meters) through the
 proxy, whatever the routing mode. A bare provider entry (`claude`) applies to its
-logins; the exact id wins. A proxy is probed (750 ms timeout, cached 5 s).
-`required = true` and unreachable: the account is unavailable (`EgressDown`) and
-routing picks another, and no request leaves directly. `required = false`: requests
-go direct with a warning.
+logins; the exact id wins. Routing snapshots briefly cache proxy probes.
+If the current turn's required proxy is unreachable, the turn waits for that
+proxy and automatically continues on the same model when it answers. This
+does not count as a provider retry or an account failure. Desktop shows the
+reason and offers **Retry now**, which probes immediately. Required egress
+never sends directly. With `required = false`, requests go direct with a
+warning if the proxy is unavailable.
 ## 9. API-key accounts
 
 API-key providers hold several labelled keys the way Claude and OpenAI logins

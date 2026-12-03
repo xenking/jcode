@@ -580,6 +580,11 @@ fn handle_server_event_inner(
             false
         }
         ServerEvent::ConnectionPhase { phase } => {
+            if crate::protocol::is_waiting_for_egress_phase(&phase) {
+                app.connection_phase_started = None;
+                app.status = ProcessingStatus::WaitingForEgress(phase);
+                return true;
+            }
             if let Some(listener) =
                 crate::network_retry::parse_waiting_for_network_connection_phase(&phase)
             {

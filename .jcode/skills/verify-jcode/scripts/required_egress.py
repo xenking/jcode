@@ -159,6 +159,10 @@ required = {str(action != 'optional').lower()}
                 assert len(requests) == 1 and requests[0][:2] == ("proxy", MODEL), requests
                 stop_endpoint(proxy)
                 proxy = None
+                if mode == "auto":
+                    # Let the routing snapshot's successful probe expire so
+                    # this case exercises admission before provider startup.
+                    time.sleep(5.2)
                 with socket.socket() as check:
                     assert check.connect_ex(("127.0.0.1", port)) != 0
                 start = len(client.observed)

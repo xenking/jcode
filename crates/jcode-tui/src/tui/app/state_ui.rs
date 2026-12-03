@@ -1493,6 +1493,7 @@ pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
                 ProcessingStatus::Streaming => "streaming".to_string(),
                 ProcessingStatus::WaitingForNetwork { listener } =>
                     format!("waiting for network ({})", listener),
+                ProcessingStatus::WaitingForEgress(phase) => phase.clone(),
                 ProcessingStatus::RunningTool(name) => format!("running tool ({})", name),
             }
         ));

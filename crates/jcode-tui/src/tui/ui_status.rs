@@ -131,6 +131,7 @@ pub(super) fn format_status_for_debug(app: &dyn TuiState) -> String {
         ProcessingStatus::WaitingForNetwork { ref listener } => {
             format!("Waiting for network to retry ({})", listener)
         }
+        ProcessingStatus::WaitingForEgress(ref phase) => phase.clone(),
         ProcessingStatus::RunningTool(ref name) => {
             if name == "batch"
                 && let Some(progress) = app.batch_progress()

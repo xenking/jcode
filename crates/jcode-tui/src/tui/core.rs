@@ -175,7 +175,10 @@ pub enum ProcessingStatus {
     /// Receiving streaming response
     Streaming,
     /// Waiting for network connectivity before retrying an interrupted request
-    WaitingForNetwork { listener: String },
+    WaitingForNetwork {
+        listener: String,
+    },
+    WaitingForEgress(String),
     /// Executing a tool
     RunningTool(String),
 }

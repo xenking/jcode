@@ -205,6 +205,7 @@ pub(in super::super) fn draw_status(
                 push_queued_suffix(&mut spans, &queued_suffix);
                 Line::from(spans)
             }
+            ProcessingStatus::WaitingForEgress(ref phase) => Line::from(Span::raw(phase.clone())),
             ProcessingStatus::RunningTool(ref name) => {
                 let anim_color = ai_color();
                 let batch_prog = app.batch_progress();

@@ -295,6 +295,10 @@ pub enum ApiRequest {
     Cancel {
         session_id: String,
     },
+    /// Ask an attached turn waiting on required egress to probe immediately.
+    RetryEgress {
+        session_id: String,
+    },
 
     /// Abort a nonresponsive turn. Requires `force_stop_turn_v1`.
     ForceStopTurn {

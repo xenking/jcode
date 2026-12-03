@@ -57,6 +57,7 @@ const REQUIRES_ATTACH: &[&str] = &[
     "send_message",
     "send_skill_message",
     "cancel",
+    "retry_egress",
     "force_stop_turn",
     "soft_interrupt",
     "queue_prompt",

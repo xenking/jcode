@@ -58,7 +58,12 @@ pub(super) async fn process_reserved_message_with_role(
                 .map_or(0, crate::mcp::budget::estimate_tokens),
         )
         .saturating_add(estimated_image_tokens(agent, &images));
-    super::routing_turn::before_turn(agent, &event_tx, pending_tokens).await?;
+    if matches!(
+        super::routing_turn::before_turn(agent, &event_tx, pending_tokens).await?,
+        super::routing_turn::RoutingAdmission::Cancelled
+    ) {
+        return Ok(());
+    }
     let result = agent
         .run_reserved_streaming_mpsc(
             lease,

@@ -55,6 +55,9 @@ impl MultiProvider {
     }
 
     pub(super) fn classify_failover_error(err: &anyhow::Error) -> FailoverDecision {
+        if crate::egress::RequiredProxyUnavailable::from_error(err).is_some() {
+            return FailoverDecision::None;
+        }
         jcode_provider_core::classify_failover_error_message(&err.to_string())
     }
 

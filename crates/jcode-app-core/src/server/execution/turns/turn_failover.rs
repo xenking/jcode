@@ -617,6 +617,9 @@ async fn retry_turn_with_model_fallbacks(
         let Err(error) = &result else {
             break;
         };
+        if jcode_base::egress::RequiredProxyUnavailable::from_error(error).is_some() {
+            return result;
+        }
         // Never re-ask after the model already produced a partial reply.
         if attempt_produced_reply(agent, attempt_start) {
             break;
@@ -930,7 +933,9 @@ pub(super) async fn retry_turn_with_server_failover(
     agent.validate_server_turn(lease)?;
     let mut attempts = 0;
     while let Err(error) = &result {
-        if attempts >= MAX_SERVER_FAILOVERS || error.is::<super::routing_turn::BeforeTurnBlocked>()
+        if attempts >= MAX_SERVER_FAILOVERS
+            || error.is::<super::routing_turn::BeforeTurnBlocked>()
+            || jcode_base::egress::RequiredProxyUnavailable::from_error(error).is_some()
         {
             break;
         }

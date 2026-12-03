@@ -4,6 +4,7 @@ use crate::network_retry::test_hooks::{TestNetworkHooks, with_test_network_hooks
 #[derive(Clone)]
 enum MockCallScript {
     ConnectError(String),
+    ThroughEgress { url: String },
     HttpError(String),
     PendingAfterText,
     StreamErrorAfterPartial { partial: String, error: String },
@@ -46,6 +47,23 @@ impl Provider for ScriptedNetworkProvider {
 
         match script {
             MockCallScript::ConnectError(err) => Err(anyhow::anyhow!(err)),
+            MockCallScript::ThroughEgress { url } => {
+                let response = jcode_base::egress::transport("openai", None)
+                    .await?
+                    .client()
+                    .get(url)
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .text()
+                    .await?;
+                Ok(Box::pin(futures::stream::iter([
+                    Ok(StreamEvent::TextDelta(response)),
+                    Ok(StreamEvent::MessageEnd {
+                        stop_reason: Some("end_turn".into()),
+                    }),
+                ])))
+            }
             MockCallScript::HttpError(url) => {
                 reqwest::Client::builder()
                     .no_proxy()
@@ -415,26 +433,65 @@ async fn streaming_turn_waits_for_network_on_connect_error_and_resumes() {
 
 #[tokio::test]
 async fn streaming_turn_retries_when_required_egress_recovers() {
+    use jcode_base::egress::fixture::{Proxy, Upstream};
+
     let _guard = crate::storage::lock_test_env();
-    let provider_impl = ScriptedNetworkProvider::new(vec![
-        MockCallScript::ConnectError("required egress proxy 'corp' is unreachable".into()),
-        MockCallScript::SuccessText("recovered through the proxy".into()),
-    ]);
+    let address = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = address.local_addr().unwrap().port();
+    drop(address);
+    let home = crate::storage::jcode_dir().unwrap();
+    std::fs::write(
+        home.join("config.toml"),
+        format!(
+            r#"
+        [egress.corp]
+        url = "http://127.0.0.1:{port}"
+        required = true
+        [[routing.accounts]]
+        id = "openai"
+        egress = "corp"
+    "#
+        ),
+    )
+    .unwrap();
+    crate::config::Config::invalidate_cache();
+    let origin = Upstream::start("recovered through the proxy").await;
+    let action = MockCallScript::ThroughEgress {
+        url: origin.url.clone(),
+    };
+    let provider_impl = ScriptedNetworkProvider::new(vec![action.clone(), action]);
     let calls = provider_impl.calls.clone();
     let provider: Arc<dyn Provider> = Arc::new(provider_impl);
     let registry = Registry::new(provider.clone()).await;
     let mut agent = Agent::new(provider, registry);
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let model = agent.provider_model();
 
-    with_test_network_hooks(TestNetworkHooks::from_probe_sequence(vec![true]), async {
-        agent
-            .run_once_streaming_mpsc("keep going", Vec::new(), None, tx)
-            .await
-            .expect("the same turn should retry a transient egress failure");
+    let turn = agent.run_once_streaming_mpsc("keep going", Vec::new(), None, tx);
+    let restart = async {
+        while let Some(event) = rx.recv().await {
+            if let ServerEvent::ConnectionPhase { phase } = event {
+                assert!(!phase.starts_with("retrying"), "{phase}");
+                if crate::protocol::is_waiting_for_egress_phase(&phase) {
+                    assert_eq!(phase, "waiting for egress proxy 'corp': connection refused");
+                    assert!(origin.seen().is_empty(), "required proxy was bypassed");
+                    return Proxy::start_at(port).await;
+                }
+            }
+        }
+        panic!("the turn ended before waiting for egress");
+    };
+    let (result, proxy) = tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        tokio::join!(turn, restart)
     })
-    .await;
+    .await
+    .expect("the original turn should resume automatically");
+    result.unwrap();
 
     assert_eq!(*calls.lock().unwrap(), 2);
+    assert_eq!(agent.provider_model(), model);
+    assert!(proxy.saw("GET http://"));
+    assert!(!home.join("routing-health.json").exists());
     let mut output = String::new();
     while let Ok(event) = rx.try_recv() {
         if let ServerEvent::TextDelta { text } = event {
@@ -442,6 +499,7 @@ async fn streaming_turn_retries_when_required_egress_recovers() {
         }
     }
     assert_eq!(output, "recovered through the proxy");
+    crate::config::Config::invalidate_cache();
 }
 
 #[tokio::test]

@@ -4,6 +4,7 @@ use super::streaming::NetworkRecoveryAction;
 use super::turn_loop_policy::{FINISH_TOOL_REFUSAL, FinishPhase, FinishRequest};
 use super::*;
 use crate::turn_cancel_registry::StopIntent;
+use jcode_base::egress::RequiredProxyUnavailable;
 
 use super::streaming::{AttemptEnd, StreamUsageRecorder};
 
@@ -14,6 +15,28 @@ mod streamed_tools;
 use streamed_tools::{StreamedToolRound, ToolRoundEnd};
 
 impl Agent {
+    async fn wait_for_egress_mpsc(
+        &self,
+        proxy: &RequiredProxyUnavailable,
+        has_partial_output: bool,
+        events: &crate::stream_batching::BatchingSender,
+    ) -> bool {
+        if has_partial_output {
+            let _ = events.send(ServerEvent::RetryRollback { attempt: 1, max: 1 });
+        }
+        let raw = events.unbatched();
+        crate::egress_wait::until_reachable(
+            self.session.id(),
+            proxy,
+            &self.graceful_shutdown,
+            |phase| {
+                let _ = events.send(ServerEvent::ConnectionPhase { phase });
+            },
+            || send_stream_keepalive_mpsc(&raw),
+        )
+        .await
+    }
+
     async fn wait_for_network_recovery_mpsc(
         &mut self,
         tracker: &mut crate::network_retry::NetworkRecoveryTracker,
@@ -421,6 +444,13 @@ impl Agent {
                                 Ok(stream) => break (stream, canonical_input),
                                 Err(e) => {
                                     attempt.stop();
+                                    if let Some(proxy) = RequiredProxyUnavailable::from_error(&e) {
+                                        self.finish_attempt(&mut usage_recorder, AttemptEnd::NotSent);
+                                        if self.wait_for_egress_mpsc(proxy, false, &event_tx).await {
+                                            continue 'turn_loop;
+                                        }
+                                        return Ok(());
+                                    }
                                     self.finish_attempt(&mut usage_recorder, AttemptEnd::error(&e, false));
                                     let err_chain = crate::util::format_error_chain(&e);
                                     if self.try_auto_compact_after_context_limit(&err_chain) {
@@ -703,6 +733,22 @@ impl Agent {
                             retry_after_compaction = true;
                             let _ = event_tx.send(self.take_recovery_compaction_event());
                             break;
+                        }
+                        if let Some(proxy) = RequiredProxyUnavailable::from_error(&e) {
+                            if !executed_native_tool && !saw_message_end {
+                                let partial = !text_content.is_empty()
+                                    || !tool_calls.is_empty()
+                                    || !streaming_tools.is_empty()
+                                    || reasoning_open
+                                    || reasoning.text_len() != 0
+                                    || !provider_native_items.is_empty();
+                                if self.wait_for_egress_mpsc(proxy, partial, &event_tx).await {
+                                    retry_after_network_recovery = true;
+                                    break;
+                                }
+                                return Ok(());
+                            }
+                            return Err(e);
                         }
                         if !executed_native_tool
                             && !saw_message_end

@@ -6,11 +6,31 @@ use super::turn_loop_policy::{FINISH_TOOL_REFUSAL, FinishPhase, FinishRequest};
 use super::*;
 use crate::turn_cancel_registry::StopIntent;
 use crate::{terminal_eprintln as eprintln, terminal_print as print, terminal_println as println};
+use jcode_base::egress::RequiredProxyUnavailable;
 
 #[path = "provider_prewarm.rs"]
 mod provider_prewarm;
 
 impl Agent {
+    async fn wait_for_egress_blocking(
+        &self,
+        proxy: &RequiredProxyUnavailable,
+        print_output: bool,
+    ) -> bool {
+        crate::egress_wait::until_reachable(
+            self.session.id(),
+            proxy,
+            &self.graceful_shutdown,
+            |phase| {
+                if print_output {
+                    eprintln!("[{phase}]");
+                }
+            },
+            || {},
+        )
+        .await
+    }
+
     async fn wait_for_network_recovery_blocking(
         &mut self,
         tracker: &mut crate::network_retry::NetworkRecoveryTracker,
@@ -379,6 +399,13 @@ impl Agent {
                 Ok(stream) => stream,
                 Err(e) => {
                     attempt.stop();
+                    if let Some(proxy) = RequiredProxyUnavailable::from_error(&e) {
+                        self.finish_attempt(&mut usage_recorder, AttemptEnd::NotSent);
+                        if self.wait_for_egress_blocking(proxy, print_output).await {
+                            continue 'turn_loop;
+                        }
+                        return Ok(final_text);
+                    }
                     self.finish_attempt(&mut usage_recorder, AttemptEnd::error(&e, false));
                     let err_chain = crate::util::format_error_chain(&e);
                     if self.try_auto_compact_after_context_limit(&err_chain) {
@@ -488,6 +515,16 @@ impl Agent {
                         attempt.stop();
                         let err_str = crate::util::format_error_chain(&e);
                         self.finish_attempt(&mut usage_recorder, AttemptEnd::error(&e, true));
+                        if let Some(proxy) = RequiredProxyUnavailable::from_error(&e) {
+                            if !executed_native_tool && !saw_message_end {
+                                if self.wait_for_egress_blocking(proxy, print_output).await {
+                                    retry_after_network_recovery = true;
+                                    break;
+                                }
+                                return Ok(final_text);
+                            }
+                            return Err(e);
+                        }
                         if self.try_auto_compact_after_context_limit(&err_str) {
                             self.record_failed_account_route(&err_str);
                             Agent::log_agent_provider_stream_lifecycle(
