@@ -396,7 +396,7 @@ impl DiagramPane {
         self.dragging
     }
 
-    /// Hide diagrams entirely (replay panes render without them).
+    #[cfg(test)]
     pub(in crate::tui::app) fn hide(&mut self) {
         self.mode = DiagramDisplayMode::None;
     }

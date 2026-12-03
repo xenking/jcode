@@ -6,8 +6,8 @@ use crate::provider::models::{
     context_limit_for_model_with_provider, provider_for_model_with_hint,
 };
 use crate::session_telemetry::{self, SessionTelemetry};
-use jcode_message_types::TokenFamily;
 use jcode_message_types::ConversationPart;
+use jcode_message_types::TokenFamily;
 use jcode_session_types::{
     ContextActionForecast, ContextActionMeasurement, ContextActionSavings, ContextActionStatus,
     ContextBreakdown, ContextBreakdownCategory, ContextBreakdownKind as Kind,
@@ -891,4 +891,3 @@ impl Agent {
         projection
     }
 }
-

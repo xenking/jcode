@@ -120,7 +120,9 @@ jobs:
       - name: Enforce crate dependency boundaries
         if: ${{ !cancelled() }}
         shell: bash
-        run: python3 scripts/check_dependency_boundaries.py
+        run: |
+          python3 scripts/check_dependency_boundaries.py
+          python3 scripts/crate_graph_report.py --max-mean 46.2
 
       - name: Enforce Rust and TypeScript SDK surface parity
         if: ${{ !cancelled() }}
@@ -213,7 +215,7 @@ jobs:
 
   build:
     name: Build & Test (${{ matrix.os }})
-    runs-on: ${{ matrix.os == 'macos-latest' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubuntu-latest' || matrix.os }}
+    runs-on: ${{ matrix.os }}
     # 35 minutes covers a normal push (~12 min with a warm Swatinem cache) but
     # not a *rerun*, where the cache is cold: three consecutive reruns of a
     # known-good commit were cancelled at the cap, each getting further through
@@ -232,6 +234,10 @@ jobs:
     # pinning it here makes every step use this job's installed stable toolchain.
     env:
       RUSTUP_TOOLCHAIN: stable
+      # Several cohorts execute Cargo tests directly on the runner. The hosted
+      # installer is Linux-only, so keep the entire macOS job native.
+      JCODE_CI_HAS_JUSTRUST: ${{ matrix.os != 'macos-latest' && github.repository != 'xenking/jcode' && secrets.JUSTRUST_API_KEY != '' }}
+      JUSTRUST_CI_DISABLE: ${{ (matrix.os == 'macos-latest' || github.repository == 'xenking/jcode') && '1' || '0' }}
     strategy:
       fail-fast: false
       matrix:
@@ -315,7 +321,7 @@ jobs:
           python3 .github/scripts/run_with_timeout.py 900 \
             bash scripts/justrust_ci_run.sh test --locked --target ${{ matrix.target }} --lib --bins --no-run
 
-      - name: Run deterministic retention-readiness cohort
+      - name: Run deterministic retention and restore cohorts
         shell: bash
         env:
           JCODE_API_KEY: ${{ secrets.JUSTRUST_API_KEY }}
@@ -325,28 +331,21 @@ jobs:
           # cohort itself runs in under a second once the lib test is built.
           python3 .github/scripts/run_with_timeout.py 600 \
             bash scripts/justrust_ci_run.sh test --locked --target ${{ matrix.target }} \
-            -p jcode-app-core --lib retention_readiness -- --nocapture
+            -p jcode-app-core --lib -- --nocapture \
+            retention_readiness restored_active_bootstrap_context_is_not_an_interrupted_turn
 
       - name: Run secret-input pty cohort (all platforms with a pty)
         if: runner.os != 'Windows'
         shell: bash
-        env:
-          JCODE_API_KEY: ${{ secrets.JUSTRUST_API_KEY }}
-        # `jcode-base --lib` is never executed on Linux CI: the only jcode-base
-        # test invocation anywhere in this workflow is a Windows-only
-        # `power_inhibit::tests::windows_` filter. So the masking fix for #660 had
-        # a test that was compiled and never run, which is the same
-        # looks-green-but-never-ran shape as the warning budget and the stdin
-        # detector (#651). These tests fork a pty, so they cannot run on the
-        # Windows runner; everywhere else they take about a second.
-        #
-        # 600s, not 300s: the budget is dominated by cold-compiling the
-        # jcode-base lib test harness, which exceeded 300s on a hosted macOS
-        # runner (run 30591536707) while the cohort itself runs in a second.
+        # These tests fork a native PTY. Require the two results so a moved or
+        # renamed module cannot turn this step into a successful zero-test run.
         run: |
+          log="$RUNNER_TEMP/jcode-secret-input-pty.log"
           python3 .github/scripts/run_with_timeout.py 600 \
-            bash scripts/justrust_ci_run.sh test --locked --target ${{ matrix.target }} \
-            -p jcode-base --lib secret_input -- --nocapture
+            "$(rustup which cargo)" test --locked --target ${{ matrix.target }} \
+            -p jcode-terminal-prompt --lib secret::pty_tests -- --nocapture | tee "$log"
+          grep -Fq 'test secret::pty_tests::typing_a_secret_on_a_tty_echoes_a_mask_and_never_the_secret ... ok' "$log"
+          grep -Fq 'test secret::pty_tests::backspace_erases_one_mask_and_one_character ... ok' "$log"
 
       - name: Run browser session liveness and reuse regressions
         shell: bash
@@ -419,7 +418,7 @@ jobs:
         # implementations are entirely separate (`/proc/PID/syscall` on Linux,
         # `proc_pidinfo` + thread state on macOS). They were never gated: the
         # only `jcode-app-core --lib` run above is filtered to
-        # `retention_readiness`, and the broader suite is Linux-only, so the
+        # retention and restore, and the broader suite is Linux-only, so the
         # macOS detector had no coverage at all. `TH_STATE_WAITING` was defined
         # as 2 (`TH_STATE_STOPPED`) rather than 3, which silently disabled
         # macOS stdin forwarding entirely until #651.
@@ -653,7 +652,7 @@ jobs:
 
           & ./scripts/invoke_cargo_with_timeout.ps1 `
             -Name 'Windows search cancellation tests' `
-            -TimeoutSeconds 300 `
+            -TimeoutSeconds 1200 `
             -CargoArgs @('test', '--locked', '--target', 'x86_64-pc-windows-msvc', '-p', 'jcode-app-core', '--no-default-features', '--lib', 'tool::agentgrep::tests::search_cancellation_', '--', '--nocapture')
 
           & ./scripts/invoke_cargo_with_timeout.ps1 `

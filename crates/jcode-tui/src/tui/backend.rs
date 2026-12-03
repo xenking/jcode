@@ -327,11 +327,6 @@ impl RemoteConnection {
         .map_err(|_| anyhow::anyhow!("SSH daemon readiness timed out"))?
     }
 
-    /// Connect to the server
-    async fn connect() -> Result<Self> {
-        Self::connect_with_session(None, None, false, None, false, None).await
-    }
-
     /// Connect to the server and optionally resume a specific session.
     ///
     /// When `client_has_local_history` is true, the client already restored the
@@ -635,8 +630,7 @@ impl RemoteConnection {
         });
     }
 
-    /// Send a message to the server
-    /// Send a message to the server and return the request ID
+    #[cfg(test)]
     async fn send_message(&mut self, content: String) -> Result<u64> {
         self.send_message_with_images_and_reminder(content, vec![], None)
             .await
@@ -675,16 +669,6 @@ impl RemoteConnection {
         self.next_request_id += 1;
         self.send_request(Request::Clear { id }).await?;
         Ok(id)
-    }
-
-    /// Send a message with images to the server and return the request ID
-    async fn send_message_with_images(
-        &mut self,
-        content: String,
-        images: Vec<(String, String)>,
-    ) -> Result<u64> {
-        self.send_message_with_images_and_reminder(content, images, None)
-            .await
     }
 
     pub async fn send_message_with_images_and_reminder(
@@ -1271,17 +1255,6 @@ impl RemoteConnection {
         Ok(id)
     }
 
-    /// Send stdin input back to a running command
-    async fn send_stdin_response(&mut self, request_id: &str, input: &str) -> Result<()> {
-        let request = Request::StdinResponse {
-            id: self.next_request_id,
-            request_id: request_id.to_string(),
-            input: input.to_string(),
-        };
-        self.next_request_id += 1;
-        self.send_request(request).await
-    }
-
     pub async fn finish_now(&mut self) -> Result<()> {
         let id = self.next_request_id;
         self.next_request_id += 1;
@@ -1565,7 +1538,7 @@ impl RemoteConnection {
         Some(line)
     }
 
-    /// Get writer for sending requests
+    #[cfg(test)]
     fn writer(&self) -> Arc<Mutex<WriteHalf>> {
         Arc::clone(&self.writer)
     }

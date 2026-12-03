@@ -55,7 +55,10 @@ async fn account_only_start_and_approval_use_expected_wire_contract() {
     let (base, requests) = server(vec![(200, "", DEVICE.into()), (200, "", APPROVED.into())]);
     let client = client();
     let flow = start_with_api_base(&client, &base).await.unwrap();
-    assert_eq!(flow.auth_url(), format!("{base}/device?flow=public-flow").as_str());
+    assert_eq!(
+        flow.auth_url(),
+        format!("{base}/device?flow=public-flow").as_str()
+    );
     assert_eq!(flow.interval(), Duration::from_secs(3));
     assert_eq!(flow.expires_in(), Duration::from_secs(600));
     assert!(!flow.is_expired());

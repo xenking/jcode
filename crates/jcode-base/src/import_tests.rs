@@ -316,13 +316,9 @@ fn explicit_takeover_preserves_history_and_stops_only_matching_process() {
     assert!(!registry.exists());
 
     let imported = Session::load(&session_id).unwrap();
-    assert_eq!(
-        imported.provider_session_id.as_deref(),
-        Some("takeover-live")
-    );
+    assert_eq!(imported.provider_session_id(), Some("takeover-live"));
     let visible = imported
-        .messages
-        .iter()
+        .iter_messages()
         .flat_map(|message| message.content.iter())
         .filter_map(|block| match block {
             ContentBlock::Text { text, .. } => Some(text.as_str()),
@@ -453,8 +449,8 @@ fn takeover_timeout_preserves_the_staged_jcode_session_after_sigterm() {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(staged.provider_session_id.as_deref(), Some("slow-exit"));
-    assert_eq!(staged.messages.len(), 2);
+    assert_eq!(staged.provider_session_id(), Some("slow-exit"));
+    assert_eq!(staged.message_count(), 2);
 
     claude.kill().unwrap();
     claude.wait().unwrap();

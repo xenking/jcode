@@ -211,8 +211,7 @@ impl EffortVariantIndex {
     }
 
     fn stem_of(model: &str) -> String {
-        split_effort_variant(model)
-            .map_or_else(|| model.trim().to_string(), |(stem, _)| stem)
+        split_effort_variant(model).map_or_else(|| model.trim().to_string(), |(stem, _)| stem)
     }
 
     fn ids(&self) -> impl Iterator<Item = &str> {
@@ -323,7 +322,8 @@ mod tests {
 
     #[test]
     fn a_lone_level_and_unrelated_ids_stay_as_they_are() {
-        let grouped = group_effort_variant_routes(vec![route("m-high"), route("n-low"), route("n-fast")]);
+        let grouped =
+            group_effort_variant_routes(vec![route("m-high"), route("n-low"), route("n-fast")]);
         let ids: Vec<_> = grouped.iter().map(|r| r.model.as_str()).collect();
         assert_eq!(ids, ["m-high", "n-low", "n-fast"]);
         assert!(grouped.iter().all(|r| r.reasoning_efforts.is_none()));
@@ -332,7 +332,9 @@ mod tests {
     #[test]
     fn fast_siblings_group_apart_from_standard_ones() {
         let grouped = group_effort_variant_routes(
-            ["g-low", "g-high", "g-low-fast", "g-high-fast"].map(route).into(),
+            ["g-low", "g-high", "g-low-fast", "g-high-fast"]
+                .map(route)
+                .into(),
         );
         let ids: Vec<_> = grouped.iter().map(|r| r.model.as_str()).collect();
         assert_eq!(ids, ["g", "g-fast"]);
@@ -343,7 +345,9 @@ mod tests {
     #[test]
     fn a_bare_id_beside_its_levels_is_absorbed_into_the_row() {
         let grouped = group_effort_variant_routes(
-            ["grok-4.7", "grok-4.7-low", "other", "grok-4.7-high"].map(route).into(),
+            ["grok-4.7", "grok-4.7-low", "other", "grok-4.7-high"]
+                .map(route)
+                .into(),
         );
         let ids: Vec<_> = grouped.iter().map(|r| r.model.as_str()).collect();
         assert_eq!(ids, ["grok-4.7", "other"]);
@@ -427,17 +431,33 @@ mod tests {
         let ids = ["m-low", "m-high", "m-high-fast", "m-low-fast"];
         assert_eq!(variant_levels(ids, "m"), ["low", "high"]);
         assert_eq!(concrete_variant_id(ids, "m", "high"), Some("m-high"));
-        assert_eq!(concrete_variant_id(ids, "m-fast", "low"), Some("m-low-fast"));
+        assert_eq!(
+            concrete_variant_id(ids, "m-fast", "low"),
+            Some("m-low-fast")
+        );
         assert_eq!(concrete_variant_id(ids, "m", "max"), None);
         assert!(variant_levels(["m-high"], "m").is_empty());
-        assert_eq!(default_variant_effort(&["low", "medium", "max"]), Some("medium"));
+        assert_eq!(
+            default_variant_effort(&["low", "medium", "max"]),
+            Some("medium")
+        );
         assert_eq!(default_variant_effort(&["low", "max"]), Some("low"));
     }
 
     #[test]
     fn the_index_maps_a_grouped_row_back_to_concrete_ids() {
         let index = EffortVariantIndex::from_routes(
-            &["m-low", "m-high", "m-medium", "plain", "lone-high", "g", "g-low", "g-high"].map(route),
+            &[
+                "m-low",
+                "m-high",
+                "m-medium",
+                "plain",
+                "lone-high",
+                "g",
+                "g-low",
+                "g-high",
+            ]
+            .map(route),
         );
         assert_eq!(index.levels("m-low"), ["low", "medium", "high"]);
         assert_eq!(index.levels("plain"), Vec::<&str>::new());

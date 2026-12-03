@@ -365,6 +365,9 @@ async fn conversation_breakdown_splits_each_block_class_and_sums_to_the_total() 
         .iter()
         .find(|part| part.kind == ConversationPart::ToolResults)
         .expect("tool results");
-    assert_eq!(tool_results.tools.first().map(|tool| tool.name.as_str()), Some("bash"));
+    assert_eq!(
+        tool_results.tools.first().map(|tool| tool.name.as_str()),
+        Some("bash")
+    );
     assert!(tool_results.tools[0].tokens > 0);
 }

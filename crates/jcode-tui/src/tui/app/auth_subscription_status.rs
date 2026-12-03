@@ -17,7 +17,9 @@ impl App {
         ));
         message.push_str(&format!(
             "  - Router base: {}\n",
-            configured_base.as_deref().unwrap_or("not configured (set JCODE_API_BASE)")
+            configured_base
+                .as_deref()
+                .unwrap_or("not configured (set JCODE_API_BASE)")
         ));
         message.push_str("  - Billing: pay as you go, no subscription fee\n");
         message.push_str(&format!(

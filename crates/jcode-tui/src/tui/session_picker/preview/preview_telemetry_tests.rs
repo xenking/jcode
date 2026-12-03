@@ -1,7 +1,7 @@
 use super::*;
 use crate::session_telemetry::SessionTelemetry;
 
-fn fixture() -> (Session, SessionTelemetry) {
+pub(super) fn fixture() -> (Session, SessionTelemetry) {
     let mut session = Session::create_with_id("preview-telemetry-test".into(), None, None);
     session.apply_route(crate::session::Route {
         model: Some("model".into()),

@@ -55,7 +55,6 @@ pub(super) fn build_support_body(d: &SupportDiagnostics) -> String {
     body
 }
 
-
 fn build_channel() -> String {
     if std::env::var(jcode_selfdev_types::CLIENT_SELFDEV_ENV).is_ok() {
         return "selfdev".to_string();
@@ -229,5 +228,4 @@ mod tests {
         assert!(!body.contains("Last error:"));
         assert!(body.contains("Provider: openai"));
     }
-
 }

@@ -8,8 +8,6 @@ use crate::protocol::{RoutingGateChoice, RoutingGateOption};
 use crossterm::event::KeyCode;
 use jcode_session_types::routing_gate::{GateKey, RoutingGateModel};
 
-#[cfg(test)]
-pub(crate) use jcode_session_types::routing_gate::GATE_ACK_MINUTES;
 pub(crate) use jcode_session_types::routing_gate::GateOutcome as GateKeyOutcome;
 
 /// The gate's state machine is shared with every other client. This module

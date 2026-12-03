@@ -477,7 +477,7 @@ impl BenchState {
         let session = jcode::replay::load_session(id_or_path)
             .with_context(|| format!("failed to load session '{}'", id_or_path))?;
         let mut side_panel =
-            jcode::side_panel::snapshot_for_session(&session.id()).unwrap_or_default();
+            jcode::side_panel::snapshot_for_session(session.id()).unwrap_or_default();
         if side_panel.pages.is_empty() {
             side_panel = reconstruct_side_panel_snapshot_from_session(&session);
         }
@@ -1139,7 +1139,7 @@ impl TuiState for BenchState {
 
     fn session_picker_overlay(
         &self,
-    ) -> Option<&std::cell::RefCell<jcode::tui::session_picker::SessionPicker>> {
+    ) -> Option<&std::cell::RefCell<dyn jcode::tui::SessionPickerOverlay>> {
         None
     }
 

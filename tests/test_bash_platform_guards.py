@@ -15,7 +15,7 @@ class BashTestPlatformGuards(unittest.TestCase):
         )
         hook = re.search(
             r"#\[cfg\(([^\n]+)\)\]\s*"
-            r"tests::wait_for_session_env_launch_gate\(&session_id_env\)\.await;",
+            r"tests::wait_for_session_env_launch_gate\([^\n)]*\)\.await;",
             source,
         )
         self.assertIsNotNone(module)

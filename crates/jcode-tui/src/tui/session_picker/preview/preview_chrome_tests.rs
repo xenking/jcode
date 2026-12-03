@@ -158,11 +158,14 @@ fn persisted_session_widget_matches_real_margin_engine_and_buffer() {
     if !was_enabled {
         info_widget::toggle_enabled();
     }
-    let session = selected_session();
-    let mut stored = Session::create_with_id(session.id.clone(), None, None);
+    let mut session = selected_session();
+    let (mut stored, snapshot) = super::telemetry_tests::fixture();
+    session.id = stored.id().to_owned();
+    session.model = stored.model().map(str::to_owned);
+    session.provider_key = stored.provider_key().map(str::to_owned);
     stored.short_name = Some(session.short_name.clone());
     let extras = PreviewExtras {
-        info_data: Some(persisted_info(&stored)),
+        info_data: Some(persisted_info_from_snapshot(&stored, Some(snapshot))),
         ..Default::default()
     };
     let area = Rect::new(0, 0, 120, 30);
@@ -178,7 +181,7 @@ fn persisted_session_widget_matches_real_margin_engine_and_buffer() {
     );
     assert!(
         !placements.visible.is_empty(),
-        "persisted session name must yield a real widget"
+        "persisted account usage must yield a real widget"
     );
     let mut actual = Terminal::new(TestBackend::new(120, 30)).unwrap();
     let mut expected = Terminal::new(TestBackend::new(120, 30)).unwrap();

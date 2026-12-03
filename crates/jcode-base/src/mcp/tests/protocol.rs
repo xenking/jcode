@@ -1148,25 +1148,25 @@ fn unknown_approval_values_fail_closed_without_breaking_the_file() {
 #[test]
 fn server_approval_ignores_grants_and_leaves_only_read_only_tools_free() {
     let config: McpConfig = serde_json::from_str(
-        r#"{"servers": {"xdev": {
+        r#"{"servers": {"fixture": {
             "command": "x",
             "approval": " Server ",
             "approve_free": ["*", "slack_post"]
         }}}"#,
     )
     .unwrap();
-    let xdev = &config.servers["xdev"];
-    assert_eq!(xdev.approval, McpApproval::Server);
+    let fixture = &config.servers["fixture"];
+    assert_eq!(fixture.approval, McpApproval::Server);
     // "*" and a per-tool grant do not free a write: the server decides per call.
     for write in [tool_def("slack_post", Some(false)), tool_def("bare", None)] {
-        assert_eq!(xdev.call_approval(&write), CallApproval::AskEveryTime);
-        assert!(xdev.requires_approval(&write));
+        assert_eq!(fixture.call_approval(&write), CallApproval::AskEveryTime);
+        assert!(fixture.requires_approval(&write));
     }
     // A declared read-only tool (approval_check among them) needs no check.
     let read = tool_def(APPROVAL_CHECK_TOOL, Some(true));
-    assert_eq!(xdev.call_approval(&read), CallApproval::Free);
+    assert_eq!(fixture.call_approval(&read), CallApproval::Free);
     assert_eq!(
-        serde_json::to_value(xdev).unwrap()["approval"],
+        serde_json::to_value(fixture).unwrap()["approval"],
         serde_json::json!("server")
     );
 }

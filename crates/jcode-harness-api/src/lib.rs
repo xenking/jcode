@@ -45,6 +45,7 @@ pub use blocking_io::forbid_blocking_local_io;
 pub use client::{FrameError, HarnessClient, read_frame, write_frame};
 pub use events::*;
 pub use jcode_applet_types;
+pub use jcode_message_types::ConversationPart;
 pub use jcode_message_types::{SpeedAvailability, SpeedMode, SpeedOption};
 pub use jcode_selfdev_types::ServingIdentity;
 pub use jcode_session_types::SessionImageRef;
@@ -56,7 +57,6 @@ pub use jcode_session_types::routing::{
     RoutingGateChoice, RoutingGateLimit, RoutingGateOption, RoutingGateTarget, RoutingGateWait,
     RoutingIntentAction, RoutingKeyView, RoutingView, RoutingWindowView,
 };
-pub use jcode_message_types::ConversationPart;
 pub use jcode_session_types::{
     ApprovalChoice, AskAnswer, AskOption, AskQuestion, AskResponse, CONTEXT_BREAKDOWN_CAPABILITY,
     ContextActionForecast, ContextActionMeasurement, ContextActionSavings, ContextActionStatus,

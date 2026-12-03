@@ -51,8 +51,7 @@ fn activate_cloud(app: &mut App) {
             None => "Signed in to your Jcode account.".to_string(),
         }
     } else {
-        "Not signed in yet. Run `/login jcode` against your configured JCODE_API_BASE."
-            .to_string()
+        "Not signed in yet. Run `/login jcode` against your configured JCODE_API_BASE.".to_string()
     };
     app.push_display_message(DisplayMessage::system(format!(
         "**Jcode Cloud**\n\n{account_line}\n\n\
