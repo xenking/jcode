@@ -202,7 +202,11 @@ async fn dispatch(session_id: String, lanes: Vec<String>) {
 }
 
 fn is_capacity_error(message: &str) -> bool {
-    message.contains("live-agent limit reached") || message.contains("member limit reached")
+    message.contains("live-agent limit reached")
+        || message.contains("member limit reached")
+        || jcode_swarm_core::GrantError::RETRYABLE_MARKERS
+            .iter()
+            .any(|marker| message.contains(marker))
 }
 
 fn schedule_queued_retry(session_id: &str) {

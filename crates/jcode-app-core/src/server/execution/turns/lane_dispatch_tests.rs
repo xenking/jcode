@@ -142,3 +142,30 @@ fn only_working_members_spawned_by_the_session_count() {
             .is_empty()
     );
 }
+
+#[test]
+fn nesting_capacity_refusals_queue_a_retry_and_permission_refusals_do_not() {
+    use jcode_swarm_core::GrantError;
+    for full in [
+        GrantError::LevelFull {
+            level: 1,
+            max_agents: 2,
+        },
+        GrantError::Capacity {
+            requested: 2,
+            available: 1,
+        },
+    ] {
+        assert!(super::is_capacity_error(&full.to_string()), "{full}");
+    }
+    for denied in [
+        GrantError::NoSpawnRight,
+        GrantError::Tool("bash".into()),
+        GrantError::Depth {
+            requested: 2,
+            available: 1,
+        },
+    ] {
+        assert!(!super::is_capacity_error(&denied.to_string()), "{denied}");
+    }
+}

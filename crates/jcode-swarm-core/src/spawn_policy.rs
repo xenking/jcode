@@ -10,10 +10,17 @@ pub enum GrantError {
     EmptySpawnRight,
     Depth { requested: u8, available: u8 },
     Capacity { requested: usize, available: usize },
+    LevelFull { level: u8, max_agents: u16 },
     Tool(String),
     Profile(String),
     Model(String),
     Limit(&'static str),
+}
+
+impl GrantError {
+    /// Capacity that frees up when agents finish, so the spawn is worth retrying.
+    pub const RETRYABLE_MARKERS: [&'static str; 2] =
+        ["agent slots including its subtree", "reached its cap of"];
 }
 
 impl fmt::Display for GrantError {
@@ -39,6 +46,10 @@ impl fmt::Display for GrantError {
             } => write!(
                 f,
                 "spawn needs {requested} agent slots including its subtree, but only {available} remain"
+            ),
+            Self::LevelFull { level, max_agents } => write!(
+                f,
+                "spawn level {level} reached its cap of {max_agents} agents"
             ),
             Self::Tool(tool) => write!(f, "the spawner cannot grant tool `{tool}`"),
             Self::Profile(profile) => write!(f, "the spawner cannot grant profile `{profile}`"),
