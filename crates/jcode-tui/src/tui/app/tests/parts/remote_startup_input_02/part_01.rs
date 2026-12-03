@@ -438,34 +438,7 @@ fn test_remote_jcode_subscription_catalog_is_not_augmented_with_local_auth_route
         }
         crate::auth::AuthStatus::invalidate_cache();
 
-        let expected = crate::subscription_catalog::curated_models()
-            .iter()
-            .filter(|model| crate::subscription_catalog::JcodeTier::Plus.allows(model.min_tier))
-            .map(|model| model.id)
-            .collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(
-            expected,
-            std::collections::BTreeSet::from([
-                "claude-opus-5-5",
-                "claude-sonnet-5-5",
-                "claude-sonnet-4-6",
-                "claude-haiku-5-5",
-                "gpt-6.1-sol",
-            ])
-        );
-        assert_eq!(app.remote_model_options.len(), expected.len());
-        assert!(app.remote_model_options.iter().all(|route| {
-            route.provider == crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME
-                && route.api_method == crate::subscription_catalog::JCODE_ROUTE_API_METHOD
-                && route.available
-        }));
-        assert_eq!(
-            app.remote_model_options
-                .iter()
-                .map(|route| route.model.as_str())
-                .collect::<std::collections::BTreeSet<_>>(),
-            expected
-        );
+        assert!(app.remote_model_options.is_empty(), "do not replace the removed hosted catalog with local routes");
     });
 }
 
@@ -770,36 +743,13 @@ fn test_remote_non_jcode_catalog_repairs_poisoned_all_jcode_routes() {
             None => crate::env::remove_var(crate::subscription_catalog::JCODE_TIER_ENV),
         }
 
-        let jcode_routes = app
-            .remote_model_options
-            .iter()
-            .filter(|route| {
-                route.provider == crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME
-                    && route.api_method == crate::subscription_catalog::JCODE_ROUTE_API_METHOD
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            jcode_routes
-                .iter()
-                .map(|route| route.model.as_str())
-                .collect::<std::collections::BTreeSet<_>>(),
-            std::collections::BTreeSet::from([
-                "claude-opus-5-5",
-                "claude-haiku-5-5",
-                "claude-sonnet-5-5",
-                "gpt-6.1-sol",
-            ])
-        );
         assert!(app.remote_model_options.iter().any(|route| {
             route.model == "deepseek/deepseek-v4-pro"
                 && route.provider != crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME
         }));
         assert!(app.remote_model_options.iter().all(|route| {
             route.provider != crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME
-                || matches!(
-                    route.model.as_str(),
-                    "claude-haiku-5-5" | "claude-opus-5-5" | "claude-sonnet-5-5" | "gpt-6.1-sol"
-                )
+                && route.api_method != crate::subscription_catalog::JCODE_ROUTE_API_METHOD
         }));
     });
 }

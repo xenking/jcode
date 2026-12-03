@@ -235,10 +235,8 @@ fn test_subscription_command_shows_jcode_status_scaffold() {
         assert!(msg.content.contains("monthly spending limit"));
         assert!(msg.content.contains("progressively larger tranches"));
         assert!(msg.content.contains("/login jcode"));
-        assert!(msg.content.contains("Claude Opus 5.5"));
-        assert!(msg.content.contains("Claude Sonnet 5.5"));
-        assert!(msg.content.contains("Claude Haiku 5.5"));
-        assert!(msg.content.contains("GPT-6.1 Sol"));
+        assert!(msg.content.contains("Router base: not configured (set JCODE_API_BASE)"));
+        assert!(msg.content.contains("Catalog\n\n\nBilling"));
         assert!(!msg.content.contains("$10/mo"));
         assert!(!msg.content.contains("usable inference budget"));
         assert!(!msg.content.contains("Claude Opus 4.8"));
@@ -247,7 +245,7 @@ fn test_subscription_command_shows_jcode_status_scaffold() {
 }
 
 #[test]
-fn test_subscribe_command_shows_hosted_pitch_and_next_step() {
+fn test_subscribe_command_explains_unavailable_hosted_models_and_next_step() {
     let mut app = create_test_app();
     app.input = "/subscribe".to_string();
     app.submit_input();
@@ -257,13 +255,10 @@ fn test_subscribe_command_shows_hosted_pitch_and_next_step() {
         .last()
         .expect("missing /subscribe response");
     assert_eq!(msg.role, "system");
-    assert!(msg.content.contains("Jcode hosted models"));
-    assert!(msg.content.contains("No subscription"));
-    assert!(msg.content.contains("monthly spending limit"));
-    assert!(msg.content.contains("open source"));
-    assert!(msg.content.contains("/login jcode"));
-    assert!(msg.content.contains("/usage"));
-    assert!(msg.content.contains("$20 of usage"));
+    assert!(msg.content.contains("Jcode hosted models are not part of this build"));
+    assert!(msg.content.contains("`jcode auth`"));
+    assert!(msg.content.contains("JCODE_API_BASE"));
+    assert!(!msg.content.contains("/login jcode"));
 }
 
 #[test]

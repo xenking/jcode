@@ -66,9 +66,9 @@ fn copy_shortcut_copies_highlighted_session() {
     assert_eq!(picker.copy_notice, Some("Session ID copied"));
 }
 
-/// The picker advertises the shortcut and shows the result in its footer.
+/// The bounded resume footer drops secondary hints but still shows copy feedback.
 #[test]
-fn copy_shortcut_and_result_are_visible() {
+fn copy_result_is_visible_when_bounded_footer_omits_shortcut() {
     let _lock = crate::tui::ui::render_state_test_lock();
     let mut picker = SessionPicker::new(vec![make_session(
         "session_alpha",
@@ -76,7 +76,7 @@ fn copy_shortcut_and_result_are_visible() {
         false,
         SessionStatus::Closed,
     )]);
-    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(240, 40)).unwrap();
     terminal.draw(|frame| picker.render(frame)).unwrap();
     let text: String = terminal
         .backend()
@@ -85,7 +85,8 @@ fn copy_shortcut_and_result_are_visible() {
         .iter()
         .map(|cell| cell.symbol())
         .collect();
-    assert!(text.contains("y copy ID"));
+    assert!(text.contains("Ctrl+Enter"));
+    assert!(!text.contains("y copy ID"));
     picker
         .handle_overlay_key(KeyCode::Char('y'), KeyModifiers::empty())
         .unwrap();
