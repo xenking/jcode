@@ -172,6 +172,7 @@ fn persisted_session_widget_matches_real_margin_engine_and_buffer() {
         session_id: stored.id().to_owned(),
         model: stored.model().map(str::to_owned),
         provider: stored.provider_key().map(str::to_owned),
+        route_api_method: stored.route_api_method().map(str::to_owned),
         serving_provider: Some("openai".into()),
         measured_at: chrono::Utc::now(),
         credential: Some(jcode_provider_core::ResolvedCredential::Oauth),
