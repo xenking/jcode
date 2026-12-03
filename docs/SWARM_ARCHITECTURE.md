@@ -23,12 +23,54 @@ coordinate, plan, communicate, and integrate work with optional git worktrees.
 
 ## Roles
 
-### Root-only spawning
+### Spawn grants
 
-Swarms are one-level fan-out: only the root session may spawn agents. Workers
-report their result to the root and cannot create another generation. This
-keeps swarm use bounded by construction. The root session that first spawns in
-a repo is depth 0.
+A user-started root is depth 0. By default it may spawn one generation. A worker
+cannot spawn unless its parent supplied `spawn: { depth, max_agents }` when
+creating it. `depth` is the number of generations below that worker. Each edge
+spends one generation and one live slot. A worker's `max_agents` reservation is
+taken from its parent's slots, including any further reservations. The swarm
+still has an absolute live-member ceiling and the configured worker limit.
+
+`swarm spawn` accepts `modes`, `profile`, `tools`, `spawn`, and `limits`. Modes
+must resolve in the worker's checkout before it starts. The registry applies
+the effective profile and allowlist even to direct, SDK, batch, and codemode
+calls. `tools: []` allows no tools. `mcp`, `mcp__server`, and
+`mcp__server__tool` address MCP at different scopes. A narrower scope confers no
+MCP management authority. The daemon saves the effective grant, including
+inherited exclusions, with the worker and publishes it in swarm status.
+
+To enable nesting, configure `[agents.nesting]`. `default_depth` defaults to 1.
+`max_depth` limits what a root can request, up to the hard ceiling of 3. A root
+request above `default_depth` requires approval from that root's attached owner.
+Approval applies to that session only. It does not let an existing worker raise
+its grant. Without a nesting table there is no depth approval path.
+
+```toml
+[agents.nesting]
+default_depth = 1
+max_depth = 3
+
+[agents.nesting.level.1]
+profiles = ["orchestrator"]
+max_agents = 8
+effort_cap = "high"
+requests = 200
+
+[agents.nesting.level.2]
+profiles = ["task", "scout"]
+max_agents = 4
+requests = 120
+```
+
+A level can set `profiles`, `models`, `effort_cap`, `max_agents`, `requests`,
+`runtime_secs`, `cost_usd`, and `context_tokens`. Unspecified fields inherit the
+previous level. `limits` on an individual spawn expresses cost as
+`cost_usd_milli`. Once a worker hits a soft request, time, or cost threshold, the
+next round includes a reminder. At 150% it uses FinishNow, with a bounded closing
+window. A context cap rejects an over-cap estimate before provider dispatch.
+Known cost is estimated from reported usage and route pricing, not a billing
+guarantee. With a cost limit, unpriced previous usage blocks another request.
 
 The spawn/parent edge is encoded by `report_back_to_session_id`: a child spawned
 by `P` reports back to `P`. Walking that chain reconstructs ancestry and depth,
@@ -53,7 +95,12 @@ shared plan). Only a root session claims that slot, and only when it is empty or
 stale.
 
 Nested owners coordinate their own subtree through spawn prompts, direct
-messages, and stop, not through the shared plan. Plan/task operations
+messages, and stop. Their own todo plans stay in their sessions. Their parent
+sees one lane for the orchestrator. `plan_status` shows the subtree with each
+session's todos, and `list` and `plan_status` show own and subtree usage. A deep
+worker's ask is shown on the root client with the worker's path. Granted workers
+use distinct Git checkouts, except a read-only scout may share its spawner's.
+Plan/task operations on the shared plan
 (`assign_task`, `assign_next`, `task_control`, `approve_plan`, `reject_plan`)
 deliberately stay gated to the root coordinator because there is exactly one
 `VersionedPlan` per `swarm_id`; allowing multiple coordinators to mutate it

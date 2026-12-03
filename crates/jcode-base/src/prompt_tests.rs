@@ -558,7 +558,7 @@ fn test_swarm_prompt_prefers_project_then_global_then_default() {
 }
 
 #[test]
-fn test_default_swarm_prompt_defines_lane_ownership_and_parallel_work() {
+fn test_default_swarm_prompt_defines_lane_ownership_and_spawn_grants() {
     assert!(DEFAULT_SWARM_PROMPT.len() < 600);
     assert!(!DEFAULT_SWARM_PROMPT.contains("<!--"));
     assert!(DEFAULT_SWARM_PROMPT.contains("named todo lane is the source of truth"));
@@ -566,7 +566,8 @@ fn test_default_swarm_prompt_defines_lane_ownership_and_parallel_work() {
     assert!(!DEFAULT_SWARM_PROMPT.contains("Pass `effort`"));
     assert!(DEFAULT_SWARM_PROMPT.contains("Spawn workers when work can be parallelized"));
     assert!(DEFAULT_SWARM_PROMPT.contains("Avoid reviewers, auditors"));
-    assert!(DEFAULT_SWARM_PROMPT.contains("Only the root session may spawn agents"));
+    assert!(DEFAULT_SWARM_PROMPT.contains("Workers need a `spawn` grant to spawn"));
+    assert!(DEFAULT_SWARM_PROMPT.contains("Grants only narrow down the tree"));
     assert!(DEFAULT_SWARM_PROMPT.contains("updates sync only to that lane"));
     assert!(DEFAULT_SWARM_PROMPT.contains("Missing lanes are created"));
     assert!(DEFAULT_SWARM_PROMPT.contains("report back"));

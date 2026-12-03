@@ -11,6 +11,25 @@ fn parse(input: Value) -> anyhow::Result<Command> {
     input.into_command("me")
 }
 
+#[test]
+fn spawn_grant_is_parsed_from_the_swarm_tool_arguments() {
+    let Command::Spawn(spawn) = parse(json!({
+        "action": "spawn", "label": "lead", "profile": "orchestrator",
+        "modes": ["poteto-mode", "swarm"], "tools": [],
+        "spawn": {"depth": 1, "max_agents": 2},
+        "limits": {"requests": 20}
+    }))
+    .unwrap() else {
+        panic!("expected swarm spawn");
+    };
+    let grant = spawn.grant.unwrap();
+    assert_eq!(spawn.profile.as_deref(), Some("orchestrator"));
+    assert_eq!(grant.modes, ["poteto-mode", "swarm"]);
+    assert_eq!(grant.tools, Some(vec![]));
+    assert_eq!(grant.spawn.unwrap().max_agents, 2);
+    assert_eq!(grant.limits.requests, Some(20));
+}
+
 fn error(input: Value) -> String {
     match parse(input) {
         Ok(_) => panic!("expected an error"),
