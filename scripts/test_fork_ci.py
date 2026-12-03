@@ -28,6 +28,11 @@ class ForkCiTests(unittest.TestCase):
         self.assertIn("ci-prune: CI push job quality must run unconditionally",
                       check_fork_ci(workflow))
 
+    def test_rejects_macos_target_on_linux_runner(self):
+        workflow = WORKFLOW.replace('runs-on: ${{ matrix.os }}', 'runs-on: ubuntu-latest')
+        self.assertIn('ci-prune: native CI matrix must run on the matching host OS',
+                      check_fork_ci(workflow))
+
     def test_fork_disables_hosted_routing_without_using_secrets_in_conditions(self):
         self.assertNotRegex(WORKFLOW, r'(?m)^\s+if: .*secrets\.')
         self.assertIn("github.repository != 'xenking/jcode' && secrets.JUSTRUST_API_KEY != ''", WORKFLOW)

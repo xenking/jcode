@@ -73,6 +73,8 @@ def check_fork_ci(workflow):
         if f"\n    if: {PLATFORM_CONDITION}\n" not in jobs[job]:
             problems.append(f"ci-prune: CI job {job} must stay off fork pushes")
     matrix = jobs.get("build", "")
+    if "\n    runs-on: ${{ matrix.os }}\n" not in matrix:
+        problems.append("ci-prune: native CI matrix must run on the matching host OS")
     if ("fromJSON(github.repository == 'xenking/jcode' && github.event_name == 'push'" not in matrix
             or "&& '[{\"os\":\"ubuntu-latest\",\"target\":\"x86_64-unknown-linux-gnu\"}]'" not in matrix
             or '"os":"macos-latest"' not in matrix):
