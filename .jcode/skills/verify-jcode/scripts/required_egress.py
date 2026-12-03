@@ -39,6 +39,12 @@ class Responses(BaseHTTPRequestHandler):
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["content-length"])))
         self.server.requests.append((self.server.role, request["model"], self.path))
+        if self.server.cut_next_response:
+            self.server.cut_next_response = False
+            stop_endpoint(self.server)
+            event = {"type": "response.output_text.delta", "delta": "discard this interrupted output"}
+            self.reply(f"data: {json.dumps(event)}\n\n".encode(), "text/event-stream")
+            return
         response = {
             "id": "resp_egress", "model": MODEL, "status": "completed",
             "usage": {"input_tokens": 12, "output_tokens": 3, "total_tokens": 15},
@@ -51,6 +57,7 @@ class Responses(BaseHTTPRequestHandler):
 def start_endpoint(port, role, requests):
     server = ThreadingHTTPServer(("127.0.0.1", port), Responses)
     server.role, server.requests = role, requests
+    server.cut_next_response = False
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
 
@@ -103,8 +110,13 @@ class Client:
         finished = lambda event: event["type"] == "done" and event.get("id") == request_id
         if not any(map(finished, self.observed[start:])):
             self.until(finished, timeout)
-        text = "".join(e["text"] for e in self.observed[start:] if e["type"] == "text_delta")
-        assert text == ACK, text
+        text = []
+        for event in self.observed[start:]:
+            if event["type"] == "retry_rollback":
+                text.clear()
+            elif event["type"] == "text_delta":
+                text.append(event["text"])
+        assert "".join(text) == ACK, text
 
     def close(self):
         self.socket.shutdown(socket.SHUT_RDWR)
@@ -157,22 +169,29 @@ required = {str(action != 'optional').lower()}
                 client.send("message", 2, content="warm the preserved session")
                 client.done(2)
                 assert len(requests) == 1 and requests[0][:2] == ("proxy", MODEL), requests
-                stop_endpoint(proxy)
-                proxy = None
-                if mode == "auto":
-                    # Let the routing snapshot's successful probe expire so
-                    # this case exercises admission before provider startup.
-                    time.sleep(5.2)
-                with socket.socket() as check:
-                    assert check.connect_ex(("127.0.0.1", port)) != 0
+                if action == "midstream":
+                    proxy.cut_next_response = True
+                else:
+                    stop_endpoint(proxy)
+                    proxy = None
+                    if mode == "auto":
+                        # Let the routing snapshot's successful probe expire so
+                        # this case exercises admission before provider startup.
+                        time.sleep(5.2)
+                    with socket.socket() as check:
+                        assert check.connect_ex(("127.0.0.1", port)) != 0
                 start = len(client.observed)
                 client.send("message", 3, content="continue this turn after egress returns")
+                requests_while_down = 2 if action == "midstream" else 1
                 if action != "optional":
                     client.until(lambda event: event["type"] == "connection_phase" and event["phase"] == WAIT)
+                    if action == "midstream":
+                        proxy = None  # The response handler stopped the listener.
+                        assert any(e["type"] == "retry_rollback" for e in client.observed[start:])
                     if action in ("auto", "manual"):
                         # Stay down past the legacy 1s + 2s + 4s budget.
                         time.sleep(8)
-                    assert len(requests) == 1, requests
+                    assert len(requests) == requests_while_down, requests
                     assert not (root / "data/routing-health.json").exists(), "outage penalized account health"
                     proxy = start_endpoint(port, "proxy", requests)
                     if action == "manual":
@@ -181,7 +200,7 @@ required = {str(action != 'optional').lower()}
                 client.done(3, start, 3 if action == "manual" else 20)
                 waits = [e for e in client.observed[start:] if e.get("phase") == WAIT]
                 assert len(waits) == int(action != "optional"), waits
-                assert len(requests) == 2, requests
+                assert len(requests) == requests_while_down + 1, requests
                 assert requests[-1][:2] == ("direct" if action == "optional" else "proxy", MODEL), requests
                 assert not (root / "data/routing-health.json").exists(), "outage penalized account health"
                 print(f"PASS {label}: {requests}", flush=True)
@@ -201,6 +220,9 @@ if __name__ == "__main__":
     evidence = Path(sys.argv[2]).resolve()
     evidence.mkdir(mode=0o700)
     (evidence / "version.txt").write_bytes(subprocess.check_output([binary, "--no-update", "--version"]))
-    cases = [("off", "auto"), ("auto", "auto"), ("auto", "manual"), ("off", "optional")]
+    cases = [("off", "auto"), ("auto", "auto"), ("auto", "manual"), ("off", "optional"), ("off", "midstream")]
+    if len(sys.argv) > 3:
+        cases = [case for case in cases if "-".join(case) == sys.argv[3]]
+        assert cases, f"unknown case: {sys.argv[3]}"
     for mode, action in cases:
         prove(binary, evidence, mode, action)
