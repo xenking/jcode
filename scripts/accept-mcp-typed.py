@@ -458,6 +458,12 @@ def case_daemon_approval(binary, root):
             check(request["request_id"].startswith("ask-mcp-approval-"), f"prompt {index} is an MCP approval request")
             check(question.get("header") == "MCP approval" and f'"write-item"' in question["question"]
                   and f'"n":{index}' in question["question"], f"prompt {index} names the tool and arguments", question["question"])
+            approval = question.get("approval") or {}
+            check(approval.get("tool") == "write-item" and approval.get("server") == "fixture"
+                  and approval.get("arguments") == {"n": index}
+                  and approval.get("choices") == ["deny", "allow_once", "always_allow_tool", "always_allow_server"]
+                  and [o["label"] for o in question["options"]] == ["Deny", "Allow once", "Always allow this tool", "Always allow every tool on this server"],
+                  f"prompt {index} carries the call as a typed approval", approval)
             if index == 1:
                 client.send(type="background_tool", id=50)
                 moved = client.until(lambda e: e.get("type") == "background_tool_result" and e.get("id") == 50, "background result")
