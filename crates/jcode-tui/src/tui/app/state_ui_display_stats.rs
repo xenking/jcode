@@ -35,6 +35,7 @@ impl App {
                 source: crate::session::RenderedImageSource::UserInput,
                 anchor: anchor.clone(),
                 history_message_index: None,
+                session_image: None,
             })
             .collect();
         self.append_live_inline_images(previews);

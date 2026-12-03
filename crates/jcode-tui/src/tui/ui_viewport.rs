@@ -4,10 +4,6 @@ pub(crate) use copy_badge_layout::{
     copy_badge_reserved_width, pick_copy_badge_line, reserve_copy_badge_margins,
 };
 
-#[path = "ui_viewport_pinned_band.rs"]
-mod pinned_band;
-pub(crate) use pinned_band::pinned_todo_band_lines;
-
 use super::*;
 #[path = "ui_viewport_todo_margins.rs"]
 mod todo_margins;

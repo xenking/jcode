@@ -1,4 +1,5 @@
 use super::*;
+use std::process::Command;
 
 pub(super) fn git_command_repo_dir(app: &App) -> Result<PathBuf, String> {
     if let Some(path) = active_working_dir(app) {

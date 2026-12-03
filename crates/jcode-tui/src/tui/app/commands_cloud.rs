@@ -15,10 +15,6 @@
 //! at dispatch. A changed active session also cancels it. Canceled host-only
 //! preparation does not prevent continued work in the original session.
 
-#[path = "commands_cloud_failure_details.rs"]
-mod failure_details;
-use failure_details::{cloud_failure_details, cloud_failure_reason};
-
 use super::{App, CloudHandoff, DisplayMessage};
 #[path = "commands_cloud_completion.rs"]
 mod completion;
