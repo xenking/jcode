@@ -234,7 +234,10 @@ fn an_enterprise_seat_reports_its_monthly_cap_with_an_estimated_reset() {
     let reset = chrono::DateTime::parse_from_rfc3339(credits.resets_at.as_deref().unwrap())
         .expect("rfc3339 reset");
     assert_eq!(reset.day(), 1);
-    assert!(reset > chrono::Utc::now(), "the next boundary, not a past one");
+    assert!(
+        reset > chrono::Utc::now(),
+        "the next boundary, not a past one"
+    );
 }
 
 #[test]

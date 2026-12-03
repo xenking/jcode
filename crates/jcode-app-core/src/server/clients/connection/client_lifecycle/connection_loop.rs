@@ -855,15 +855,14 @@ impl ClientConnection {
                         )
                     }
                     Request::InterruptQueuedPrompts { id, ids } => {
-                        let result = self
-                            .session_control
-                            .interrupt_user_prompts(&ids)
-                            .map(|(pending, delivered)| {
+                        let result = self.session_control.interrupt_user_prompts(&ids).map(
+                            |(pending, delivered)| {
                                 interrupt = pending;
                                 if !delivered.is_empty() {
                                     already_delivered = Some((delivered, String::new()));
                                 }
-                            });
+                            },
+                        );
                         (id, result)
                     }
                     Request::GetQueuedPrompts { id } => {

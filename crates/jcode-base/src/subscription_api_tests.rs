@@ -46,7 +46,10 @@ fn subscription_me_parses_expected_shape() {
     assert!(!me.capabilities.voice_transcription);
     assert!(!me.capabilities.remote_compile);
     assert!(me.has_active_paid_plan());
-    assert_eq!(me.manage_url.as_deref(), Some("https://gateway.example/device"));
+    assert_eq!(
+        me.manage_url.as_deref(),
+        Some("https://gateway.example/device")
+    );
 }
 
 #[test]

@@ -364,7 +364,7 @@ impl App {
 mod tests {
     use super::*;
 
-/// This fork has no hosted model service.
+    /// This fork has no hosted model service.
 
     fn todo(
         status: &str,
@@ -433,7 +433,6 @@ mod tests {
         assert!(RATE_LIMIT_NUDGE_LINE.starts_with("Avoid provider rate limits"));
         assert!(RATE_LIMIT_NUDGE_LINE.contains("/hosted"));
     }
-
 
     #[test]
     fn elapsed_formatting_covers_minute_and_hour_shapes() {

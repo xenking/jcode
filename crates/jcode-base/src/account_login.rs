@@ -400,9 +400,9 @@ pub async fn current_account(
     };
     let base = subscription_api::configured_api_base().ok_or(AccountLoginError::NotConfigured)?;
     subscription_api::fetch_subscription_me_with(client, &base, &api_key)
-    .await
-    .map(Some)
-    .map_err(Into::into)
+        .await
+        .map(Some)
+        .map_err(Into::into)
 }
 
 #[cfg(test)]

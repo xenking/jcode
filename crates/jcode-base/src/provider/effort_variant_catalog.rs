@@ -15,13 +15,19 @@ static LATEST: LazyLock<RwLock<EffortVariantIndex>> =
 /// Collapse level-suffixed siblings of any provider into one row and remember
 /// the concrete ids behind them. Ids with no level pair pass through.
 pub(super) fn group_and_publish(routes: Vec<ModelRoute>) -> Vec<ModelRoute> {
-    *LATEST.write().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+    *LATEST
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
         EffortVariantIndex::from_routes(&routes);
     group_effort_variant_routes(routes)
 }
 
 fn with_index<T>(read: impl FnOnce(&EffortVariantIndex) -> T) -> T {
-    read(&LATEST.read().unwrap_or_else(|poisoned| poisoned.into_inner()))
+    read(
+        &LATEST
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+    )
 }
 
 /// The concrete id to select for a picked row, which may carry a provider

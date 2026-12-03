@@ -27,7 +27,9 @@ pub const CLOUD_SERVES_NO_MODELS: &str =
 
 /// Signed out: how to get an account from a shell.
 pub fn cloud_account_required_message() -> String {
-    format!("{CLOUD_ACCOUNT_REQUIRED} Run `jcode account login` to sign in or create one against your configured JCODE_API_BASE.")
+    format!(
+        "{CLOUD_ACCOUNT_REQUIRED} Run `jcode account login` to sign in or create one against your configured JCODE_API_BASE."
+    )
 }
 
 /// The saved account key was rejected.

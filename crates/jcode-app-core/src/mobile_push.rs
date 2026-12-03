@@ -4,9 +4,7 @@
 //! `{base}/push/send` with the account API key; the API Worker fans out to
 //! APNs. Sends never block or fail a turn.
 
-use crate::subscription_catalog::{
-    JCODE_API_BASE_ENV, JCODE_API_KEY_ENV, JCODE_ENV_FILE,
-};
+use crate::subscription_catalog::{JCODE_API_BASE_ENV, JCODE_API_KEY_ENV, JCODE_ENV_FILE};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
