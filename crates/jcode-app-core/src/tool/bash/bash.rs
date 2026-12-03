@@ -1561,7 +1561,7 @@ impl BashTool {
         #[cfg(unix)]
         let info = {
             let session_environment = crate::session_env::session_env(&ctx.session_id);
-            #[cfg(test)]
+            #[cfg(all(test, not(windows)))]
             tests::wait_for_session_env_launch_gate(&ctx.session_id).await;
             let info = manager.reserve_task_info();
             let started_at = Utc::now().to_rfc3339();
