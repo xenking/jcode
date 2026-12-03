@@ -2,7 +2,7 @@
 //! shares them without depending on the daemon protocol.
 
 pub use jcode_session_types::routing::{
-    ROUTING_CAPABILITY, RoutingAccountView, RoutingApiKeyView, RoutingBudgetView, RoutingGateChoice,
-    RoutingGateLimit, RoutingGateOption, RoutingGateTarget, RoutingGateWait, RoutingIntentAction,
-    RoutingKeyView, RoutingView, RoutingWindowView,
+    ROUTING_CAPABILITY, RoutingAccountView, RoutingApiKeyView, RoutingBudgetView,
+    RoutingGateChoice, RoutingGateLimit, RoutingGateOption, RoutingGateTarget, RoutingGateWait,
+    RoutingIntentAction, RoutingKeyView, RoutingView, RoutingWindowView,
 };
