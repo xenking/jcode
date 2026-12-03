@@ -57,6 +57,18 @@ pub const PAYLOAD_IMAGE_CHAR_BUDGET: usize = 12 * 1024 * 1024;
 /// We charge a flat, slightly conservative per-image token budget instead.
 pub const IMAGE_TOKEN_COST: usize = 1_600;
 
+/// Approximate input cost charged for one OpenAI Responses web-search call.
+///
+/// The stored item is only the call metadata; the provider fetches pages
+/// server-side and replays their content into the next request without writing
+/// it to the transcript. Measured on consecutive request deltas, each new
+/// `web_search_call` raises the provider prompt by about 4.1k tokens (median
+/// over 446 pairs with one new call; 8.4k for two, 13.6k for three). The
+/// transcript-only estimate explained almost none of it. Charge a flat
+/// per-call budget so the breakdown names the cost instead of leaving it in
+/// the provider-vs-estimate residual.
+pub const WEB_SEARCH_CALL_TOKEN_COST: usize = 4_000;
+
 /// Dense PNG archive pages are much larger than ordinary screenshots. Use the
 /// PNG header to avoid treating a 1932x1920 page as a 1600-token image. This is
 /// still an estimate: providers may resize or price images differently.
@@ -388,6 +400,23 @@ pub fn content_token_estimate(family: TokenFamily, content: &[ContentBlock]) -> 
     content_estimator(family, content).tokens()
 }
 
+/// Classified tokens for one conversation block.
+///
+/// The classification rule is [`jcode_message_types::conversation_part`]; this
+/// function only pairs it with the charge for the same block. A breakdown total
+/// built by summing these per-block charges equals the sum of its parts exactly.
+pub fn conversation_block_tokens(
+    family: TokenFamily,
+    role: Role,
+    block: &ContentBlock,
+    injected_reminder: bool,
+) -> (jcode_message_types::ConversationPart, usize) {
+    (
+        jcode_message_types::conversation_part(role, block, injected_reminder),
+        content_token_estimate(family, std::slice::from_ref(block)),
+    )
+}
+
 /// The estimator after feeding `content`, for callers that also want the bytes.
 pub fn content_estimator(family: TokenFamily, content: &[ContentBlock]) -> Estimator {
     let mut estimator = Estimator::new(family);
@@ -398,9 +427,13 @@ pub fn content_estimator(family: TokenFamily, content: &[ContentBlock]) -> Estim
                 estimator.text_block().text(text);
             }
             ContentBlock::Text { .. } => {}
-            ContentBlock::Reasoning { text } | ContentBlock::ReasoningTrace { text } => {
+            // Replayed reasoning is billed as input. A reasoning *trace* is
+            // stored for display only and never replayed (see the block docs),
+            // so it carries no provider cost.
+            ContentBlock::Reasoning { text } => {
                 estimator.reasoning(text);
             }
+            ContentBlock::ReasoningTrace { .. } => {}
             ContentBlock::AnthropicThinking {
                 thinking,
                 signature,
@@ -445,10 +478,23 @@ pub fn content_estimator(family: TokenFamily, content: &[ContentBlock]) -> Estim
             ContentBlock::ToolReference { tool_name, .. } => {
                 estimator.text(tool_name);
             }
-            // Search results are billed as input tokens on replay; the raw JSON
-            // (mostly encrypted page content) is a reasonable size proxy.
-            ContentBlock::ProviderNative { item, .. } => {
-                estimator.native_json(item.to_string().len());
+            ContentBlock::ProviderNative { provider, item } => {
+                if family == TokenFamily::OpenAi
+                    && jcode_message_types::provider_native::is_openai_web_search_call(
+                        provider, item,
+                    )
+                {
+                    // The item is only the call record. OpenAI replays the
+                    // fetched pages into the next request without storing
+                    // them, so charge the measured per-call cost. Another
+                    // provider receives a short text summary of the call.
+                    estimator.fixed_tokens(WEB_SEARCH_CALL_TOKEN_COST);
+                } else {
+                    // Search results are billed as input tokens on replay; the
+                    // raw JSON (mostly encrypted page content) is a reasonable
+                    // size proxy.
+                    estimator.native_json(item.to_string().len());
+                }
             }
             ContentBlock::Unknown => {}
         }

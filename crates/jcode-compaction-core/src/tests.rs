@@ -821,3 +821,173 @@ fn emergency_summary_distinguishes_provider_rejection_below_local_budget() {
     let above = build_emergency_summary_text(None, 12, 210_000, 200_000, &[]);
     assert!(above.contains("~210k tokens which exceeded the 200k limit."));
 }
+
+fn block_message(role: Role, block: ContentBlock) -> Message {
+    Message {
+        role,
+        content: vec![block].into(),
+        timestamp: None,
+        tool_duration_ms: None,
+    }
+}
+
+fn text_block(text: &str) -> ContentBlock {
+    ContentBlock::Text {
+        text: text.to_string(),
+        cache_control: None,
+    }
+}
+
+/// One fixture per conversation class: the split must name each class and
+/// charge it, and the parts must add up to the classified total.
+#[test]
+fn conversation_parts_cover_every_block_class() {
+    use jcode_message_types::ConversationPart;
+    let family = TokenFamily::Anthropic;
+    let cases = [
+        (
+            Role::User,
+            text_block("please fix the build"),
+            false,
+            ConversationPart::UserMessages,
+        ),
+        (
+            Role::User,
+            text_block("<system-reminder>\n<todo>one</todo>\n</system-reminder>"),
+            true,
+            ConversationPart::Reminders,
+        ),
+        (
+            Role::Assistant,
+            text_block("the build is fixed"),
+            false,
+            ConversationPart::AssistantText,
+        ),
+        (
+            Role::Assistant,
+            ContentBlock::ToolUse {
+                id: "call_1".into(),
+                name: "bash".into(),
+                input: serde_json::json!({"command": "cargo check"}),
+                thought_signature: None,
+            },
+            false,
+            ConversationPart::ToolCalls,
+        ),
+        (
+            Role::User,
+            ContentBlock::ToolResult {
+                tool_use_id: "call_1".into(),
+                content: "Finished dev profile in 3.2s".into(),
+                is_error: None,
+            },
+            false,
+            ConversationPart::ToolResults,
+        ),
+        (
+            Role::Assistant,
+            ContentBlock::AnthropicThinking {
+                thinking: "The failing test names a missing field.".into(),
+                signature: "sig".into(),
+            },
+            false,
+            ConversationPart::Reasoning,
+        ),
+        (
+            Role::Assistant,
+            ContentBlock::OpenAIReasoning {
+                id: "rs_1".into(),
+                summary: vec!["Checked the failing test.".into()],
+                encrypted_content: Some("opaque-reasoning-state".into()),
+                status: Some("completed".into()),
+            },
+            false,
+            ConversationPart::Reasoning,
+        ),
+        (
+            Role::User,
+            ContentBlock::Image {
+                media_type: "image/png".into(),
+                data: "aGVsbG8=".into(),
+            },
+            false,
+            ConversationPart::Images,
+        ),
+        (
+            Role::Assistant,
+            ContentBlock::ProviderNative {
+                provider: "openai".into(),
+                item: serde_json::json!({
+                    "type": "web_search_call",
+                    "id": "ws_1",
+                    "status": "completed",
+                    "action": {"query": "rustfmt edition 2024"},
+                }),
+            },
+            false,
+            ConversationPart::ProviderNative,
+        ),
+    ];
+    let mut totals = [0usize; ConversationPart::ALL.len()];
+    for (role, block, reminder, expected) in cases {
+        let (part, cost) = conversation_block_tokens(family, role, &block, reminder);
+        assert_eq!(part, expected);
+        assert!(cost > 0, "{expected:?} must carry a non-zero charge");
+        totals[expected.index()] += cost;
+    }
+    assert!(
+        totals.iter().all(|tokens| *tokens > 0),
+        "every class is represented in the fixture"
+    );
+    assert!(totals.iter().sum::<usize>() > 0);
+}
+
+/// A reasoning trace is stored for display and never replayed; charging it
+/// would overstate the next request. Replayed reasoning is billed as input.
+#[test]
+fn reasoning_trace_is_free_but_replayed_reasoning_is_charged() {
+    let trace = block_message(
+        Role::Assistant,
+        ContentBlock::ReasoningTrace {
+            text: "long hidden deliberation".repeat(100),
+        },
+    );
+    assert_eq!(message_token_estimate(TokenFamily::Anthropic, &trace), 0);
+    let replayed = block_message(
+        Role::Assistant,
+        ContentBlock::Reasoning {
+            text: "long hidden deliberation".repeat(100),
+        },
+    );
+    assert!(message_token_estimate(TokenFamily::Anthropic, &replayed) > 0);
+}
+
+/// OpenAI server-side web search replays fetched pages that never enter the
+/// transcript. One call costs the measured flat budget; other native items
+/// keep their byte proxy.
+#[test]
+fn openai_web_search_call_carries_its_measured_context_cost() {
+    let search = block_message(
+        Role::Assistant,
+        ContentBlock::ProviderNative {
+            provider: "openai".into(),
+            item: serde_json::json!({"type": "web_search_call", "id": "ws_1", "status": "completed"}),
+        },
+    );
+    assert!(
+        message_token_estimate(TokenFamily::OpenAi, &search) >= WEB_SEARCH_CALL_TOKEN_COST,
+        "a search call includes the replayed page content"
+    );
+    assert!(
+        message_token_estimate(TokenFamily::Anthropic, &search) < 200,
+        "after a switch to another provider only a summary of the call is sent"
+    );
+    let other = block_message(
+        Role::Assistant,
+        ContentBlock::ProviderNative {
+            provider: "anthropic".into(),
+            item: serde_json::json!({"type": "server_tool_use", "id": "srvtoolu_1"}),
+        },
+    );
+    assert!(message_token_estimate(TokenFamily::OpenAi, &other) < WEB_SEARCH_CALL_TOKEN_COST);
+}

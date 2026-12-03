@@ -56,10 +56,12 @@ pub use jcode_session_types::routing::{
     RoutingGateChoice, RoutingGateLimit, RoutingGateOption, RoutingGateTarget, RoutingGateWait,
     RoutingIntentAction, RoutingKeyView, RoutingView, RoutingWindowView,
 };
+pub use jcode_message_types::ConversationPart;
 pub use jcode_session_types::{
     AskAnswer, AskOption, AskQuestion, AskResponse, CONTEXT_BREAKDOWN_CAPABILITY,
     ContextActionForecast, ContextActionMeasurement, ContextActionSavings, ContextActionStatus,
-    ContextBreakdown, ContextBreakdownCategory, ContextBreakdownKind, ContextMeter,
+    ContextBreakdown, ContextBreakdownCategory, ContextBreakdownKind,
+    ContextConversationBreakdown, ContextConversationPart, ContextConversationTool, ContextMeter,
     ContextMeterState, ContextOccupancySource, SHAKE_TOOLS_CAPABILITY, SessionCatalogActivity,
     SessionCatalogContext, SessionOrigin, ShakeToolsAction, ShakeToolsResult, ShakeToolsStats,
 };
