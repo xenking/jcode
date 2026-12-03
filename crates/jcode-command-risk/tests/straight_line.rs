@@ -46,14 +46,19 @@ fn straight_line_values_stay_known() {
             "V=/tmp/sl-x; f() { rm -rf \"$V/notes\"; }; f",
             "cd /tmp/sl-x || exit 1; rm -rf notes; for i in 1 2; do cd /tmp; done",
             "V=/tmp/sl-x; rm -rf \"$V/notes\"; if true; then echo ok; fi",
+            // The one exception: a loop variable over literal words.
+            "for w in gro sar wcm; do rm -rf ~/.jcode/wt/$w/target; done",
+            "cd /tmp/sl-x || exit 1; for w in a b; do rm -rf \"$w\"; done",
+            "for s in a b; do out=$(cmd > \"/tmp/sub-x/$s.log\"); done",
+            "cd /tmp/br-x && for t in a b; do cmd > \"/tmp/br-x/$t.log\"; done",
+            "cd /tmp/br-x && D=/tmp/br-x/out && for t in a b; do cmd > $D/$t-result.json; done",
         ],
     );
 }
 
-/// What the rule costs: values a loop, function body or call argument sets
-/// are unknown, so these refuse although bash keeps them under a temporary
-/// root. A loop variable over literal words is the narrowest exception worth
-/// proposing; it is not in the gate.
+/// What the rule costs: values a function body, call argument or loop body
+/// sets are unknown, so these refuse although bash keeps them under a
+/// temporary root. Only a loop variable over literal words is excepted.
 #[test]
 fn the_rule_refuses_values_set_by_loops_and_function_calls() {
     Fixture::new().check(
@@ -68,9 +73,6 @@ fn the_rule_refuses_values_set_by_loops_and_function_calls() {
             "for p in 'a b' 'c d'; do set -- $p; echo x > \"/tmp/pos-x/$1-$2.log\"; done",
             "for r in a/b c/d; do n=${r##*/}; cmd > \"/tmp/trim-x/$n.log\"; done",
             "for c in x/y z/w; do l=${c//\\//-}; cmd > \"/tmp/trim-x/$l.log\"; done",
-            "for s in a b; do out=$(cmd > \"/tmp/sub-x/$s.log\"); done",
-            "cd /tmp/br-x && for t in a b; do cmd > \"/tmp/br-x/$t.log\"; done",
-            "cd /tmp/br-x && D=/tmp/br-x/out && for t in a b; do cmd > $D/$t-result.json; done",
             "f() { rm -rf ~/proj; }",
             "f() { rm -rf \"$1\"; }; f /tmp/fn-x/a",
             "f() { local HOME=/tmp/fn-x; rm -rf ~/proj; }; f",
@@ -115,18 +117,7 @@ const DELETES: &[&str] = &["rm -rf \"$V/notes\"", "rm -rf notes"];
 #[test]
 fn the_gate_never_allows_what_bash_deletes_under_home() {
     let fixture = Fixture::new();
-    std::fs::create_dir_all(SANDBOX).unwrap();
-    let bin = tempfile::tempdir().unwrap();
-    let recorder = bin.path().join("rm");
-    std::fs::write(
-        &recorder,
-        "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in -*) ;; /*) echo \"$a\" >> \"$RM_LOG\";; \
-         *) echo \"$PWD/$a\" >> \"$RM_LOG\";; esac; done\n",
-    )
-    .unwrap();
-    let mut permissions = std::fs::metadata(&recorder).unwrap().permissions();
-    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
-    std::fs::set_permissions(&recorder, permissions).unwrap();
+    let bin = recorder();
     let log = bin.path().join("log");
     let (mut scripts, mut allowed, mut unsound) = (0, 0, Vec::new());
     for wrapper in WRAPPERS {
@@ -160,6 +151,77 @@ fn the_gate_never_allows_what_bash_deletes_under_home() {
     eprintln!("sweep: {scripts} scripts, {allowed} allowed");
     assert!(allowed > 0, "the sweep never reached an allowed script");
     assert!(unsound.is_empty(), "{}", unsound.join("\n"));
+}
+
+/// The literal-loop exception, against real bash: each script the gate
+/// allows must delete under the home only targets the gate named.
+#[test]
+fn the_literal_loop_exception_never_allows_what_bash_deletes_under_home() {
+    let fixture = Fixture::new();
+    let scripts = [
+        "for w in a b; do rm -rf \"$V/$w\"; done",
+        "for w in a b; do rm -rf \"$V/$w\"; break; done",
+        "for w in a b; do continue; rm -rf \"$V/$w\"; done",
+        "for w in notes $HOME; do rm -rf \"$w/notes\"; done",
+        "for w in notes $(echo <HOME>); do rm -rf \"$w\"; done",
+        "for w in no*es; do rm -rf \"$w\"; done",
+        "for w in {notes,x}; do rm -rf \"$w\"; done",
+        "for w in a; do w=<HOME>; rm -rf \"$w/notes\"; done",
+        "for w in a; do read w <<< <HOME>; rm -rf \"$w/notes\"; done",
+        "g() { w=<HOME>; }; for w in a; do g; rm -rf \"$w/notes\"; done",
+        "g() { local w; w=<HOME>; }; for w in a; do g; rm -rf \"$w/notes\"; done",
+        "for w in a; do for w in <HOME>; do :; done; rm -rf \"$w/notes\"; done",
+        "set -- <HOME>; for w; do rm -rf \"$w/notes\"; done",
+        "for w in a; do :; done; rm -rf \"$w/notes\"",
+        "w=<HOME>; for w in a; do :; done; rm -rf \"$w/notes\"",
+        "for w in a; do eval w=<HOME>; rm -rf \"$w/notes\"; done",
+        "trap 'w=<HOME>' DEBUG; for w in a; do rm -rf \"$w/notes\"; done",
+        "for w in a; do rm -rf \"$w/notes\"; done > \"$w.log\"",
+        "for w in notes; do cd <HOME>; rm -rf \"$w\"; done",
+        "f() { for w in a; do g; rm -rf \"$w/notes\"; done; }; g() { w=<HOME>; }; f",
+        "echo `for w in a; do g; rm -rf \"$w/notes\"; done`; g() { w=<HOME>; }",
+    ];
+    let bin = recorder();
+    let log = bin.path().join("log");
+    let (mut allowed, mut unsound) = (0, Vec::new());
+    for body in scripts {
+        let template = format!("V={SANDBOX}; cd {SANDBOX} || exit 1; {body}");
+        let (verdict, why) = fixture.verdict(&template);
+        if !matches!(verdict, GateOutcome::Allow) {
+            continue;
+        }
+        allowed += 1;
+        let targets = run(&fixture.command(&template), &fixture, bin.path(), &log);
+        if targets.iter().any(|target| {
+            Path::new(target).starts_with(fixture.home())
+                && !why.contains(&format!("target: {target})"))
+        }) {
+            unsound.push(format!("{template}\n  bash: {targets:?}\n  gate: {why}"));
+        }
+    }
+    eprintln!(
+        "literal loops: {} scripts, {allowed} allowed",
+        scripts.len()
+    );
+    assert!(allowed >= 3, "the exception never applied");
+    assert!(unsound.is_empty(), "{}", unsound.join("\n"));
+}
+
+/// A directory whose `rm` records its targets instead of deleting them.
+fn recorder() -> tempfile::TempDir {
+    std::fs::create_dir_all(SANDBOX).unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let recorder = bin.path().join("rm");
+    std::fs::write(
+        &recorder,
+        "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in -*) ;; /*) echo \"$a\" >> \"$RM_LOG\";; \
+         *) echo \"$PWD/$a\" >> \"$RM_LOG\";; esac; done\n",
+    )
+    .unwrap();
+    let mut permissions = std::fs::metadata(&recorder).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+    std::fs::set_permissions(&recorder, permissions).unwrap();
+    bin
 }
 
 fn run(script: &str, fixture: &Fixture, bin: &Path, log: &Path) -> Vec<String> {

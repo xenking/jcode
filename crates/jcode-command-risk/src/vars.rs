@@ -434,6 +434,13 @@ impl VarEnv {
         }
     }
 
+    /// Inside a literal loop's body its variable is one of the loop words.
+    pub(crate) fn bind_loop(&mut self, name: &str, words: &[String]) {
+        self.pinned.remove(name);
+        self.unchecked.remove(name);
+        self.values.insert(name.to_owned(), words.to_vec());
+    }
+
     /// Keep every variable unknown from here on.
     pub(crate) fn pin_all(&mut self) {
         self.pinned_all = true;

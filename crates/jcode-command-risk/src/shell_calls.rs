@@ -188,6 +188,8 @@ pub(super) fn stdin_scripts(
     let fresh = State {
         env: vars::VarEnv::runtime(ctx),
         directories: state.directories.clone(),
+        // A child shell may run functions exported from this command.
+        whole_command: false,
     };
     let mut fed = false;
     for token in segment

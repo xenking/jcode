@@ -51,7 +51,15 @@ pub(crate) struct Plan {
     /// Code the gate cannot read runs outside straight-line code, so it may
     /// assign any variable on any pass.
     pub(crate) unreadable: bool,
+    /// How many commands assign each variable, in any form and position.
+    assignments: BTreeMap<String, usize>,
+    /// `for NAME in <literal words>` loops by header segment: the name, the
+    /// words and the `done` segment. See [`Plan::literal_loop`].
+    loops: BTreeMap<usize, (String, Vec<String>, usize)>,
 }
+
+/// Above this many words a literal loop list is not followed.
+const MAX_LOOP_WORDS: usize = 16;
 
 enum Frame {
     Construct(usize),
@@ -67,6 +75,7 @@ impl Plan {
         };
         plan.find_bodies(segments);
         let mut stack: Vec<Frame> = Vec::new();
+        let mut loops = BTreeMap::new();
         let mut body_until = None;
         for (index, (raw, end)) in segments.iter().enumerate() {
             let words = command_words(raw);
@@ -83,6 +92,11 @@ impl Plan {
                 Some("if" | "for" | "while" | "until" | "case" | "select")
             ) {
                 stack.push(Frame::Construct(index));
+                if first == Some("for")
+                    && let Some((name, list)) = literal_loop_header(&words)
+                {
+                    loops.insert(index, (name, list));
+                }
             } else if first == Some("{") {
                 stack.push(Frame::Group);
             }
@@ -99,6 +113,12 @@ impl Plan {
                         .iter()
                         .rposition(|frame| matches!(frame, Frame::Construct(_)))
                     {
+                        if let Frame::Construct(start) = stack[position]
+                            && first == Some("done")
+                            && let Some((name, list)) = loops.remove(&start)
+                        {
+                            plan.loops.insert(start, (name, list, index));
+                        }
                         stack.truncate(position);
                     }
                 }
@@ -122,7 +142,22 @@ impl Plan {
                 }
             }
         }
+        // A loop variable is known in its own body only when the header is its
+        // one assignment and no code the gate cannot read may assign it.
+        if plan.unreadable || !plan.opaque.is_empty() || !plan.traps.is_empty() {
+            plan.loops.clear();
+        }
+        let assignments = std::mem::take(&mut plan.assignments);
+        plan.loops
+            .retain(|_, (name, _, _)| assignments.get(name.as_str()) == Some(&1));
         plan
+    }
+
+    /// The exception to the rule: between the header of `for NAME in
+    /// <literal words>` and its `done`, NAME is one of those words. Returns
+    /// the name, the words and the `done` segment for a header segment.
+    pub(crate) fn literal_loop(&self, header: usize) -> Option<&(String, Vec<String>, usize)> {
+        self.loops.get(&header)
     }
 
     /// Whether `segments[index]` is the `name` of a `name()` definition.
@@ -167,6 +202,9 @@ impl Plan {
 
     fn record(&mut self, index: usize, words: &[Token], nested: bool, outer: usize) {
         let effect = effects(words, &self.functions);
+        for name in effect.names.iter().chain(&effect.sticky) {
+            *self.assignments.entry(name.clone()).or_default() += 1;
+        }
         if effect.cd {
             self.cd_sites.push(index);
             if nested {
@@ -224,6 +262,32 @@ impl Plan {
     pub(crate) fn assigns(&self, name: &str) -> bool {
         self.sites.contains_key(name) || self.tainted.contains(name)
     }
+}
+
+/// `for NAME in w1 w2 ...` whose words expand to nothing but themselves.
+fn literal_loop_header(words: &[Token]) -> Option<(String, Vec<String>)> {
+    let at = words.iter().position(|word| word.text == "for")?;
+    let [name, keyword, list @ ..] = &words[at + 1..] else {
+        return None;
+    };
+    let literal = |word: &Token| {
+        !word.literal_dollar
+            && !word.text.is_empty()
+            && !word
+                .text
+                .contains(['$', '`', '*', '?', '[', ']', '{', '}', '~', '\\'])
+    };
+    (vars::is_identifier(&name.text)
+        && keyword.text == "in"
+        && !list.is_empty()
+        && list.len() <= MAX_LOOP_WORDS
+        && list.iter().all(literal))
+    .then(|| {
+        (
+            name.text.clone(),
+            list.iter().map(|word| word.text.clone()).collect(),
+        )
+    })
 }
 
 /// The last segment of a body opening at `start` with `{` or `(`.
