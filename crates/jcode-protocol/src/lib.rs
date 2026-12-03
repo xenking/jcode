@@ -52,7 +52,7 @@ pub use jcode_session_types::desktop_state::{
 };
 pub use jcode_session_types::{
     ASK_DECLINED_MESSAGE, ASK_MAX_OPTIONS, ASK_MAX_QUESTIONS, ASK_MIN_OPTIONS, ApprovalChoice,
-    AskAnswer, AskKind, AskOption, AskQuestion, AskRecord, AskResponse, ToolApproval,
+    AskAnswer, AskClosure, AskKind, AskOption, AskQuestion, AskRecord, AskResponse, ToolApproval,
     validate_ask_questions,
 };
 pub use notifications::{FeatureToggle, NotificationType};

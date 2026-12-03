@@ -1,0 +1,362 @@
+#!/usr/bin/env python3
+"""Two-client acceptance check for pending asks: a local Desktop-style client and a
+paired remote client attached to the same session on one isolated daemon.
+
+Only the model is fake (scripts/fake_openai_server.py). The daemon, its API bridge,
+the WebSocket gateway a remote target uses, pairing and the `ask` tool are real.
+Each scenario prints PASS or FAIL with the frames that decided it:
+
+1. remote-answers: both clients are shown the ask; the remote client answers, the
+   local one is told who answered (`ask_closed`), and the turn finishes.
+2. local-answers: the reverse. The remote client is told before it can answer.
+3. late-attach: a client that attaches while the ask is pending is shown it, its
+   attach snapshot lists it, and its answer closes the card on the other two.
+4. cancelled: cancelling the turn tells every client the question is gone.
+
+Usage: accept_ask_multi_client.py <built jcode binary>
+"""
+import base64
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+ROOT_DIR = Path(__file__).resolve().parent
+TIMEOUT = 20.0
+
+
+class Frames:
+    """Newline-delimited JSON frames over a byte transport."""
+
+    def __init__(self, name, send, recv):
+        self.name, self._send, self._recv = name, send, recv
+        self.buffer = bytearray()
+        self.seen = []
+        self.next_id = 0
+
+    def _frame(self, until):
+        while time.monotonic() < until:
+            if (end := self.buffer.find(b"\n")) >= 0:
+                line = bytes(self.buffer[:end])
+                del self.buffer[:end + 1]
+                if line.strip():
+                    frame = json.loads(line)
+                    self.seen.append(frame)
+                    return frame
+                continue
+            chunk = self._recv(until - time.monotonic())
+            if chunk is None:
+                return None
+            self.buffer.extend(chunk)
+        return None
+
+    def send(self, req, **fields):
+        self.next_id += 1
+        frame = {"v": 1, "id": self.next_id, "req": req, **fields}
+        self._send((json.dumps(frame) + "\n").encode())
+        return self.next_id
+
+    def request(self, req, expected=None, **fields):
+        request_id = self.send(req, **fields)
+        reply = self.wait(lambda f: f.get("reply_to") == request_id, f"reply to {req}")
+        if expected and reply.get("ev") != expected:
+            raise RuntimeError(f"{self.name} {req}: expected {expected}, got {reply}")
+        return reply
+
+    def wait(self, predicate, what, timeout=TIMEOUT):
+        for frame in self.seen:
+            if predicate(frame):
+                self.seen.remove(frame)
+                return frame
+        until = time.monotonic() + timeout
+        while (frame := self._frame(until)) is not None:
+            if predicate(frame):
+                self.seen.remove(frame)
+                return frame
+        raise TimeoutError(f"{self.name}: no {what} within {timeout}s")
+
+
+def unix_client(name, path):
+    peer = socket.socket(socket.AF_UNIX)
+    peer.connect(str(path))
+
+    def recv(timeout):
+        peer.settimeout(max(timeout, 0.01))
+        try:
+            data = peer.recv(65536)
+        except socket.timeout:
+            return None
+        if not data:
+            raise RuntimeError(f"{name}: connection closed")
+        return data
+
+    return Frames(name, peer.sendall, recv)
+
+
+def ws_client(name, port, token):
+    """Minimal RFC 6455 client: masked text frames out, text/ping/close in."""
+    peer = socket.create_connection(("127.0.0.1", port))
+    key = base64.b64encode(os.urandom(16)).decode()
+    peer.sendall((f"GET /harness/v1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\n"
+                  f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n"
+                  f"Authorization: Bearer {token}\r\n\r\n").encode())
+    head = b""
+    while b"\r\n\r\n" not in head:
+        head += peer.recv(1)
+    if b" 101 " not in head.split(b"\r\n", 1)[0]:
+        raise RuntimeError(f"{name}: gateway refused: {head!r}")
+    raw = bytearray()
+
+    def frame_out(opcode, payload):
+        mask = os.urandom(4)
+        header = bytearray([0x80 | opcode])
+        size = len(payload)
+        if size < 126:
+            header.append(0x80 | size)
+        elif size < 65536:
+            header += bytes([0x80 | 126]) + size.to_bytes(2, "big")
+        else:
+            header += bytes([0x80 | 127]) + size.to_bytes(8, "big")
+        peer.sendall(bytes(header) + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
+
+    def need(count, until):
+        while len(raw) < count:
+            peer.settimeout(max(until - time.monotonic(), 0.01))
+            try:
+                data = peer.recv(65536)
+            except socket.timeout:
+                return False
+            if not data:
+                raise RuntimeError(f"{name}: gateway closed")
+            raw.extend(data)
+        return True
+
+    def recv(timeout):
+        until = time.monotonic() + timeout
+        while True:
+            if not need(2, until):
+                return None
+            opcode, size, offset = raw[0] & 0x0F, raw[1] & 0x7F, 2
+            if size == 126:
+                if not need(4, until):
+                    return None
+                size, offset = int.from_bytes(raw[2:4], "big"), 4
+            elif size == 127:
+                if not need(10, until):
+                    return None
+                size, offset = int.from_bytes(raw[2:10], "big"), 10
+            if not need(offset + size, until):
+                return None
+            payload = bytes(raw[offset:offset + size])
+            del raw[:offset + size]
+            if opcode == 0x9:
+                frame_out(0xA, payload)
+            elif opcode == 0x8:
+                raise RuntimeError(f"{name}: gateway closed the WebSocket")
+            elif opcode in (0x1, 0x0):
+                return payload + b"\n"
+
+    return Frames(name, lambda data: frame_out(0x1, data.rstrip(b"\n")), recv)
+
+
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def wait_for(predicate, what, process=None):
+    deadline = time.monotonic() + TIMEOUT
+    while not predicate():
+        if process is not None and process.poll() is not None:
+            raise RuntimeError(f"{what}: process exited with {process.returncode}")
+        if time.monotonic() > deadline:
+            raise TimeoutError(what)
+        time.sleep(0.05)
+
+
+def hello(client, name):
+    client.request("hello", "hello_ok", min_version=1, max_version=1, client=name,
+                   supports_user_response=True)
+
+
+def is_ask(frame):
+    return frame.get("ev") == "ask_request"
+
+
+def closed(request_id):
+    return lambda frame: frame.get("ev") == "ask_closed" and frame.get("request_id") == request_id
+
+
+def answer(label):
+    return {"answers": [{"selected": [label]}]}
+
+
+def run(binary):
+    results = []
+    root = Path(tempfile.mkdtemp(prefix="jc-ask-", dir="/tmp"))
+    home, run_dir = root / "home", root / "run"
+    for directory in (home, run_dir, root / "os-home", root / "tmp"):
+        directory.mkdir(mode=0o700)
+    gateway_port = free_port()
+    (home / "config.toml").write_text(
+        "[gateway]\nenabled = true\nharness_enabled = true\n"
+        f"bind_addr = \"127.0.0.1\"\nport = {gateway_port}\n")
+    port_file = root / "fake.port"
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(root / "os-home"),
+        "TMPDIR": str(root / "tmp"), "JCODE_HOME": str(home), "JCODE_RUNTIME_DIR": str(run_dir),
+        "JCODE_TEST_SESSION": "1", "JCODE_NO_TELEMETRY": "1", "JCODE_NON_INTERACTIVE": "1",
+        # A private-socket daemon binds the gateway only when asked explicitly.
+        "JCODE_GATEWAY_ENABLED": "1",
+        "JCODE_PROVIDER": "openai-compatible", "JCODE_MODEL": "fake-model",
+        "JCODE_OPENAI_COMPAT_DEFAULT_MODEL": "fake-model", "OPENAI_COMPAT_API_KEY": "fixture-only",
+    }
+    processes = []
+
+    def spawn(command, log, extra=None):
+        process = subprocess.Popen(command, cwd=root, env={**env, **(extra or {})},
+                                   stdin=subprocess.DEVNULL, stdout=open(root / log, "wb"),
+                                   stderr=subprocess.STDOUT, start_new_session=True)
+        processes.append(process)
+        return process
+
+    try:
+        fake = spawn([sys.executable, str(ROOT_DIR / "fake_openai_server.py"), "0"], "fake.log",
+                     {"FAKE_PORT_FILE": str(port_file), "FAKE_LOG": str(root / "provider.jsonl")})
+        wait_for(lambda: port_file.exists() and port_file.read_text().strip(), "fake provider", fake)
+        env["JCODE_OPENAI_COMPAT_API_BASE"] = f"http://127.0.0.1:{port_file.read_text().strip()}/v1"
+        base = [str(binary), "--no-update", "--no-selfdev", "--socket", str(run_dir / "d.sock")]
+        daemon = spawn([*base, "serve"], "daemon.log")
+        wait_for(lambda: (run_dir / "d.sock").is_socket(), "daemon socket", daemon)
+        bridge = spawn([*base, "api-bridge", "--api-socket", str(run_dir / "a.sock")], "bridge.log")
+        wait_for(lambda: (run_dir / "a.sock").is_socket(), "bridge socket", bridge)
+
+        def gateway_up():
+            try:
+                with socket.create_connection(("127.0.0.1", gateway_port), timeout=0.2):
+                    return True
+            except OSError:
+                return False
+
+        wait_for(gateway_up, "gateway listener", daemon)
+
+        def paired(device):
+            invite = subprocess.run([*base, "pair", "--harness"], env=env, cwd=root,
+                                    capture_output=True, text=True, timeout=TIMEOUT)
+            code = next((word.strip("`\"',.") for word in (invite.stdout + invite.stderr).split()
+                         if len(word.strip("`\"',.")) == 32 and all(c in "0123456789abcdef" for c in word.strip("`\"',."))), None)
+            if code is None:
+                raise RuntimeError(f"no harness pairing code in: {invite.stdout} {invite.stderr}")
+            body = json.dumps({"code": code, "device_id": device, "device_name": device,
+                               "scope": "harness"}).encode()
+            reply = urllib.request.urlopen(urllib.request.Request(
+                f"http://127.0.0.1:{gateway_port}/pair", data=body,
+                headers={"Content-Type": "application/json"}), timeout=TIMEOUT)
+            token = json.loads(reply.read())["token"]
+            client = ws_client(device, gateway_port, token)
+            hello(client, "jcode-desktop-paired/acceptance")
+            return client
+
+        local = unix_client("local", run_dir / "a.sock")
+        hello(local, "jcode-desktop-panel/acceptance")
+        created = local.request("create_session", "attached", working_dir=str(root))
+        session = created["session"]["session_id"]
+        local.request("attach_session", "attached", session_id=session)
+        remote = paired("laptop-a")
+        remote.request("attach_session", "attached", session_id=session)
+
+        def ask_both(tag):
+            local.send("send_message", session_id=session, content=f"[e2e:ask-user] {tag}")
+            on_local = local.wait(is_ask, "ask_request")
+            on_remote = remote.wait(is_ask, "ask_request")
+            if on_local["request_id"] != on_remote["request_id"]:
+                raise RuntimeError(f"different asks: {on_local} vs {on_remote}")
+            return on_local["request_id"]
+
+        def check(name, step):
+            try:
+                detail = step()
+                results.append((name, "PASS", detail))
+            except Exception as error:  # noqa: BLE001 - report every scenario
+                results.append((name, "FAIL", f"{type(error).__name__}: {error}"))
+
+        def turn_done(client):
+            client.wait(lambda f: f.get("ev") in ("turn_done", "done"), "turn end")
+
+        def remote_answers():
+            request_id = ask_both("one")
+            remote.request("ask_response", session_id=session, request_id=request_id,
+                           response=answer("Beta"))
+            notice = local.wait(closed(request_id), "ask_closed on local")
+            turn_done(local)
+            return f"local got {notice['closure']}"
+
+        def local_answers():
+            request_id = ask_both("two")
+            local.request("ask_response", session_id=session, request_id=request_id,
+                          response=answer("Alpha"))
+            try:
+                notice = remote.wait(closed(request_id), "ask_closed on remote", timeout=5)
+            except TimeoutError:
+                notice = None
+            # What the owner saw: the card left on the other client still takes a
+            # click, and the daemon rejects it.
+            stale = remote.request("ask_response", session_id=session, request_id=request_id,
+                                   response=answer("Beta"))
+            turn_done(local)
+            evidence = f"late remote answer -> {stale.get('ev')}: {stale.get('message', '')}"
+            if notice is None:
+                raise RuntimeError(f"remote was never told the ask closed; {evidence}")
+            return f"remote got {notice['closure']} before it could answer; {evidence}"
+
+        def late_attach():
+            request_id = ask_both("three")
+            late = paired("laptop-b")
+            attached = late.request("attach_session", "attached", session_id=session)
+            snapshot = attached.get("pending_ask_ids")
+            shown = late.wait(lambda f: is_ask(f) and f["request_id"] == request_id, "replayed ask")
+            late.request("ask_response", session_id=session, request_id=request_id,
+                         response=answer("Beta"))
+            on_local = local.wait(closed(request_id), "ask_closed on local")
+            on_remote = remote.wait(closed(request_id), "ask_closed on remote")
+            turn_done(local)
+            if snapshot is not None and request_id not in snapshot:
+                raise RuntimeError(f"attach snapshot {snapshot} lacks {request_id}")
+            return (f"late client shown {shown['request_id']}, snapshot {snapshot}; "
+                    f"local {on_local['closure']}; remote {on_remote['closure']}")
+
+        def cancelled():
+            request_id = ask_both("four")
+            local.request("cancel", session_id=session)
+            on_local = local.wait(closed(request_id), "ask_closed on local")
+            on_remote = remote.wait(closed(request_id), "ask_closed on remote")
+            return f"local {on_local['closure']}; remote {on_remote['closure']}"
+
+        check("remote-answers", remote_answers)
+        check("local-answers", local_answers)
+        check("late-attach", late_attach)
+        check("cancelled", cancelled)
+    finally:
+        for process in reversed(processes):
+            if process.poll() is None:
+                try:
+                    os.killpg(process.pid, 15)
+                    process.wait(timeout=5)
+                except (ProcessLookupError, subprocess.TimeoutExpired):
+                    os.killpg(process.pid, 9)
+    print(f"binary: {binary}\nrun dir (logs kept): {root}")
+    for name, status, detail in results:
+        print(f"{status:4} {name}: {detail}")
+    return 0 if results and all(status == "PASS" for _, status, _ in results) else 1
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    sys.exit(run(Path(sys.argv[1]).resolve(strict=True)))

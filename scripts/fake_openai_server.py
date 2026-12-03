@@ -127,6 +127,16 @@ class H(BaseHTTPRequestHandler):
                     "intent": "Prove a real tool side effect in the isolated workspace",
                     "file_path": "verify-tool.txt", "content": "verification tool side effect\n",
                 })}}]
+        elif "[e2e:ask-user]" in prompt and not has_tool_result:
+            # Block the turn on a real `ask`, for multi-client ask lifecycle checks.
+            tool_calls = [{"id": f"call_ask_user_{len(msgs)}", "type": "function", "function": {
+                "name": "ask", "arguments": json.dumps({
+                    "intent": "Ask the owner which option to take",
+                    "questions": [{"question": "Which option should the e2e take?",
+                                   "options": [{"label": "Alpha"}, {"label": "Beta"}]}],
+                })}}]
+        elif "[e2e:ask-user]" in prompt and has_tool_result:
+            text = "ASKED: " + text_of(next(m for m in reversed(msgs) if m.get("role") == "tool"))
         elif CONTROL and not has_tool_result and (match := re.search(r"\[e2e:ask-done:([0-9]+)\]", prompt)):
             # Finish a tracked user request through the real todo tool.
             tool_calls = [{"id": "call_ask_done_" + match.group(1), "type": "function", "function": {

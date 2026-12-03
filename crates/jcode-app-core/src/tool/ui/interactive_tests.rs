@@ -125,6 +125,159 @@ async fn every_attached_client_sees_the_ask_and_the_first_answer_wins() {
     assert!(second.response_tx.send(pick("A (Recommended)")).is_err());
 }
 
+/// A client that names itself and listens for closures, as a connection does.
+fn announcing_client(
+    session: &str,
+    who: &str,
+) -> (
+    Attachment,
+    mpsc::UnboundedReceiver<StdinInputRequest>,
+    mpsc::UnboundedReceiver<AskClosedNotice>,
+) {
+    let (attachment, rx) = client(session, false);
+    let (notices, notices_rx) = mpsc::unbounded_channel();
+    attachment.announce_closures(who.into(), notices);
+    (attachment, rx, notices_rx)
+}
+
+async fn closure(rx: &mut mpsc::UnboundedReceiver<AskClosedNotice>) -> AskClosedNotice {
+    tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("the client was not told the ask closed")
+        .expect("notice channel closed")
+}
+
+#[tokio::test]
+async fn an_answer_on_one_client_closes_the_card_on_every_other_and_names_who() {
+    let session = "closure-answer-session";
+    let (_mac, mut mac_rx, mut mac_notices) =
+        announcing_client(session, "Jcode Desktop on the host machine");
+    let (_laptop, mut laptop_rx, mut laptop_notices) =
+        announcing_client(session, "Jcode Desktop on a remote machine");
+    let waiter = spawn_ask(request(session, "closure-1"));
+    next(&mut mac_rx).await;
+    let laptop = next(&mut laptop_rx).await;
+    laptop.response_tx.send(pick("B")).unwrap();
+    assert!(waiter.await.unwrap().is_ok());
+
+    let notice = closure(&mut mac_notices).await;
+    assert_eq!(notice.request_id, "ask-closure-1");
+    assert_eq!(
+        notice.closure,
+        AskClosure::Answered {
+            by: "Jcode Desktop on a remote machine".into()
+        }
+    );
+    assert_eq!(
+        notice.closure.notice(),
+        "This question was answered from Jcode Desktop on a remote machine."
+    );
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(
+        laptop_notices.try_recv().is_err(),
+        "the client that answered is not told about its own answer"
+    );
+}
+
+#[tokio::test]
+async fn a_card_replayed_on_a_late_client_is_closed_there_too() {
+    let session = "closure-replay-session";
+    let (_first, mut first_rx, _first_notices) = announcing_client(session, "the terminal");
+    let waiter = spawn_ask(request(session, "closure-late"));
+    let first = next(&mut first_rx).await;
+    let (_late, mut late_rx, mut late_notices) = announcing_client(session, "late");
+    next(&mut late_rx).await;
+    first.response_tx.send(pick("B")).unwrap();
+    assert!(waiter.await.unwrap().is_ok());
+    assert_eq!(
+        closure(&mut late_notices).await.closure,
+        AskClosure::Answered {
+            by: "the terminal".into()
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_stopped_turn_tells_every_client_its_question_is_gone() {
+    let session = "closure-withdraw-session";
+    let (_one, mut one_rx, mut one_notices) = announcing_client(session, "one");
+    let (_two, mut two_rx, mut two_notices) = announcing_client(session, "two");
+    let waiter = spawn_ask(request(session, "closure-stop"));
+    next(&mut one_rx).await;
+    next(&mut two_rx).await;
+    waiter.abort();
+    for notices in [&mut one_notices, &mut two_notices] {
+        let notice = closure(notices).await;
+        assert_eq!(notice.request_id, "ask-closure-stop");
+        assert!(matches!(notice.closure, AskClosure::Withdrawn { .. }));
+    }
+}
+
+#[tokio::test]
+async fn a_typed_answer_closes_every_card() {
+    let session = "closure-typed-session";
+    let (_one, mut one_rx, mut one_notices) = announcing_client(session, "one");
+    let waiter = spawn_ask(request(session, "closure-typed"));
+    next(&mut one_rx).await;
+    assert!(answer_with_text(session, "typed", vec![]));
+    assert!(waiter.await.unwrap().is_ok());
+    assert_eq!(
+        closure(&mut one_notices).await.closure,
+        AskClosure::Answered {
+            by: "a message typed in the chat".into()
+        }
+    );
+}
+
+#[test]
+fn clients_are_named_by_where_they_run() {
+    assert_eq!(
+        client_label(Some("jcode-desktop-paired/1.2.0")),
+        "Jcode Desktop on a remote machine"
+    );
+    assert_eq!(
+        client_label(Some("jcode-desktop-remote/1.2.0")),
+        "Jcode Desktop on a remote machine"
+    );
+    assert_eq!(
+        client_label(Some("jcode-desktop-panel/1.2.0")),
+        "Jcode Desktop on the host machine"
+    );
+    assert_eq!(client_label(Some("jcode-tui")), "the terminal");
+    assert_eq!(client_label(None), "another client");
+}
+
+#[tokio::test]
+async fn a_late_client_gets_an_approval_with_its_typed_payload() {
+    let session = "approval-replay-session";
+    let (_first, mut first_rx) = client(session, false);
+    let approval = crate::protocol::ToolApproval {
+        server: "xdev".into(),
+        tool: "slack_post".into(),
+        arguments: serde_json::json!({"text": "## Line one\nline two", "dryRun": true}),
+        worker: None,
+        choices: vec![
+            crate::protocol::ApprovalChoice::Deny,
+            crate::protocol::ApprovalChoice::AllowOnce,
+        ],
+    };
+    let mut asked = question("Allow?");
+    asked.approval = Some(approval.clone());
+    let waiter = spawn_ask(AskRequest {
+        questions: vec![asked],
+        kind: AskKind::McpApproval,
+        ..request(session, "approval-late")
+    });
+    next(&mut first_rx).await;
+    let (_late, mut late_rx) = client(session, false);
+    let shown = next(&mut late_rx).await;
+    let replayed: Vec<AskQuestion> =
+        serde_json::from_value(shown.ask_questions.clone().unwrap()).unwrap();
+    assert_eq!(replayed[0].approval.as_ref(), Some(&approval));
+    shown.response_tx.send(pick("B")).unwrap();
+    assert!(waiter.await.unwrap().is_ok());
+}
+
 #[tokio::test]
 async fn a_reattached_client_gets_every_pending_ask_in_the_order_they_were_asked() {
     let session = "replay-order-session";
