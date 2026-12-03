@@ -910,7 +910,10 @@ fn worktree_cleanup_loops_over_literal_names_run_immediately() {
         "for w in /home/u/.jcode/wt/gro/target /home/u/.jcode/wt/sar/target; do rm -rf \"$w\"; done",
     ] {
         let level = level_in(&ctx, command);
-        assert!(level.runs_immediately(), "{command:?} should run, got {level:?}");
+        assert!(
+            level.runs_immediately(),
+            "{command:?} should run, got {level:?}"
+        );
     }
 }
 
