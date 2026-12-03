@@ -60,7 +60,6 @@ sha2 = "0.10"
 rand = "0.9.3"
 hex = "0.4"
 url = "2"
-urlencoding = "2"
 
 # TUI
 ratatui = "0.30"
@@ -80,7 +79,6 @@ jcode-selfdev-types = { path = "../jcode-selfdev-types" }
 jcode-session-types = { path = "../jcode-session-types" }
 jcode-slash-command = { path = "../jcode-slash-command" }
 jcode-provider-core = { path = "../jcode-provider-core" }
-jcode-routing-policy = { path = "../jcode-routing-policy" }
 jcode-tui-markdown = { path = "../jcode-tui-markdown" }
 jcode-tui-messages = { path = "../jcode-tui-messages" }
 jcode-tui-core = { path = "../jcode-tui-core" }
