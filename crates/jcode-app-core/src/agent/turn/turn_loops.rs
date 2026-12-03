@@ -246,8 +246,7 @@ impl Agent {
             let mut attempt = AttemptRecorder::new(&mut attempt_timings, &_turn_cancel_guard);
             let completion = jcode_provider_core::cache_keepalive::Capture::scope(
                 cache_capture.clone(),
-                jcode_provider_core::with_pinned_worker_request(
-                    self.session.is_swarm_worker(),
+                worker_budget.request_scope(&self.session).run(
                     jcode_provider_core::with_account_limit_fail_fast(
                         self.routing_fail_fast_limits,
                         jcode_provider_core::with_tools_forbidden(
@@ -731,7 +730,7 @@ impl Agent {
                     StreamEvent::RetryRollback { attempt, max } => {
                         // Preserve reported usage from the failed attempt, but
                         // never let its model or counters bleed into the retry.
-                        self.rollback_attempt(&mut usage_recorder);
+                        self.rollback_attempt(&mut usage_recorder, &mut worker_budget)?;
                         usage_input = None;
                         usage_output = None;
                         usage_cache_read = None;

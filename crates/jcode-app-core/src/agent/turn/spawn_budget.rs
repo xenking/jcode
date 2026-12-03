@@ -1,6 +1,7 @@
 use super::Agent;
 use crate::turn_cancel_registry::{self, TurnInterruptionReason};
 use anyhow::{Context, Result, bail};
+use jcode_provider_core::request_scope::{ReplayGate, ReplayVerdicts};
 use jcode_session_types::{SpawnLimitKind as Limit, SpawnLimits, SpawnUsage};
 use std::time::Duration;
 
@@ -12,6 +13,24 @@ pub(super) struct WorkerBudget {
     noticed: Option<Limit>,
     closing: Option<(Limit, u64)>,
     _runtime: Option<tokio_util::task::AbortOnDropHandle<()>>,
+    /// How the current dispatch answers its provider's replay requests.
+    replay_verdicts: Option<ReplayVerdicts>,
+}
+
+/// The provider request policy for one dispatch.
+pub(super) struct WorkerRequest {
+    pinned: bool,
+    replay_gate: Option<ReplayGate>,
+}
+
+impl WorkerRequest {
+    pub(super) async fn run<F: std::future::Future>(self, request: F) -> F::Output {
+        jcode_provider_core::request_scope::with_replay_gate(
+            self.replay_gate,
+            jcode_provider_core::with_pinned_worker_request(self.pinned, request),
+        )
+        .await
+    }
 }
 
 impl WorkerBudget {
@@ -41,6 +60,30 @@ impl WorkerBudget {
             _runtime,
             ..Self::default()
         }
+    }
+
+    /// A swarm worker's model and effort are pinned. A budgeted worker's
+    /// provider must ask before it replays a request that failed mid-stream.
+    pub(super) fn request_scope(&mut self, session: &crate::session::Session) -> WorkerRequest {
+        let (gate, verdicts) = jcode_provider_core::request_scope::replay_gate();
+        let budgeted = session.spawn_grant().is_some();
+        self.replay_verdicts = budgeted.then_some(verdicts);
+        WorkerRequest {
+            pinned: session.is_swarm_worker(),
+            replay_gate: budgeted.then_some(gate),
+        }
+    }
+
+    /// A provider replay is another billable request: it passes the same
+    /// admission and reservation as a new round before the provider sends it.
+    pub(super) fn admit_replay(&mut self, agent: &mut Agent, estimated_tokens: u64) -> Result<()> {
+        let admitted = self
+            .before_round(agent)
+            .and_then(|_| agent.reserve_swarm_request(estimated_tokens));
+        if let Some(verdicts) = &self.replay_verdicts {
+            let _ = verdicts.send(admitted.is_ok());
+        }
+        admitted
     }
 
     pub(super) fn before_round(&mut self, agent: &mut Agent) -> Result<Option<String>> {

@@ -381,7 +381,7 @@ impl Provider for OpenAIProvider {
         // Read before the spawn: the task does not inherit the caller's task-locals.
         let fail_fast_limits = jcode_provider_core::account_limit_fail_fast();
 
-        tokio::spawn(async move {
+        tokio::spawn(jcode_provider_core::RequestScope::capture().run(async move {
             if let Some(session) = log_context.session.as_deref() {
                 jcode_base::logging::set_session(session);
             }
@@ -509,17 +509,13 @@ impl Provider for OpenAIProvider {
                                 "Persistent WS continuation failed: {}; using fresh connection",
                                 err
                             ));
-                            if saw_output {
-                                // The failed continuation already streamed
-                                // partial output; the fresh connection below
-                                // replays the response from the top, so roll
-                                // the partial output back on the consumer.
-                                let _ = tx
-                                    .send(Ok(StreamEvent::RetryRollback {
-                                        attempt: 1,
-                                        max: MAX_RETRIES,
-                                    }))
-                                    .await;
+                            if saw_output
+                                && !jcode_provider_core::roll_back_for_replay(&tx, 1, MAX_RETRIES)
+                                    .await
+                            {
+                                // The fresh connection below replays the
+                                // response the failed continuation started.
+                                return;
                             }
                             if let Some(notice) = retry_diagnostics.record(&err) {
                                 emit_status_detail(&tx, notice).await;
@@ -764,17 +760,16 @@ impl Provider for OpenAIProvider {
                                 elapsed_ms, error
                             ));
                             emit_status_detail(&tx, format!("https fallback: {}", reason)).await;
-                            if saw_output {
-                                // Partial output already reached the consumer
-                                // before the websocket fault; roll it back so
-                                // the HTTPS replay renders cleanly instead of
-                                // duplicating.
-                                let _ = tx
-                                    .send(Ok(StreamEvent::RetryRollback {
-                                        attempt: attempt + 2,
-                                        max: MAX_RETRIES,
-                                    }))
-                                    .await;
+                            if saw_output
+                                && !jcode_provider_core::roll_back_for_replay(
+                                    &tx,
+                                    attempt + 2,
+                                    MAX_RETRIES,
+                                )
+                                .await
+                            {
+                                // The HTTPS fallback would replay the response.
+                                return;
                             }
                             force_https_for_request = true;
                             if let Some(notice) = retry_diagnostics.record(&format!("{error:#}")) {
@@ -822,17 +817,15 @@ impl Provider for OpenAIProvider {
                                     ))
                                 && attempt + 1 < MAX_RETRIES
                             {
-                                if saw_output {
-                                    // Partial output already reached the
-                                    // consumer; roll it back so the retried
-                                    // response replays cleanly instead of
-                                    // duplicating.
-                                    let _ = tx
-                                        .send(Ok(StreamEvent::RetryRollback {
-                                            attempt: attempt + 2,
-                                            max: MAX_RETRIES,
-                                        }))
-                                        .await;
+                                if saw_output
+                                    && !jcode_provider_core::roll_back_for_replay(
+                                        &tx,
+                                        attempt + 2,
+                                        MAX_RETRIES,
+                                    )
+                                    .await
+                                {
+                                    return;
                                 }
                                 log_openai_stream_lifecycle(
                                     jcode_base::logging::LogLevel::Warn,
@@ -953,7 +946,7 @@ impl Provider for OpenAIProvider {
                     )))
                     .await;
             }
-        });
+        }));
 
         Ok(Box::pin(ReceiverStream::new(rx)))
     }

@@ -315,11 +315,9 @@ impl Provider for OpenRouterProvider {
         let provider_pin = Arc::clone(&self.provider_pin);
 
         // The retry loop runs in a spawned task, which does not inherit the
-        // caller's task-locals: carry the routing fail-fast request across.
-        let fail_fast_limits = jcode_provider_core::account_limit_fail_fast();
-        tokio::spawn(jcode_provider_core::with_account_limit_fail_fast(
-            fail_fast_limits,
-            async move {
+        // caller's task-locals: carry the request scope across.
+        tokio::spawn(
+            jcode_provider_core::RequestScope::capture().run(async move {
                 if tx
                     .send(Ok(StreamEvent::ConnectionType {
                         connection: "https/sse".to_string(),
@@ -344,8 +342,8 @@ impl Provider for OpenRouterProvider {
                     responses_api,
                 )
                 .await;
-            },
-        ));
+            }),
+        );
 
         Ok(Box::pin(ReceiverStream::new(rx)))
     }
@@ -989,7 +987,8 @@ impl OpenRouterProvider {
         let api_base = self.api_base.clone();
         let conversation_id = self.conversation_id.clone();
         let provider_pin = Arc::clone(&self.provider_pin);
-        tokio::spawn(async move {
+        let scope = jcode_provider_core::RequestScope::capture();
+        tokio::spawn(scope.run(async move {
             if tx
                 .send(Ok(StreamEvent::ConnectionType {
                     connection: "https/sse".to_string(),
@@ -1014,7 +1013,7 @@ impl OpenRouterProvider {
                 false,
             )
             .await;
-        });
+        }));
         Ok(Box::pin(ReceiverStream::new(rx)))
     }
 

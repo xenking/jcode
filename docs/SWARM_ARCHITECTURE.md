@@ -84,7 +84,10 @@ Known cost is estimated from reported usage and route pricing, not a billing
 guarantee. With a cost limit, unpriced previous usage blocks another request.
 Each request is saved as unsettled before dispatch and settled when its usage is
 booked. One still unsettled at the next round, because the daemon or the turn
-stopped mid-flight, counts as unpriced.
+stopped mid-flight, counts as unpriced. A provider that replays a request after
+a mid-stream transport fault waits for the worker before it sends the replay.
+The worker books the failed attempt and admits the replay exactly like a new
+round, so a cost limit refuses the replay of an unpriced attempt.
 
 The spawn/parent edge is encoded by `report_back_to_session_id`: a child spawned
 by `P` reports back to `P`. Walking that chain reconstructs ancestry and depth,

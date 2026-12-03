@@ -23,7 +23,7 @@ use jcode_provider_copilot::{
 };
 use jcode_provider_copilot::{DEFAULT_MODEL, FALLBACK_MODELS};
 pub use jcode_provider_core::PremiumMode;
-use jcode_provider_core::{EventStream, Provider};
+use jcode_provider_core::{EventStream, Provider, roll_back_for_replay};
 use serde_json::{Value, json};
 use std::sync::{Arc, RwLock};
 use tokio::sync::mpsc;
@@ -657,21 +657,17 @@ impl CopilotApiProvider {
                     let error_str = format!("{e:#}").to_lowercase();
                     if is_retryable_error(&error_str) && attempt + 1 < MAX_RETRIES {
                         if saw_output {
-                            // Partial output already reached the consumer; tell
-                            // it to discard the partial attempt so the retried
-                            // response replays cleanly instead of duplicating.
+                            // Partial output already reached the consumer: it
+                            // discards the attempt and must admit the replay.
                             jcode_base::logging::warn(&format!(
                                 "Copilot stream failed after partial output (attempt {}/{}); rolling back partial attempt and retrying: {}",
                                 attempt + 1,
                                 MAX_RETRIES,
                                 e
                             ));
-                            let _ = tx
-                                .send(Ok(StreamEvent::RetryRollback {
-                                    attempt: attempt + 2,
-                                    max: MAX_RETRIES,
-                                }))
-                                .await;
+                            if !roll_back_for_replay(&tx, attempt + 2, MAX_RETRIES).await {
+                                return;
+                            }
                         } else {
                             jcode_base::logging::info(&format!(
                                 "Copilot stream failed (attempt {}/{}), will retry: {}",
