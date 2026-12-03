@@ -29,6 +29,7 @@ class CargoWarmBudget(unittest.TestCase):
         wrapper.write_text('''#!/bin/sh
 case "$1" in metadata|-Vv) exec "$REAL_CARGO" "$@";; esac
 test -n "$JCODE_BUILD_LEASE_FD" && test -r "/dev/fd/$JCODE_BUILD_LEASE_FD" || exit 90
+if [ -n "${FIXTURE_LOCK:-}" ]; then printf '%s\n' "$FIXTURE_LOCK" > Cargo.lock; fi
 exit "${FIXTURE_EXIT:-0}"
 ''')
         wrapper.chmod(0o755)
@@ -131,6 +132,15 @@ alternate = []
         self.managed(args)
         self.budget(args, "check_warm")
         next((self.root / "target/debug/.fingerprint").glob("sample-*/lib-sample")).write_text("replaced")
+        self.budget(args, "check_cold")
+
+    def test_first_cargo_lock_is_recorded_after_the_build(self):
+        self.artifacts([("normal", "lib", "sample")])
+        args = ["check", "-p", "sample", "--lib"]
+        self.budget(args, "check_cold")
+        self.managed(args, {"FIXTURE_LOCK": "version = 4"})
+        self.budget(args, "check_warm")
+        self.put("Cargo.lock", "version = 3\n")
         self.budget(args, "check_cold")
 
     def test_test_targets_do_not_share_a_warm_claim(self):

@@ -577,7 +577,8 @@ def warm_context(cargo, args, metadata, state, command):
     rustup.add(rustup_home / "settings.toml")
     try:
         workspace = Path(metadata["workspace_root"])
-        manifests = {workspace / "Cargo.lock", workspace / "Cargo.toml"}
+        lockfile = workspace / "Cargo.lock"
+        manifests = {workspace / "Cargo.toml"}
         manifests.update(Path(p["manifest_path"]) for p in metadata["packages"])
         inputs = []
         for path in sorted(configs | rustup | manifests):
@@ -633,7 +634,15 @@ def warm_context(cargo, args, metadata, state, command):
         key = [str(cwd), warm_files(tool_files), cargo_version, rustc_version, env.get("PATH"),
                compiler_env, launch, context_args, inputs]
         digest = hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
-        return state / f"warm-v1-{digest}.json"
+        try:
+            with lockfile.open("rb") as stream:
+                locked = stream.read(1024 * 1024 + 1)
+            if len(locked) > 1024 * 1024:
+                return None
+            lock = hashlib.sha256(locked).hexdigest()
+        except FileNotFoundError:
+            lock = None
+        return digest, lock
     except (OSError, ValueError, AttributeError, KeyError, TypeError, Blocked, subprocess.SubprocessError):
         return None
 
@@ -709,13 +718,20 @@ def expire_warm_receipts(state, now):
             pass
 
 
-def refresh_warm_receipt(receipt, cargo, cargo_args, metadata, state, command, paths, direct):
+def warm_receipt(state, context):
+    digest, lock = context
+    return state / f"warm-v1-{digest}-{lock or 'no-lock'}.json"
+
+
+def refresh_warm_receipt(context, cargo, cargo_args, metadata, state, command, paths, direct):
     try:
-        if (direct or native_system_cargo()) and warm_context(
-            cargo, cargo_args, metadata, state, command
-        ) == receipt:
+        if not direct and not native_system_cargo():
+            return
+        finished = warm_context(cargo, cargo_args, metadata, state, command)
+        # A first successful Cargo invocation commonly creates Cargo.lock.
+        if finished and finished[0] == context[0] and (context[1] is None or finished[1] == context[1]):
             _, files = agent_budget(cargo_args, paths[0], paths[-1], metadata)
-            write_warm_receipt(receipt, files)
+            write_warm_receipt(warm_receipt(state, finished), files)
     except (OSError, TypeError, ValueError, KeyError):
         pass
 
@@ -946,7 +962,7 @@ def main(argv=None, free_space=available, now=time.time):
     kind = args.kind
     try:
         metadata = None
-        receipt = None
+        context = None
         if args.cargo:
             cargo_args = command[1:]
             action_args = cargo_args[:cargo_args.index("--")] if "--" in cargo_args else cargo_args
@@ -984,11 +1000,11 @@ def main(argv=None, free_space=available, now=time.time):
             kind, matched = agent_budget(cargo_args, args.path[0], args.path[-1], metadata)
             if (not args.check_inherited and LEASE_FD not in os.environ
                     and (args.cargo or native_system) and matched is not None):
-                receipt = warm_context(cargo, cargo_args, metadata, state, command)
+                context = warm_context(cargo, cargo_args, metadata, state, command)
             reuse_parent = (not args.cargo and LEASE_FD in os.environ
                             and os.environ.get("JCODE_BUILD_ADMISSION_WARM") == "1")
             if kind.endswith("_warm") and not reuse_parent and (
-                receipt is None or not has_warm_receipt(receipt, matched)
+                context is None or not has_warm_receipt(warm_receipt(state, context), matched)
             ):
                 kind = kind.removesuffix("_warm") + "_cold"
         else:
@@ -1027,10 +1043,10 @@ def main(argv=None, free_space=available, now=time.time):
         elif not args.check_inherited:
             if args.agent:
                 os.environ["JCODE_BUILD_ADMISSION_WARM"] = "1" if kind.endswith("_warm") else "0"
-            if receipt is not None:
+            if context is not None:
                 expire_warm_receipts(state, now())
                 return supervise_build(command, lambda: refresh_warm_receipt(
-                    receipt, cargo, cargo_args, metadata, state, command, args.path, args.cargo
+                    context, cargo, cargo_args, metadata, state, command, args.path, args.cargo
                 ))
             execute(command)
     except Short as error:
