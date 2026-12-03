@@ -102,6 +102,21 @@ fn unproven_targets_still_require_justification() {
 
 #[cfg(unix)]
 #[test]
+fn a_repository_under_system_temp_is_not_disposable() {
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let repo = root.path().join("repo");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir(repo.join("src")).unwrap();
+    let ctx = RiskContext {
+        working_dir: Some(repo.clone()),
+        ..context()
+    };
+    check(&ctx, false, &["rm -rf src"]);
+    check(&ctx, false, &[&format!("rm -rf '{}'", repo.display())]);
+}
+
+#[cfg(unix)]
+#[test]
 fn existing_symlink_ancestors_do_not_confer_disposable_status() {
     let root = tempfile::tempdir().unwrap();
     let scratch = root.path().join("scratch");

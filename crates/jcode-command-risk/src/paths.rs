@@ -247,7 +247,8 @@ pub fn classify_target(
         // is not the actual expansion boundary (`/home/u/*/node_modules`).
         if let Some(parent) = expanded.parent()
             && !parent.to_string_lossy().contains(['*', '?'])
-            && (disposable_containment(parent, ctx) == Some(true)
+            && ((disposable_containment(parent, ctx) == Some(true)
+                && (!recursive || !contains_checkout(parent, ctx)))
                 || (!recursive
                     && ctx
                         .working_dir
@@ -342,6 +343,15 @@ pub fn classify_target(
         .is_some_and(|cwd| expanded.starts_with(normalize(cwd)));
 
     if disposable == Some(true) && !is_shared_temp_root(expanded) {
+        if recursive && contains_checkout(expanded, ctx) {
+            return Some(RiskFinding {
+                level: RiskLevel::Confirm,
+                reason: format!(
+                    "`{raw}` would delete part of a Git checkout; choose a disposable target instead"
+                ),
+                target: Some(expanded.display().to_string()),
+            });
+        }
         return None;
     }
 
@@ -376,6 +386,21 @@ pub fn classify_target(
         ),
         target: Some(expanded.display().to_string()),
     })
+}
+
+fn contains_checkout(target: &Path, ctx: &RiskContext) -> bool {
+    if target.ancestors().any(has_git_marker) {
+        return true;
+    }
+    ctx.working_dir.as_deref().is_some_and(|cwd| {
+        cwd.ancestors()
+            .take_while(|ancestor| ancestor.starts_with(target))
+            .any(has_git_marker)
+    })
+}
+
+fn has_git_marker(directory: &Path) -> bool {
+    std::fs::symlink_metadata(directory.join(".git")).is_ok()
 }
 
 fn is_workspace_artifact(path: &Path, ctx: &RiskContext) -> bool {
