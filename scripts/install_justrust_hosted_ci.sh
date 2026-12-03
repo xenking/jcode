@@ -11,8 +11,8 @@ work=$(mktemp -d "${RUNNER_TEMP:-${JCODE_SCRATCH_DIR:-${TMPDIR:-/tmp}}}/justrust
 mkdir -p "$work/install/bin"
 archive="justrust-${target}.tar.gz"
 base="https://github.com/1jehuang/justrust/releases/latest/download"
-curl -fsSL --retry 3 --retry-all-errors --connect-timeout 15 -o "$work/$archive" "$base/$archive"
-curl -fsSL --retry 3 --retry-all-errors --connect-timeout 15 -o "$work/$archive.sha256" "$base/$archive.sha256"
+curl -fsSL --retry 3 --connect-timeout 15 -o "$work/$archive" "$base/$archive"
+curl -fsSL --retry 3 --connect-timeout 15 -o "$work/$archive.sha256" "$base/$archive.sha256"
 (cd "$work" && sha256sum --check "$archive.sha256")
 tar -xzf "$work/$archive" -C "$work/install/bin" --strip-components=1 "justrust-${target}/justrust"
 chmod +x "$work/install/bin/justrust"
