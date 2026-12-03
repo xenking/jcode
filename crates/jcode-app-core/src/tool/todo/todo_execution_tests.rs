@@ -125,6 +125,37 @@ async fn background_dependencies_validate_session_and_arm_wake() {
 }
 
 #[tokio::test]
+async fn background_unbounded_bash_cannot_be_a_durable_todo_blocker() {
+    let root = tempfile::tempdir().unwrap();
+    let manager = crate::background::BackgroundTaskManager::with_output_dir(root.path().into());
+    let session = "watcher-test";
+    let watcher = manager
+        .spawn("bash", session, |_| std::future::pending())
+        .await;
+    let todo = TodoItem {
+        waiting_on: vec![watcher.task_id.clone()],
+        ..Default::default()
+    };
+    let items = std::slice::from_ref(&todo);
+    let error = prepare_background_dependencies(&manager, session, &[], items)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("no execution timeout"));
+    assert!(error.to_string().contains("max_wait_seconds"));
+    assert!(!manager.status(&watcher.task_id).await.unwrap().wake);
+
+    manager
+        .record_execution_timeout(&watcher.task_id, 10_000)
+        .await
+        .unwrap();
+    prepare_background_dependencies(&manager, session, &[], items)
+        .await
+        .unwrap();
+    assert!(manager.status(&watcher.task_id).await.unwrap().wake);
+    manager.cancel(&watcher.task_id).await.unwrap();
+}
+
+#[tokio::test]
 async fn await_dependencies_validate_before_delivery_and_accept_terminal_race() {
     let _guard = crate::storage::lock_test_env();
     let key = format!("todo-await-{}", uuid::Uuid::new_v4());

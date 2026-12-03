@@ -7,7 +7,7 @@ fn reasoning_summary_parts_preserve_boundaries_without_splitting_chunks() {
     let mut tools = HashMap::new();
     let mut completed = HashSet::new();
     let mut pending = VecDeque::new();
-    let mut thinking = String::new();
+    let mut parts = vec![String::new()];
     for value in [
         serde_json::json!({"type":"response.reasoning_summary_part.added","summary_index":0,"part":{"type":"summary_text","text":""}}),
         serde_json::json!({"type":"response.reasoning_summary_text.delta","summary_index":0,"delta":"**Inspecting "}),
@@ -27,12 +27,35 @@ fn reasoning_summary_parts_preserve_boundaries_without_splitting_chunks() {
             &mut pending,
         );
         for event in event.into_iter().chain(pending.drain(..)) {
-            if let StreamEvent::ThinkingDelta(text) = event {
-                thinking.push_str(&text);
+            match event {
+                StreamEvent::ThinkingDelta(text) => parts.last_mut().unwrap().push_str(&text),
+                StreamEvent::ThinkingEnd => parts.push(String::new()),
+                _ => {}
             }
         }
     }
-    assert_eq!(thinking, "**Inspecting source**\n**Logging results**");
+    assert_eq!(parts, ["**Inspecting source**", "**Logging results**"]);
+}
+
+#[test]
+fn completed_reasoning_summary_keeps_each_part_separate() {
+    let mut pending = VecDeque::new();
+    let event = parse_openai_response_event(
+        &serde_json::json!({"type":"response.output_item.done","item":{"type":"reasoning","summary":[
+            {"type":"summary_text","text":"```js\nconst x = 1;"},
+            {"type":"summary_text","text":"Next thought."}
+        ]}}).to_string(),
+        &mut false,
+        &mut false,
+        &mut HashMap::new(),
+        &mut HashSet::new(),
+        &mut pending,
+    );
+    let events: Vec<_> = event.into_iter().chain(pending).collect();
+    assert!(matches!(events.as_slice(), [
+        StreamEvent::ThinkingStart, StreamEvent::ThinkingDelta(first), StreamEvent::ThinkingEnd,
+        StreamEvent::ThinkingStart, StreamEvent::ThinkingDelta(second), StreamEvent::ThinkingEnd,
+    ] if first == "```js\nconst x = 1;" && second == "Next thought."));
 }
 
 #[test]

@@ -237,6 +237,16 @@ impl ResponsesStream {
                     self.pending.push(StreamEvent::TextDelta(delta.to_string()));
                 }
             }
+            "response.reasoning_summary_part.added"
+                if self.thinking
+                    && value
+                        .get("summary_index")
+                        .and_then(Value::as_u64)
+                        .is_some_and(|index| index > 0) =>
+            {
+                self.pending.push(StreamEvent::ThinkingEnd);
+                self.thinking = false;
+            }
             "response.reasoning.delta" | "response.reasoning_summary_text.delta" => {
                 if !self.thinking {
                     self.pending.push(StreamEvent::ThinkingStart);
@@ -761,6 +771,28 @@ mod tests {
                 assert!(matches!(actual[4], StreamEvent::MessageEnd { .. }));
             }
         }
+    }
+
+    #[test]
+    fn responses_stream_separates_reasoning_summary_parts() {
+        let payload = concat!(
+            "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"```js\\ncode\"}\n\n",
+            "data: {\"type\":\"response.reasoning_summary_part.added\",\"summary_index\":1}\n\n",
+            "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Next thought.\"}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{}}\n\n",
+        );
+        let events = futures::executor::block_on(
+            ResponsesStream::new(futures::stream::iter([Ok(Bytes::from(payload))]))
+                .collect::<Vec<_>>(),
+        )
+        .into_iter()
+        .collect::<anyhow::Result<Vec<_>>>()
+        .unwrap();
+        assert!(matches!(events.as_slice(), [
+            StreamEvent::ThinkingStart, StreamEvent::ThinkingDelta(first), StreamEvent::ThinkingEnd,
+            StreamEvent::ThinkingStart, StreamEvent::ThinkingDelta(second), StreamEvent::ThinkingEnd,
+            StreamEvent::MessageEnd { .. },
+        ] if first == "```js\ncode" && second == "Next thought."));
     }
 
     #[test]

@@ -406,14 +406,11 @@ fn parse_openai_response_event_inner(
                 return (!delta.is_empty()).then_some(StreamEvent::TextDelta(delta));
             }
         }
-        // Each summary part is a separate paragraph, not another token
-        // chunk. Preserve its boundary just as the item.done fallback's
-        // summary.join("\n") does, without splitting ordinary deltas or
-        // adding a leading blank line before the first part.
         "response.reasoning_summary_part.added"
             if event.summary_index.is_some_and(|index| index > 0) && *saw_thinking_delta =>
         {
-            return Some(StreamEvent::ThinkingDelta("\n".to_string()));
+            pending.push_back(StreamEvent::ThinkingStart);
+            return Some(StreamEvent::ThinkingEnd);
         }
         "response.reasoning.delta" | "response.reasoning_summary_text.delta" => {
             if let Some(delta) = event.delta {
@@ -792,11 +789,14 @@ pub fn handle_openai_output_item(
             // Only replay the full summary when it was NOT already streamed
             // live via `response.reasoning_summary_text.delta`; otherwise the
             // thinking text renders twice (once streamed, once from item.done).
-            if !summary.is_empty() && !*saw_thinking_delta {
-                pending.push_back(StreamEvent::ThinkingStart);
-                pending.push_back(StreamEvent::ThinkingDelta(summary.join("\n")));
-                pending.push_back(StreamEvent::ThinkingEnd);
-                return pending.pop_front();
+            if !*saw_thinking_delta {
+                for part in summary.into_iter().filter(|part| !part.is_empty()) {
+                    pending.extend([
+                        StreamEvent::ThinkingStart,
+                        StreamEvent::ThinkingDelta(part),
+                        StreamEvent::ThinkingEnd,
+                    ]);
+                }
             }
             return pending.pop_front();
         }

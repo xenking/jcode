@@ -100,6 +100,9 @@ pub struct TaskStatusFile {
     /// this long with no new output bytes and no progress events.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stall_wake_seconds: Option<u64>,
+    /// Hard execution limit, distinct from a wait budget or an idle watchdog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_timeout_ms: Option<u64>,
 }
 
 fn default_true() -> bool {
