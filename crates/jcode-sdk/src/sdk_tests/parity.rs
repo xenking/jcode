@@ -94,6 +94,7 @@ const CAPABILITIES: &[Capability] = &[
     cap("invalidate_usage", "invalidateUsage"),
     cap("read_file", "readFile"),
     cap("find_files", "findFiles"),
+    cap("list_project_directories", "listProjectDirectories"),
     cap("search_text", "searchText"),
     cap("search_sessions", "searchSessions"),
     cap("file_status", "fileStatus"),
