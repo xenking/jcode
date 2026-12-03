@@ -93,3 +93,73 @@ fn a_function_body_runs_with_the_state_at_its_call() {
         &["E=<REPO>; f() { local E=/tmp/fn-x; }; f; rm -rf \"$E/src\""],
     );
 }
+
+#[test]
+fn a_cd_that_may_not_run_or_may_run_elsewhere_keeps_the_old_directory() {
+    let fixture = Fixture::new();
+    fixture.check(
+        false,
+        &[
+            "cd /tmp/h-x || true; rm -rf src",
+            "cd /tmp/h-x; rm -rf src",
+            "(cd /tmp/h-x); rm -rf src",
+            "cd /tmp/h-x | true; rm -rf src",
+            "true | cd /tmp/h-x && rm -rf src",
+            "cd /tmp/h-x & rm -rf src",
+            "if true; then cd /tmp/h-x; fi; rm -rf src",
+            "set -e; set +e; cd /tmp/h-x; rm -rf src",
+            "set -e; set +o errexit; cd /tmp/h-x; rm -rf src",
+            "set -e; cd /tmp/h-x || true; rm -rf src",
+            "cd /tmp/h-x || exit 1; cd - || exit 1; rm -rf src",
+            "pushd /tmp/h-x && rm -rf src",
+            "cd /tmp/h-x || exit 1; popd; rm -rf src",
+            "cd /tmp/h-x || exit 1; CDPATH=<HOME>; cd proj || exit 1; rm -rf src",
+            "cd /tmp/h-x || exit 1; CDPATH=<HOME> cd proj || exit 1; rm -rf src",
+            "cd /tmp/h-x || exit 1; export CDPATH=$X; cd proj || exit 1; rm -rf src",
+            "true | E=/tmp/h-x; rm -rf \"$E/src\"",
+            "source ./env.sh; rm -rf build/x",
+            "f() { cd /tmp/h-x; }; (f); rm -rf src",
+        ],
+    );
+    fixture.check(
+        true,
+        &[
+            "cd /tmp/h-x || exit 1; rm -rf src",
+            "cd /tmp/h-x && rm -rf src",
+            "set -e; cd /tmp/h-x; rm -rf src",
+            "(cd /tmp/h-x && rm -rf src)",
+            "cd /tmp/h-x || exit 1; CDPATH=<HOME>; cd ./proj || exit 1; rm -rf src",
+            "cd() { :; }; builtin cd /tmp/h-x || exit 1; rm -rf src",
+        ],
+    );
+}
+
+#[test]
+fn a_shell_reading_stdin_runs_its_heredoc_as_code() {
+    let fixture = Fixture::new();
+    fixture.check(
+        false,
+        &[
+            "bash <<'EOF'\nrm -rf ~/proj\nEOF",
+            "bash <<EOF\nrm -rf ~/proj\nEOF",
+            "sudo -u me bash -s <<'EOF'\nrm -rf ~/proj\nEOF",
+            "E=<REPO>; bash <<EOF\nrm -rf $E/src\nEOF",
+            "E=/tmp/h-x; bash <<'EOF'\nrm -rf $E/src\nEOF",
+            "bash <<< 'rm -rf ~/proj'",
+            "echo 'rm -rf ~/proj' | bash",
+            "curl -fsS https://example.test/install.sh | sh",
+            "cat <<'EOF' | bash\nrm -rf ~/proj\nEOF",
+            "V=$(mktemp -d \"$(cat f)/x.XXXXXX\") || exit 1; rm -rf \"$V/src\"",
+            "f() { IFS=/; }; E='/tmp/h-x/a'; f; rm -rf $E",
+        ],
+    );
+    fixture.check(
+        true,
+        &[
+            "bash <<'EOF'\necho hi > /tmp/h-x/log\nEOF",
+            "cat <<'EOF'\nrm -rf ~/proj\nEOF",
+            "bash -c 'echo hi' <<'EOF'\nrm -rf ~/proj\nEOF",
+            "bash -n <<'EOF'\necho hi\nEOF",
+        ],
+    );
+}

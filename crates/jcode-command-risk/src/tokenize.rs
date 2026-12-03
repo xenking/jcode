@@ -22,6 +22,13 @@ pub struct Token {
     pub(crate) unquoted_dollar: bool,
     /// A `>>` destination: appended to, not truncated.
     pub(crate) appends: bool,
+    /// The delimiter word of a `<<` heredoc.
+    pub(crate) heredoc: bool,
+    /// The heredoc's payload and whether its delimiter was quoted, when the
+    /// tokenizer could match it to this word.
+    pub(crate) heredoc_body: Option<(String, bool)>,
+    /// The word after `<<<`, fed to the program's stdin.
+    pub(crate) herestring: bool,
 }
 
 impl Token {
@@ -35,6 +42,9 @@ impl Token {
             literal_dollar: false,
             unquoted_dollar: false,
             appends: false,
+            heredoc: false,
+            heredoc_body: None,
+            herestring: false,
         }
     }
 
@@ -104,6 +114,8 @@ pub(crate) fn segments_with_terminators(command: &str) -> Vec<(Vec<Token>, Strin
 enum Redirect {
     Truncate,
     Append,
+    Heredoc,
+    HereString,
     OutputFdOrFile,
     Other,
 }
@@ -115,7 +127,27 @@ enum Redirect {
 /// rather than expanding it, and the path layer treats an unexpanded variable
 /// as unknown-and-therefore-risky.
 pub fn tokenize(command: &str) -> Vec<Token> {
-    let command = without_heredoc_bodies(command);
+    let (command, bodies) = split_heredocs(command);
+    let mut tokens = tokenize_words(&command);
+    // Each `<<` word gets its payload, in order. When heredocs nested in a
+    // substitution make the count differ, no payload is attached, and a
+    // shell reading one is treated as running an unseen script.
+    let heredocs: Vec<usize> = tokens
+        .iter()
+        .enumerate()
+        .filter(|(_, token)| token.heredoc)
+        .map(|(index, _)| index)
+        .collect();
+    if heredocs.len() == bodies.len() {
+        for (index, body) in heredocs.into_iter().zip(bodies) {
+            tokens[index].heredoc_body = Some(body);
+        }
+    }
+    tokens
+}
+
+fn tokenize_words(command: &str) -> Vec<Token> {
+    let command = command.to_owned();
     let mut tokens: Vec<Token> = Vec::new();
     let mut current = String::new();
     let mut has_content = false;
@@ -136,6 +168,8 @@ pub fn tokenize(command: &str) -> Vec<Token> {
                     if let Some(redirect) = pending_redirect.take() {
                         token.is_redirect_target = true;
                         token.appends = matches!(redirect, Redirect::Append);
+                        token.heredoc = matches!(redirect, Redirect::Heredoc);
+                        token.herestring = matches!(redirect, Redirect::HereString);
                         token.is_truncating_redirect_target = match redirect {
                             Redirect::Truncate => true,
                             Redirect::OutputFdOrFile => {
@@ -143,7 +177,10 @@ pub fn tokenize(command: &str) -> Vec<Token> {
                                     && (token.text.is_empty()
                                         || !token.text.bytes().all(|b| b.is_ascii_digit()))
                             }
-                            Redirect::Append | Redirect::Other => false,
+                            Redirect::Append
+                            | Redirect::Heredoc
+                            | Redirect::HereString
+                            | Redirect::Other => false,
                         };
                     }
                     has_content = false;
@@ -269,8 +306,12 @@ pub fn tokenize(command: &str) -> Vec<Token> {
                     }
                     ('<', Some('<')) => {
                         chars.next();
-                        chars.next_if(|&(_, next)| matches!(next, '-' | '<'));
-                        Redirect::Other
+                        if chars.next_if(|&(_, next)| next == '<').is_some() {
+                            Redirect::HereString
+                        } else {
+                            chars.next_if(|&(_, next)| next == '-');
+                            Redirect::Heredoc
+                        }
                     }
                     (_, next) => {
                         if matches!(next, Some('&' | '>')) {
@@ -379,9 +420,12 @@ fn take_substitution(
 /// containing `time`, or a script containing `rm`, trip the risk gate (#922).
 /// Newlines are retained so a command after the terminator remains a separate
 /// segment and cannot disappear from assessment.
-fn without_heredoc_bodies(command: &str) -> String {
+/// The command with heredoc payloads removed, and each payload in order with
+/// whether its delimiter was quoted (which turns off expansion inside it).
+fn split_heredocs(command: &str) -> (String, Vec<(String, bool)>) {
     let lines: Vec<&str> = command.split_inclusive('\n').collect();
     let mut output = String::with_capacity(command.len());
+    let mut bodies = Vec::new();
     let mut index = 0;
 
     while index < lines.len() {
@@ -390,7 +434,8 @@ fn without_heredoc_bodies(command: &str) -> String {
         let delimiters = heredoc_delimiters(line.trim_end_matches('\n'));
         index += 1;
 
-        for (delimiter, strip_tabs, _quoted) in delimiters {
+        for (delimiter, strip_tabs, quoted) in delimiters {
+            let mut body = String::new();
             while index < lines.len() {
                 let candidate = lines[index].trim_end_matches(['\r', '\n']);
                 let candidate = if strip_tabs {
@@ -403,11 +448,13 @@ fn without_heredoc_bodies(command: &str) -> String {
                     output.push('\n');
                     break;
                 }
+                body.push_str(lines[index - 1]);
             }
+            bodies.push((body, quoted));
         }
     }
 
-    output
+    (output, bodies)
 }
 
 /// Command sources that the shell runs through `$(...)` or backtick
