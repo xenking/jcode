@@ -213,6 +213,11 @@ impl std::fmt::Display for BeforeTurnBlocked {
 
 impl std::error::Error for BeforeTurnBlocked {}
 
+pub(super) enum RoutingAdmission {
+    Ready,
+    Cancelled,
+}
+
 /// Decides which credential serves the turn about to run and binds it. An
 /// error fails the turn: the routing policy blocked it, or the human cancelled
 /// at the gate.
@@ -220,19 +225,43 @@ pub(super) async fn before_turn(
     agent: &mut Agent,
     event_tx: &mpsc::UnboundedSender<ServerEvent>,
     pending_tokens: usize,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<RoutingAdmission> {
     if !routing_enabled() {
         agent.retry_limits_in_place();
-        return Ok(());
+        return Ok(RoutingAdmission::Ready);
     }
     let Some(input) = turn_input(agent, agent.routing_seam()) else {
         agent.retry_limits_in_place();
-        return Ok(());
+        return Ok(RoutingAdmission::Ready);
     };
+    let service = routing_service::global();
+    if service.applies(&input.provider, &input.model)
+        && let Some(account) = &input.current
+        && let Some(proxy) = jcode_base::egress::required_proxy_unavailable(account).await
+    {
+        let session_id = agent.session_id();
+        let cancel = agent.graceful_shutdown_signal();
+        let _turn = crate::turn_cancel_registry::register_active_turn(session_id, cancel.clone());
+        if !crate::egress_wait::until_reachable(
+            session_id,
+            &proxy,
+            &cancel,
+            |phase| {
+                let _ = event_tx.send(ServerEvent::ConnectionPhase { phase });
+            },
+            || {
+                let _ = event_tx.send(crate::egress_wait::keepalive());
+            },
+        )
+        .await
+        {
+            return Ok(RoutingAdmission::Cancelled);
+        }
+    }
     let prompt_tokens = agent
         .routing_context_tokens()
         .saturating_add(pending_tokens);
-    let plan = routing_service::global()
+    let plan = service
         .route(
             &input,
             &EventSink {
@@ -254,7 +283,7 @@ pub(super) async fn before_turn(
     if owns_the_account && let Some(account) = current_account(agent) {
         agent.record_routed_account(&account);
     }
-    Ok(())
+    Ok(RoutingAdmission::Ready)
 }
 
 /// Makes the routing service the one account decider of every provider in this
@@ -275,7 +304,11 @@ pub async fn route_unattached_turn(agent: &mut Agent) -> anyhow::Result<()> {
     // Nothing here re-routes after a failure, so the provider keeps its own
     // same-account retries.
     agent.retry_limits_in_place();
-    routed
+    anyhow::ensure!(
+        matches!(routed?, RoutingAdmission::Ready),
+        "turn cancelled while waiting for egress proxy"
+    );
+    Ok(())
 }
 
 /// A limit reaches routing at once only while another account can serve.

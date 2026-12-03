@@ -494,6 +494,10 @@ impl Provider for OpenAIProvider {
                             );
                         }
                         PersistentWsResult::Failed(err) => {
+                            if let Some(proxy) = egress.required_proxy_unavailable().await {
+                                let _ = tx.send(Err(proxy.into())).await;
+                                return;
+                            }
                             log_openai_stream_lifecycle(
                                 jcode_base::logging::LogLevel::Warn,
                                 "persistent_reuse_failed",
@@ -741,6 +745,10 @@ impl Provider for OpenAIProvider {
                             return;
                         }
                         Err(OpenAIStreamFailure::FallbackToHttps(error)) => {
+                            if let Some(proxy) = egress.required_proxy_unavailable().await {
+                                let _ = tx.send(Err(proxy.into())).await;
+                                return;
+                            }
                             let elapsed_ms = attempt_started.elapsed().as_millis();
                             let reason = summarize_websocket_fallback_reason(&error.to_string());
                             let fallback_reason =
@@ -805,6 +813,12 @@ impl Provider for OpenAIProvider {
                             continue;
                         }
                         Err(OpenAIStreamFailure::Other(error)) => {
+                            if jcode_base::egress::RequiredProxyUnavailable::from_error(&error)
+                                .is_some()
+                            {
+                                let _ = tx.send(Err(error)).await;
+                                return;
+                            }
                             let overload_notice = retry_diagnostics.record(&format!("{error:#}"));
                             let elapsed_ms = attempt_started.elapsed().as_millis();
                             // Full anyhow chain ({:#}) so a send-level transport
@@ -812,6 +826,12 @@ impl Provider for OpenAIProvider {
                             // request to OpenAI API")` (e.g. TLS BadRecordMac) is
                             // visible to the retry classifier.
                             let error_str = format!("{error:#}").to_lowercase();
+                            if super::openai_stream_runtime::is_openai_transport_error(&error_str)
+                                && let Some(proxy) = egress.required_proxy_unavailable().await
+                            {
+                                let _ = tx.send(Err(proxy.into())).await;
+                                return;
+                            }
                             if is_retryable_error(&error_str)
                                 && !(fail_fast_limits
                                     && jcode_provider_core::is_exhausted_account_limit(

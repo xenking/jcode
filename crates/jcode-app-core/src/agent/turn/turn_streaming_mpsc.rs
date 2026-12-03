@@ -4,6 +4,7 @@ use super::streaming::NetworkRecoveryAction;
 use super::turn_loop_policy::{FINISH_TOOL_REFUSAL, FinishPhase, FinishRequest};
 use super::*;
 use crate::turn_cancel_registry::StopIntent;
+use jcode_base::egress::RequiredProxyUnavailable;
 
 use super::streaming::{AttemptEnd, StreamUsageRecorder};
 
@@ -14,126 +15,6 @@ mod streamed_tools;
 use streamed_tools::{StreamedToolRound, ToolRoundEnd};
 
 impl Agent {
-    async fn wait_for_network_recovery_mpsc(
-        &mut self,
-        tracker: &mut crate::network_retry::NetworkRecoveryTracker,
-        reason: &str,
-        error_detail: &str,
-        offline_only: bool,
-        has_partial_output: bool,
-        event_tx: &crate::stream_batching::BatchingSender,
-    ) -> NetworkRecoveryAction {
-        use crate::network_retry::{NetworkRecoveryOutcome, NetworkWaitNotice};
-
-        let cancel_signal = self.graceful_shutdown.clone();
-        let cancel_fut = async move {
-            cancel_signal.notified().await;
-        };
-        tokio::pin!(cancel_fut);
-
-        let raw_tx = event_tx.unbatched();
-        let mut rollback_emitted = false;
-        let session_id = self.session.id().to_owned();
-
-        let outcome = tracker
-            .wait_for_recovery(
-                offline_only,
-                cancel_fut,
-                |notice| {
-                    if has_partial_output && !rollback_emitted {
-                        rollback_emitted = true;
-                        let (attempt, max) = match &notice {
-                            NetworkWaitNotice::Offline { .. } => (1, 1),
-                            NetworkWaitNotice::OnlineRetry { attempt, max, .. } => (*attempt, *max),
-                        };
-                        let _ = event_tx.send(ServerEvent::RetryRollback { attempt, max });
-                    }
-                    match notice {
-                        NetworkWaitNotice::Offline { listener_summary } => {
-                            logging::warn(&format!(
-                                "Network disconnect during turn for {}: {} ({}). Waiting for connectivity ({}).",
-                                session_id, reason, error_detail, listener_summary
-                            ));
-                            let _ = event_tx.send(ServerEvent::ConnectionPhase {
-                                phase: crate::network_retry::waiting_for_network_connection_phase(
-                                    &listener_summary,
-                                ),
-                            });
-                            let _ = event_tx.send(ServerEvent::StatusDetail {
-                                detail: format!(
-                                    "Network disconnected; waiting to reconnect ({})",
-                                    listener_summary
-                                ),
-                            });
-                        }
-                        NetworkWaitNotice::OnlineRetry {
-                            attempt,
-                            max,
-                            delay_secs,
-                        } => {
-                            logging::warn(&format!(
-                                "Transient network error during turn for {}: {} ({}). Retrying in {}s ({}/{}).",
-                                session_id, reason, error_detail, delay_secs, attempt, max
-                            ));
-                            let _ = event_tx.send(ServerEvent::ConnectionPhase {
-                                phase: crate::message::ConnectionPhase::Retrying { attempt, max }
-                                    .to_string(),
-                            });
-                            let _ = event_tx.send(ServerEvent::StatusDetail {
-                                detail: format!(
-                                    "Connection interrupted; retrying in {}s ({}/{})",
-                                    delay_secs, attempt, max
-                                ),
-                            });
-                        }
-                    }
-                },
-                std::time::Duration::from_secs(20),
-                || {
-                    send_stream_keepalive_mpsc(&raw_tx);
-                },
-            )
-            .await;
-
-        match outcome {
-            NetworkRecoveryOutcome::RestoredAfterOffline => {
-                logging::info(&format!(
-                    "Network connectivity restored for {}; automatically resuming turn",
-                    self.session.id()
-                ));
-                let _ = event_tx.send(ServerEvent::ConnectionPhase {
-                    phase: crate::message::ConnectionPhase::Connecting.to_string(),
-                });
-                let _ = event_tx.send(ServerEvent::StatusDetail {
-                    detail: "Network restored; resuming...".to_string(),
-                });
-                NetworkRecoveryAction::Retry
-            }
-            NetworkRecoveryOutcome::RetryingWhileOnline { attempt, max } => {
-                logging::info(&format!(
-                    "Retrying turn for {} after transient network error ({}/{})",
-                    self.session.id(),
-                    attempt,
-                    max
-                ));
-                let _ = event_tx.send(ServerEvent::ConnectionPhase {
-                    phase: crate::message::ConnectionPhase::Retrying { attempt, max }.to_string(),
-                });
-                NetworkRecoveryAction::Retry
-            }
-            NetworkRecoveryOutcome::Cancelled => {
-                logging::info(&format!(
-                    "Turn cancelled while waiting for network recovery in {}",
-                    self.session.id()
-                ));
-                NetworkRecoveryAction::Cancelled
-            }
-            NetworkRecoveryOutcome::OnlineRetryBudgetExhausted { .. } => {
-                NetworkRecoveryAction::GiveUp
-            }
-        }
-    }
-
     pub(super) async fn run_turn_streaming_mpsc(
         &mut self,
         raw_event_tx: mpsc::UnboundedSender<ServerEvent>,
@@ -421,6 +302,13 @@ impl Agent {
                                 Ok(stream) => break (stream, canonical_input),
                                 Err(e) => {
                                     attempt.stop();
+                                    if let Some(proxy) = RequiredProxyUnavailable::from_error(&e) {
+                                        self.finish_attempt(&mut usage_recorder, AttemptEnd::NotSent);
+                                        if self.wait_for_egress_mpsc(proxy, false, &event_tx).await {
+                                            continue 'turn_loop;
+                                        }
+                                        return Ok(());
+                                    }
                                     self.finish_attempt(&mut usage_recorder, AttemptEnd::error(&e, false));
                                     let err_chain = crate::util::format_error_chain(&e);
                                     if self.try_auto_compact_after_context_limit(&err_chain) {
@@ -703,6 +591,22 @@ impl Agent {
                             retry_after_compaction = true;
                             let _ = event_tx.send(self.take_recovery_compaction_event());
                             break;
+                        }
+                        if let Some(proxy) = RequiredProxyUnavailable::from_error(&e) {
+                            if !executed_native_tool && !saw_message_end {
+                                let partial = !text_content.is_empty()
+                                    || !tool_calls.is_empty()
+                                    || !streaming_tools.is_empty()
+                                    || reasoning_open
+                                    || reasoning.text_len() != 0
+                                    || !provider_native_items.is_empty();
+                                if self.wait_for_egress_mpsc(proxy, partial, &event_tx).await {
+                                    retry_after_network_recovery = true;
+                                    break;
+                                }
+                                return Ok(());
+                            }
+                            return Err(e);
                         }
                         if !executed_native_tool
                             && !saw_message_end

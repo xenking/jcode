@@ -318,6 +318,9 @@ impl ClientConnection {
                     }
                 }
             }
+            Request::RetryEgress { .. } => {
+                crate::egress_wait::retry_now(&self.client_session_id);
+            }
             Request::FinishNow { id } => {
                 if !crate::turn_cancel_registry::request_finish(
                     &self.client_session_id,

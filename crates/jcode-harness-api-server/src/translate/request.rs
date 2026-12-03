@@ -423,10 +423,10 @@ impl BridgeState {
             "fork_session" | "fork_side_question" | "transfer_session" => {
                 self.translate_fork_request(req, api_id, request)
             }
-            "cancel" => {
+            "cancel" | "retry_egress" => {
                 let id = self.legacy_id();
                 self.pending_simple.push((id, api_id, SimpleKind::Ok));
-                vec![Outbound::Legacy(json!({"type": "cancel", "id": id}))]
+                vec![Outbound::Legacy(json!({"type": req, "id": id}))]
             }
             "force_stop_turn" => {
                 if !self.force_stop_turn_supported {

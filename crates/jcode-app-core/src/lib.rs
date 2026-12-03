@@ -45,6 +45,7 @@ pub mod channel;
 mod comm_format;
 mod cpu_time;
 mod durable_state;
+mod egress_wait;
 mod human_duration;
 pub mod incoming_message;
 mod provider_identity;

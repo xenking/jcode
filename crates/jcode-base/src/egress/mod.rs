@@ -29,9 +29,58 @@ const FAILED_PROBE_TTL: Duration = Duration::from_millis(500);
 const TUNNEL_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_PROXY_HEAD: usize = 16 * 1024;
 
+/// A local transport outage, not a failure of the credential or its vendor.
+pub struct RequiredProxyUnavailable {
+    name: String,
+    kind: io::ErrorKind,
+    endpoint: Arc<Endpoint>,
+}
+
+impl RequiredProxyUnavailable {
+    pub fn from_error(error: &anyhow::Error) -> Option<&Self> {
+        error.chain().find_map(|cause| cause.downcast_ref::<Self>())
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn kind(&self) -> io::ErrorKind {
+        self.kind
+    }
+
+    pub async fn probe(&self, force: bool) -> bool {
+        self.endpoint.check_reachability(force).await.is_ok()
+    }
+}
+
+impl std::fmt::Display for RequiredProxyUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "required egress proxy '{}' is unreachable: {}",
+            self.name, self.kind
+        )
+    }
+}
+
+impl std::fmt::Debug for RequiredProxyUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
+
+impl std::error::Error for RequiredProxyUnavailable {}
+
 /// The selected route for one request, including any transport retries.
 #[derive(Clone, Default)]
-pub struct Transport(Option<Arc<Endpoint>>);
+pub struct Transport(Option<ProxyRoute>);
+
+#[derive(Clone)]
+struct ProxyRoute {
+    endpoint: Arc<Endpoint>,
+    required_name: Option<String>,
+}
 
 impl Transport {
     pub fn is_proxied(&self) -> bool {
@@ -46,7 +95,7 @@ impl Transport {
     /// The proxy client, or `direct` for a credential without egress.
     pub fn client_or(&self, direct: &Client) -> Client {
         match &self.0 {
-            Some(endpoint) => endpoint.client.clone(),
+            Some(route) => route.endpoint.client.clone(),
             None => direct.clone(),
         }
     }
@@ -55,7 +104,7 @@ impl Transport {
     /// the proxy. A direct transport leaves the builder untouched.
     pub fn apply(&self, builder: reqwest::ClientBuilder) -> Result<reqwest::ClientBuilder> {
         match &self.0 {
-            Some(endpoint) => Ok(builder.proxy(Proxy::all(endpoint.url.clone())?)),
+            Some(route) => Ok(builder.proxy(Proxy::all(route.endpoint.url.clone())?)),
             None => Ok(builder),
         }
     }
@@ -63,9 +112,21 @@ impl Transport {
     /// A client for transport-fault retries: never reuses a pooled connection.
     pub fn retry_client(&self) -> Client {
         match &self.0 {
-            Some(endpoint) => endpoint.fresh_client.clone(),
+            Some(route) => route.endpoint.fresh_client.clone(),
             None => jcode_provider_core::fresh_transport_client(),
         }
+    }
+
+    /// Distinguish loss of the selected proxy mid-request from an upstream failure.
+    pub async fn required_proxy_unavailable(&self) -> Option<RequiredProxyUnavailable> {
+        let route = self.0.as_ref()?;
+        let name = route.required_name.as_ref()?;
+        let kind = route.endpoint.check_reachability(true).await.err()?;
+        Some(RequiredProxyUnavailable {
+            name: name.clone(),
+            kind,
+            endpoint: Arc::clone(&route.endpoint),
+        })
     }
 
     /// Open a TCP stream to `host:port` for transports that do not use
@@ -73,10 +134,10 @@ impl Transport {
     /// otherwise direct. HTTP CONNECT and SOCKS5 proxies are supported. An
     /// `https://` proxy is refused rather than bypassed.
     pub async fn connect_tcp(&self, host: &str, port: u16) -> io::Result<TcpStream> {
-        let Some(endpoint) = &self.0 else {
+        let Some(route) = &self.0 else {
             return TcpStream::connect((host, port)).await;
         };
-        timeout(TUNNEL_TIMEOUT, endpoint.tunnel(host, port))
+        timeout(TUNNEL_TIMEOUT, route.endpoint.tunnel(host, port))
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "egress proxy tunnel timed out"))?
     }
@@ -151,9 +212,9 @@ impl Endpoint {
         Ok(endpoint)
     }
 
-    async fn check_reachability(&self) -> Result<(), io::ErrorKind> {
+    async fn check_reachability(&self, force: bool) -> Result<(), io::ErrorKind> {
         let mut health = self.health.lock().await;
-        if let Some(cached) = health.as_ref() {
+        if !force && let Some(cached) = health.as_ref() {
             let ttl = if cached.result.is_ok() {
                 PROBE_TTL
             } else {
@@ -352,7 +413,12 @@ fn assignment<'a>(
     Some((name, spec))
 }
 
-async fn select(config: &Config, provider: &str, label: Option<&str>) -> Result<Transport> {
+async fn select(
+    config: &Config,
+    provider: &str,
+    label: Option<&str>,
+    for_request: bool,
+) -> Result<Transport> {
     let Some((name, spec)) = assignment(config, provider, label) else {
         return Ok(Transport::default());
     };
@@ -363,11 +429,17 @@ async fn select(config: &Config, provider: &str, label: Option<&str>) -> Result<
     };
     let endpoint = Endpoint::for_url(&spec.url)
         .map_err(|_| anyhow::anyhow!("egress proxy '{name}' has an invalid URL"))?;
-    match endpoint.check_reachability().await {
-        Ok(()) => Ok(Transport(Some(endpoint))),
-        Err(kind) if spec.required => {
-            bail!("required egress proxy '{name}' is unreachable: {kind}")
+    match endpoint.check_reachability(for_request).await {
+        Ok(()) => Ok(Transport(Some(ProxyRoute {
+            endpoint,
+            required_name: spec.required.then_some(name),
+        }))),
+        Err(kind) if spec.required => Err(RequiredProxyUnavailable {
+            name,
+            kind,
+            endpoint,
         }
+        .into()),
         Err(_) => {
             crate::logging::warn(&format!(
                 "optional egress proxy '{name}' is unreachable, sending directly"
@@ -381,11 +453,25 @@ async fn select(config: &Config, provider: &str, label: Option<&str>) -> Result<
 /// credential. Fails for a required proxy that is unreachable, so the caller
 /// never falls back to a direct connection.
 pub async fn transport(provider: &str, label: Option<&str>) -> Result<Transport> {
-    select(crate::config::config(), provider, label).await
+    select(crate::config::config(), provider, label, true).await
 }
 
 pub async fn transport_for(account: &AccountId) -> Result<Transport> {
     transport(account.provider(), account.label()).await
+}
+
+/// Identify a required dependency before routing evaluates account health.
+pub async fn required_proxy_unavailable(account: &AccountId) -> Option<RequiredProxyUnavailable> {
+    let config = crate::config::config();
+    let (name, spec) = assignment(config, account.provider(), account.label())?;
+    let spec = spec.filter(|spec| spec.required)?;
+    let endpoint = Endpoint::for_url(&spec.url).ok()?;
+    let kind = endpoint.check_reachability(true).await.err()?;
+    Some(RequiredProxyUnavailable {
+        name,
+        kind,
+        endpoint,
+    })
 }
 
 /// The transport of the API key that serves `provider` requests right now:
@@ -421,7 +507,7 @@ pub async fn availability(account: &AccountId) -> Availability {
 }
 
 async fn availability_in(config: &Config, account: &AccountId) -> Availability {
-    if select(config, account.provider(), account.label())
+    if select(config, account.provider(), account.label(), false)
         .await
         .is_ok()
     {

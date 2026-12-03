@@ -229,6 +229,8 @@ pub enum Request {
     /// Finish the running turn at the next safe boundary.
     #[serde(rename = "finish_now")]
     FinishNow { id: u64 },
+    #[serde(rename = "retry_egress")]
+    RetryEgress { id: u64 },
 
     /// Abort the current turn of the attached session, without waiting for it.
     #[serde(rename = "force_stop_turn")]

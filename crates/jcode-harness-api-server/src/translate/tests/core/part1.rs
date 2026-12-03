@@ -1631,6 +1631,27 @@ fn acking_an_unrelated_request_stays_a_reply() {
 }
 
 #[test]
+fn retry_egress_probes_only_the_attached_turn_and_is_not_a_message() {
+    let mut state = state_with_session();
+    let out =
+        state.api_request_to_legacy(&json!({"req": "retry_egress", "id": 9, "session_id": "s1"}));
+    let [Outbound::Legacy(probe)] = out.as_slice() else {
+        panic!("expected one daemon probe: {out:?}");
+    };
+    assert_eq!(probe["type"], "retry_egress");
+    let frames = state.legacy_event_to_api(&json!({"type": "ack", "id": probe["id"]}));
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].reply_to, Some(9));
+    assert!(matches!(frames[0].event, ApiEvent::Ok));
+
+    let out = state
+        .api_request_to_legacy(&json!({"req": "retry_egress", "id": 10, "session_id": "other"}));
+    assert!(
+        matches!(out.as_slice(), [Outbound::Reply(frame)] if matches!(frame.event, ApiEvent::Error { code: ErrorCode::UnknownSession, .. }))
+    );
+}
+
+#[test]
 fn ping_pong_roundtrip() {
     let mut state = state_with_session();
     let out = state.api_request_to_legacy(&json!({"req": "ping", "id": 9}));

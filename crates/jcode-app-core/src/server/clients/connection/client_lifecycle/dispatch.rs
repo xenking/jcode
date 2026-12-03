@@ -39,6 +39,7 @@ fn route_of(request: &Request) -> Route {
         | Request::BackgroundTool { .. }
         | Request::Cancel { .. }
         | Request::FinishNow { .. }
+        | Request::RetryEgress { .. }
         | Request::CancelSoftInterrupts { .. }
         | Request::Message { .. }
         | Request::SoftInterrupt { .. } => Route::Turn,

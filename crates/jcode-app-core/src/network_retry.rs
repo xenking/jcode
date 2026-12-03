@@ -183,11 +183,6 @@ fn classify_text(text: &str) -> Option<String> {
     {
         return None;
     }
-
-    if text.contains("required egress proxy '") && text.contains("' is unreachable") {
-        return Some("the required egress proxy is temporarily unreachable".to_string());
-    }
-
     let network_markers = [
         "connection reset",
         "connection aborted",
@@ -702,7 +697,6 @@ mod tests {
              client error (Connect): tls handshake eof",
             // Body cut off mid-stream.
             "error decoding response body: request or response body error: operation timed out",
-            "required egress proxy 'corp' is unreachable",
         ];
         for error in real_errors {
             assert!(

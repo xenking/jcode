@@ -1100,6 +1100,9 @@ impl crate::tui::TuiState for App {
                     ProcessingStatus::WaitingForNetwork { listener } => {
                         ("waiting_network".to_string(), Some(listener.clone()))
                     }
+                    ProcessingStatus::WaitingForEgress(phase) => {
+                        ("waiting_egress".to_string(), Some(phase.clone()))
+                    }
                     ProcessingStatus::RunningTool(name) => {
                         ("running".to_string(), Some(format!("tool: {}", name)))
                     }

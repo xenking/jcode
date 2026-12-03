@@ -1233,7 +1233,9 @@ pub(super) async fn detect_and_cancel_stall(app: &mut App, remote: &mut RemoteCo
     let stall_timeout = stall_timeout();
     let exempt_from_stall_guard = matches!(
         app.status,
-        ProcessingStatus::RunningTool(_) | ProcessingStatus::WaitingForNetwork { .. }
+        ProcessingStatus::RunningTool(_)
+            | ProcessingStatus::WaitingForNetwork { .. }
+            | ProcessingStatus::WaitingForEgress(_)
     );
     if app.is_processing && !exempt_from_stall_guard {
         let stalled = app

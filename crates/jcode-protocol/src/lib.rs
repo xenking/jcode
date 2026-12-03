@@ -56,6 +56,16 @@ pub use jcode_session_types::{
 };
 pub use notifications::{FeatureToggle, NotificationType};
 
+const EGRESS_WAIT_PREFIX: &str = "waiting for egress proxy ";
+
+pub fn waiting_for_egress_phase(name: &str, reason: std::io::ErrorKind) -> String {
+    format!("{EGRESS_WAIT_PREFIX}'{name}': {reason}")
+}
+
+pub fn is_waiting_for_egress_phase(phase: &str) -> bool {
+    phase.starts_with(EGRESS_WAIT_PREFIX)
+}
+
 use jcode_batch_types::BatchProgress;
 use jcode_message_types::{InputShellResult, ToolCall};
 use jcode_plan::{PlanItem, VersionedPlan, next_runnable_item_ids, summarize_plan_graph};
@@ -925,7 +935,7 @@ impl Request {
             | Request::ListTools { id }
             | Request::ToolResult { id, .. } => *id,
             Request::Message { id, .. } => *id,
-            Request::Cancel { id } | Request::FinishNow { id } => *id,
+            Request::Cancel { id } | Request::FinishNow { id } | Request::RetryEgress { id } => *id,
             Request::ForceStopTurn { id, .. } => *id,
             Request::BackgroundTool { id } => *id,
             Request::BackgroundTasks { id, .. } => *id,

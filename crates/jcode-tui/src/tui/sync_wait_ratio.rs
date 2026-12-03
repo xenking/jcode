@@ -56,7 +56,8 @@ fn classify_status(status: &ProcessingStatus) -> ActivityBucket {
         ProcessingStatus::Idle
         | ProcessingStatus::Sending
         | ProcessingStatus::Connecting(_)
-        | ProcessingStatus::WaitingForNetwork { .. } => ActivityBucket::Other,
+        | ProcessingStatus::WaitingForNetwork { .. }
+        | ProcessingStatus::WaitingForEgress(_) => ActivityBucket::Other,
     }
 }
 

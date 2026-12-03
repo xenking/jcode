@@ -18,7 +18,7 @@ fn account(id: &str) -> AccountId {
 
 async fn transport_in(config: &Config, id: &str) -> Result<Transport> {
     let id = account(id);
-    select(config, id.provider(), id.label()).await
+    select(config, id.provider(), id.label(), true).await
 }
 
 fn assigned(proxy_url: &str, required: bool) -> Config {
