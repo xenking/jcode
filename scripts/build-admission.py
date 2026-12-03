@@ -322,12 +322,15 @@ def selfdev_depfile_matches(depfile, manifest):
 
 
 def completed_unit(profile, package, markers):
+    stock_name = re.compile(rf"{re.escape(package)}-[0-9a-f]{{16}}")
     for pattern in markers:
         # Both stock Cargo and current per-unit build-dir layout. A JSON
         # descriptor alone is not evidence that Cargo finished this unit.
         for layout in (f".fingerprint/{package}-*/{pattern}", f"build/{package}/*/fingerprint/{pattern}"):
             for path in profile.glob(layout):
                 if path.name.endswith(".json"):
+                    continue
+                if path.parent.parent.name == ".fingerprint" and not stock_name.fullmatch(path.parent.name):
                     continue
                 try:
                     info = path.stat()

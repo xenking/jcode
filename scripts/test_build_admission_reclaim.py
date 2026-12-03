@@ -219,7 +219,7 @@ sys.exit(runpy.run_path(helper)['main'](args, probe, lambda: float(now)))
         return child
 
     def test_three_warm_agent_builds_are_admitted_at_40_gib(self):
-        workloads = [(["check", "-p", "small"], "debug/.fingerprint/small-hash/lib-small", "check_warm"),
+        workloads = [(["check", "-p", "small"], "debug/.fingerprint/small-0123456789abcdef/lib-small", "check_warm"),
                      (["test", "-p", "app-core"], "debug/build/app-core/hash/fingerprint/test-lib-app_core", "test_warm"),
                      (["build", "--profile", "selfdev", "-p", "jcode"], "selfdev/build/jcode/hash/fingerprint/bin-jcode", "selfdev_warm")]
         holders = []
@@ -240,6 +240,16 @@ sys.exit(runpy.run_path(helper)['main'](args, probe, lambda: float(now)))
             _, stderr = child.communicate(input="release\n", timeout=5)
             self.assertEqual(child.returncode, 0, stderr)
             self.assertNotIn("waiting", stderr)
+
+    def test_stock_fingerprint_uses_the_exact_package_name(self):
+        fingerprints = self.target / "debug/.fingerprint"
+        for package, kind in (("jcode-app-core", "test_cold"), ("jcode", "test_warm")):
+            unit = fingerprints / f"{package}-0123456789abcdef"
+            unit.mkdir(parents=True)
+            (unit / "test-lib-jcode").write_text("completed")
+            preview = self.admit(40 * GIB, agent_args=["test", "-p", "jcode"], dry_run=True)
+            self.assertEqual(preview.returncode, 0, preview.stderr)
+            self.assertIn(f"({kind})", preview.stdout)
 
     def test_12_gib_refuses_a_cold_build_without_waiting(self):
         result = self.admit(12 * GIB, agent_args=["test", "-p", "app-core"], wait=3)
