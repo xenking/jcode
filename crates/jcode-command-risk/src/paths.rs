@@ -248,12 +248,12 @@ pub fn classify_target(
         if let Some(parent) = expanded.parent()
             && !parent.to_string_lossy().contains(['*', '?'])
             && ((disposable_containment(parent, ctx) == Some(true)
-                && (!recursive || !contains_checkout(parent, ctx)))
-                || (!recursive
-                    && ctx
-                        .working_dir
-                        .as_ref()
-                        .is_some_and(|cwd| parent.starts_with(normalize(cwd)))))
+                && (!recursive || !deletes_checkout_source(&parent.join("*"), ctx)))
+                || (ctx
+                    .working_dir
+                    .as_ref()
+                    .is_some_and(|cwd| parent.starts_with(normalize(cwd)))
+                    && (!recursive || !deletes_checkout_source(&parent.join("*"), ctx))))
             && std::fs::read_dir(parent).map_or_else(
                 |error| error.kind() == std::io::ErrorKind::NotFound,
                 |mut entries| {
@@ -310,6 +310,17 @@ pub fn classify_target(
     }
 
     if expand_known_prefix(raw, ctx).contains(['$', '`']) {
+        if raw.contains(crate::vars::ONE_BRANCH) {
+            return Some(RiskFinding {
+                level: RiskLevel::Confirm,
+                reason: format!(
+                    "`{raw}` uses a variable assigned only when an earlier `&&`, `||` or loop \
+                     step runs; otherwise it keeps a value from the environment. Assign it \
+                     unconditionally instead, for example `cd DIR || exit 1; VAR=...`"
+                ),
+                target: Some(raw.to_string()),
+            });
+        }
         return Some(RiskFinding {
             level: RiskLevel::Confirm,
             reason: format!(
@@ -342,29 +353,33 @@ pub fn classify_target(
         .as_ref()
         .is_some_and(|cwd| expanded.starts_with(normalize(cwd)));
 
-    if disposable == Some(true) && !is_shared_temp_root(expanded) {
-        if recursive && contains_checkout(expanded, ctx) {
-            return Some(RiskFinding {
-                level: RiskLevel::Confirm,
-                reason: format!(
-                    "`{raw}` would delete part of a Git checkout; choose a disposable target instead"
-                ),
-                target: Some(expanded.display().to_string()),
-            });
-        }
-        return None;
-    }
-
-    if recursive && !(inside_cwd && is_workspace_artifact(expanded, ctx)) {
+    // Committed history can be recovered elsewhere, tracked source and
+    // uncommitted work cannot. Build output inside the checkout can.
+    if recursive && deletes_checkout_source(expanded, ctx) {
         return Some(RiskFinding {
             level: RiskLevel::Confirm,
             reason: format!(
-                "`{raw}` deletes recursively outside a throwaway directory; move it to scratch or name a narrower target instead"
+                "`{raw}` would delete part of a Git checkout, which may hold tracked source or \
+                 uncommitted work; delete its build output or a narrower target instead"
             ),
             target: Some(expanded.display().to_string()),
         });
     }
 
+    if disposable == Some(true) && !is_shared_temp_root(expanded) {
+        return None;
+    }
+    // A shared temporary root holds other sessions' and programs' files.
+    if recursive && is_shared_temp_root(expanded) {
+        return Some(RiskFinding {
+            level: RiskLevel::Confirm,
+            reason: format!(
+                "`{raw}` would delete the whole shared temporary directory; delete a directory \
+                 inside it instead"
+            ),
+            target: Some(expanded.display().to_string()),
+        });
+    }
     if inside_cwd {
         // The routine case: an agent tidying up its own workspace.
         return recursive.then(|| RiskFinding {
@@ -403,23 +418,20 @@ fn has_git_marker(directory: &Path) -> bool {
     std::fs::symlink_metadata(directory.join(".git")).is_ok()
 }
 
-fn is_workspace_artifact(path: &Path, ctx: &RiskContext) -> bool {
-    let Some(cwd) = &ctx.working_dir else {
-        return false;
-    };
-    path.strip_prefix(cwd).ok().and_then(|p| p.components().next()).is_some_and(|component| {
-        matches!(component, Component::Normal(name) if ["target", "node_modules", "build", "dist", ".cache"].iter().any(|artifact| name == *artifact))
-    })
-}
-
-pub(crate) fn is_proven_disposable_word(word: &str, ctx: &RiskContext) -> bool {
-    if word.contains(['$', '`', '*', '?', '[', '{']) {
+/// Whether a recursive delete of `target` reaches into a Git checkout beyond
+/// its build output: the checkout itself, a parent of it, or a source path.
+fn deletes_checkout_source(target: &Path, ctx: &RiskContext) -> bool {
+    if !contains_checkout(target, ctx) {
         return false;
     }
-    let path = unnormalized(word, ctx);
-    !is_catastrophic_target(&path, ctx)
-        && !is_shared_temp_root(&normalize(&path))
-        && disposable_containment(&path, ctx) == Some(true)
+    if has_git_marker(target) {
+        return true;
+    }
+    let Some(root) = target.ancestors().skip(1).find(|dir| has_git_marker(dir)) else {
+        // The target is itself a checkout or contains one.
+        return true;
+    };
+    !crate::checkout::is_build_output(root, target)
 }
 
 fn is_shared_temp_root(path: &Path) -> bool {

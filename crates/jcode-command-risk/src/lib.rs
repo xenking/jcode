@@ -42,12 +42,16 @@
 //! only when its existing ancestors stay inside the disposable directory.
 //! The filesystem check is a snapshot, not an execution sandbox.
 
+mod checkout;
+mod functions;
 mod gate;
 mod mutations;
 mod paths;
 mod shell;
 mod tokenize;
+mod unchecked_mktemp;
 mod vars;
+mod word_ops;
 
 pub use gate::{GateOutcome, Justification, gate};
 pub use paths::{ProtectedPaths, is_catastrophic_target};
@@ -271,9 +275,11 @@ fn assess_segment(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFi
     let words = command_words(tokens);
     let mut tokens = words.as_ref();
     while tokens.len() > 1
-        && tokens
-            .first()
-            .is_some_and(|token| SHELL_CONTROL_PREFIXES.contains(&token.text.as_str()))
+        && tokens.first().is_some_and(|token| {
+            SHELL_CONTROL_PREFIXES.contains(&token.text.as_str())
+                // `{ rm -rf ~; }` and `! rm -rf ~` still run `rm`.
+                || matches!(token.text.as_str(), "{" | "!")
+        })
     {
         tokens = &tokens[1..];
     }
@@ -356,7 +362,7 @@ fn assess_segment(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFi
             }
             break;
         }
-        if (matches!(name.as_str(), "env" | "time") && idx == rest.len())
+        if (matches!(name.as_str(), "env" | "time" | "exec") && idx == rest.len())
             || (name == "sudo"
                 && rest
                     .iter()
@@ -384,7 +390,7 @@ fn assess_segment(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFi
     };
     let program_name = program.basename();
 
-    mutations::assess_other_mutations(&program_name, tokens, ctx, findings);
+    mutations::assess_other_mutations(&program_name, tokens, findings);
 
     if program_name == "find" {
         assess_find(tokens, ctx, findings);
@@ -392,12 +398,11 @@ fn assess_segment(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFi
     }
 
     // A shell invoked with an inline script is opaque to this parser. Assess
-    // the script text too, so `sh -c "rm -rf ~"` is not a free pass.
+    // the script text too, so `sh -c "rm -rf ~"` is not a free pass. The
+    // script is shell source, so its own variables and functions count.
     if SHELL_COMMANDS.contains(&program_name.as_str()) {
         for token in tokens.iter().skip(1).filter(|t| !t.is_flag()) {
-            for segment in tokenize::split_segments(&token.text) {
-                assess_segment(&segment, ctx, findings);
-            }
+            shell::collect_findings(&token.text, ctx, findings);
         }
         return;
     }

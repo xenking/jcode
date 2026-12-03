@@ -1,8 +1,9 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use super::{
     RiskContext, RiskFinding, RiskLevel, SHELL_CONTROL_PREFIXES, Token, assess_segment,
-    command_words, paths, push_finding, tokenize, vars,
+    command_words, functions, paths, push_finding, tokenize, vars,
 };
 
 const MAX_DIRECTORIES: usize = 16;
@@ -19,22 +20,33 @@ impl State {
     fn join(&mut self, other: Self) {
         self.env.join(other.env);
         add_directories(&mut self.directories, other.directories);
+        self.env.set_pwd(&self.directories);
     }
 }
 
 pub(super) fn collect_findings(command: &str, ctx: &RiskContext, findings: &mut Vec<RiskFinding>) {
-    let segments = tokenize::segments_with_terminators(command);
-    let isolation_requested = segments
-        .iter()
-        .flat_map(|(words, _)| words)
-        .any(|word| !word.is_redirect_target && word.text.starts_with("HOME="));
-    let mut state = State {
+    let state = State {
         env: vars::VarEnv::runtime(ctx),
         directories: vec![ctx.working_dir.clone()],
     };
+    walk(command, ctx, findings, state);
+}
+
+/// Assess `command` as a shell starting in `state` would run it.
+fn walk(command: &str, ctx: &RiskContext, findings: &mut Vec<RiskFinding>, mut state: State) {
+    let segments = tokenize::segments_with_terminators(command);
+    // `$(...)` bodies run with the variables of the word they sit in. Any body
+    // not found in a word (a heredoc, a backtick) is assessed at the end.
+    let mut substitutions = tokenize::embedded_substitutions(command);
+    let defined = functions::definitions(&segments);
+    let call_arguments = functions::call_arguments(&segments, &defined);
+    let mut effects: BTreeMap<String, functions::Effects> = BTreeMap::new();
+    let mut body: Option<(String, State, bool, bool)> = None;
+    let mut pending_name: Option<String> = None;
     let mut frames = Vec::new();
     let mut compound = 0usize;
     let mut branch = None;
+    let mut branch_depth = 0usize;
     let mut errexit = false;
     let mut links = Vec::new();
     let mut written = Vec::new();
@@ -42,7 +54,7 @@ pub(super) fn collect_findings(command: &str, ctx: &RiskContext, findings: &mut 
     let mut modified_ifs = false;
     let mut functions = Vec::new();
     let mut loops = Vec::new();
-    let mut cloned_checkout = false;
+    let mut function_depth = 0usize;
     for (i, (segment, end)) in segments.iter().enumerate() {
         let end = end.as_str();
         if skip_exit && !segment.is_empty() {
@@ -58,6 +70,46 @@ pub(super) fn collect_findings(command: &str, ctx: &RiskContext, findings: &mut 
                 .is_some_and(|(tokens, end)| tokens.is_empty() && end == ")");
         if defining_function && let Some(name) = texts.last() {
             functions.push((*name).to_owned());
+            pending_name = Some((*name).to_owned());
+        }
+        if first == Some("function")
+            && let Some(name) = texts.get(1)
+        {
+            functions.push((*name).to_owned());
+            pending_name = Some((*name).to_owned());
+        }
+        if pending_name.is_some()
+            && !defining_function
+            && !segment.is_empty()
+            && !texts.contains(&"{")
+        {
+            // `f() ( ... )` has no brace body to bind.
+            pending_name = None;
+        }
+        // A body runs only when called. Walk it once here with `$1`..`$9`
+        // bound to the calls' arguments, then restore the caller's state.
+        if texts.contains(&"{")
+            && let Some(name) = pending_name.take()
+        {
+            if function_depth == 0 {
+                let mut inside = state.clone();
+                inside
+                    .env
+                    .bind_positional(call_arguments.get(&name).map_or(&[][..], Vec::as_slice));
+                body = Some((
+                    name,
+                    std::mem::replace(&mut state, inside),
+                    modified_ifs,
+                    errexit,
+                ));
+            }
+            function_depth += 1;
+        } else if function_depth > 0 && first == Some("{") {
+            function_depth += 1;
+        }
+        let closes_body = function_depth > 0 && first == Some("}");
+        if closes_body {
+            function_depth -= 1;
         }
         modified_ifs |= texts.iter().any(|arg| arg.starts_with("IFS="));
         if matches!(
@@ -111,11 +163,12 @@ pub(super) fn collect_findings(command: &str, ctx: &RiskContext, findings: &mut 
             && matches!(end, ";" | "\n" | "");
         if matches!(end, "&&" | "||") && branch.is_none() && !exit_on_failure {
             branch = Some(state.clone());
+            branch_depth = compound;
         }
-        let local = local_context(ctx, &state.directories);
-        for finding in state.env.check_reassignments(&words, &local, &links) {
+        if let Some(finding) = super::unchecked_mktemp::finding(&words, &state.env) {
             push_finding(findings, finding);
         }
+        let home = state.env.home();
         let mut changes = Vec::new();
         for expanded in state.env.expand_segment(segment) {
             for directory in &state.directories {
@@ -133,35 +186,12 @@ pub(super) fn collect_findings(command: &str, ctx: &RiskContext, findings: &mut 
                     modified_ifs,
                     &mut local_findings,
                 );
-                let group_output = !frames.is_empty()
-                    || i.checked_sub(1)
-                        .is_some_and(|previous| segments[previous].1 == ")");
-                if isolation_requested || group_output {
-                    for target in expanded.iter().filter(|target| {
-                        target.is_truncating_redirect_target
-                            && !super::is_safe_redirect_sink(&target.text)
-                            && !paths::is_proven_disposable_word(&target.text, &local)
-                    }) {
-                        local_findings.push(RiskFinding {
-                            level: RiskLevel::Confirm,
-                            reason: format!("`{}` is a write outside a proven temporary directory; place the output in scratch instead", target.text),
-                            target: Some(target.text.clone()),
-                        });
-                    }
-                }
                 for finding in local_findings {
                     push_finding(findings, finding);
                 }
-                if let Some(change) = directory_change(&expanded, &local) {
+                if let Some(change) = directory_change(&expanded, &local, home.as_deref()) {
                     let change =
                         change.filter(|path| !links.iter().any(|link| path.starts_with(link)));
-                    if directory_change(segment, &local) == Some(None)
-                        && change.as_ref().is_some_and(|path| {
-                            !paths::is_proven_disposable_word(&path.to_string_lossy(), &local)
-                        })
-                    {
-                        add_directories(&mut changes, [None]);
-                    }
                     add_directories(&mut changes, [change]);
                 }
                 let expanded_words = command_words(&expanded);
@@ -169,35 +199,26 @@ pub(super) fn collect_findings(command: &str, ctx: &RiskContext, findings: &mut 
                 while vars::starts_with_assignment(program_words) {
                     program_words = &program_words[1..];
                 }
+                // A script the same command wrote is code no one has reviewed.
+                // A script in a fresh clone is the repository's own code, like
+                // any other script in a checkout, so cloning alone is not a
+                // reason to refuse.
                 if let [program, args @ ..] = program_words
-                    && (super::SHELL_COMMANDS.contains(&program.basename().as_str())
-                        || matches!(
-                            program.basename().as_str(),
-                            "node" | "bun" | "python" | "python3"
-                        ))
-                    && let Some(script) = args.iter().find(|arg| !arg.is_flag())
-                    && (written.contains(&paths::expand(&script.text, &local))
-                        || (cloned_checkout
-                            && super::SHELL_COMMANDS.contains(&program.basename().as_str())
-                            && !args.iter().any(|arg| arg.text == "-n")))
+                    && let Some(script) = executed_script(program, args)
+                    && written.contains(&paths::expand(&script.text, &local))
                 {
                     push_finding(findings, RiskFinding {
                         level: RiskLevel::Confirm,
-                        reason: "this command runs a script written or cloned in the same call, which may modify files; inspect and run it separately instead".into(),
+                        reason: "this command runs a script written in the same call, which may modify files; inspect and run it separately instead".into(),
                         target: Some(script.text.clone()),
                     });
                 }
-                if let [program, action, ..] = program_words
-                    && program.basename() == "git"
-                    && action.text == "clone"
-                {
-                    cloned_checkout = true;
-                }
+                // Appending to a script writes it as much as truncating does.
                 written.extend(
                     expanded
                         .iter()
                         .filter(|token| {
-                            token.is_truncating_redirect_target
+                            (token.is_truncating_redirect_target || token.appends)
                                 && !super::is_safe_redirect_sink(&token.text)
                         })
                         .map(|target| paths::expand(&target.text, &local)),
@@ -210,18 +231,44 @@ pub(super) fn collect_findings(command: &str, ctx: &RiskContext, findings: &mut 
                 }
             }
         }
+        // `cd "$V"` with an unchecked `mktemp` V is `cd ""` on failure, which
+        // stays in the current directory.
+        let unchecked_cd = !changes.is_empty()
+            && words
+                .iter()
+                .any(|word| state.env.unchecked_reference(&word.text).is_some());
+        for token in segment
+            .iter()
+            .filter(|token| !token.literal_dollar && token.text.contains("$("))
+        {
+            for source in tokenize::embedded_substitutions(&token.text) {
+                if let Some(index) = substitutions.iter().position(|known| *known == source) {
+                    substitutions.swap_remove(index);
+                    walk(&source, ctx, findings, state.clone());
+                }
+            }
+        }
         state.env.absorb(
             &words,
-            &local,
             (compound == 0 || loops.last().is_some_and(|(depth, _)| *depth == compound))
                 && !matches!(end, "&" | "|" | "|&"),
             exit_on_failure || on_error_exit || end == "&&",
         );
-        if !defining_function
-            && first.is_some_and(|program| {
-                matches!(program, "." | "source" | "eval")
-                    || functions.iter().any(|name| name == program)
-            })
+        let called = functions::program_word(&words)
+            .filter(|program| !defining_function && functions.iter().any(|name| name == program));
+        if let Some(effect) = called
+            .and_then(|name| effects.get(name))
+            .filter(|effect| !effect.changes_lookup)
+        {
+            state.env.forget(&effect.assigned);
+            errexit = false;
+            modified_ifs |= effect.changes_ifs;
+            if effect.changes_directory {
+                add_directories(&mut state.directories, [None]);
+                state.env.set_pwd(&state.directories);
+            }
+        } else if called.is_some()
+            || (!defining_function && matches!(first, Some("." | "source" | "eval")))
         {
             state.env.invalidate();
             errexit = false;
@@ -229,18 +276,12 @@ pub(super) fn collect_findings(command: &str, ctx: &RiskContext, findings: &mut 
             add_directories(&mut state.directories, [None]);
         }
         if !changes.is_empty() {
-            if compound == 0 && (end == "&&" || exit_on_failure || on_error_exit) {
+            if compound == 0 && !unchecked_cd && (end == "&&" || exit_on_failure || on_error_exit) {
                 state.directories = changes;
             } else {
-                if changes
-                    .iter()
-                    .flatten()
-                    .any(|path| paths::is_proven_disposable_word(&path.to_string_lossy(), &local))
-                {
-                    add_directories(&mut state.directories, [None]);
-                }
                 add_directories(&mut state.directories, changes);
             }
+            state.env.set_pwd(&state.directories);
         }
         if exit_on_failure {
             skip_exit = true;
@@ -251,8 +292,10 @@ pub(super) fn collect_findings(command: &str, ctx: &RiskContext, findings: &mut 
         {
             state.join(other);
         }
+        // `a && for ...; do ...; done` keeps the list open until the loop ends.
         if !matches!(end, "&&" | "||")
             && !(segment.is_empty() && end == "\n")
+            && compound <= branch_depth
             && let Some(other) = branch.take()
         {
             state.join(other);
@@ -266,9 +309,24 @@ pub(super) fn collect_findings(command: &str, ctx: &RiskContext, findings: &mut 
             }
             _ => {}
         }
+        if closes_body
+            && function_depth == 0
+            && let Some((name, caller, caller_ifs, caller_errexit)) = body.take()
+        {
+            let effect = functions::Effects {
+                assigned: state.env.changed_since(&caller.env),
+                changes_directory: state.directories != caller.directories,
+                changes_ifs: modified_ifs && !caller_ifs,
+                changes_lookup: state.env.lookup_changed() && !caller.env.lookup_changed(),
+            };
+            effects.insert(name, effect);
+            state = caller;
+            modified_ifs = caller_ifs;
+            errexit = caller_errexit;
+        }
     }
 
-    for source in tokenize::embedded_substitutions(command) {
+    for source in substitutions {
         collect_findings(&source, ctx, findings);
     }
 }
@@ -285,11 +343,44 @@ fn add_directories(dirs: &mut Directories, candidates: impl IntoIterator<Item = 
     }
 }
 
-fn local_context(ctx: &RiskContext, dirs: &Directories) -> RiskContext {
-    RiskContext {
-        working_dir: (dirs.len() == 1).then(|| dirs[0].clone()).flatten(),
-        ..ctx.clone()
+/// The script an interpreter runs, unless it only checks syntax. Wrappers
+/// such as `env -i PATH=... bun x.ts` still run the interpreter.
+fn executed_script<'a>(program: &'a Token, args: &'a [Token]) -> Option<&'a Token> {
+    let mut words = std::iter::once(program).chain(args).peekable();
+    let mut wrapper: Option<String> = None;
+    let program = loop {
+        let word = words.next()?;
+        let name = word.basename();
+        if super::WRAPPER_COMMANDS.contains(&name.as_str()) {
+            wrapper = Some(name);
+        } else if word.is_flag() {
+            if wrapper
+                .as_deref()
+                .is_some_and(|wrapper| super::wrapper_flag_takes_value(wrapper, &word.text))
+            {
+                words.next();
+            }
+        } else if !(vars::is_assignment_word(&word.text)
+            || (wrapper.is_some() && word.text.bytes().all(|b| b.is_ascii_digit() || b == b'.')))
+        {
+            break word;
+        }
+    };
+    let args: Vec<&Token> = words.collect();
+    let name = program.basename();
+    let shell = super::SHELL_COMMANDS.contains(&name.as_str());
+    if !shell && !matches!(name.as_str(), "node" | "bun" | "python" | "python3") {
+        return None;
     }
+    if shell
+        && args
+            .iter()
+            .any(|arg| matches!(arg.text.as_str(), "-n" | "--noexec"))
+    {
+        return None;
+    }
+    args.into_iter()
+        .find(|arg| !arg.is_flag() && !arg.is_redirect_target)
 }
 
 fn is_exit(words: &[Token]) -> bool {
@@ -345,7 +436,7 @@ fn inspect_paths(
         && !expanded[index + 1..]
             .iter()
             .any(|token| matches!(token.text.as_str(), "-n" | "--noexec"))
-        && let Some(script) = raw[index + 1..]
+        && let Some(script) = expanded[index + 1..]
             .iter()
             .find(|token| !token.is_flag() && !token.is_redirect_target)
         && script.text.contains('$')
@@ -383,28 +474,15 @@ fn inspect_paths(
                     target: Some(raw.text.clone()),
                 },
             );
-        } else if raw.text.contains('$')
-            && raw.text != token.text
-            && !token.text.contains('$')
-            && !paths::is_proven_disposable_word(&token.text, ctx)
-            && !super::is_safe_redirect_sink(&token.text)
-        {
-            push_finding(
-                findings,
-                RiskFinding {
-                    level: RiskLevel::Confirm,
-                    reason: format!(
-                        "`{}` is computed at runtime outside a temporary directory; name a literal target instead",
-                        raw.text
-                    ),
-                    target: Some(raw.text.clone()),
-                },
-            );
         }
     }
 }
 
-fn directory_change(tokens: &[Token], ctx: &RiskContext) -> Option<Option<std::path::PathBuf>> {
+fn directory_change(
+    tokens: &[Token],
+    ctx: &RiskContext,
+    home: Option<&std::path::Path>,
+) -> Option<Option<std::path::PathBuf>> {
     let mut words = tokens
         .iter()
         .filter(|token| !token.is_redirect_target)
@@ -435,7 +513,7 @@ fn directory_change(tokens: &[Token], ctx: &RiskContext) -> Option<Option<std::p
         words.next();
     }
     let Some(target) = words.next() else {
-        return Some(ctx.home_dir.clone());
+        return Some(home.map(std::path::Path::to_path_buf));
     };
     if target.literal_dollar
         || words.next().is_some()

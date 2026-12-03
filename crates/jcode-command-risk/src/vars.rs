@@ -20,11 +20,15 @@
 
 use std::collections::BTreeMap;
 
-use super::{RiskContext, RiskFinding, RiskLevel, Token, WRAPPER_COMMANDS, paths, tokenize};
+use super::{RiskContext, Token, tokenize, word_ops};
 
-/// Variables whose value the guard supplies itself. Reassigning one is handled
-/// by a separate finding, and never by resolution, so `HOME=/etc` cannot make
-/// `$HOME` expand to `/etc` in the trusted path layer.
+#[path = "vars_positional.rs"]
+mod positional;
+
+/// Variables whose value the guard supplies itself. An assignment rebinds them
+/// like any other variable: a later `~`, `$HOME` or `$TMPDIR` expands to the new
+/// value when it is known and stays unresolved when it is not. Protection is
+/// always judged against the real home directory, never the rebound one.
 pub(crate) const TRUSTED_VARS: &[&str] = &["HOME", "JCODE_SCRATCH_DIR", "TMPDIR"];
 
 /// Words that may precede an assignment without making it an argument.
@@ -37,27 +41,67 @@ const MAX_VARIANTS: usize = 64;
 /// One segment cannot produce more shell words than this. Beyond it the whole
 /// segment is assessed unresolved (Confirm) rather than risking a truncated set.
 const MAX_SEGMENT_VARIANTS: usize = 256;
-const UNKNOWN: &str = "$__jcode_unresolved_path";
+pub(crate) const UNKNOWN: &str = "$__jcode_unresolved_path";
+/// A variable set on only one side of `&&`, `||` or a loop. Where that side
+/// did not run, it keeps whatever the caller's environment held.
+pub(crate) const ONE_BRANCH: &str = "$__jcode_assigned_on_one_branch";
+
+/// Special builtins. In POSIX mode an assignment written before one of them
+/// outlives the command, so `HOME=/x :` may rebind HOME for the rest of the line.
+const SPECIAL_BUILTINS: &[&str] = &[
+    ":", ".", "eval", "exec", "export", "readonly", "set", "shift", "trap", "unset", "return",
+    "exit", "break", "continue", "times", "source",
+];
+
+/// How a variable depends on an `mktemp` whose failure was not checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unchecked {
+    /// Holds the `mktemp` output itself, so it is empty when `mktemp` fails.
+    Direct,
+    /// Built from such a variable, so it may hold only the text around it.
+    Derived,
+}
 
 /// Values assigned on this command line, in source order.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct VarEnv {
     values: BTreeMap<String, Vec<String>>,
     lookup_changed: bool,
+    unchecked: BTreeMap<String, Unchecked>,
+    runtime_home: Option<Vec<String>>,
 }
 
 impl VarEnv {
     pub(crate) fn join(&mut self, other: Self) {
         self.lookup_changed |= other.lookup_changed;
+        for (name, taint) in other.unchecked {
+            let entry = self.unchecked.entry(name).or_insert(taint);
+            if taint == Unchecked::Derived {
+                *entry = taint;
+            }
+        }
         for (name, value) in &mut self.values {
-            if other.values.get(name) != Some(value) {
-                *value = vec![UNKNOWN.into()];
+            match other.values.get(name) {
+                Some(theirs) if theirs == value => {}
+                // Either branch may have run, so the value is one of both.
+                Some(theirs)
+                    if !value.iter().chain(theirs).any(|v| v.contains(['$', '`']))
+                        && value.len() + theirs.len() <= MAX_VARIANTS =>
+                {
+                    for candidate in theirs {
+                        if !value.contains(candidate) {
+                            value.push(candidate.clone());
+                        }
+                    }
+                }
+                Some(_) => *value = vec![UNKNOWN.into()],
+                None => *value = vec![ONE_BRANCH.into()],
             }
         }
         for name in other.values.into_keys() {
             self.values
                 .entry(name)
-                .or_insert_with(|| vec![UNKNOWN.into()]);
+                .or_insert_with(|| vec![ONE_BRANCH.into()]);
         }
     }
 
@@ -77,11 +121,15 @@ impl VarEnv {
             ("HOME", &ctx.home_dir),
             ("TMPDIR", &ctx.temp_dir),
             ("JCODE_SCRATCH_DIR", &ctx.scratch_dir),
+            ("PWD", &ctx.working_dir),
         ] {
             if let Some(value) = value.as_deref().and_then(|p| p.to_str()) {
                 env.set(name, vec![value.to_owned()]);
             }
         }
+        // The path layer expands `~` against the real home itself, which keeps
+        // the refusal text in the user's spelling until HOME is rebound.
+        env.runtime_home = env.values.get("HOME").cloned();
         env
     }
 
@@ -92,7 +140,7 @@ impl VarEnv {
         let mut env = Self::default();
         for segment in segments {
             env.collect_loops(segment);
-            env.absorb(segment, &RiskContext::default(), true, false);
+            env.absorb(segment, true, false);
         }
         env
     }
@@ -100,67 +148,204 @@ impl VarEnv {
     /// Fold one segment's assignments into the environment. Callers that assess
     /// segments in source order should do this just before expanding the
     /// segment, so a variable used *before* it is assigned stays unresolved.
-    pub(crate) fn absorb(
-        &mut self,
-        segment: &[Token],
-        ctx: &RiskContext,
-        definite: bool,
-        abort_on_failure: bool,
-    ) {
+    pub(crate) fn absorb(&mut self, segment: &[Token], definite: bool, abort_on_failure: bool) {
         let segment = trim_control(segment);
-        let first = segment.first().map(|word| word.text.as_str());
+        // `X=1 cmd` scopes X to cmd. Only the words after the prefix decide
+        // whether this shell's own variables change.
+        let prefix = segment
+            .iter()
+            .take_while(|word| is_assignment_word(&word.text))
+            .count();
+        let mut rest = &segment[prefix..];
+        while rest
+            .first()
+            .is_some_and(|word| matches!(word.text.as_str(), "builtin" | "command"))
+        {
+            rest = &rest[1..];
+        }
+        let first = rest.first().map(|word| word.text.as_str());
         self.lookup_changed |= matches!(first, Some("hash" | "alias" | "enable"))
             || segment.iter().any(|word| word.text.starts_with("PATH="));
         if definite || first == Some("for") {
             self.collect_loops(segment);
         }
+        if first.is_some_and(|first| ASSIGNMENT_PREFIXES.contains(&first))
+            && rest.iter().any(|word| {
+                word.is_flag() && !word.text.starts_with("--") && word.text.contains('n')
+            })
+        {
+            // A nameref makes later plain assignments write another variable.
+            self.invalidate();
+            return;
+        }
         if matches!(
             first,
             Some("unset" | "read" | "readarray" | "mapfile" | "getopts" | "printf" | "let")
         ) {
-            for word in segment.iter().skip(1) {
-                if self.values.contains_key(&word.text) {
-                    self.set(&word.text, vec![UNKNOWN.into()]);
+            for word in rest.iter().skip(1) {
+                let name = split_assignment(&word.text).map_or(word.text.as_str(), |(n, _)| n);
+                if self.values.contains_key(name) {
+                    self.set(name, vec![UNKNOWN.into()]);
                 }
             }
         }
         let export = first.is_some_and(|first| ASSIGNMENT_PREFIXES.contains(&first));
-        let standalone = segment.iter().all(|word| is_assignment_word(&word.text));
-        if !export && !standalone {
+        let standalone = rest.is_empty();
+        if !standalone && first.is_some_and(|first| SPECIAL_BUILTINS.contains(&first)) {
+            for word in &segment[..prefix] {
+                if let Some((name, _)) = split_assignment(&word.text) {
+                    self.set(name, vec![UNKNOWN.into()]);
+                    self.unchecked.remove(name);
+                }
+            }
+        }
+        if first == Some("set") {
+            let args = &rest[1..];
+            if args.first().is_some_and(|word| word.text == "--") {
+                self.set_positional(&args[1..], definite);
+            } else if args.iter().any(|word| !word.text.starts_with(['-', '+'])) {
+                self.forget_positional();
+            }
             return;
         }
-        for word in segment.iter().skip(usize::from(export)) {
+        if first == Some("shift") {
+            match rest.get(1).map(|word| word.text.parse::<usize>()) {
+                None if definite => self.shift_positional(1),
+                Some(Ok(count)) if definite => self.shift_positional(count),
+                _ => self.forget_positional(),
+            }
+            return;
+        }
+        let words = if standalone {
+            &segment[..prefix]
+        } else if export {
+            &rest[1..]
+        } else {
+            return;
+        };
+        let checked = abort_on_failure && standalone && segment.len() == 1;
+        for word in words {
             let Some((name, value)) = split_assignment(&word.text) else {
                 continue;
             };
-            let values = if definite && !word.literal_dollar {
-                if value.starts_with("$(") {
-                    self.assignment_value(
-                        value,
-                        ctx,
-                        abort_on_failure && standalone && segment.len() == 1,
-                    )
-                    .map(|value| vec![value])
-                } else {
-                    self.expand_text(value).filter(|values| {
-                        values
-                            .iter()
-                            .all(|value| !value.contains(['$', '`', '*', '?', '[', '{']))
-                    })
-                }
-            } else {
+            let append = word.text[name.len()..].starts_with("+=");
+            let mut taint = None;
+            let mut values = if !definite || word.literal_dollar {
                 None
-            };
-            if TRUSTED_VARS.contains(&name)
-                && !values.as_ref().is_some_and(|values| {
+            } else if let Some(template) = self.mktemp(value) {
+                taint = (!checked).then_some(Unchecked::Direct);
+                Some(vec![template])
+            } else if matches!(value, "$(pwd)" | "`pwd`") {
+                self.values.get("PWD").cloned()
+            } else {
+                if self.unchecked_reference(value).is_some() {
+                    taint = Some(Unchecked::Derived);
+                }
+                self.resolve_word(value).filter(|values| {
                     values
                         .iter()
-                        .all(|value| paths::is_proven_disposable_word(value, ctx))
+                        .all(|value| !value.contains(['$', '`', '*', '?', '[', '{']))
                 })
-            {
-                continue;
+            };
+            if append {
+                values = values.zip(self.values.get(name)).and_then(|(tail, head)| {
+                    let joined: Vec<String> = head
+                        .iter()
+                        .flat_map(|head| tail.iter().map(move |tail| format!("{head}{tail}")))
+                        .filter(|value| !value.contains('$'))
+                        .collect();
+                    (joined.len() <= MAX_VARIANTS).then_some(joined)
+                });
+                taint = taint.or_else(|| self.unchecked.get(name).copied());
             }
+            match taint {
+                Some(taint) => self.unchecked.insert(name.to_owned(), taint),
+                None => self.unchecked.remove(name),
+            };
             self.set(name, values.unwrap_or_else(|| vec![UNKNOWN.into()]));
+        }
+    }
+
+    /// Whether `PATH`, an alias or the command hash may now resolve programs
+    /// differently.
+    pub(crate) fn lookup_changed(&self) -> bool {
+        self.lookup_changed
+    }
+
+    /// The single known directory `cd` with no argument would enter.
+    pub(crate) fn home(&self) -> Option<std::path::PathBuf> {
+        match self.values.get("HOME")?.as_slice() {
+            [home] if home.starts_with('/') => Some(home.into()),
+            _ => None,
+        }
+    }
+
+    /// Record the directories the shell may be in, or forget them when unknown.
+    pub(crate) fn set_pwd(&mut self, directories: &[Option<std::path::PathBuf>]) {
+        let values = directories
+            .iter()
+            .map(|directory| directory.as_deref().and_then(|path| path.to_str()))
+            .collect::<Option<Vec<_>>>()
+            .filter(|values| !values.is_empty())
+            .map_or_else(
+                || vec![UNKNOWN.to_owned()],
+                |values| values.into_iter().map(str::to_owned).collect(),
+            );
+        self.set("PWD", values);
+    }
+
+    /// The first reference in `word` to a variable that an unchecked `mktemp`
+    /// may have left empty. `${V:?}` aborts on an empty value, so it does not
+    /// count. A leading `~` reads HOME.
+    pub(crate) fn unchecked_reference(&self, word: &str) -> Option<(&str, Unchecked)> {
+        if self.unchecked.is_empty() {
+            return None;
+        }
+        if (word == "~" || word.starts_with("~/"))
+            && let Some(taint) = self.unchecked.get("HOME")
+        {
+            return Some(("HOME", *taint));
+        }
+        let mut rest = word;
+        while let Some(dollar) = rest.find('$') {
+            let tail = &rest[dollar..];
+            let (name, end) = match parse_var(tail) {
+                Some(found) => found,
+                None => match tail
+                    .strip_prefix("${")
+                    .and_then(|body| body.split_once('}'))
+                {
+                    Some((body, _)) if body.contains('?') => {
+                        rest = &tail[body.len() + 3..];
+                        continue;
+                    }
+                    Some((body, _)) => {
+                        let name = body
+                            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                            .next()
+                            .unwrap_or_default();
+                        (name, body.len() + 3)
+                    }
+                    None => ("", 1),
+                },
+            };
+            if let Some((key, taint)) = self.unchecked.get_key_value(name) {
+                return Some((key.as_str(), *taint));
+            }
+            rest = &tail[end.max(1)..];
+        }
+        None
+    }
+
+    /// Expand a word the way an assignment or argument would: a leading `~`
+    /// reads the current HOME, then known variables are spliced in.
+    fn resolve_word(&self, text: &str) -> Option<Vec<String>> {
+        let home = self.values.get("HOME");
+        match tilde_as_home(text) {
+            Some(text) if home.is_some() && home != self.runtime_home.as_ref() => {
+                self.expand_text(&text)
+            }
+            _ => self.expand_text(text),
         }
     }
 
@@ -172,19 +357,37 @@ impl VarEnv {
             let Some(name) = segment.get(index + 1).map(|t| t.text.as_str()) else {
                 continue;
             };
-            if !is_identifier(name) || TRUSTED_VARS.contains(&name) {
+            if !is_identifier(name) {
                 continue;
             }
+            self.unchecked.remove(name);
             if segment.get(index + 2).map(|t| t.text.as_str()) != Some("in") {
                 continue;
             }
-            let values: Vec<&str> = segment[index + 3..]
+            let words: Vec<&Token> = segment[index + 3..]
                 .iter()
                 .take_while(|t| !t.is_operator && t.text != "do")
-                .map(|t| t.text.as_str())
                 .collect();
             // `for w in $(ls)`, `for w in ~/wt/*`: the iteration set is decided
-            // at runtime, so the variable stays unknown.
+            // at runtime, so the variable stays unknown. A known variable that
+            // splits into several words contributes each of them.
+            let mut values = Vec::new();
+            for word in &words {
+                let Some(resolved) = (!word.literal_dollar)
+                    .then(|| self.resolve_word(&word.text))
+                    .flatten()
+                else {
+                    values.push(UNKNOWN.to_owned());
+                    continue;
+                };
+                for value in resolved {
+                    if word.unquoted_dollar {
+                        values.extend(value.split_whitespace().map(str::to_owned));
+                    } else {
+                        values.push(value);
+                    }
+                }
+            }
             if values.is_empty()
                 || values.len() > MAX_VARIANTS
                 || values
@@ -194,7 +397,7 @@ impl VarEnv {
                 self.set(name, vec![UNKNOWN.into()]);
                 continue;
             }
-            let values = values.iter().map(|value| value.to_string()).collect();
+            values.dedup();
             self.set(name, values);
         }
     }
@@ -203,23 +406,9 @@ impl VarEnv {
         self.values.insert(name.to_string(), values);
     }
 
-    fn assignment_value(
-        &self,
-        value: &str,
-        ctx: &RiskContext,
-        abort_on_failure: bool,
-    ) -> Option<String> {
-        if value.starts_with("$(") {
-            return abort_on_failure.then(|| self.mktemp(value, ctx))?;
-        }
-        let expanded = self.substitute(value)?;
-        if expanded.contains(['$', '`', '*', '?', '[', '{']) {
-            return None;
-        }
-        Some(expanded)
-    }
-
-    fn mktemp(&self, value: &str, ctx: &RiskContext) -> Option<String> {
+    /// The path template of `$(mktemp ...)`. The created path is that template
+    /// with its trailing `X`s replaced, so it gets the template's verdict.
+    fn mktemp(&self, value: &str) -> Option<String> {
         let body = value.strip_prefix("$(")?.strip_suffix(')')?;
         if body.contains([';', '\n', '`', '\\', '&', '|', '<', '>']) {
             return None;
@@ -244,10 +433,18 @@ impl VarEnv {
         };
         let template = match args {
             [] => self.substitute("${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")?,
+            [flag, prefix] if flag.text == "-t" && !prefix.text.contains('/') => {
+                let template = self.substitute(&format!("${{TMPDIR:-/tmp}}/{}", prefix.text))?;
+                if template.ends_with("XXX") {
+                    template
+                } else {
+                    format!("{template}.XXXXXXXX")
+                }
+            }
             [arg] if !arg.is_flag() => self.substitute(&arg.text)?,
             _ => return None,
         };
-        if !template.ends_with("XXX") || !paths::is_proven_disposable_word(&template, ctx) {
+        if !template.ends_with("XXX") || template.contains(['$', '`', '*', '?', '[', '{']) {
             return None;
         }
         Some(template)
@@ -264,17 +461,56 @@ impl VarEnv {
     }
 
     /// Every token variant this segment can produce once known variables are
-    /// spliced in.
+    /// spliced in. A variable with several values (a loop variable, a branch
+    /// union) takes one value per run, so it is bound once for the whole
+    /// segment rather than independently in each word.
     pub(crate) fn expand_segment(&self, segment: &[Token]) -> Vec<Vec<Token>> {
         if self.values.is_empty() {
             return vec![segment.to_vec()];
         }
+        let tilde = segment
+            .iter()
+            .any(|token| tilde_as_home(&token.text).is_some());
+        let shared: Vec<(&String, &Vec<String>)> = self
+            .values
+            .iter()
+            .filter(|(name, values)| {
+                values.len() > 1
+                    && ((tilde && name.as_str() == "HOME")
+                        || segment.iter().any(|token| mentions(&token.text, name)))
+            })
+            .collect();
+        let count = shared
+            .iter()
+            .try_fold(1usize, |count, (_, values)| count.checked_mul(values.len()));
+        let Some(count) =
+            count.filter(|count| !shared.is_empty() && *count <= MAX_SEGMENT_VARIANTS)
+        else {
+            return self.expand_words(segment);
+        };
+        let mut variants = Vec::new();
+        for index in 0..count {
+            let mut bound = self.clone();
+            let mut rest = index;
+            for (name, values) in &shared {
+                bound.set(name, vec![values[rest % values.len()].clone()]);
+                rest /= values.len();
+            }
+            variants.extend(bound.expand_words(segment));
+            if variants.len() > MAX_SEGMENT_VARIANTS {
+                return vec![segment.to_vec()];
+            }
+        }
+        variants
+    }
+
+    fn expand_words(&self, segment: &[Token]) -> Vec<Vec<Token>> {
         let mut variants: Vec<Vec<Token>> = vec![Vec::with_capacity(segment.len())];
         for token in segment {
             // Too many combinations keep the word unresolved, so the path layer
             // escalates rather than guessing.
             let options = (!token.literal_dollar)
-                .then(|| self.expand_text(&token.text))
+                .then(|| self.resolve_word(&token.text))
                 .flatten()
                 .unwrap_or_else(|| vec![token.text.clone()]);
             let mut next = Vec::new();
@@ -342,16 +578,17 @@ impl VarEnv {
     }
 
     fn expansion(&self, tail: &str) -> Option<(Vec<String>, usize)> {
+        if let Some((value, end)) =
+            word_ops::special_parameter(tail).or_else(|| word_ops::date_substitution(tail))
+        {
+            return Some((vec![value], end));
+        }
         if let Some((name, end)) = parse_var(tail) {
             return Some((self.values.get(name)?.clone(), end));
         }
         let body = tail.strip_prefix("${")?;
-        let (name, rest) = body.split_once(":-")?;
-        if !is_identifier(name) || !TRUSTED_VARS.contains(&name) {
-            return None;
-        }
         let mut depth = 0;
-        let end = rest.char_indices().find_map(|(index, ch)| match ch {
+        let end = body.char_indices().find_map(|(index, ch)| match ch {
             '}' if depth == 0 => Some(index),
             '{' => {
                 depth += 1;
@@ -363,80 +600,57 @@ impl VarEnv {
             }
             _ => None,
         })?;
-        let fallback = &rest[..end];
-        let used = name.len() + end + 5;
-        match self.values.get(name) {
-            Some(values) if values.iter().all(|value| !value.is_empty()) => {
-                Some((values.clone(), used))
+        let inner = &body[..end];
+        let used = end + 3;
+        let name_end = inner.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))?;
+        let (name, operator) = inner.split_at(name_end);
+        if !is_identifier(name) {
+            return None;
+        }
+        let known = self
+            .values
+            .get(name)
+            .filter(|values| values.iter().all(|value| !value.is_empty()));
+        // `${NAME:?message}` aborts instead of expanding an empty value.
+        if operator.starts_with(":?") || operator.starts_with('?') {
+            return Some((known?.clone(), used));
+        }
+        if operator.starts_with(['#', '%', '/']) {
+            let values = word_ops::apply_operator(self.values.get(name)?, operator)?;
+            return Some((values, used));
+        }
+        let fallback = operator.strip_prefix(":-")?;
+        match (known, self.values.get(name)) {
+            (Some(values), _) => Some((values.clone(), used)),
+            (None, Some(_)) => None,
+            // Only the guard's own variables are known to be unset here.
+            (None, None) if TRUSTED_VARS.contains(&name) && !fallback.contains(['$', '`', '{']) => {
+                Some((vec![fallback.to_string()], used))
             }
-            Some(_) => None,
-            None if !fallback.contains(['$', '`', '{']) => Some((vec![fallback.to_string()], used)),
-            None => None,
+            (None, None) => None,
         }
     }
 }
 
-/// Findings for assignments of the variables the guard trusts. Kept position
-/// aware: `grep 'JCODE_HOME='` and `dd if=/dev/zero` mention a path variable but
-/// assign nothing, and `ps eww -p $pid | grep HOME=` is read-only.
-#[cfg(test)]
-pub(crate) fn reassignment_findings(segment: &[Token]) -> Vec<RiskFinding> {
-    VarEnv::default().check_reassignments(segment, &RiskContext::default(), &[])
+/// Whether `text` reads the variable `name` as `$name` or `${name...}`.
+fn mentions(text: &str, name: &str) -> bool {
+    text.match_indices('$').any(|(index, _)| {
+        let rest = &text[index + 1..];
+        let rest = rest.strip_prefix('{').unwrap_or(rest);
+        rest.strip_prefix(name).is_some_and(|after| {
+            name.starts_with(|c: char| c.is_ascii_digit())
+                || !after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        })
+    })
 }
 
-impl VarEnv {
-    pub(crate) fn check_reassignments(
-        &self,
-        segment: &[Token],
-        ctx: &RiskContext,
-        links: &[std::path::PathBuf],
-    ) -> Vec<RiskFinding> {
-        let mut findings = Vec::new();
-        let segment = trim_control(segment);
-        if let [word, name, ..] = segment
-            && word.text == "for"
-            && TRUSTED_VARS.contains(&name.text.as_str())
-        {
-            findings.push(RiskFinding {
-            level: RiskLevel::Confirm,
-            reason: format!("the loop reassigns `{}`, the value this guard uses to expand paths; use a separate loop variable instead", name.text),
-            target: Some(name.text.clone()),
-        });
-        }
-        for (index, token) in segment.iter().enumerate() {
-            if !assignment_position(segment, index) {
-                continue;
-            }
-            let Some((name, value)) = split_assignment(&token.text) else {
-                continue;
-            };
-            if !TRUSTED_VARS.contains(&name) {
-                continue;
-            }
-            if !token.literal_dollar
-                && self
-                    .assignment_value(value, ctx, false)
-                    .is_some_and(|value| {
-                        paths::is_proven_disposable_word(&value, ctx)
-                            && !links
-                                .iter()
-                                .any(|link| paths::expand(&value, ctx).starts_with(link))
-                    })
-            {
-                continue;
-            }
-            findings.push(RiskFinding {
-                level: RiskLevel::Confirm,
-                reason: format!(
-                    "`{}` reassigns `{name}`, the value this guard uses to expand paths, so the \
-                 trusted expansion no longer describes the shell that will run; pass the path \
-                 literally instead or delete a narrower target",
-                    token.text
-                ),
-                target: Some(token.text.clone()),
-            });
-        }
-        findings
+/// `~` and `~/...` read HOME. Rewriting them as `${HOME}` lets a rebound HOME
+/// expand the way the shell will expand it.
+fn tilde_as_home(text: &str) -> Option<String> {
+    if text == "~" || text.starts_with("~/") {
+        Some(format!("${{HOME}}{}", &text[1..]))
+    } else {
+        None
     }
 }
 
@@ -450,32 +664,7 @@ fn trim_control(mut segment: &[Token]) -> &[Token] {
     segment
 }
 
-/// An assignment word only counts at the start of a command, optionally behind
-/// `export` or a wrapper such as `env`/`sudo`. That is what separates
-/// `HOME=/etc cmd` from `grep 'HOME='` and `dd of=/dev/sda`.
-fn assignment_position(segment: &[Token], index: usize) -> bool {
-    let mut wrapper = None;
-    let mut skip = false;
-    for token in &segment[..index] {
-        if std::mem::take(&mut skip) {
-            continue;
-        }
-        let name = token.basename();
-        if WRAPPER_COMMANDS.contains(&name.as_str()) {
-            wrapper = Some(name);
-        } else if token.is_flag() {
-            skip = wrapper
-                .as_ref()
-                .is_some_and(|command| super::wrapper_flag_takes_value(command, &token.text));
-        } else if !is_assignment_word(&token.text) && !ASSIGNMENT_PREFIXES.contains(&name.as_str())
-        {
-            return false;
-        }
-    }
-    !skip
-}
-
-fn is_assignment_word(text: &str) -> bool {
+pub(crate) fn is_assignment_word(text: &str) -> bool {
     split_assignment(text).is_some()
 }
 
@@ -486,8 +675,10 @@ pub(crate) fn starts_with_assignment(tokens: &[Token]) -> bool {
         .is_some_and(|token| is_assignment_word(&token.text))
 }
 
+/// `NAME=value` or `NAME+=value`, returning the bare name and the value.
 fn split_assignment(text: &str) -> Option<(&str, &str)> {
     let (name, value) = text.split_once('=')?;
+    let name = name.strip_suffix('+').unwrap_or(name);
     // `--opt=value` and `dd of=...` are options/operands, not assignments.
     if !is_identifier(name) {
         return None;
@@ -511,7 +702,12 @@ fn parse_var(text: &str) -> Option<(&str, usize)> {
     if let Some(body) = rest.strip_prefix('{') {
         let end = body.find('}')?;
         let name = &body[..end];
-        return is_identifier(name).then_some((name, end + 3));
+        let positional = !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit());
+        return (is_identifier(name) || positional).then_some((name, end + 3));
+    }
+    // `$1x` is the first positional parameter followed by `x`.
+    if rest.starts_with(|c: char| c.is_ascii_digit()) {
+        return Some((&rest[..1], 2));
     }
     let end = rest
         .char_indices()
@@ -569,10 +765,22 @@ mod tests {
     }
 
     #[test]
-    fn trusted_variables_are_never_resolved_from_an_assignment() {
-        let segments = tokens("HOME=/etc; rm -rf $HOME/cache");
+    fn a_rebound_home_expands_to_its_new_value() {
+        let segments = tokens("HOME=/etc; rm -rf ~/cache $HOME/x");
+        let env = VarEnv::collect(&segments);
+        let texts: Vec<String> = env
+            .expand_segment(&segments[1])
+            .into_iter()
+            .flatten()
+            .map(|token| token.text)
+            .collect();
+        assert_eq!(texts, ["rm", "-rf", "/etc/cache", "/etc/x"]);
+    }
+
+    #[test]
+    fn a_prefix_assignment_does_not_rebind_the_shell() {
+        let segments = tokens("HOME=/etc true; rm -rf ~/cache");
         let env = VarEnv::collect(&segments);
         assert!(!env.values.contains_key("HOME"));
-        assert!(!reassignment_findings(&segments[0]).is_empty());
     }
 }

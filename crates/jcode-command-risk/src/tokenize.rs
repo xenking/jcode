@@ -20,6 +20,8 @@ pub struct Token {
     pub is_operator: bool,
     pub(crate) literal_dollar: bool,
     pub(crate) unquoted_dollar: bool,
+    /// A `>>` destination: appended to, not truncated.
+    pub(crate) appends: bool,
 }
 
 impl Token {
@@ -32,6 +34,7 @@ impl Token {
             is_operator: false,
             literal_dollar: false,
             unquoted_dollar: false,
+            appends: false,
         }
     }
 
@@ -100,6 +103,7 @@ pub(crate) fn segments_with_terminators(command: &str) -> Vec<(Vec<Token>, Strin
 
 enum Redirect {
     Truncate,
+    Append,
     OutputFdOrFile,
     Other,
 }
@@ -131,6 +135,7 @@ pub fn tokenize(command: &str) -> Vec<Token> {
                 {
                     if let Some(redirect) = pending_redirect.take() {
                         token.is_redirect_target = true;
+                        token.appends = matches!(redirect, Redirect::Append);
                         token.is_truncating_redirect_target = match redirect {
                             Redirect::Truncate => true,
                             Redirect::OutputFdOrFile => {
@@ -138,7 +143,7 @@ pub fn tokenize(command: &str) -> Vec<Token> {
                                     && (token.text.is_empty()
                                         || !token.text.bytes().all(|b| b.is_ascii_digit()))
                             }
-                            Redirect::Other => false,
+                            Redirect::Append | Redirect::Other => false,
                         };
                     }
                     has_content = false;
@@ -195,7 +200,9 @@ pub fn tokenize(command: &str) -> Vec<Token> {
                     literal_dollar |= next == '$';
                 }
             }
-            '$' if take_substitution(&command, position, &mut chars, &mut current) => {
+            '$' if take_substitution(&command, position, &mut chars, &mut current)
+                || take_braced_parameter(&command, position, &mut chars, &mut current) =>
+            {
                 has_content = true;
                 io_number_eligible = false;
                 unquoted_dollar = true;
@@ -213,7 +220,7 @@ pub fn tokenize(command: &str) -> Vec<Token> {
                 chars.next();
                 pending_redirect = Some(if chars.peek().is_some_and(|&(_, ch)| ch == '>') {
                     chars.next();
-                    Redirect::Other
+                    Redirect::Append
                 } else {
                     Redirect::Truncate
                 });
@@ -248,7 +255,7 @@ pub fn tokenize(command: &str) -> Vec<Token> {
                 pending_redirect = Some(match (c, chars.peek().map(|&(_, ch)| ch)) {
                     ('>', Some('>')) => {
                         chars.next();
-                        Redirect::Other
+                        Redirect::Append
                     }
                     ('>', Some('&')) => {
                         chars.next();
@@ -284,6 +291,44 @@ pub fn tokenize(command: &str) -> Vec<Token> {
     flush!();
 
     tokens
+}
+
+/// `${...}` is one parameter expansion even when its operator contains `|`,
+/// `;` or spaces (`${entry%%|*}`), so copy it whole into the word.
+fn take_braced_parameter(
+    source: &str,
+    start: usize,
+    chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
+    current: &mut String,
+) -> bool {
+    if !source[start..].starts_with("${") {
+        return false;
+    }
+    let mut depth = 0usize;
+    let Some(end) = source[start + 1..]
+        .char_indices()
+        .find_map(|(index, ch)| match ch {
+            '{' => {
+                depth += 1;
+                None
+            }
+            '}' => {
+                depth -= 1;
+                (depth == 0).then_some(start + 1 + index + 1)
+            }
+            _ => None,
+        })
+    else {
+        return false;
+    };
+    // Quotes inside the braces are removed by the shell; leave those words to
+    // the ordinary quote handling.
+    if source[start..end].contains(['\'', '"', '\\', '`']) || source[start..end].contains("$(") {
+        return false;
+    }
+    current.push_str(&source[start..end]);
+    while chars.next_if(|&(index, _)| index < end).is_some() {}
+    true
 }
 
 fn take_substitution(
