@@ -3,15 +3,12 @@ use std::sync::OnceLock;
 
 /// A real home with a real Git checkout, outside every temporary root, so the
 /// gate sees on disk what a user's machine has. Commands spell it as
-/// `/home/risk-fixture`.
+/// `/home/risk-fixture`. One fixed directory is reused so runs do not leave
+/// copies behind in the build directory.
 fn fixture_home() -> &'static str {
     static HOME: OnceLock<String> = OnceLock::new();
     HOME.get_or_init(|| {
-        let root = tempfile::Builder::new()
-            .prefix("risk-fixture")
-            .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
-            .unwrap()
-            .keep();
+        let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("risk-fixture-home");
         std::fs::create_dir_all(root.join("repo/.git")).unwrap();
         std::fs::create_dir_all(root.join("repo/src")).unwrap();
         root.display().to_string()
