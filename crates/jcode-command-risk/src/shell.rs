@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 
+use crate::lookup::{self, Lookup};
+
 use super::{
-    RiskContext, RiskFinding, RiskLevel, SHELL_CONTROL_PREFIXES, Token, assess_segment,
+    RiskContext, RiskFinding, RiskLevel, SHELL_CONTROL_PREFIXES, Token, assess_segment, assign,
     command_words, functions, paths, push_finding, tokenize, vars,
 };
 
@@ -16,6 +18,8 @@ type Directories = Vec<Option<PathBuf>>;
 struct State {
     env: vars::VarEnv,
     directories: Directories,
+    /// Whether this walk is inside a function body, where `local` works.
+    in_function: bool,
     /// The walk covers the whole command, so its plan sees every function
     /// and assignment a literal loop body could meet.
     whole_command: bool,
@@ -33,6 +37,7 @@ pub(super) fn collect_findings(command: &str, ctx: &RiskContext, findings: &mut 
     let state = State {
         env: vars::VarEnv::runtime(ctx),
         directories: vec![ctx.working_dir.clone()],
+        in_function: false,
         whole_command: true,
     };
     walk_source(
@@ -74,11 +79,13 @@ fn walk_source(
     // A backtick or heredoc body can call this command's functions, which
     // its own plan does not see.
     for body in outside {
-        let fresh = State {
+        let mut fresh = State {
             env: vars::VarEnv::runtime(ctx),
             directories: vec![ctx.working_dir.clone()],
+            in_function: false,
             whole_command: false,
         };
+        fresh.env.learn(state.env.lookup());
         walk_source(
             &body,
             ctx,
@@ -109,13 +116,32 @@ fn walk(
     let mut links = Vec::new();
     let mut written = Vec::new();
     let mut skip_exit = false;
-    let plan = plan::Plan::new(segments);
+    let plan = plan::Plan::new(segments, state.env.lookup());
+    state.env.learn(plan.lookup());
     // Code walked from here on (bodies, `eval`, substitutions) is part of a
     // larger command its own plan cannot see.
     let whole_command = std::mem::replace(&mut state.whole_command, false);
     let mut open_loops: Vec<(String, usize)> = Vec::new();
     if plan.unreadable() {
+        state.env.untrust_variables();
+    }
+    if plan.variables_unknown() {
+        // A nameref or an unreadable declaration writes any variable, but it
+        // does not change what a command name runs.
         state.env.pin_all();
+    }
+    if plan.lookup().shell_startup() {
+        push_finding(
+            findings,
+            RiskFinding {
+                level: RiskLevel::Confirm,
+                reason: "`BASH_ENV` or `ENV` is set in this command, so every child shell runs \
+                         startup code that cannot be checked; unset it and run the shell \
+                         directly instead"
+                    .into(),
+                target: Some("BASH_ENV".into()),
+            },
+        );
     }
     state.env.pin_unknown(plan.unknown_names());
     let mut modified_ifs = plan.assigns("IFS");
@@ -123,6 +149,9 @@ fn walk(
     let errexit_trusted = plan.errexit_trusted();
     for (i, (segment, end)) in segments.iter().enumerate() {
         let end = end.as_str();
+        if plan.path_changed_before(i) {
+            state.env.note_path_change();
+        }
         if skip_until.is_some_and(|last| i <= last) {
             continue;
         }
@@ -150,13 +179,11 @@ fn walk(
                 .is_some_and(|(tokens, end)| tokens.is_empty() && end == ")");
         if defining_function && let Some(name) = texts.last() {
             pending_name = Some((*name).to_owned());
-            state.env.shadow(name);
         }
         if first == Some("function")
             && let Some(name) = texts.get(1)
         {
             pending_name = Some((*name).to_owned());
-            state.env.shadow(name);
         }
         if functions::program_word(&words) == Some("alias")
             && words.iter().any(|word| word.text.contains('='))
@@ -203,6 +230,20 @@ fn walk(
             continue;
         }
         modified_ifs |= texts.iter().any(|arg| arg.starts_with("IFS="));
+        // A word the gate gives a meaning to keeps it only while nothing in
+        // the command defines it. When something does, this call may do
+        // anything: the directory is unknown and its words establish nothing.
+        let overridden = (!defining_function && first != Some("function"))
+            .then(|| untrusted_word(&words, plan.lookup()))
+            .flatten();
+        let trusted = overridden.is_none();
+        if let Some(name) = &overridden {
+            push_finding(findings, lookup::redefined(name));
+            if state.directories != [None] {
+                state.directories = vec![None];
+                state.env.set_pwd(&state.directories);
+            }
+        }
         if matches!(
             first,
             Some("if" | "for" | "while" | "until" | "case" | "select")
@@ -218,6 +259,7 @@ fn walk(
         });
         if let Some(index) = program
             && texts[index] == "set"
+            && trusted
         {
             let unconditional = index == 0
                 && frames.is_empty()
@@ -243,7 +285,7 @@ fn walk(
                 .skip(i + 1)
                 .find(|(segment, end)| !segment.is_empty() || end != "\n")
                 .is_some_and(|(next, end)| {
-                    matches!(end.as_str(), ";" | "\n" | "") && is_exit(next)
+                    matches!(end.as_str(), ";" | "\n" | "") && is_exit(next, plan.lookup())
                 });
         let on_error_exit = errexit
             && !negated
@@ -268,7 +310,10 @@ fn walk(
                     ..ctx.clone()
                 };
                 let mut local_findings = Vec::new();
-                assess_segment(&expanded, &local, &mut local_findings);
+                // `name()` writes a definition; its header word is not a call.
+                if !defining_function {
+                    assess_segment(&expanded, &local, plan.lookup(), &mut local_findings);
+                }
                 inspect_paths(
                     segment,
                     &expanded,
@@ -280,14 +325,17 @@ fn walk(
                 for finding in local_findings {
                     push_finding(findings, finding);
                 }
-                if let Some(change) = directory_change(&expanded, &local, home.as_deref(), cdpath) {
+                if !defining_function
+                    && let Some(change) =
+                        directory_change(&expanded, &local, home.as_deref(), cdpath, plan.lookup())
+                {
                     let change =
                         change.filter(|path| !links.iter().any(|link| path.starts_with(link)));
                     add_directories(&mut changes, [change]);
                 }
                 let expanded_words = command_words(&expanded);
                 let mut program_words = expanded_words.as_ref();
-                while vars::starts_with_assignment(program_words) {
+                while assign::starts_with_assignment(program_words) {
                     program_words = &program_words[1..];
                 }
                 // A script the same command wrote is code no one has reviewed.
@@ -345,14 +393,16 @@ fn walk(
             .then(|| functions::program_word(&words))
             .flatten()
             .map(str::to_owned);
-        if program.as_deref() == Some("eval") {
+        if trusted && program.as_deref() == Some("eval") {
             let after = calls::run_eval(segment, &state, ctx, findings, scope);
             if !subshell {
                 state = after;
             }
             changes.clear();
         } else {
-            calls::exported_functions(&words, &state, ctx, findings, scope);
+            if trusted {
+                calls::exported_functions(&words, &state, ctx, findings, scope);
+            }
             calls::stdin_scripts(
                 segment,
                 end == "(" && !defining_function,
@@ -361,16 +411,24 @@ fn walk(
                 findings,
                 scope,
             );
-            if program.as_deref() == Some("trap") {
-                calls::record_trap(segment, &state, scope);
+            if trusted && program.as_deref() == Some("trap") {
+                // The action runs later, so it may see any PATH change.
+                let mut at_call = state.clone();
+                if plan.path_changed_anywhere() {
+                    at_call.env.note_path_change();
+                }
+                calls::record_trap(segment, &at_call, scope);
             }
-            state.env.absorb(
-                &words,
-                compound == 0 && !subshell && !matches!(end, "&" | "|" | "|&"),
-                succeeded,
-            );
-            if !defining_function && matches!(first, Some("." | "source")) {
-                state.env.invalidate();
+            if trusted {
+                state.env.absorb(
+                    &words,
+                    compound == 0 && !subshell && !matches!(end, "&" | "|" | "|&"),
+                    succeeded,
+                    state.in_function,
+                );
+            }
+            if trusted && !defining_function && matches!(first, Some("." | "source")) {
+                state.env.untrust_variables();
                 errexit = false;
                 modified_ifs = true;
                 add_directories(&mut state.directories, [None]);
@@ -449,7 +507,39 @@ fn walk_later(
         inside.directories = vec![None];
         inside.env.set_pwd(&inside.directories);
     }
+    // The body may run after any PATH assignment in the command.
+    if plan.path_changed_anywhere() {
+        inside.env.note_path_change();
+    }
+    inside.in_function = true;
     walk(body, ctx, findings, inside, scope);
+}
+
+/// The word this segment runs that a definition has taken over, if any.
+/// `builtin` and `command` reach through a function, so their operand is
+/// checked against the facts that defeat them too.
+fn untrusted_word(words: &[Token], lookup: &Lookup) -> Option<String> {
+    let mut at = 0;
+    while words.get(at).is_some_and(|word| {
+        SHELL_CONTROL_PREFIXES.contains(&word.text.as_str())
+            || matches!(word.text.as_str(), "{" | "!")
+            || assign::is_assignment_word(&word.text)
+    }) {
+        at += 1;
+    }
+    let word = words.get(at)?;
+    if !lookup.trusts(&word.text) {
+        return Some(word.text.clone());
+    }
+    if !matches!(word.text.as_str(), "builtin" | "command") {
+        return None;
+    }
+    at += 1;
+    while words.get(at).is_some_and(Token::is_flag) {
+        at += 1;
+    }
+    let next = words.get(at)?;
+    (!lookup.trusts_builtin(&next.text)).then(|| next.text.clone())
 }
 
 fn add_directories(dirs: &mut Directories, candidates: impl IntoIterator<Item = Option<PathBuf>>) {
@@ -484,7 +574,10 @@ fn executed_script<'a>(program: &'a Token, args: &'a [Token]) -> Option<&'a Toke
         .find(|arg| !arg.is_flag() && !arg.is_redirect_target)
 }
 
-fn is_exit(words: &[Token]) -> bool {
+fn is_exit(words: &[Token], lookup: &Lookup) -> bool {
+    if !lookup.trusts("exit") {
+        return false;
+    }
     match words {
         [word] => word.text == "exit",
         [word, status] => word.text == "exit" && status.text.parse::<u8>().is_ok(),
@@ -584,6 +677,7 @@ fn directory_change(
     ctx: &RiskContext,
     home: Option<&std::path::Path>,
     cdpath: bool,
+    lookup: &Lookup,
 ) -> Option<Option<std::path::PathBuf>> {
     let mut words = tokens
         .iter()
@@ -593,15 +687,31 @@ fn directory_change(
     while words.peek().is_some_and(|token| {
         SHELL_CONTROL_PREFIXES.contains(&token.text.as_str())
             || matches!(token.text.as_str(), "{" | "!")
-            || vars::starts_with_assignment(std::slice::from_ref(*token))
+            || assign::starts_with_assignment(std::slice::from_ref(*token))
     }) {
         cdpath |= words
             .next()
             .is_some_and(|token| token.text.starts_with("CDPATH="));
     }
     let mut program = words.next()?;
-    while matches!(program.text.as_str(), "builtin" | "command") {
-        program = words.next()?;
+    let mut trusted = lookup.trusts(&program.text);
+    loop {
+        let name = program.text.as_str();
+        if matches!(name, "builtin" | "command") {
+            if !trusted {
+                return Some(None);
+            }
+            let next = words.next()?;
+            program = next;
+            // The builtin reaches through a function, but not through a
+            // disabled builtin or a forced PATH entry.
+            trusted = lookup.trusts_builtin(&program.text);
+            continue;
+        }
+        if matches!(name, "cd" | "pushd" | "popd") && !trusted {
+            return Some(None);
+        }
+        break;
     }
     match program.text.as_str() {
         "pushd" | "popd" => return Some(None),

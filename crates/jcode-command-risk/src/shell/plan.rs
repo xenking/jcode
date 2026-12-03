@@ -15,16 +15,17 @@
 //! the start of its outermost construct on. Code that runs later (a function
 //! body) is assessed once, where it is written, and sees a value only if
 //! nothing after that point assigns it.
+//!
+//! The plan also owns the whole-command [`Lookup`]: which words a definition
+//! has taken over, and which names a readonly declaration owns. `shell` asks
+//! it before every recogniser.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{SHELL_CONTROL_PREFIXES, Token, command_words, tokenize, vars};
+use crate::lookup::{Definition, Lookup, definitions};
+use crate::{SHELL_CONTROL_PREFIXES, Token, assign, command_words, tokenize};
 
-/// Builtins after which a prefix assignment may outlive the command.
-const SPECIAL_BUILTINS: &[&str] = &[
-    ":", ".", "eval", "exec", "export", "readonly", "set", "shift", "trap", "unset", "return",
-    "exit", "break", "continue", "times", "source",
-];
+use super::vars::SPECIAL_BUILTINS;
 
 /// What the whole command does to variables and the directory.
 #[derive(Debug, Default)]
@@ -56,6 +57,10 @@ pub(crate) struct Plan {
     /// `for NAME in <literal words>` loops by header segment: the name, the
     /// words and the `done` segment. See [`Plan::literal_loop`].
     loops: BTreeMap<usize, (String, Vec<String>, usize)>,
+    /// What a definition anywhere in the command takes away. See [`Lookup`].
+    lookup: Lookup,
+    /// Segments that assign PATH, in source order.
+    path_sites: Vec<usize>,
 }
 
 /// Above this many words a literal loop list is not followed.
@@ -68,12 +73,20 @@ enum Frame {
 }
 
 impl Plan {
-    pub(crate) fn new(segments: &[(Vec<Token>, String)]) -> Self {
+    pub(crate) fn new(segments: &[(Vec<Token>, String)], outer: &Lookup) -> Self {
+        let mut lookup = outer.clone();
+        lookup.scan(segments);
         let mut plan = Plan {
             straight: vec![false; segments.len()],
+            lookup,
             ..Plan::default()
         };
-        plan.find_bodies(segments);
+        for Definition { name, body } in definitions(segments) {
+            if let Some((start, last)) = body {
+                plan.bodies.insert(start, (name.clone(), last));
+            }
+            plan.functions.insert(name);
+        }
         let mut stack: Vec<Frame> = Vec::new();
         let mut loops = BTreeMap::new();
         let mut body_until = None;
@@ -106,6 +119,9 @@ impl Plan {
             });
             let nested = construct.is_some() || in_body;
             plan.straight[index] = !nested;
+            if crate::lookup::sets_path(&words) {
+                plan.path_sites.push(index);
+            }
             plan.record(index, &words, nested, construct.unwrap_or(index));
             match first {
                 Some("fi" | "done" | "esac") => {
@@ -153,6 +169,22 @@ impl Plan {
         plan
     }
 
+    /// The whole-command facts every recogniser consults.
+    pub(crate) fn lookup(&self) -> &Lookup {
+        &self.lookup
+    }
+
+    /// Whether PATH has changed by the time straight-line segment `index` runs.
+    pub(crate) fn path_changed_before(&self, index: usize) -> bool {
+        self.path_sites.iter().any(|site| *site < index)
+    }
+
+    /// Whether any segment assigns PATH. Code written at a point but run
+    /// later, a body or a trap action, may see any of them.
+    pub(crate) fn path_changed_anywhere(&self) -> bool {
+        !self.path_sites.is_empty()
+    }
+
     /// The exception to the rule: between the header of `for NAME in
     /// <literal words>` and its `done`, NAME is one of those words. Returns
     /// the name, the words and the `done` segment for a header segment.
@@ -170,34 +202,6 @@ impl Plan {
                 && segments[index].0.is_empty()
                 && segments[index].1 == ")"
                 && self.defines_at(segments, index - 1))
-    }
-
-    /// Record every function body: `name() { ... }`, `name() ( ... )` and
-    /// `function name { ... }`.
-    fn find_bodies(&mut self, segments: &[(Vec<Token>, String)]) {
-        for (index, (raw, end)) in segments.iter().enumerate() {
-            let words = command_words(raw);
-            let parens = end == "("
-                && segments
-                    .get(index + 1)
-                    .is_some_and(|(next, end)| next.is_empty() && end == ")");
-            let (name, start) = if parens {
-                let Some(name) = words.last() else { continue };
-                (name.text.clone(), index + 2)
-            } else if let [function, name, ..] = words.as_ref()
-                && function.text == "function"
-                && words.iter().any(|word| word.text == "{")
-            {
-                (name.text.clone(), index)
-            } else {
-                continue;
-            };
-            let name = if name == "function" { continue } else { name };
-            self.functions.insert(name.clone());
-            if let Some(last) = body_end(segments, start) {
-                self.bodies.insert(start, (name, last));
-            }
-        }
     }
 
     fn record(&mut self, index: usize, words: &[Token], nested: bool, outer: usize) {
@@ -225,7 +229,7 @@ impl Plan {
         }
         if let Some(action) = effect.trap {
             // The action runs later and can assign or move like nested code.
-            let inner = Plan::new(&tokenize::segments_with_terminators(&action));
+            let inner = Plan::new(&tokenize::segments_with_terminators(&action), &self.lookup);
             self.tainted
                 .extend(inner.sites.into_keys().chain(inner.tainted));
             if !inner.cd_sites.is_empty() {
@@ -260,7 +264,16 @@ impl Plan {
 
     /// Variables the walk must keep unknown in the whole command.
     pub(crate) fn unknown_names(&self) -> impl Iterator<Item = &str> {
-        self.tainted.iter().map(String::as_str)
+        self.tainted
+            .iter()
+            .map(String::as_str)
+            .chain(self.lookup.readonly_names())
+    }
+
+    /// Whether a declaration whose name cannot be read, or a nameref, means
+    /// every variable may be written under another name.
+    pub(crate) fn variables_unknown(&self) -> bool {
+        self.lookup.variables_unknown()
     }
 
     /// Whether code the gate cannot read may assign any variable.
@@ -304,7 +317,7 @@ fn literal_loop_header(words: &[Token]) -> Option<(String, Vec<String>)> {
                 .text
                 .contains(['$', '`', '*', '?', '[', ']', '{', '}', '~', '\\'])
     };
-    (vars::is_identifier(&name.text)
+    (assign::is_identifier(&name.text)
         && keyword.text == "in"
         && !list.is_empty()
         && list.len() <= MAX_LOOP_WORDS
@@ -315,39 +328,6 @@ fn literal_loop_header(words: &[Token]) -> Option<(String, Vec<String>)> {
             list.iter().map(|word| word.text.clone()).collect(),
         )
     })
-}
-
-/// The last segment of a body opening at `start` with `{` or `(`.
-fn body_end(segments: &[(Vec<Token>, String)], start: usize) -> Option<usize> {
-    let (raw, end) = segments.get(start)?;
-    if raw.is_empty() && end == "(" {
-        let mut depth = 0isize;
-        for (index, (_, end)) in segments.iter().enumerate().skip(start) {
-            depth += match end.as_str() {
-                "(" => 1,
-                ")" => -1,
-                _ => 0,
-            };
-            if depth == 0 {
-                return Some(index);
-            }
-        }
-        return Some(segments.len() - 1);
-    }
-    let mut depth = 0isize;
-    for (index, (raw, _)) in segments.iter().enumerate().skip(start) {
-        for word in command_words(raw).iter() {
-            depth += match word.text.as_str() {
-                "{" => 1,
-                "}" => -1,
-                _ => 0,
-            };
-        }
-        if depth <= 0 {
-            return Some(index);
-        }
-    }
-    Some(segments.len() - 1)
 }
 
 #[derive(Default)]
@@ -380,8 +360,8 @@ fn effects(words: &[Token], functions: &BTreeSet<String>) -> Effects {
         })
         .peekable();
     let mut prefix = Vec::new();
-    while let Some(word) = rest.next_if(|word| vars::is_assignment_word(&word.text)) {
-        prefix.push(assigned_name(&word.text));
+    while let Some(word) = rest.next_if(|word| assign::is_assignment_word(&word.text)) {
+        prefix.push(assign::assigned_name(&word.text));
     }
     while rest
         .next_if(|word| matches!(word.text.as_str(), "builtin" | "command"))
@@ -401,15 +381,9 @@ fn effects(words: &[Token], functions: &BTreeSet<String>) -> Effects {
     let operands = args
         .iter()
         .filter(|word| !word.is_flag())
-        .map(|word| assigned_name(&word.text));
+        .map(|word| assign::assigned_name(&word.text));
     match name {
         "export" | "declare" | "local" | "readonly" | "typeset" => {
-            if args.iter().any(|word| {
-                word.is_flag() && !word.text.starts_with("--") && word.text.contains('n')
-            }) {
-                // A nameref makes later assignments write another variable.
-                effect.opaque = true;
-            }
             effect.names.extend(operands);
         }
         "read" | "mapfile" | "readarray" | "unset" | "getopts" | "let" => {
@@ -433,16 +407,8 @@ fn effects(words: &[Token], functions: &BTreeSet<String>) -> Effects {
     }
     effect
         .names
-        .retain(|name| vars::is_identifier(name) || name.parse::<u8>().is_ok());
+        .retain(|name| assign::is_identifier(name) || name.parse::<u8>().is_ok());
     effect
-}
-
-/// The name an assignment word or operand names (`A=1`, `A+=1`, `A[0]=1`).
-fn assigned_name(text: &str) -> String {
-    text.split(['=', '+', '['])
-        .next()
-        .unwrap_or_default()
-        .to_owned()
 }
 
 /// Variables a word assigns while it expands: `${NAME:=value}`,
@@ -466,7 +432,7 @@ fn expansion_assignments(text: &str) -> Vec<String> {
             names.extend(
                 expression
                     .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                    .filter(|word| vars::is_identifier(word))
+                    .filter(|word| assign::is_identifier(word))
                     .map(str::to_owned),
             );
         }
@@ -480,7 +446,7 @@ mod tests {
 
     fn plan(command: &str) -> (Plan, Vec<(Vec<Token>, String)>) {
         let segments = tokenize::segments_with_terminators(command);
-        (Plan::new(&segments), segments)
+        (Plan::new(&segments, &Lookup::default()), segments)
     }
 
     #[test]
