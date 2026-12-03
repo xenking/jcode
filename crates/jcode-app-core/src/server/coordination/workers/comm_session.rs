@@ -636,6 +636,10 @@ pub(super) async fn spawn_swarm_agent(
     )
     .await?;
     prepared.profile = profile_name;
+    let independent_plan = prepared
+        .grant
+        .as_ref()
+        .is_some_and(|grant| grant.spawn.is_some());
 
     // Validate the explicit lane before allocating or launching a worker.
     let mut startup_message = if let Some(lane_id) = lane_id.as_deref() {
@@ -705,6 +709,7 @@ pub(super) async fn spawn_swarm_agent(
                         req_session_id,
                         session_id,
                         lane_id,
+                        independent_plan,
                     )?;
                     let message = super::swarm_todo_link::spawn_lane_message(
                         initial_message.as_deref(),
@@ -774,8 +779,12 @@ pub(super) async fn spawn_swarm_agent(
     }?;
 
     if is_headless_fallback && let Some(lane_id) = lane_id.as_deref() {
-        let brief =
-            super::swarm_todo_link::seed_spawn_lane(req_session_id, &new_session_id, lane_id)?;
+        let brief = super::swarm_todo_link::seed_spawn_lane(
+            req_session_id,
+            &new_session_id,
+            lane_id,
+            independent_plan,
+        )?;
         startup_message = Some(super::swarm_todo_link::spawn_lane_message(
             initial_message.as_deref(),
             &brief,

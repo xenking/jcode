@@ -95,8 +95,9 @@ shared plan). Only a root session claims that slot, and only when it is empty or
 stale.
 
 Nested owners coordinate their own subtree through spawn prompts, direct
-messages, and stop. Their own todo plans stay in their sessions. Their parent
-sees one lane for the orchestrator. `plan_status` shows the subtree with each
+messages, and stop. Only the assigned lane mirrors to the parent's todo list.
+Lanes created for descendants stay in the orchestrator's own plan.
+`plan_status` shows the subtree with each
 session's todos, and `list` and `plan_status` show own and subtree usage. A deep
 worker's ask is shown on the root client with the worker's path. Granted workers
 use distinct Git checkouts, except a read-only scout may share its spawner's.

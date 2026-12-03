@@ -504,6 +504,18 @@ fn save_lane_links(session_id: &str, links: &[stages::LaneLink]) -> Result<()> {
 /// worker's todos with the lane and record the link on both sides. Returns the
 /// seeded todos (empty when the lane no longer exists).
 pub fn link_worker_lane(coordinator: &str, worker: &str, lane: &str) -> Result<Vec<TodoItem>> {
+    let independent_plan = load_lane_links(worker)
+        .iter()
+        .any(|link| link.worker == worker && link.independent_plan);
+    link_worker_assignment(coordinator, worker, lane, independent_plan)
+}
+
+pub fn link_worker_assignment(
+    coordinator: &str,
+    worker: &str,
+    lane: &str,
+    independent_plan: bool,
+) -> Result<Vec<TodoItem>> {
     let seeded = stages::lane_todos_for_worker(&load_todos(coordinator)?, lane);
     if seeded.is_empty() {
         return Ok(seeded);
@@ -512,6 +524,22 @@ pub fn link_worker_lane(coordinator: &str, worker: &str, lane: &str) -> Result<V
         coordinator: coordinator.to_string(),
         worker: worker.to_string(),
         lane: lane.to_string(),
+        independent_plan,
+    };
+    let current = if independent_plan {
+        let previous = load_lane_links(worker)
+            .into_iter()
+            .find(|link| link.worker == worker);
+        load_todos(worker)?
+            .into_iter()
+            .filter(|todo| {
+                previous
+                    .as_ref()
+                    .is_none_or(|previous| previous.lane == lane || !previous.mirrors(todo))
+            })
+            .collect()
+    } else {
+        Vec::new()
     };
     for session in [coordinator, worker] {
         let mut links = load_lane_links(session);
@@ -522,7 +550,7 @@ pub fn link_worker_lane(coordinator: &str, worker: &str, lane: &str) -> Result<V
         links.push(link.clone());
         save_lane_links(session, &links)?;
     }
-    write_todos(worker, &seeded)?;
+    write_todos(worker, &link.refresh_worker_todos(&current, seeded.clone()))?;
     Ok(seeded)
 }
 
@@ -554,17 +582,21 @@ fn sync_lanes_after_save(session_id: &str, todos: &[TodoItem]) {
                         .unwrap_or_default();
                 }
                 // A stale link must never clear a worker that has moved to another lane.
-                if current == lane
-                    || (lane.is_empty()
-                        && current
-                            .iter()
-                            .any(|item| stages::lane_id(item) != link.lane))
+                if !link.independent_plan
+                    && lane.is_empty()
+                    && current
+                        .iter()
+                        .any(|item| stages::lane_id(item) != link.lane)
                 {
                     return Ok(());
                 }
-                write_todos(&link.worker, &lane)?;
-                let summary = lane_change_summary(&current, &lane);
-                publish_todos(&link.worker, lane);
+                let refreshed = link.refresh_worker_todos(&current, lane);
+                if current == refreshed {
+                    return Ok(());
+                }
+                write_todos(&link.worker, &refreshed)?;
+                let summary = lane_change_summary(&current, &refreshed);
+                publish_todos(&link.worker, refreshed);
                 crate::bus::Bus::global().publish(crate::bus::BusEvent::LaneEdited(
                     crate::bus::LaneEdited {
                         coordinator: link.coordinator.clone(),
@@ -757,6 +789,44 @@ mod lane_sync_tests {
         assert_eq!(load_todos(boss).unwrap(), remaining);
 
         match previous_home {
+            Some(value) => crate::env::set_var("JCODE_HOME", value),
+            None => crate::env::remove_var("JCODE_HOME"),
+        }
+    }
+
+    #[test]
+    fn orchestrator_manages_local_lanes_without_copying_them_upstream() {
+        let _guard = crate::storage::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let saved = std::env::var_os("JCODE_HOME");
+        crate::env::set_var("JCODE_HOME", home.path());
+
+        let assigned = laned("integrate", 1, "orchestrator");
+        let delegated = laned("run tests", 2, "test worker");
+        let root = "session_plan_root";
+        let lead = "session_plan_lead";
+        let leaf = "session_plan_leaf";
+        save_todos(root, std::slice::from_ref(&assigned)).unwrap();
+        let mut lead_plan =
+            link_worker_assignment(root, lead, &stages::lane_id(&assigned), true).unwrap();
+        lead_plan.push(delegated.clone());
+        save_todos(lead, &lead_plan).unwrap();
+        let mut leaf_plan = link_worker_lane(lead, leaf, &stages::lane_id(&delegated)).unwrap();
+        leaf_plan[0].status = "completed".into();
+        save_todos(leaf, &leaf_plan).unwrap();
+        assert_eq!(load_todos(lead).unwrap()[1].status, "completed");
+        assert_eq!(load_todos(root).unwrap().len(), 1);
+        let mut root_plan = load_todos(root).unwrap();
+        root_plan[0].details = Some("also report runtime evidence".into());
+        save_todos(root, &root_plan).unwrap();
+        let mut lead_plan = load_todos(lead).unwrap();
+        assert_eq!(lead_plan[0].details, root_plan[0].details);
+        assert_eq!(lead_plan[1].status, "completed");
+        lead_plan[0].status = "completed".into();
+        save_todos(lead, &lead_plan).unwrap();
+        assert_eq!(load_todos(root).unwrap()[0].status, "completed");
+
+        match saved {
             Some(value) => crate::env::set_var("JCODE_HOME", value),
             None => crate::env::remove_var("JCODE_HOME"),
         }
