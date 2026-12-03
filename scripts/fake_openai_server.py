@@ -127,6 +127,41 @@ class H(BaseHTTPRequestHandler):
                     "intent": "Prove a real tool side effect in the isolated workspace",
                     "file_path": "verify-tool.txt", "content": "verification tool side effect\n",
                 })}}]
+        elif CONTROL and (live := re.search(r"\[e2e:ask-live:(withdraw|update_wins|answer_wins)\]", prompt)):
+            mode = live.group(1)
+            results = [m for m in msgs[last_user + 1:] if m.get("role") == "tool"]
+            call_id = f"call_live_{mode}_open"
+            args = None
+            if not results:
+                args = {"action": "open", "questions": [{"question": "Initial question?",
+                        "options": [{"label": "Alpha"}, {"label": "Beta"}]}],
+                        "body": {"express": 'root = Markdown("Initial native body")'}}
+            else:
+                opened = re.search(r'"request_id"\s*:\s*"([^"]+)"', text_of(results[0]))
+                if opened:
+                    request_id = opened.group(1)
+                    if len(results) == 1:
+                        if not self.hold(mode + "_update"):
+                            return
+                        call_id = f"call_live_{mode}_update"
+                        args = {"action": "update", "request_id": request_id,
+                                "questions": [{"question": "Revised question?", "options": [
+                                    {"label": "Gamma"}, {"label": "Delta"}]}],
+                                "body": {"view": {"type": "markdown", "text": "Updated native body"}}}
+                    elif len(results) == 2:
+                        call_id = f"call_live_{mode}_finish"
+                        if mode == "withdraw":
+                            if not self.hold(mode + "_close"):
+                                return
+                            args = {"action": "withdraw", "request_id": request_id,
+                                    "reason": "This decision is no longer needed."}
+                        else:
+                            args = {"action": "wait", "request_id": request_id}
+                    else:
+                        text = "ASKED: " + text_of(results[-1])
+            if args is not None:
+                tool_calls = [{"id": call_id, "type": "function", "function": {"name": "ask",
+                               "arguments": json.dumps({"intent": "Test a live decision card", **args})}}]
         elif "[e2e:ask-user]" in prompt and not has_tool_result:
             # Block the turn on a real `ask`, for multi-client ask lifecycle checks.
             tool_calls = [{"id": f"call_ask_user_{len(msgs)}", "type": "function", "function": {

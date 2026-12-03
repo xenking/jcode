@@ -193,8 +193,11 @@ def closed(request_id):
     return lambda frame: frame.get("ev") == "ask_closed" and frame.get("request_id") == request_id
 
 
-def answer(label):
-    return {"answers": [{"selected": [label]}]}
+def answer(label, revision=None):
+    response = {"answers": [{"selected": [label]}]}
+    if revision is not None:
+        response["revision"] = revision
+    return response
 
 
 def run(binary):
@@ -208,6 +211,8 @@ def run(binary):
         "[gateway]\nenabled = true\nharness_enabled = true\n"
         f"bind_addr = \"127.0.0.1\"\nport = {gateway_port}\n")
     port_file = root / "fake.port"
+    control = root / "control"
+    control.mkdir()
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(root / "os-home"),
         "TMPDIR": str(root / "tmp"), "JCODE_HOME": str(home), "JCODE_RUNTIME_DIR": str(run_dir),
@@ -228,7 +233,8 @@ def run(binary):
 
     try:
         fake = spawn([sys.executable, str(ROOT_DIR / "fake_openai_server.py"), "0"], "fake.log",
-                     {"FAKE_PORT_FILE": str(port_file), "FAKE_LOG": str(root / "provider.jsonl")})
+                     {"FAKE_PORT_FILE": str(port_file), "FAKE_LOG": str(root / "provider.jsonl"),
+                      "FAKE_CONTROL_DIR": str(control)})
         wait_for(lambda: port_file.exists() and port_file.read_text().strip(), "fake provider", fake)
         env["JCODE_OPENAI_COMPAT_API_BASE"] = f"http://127.0.0.1:{port_file.read_text().strip()}/v1"
         base = [str(binary), "--no-update", "--no-selfdev", "--socket", str(run_dir / "d.sock")]
@@ -338,10 +344,86 @@ def run(binary):
             on_remote = remote.wait(closed(request_id), "ask_closed on remote")
             return f"local {on_local['closure']}; remote {on_remote['closure']}"
 
+        def live(mode):
+            primary = unix_client(f"local-{mode}", run_dir / "a.sock")
+            hello(primary, "jcode-desktop-panel/acceptance")
+            attached = primary.request("create_session", "attached", working_dir=str(root))
+            sid = attached["session"]["session_id"]
+            primary.request("attach_session", "attached", session_id=sid)
+            peer = paired(f"laptop-{mode}")
+            peer.request("attach_session", "attached", session_id=sid)
+            primary.send("send_message", session_id=sid, content=f"[e2e:ask-live:{mode}]")
+
+            def initial(client):
+                frame = client.wait(is_ask, "initial live card")
+                assert frame.get("revision") == 0, f"initial snapshot has no revision zero: {frame}"
+                assert frame.get("body", {}).get("text") == "Initial native body", frame
+                return frame["request_id"]
+
+            request_id = initial(primary)
+            assert initial(peer) == request_id
+
+            def release(name):
+                wait_for(lambda: (control / (name + ".held")).exists(), f"provider gate {name}")
+                (control / (name + ".release")).touch()
+
+            def reply(client, label, revision, expected):
+                return client.request("ask_response", expected, session_id=sid,
+                                      request_id=request_id, response=answer(label, revision))
+
+            def tool_done(suffix):
+                return primary.wait(lambda f: f.get("ev") == "tool_done"
+                                    and f.get("call_id") == f"call_live_{mode}_{suffix}",
+                                    f"{suffix} tool outcome")
+
+            if mode == "answer_wins":
+                reply(peer, "Beta", 0, "ok")
+                primary.wait(closed(request_id), "answer closes before update")
+                release(mode + "_update")
+                update = tool_done("update")
+                assert "no pending ask" in str(update), update
+                assert "Beta" in tool_done("finish")["output"]
+                turn_done(primary)
+                return "revision 0 accepted, subsequent edit refused, wait retained Beta"
+
+            release(mode + "_update")
+
+            def updated(client):
+                frame = client.wait(lambda f: is_ask(f) and f.get("request_id") == request_id
+                                    and f.get("revision") == 1, "updated live card")
+                assert frame["body"]["text"] == "Updated native body", frame
+                assert frame["questions"][0]["question"] == "Revised question?", frame
+                assert [o["label"] for o in frame["questions"][0]["options"]] == ["Gamma", "Delta"], frame
+
+            updated(primary)
+            if mode == "update_wins":
+                stale = reply(peer, "Beta", 0, "error")
+                assert stale["code"] == "ask_revision_changed", stale
+                updated(peer)
+                reply(peer, "Gamma", 1, "ok")
+                primary.wait(closed(request_id), "latest revision closes")
+                result = tool_done("finish")["output"]
+                assert "Revised question?" in result and "Gamma" in result, result
+                turn_done(primary)
+                return "revision 1 on both clients; revision 0 rejected and revision 1 accepted"
+
+            updated(peer)
+            release(mode + "_close")
+            for client in (primary, peer):
+                closed_frame = client.wait(closed(request_id), "withdrawn live card")
+                assert closed_frame["closure"] == {"outcome": "withdrawn", "reason":
+                                                    "This decision is no longer needed."}, closed_frame
+                stale = reply(client, "Delta", 1, "error")
+                assert stale["code"] == "ask_not_pending", stale
+            turn_done(primary)
+            return "revision 1 and then withdrawal on both clients; both late replies typed ask_not_pending"
+
         check("remote-answers", remote_answers)
         check("local-answers", local_answers)
         check("late-attach", late_attach)
         check("cancelled", cancelled)
+        for mode in ("withdraw", "update_wins", "answer_wins"):
+            check(f"live-{mode}", lambda: live(mode))
     finally:
         for process in reversed(processes):
             if process.poll() is None:
