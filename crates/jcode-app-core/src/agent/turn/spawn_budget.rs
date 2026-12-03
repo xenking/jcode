@@ -92,6 +92,11 @@ impl WorkerBudget {
         };
         agent.session.settle_interrupted_spawn_attempts()?;
         let usage = agent.session.spawn_usage();
+        // Unknown cost fails closed in every state, the closing window included.
+        if usage.unknown_cost_attempts > 0 && limits.cost_usd_milli.is_some() {
+            agent.session.stop_spawn_budget(Limit::Cost)?;
+            bail!("{} (previous attempt has unknown cost)", Limit::Cost);
+        }
         if let Some((reason, started_at)) = self.closing {
             if usage.requests.saturating_sub(started_at) >= CLOSING_REQUESTS {
                 turn_cancel_registry::mark_interruption(
@@ -108,17 +113,17 @@ impl WorkerBudget {
         if let Some(reason) = usage.stopped_by {
             bail!(reason);
         }
-        if usage.unknown_cost_attempts > 0 && limits.cost_usd_milli.is_some() {
-            agent.session.stop_spawn_budget(Limit::Cost)?;
-            bail!("{} (previous attempt has unknown cost)", Limit::Cost);
-        }
         let checks = measurements(limits, usage, age_secs(agent));
-        if let Some((reason, _, _)) = checks
+        if let Some((reason, _, max)) = checks
             .iter()
             .flatten()
             .find(|(_, used, max)| *used >= at_finish(*max))
         {
             agent.session.stop_spawn_budget(*reason)?;
+            // A zero limit granted no request, so there is no work to close.
+            if *max == 0 {
+                bail!(*reason);
+            }
             self.closing = Some((*reason, usage.requests));
             turn_cancel_registry::request_finish(agent.session.id(), &reason.to_string());
             return Ok(None);
