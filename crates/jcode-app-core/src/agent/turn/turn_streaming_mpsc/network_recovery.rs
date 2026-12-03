@@ -1,6 +1,6 @@
 use super::*;
 
-fn publish_network_event(tx: &mpsc::UnboundedSender<ServerEvent>, event: ServerEvent) {
+fn publish_network_event(tx: &crate::stream_batching::BatchingSender, event: ServerEvent) {
     if tx.send(event).is_err() {
         crate::logging::debug("Client disconnected during network recovery");
     }

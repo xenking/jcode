@@ -99,7 +99,7 @@ pub(in crate::server) mod tests {
     }
 
     use crate::protocol::{AskKind, AskQuestion};
-    use crate::tool::interactive::{AskRequest, ask, attach};
+    use crate::tool::interactive::{AskRequest, ask, attach, worker_name};
 
     /// The text of the card the root client is shown for a worker's ask.
     async fn card_text(worker: &str, label: Option<&str>) -> String {
