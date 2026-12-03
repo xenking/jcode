@@ -301,7 +301,10 @@ def agent_budget(args, target_dir, build_dir):
             or (binary is not None and not re.fullmatch(r"[\w-]+", binary))):
         return f"{workload}_cold"
     profile_dir = Path(build_dir).joinpath(*targets, profile)
-    warm = all(completed_unit(profile_dir, package, markers) for package in set(packages))
+    if binary is not None and workload in {"build", "selfdev"}:
+        markers = (f"bin-{binary}", f"bin-{binary.replace('-', '_')}")
+    warm = all(completed_unit(profile_dir, package, markers, require_codegen=workload != "check")
+               for package in set(packages))
     if warm and workload == "selfdev":
         depfile = Path(target_dir).joinpath(*targets, profile, (binary or packages[0]) + ".d")
         warm = selfdev_depfile_matches(depfile, manifest)
@@ -321,7 +324,37 @@ def selfdev_depfile_matches(depfile, manifest):
         return False
 
 
-def completed_unit(profile, package, markers):
+def nonempty_file(path, executable=False):
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_size > 0 and (not executable or info.st_mode & 0o111 != 0)
+
+
+def codegen_artifact(profile, marker, package, stock):
+    unit = marker.parent
+    if stock:
+        digest = unit.name[len(package) + 1:]
+        output = profile / "deps"
+    else:
+        digest = unit.parent.name
+        output = unit.parent / "out"
+    kind, _, name = marker.name.removeprefix("test-").partition("-")
+    if not name:
+        return False
+    stems = [f"{part}-{digest}" for part in {name, name.replace('-', '_')}]
+    if not stock and not marker.name.startswith("test-"):
+        stems.extend([name, name.replace('-', '_')])
+    if kind == "lib" and not marker.name.startswith("test-"):
+        return any(nonempty_file(output / f"{prefix}{stem}{ext}") for stem in stems
+                   for prefix, ext in (("lib", ".rlib"), ("lib", ".a"), ("lib", ".so"),
+                                       ("lib", ".dylib"), ("", ".dll"), ("", ".lib")))
+    return any(nonempty_file(output / stem, executable=True) or nonempty_file(output / (stem + ".exe"))
+               for stem in stems)
+
+
+def completed_unit(profile, package, markers, require_codegen):
     stock_name = re.compile(rf"{re.escape(package)}-[0-9a-f]{{16}}")
     for pattern in markers:
         # Both stock Cargo and current per-unit build-dir layout. A JSON
@@ -330,13 +363,10 @@ def completed_unit(profile, package, markers):
             for path in profile.glob(layout):
                 if path.name.endswith(".json"):
                     continue
-                if path.parent.parent.name == ".fingerprint" and not stock_name.fullmatch(path.parent.name):
+                stock = path.parent.parent.name == ".fingerprint"
+                if stock and not stock_name.fullmatch(path.parent.name):
                     continue
-                try:
-                    info = path.stat()
-                except FileNotFoundError:
-                    continue
-                if stat.S_ISREG(info.st_mode) and info.st_size:
+                if nonempty_file(path) and (not require_codegen or codegen_artifact(profile, path, package, stock)):
                     return True
     return False
 
