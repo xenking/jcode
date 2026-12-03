@@ -75,6 +75,8 @@ fn unproven_targets_still_require_justification() {
             "W=$(mktemp -d) V=$(true) || exit; rm -rf \"$W/x\"",
             "set -- -e; W=$(mktemp -d); rm -rf \"$W/x\"",
             "set -e; (W=$(mktemp -d); rm -rf \"$W/x\") || true",
+            "set -e; if true; then set +e; fi; W=$(mktemp -d); rm -rf \"$W/x\"",
+            "set -e; set +o errexit; W=$(mktemp -d); rm -rf \"$W/x\"",
             "W=$(mktemp -d /home/risk-fixture/repo/example.XXXXXX); rm -rf \"$W/x\"",
             "W=$(mktemp -d -u); rm -rf \"$W/x\"",
             "W=$(mktemp -d; echo /home/risk-fixture/repo); rm -rf \"$W/x\"",

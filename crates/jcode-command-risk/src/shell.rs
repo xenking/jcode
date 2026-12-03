@@ -78,18 +78,20 @@ pub(super) fn collect_findings(command: &str, ctx: &RiskContext, findings: &mut 
             }
             compound = compound.saturating_sub(1);
         }
-        if first == Some("set") && frames.is_empty() && compound == 0 && branch.is_none() {
-            for option in texts[1..].iter().take_while(|opt| **opt != "--") {
-                if let Some(flags) = option.strip_prefix('-')
-                    && flags.chars().all(|c| c.is_ascii_alphabetic())
-                    && flags.contains('e')
-                {
-                    errexit = true;
-                } else if let Some(flags) = option.strip_prefix('+')
-                    && flags.contains('e')
-                {
-                    errexit = false;
-                }
+        let program = texts.iter().position(|word| {
+            !SHELL_CONTROL_PREFIXES.contains(word)
+                && !matches!(*word, "{" | "!" | "builtin" | "command")
+        });
+        if let Some(index) = program
+            && texts[index] == "set"
+        {
+            let unconditional = index == 0
+                && frames.is_empty()
+                && compound == 0
+                && branch.is_none()
+                && matches!(end, ";" | "\n" | "");
+            if let Some(enabled) = errexit_option(&texts[index + 1..], unconditional) {
+                errexit = enabled;
             }
         }
         let exit_on_failure = end == "||"
@@ -296,6 +298,34 @@ fn is_exit(words: &[Token]) -> bool {
         [word, status] => word.text == "exit" && status.text.parse::<u8>().is_ok(),
         _ => false,
     }
+}
+
+fn errexit_option(mut args: &[&str], can_enable: bool) -> Option<bool> {
+    let mut effect = None;
+    while let Some((&arg, rest)) = args.split_first() {
+        if arg == "--" || !arg.starts_with(['-', '+']) {
+            break;
+        }
+        args = rest;
+        if let Some(flags) = arg
+            .get(1..)
+            .filter(|flags| flags.chars().all(|c| c.is_ascii_alphabetic()))
+        {
+            let enabled = arg.starts_with('-');
+            if flags.contains('e') && (!enabled || can_enable) {
+                effect = Some(enabled);
+            }
+            if flags.contains('o')
+                && let Some((&option, rest)) = args.split_first()
+            {
+                args = rest;
+                if option == "errexit" && (!enabled || can_enable) {
+                    effect = Some(enabled);
+                }
+            }
+        }
+    }
+    effect
 }
 
 fn inspect_paths(
