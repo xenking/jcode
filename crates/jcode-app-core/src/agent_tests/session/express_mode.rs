@@ -217,6 +217,33 @@ async fn spawn_grant_request_budget_notices_then_closes_and_stays_closed() {
 }
 
 #[tokio::test]
+async fn spawn_cost_budget_fails_closed_for_a_request_a_crash_left_unbooked() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let mut fx = Fixture::new(false).await;
+    prepare_granted_worker(
+        &mut fx,
+        jcode_session_types::SpawnGrant {
+            limits: jcode_session_types::SpawnLimits {
+                cost_usd_milli: Some(1_000_000),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .await;
+    // The request was reserved and sent, then the daemon died before booking it.
+    fx.agent.session.reserve_spawn_request().unwrap();
+    fx.agent.session = crate::session::Session::load(fx.agent.session_id()).unwrap();
+    let error = fx
+        .agent
+        .run_once_capture("after restart")
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("limit: cost"), "{error}");
+    assert!(fx.capture.sent.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn spawn_grant_rejects_a_direct_registry_call_outside_allowlist() {
     let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let mut fx = Fixture::new(false).await;

@@ -8,6 +8,9 @@ pub struct SpawnUsage {
     pub output_tokens: u64,
     pub known_cost_usd_micros: u64,
     pub unknown_cost_attempts: u64,
+    /// Requests reserved before dispatch whose usage is not booked yet. One left
+    /// over when the next round starts was interrupted, possibly after billing.
+    pub unsettled_attempts: u64,
     pub stopped_by: Option<SpawnLimitKind>,
 }
 
@@ -53,6 +56,9 @@ impl SpawnUsage {
         self.unknown_cost_attempts = self
             .unknown_cost_attempts
             .saturating_add(other.unknown_cost_attempts);
+        self.unsettled_attempts = self
+            .unsettled_attempts
+            .saturating_add(other.unsettled_attempts);
     }
 }
 

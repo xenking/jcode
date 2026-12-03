@@ -7,8 +7,11 @@ impl Session {
         self.spawn_usage
     }
 
+    /// Saved before the request is dispatched: the request counts, and stays
+    /// unsettled until its usage is booked.
     pub fn reserve_spawn_request(&mut self) -> Result<()> {
         self.spawn_usage.requests = self.spawn_usage.requests.saturating_add(1);
+        self.spawn_usage.unsettled_attempts = self.spawn_usage.unsettled_attempts.saturating_add(1);
         self.save()
     }
 
@@ -18,6 +21,7 @@ impl Session {
         output: u64,
         cost_micros: Option<u64>,
     ) -> Result<()> {
+        self.spawn_usage.unsettled_attempts = self.spawn_usage.unsettled_attempts.saturating_sub(1);
         self.spawn_usage.include(SpawnUsage {
             prompt_tokens: prompt,
             output_tokens: output,
@@ -28,11 +32,64 @@ impl Session {
         self.save()
     }
 
+    /// Before another round: a reservation never booked belongs to an attempt
+    /// the daemon or the turn lost mid-flight. It may have been billed, so its
+    /// cost is unknown.
+    pub fn settle_interrupted_spawn_attempts(&mut self) -> Result<()> {
+        let interrupted = std::mem::take(&mut self.spawn_usage.unsettled_attempts);
+        if interrupted == 0 {
+            return Ok(());
+        }
+        self.spawn_usage.unknown_cost_attempts = self
+            .spawn_usage
+            .unknown_cost_attempts
+            .saturating_add(interrupted);
+        self.save()
+    }
+
     pub fn stop_spawn_budget(&mut self, reason: SpawnLimitKind) -> Result<()> {
         if self.spawn_usage.stopped_by.is_none() {
             self.spawn_usage.stopped_by = Some(reason);
             self.save()?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Session;
+
+    #[test]
+    fn spawn_budget_reservation_lost_before_booking_restores_as_unknown_cost() {
+        let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let id = "session_spawn_budget_unsettled";
+        let mut session = Session::create_with_id(id.into(), None, None);
+        session.add_message(
+            crate::message::Role::User,
+            vec![crate::message::ContentBlock::Text {
+                text: "work".into(),
+                cache_control: None,
+            }],
+        );
+        session.reserve_spawn_request().unwrap();
+        session.book_spawn_attempt(10, 2, Some(5)).unwrap();
+        session.reserve_spawn_request().unwrap();
+
+        // The daemon died after dispatch, before booking.
+        let mut restored = Session::load(id).unwrap();
+        assert_eq!(restored.spawn_usage().unsettled_attempts, 1);
+        restored.settle_interrupted_spawn_attempts().unwrap();
+        let usage = Session::load(id).unwrap().spawn_usage();
+        assert_eq!(
+            (usage.requests, usage.unsettled_attempts),
+            (2, 0),
+            "{usage:?}"
+        );
+        assert_eq!(
+            (usage.known_cost_usd_micros, usage.unknown_cost_attempts),
+            (5, 1),
+            "{usage:?}"
+        );
     }
 }

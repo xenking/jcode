@@ -82,6 +82,9 @@ next round includes a reminder. At 150% it uses FinishNow, with a bounded closin
 window. A context cap rejects an over-cap estimate before provider dispatch.
 Known cost is estimated from reported usage and route pricing, not a billing
 guarantee. With a cost limit, unpriced previous usage blocks another request.
+Each request is saved as unsettled before dispatch and settled when its usage is
+booked. One still unsettled at the next round, because the daemon or the turn
+stopped mid-flight, counts as unpriced.
 
 The spawn/parent edge is encoded by `report_back_to_session_id`: a child spawned
 by `P` reports back to `P`. Walking that chain reconstructs ancestry and depth,
