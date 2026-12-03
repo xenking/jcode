@@ -86,6 +86,7 @@ mod tests {
                     arguments: Vec::new(),
                     content: "content".to_string(),
                     path: PathBuf::from(format!("/tmp/{name}/SKILL.md")),
+                    source: crate::skill::SkillSource::User,
                     search_text: std::sync::OnceLock::from(build_skill_search_text(
                         name,
                         "Test skill",
