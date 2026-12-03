@@ -162,10 +162,11 @@ impl Agent {
         let target = cold_route_limit(manager);
         // A usage sample describes the old request. The cold route sends a
         // fresh replay, including the archive and retained checkpoint messages.
-        let project = |agent: &Self, manager: &CompactionManager| {
+        let project = |agent: &mut Self, manager: &CompactionManager| {
+            let all = agent.session.provider_messages().to_vec();
             let replay = manager.inspect_provider_messages(
                 &agent.session,
-                agent.session.provider_messages(),
+                &all,
                 supports_archive,
                 accepts_native,
             );
