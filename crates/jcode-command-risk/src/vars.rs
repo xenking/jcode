@@ -71,12 +71,20 @@ pub(crate) struct VarEnv {
     runtime_home: Option<Vec<String>>,
     /// Trusted command names a function in this command has taken over.
     shadowed: BTreeSet<String>,
+    /// Variables some command assigns outside straight-line code. They stay
+    /// unknown whatever straight-line code assigns them.
+    pinned: BTreeSet<String>,
+    /// Every variable stays unknown: code the gate cannot read may assign any
+    /// of them on any pass.
+    pinned_all: bool,
 }
 
 impl VarEnv {
     pub(crate) fn join(&mut self, other: Self) {
         self.lookup_changed |= other.lookup_changed;
         self.shadowed.extend(other.shadowed);
+        self.pinned.extend(other.pinned);
+        self.pinned_all |= other.pinned_all;
         for (name, taint) in other.unchecked {
             let entry = self.unchecked.entry(name).or_insert(taint);
             if taint == Unchecked::Derived {
@@ -202,6 +210,11 @@ impl VarEnv {
                     self.unchecked.remove(name);
                 }
             }
+        }
+        if matches!(first, Some("set" | "shift")) && (self.pinned_all || self.pinned.contains("1"))
+        {
+            self.forget_positional();
+            return;
         }
         if first == Some("set") {
             let args = &rest[1..];
@@ -401,7 +414,31 @@ impl VarEnv {
     }
 
     fn set(&mut self, name: &str, values: Vec<String>) {
+        let values = if self.pinned_all || self.pinned.contains(name) {
+            vec![UNKNOWN.into()]
+        } else {
+            values
+        };
         self.values.insert(name.to_string(), values);
+    }
+
+    /// Keep `names` unknown from here on, whatever assigns them.
+    pub(crate) fn pin_unknown<'a>(&mut self, names: impl IntoIterator<Item = &'a str>) {
+        for name in names {
+            self.pinned.insert(name.to_owned());
+            if name.parse::<u8>().is_ok() {
+                self.forget_positional();
+            } else {
+                self.set(name, vec![UNKNOWN.into()]);
+            }
+        }
+    }
+
+    /// Keep every variable unknown from here on.
+    pub(crate) fn pin_all(&mut self) {
+        self.pinned_all = true;
+        self.invalidate();
+        self.forget_positional();
     }
 
     /// The path template of `$(mktemp ...)`. The created path is that template
@@ -697,7 +734,7 @@ fn split_assignment(text: &str) -> Option<(&str, &str)> {
     Some((name, value))
 }
 
-fn is_identifier(name: &str) -> bool {
+pub(crate) fn is_identifier(name: &str) -> bool {
     let mut chars = name.chars();
     match chars.next() {
         Some(first) if first.is_ascii_alphabetic() || first == '_' => {}

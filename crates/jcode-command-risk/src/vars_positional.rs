@@ -94,34 +94,6 @@ impl VarEnv {
         }
     }
 
-    /// After a call, `$1`..`$9` are the caller's again, and a variable the
-    /// body declared local has the caller's value unless the declaration did
-    /// not run, so it may hold either.
-    pub(crate) fn return_to(&mut self, caller: &Self, locals: &[String]) {
-        for index in 1..=9 {
-            let name = index.to_string();
-            match caller.values.get(&name) {
-                Some(value) => self.set(&name, value.clone()),
-                None => {
-                    self.values.remove(&name);
-                }
-            }
-        }
-        for name in locals {
-            let mut before = caller.clone();
-            before.values.retain(|key, _| key == name);
-            let mut after = self.clone();
-            after.values.retain(|key, _| key == name);
-            before.join(after);
-            match before.values.remove(name) {
-                Some(value) => self.set(name, value),
-                None => {
-                    self.values.remove(name);
-                }
-            }
-        }
-    }
-
     /// A function now answers to `name`, so the gate stops trusting what the
     /// command of that name would print (`mktemp`, `pwd`, `date`).
     pub(crate) fn shadow(&mut self, name: &str) {

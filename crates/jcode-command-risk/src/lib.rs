@@ -47,6 +47,7 @@ mod functions;
 mod gate;
 mod mutations;
 mod paths;
+mod plan;
 mod shell;
 mod tokenize;
 mod unchecked_mktemp;

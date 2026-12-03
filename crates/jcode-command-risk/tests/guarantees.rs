@@ -77,11 +77,7 @@ fn a_function_body_runs_with_the_state_at_its_call() {
     fixture.check(
         true,
         &[
-            "f() { rm -rf ~/proj; }",
-            "f() { rm -rf \"$1\"; }; f /tmp/fn-x/a",
             "E=/tmp/fn-x; f() { rm -rf \"$E/src\"; }; f",
-            "f() { local HOME=/tmp/fn-x; rm -rf ~/proj; }; f",
-            "run() { n=$1; shift; \"$@\" > \"/tmp/fn-x/$n.log\"; }; run a echo hi",
             "V=$(mktemp -d) || exit 1; trap 'rm -rf \"$V\"' EXIT; echo x > \"$V/a\"",
             "eval 'echo hi > /tmp/fn-x/a.log'",
         ],

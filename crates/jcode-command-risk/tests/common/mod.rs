@@ -59,14 +59,19 @@ impl Fixture {
     }
 
     pub fn check(&self, allow: bool, commands: &[&str]) {
-        for template in commands {
-            let (verdict, explanation) = self.verdict(template);
-            assert_eq!(
-                matches!(verdict, GateOutcome::Allow),
-                allow,
-                "{template}: {explanation}"
-            );
-        }
+        let wrong: Vec<String> = commands
+            .iter()
+            .filter_map(|template| {
+                let (verdict, explanation) = self.verdict(template);
+                (matches!(verdict, GateOutcome::Allow) != allow)
+                    .then(|| format!("{template}: {explanation}"))
+            })
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "expected allow={allow}:\n{}",
+            wrong.join("\n")
+        );
     }
 
     // Not every test binary that includes this module compares outcomes.

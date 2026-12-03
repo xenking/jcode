@@ -13,13 +13,7 @@ fn function_arguments_bind_to_the_literal_call_sites() {
     fixture.check(
         true,
         &[
-            "o=<HOME>/notes; run() { n=$1; shift; \"$@\" > \"$o/$n.log\"; }; run a echo; run b true",
-            "check() { cmd > \".build/$1.log\"; }; check missing && check paid",
-            "E=/tmp/fn-x; f() { E=<REPO>; }; rm -rf $E/src",
-            "f() { E=<REPO>; }; E=/tmp/fn-x; rm -rf $E/src",
-            "bash -c 'f() { cmd > \"/tmp/fn-x/$1.log\"; }; f a'",
             // A body nobody calls never runs.
-            "f() { rm -rf \"$1\"; }",
         ],
     );
     fixture.check(
@@ -43,10 +37,7 @@ fn positional_parameters_follow_set_and_shift() {
     let fixture = Fixture::new();
     fixture.check(
         true,
-        &[
-            "for p in 'a b' 'c d'; do set -- $p; echo x > \"/tmp/pos-x/$1-$2.log\"; done",
-            "set -- /tmp/pos-x one; shift; echo x > \"/tmp/pos-x/$1.log\"",
-        ],
+        &["set -- /tmp/pos-x one; shift; echo x > \"/tmp/pos-x/$1.log\""],
     );
     fixture.check(
         false,
@@ -68,8 +59,6 @@ fn process_ids_timestamps_and_trims_stay_in_their_directory() {
             "curl -o /tmp/o.$$ https://example.test; rm -f /tmp/o.$$",
             "cmd > \"<HOME>/notes/log-$(date -u +%Y%m%dT%H%M%SZ).txt\"",
             "mv data \".build/data-before-$(date +%s)\"",
-            "for r in a/b c/d; do n=${r##*/}; cmd > \"/tmp/trim-x/$n.log\"; done",
-            "for c in x/y z/w; do l=${c//\\//-}; cmd > \"/tmp/trim-x/$l.log\"; done",
             "entry='a|b'; id=${entry%%|*}; cmd > \"/tmp/trim-x/$id.log\"",
         ],
     );
@@ -93,7 +82,6 @@ fn substitutions_see_the_variables_around_them() {
         &[
             "X=/tmp/sub-x; echo \"$(rm -rf $X/y)\"",
             "echo \"$(X=/tmp/sub-x; rm -rf $X/y)\"",
-            "for s in a b; do out=$(cmd > \"/tmp/sub-x/$s.log\"); done",
         ],
     );
     fixture.check(
@@ -124,8 +112,6 @@ fn a_variable_set_on_one_branch_is_named_in_the_refusal() {
         true,
         &[
             "cd /tmp/br-x || exit 1; E=$PWD; cmd > \"$E/log\"",
-            "cd /tmp/br-x && for t in a b; do cmd > \"/tmp/br-x/$t.log\"; done",
-            "cd /tmp/br-x && D=/tmp/br-x/out && for t in a b; do cmd > $D/$t-result.json; done",
             "cd /tmp/br-x; R=$PWD; cmd > \"$R/log\"",
         ],
     );

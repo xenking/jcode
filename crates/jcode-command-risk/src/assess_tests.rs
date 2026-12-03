@@ -902,11 +902,21 @@ fn redirect_into_scratch_through_a_same_command_variable_runs_immediately() {
 }
 
 #[test]
-fn worktree_cleanup_loops_over_known_names_run_immediately() {
+fn worktree_cleanup_loops_over_known_names_are_confirmed() {
+    // A loop variable is set outside straight-line code, so it is unknown.
     let ctx = ctx_with_scratch();
     for command in [
         "for w in gro sar wcm; do rm -rf ~/.jcode/wt/$w/target; done",
         "for w in /home/u/.jcode/wt/gro/target /home/u/.jcode/wt/sar/target; do rm -rf \"$w\"; done",
+    ] {
+        assert!(!level_in(&ctx, command).runs_immediately(), "{command:?}");
+    }
+}
+
+#[test]
+fn worktree_cleanup_with_known_names_runs_immediately() {
+    let ctx = ctx_with_scratch();
+    for command in [
         "w=/home/u/.jcode/wt/gro; rm -rf $w/target",
         "for w in gro sar; do echo $w; done",
     ] {
