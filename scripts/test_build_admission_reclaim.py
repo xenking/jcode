@@ -5,6 +5,7 @@ import json
 import fcntl
 import os
 from pathlib import Path
+import select
 import shutil
 import subprocess
 import sys
@@ -43,10 +44,13 @@ class Reclaim(unittest.TestCase):
         script.chmod(0o755)
         return str(script)
 
-    def admit(self, reclaim):
-        env = {**os.environ, "HOME": str(self.home), "JCODE_BUILD_RECLAIM": reclaim}
+    def admit(self, reclaim, owner="test"):
+        env = {**os.environ, "HOME": str(self.home), "JCODE_BUILD_RECLAIM": reclaim,
+               "JCODE_BUILD_WAIT_SECONDS": "0"}
         env.pop("JCODE_BUILD_LEASE_FD", None)
-        return subprocess.run([sys.executable, ADMISSION, "--owner", "test", "--kind", "checkout",
+        if reclaim is None:
+            env.pop("JCODE_BUILD_RECLAIM")
+        return subprocess.run([sys.executable, ADMISSION, "--owner", owner, "--kind", "checkout",
                                "--path", str(self.work), "--", "/bin/echo", "admitted"],
                               env=env, capture_output=True, text=True, timeout=60)
 
@@ -70,6 +74,18 @@ class Reclaim(unittest.TestCase):
         self.assertEqual(result.returncode, 75)
         self.assertFalse(self.marker.exists())
 
+    def test_rollout_keeps_installed_guard_contract(self):
+        guard = self.home / ".local/bin/rust-disk-gc"
+        guard.parent.mkdir()
+        guard.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{self.marker}"\n'
+                         f'printf \'{{"floor":0,"checkout":0}}\' > "{self.state / "policy.json"}"\n')
+        guard.chmod(0o755)
+        result = self.admit(None, "rollout-checkout")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        mode, free = self.marker.read_text().splitlines()
+        self.assertEqual(mode, "--guard")
+        self.assertTrue(free.isdecimal())
+
 
 class ManagedSlots(unittest.TestCase):
     def setUp(self):
@@ -91,7 +107,8 @@ class ManagedSlots(unittest.TestCase):
         slot.with_suffix(".json").write_text(json.dumps({"owner": "fixture", "last_used": self.now - 3600}))
         return slot
 
-    def admit(self, free, *, reclaimed_slot=None, dry_run=False):
+    def probe_command(self, free, *, reclaimed_slot=None, dry_run=False, agent_args=(), owner="fixture",
+                      command=None, wait=0):
         source = """
 import pathlib, runpy, sys
 helper, free, now, removed, *args = sys.argv[1:]
@@ -101,12 +118,17 @@ sys.exit(runpy.run_path(helper)['main'](args, probe, lambda: float(now)))
 """
         env = {key: value for key, value in os.environ.items() if not key.startswith("JCODE_")}
         env.update(HOME=str(self.home), TMPDIR=str(self.root), CARGO_HOME=str(self.home / ".cargo"),
-                   RUSTUP_HOME=str(self.home / ".rustup"), SCCACHE_DIR="", XDG_CACHE_HOME="")
+                   RUSTUP_HOME=str(self.home / ".rustup"), SCCACHE_DIR="", XDG_CACHE_HOME="",
+                   JCODE_BUILD_WAIT_SECONDS=str(wait))
         flags = ["--dry-run"] if dry_run else []
-        return subprocess.run([sys.executable, "-c", source, ADMISSION, str(free), str(self.now),
-                               str(reclaimed_slot or ""), "--owner", "fixture", "--path", self.target,
-                               *flags, "--", "/usr/bin/touch", self.built],
-                              env=env, capture_output=True, text=True, timeout=30)
+        flags.extend(f"--agent-arg={arg}" for arg in agent_args)
+        return ([sys.executable, "-c", source, ADMISSION, str(free), str(self.now),
+                 str(reclaimed_slot or ""), "--owner", owner, "--path", self.target, "--agent", *flags,
+                 "--", *(command or ["/usr/bin/touch", self.built])], env)
+
+    def admit(self, free, **kwargs):
+        cmd, env = self.probe_command(free, **kwargs)
+        return subprocess.run(cmd, env=env, cwd=self.root, capture_output=True, text=True, timeout=30)
 
     def test_enough_space_runs_build_without_sweep(self):
         slot = self.slot(0)
@@ -122,7 +144,7 @@ sys.exit(runpy.run_path(helper)['main'](args, probe, lambda: float(now)))
         unrelated = self.root / "another-worktree"
         unrelated.mkdir()
         (slot / "outside").symlink_to(unrelated, target_is_directory=True)
-        result = self.admit(30 * GIB, reclaimed_slot=slot)
+        result = self.admit(20 * GIB, reclaimed_slot=slot)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"removed {slot}", result.stderr)
         self.assertFalse(slot.exists())
@@ -131,10 +153,10 @@ sys.exit(runpy.run_path(helper)['main'](args, probe, lambda: float(now)))
         self.assertTrue(self.built.exists())
 
     def test_still_short_refuses_without_starting_build(self):
-        result = self.admit(30 * GIB)
+        result = self.admit(20 * GIB)
         self.assertEqual(result.returncode, 75, result.stderr)
         self.assertEqual(len(result.stderr.splitlines()), 1)
-        for text in ("30.00 GiB free", "40.00 GiB needed", "Active leases: none", str(self.target)):
+        for text in ("20.00 GiB free", "28.00 GiB needed", "Active leases: none", str(self.target)):
             self.assertIn(text, result.stderr)
         self.assertFalse(self.built.exists())
 
@@ -147,7 +169,7 @@ sys.exit(runpy.run_path(helper)['main'](args, probe, lambda: float(now)))
         ).open("r+b") as cargo:
             fcntl.flock(justrust, fcntl.LOCK_EX)
             fcntl.flock(cargo, fcntl.LOCK_EX)
-            result = self.admit(30 * GIB)
+            result = self.admit(20 * GIB)
         self.assertEqual(result.returncode, 75, result.stderr)
         for text in ("live justrust lock", "live Cargo lock", "recent write"):
             self.assertIn(text, result.stderr)
@@ -163,7 +185,7 @@ sys.exit(runpy.run_path(helper)['main'](args, probe, lambda: float(now)))
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as process:
             self.assertEqual(process.stdout.readline().strip(), "ready")
             try:
-                result = self.admit(30 * GIB)
+                result = self.admit(20 * GIB)
             finally:
                 process.stdin.close()
         self.assertEqual(result.returncode, 75, result.stderr)
@@ -173,13 +195,88 @@ sys.exit(runpy.run_path(helper)['main'](args, probe, lambda: float(now)))
     @unittest.skipUnless(shutil.which("lsof"), "requires lsof to verify open descriptors")
     def test_dry_run_shows_budget_and_candidates_without_deleting_or_building(self):
         slot = self.slot(0)
-        result = self.admit(30 * GIB, dry_run=True)
+        result = self.admit(20 * GIB, dry_run=True)
         self.assertEqual(result.returncode, 75, result.stderr)
-        self.assertIn("40.00 GiB needed", result.stderr)
+        self.assertIn("28.00 GiB needed", result.stderr)
         self.assertIn(f"would remove {slot}", result.stderr)
         self.assertTrue(slot.exists())
         self.assertFalse(self.built.exists())
         self.assertFalse(list(self.home.rglob("lease-*.json")))
+
+    def launch(self, free, **kwargs):
+        argv, env = self.probe_command(free, **kwargs)
+        child = subprocess.Popen(argv, env=env, cwd=self.root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True)
+        self.addCleanup(child.__exit__, None, None, None)
+        self.addCleanup(lambda: child.poll() is None and child.kill())
+        return child
+
+    def hold(self, free, **kwargs):
+        command = ["/bin/sh", "-c", "echo ready; read line"]
+        child = self.launch(free, command=command, **kwargs)
+        self.assertTrue(select.select([child.stdout], [], [], 5)[0], "holder did not start")
+        self.assertEqual(child.stdout.readline().strip(), "ready")
+        return child
+
+    def test_three_warm_agent_builds_are_admitted_at_40_gib(self):
+        workloads = [(["check", "-p", "small"], "debug/.fingerprint/small-hash/lib-small", "check_warm"),
+                     (["test", "-p", "app-core"], "debug/build/app-core/hash/fingerprint/test-lib-app_core", "test_warm"),
+                     (["build", "--profile", "selfdev", "-p", "jcode"], "selfdev/build/jcode/hash/fingerprint/bin-jcode", "selfdev_warm")]
+        holders = []
+        for n, (args, marker, kind) in enumerate(workloads):
+            path = self.target / marker
+            path.parent.mkdir(parents=True)
+            path.write_text("successful-cargo-fingerprint")
+            if kind == "selfdev_warm":
+                depfile = self.target / "selfdev/jcode.d"
+                depfile.write_text("jcode: /some-other-worktree/Cargo.toml\n")
+                cold = self.admit(40 * GIB, agent_args=args, dry_run=True)
+                self.assertIn("(selfdev_cold)", cold.stdout)
+                depfile.write_text(f"jcode: {self.root / 'Cargo.toml'}\n")
+            preview = self.admit(40 * GIB, agent_args=args, dry_run=True)
+            self.assertIn(f"({kind})", preview.stdout)
+            holders.append(self.hold(40 * GIB, agent_args=args, owner=f"warm-{n}"))
+        for child in holders:
+            _, stderr = child.communicate(input="release\n", timeout=5)
+            self.assertEqual(child.returncode, 0, stderr)
+            self.assertNotIn("waiting", stderr)
+
+    def test_12_gib_refuses_a_cold_build_without_waiting(self):
+        result = self.admit(12 * GIB, agent_args=["test", "-p", "app-core"], wait=3)
+        self.assertEqual(result.returncode, 75, result.stderr)
+        self.assertIn("12.00 GiB free", result.stderr)
+        self.assertIn("test_cold", result.stderr)
+        self.assertNotIn("waiting", result.stderr)
+        self.assertFalse(self.built.exists())
+
+    def test_waits_for_other_live_lease_then_runs_without_collecting(self):
+        args = ["check", "-p", "cold"]
+        holder = self.hold(16 * GIB, owner="live-holder", agent_args=args)
+        waiting = self.launch(16 * GIB, owner="queued", agent_args=args, wait=5)
+        self.assertTrue(select.select([waiting.stderr], [], [], 3)[0], "no waiting diagnostic")
+        line = waiting.stderr.readline()
+        self.assertIn("waiting up to 5s", line)
+        self.assertIn("live-holder", line)
+        self.assertFalse(self.built.exists())
+        holder.communicate(input="release\n", timeout=5)
+        _, rest = waiting.communicate(timeout=5)
+        self.assertEqual(waiting.returncode, 0, line + rest)
+        self.assertEqual(rest, "")
+        self.assertTrue(self.built.exists())
+
+    def test_wait_timeout_and_physical_shortfall_with_same_active_lease(self):
+        args = ["check", "-p", "cold"]
+        holder = self.hold(16 * GIB, owner="live-holder", agent_args=args)
+        result = self.admit(16 * GIB, agent_args=args, wait=1)
+        self.assertEqual(result.returncode, 75, result.stderr)
+        self.assertEqual(result.stderr.count("waiting up to"), 1)
+        self.assertIn("timed out after 1s", result.stderr)
+        physical = self.admit(12 * GIB, agent_args=args, wait=1)
+        self.assertEqual(physical.returncode, 75, physical.stderr)
+        self.assertNotIn("waiting", physical.stderr)
+        self.assertIn("live-holder", physical.stderr)
+        self.assertFalse(self.built.exists())
+        holder.communicate(input="release\n", timeout=5)
 
 
 if __name__ == "__main__":

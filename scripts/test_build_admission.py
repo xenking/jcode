@@ -40,7 +40,7 @@ class BuildAdmission(unittest.TestCase):
             floor = 3 * margin
             policy.write_text(
                 f'{{"floor":{floor},"dev":{claim},"desktop":{claim},"release":{claim},'
-                f'"aux_floor":0,"aux":0}}'
+                f'"agent_floor":{floor},"check_cold":{claim},"aux_floor":0,"aux":0}}'
             )
 
             def put(path, text, executable=False):
@@ -97,6 +97,7 @@ fn main() {
             env = dict(os.environ, HOME=str(home), CARGO_HOME=str(home / ".cargo"),
                        CARGO_NET_OFFLINE="true", RUSTC=rustc, TMPDIR=str(tmp),
                        GITHUB_ACTIONS="", JCODE_REMOTE_CARGO="0", JCODE_RUST_ACTION_LOG="0",
+                       JCODE_BUILD_WAIT_SECONDS="0",
                        JCODE_CARGO_GATE="off", JCODE_SCCACHE="off", SCCACHE_DISABLE="1",
                        JCODE_CARGO_NICE="0", JCODE_REPO=str(cli), PACKAGE_TARGETS=(
                            "aarch64" if platform.machine() == "arm64" else "x86_64"

@@ -28,11 +28,22 @@ DEFAULT_POLICY = {
     "checkout": 2 * GIB,
     "aux_floor": GIB,
     "aux": 2 * GIB,
+    "agent_floor": 12 * GIB,
+    "check_warm": 2 * GIB,
+    "check_cold": 3 * GIB,
+    "test_warm": 3 * GIB,
+    "test_cold": 9 * GIB,
+    "selfdev_warm": 3 * GIB,
+    "selfdev_cold": 11 * GIB,
+    "build_warm": 4 * GIB,
+    "build_cold": 16 * GIB,
 }
 BUILD_ACTIONS = {"build", "b", "check", "c", "clippy", "test", "t", "bench", "run", "r",
                  "doc", "rustc", "rustdoc", "fix", "zigbuild"}
 LEASE_FD = "JCODE_BUILD_LEASE_FD"
 SLOT_IDLE_SECONDS = 30 * 60
+LEASE_WAIT_SECONDS = 240
+ROLLOUT_COLLECTOR_OWNERS = {"rollout-checkout", "rollout-cli", "rollout-desktop", "desktop-package"}
 
 
 class Blocked(Exception):
@@ -42,10 +53,12 @@ class Blocked(Exception):
 class Short(Blocked):
     """Free space is below the request. Reclaiming build litter may fix it."""
 
-    def __init__(self, message, free, needed, paths):
+    def __init__(self, message, free, needed, paths, solo_needed):
         super().__init__(message)
         self.free, self.needed = free, needed
         self.paths = paths
+        self.waitable = free >= solo_needed
+        self.wait_timeout = None
 
 
 def gib(size):
@@ -56,12 +69,13 @@ def available(paths):
     return min(info.f_bavail * info.f_frsize for info in map(os.statvfs, set(paths)))
 
 
-def external_reclaim(configured, short):
+def external_reclaim(argv, short, stream=False):
     env = {**os.environ, "JCODE_BUILD_FREE_GIB": str(short.free // GIB),
            "JCODE_BUILD_NEEDED_GIB": str(-(-short.needed // GIB))}
     try:
-        result = subprocess.run([configured], env=env, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        result = subprocess.run(argv, env=env, stdin=subprocess.DEVNULL,
+                                stdout=sys.stderr if stream else subprocess.DEVNULL,
+                                stderr=None if stream else subprocess.DEVNULL,
                                 timeout=int(os.environ.get("JCODE_BUILD_RECLAIM_TIMEOUT", "900")),
                                 check=False)
         return f"custom collector exit {result.returncode}"
@@ -126,12 +140,22 @@ def reclaim_slot(slot, cutoff, dry_run):
         return size
 
 
-def reclaim(short, targets, free_space, now, dry_run):
+def reclaim(short, targets, free_space, now, dry_run, legacy_guard):
     configured = os.environ.get("JCODE_BUILD_RECLAIM")
     if configured == "":
         return ["disabled"]
     if configured:
-        return ["custom collector not run in dry-run" if dry_run else external_reclaim(configured, short)]
+        return ["custom collector not run in dry-run" if dry_run else external_reclaim([configured], short)]
+    if legacy_guard:
+        guard = Path.home() / ".local/bin/rust-disk-gc"
+        if not os.access(guard, os.X_OK):
+            return ["rollout collector not installed"]
+        argv = [str(guard), "--guard", str(short.free // GIB)]
+        if dry_run:
+            return [f"would run {' '.join(argv)}"]
+        print(f"build admission: {gib(short.free)} free, {gib(short.needed)} needed; reclaiming with {guard}",
+              file=sys.stderr)
+        return [external_reclaim(argv, short, stream=True)]
     notes = []
     cutoff = now() - SLOT_IDLE_SECONDS
     for target in map(Path, sorted(set(short.paths) & {str(Path(path).resolve()) for path in targets})):
@@ -233,6 +257,87 @@ def cargo_action(args):
     return None
 
 
+def agent_budget(args, target_dir, build_dir):
+    action = cargo_action(args)
+    profile = "release" if action in {"bench", "zigbuild"} else "debug"
+    packages, targets = [], []
+    binary, manifest = None, None
+    selective = True
+    it = iter(args)
+    for arg in it:
+        if arg == "--":
+            break
+        key, eq, value = arg.partition("=")
+        if key in {"--package", "-p", "--profile", "--target", "--bin", "--manifest-path"}:
+            value = value if eq else next(it, "")
+        if key in {"--package", "-p"}:
+            packages.append(value.split("@", 1)[0])
+        elif key == "--profile":
+            profile = {"dev": "debug", "test": "debug", "bench": "release"}.get(value, value)
+        elif key in {"--release", "-r"}:
+            profile = "release"
+        elif key == "--target":
+            targets.append(Path(value).stem)
+        elif key == "--bin":
+            binary = value
+        elif key == "--manifest-path":
+            manifest = value
+        elif key in {"--workspace", "--all", "--features", "-F", "--all-features", "--no-default-features"}:
+            selective = False
+    if profile in {"release", "release-lto"} or action in {"bench", "zigbuild"}:
+        return "release"
+    if action in {"check", "c", "clippy"}:
+        workload, markers = "check", ("lib-*", "bin-*")
+    elif action in {"test", "t", "nextest"}:
+        workload, markers = "test", ("test-*",)
+    elif profile == "selfdev":
+        workload, markers = "selfdev", ("bin-*",)
+    else:
+        workload, markers = "build", ("lib-*", "bin-*")
+    if not targets and os.environ.get("CARGO_BUILD_TARGET"):
+        targets.append(Path(os.environ["CARGO_BUILD_TARGET"]).stem)
+    if (not selective or not packages or len(targets) > 1
+            or not all(re.fullmatch(r"[\w-]+", part) for part in [profile, *targets, *packages])
+            or (binary is not None and not re.fullmatch(r"[\w-]+", binary))):
+        return f"{workload}_cold"
+    profile_dir = Path(build_dir).joinpath(*targets, profile)
+    warm = all(completed_unit(profile_dir, package, markers) for package in set(packages))
+    if warm and workload == "selfdev":
+        depfile = Path(target_dir).joinpath(*targets, profile, (binary or packages[0]) + ".d")
+        warm = selfdev_depfile_matches(depfile, manifest)
+    return f"{workload}_{'warm' if warm else 'cold'}"
+
+
+def selfdev_depfile_matches(depfile, manifest):
+    # A shared target can contain a binary built by a different worktree.
+    # Cargo's exported dep-info names the worktree that supplied the inputs.
+    start = Path(manifest).resolve().parent if manifest else Path.cwd()
+    root = next((path for path in (start, *start.parents) if (path / "Cargo.lock").is_file()), start)
+    cargo_toml = os.fsencode(root / "Cargo.toml").replace(b" ", b"\\ ")
+    try:
+        with os.fdopen(file_fd(depfile, os.O_RDONLY), "rb") as stream:
+            return (b" " + cargo_toml + b" ") in stream.readline(1024 * 1024).rstrip() + b" "
+    except (Blocked, OSError):
+        return False
+
+
+def completed_unit(profile, package, markers):
+    for pattern in markers:
+        # Both stock Cargo and current per-unit build-dir layout. A JSON
+        # descriptor alone is not evidence that Cargo finished this unit.
+        for layout in (f".fingerprint/{package}-*/{pattern}", f"build/{package}/*/fingerprint/{pattern}"):
+            for path in profile.glob(layout):
+                if path.name.endswith(".json"):
+                    continue
+                try:
+                    info = path.stat()
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISREG(info.st_mode) and info.st_size:
+                    return True
+    return False
+
+
 def cargo_storage(cargo, args):
     metadata_args, toolchain, override = [], [], None
     iterator = iter(args)
@@ -282,12 +387,12 @@ def read_policy(state):
         minimum = int(value) * GIB
         if not 0 <= minimum < 2**63:
             raise Blocked("invalid JCODE_BUILD_MIN_FREE_GIB")
-        policy["floor"] = max(policy["floor"], minimum)
-        policy["aux_floor"] = max(policy["aux_floor"], minimum)
+        for key in ("floor", "agent_floor", "aux_floor"):
+            policy[key] = max(policy[key], minimum)
     return policy
 
 
-def demands(paths, auxiliary, policy, kind, units, state, dry_run):
+def demands(paths, auxiliary, policy, kind, units, state, dry_run, agent=False):
     devices = {}
     result = {}
     mount_session = None
@@ -298,7 +403,7 @@ def demands(paths, auxiliary, policy, kind, units, state, dry_run):
         mounts = bounded_output(["/sbin/mount"])
         mount_session = hashlib.sha256(stable_boot + mounts).hexdigest()
     for candidates, amount, floor in (
-        (paths, policy[kind] * units, policy["floor"]),
+        (paths, policy[kind] * units, policy["agent_floor" if agent else "floor"]),
         (auxiliary, policy["aux"], policy["aux_floor"]),
     ):
         for path in candidates:
@@ -379,6 +484,7 @@ def reserve(state, requested, owner, free_space=available, dry_run=False):
                 else:
                     active.append(lease_from(candidate.fileno()))
         budgets = []
+        contention = None
         for pool, demand in requested.items():
             free = free_space(demand["paths"].values())
             competitors = [lease for lease in active if pool in lease["claims"]]
@@ -390,9 +496,15 @@ def reserve(state, requested, owner, free_space=available, dry_run=False):
             if free < needed:
                 owners = ", ".join(f"{x['owner']} (pid {x['pid']}, {gib(x['claims'][pool]['amount'])})"
                                    for x in competitors) or "none"
-                raise Short(f"{pool}: {gib(free)} free, {gib(needed)} needed "
-                            f"(floor={gib(floor)}, build={gib(amount)}, reserved={gib(reserved)}). "
-                            f"Active leases: {owners}.", free, needed, demand["paths"])
+                short = Short(f"{pool}: {gib(free)} free, {gib(needed)} needed "
+                              f"(floor={gib(floor)}, build={gib(amount)}, reserved={gib(reserved)}). "
+                              f"Active leases: {owners}.", free, needed, demand["paths"],
+                              demand["floor"] + amount)
+                if not short.waitable:
+                    raise short
+                contention = contention or short
+        if contention:
+            raise contention
         if dry_run:
             return budgets
         lease_id = str(uuid.uuid4())
@@ -418,6 +530,42 @@ def execute(argv):
     os.execvp(argv[0], argv)
 
 
+def lease_wait_seconds():
+    seconds = int(os.environ.get("JCODE_BUILD_WAIT_SECONDS", LEASE_WAIT_SECONDS))
+    if not 0 <= seconds <= 3600:
+        raise Blocked("JCODE_BUILD_WAIT_SECONDS must be 0–3600")
+    return seconds
+
+
+def admit(owner, dry_run, reserve_once, reclaim_once):
+    timeout = lease_wait_seconds()
+    deadline = None
+    reclaimed = False
+    while True:
+        try:
+            return reserve_once()
+        except Short as short:
+            if short.waitable:
+                if dry_run or not timeout:
+                    raise
+                if deadline is None:
+                    deadline = time.monotonic() + timeout
+                    print(f"build admission: {owner} waiting up to {timeout}s for disk reservations. {short}",
+                          file=sys.stderr)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    short.wait_timeout = timeout
+                    raise
+                time.sleep(min(.25, remaining))
+                continue
+            if reclaimed:
+                raise
+            reclaimed = True
+            reclaim_once(short)
+            if dry_run:
+                raise
+
+
 def cargo_proxy(cargo):
     justrust = shutil.which("justrust")
     path = shutil.which(cargo)
@@ -434,6 +582,8 @@ def main(argv=None, free_space=available, now=time.time):
     parser.add_argument("--aux-path", action="append", default=[])
     parser.add_argument("--workspace", action="append", default=[])
     parser.add_argument("--cargo", action="store_true", help="resolve storage from the Cargo command")
+    parser.add_argument("--agent", action="store_true", help="use local agent budgets and only reclaim managed slots")
+    parser.add_argument("--agent-arg", action="append", default=[], help="Cargo argument from a native caller")
     parser.add_argument("--check-inherited", action="store_true")
     parser.add_argument("--dry-run", action="store_true", help="show the disk budget and eligible slots, then stop")
     parser.add_argument("command", nargs=argparse.REMAINDER)
@@ -445,6 +595,7 @@ def main(argv=None, free_space=available, now=time.time):
         parser.error("--check-inherited and --dry-run cannot be combined")
     policy = DEFAULT_POLICY
     reclaimed = []
+    kind = args.kind
     try:
         if args.cargo:
             cargo_args = command[1:]
@@ -471,9 +622,12 @@ def main(argv=None, free_space=available, now=time.time):
         home = Path.home()
         state = home / ".local/state/jcode/build-admission"
         prepare_state(state)
-        policy = read_policy(state)
         if not args.path or not 1 <= args.units <= 8:
             raise Blocked("expected resolved build paths and 1–8 build units")
+        if args.agent:
+            kind = agent_budget(cargo_args if args.cargo else args.agent_arg, args.path[0], args.path[-1])
+        else:
+            kind = args.kind
         auxiliary = args.aux_path[:]
         if args.kind != "checkout":
             auxiliary.extend((os.environ.get("TMPDIR") or "/tmp",
@@ -481,44 +635,50 @@ def main(argv=None, free_space=available, now=time.time):
                               os.environ.get("RUSTUP_HOME") or home / ".rustup"))
             auxiliary.extend(os.environ[key] for key in ("SCCACHE_DIR", "XDG_CACHE_HOME")
                              if os.environ.get(key))
-        requested = demands(args.path, auxiliary, policy, args.kind, args.units, state, args.dry_run)
+        def load_request():
+            nonlocal policy
+            policy = read_policy(state)
+            return demands(args.path, auxiliary, policy, kind, args.units, state, args.dry_run, args.agent)
+
+        requested = load_request()
         if LEASE_FD in os.environ and not args.dry_run:
             inherited(state, requested)
         elif args.check_inherited:
             raise Blocked("no inherited build lease")
         else:
-            try:
-                budgets = reserve(state, requested, args.owner, free_space, args.dry_run)
-            except Short as short:
-                # Reclaim runs without the admission gate held: it can take
-                # minutes, and competing reservations must stay responsive.
-                reclaimed = reclaim(short, args.path, free_space, now, args.dry_run)
-                if args.dry_run:
-                    raise
-                new_policy = read_policy(state)
-                if new_policy != policy:
-                    policy = new_policy
-                    requested = demands(args.path, auxiliary, policy, args.kind, args.units, state, False)
-                reserve(state, requested, args.owner, free_space)
-                if any(note.startswith("removed ") for note in reclaimed):
-                    print(f"build admission: {'; '.join(reclaimed)}", file=sys.stderr)
+            def recover(short):
+                nonlocal requested
+                legacy_guard = not args.agent and args.owner in ROLLOUT_COLLECTOR_OWNERS
+                reclaimed.extend(reclaim(short, args.path, free_space, now, args.dry_run, legacy_guard))
+                if not args.dry_run:
+                    requested = load_request()
+
+            budgets = admit(args.owner, args.dry_run,
+                            lambda: reserve(state, requested, args.owner, free_space, args.dry_run), recover)
+            if any(note.startswith("removed ") for note in reclaimed):
+                print(f"build admission: {'; '.join(reclaimed)}", file=sys.stderr)
         if args.dry_run:
-            print(f"build admission dry-run: {'; '.join(budgets)}. No reclaim needed.")
+            print(f"build admission dry-run ({kind}): {'; '.join(budgets)}. No reclaim needed.")
         elif not args.check_inherited:
+            if args.agent:
+                os.environ["JCODE_BUILD_ADMISSION_WARM"] = "1" if kind.endswith("_warm") else "0"
             execute(command)
     except Short as error:
         build_usage = usage(sorted({Path(path).resolve() for path in args.path}
                                    & set(map(Path, error.paths))))
         label = "dry-run (would block)" if args.dry_run else "blocked"
-        print(f"build admission {label}: {args.owner}: {error} Build output: {build_usage}. "
-              f"Reclaim: {'; '.join(reclaimed)}. Free space on this filesystem or wait for an active build, then retry.",
+        action = "Retry when the active build finishes." if error.waitable else "Free space on this filesystem, then retry."
+        if error.wait_timeout:
+            action = f"Disk reservation wait timed out after {error.wait_timeout}s. {action}"
+        print(f"build admission {label}: {args.owner}: {error} Budget: {kind}. Build output: {build_usage}. "
+              f"Reclaim: {'; '.join(reclaimed) or 'not needed for lease contention'}. {action}",
               file=sys.stderr)
         return 75
     except (Blocked, OSError, ValueError, KeyError, IndexError, StopIteration, AttributeError, TypeError,
             RuntimeError, subprocess.SubprocessError, plistlib.InvalidFileException) as error:
         print(f"build admission blocked: owner={args.owner} cwd={Path.cwd()} "
-              f"paths={args.path + args.workspace} policy={args.kind} "
-              f"floor={policy['floor']} B request={policy[args.kind] * args.units} B: {error}",
+              f"paths={args.path + args.workspace} policy={kind} "
+              f"floor={policy['agent_floor' if args.agent else 'floor']} B request={policy[kind] * args.units} B: {error}",
               file=sys.stderr)
         return 75
     return 0

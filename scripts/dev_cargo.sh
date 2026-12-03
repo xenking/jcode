@@ -25,7 +25,7 @@ fi
 # physical paths so entering this checkout through a symlink still works.
 case "$(pwd -P)" in
   "$repo_root"|"$repo_root"/*) cd "$repo_root" ;;
-  *) exec python3 "$admission" --owner dev_cargo --cargo -- cargo "$@" ;;
+  *) exec python3 "$admission" --owner dev_cargo --agent --cargo -- cargo "$@" ;;
 esac
 
 # Self-dev builds launched by the daemon may not carry JCODE_SESSION_ID.
@@ -994,7 +994,7 @@ run_local_cargo() {
     local output_file
     output_file=$(mktemp "${TMPDIR:-/tmp}/jcode-dev-cargo.XXXXXX")
     local status=0
-    python3 "$admission" --owner dev_cargo --cargo -- cargo "${cargo_argv[@]}" 2>&1 \
+    python3 "$admission" --owner dev_cargo --agent --cargo -- cargo "${cargo_argv[@]}" 2>&1 \
       | tee "$output_file" || status=${PIPESTATUS[0]}
     if [[ "$status" -eq 0 ]] \
       && grep -qE '^running 0 tests$' "$output_file" \
@@ -1014,7 +1014,7 @@ run_local_cargo() {
     err_file=$(mktemp "${TMPDIR:-/tmp}/jcode-dev-cargo-remote.XXXXXX")
     while true; do
       local status=0
-      python3 "$admission" --owner dev_cargo --cargo -- cargo "${cargo_argv[@]}" \
+      python3 "$admission" --owner dev_cargo --agent --cargo -- cargo "${cargo_argv[@]}" \
         2> >(tee "$err_file" >&2) || status=$?
       if [[ "$status" -eq 0 ]]; then
         rm -f "$err_file"
@@ -1033,7 +1033,7 @@ run_local_cargo() {
     done
   fi
 
-  python3 "$admission" --owner dev_cargo --cargo -- cargo "${cargo_argv[@]}"
+  python3 "$admission" --owner dev_cargo --agent --cargo -- cargo "${cargo_argv[@]}"
 }
 
 cargo_action_needs_gate() {
