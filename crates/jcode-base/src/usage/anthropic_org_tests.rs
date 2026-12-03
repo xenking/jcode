@@ -198,20 +198,6 @@ fn data_credits(value: &serde_json::Value) -> Option<jcode_usage_types::CreditsR
     data(&value.to_string()).credits
 }
 
-#[test]
-fn only_a_credits_plan_asks_for_its_spend_block() {
-    // `skip_spend` makes the provider answer `spend: null`, so an enterprise
-    // seat read that way can never show its balance.
-    assert!(!usage_query_for_plan(Some("enterprise")).contains("skip_spend"));
-    for plan in [Some("max_20x"), Some("team"), Some("pro"), None] {
-        assert!(
-            usage_query_for_plan(plan).contains("skip_spend"),
-            "{plan:?}"
-        );
-    }
-    assert!(usage_query_for_plan(Some("enterprise")).contains("cedar_ember=1"));
-}
-
 /// Shape of a usage-based enterprise seat (`seat_tier: enterprise_usage_based`):
 /// no windows, a USD spend cap of $150 with $19.95 spent, and no reset date.
 const ENTERPRISE_SEAT: &str = r#"{"five_hour": null, "seven_day": null, "limits": [],
@@ -244,10 +230,4 @@ fn an_uncapped_spend_states_no_reset_at_all() {
         .expect("spend is read");
     assert_eq!(credits.resets_at, None);
     assert!(!credits.resets_estimated);
-}
-
-#[test]
-fn a_credits_seat_is_read_without_skip_spend() {
-    assert_eq!(usage_query_for_plan(Some("enterprise")), "cedar_ember=1");
-    assert_eq!(usage_query_for_plan(None), "cedar_ember=1&skip_spend=1");
 }

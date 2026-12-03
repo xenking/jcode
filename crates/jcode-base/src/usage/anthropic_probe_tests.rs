@@ -37,6 +37,31 @@ async fn read(base: &str, key: &str, label: &str) -> Result<UsageData> {
 }
 
 #[test]
+fn a_saved_login_without_a_known_plan_still_gets_its_monthly_budget() {
+    with_home(|runtime| {
+        runtime.block_on(async {
+            let server = Loopback::start(|line| {
+                if line.contains("skip_spend=1") {
+                    return (200, json!({"spend": null, "extra_usage": null}));
+                }
+                (200, json!({"extra_usage": {
+                    "is_enabled": true, "currency": "USD", "decimal_places": 2,
+                    "monthly_limit": 15000, "used_credits": 1995.0
+                }}))
+            })
+            .await;
+            let base = format!("{}/api/oauth", server.base);
+            let usage = read(&base, "label:probe-budget", "probe-budget").await.unwrap();
+            let budget = usage.credits.expect("the saved login's spend allowance");
+            assert_eq!(budget.limit, Some(150.0));
+            assert!((budget.used.unwrap() - 19.95).abs() < 1e-9);
+            assert!((budget.balance.unwrap() - 130.05).abs() < 1e-9);
+            assert!(budget.resets_estimated && budget.resets_at.is_some());
+        });
+    });
+}
+
+#[test]
 fn saved_resets_are_read_with_the_reset_program_identity_in_one_request() {
     with_home(|runtime| {
         runtime.block_on(async {
@@ -62,7 +87,7 @@ fn saved_resets_are_read_with_the_reset_program_identity_in_one_request() {
             );
             assert_eq!(
                 server.lines()[0],
-                "GET /api/oauth/usage?cedar_ember=1&skip_spend=1"
+                "GET /api/oauth/usage?cedar_ember=1"
             );
             let agent = header(&raw[0], "user-agent").unwrap();
             assert!(
@@ -105,7 +130,7 @@ fn session_reset_is_asked_only_when_no_saved_reset_is_usable() {
             assert_eq!(
                 server.lines(),
                 [
-                    "GET /api/oauth/usage?cedar_ember=1&skip_spend=1",
+                    "GET /api/oauth/usage?cedar_ember=1",
                     "GET /api/oauth/usage?at_wall=1&skip_spend=1"
                 ]
             );
