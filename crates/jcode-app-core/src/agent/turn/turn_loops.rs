@@ -1,5 +1,5 @@
-use super::attempt_recorder::AttemptRecorder;
 use super::response_recovery::MalformedToolCallInfo;
+use super::streaming::AttemptRecorder;
 use super::streaming::NetworkRecoveryAction;
 use super::streaming::{AttemptEnd, StreamUsageRecorder};
 use super::turn_loop_policy::{FINISH_TOOL_REFUSAL, FinishPhase, FinishRequest};
@@ -341,8 +341,13 @@ impl Agent {
                 .then(|| Message::with_timestamps(&messages_with_memory));
             let send_messages = stamped.as_deref().unwrap_or(&messages_with_memory);
             self.enforce_worker_request()?;
-            let mut usage_recorder =
-                StreamUsageRecorder::new(self, send_messages, &tools, &split_prompt);
+            let mut usage_recorder = StreamUsageRecorder::new(
+                &self.session,
+                self.provider.as_ref(),
+                send_messages,
+                &tools,
+                &split_prompt,
+            );
             self.last_status_detail = None;
             self.provider.set_session_id(self.session.id());
             let cache_capture = cache_turn
@@ -374,7 +379,7 @@ impl Agent {
                 Ok(stream) => stream,
                 Err(e) => {
                     attempt.stop();
-                    usage_recorder.finish_attempt(self, AttemptEnd::error(&e, false));
+                    self.finish_attempt(&mut usage_recorder, AttemptEnd::error(&e, false));
                     let err_chain = crate::util::format_error_chain(&e);
                     if self.try_auto_compact_after_context_limit(&err_chain) {
                         self.record_failed_account_route(&err_chain);
@@ -482,7 +487,7 @@ impl Agent {
                     Err(e) => {
                         attempt.stop();
                         let err_str = crate::util::format_error_chain(&e);
-                        usage_recorder.finish_attempt(self, AttemptEnd::error(&e, true));
+                        self.finish_attempt(&mut usage_recorder, AttemptEnd::error(&e, true));
                         if self.try_auto_compact_after_context_limit(&err_str) {
                             self.record_failed_account_route(&err_str);
                             Agent::log_agent_provider_stream_lifecycle(
@@ -836,7 +841,7 @@ impl Agent {
                     StreamEvent::RetryRollback { attempt, max } => {
                         // Preserve reported usage from the failed attempt, but
                         // never let its model or counters bleed into the retry.
-                        usage_recorder.rollback(self);
+                        self.rollback_attempt(&mut usage_recorder);
                         usage_input = None;
                         usage_output = None;
                         usage_cache_read = None;
@@ -1025,8 +1030,10 @@ impl Agent {
                         if trace {
                             eprintln!("[trace] stream_error {}", message);
                         }
-                        usage_recorder
-                            .finish_attempt(self, AttemptEnd::stream_status(&message, true));
+                        self.finish_attempt(
+                            &mut usage_recorder,
+                            AttemptEnd::stream_status(&message, true),
+                        );
                         if self.try_auto_compact_after_context_limit(&message) {
                             Agent::log_agent_provider_stream_lifecycle(
                                 logging::LogLevel::Warn,
@@ -1105,7 +1112,7 @@ impl Agent {
             }
 
             attempt.stop();
-            usage_recorder.finish_stream(self, saw_message_end);
+            self.finish_stream_attempt(&mut usage_recorder, saw_message_end);
             if retry_after_compaction {
                 Agent::log_agent_provider_stream_lifecycle(
                     logging::LogLevel::Debug,

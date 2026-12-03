@@ -1,9 +1,12 @@
 use super::{Agent, STREAM_KEEPALIVE_PONG_ID};
-use crate::message::{Message, TokenFamily, ToolDefinition};
+use crate::message::{
+    ContentBlock, Message, Role, StreamEvent, TokenFamily, ToolCall, ToolDefinition,
+};
 use crate::protocol::ServerEvent;
 use crate::stream_batching::UnbatchedSender;
-use jcode_session_types::{AttemptSpend, UnknownSpendReason, Usage};
-use std::time::Duration;
+use crate::turn_cancel_registry::ActiveTurnGuard;
+use jcode_session_types::{AttemptClock, AttemptTiming, UnknownSpendReason};
+use std::time::{Duration, Instant};
 use tokio::time::{self, MissedTickBehavior};
 
 fn stream_keepalive_interval() -> Duration {
@@ -91,40 +94,43 @@ struct AttemptAccounting {
     estimated_input_tokens: u64,
 }
 
-impl AttemptAccounting {
-    fn record(self, agent: &mut Agent, spend: AttemptSpend, resolved_model: Option<&str>) {
-        let AttemptSpend::Unknown {
-            reason,
-            estimated_input_tokens,
-        } = spend
-        else {
-            return;
-        };
-        agent
-            .session
-            .record_unknown_spend(reason, estimated_input_tokens);
-        agent.persist_session_best_effort("unknown provider spend");
-        if agent.session.is_debug() || agent.session.is_ephemeral() {
-            return;
-        }
+/// An attempt that ended without usage. The agent books it against the
+/// session, then calls [`UnknownSpend::write_ledger`] for durable sessions.
+pub(super) struct UnknownSpend {
+    attempt: AttemptAccounting,
+    reason: UnknownSpendReason,
+    estimated_input_tokens: u64,
+    resolved_model: Option<String>,
+}
 
-        let model = resolved_model.unwrap_or(&self.model);
+impl UnknownSpend {
+    pub(super) fn reason(&self) -> UnknownSpendReason {
+        self.reason
+    }
+
+    pub(super) fn estimated_input_tokens(&self) -> u64 {
+        self.estimated_input_tokens
+    }
+
+    pub(super) fn write_ledger(&self, session_id: &str) {
+        let attempt = &self.attempt;
+        let model = self.resolved_model.as_deref().unwrap_or(&attempt.model);
         if let Err(error) = jcode_base::request_usage::record_unknown(
-            agent.session.id(),
-            &self.provider,
+            session_id,
+            &attempt.provider,
             model,
-            &self.api_method,
-            reason,
-            estimated_input_tokens,
+            &attempt.api_method,
+            self.reason,
+            self.estimated_input_tokens,
         ) {
             crate::logging::warn(&format!("Cannot record unknown request usage: {error:#}"));
         }
-        if let Some(source) = &self.metered_source {
+        if let Some(source) = &attempt.metered_source {
             jcode_base::routing_meters::record_estimated_spend(
                 source,
-                self.routed_account.as_deref(),
+                attempt.routed_account.as_deref(),
                 model,
-                estimated_input_tokens,
+                self.estimated_input_tokens,
             );
         }
     }
@@ -155,12 +161,12 @@ pub(super) struct StreamUsageRecorder<
 
 impl StreamUsageRecorder {
     pub(super) fn new(
-        agent: &Agent,
+        session: &crate::session::Session,
+        provider: &dyn crate::provider::Provider,
         messages: &[Message],
         tools: &[ToolDefinition],
         system: &crate::prompt::SplitSystemPrompt,
     ) -> Self {
-        let provider = agent.provider.as_ref();
         let model = provider.model();
         let family = TokenFamily::from_model(&model);
         let mut estimate =
@@ -176,7 +182,7 @@ impl StreamUsageRecorder {
         }
         let runtime = provider.runtime_display_name();
         let source = jcode_base::provider_activity::source_key_for_provider_label(&runtime, None);
-        let routed_account = agent.session.routed_key_account().map(str::to_owned);
+        let routed_account = session.routed_key_account().map(str::to_owned);
         let metered = match provider.active_resolved_credential() {
             Some(credential) => !credential.is_subscription(),
             None => {
@@ -186,18 +192,14 @@ impl StreamUsageRecorder {
             }
         };
         Self {
-            session_id: agent.session.id().to_string(),
+            session_id: session.id().to_string(),
             observed: None,
             resolved_model: None,
             emit: record_partial_stream_usage,
             attempt: Some(AttemptAccounting {
                 provider: provider.name().to_owned(),
                 model,
-                api_method: agent
-                    .session
-                    .route_api_method()
-                    .unwrap_or_default()
-                    .to_owned(),
+                api_method: session.route_api_method().unwrap_or_default().to_owned(),
                 metered_source: metered.then_some(source),
                 routed_account,
                 estimated_input_tokens: estimate.max(1) as u64,
@@ -205,46 +207,37 @@ impl StreamUsageRecorder {
         }
     }
 
-    pub(super) fn finish_attempt(&mut self, agent: &mut Agent, end: AttemptEnd) {
-        let Some(attempt) = self.attempt.take() else {
-            return;
-        };
-        let spend = match (&self.observed, end) {
-            (Some(usage), _) => {
-                let [input, output, cache_read, cache_creation] = usage.counters;
-                AttemptSpend::Reported(Usage {
-                    input,
-                    output,
-                    cache_read,
-                    cache_creation,
-                })
-            }
-            (None, AttemptEnd::NotSent) => AttemptSpend::NotSent,
-            (None, AttemptEnd::Unreported(reason)) => AttemptSpend::Unknown {
-                reason,
+    /// Closes the attempt. Returns the spend to book when it ended without usage.
+    pub(super) fn end_attempt(&mut self, end: AttemptEnd) -> Option<UnknownSpend> {
+        let attempt = self.attempt.take()?;
+        let unknown = match (&self.observed, end) {
+            (None, AttemptEnd::Unreported(reason)) => Some(UnknownSpend {
                 estimated_input_tokens: attempt.estimated_input_tokens,
-            },
+                attempt,
+                reason,
+                resolved_model: self.resolved_model.clone(),
+            }),
+            _ => None,
         };
-        attempt.record(agent, spend, self.resolved_model.as_deref());
         self.finish();
+        unknown
     }
 
-    pub(super) fn rollback(&mut self, agent: &mut Agent) {
+    /// Closes an attempt the provider rolled back and opens the retry.
+    pub(super) fn end_for_retry(
+        &mut self,
+        provider: &dyn crate::provider::Provider,
+    ) -> Option<UnknownSpend> {
         let retry = self.attempt.clone().map(|mut attempt| {
-            attempt.provider = agent.provider.name().to_owned();
-            attempt.model = agent.provider.model();
+            attempt.provider = provider.name().to_owned();
+            attempt.model = provider.model();
             attempt
         });
-        self.finish_attempt(
-            agent,
-            AttemptEnd::Unreported(UnknownSpendReason::StreamInterrupted),
-        );
+        let unknown = self.end_attempt(AttemptEnd::Unreported(
+            UnknownSpendReason::StreamInterrupted,
+        ));
         self.attempt = retry;
-    }
-
-    pub(super) fn finish_stream(&mut self, agent: &mut Agent, completed: bool) {
-        let end = AttemptEnd::stream_finished(completed, agent.is_graceful_shutdown());
-        self.finish_attempt(agent, end);
+        unknown
     }
 }
 
@@ -471,5 +464,143 @@ mod usage_capture_tests {
             *reports.lock().unwrap(),
             vec![[Some(100), Some(7), Some(90), None]]
         );
+    }
+}
+
+pub(super) struct AttemptRecorder<'a> {
+    clock: Option<AttemptClock>,
+    ended: Option<Instant>,
+    history: &'a mut Vec<AttemptTiming>,
+    turn: &'a ActiveTurnGuard,
+}
+
+fn now() -> Instant {
+    tokio::time::Instant::now().into_std()
+}
+
+impl<'a> AttemptRecorder<'a> {
+    pub(super) fn new(history: &'a mut Vec<AttemptTiming>, turn: &'a ActiveTurnGuard) -> Self {
+        Self {
+            clock: Some(AttemptClock::new(now(), chrono::Utc::now())),
+            ended: None,
+            history,
+            turn,
+        }
+    }
+
+    pub(super) fn observe(&mut self, event: &StreamEvent) {
+        let at = now();
+        if matches!(event, StreamEvent::RetryRollback { .. }) {
+            self.close(at);
+            self.clock = Some(AttemptClock::new(at, chrono::Utc::now()));
+        } else if let Some(clock) = &mut self.clock {
+            clock.observe(event, at);
+        }
+    }
+
+    pub(super) fn stop(&mut self) {
+        self.ended.get_or_insert_with(now);
+    }
+
+    pub(super) fn pause(&mut self) {
+        if let Some(clock) = &mut self.clock {
+            clock.pause(now());
+        }
+    }
+
+    pub(super) fn resume(&mut self) {
+        if let Some(clock) = &mut self.clock {
+            clock.resume(now());
+        }
+    }
+
+    pub(super) fn output_tps_milli(&self, output: u64) -> Option<u64> {
+        self.clock.as_ref()?.output_tps_milli(output, now())
+    }
+
+    pub(super) fn finish(mut self) -> AttemptTiming {
+        self.close(now())
+            .expect("one attempt is always open on a live recorder")
+    }
+
+    fn close(&mut self, at: Instant) -> Option<AttemptTiming> {
+        let clock = self.clock.take()?;
+        let at = self.ended.take().unwrap_or(at);
+        let accepted = self
+            .turn
+            .cancel_accepted_at()
+            .filter(|accepted| *accepted <= at);
+        let timing = clock.finish(at, accepted);
+        self.history.push(timing.clone());
+        Some(timing)
+    }
+}
+
+impl Drop for AttemptRecorder<'_> {
+    fn drop(&mut self) {
+        self.close(now());
+    }
+}
+
+impl Agent {
+    /// Closes a provider attempt and books it when it ended without usage.
+    pub(in crate::agent) fn finish_attempt(
+        &mut self,
+        recorder: &mut StreamUsageRecorder,
+        end: AttemptEnd,
+    ) {
+        let unknown = recorder.end_attempt(end);
+        self.book_unknown_spend(unknown);
+    }
+
+    pub(in crate::agent) fn finish_stream_attempt(
+        &mut self,
+        recorder: &mut StreamUsageRecorder,
+        completed: bool,
+    ) {
+        let end = AttemptEnd::stream_finished(completed, self.is_graceful_shutdown());
+        self.finish_attempt(recorder, end);
+    }
+
+    pub(in crate::agent) fn rollback_attempt(&mut self, recorder: &mut StreamUsageRecorder) {
+        let unknown = recorder.end_for_retry(self.provider.as_ref());
+        self.book_unknown_spend(unknown);
+    }
+
+    fn book_unknown_spend(&mut self, unknown: Option<UnknownSpend>) {
+        let Some(unknown) = unknown else {
+            return;
+        };
+        self.session
+            .record_unknown_spend(unknown.reason(), unknown.estimated_input_tokens());
+        self.persist_session_best_effort("unknown provider spend");
+        if !self.session.is_debug() && !self.session.is_ephemeral() {
+            unknown.write_ledger(self.session.id());
+        }
+    }
+}
+
+impl Agent {
+    /// Answers calls the model made after the turn was asked to finish, so
+    /// every tool use keeps its paired result.
+    pub(in crate::agent) fn refuse_finish_tools(
+        &mut self,
+        calls: &[ToolCall],
+    ) -> anyhow::Result<()> {
+        if !calls.is_empty() {
+            self.add_message(
+                Role::User,
+                calls
+                    .iter()
+                    .map(|call| ContentBlock::ToolResult {
+                        tool_use_id: call.id.clone(),
+                        content: super::turn_loop_policy::FINISH_TOOL_REFUSAL.into(),
+                        is_error: Some(true),
+                    })
+                    .collect::<Vec<_>>(),
+            );
+            self.session.save()?;
+        }
+        Ok(())
     }
 }

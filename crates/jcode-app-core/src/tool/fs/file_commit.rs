@@ -131,7 +131,7 @@ pub(super) async fn commit_all(locks: FileLocks, changes: Vec<Mutation>) -> Resu
             .collect::<Result<Vec<_>>>()?;
         if staged.len() > 1 {
             for item in &staged {
-                item.snapshot.validate()?;
+                item.validate()?;
             }
         }
         for (applied, item) in staged.into_iter().enumerate() {
@@ -330,6 +330,10 @@ impl Mutation {
 }
 
 impl Staged {
+    fn validate(&self) -> Result<()> {
+        self.snapshot.validate()
+    }
+
     fn publish(self) -> Result<()> {
         let destination = if self.temp.is_some() {
             &self.snapshot.target

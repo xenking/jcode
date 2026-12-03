@@ -1,5 +1,5 @@
-use super::attempt_recorder::AttemptRecorder;
 use super::response_recovery::MalformedToolCallInfo;
+use super::streaming::AttemptRecorder;
 use super::streaming::NetworkRecoveryAction;
 use super::turn_loop_policy::{FINISH_TOOL_REFUSAL, FinishPhase, FinishRequest};
 use super::*;
@@ -307,8 +307,13 @@ impl Agent {
                 .then(|| Message::with_timestamps(&messages_with_memory));
             let send_messages = stamped.as_deref().unwrap_or(&messages_with_memory);
             self.enforce_worker_request()?;
-            let mut usage_recorder =
-                StreamUsageRecorder::new(self, send_messages, &tools, &split_prompt);
+            let mut usage_recorder = StreamUsageRecorder::new(
+                &self.session,
+                self.provider.as_ref(),
+                send_messages,
+                &tools,
+                &split_prompt,
+            );
             let provider = Arc::clone(&self.provider);
             // Capture the model id the request was issued with. A provider may
             // transparently switch models mid-request (e.g. Anthropic's retired
@@ -400,7 +405,7 @@ impl Agent {
                             send_stream_keepalive_mpsc(&event_tx.unbatched());
                         }
                         _ = self.graceful_shutdown.notified() => {
-                            usage_recorder.finish_attempt(self, if request_polled.load(Relaxed) {
+                            self.finish_attempt(&mut usage_recorder, if request_polled.load(Relaxed) {
                                 AttemptEnd::stream_finished(false, true)
                             } else {
                                 AttemptEnd::NotSent
@@ -416,7 +421,7 @@ impl Agent {
                                 Ok(stream) => break (stream, canonical_input),
                                 Err(e) => {
                                     attempt.stop();
-                                    usage_recorder.finish_attempt(self, AttemptEnd::error(&e, false));
+                                    self.finish_attempt(&mut usage_recorder, AttemptEnd::error(&e, false));
                                     let err_chain = crate::util::format_error_chain(&e);
                                     if self.try_auto_compact_after_context_limit(&err_chain) {
                                         self.record_failed_account_route(&err_chain);
@@ -604,7 +609,7 @@ impl Agent {
                 }
                 let Some(event) = event else {
                     attempt.stop();
-                    usage_recorder.finish_stream(self, saw_message_end);
+                    self.finish_stream_attempt(&mut usage_recorder, saw_message_end);
                     Agent::log_agent_provider_stream_lifecycle(
                         if saw_message_end {
                             logging::LogLevel::Debug
@@ -657,7 +662,7 @@ impl Agent {
                     Ok(event) => event,
                     Err(e) => {
                         attempt.stop();
-                        usage_recorder.finish_attempt(self, AttemptEnd::error(&e, true));
+                        self.finish_attempt(&mut usage_recorder, AttemptEnd::error(&e, true));
                         let err_str = crate::util::format_error_chain(&e);
                         if self.try_auto_compact_after_context_limit(&err_str) {
                             self.record_failed_account_route(&err_str);
@@ -1164,7 +1169,7 @@ impl Agent {
                         openai_ws_delta = false;
                         // Preserve reported usage from the failed attempt, but
                         // never let its model or counters bleed into the retry.
-                        usage_recorder.rollback(self);
+                        self.rollback_attempt(&mut usage_recorder);
                         usage_input = None;
                         usage_output = None;
                         usage_cache_read = None;
@@ -1361,8 +1366,10 @@ impl Agent {
                         retry_after_secs,
                     } => {
                         attempt.stop();
-                        usage_recorder
-                            .finish_attempt(self, AttemptEnd::stream_status(&message, true));
+                        self.finish_attempt(
+                            &mut usage_recorder,
+                            AttemptEnd::stream_status(&message, true),
+                        );
                         if self.try_auto_compact_after_context_limit(&message) {
                             Agent::log_agent_provider_stream_lifecycle(
                                 logging::LogLevel::Warn,
@@ -1457,7 +1464,7 @@ impl Agent {
 
             // The stream is over, so no timer will flush what is still held.
             event_tx.flush();
-            usage_recorder.finish_stream(self, saw_message_end);
+            self.finish_stream_attempt(&mut usage_recorder, saw_message_end);
             if retry_after_compaction {
                 Agent::log_agent_provider_stream_lifecycle(
                     logging::LogLevel::Debug,

@@ -89,15 +89,13 @@ impl Validators {
             _ => Cow::Borrowed(input),
         };
         validator.validate(&input).map_err(|error| {
-            let mut rejection = Rejection::from(error);
-            rejection.example = match name {
+            Rejection::from(error).with_example(match name {
                 "agentgrep" => Some(super::agentgrep::example_for_mode(
                     input["mode"].as_str().unwrap_or_default(),
                 )),
                 "read" => Some(super::read::ARGUMENT_EXAMPLE),
                 _ => None,
-            };
-            rejection
+            })
         })?;
         Ok(true)
     }
@@ -335,6 +333,13 @@ impl From<ValidationError<'_>> for Rejection {
     }
 }
 
+impl Rejection {
+    fn with_example(mut self, example: Option<&'static str>) -> Self {
+        self.example = example;
+        self
+    }
+}
+
 impl fmt::Display for Rejection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -352,5 +357,5 @@ impl fmt::Display for Rejection {
 impl std::error::Error for Rejection {}
 
 #[cfg(test)]
-#[path = "validation_tests.rs"]
+#[path = "tests/validation.rs"]
 mod tests;
