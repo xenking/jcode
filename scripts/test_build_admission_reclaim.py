@@ -227,6 +227,9 @@ sys.exit(runpy.run_path(helper)['main'](args, probe, lambda: float(now)))
             path = self.target / marker
             path.parent.mkdir(parents=True)
             path.write_text("successful-cargo-fingerprint")
+            if kind != "check_warm":
+                name = "app_core-hash" if kind == "test_warm" else "jcode"
+                self.artifact(path.parent.parent / "out" / name, executable=True)
             if kind == "selfdev_warm":
                 depfile = self.target / "selfdev/jcode.d"
                 depfile.write_text("jcode: /some-other-worktree/Cargo.toml\n")
@@ -243,6 +246,7 @@ sys.exit(runpy.run_path(helper)['main'](args, probe, lambda: float(now)))
 
     def test_stock_fingerprint_uses_the_exact_package_name(self):
         fingerprints = self.target / "debug/.fingerprint"
+        self.artifact(self.target / "debug/deps/jcode-0123456789abcdef", executable=True)
         for package, kind in (("jcode-app-core", "test_cold"), ("jcode", "test_warm")):
             unit = fingerprints / f"{package}-0123456789abcdef"
             unit.mkdir(parents=True)
@@ -250,6 +254,37 @@ sys.exit(runpy.run_path(helper)['main'](args, probe, lambda: float(now)))
             preview = self.admit(40 * GIB, agent_args=["test", "-p", "jcode"], dry_run=True)
             self.assertEqual(preview.returncode, 0, preview.stderr)
             self.assertIn(f"({kind})", preview.stdout)
+
+    def artifact(self, path, executable=False):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"fixture artifact")
+        if executable:
+            path.chmod(0o755)
+
+    def test_check_outputs_are_not_codegen_evidence_in_either_layout(self):
+        digest = "fedcba9876543210"
+        for package, fingerprints, artifacts in (
+            ("legacy", self.target / f"debug/.fingerprint/legacy-{digest}", self.target / "debug/deps"),
+            ("unit", self.target / f"debug/build/unit/{digest}/fingerprint",
+             self.target / f"debug/build/unit/{digest}/out"),
+        ):
+            with self.subTest(package=package):
+                self.artifact(fingerprints / f"lib-{package}")
+                self.artifact(artifacts / f"lib{package}-{digest}.rmeta")
+                check = self.admit(40 * GIB, agent_args=["check", "-p", package], dry_run=True)
+                self.assertIn("(check_warm)", check.stdout)
+                for action in ("build", "test"):
+                    preview = self.admit(40 * GIB, agent_args=[action, "-p", package], dry_run=True)
+                    self.assertIn(f"({action}_cold)", preview.stdout)
+                self.artifact(artifacts / f"lib{package}-{digest}.rlib")
+                built = self.admit(40 * GIB, agent_args=["build", "-p", package], dry_run=True)
+                self.assertIn("(build_warm)", built.stdout)
+                self.artifact(fingerprints / f"test-lib-{package}")
+                not_linked = self.admit(40 * GIB, agent_args=["test", "-p", package], dry_run=True)
+                self.assertIn("(test_cold)", not_linked.stdout)
+                self.artifact(artifacts / f"{package}-{digest}", executable=True)
+                linked = self.admit(40 * GIB, agent_args=["test", "-p", package], dry_run=True)
+                self.assertIn("(test_warm)", linked.stdout)
 
     def test_12_gib_refuses_a_cold_build_without_waiting(self):
         result = self.admit(12 * GIB, agent_args=["test", "-p", "app-core"], wait=3)
