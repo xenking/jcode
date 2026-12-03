@@ -603,6 +603,7 @@ export type ApiRequest =
     }
   | { req: "send_skill_message"; session_id: string; content: string; active_skill: string; system_reminder?: string; images?: ImageAttachment[]; attachments?: Attachment[] }
   | { req: "cancel"; session_id: string }
+  | { req: "retry_egress"; session_id: string }
   | { req: "force_stop_turn"; session_id: string }
   | {
       req: "soft_interrupt";
@@ -1029,6 +1030,7 @@ export type ApiEvent =
       /** Who may answer; omitted means a plain question. */
       kind?: "mcp_approval" | "worker_mcp_approval" | "premium_spawn" | "cold_wake";
     }
+  | { ev: "ask_closed"; session_id: string; request_id: string; closure: AskClosure }
   | {
       ev: "permission_request";
       session_id: string;
@@ -1238,6 +1240,7 @@ export const KNOWN_EVENT_KINDS = [
   "background_tasks",
   "message_accepted",
   "ask_request",
+  "ask_closed",
   "permission_request",
   "session_status",
   "session_recovery",
@@ -1288,6 +1291,7 @@ export const KNOWN_REQUEST_KINDS = [
   "send_message",
   "send_skill_message",
   "cancel",
+  "retry_egress",
   "force_stop_turn",
   "soft_interrupt",
   "queue_prompt",
@@ -1366,7 +1370,22 @@ export interface AskQuestion {
   options: { label: string; description?: string }[];
   multi_select?: boolean;
   allow_other?: boolean;
+  approval?: ToolApproval;
 }
+
+export type ApprovalChoice = "deny" | "allow_once" | "always_allow_tool" | "always_allow_server";
+
+export interface ToolApproval {
+  server: string;
+  tool: string;
+  arguments: unknown;
+  worker?: string;
+  choices: ApprovalChoice[];
+}
+
+export type AskClosure =
+  | { outcome: "answered"; by: string }
+  | { outcome: "withdrawn"; reason: string };
 
 export interface AskAnswer {
   selected: string[];

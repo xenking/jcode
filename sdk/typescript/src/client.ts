@@ -796,6 +796,10 @@ export class JcodeClient extends EventEmitter {
     this.toolCallbacks.abort(sessionId);
   }
 
+  async retryEgress(sessionId: string): Promise<void> {
+    await this.requestOk({ req: "retry_egress", session_id: sessionId });
+  }
+
   async forceStopTurn(sessionId: string): Promise<void> {
     if (!this.supports("force_stop_turn_v1")) {
       throw new HarnessError("unsupported", "This harness does not support force_stop_turn_v1.");
