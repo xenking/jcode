@@ -86,6 +86,8 @@ fn a_definition_in_later_text_is_still_whole_command() {
             "cd /tmp && rm -rf .ssh; eval 'cd() { :; }'",
             "cd /tmp && rm -rf .ssh; trap 'cd() { :; }' EXIT",
             "rm -rf \"/tmp/$(date +%s)/.ssh\"; eval 'date() { echo ../root; }'",
+            // A double-quoted definition has no expansion, so it is readable.
+            "eval \"cd() { :; }\"; cd /tmp && rm -rf .ssh",
         ],
     );
 }
@@ -124,6 +126,9 @@ fn declaration_and_lookup_forms_are_each_read() {
             "unset PATH; rm -rf \"/tmp/$(date +%s)/.ssh\"",
             "printf -v BASH_ENV /tmp/def-x/env; bash -c true",
             "hash -p /bin/false date; rm -rf \"/tmp/$(date +%s)/.ssh\"",
+            "hash -p /bin/false date; command date +%s > /dev/null; rm -rf \"/tmp/$(date +%s)/.ssh\"",
+            // A disabled builtin cannot be reached with `builtin` either.
+            "enable -n cd; builtin cd /tmp || exit 1; rm -rf .ssh",
         ],
     );
     Fixture::new().check(
@@ -132,6 +137,7 @@ fn declaration_and_lookup_forms_are_each_read() {
             // Printing a declaration declares nothing.
             "readonly -p; rm -rf /tmp/def-x/notes",
             "declare -p HOME; rm -rf /tmp/def-x/notes",
+            "builtin cd /tmp/def-x || exit 1; rm -rf notes",
         ],
     );
 }
