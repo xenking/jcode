@@ -1415,7 +1415,6 @@ async fn spawn_bootstraps_coordinator_when_swarm_has_none() {
 
 #[tokio::test]
 async fn spawn_grant_required_regardless_of_root_effort() {
-    // Without a spawn grant, even the retired deep sentinel confers no authority.
     for (root_id, effort) in [
         ("light-root-no-recursion", Some("swarm")),
         ("deep-root-no-recursion", Some("swarm-deep")),
