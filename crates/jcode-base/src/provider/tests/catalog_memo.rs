@@ -439,7 +439,11 @@ fn effort_suffixed_ids_from_any_provider_collapse_to_one_row_and_select_the_conc
         let routes = provider.model_routes();
         let rows = |name: &str| routes.iter().filter(|route| route.model == name).count();
         assert_eq!(rows("gpt-future-think"), 1, "one row per model: {routes:?}");
-        for concrete in ["gpt-future-think-low", "gpt-future-think-medium", "gpt-future-think-high"] {
+        for concrete in [
+            "gpt-future-think-low",
+            "gpt-future-think-medium",
+            "gpt-future-think-high",
+        ] {
             assert_eq!(rows(concrete), 0, "{concrete} folded into its row");
         }
         let row = routes

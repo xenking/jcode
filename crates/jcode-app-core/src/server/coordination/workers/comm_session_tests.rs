@@ -100,13 +100,21 @@ async fn model_subset_filters_template_catalog_for_drafts_and_swarm() {
             result = Some(event);
         })
         .await;
-        let Some(ServerEvent::CommListModelsResponse { current_model, model_routes, .. }) = result else {
+        let Some(ServerEvent::CommListModelsResponse {
+            current_model,
+            model_routes,
+            ..
+        }) = result
+        else {
             panic!("expected model catalog");
         };
         if session.is_empty() {
             assert_eq!(current_model.as_deref(), Some("retired"));
         }
-        let offers: Vec<_> = model_routes.iter().map(|route| route.model.as_str()).collect();
+        let offers: Vec<_> = model_routes
+            .iter()
+            .map(|route| route.model.as_str())
+            .collect();
         assert_eq!(offers, ["kept"], "session {session:?}");
     }
 }

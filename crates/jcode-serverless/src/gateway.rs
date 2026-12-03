@@ -54,7 +54,10 @@ pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
 /// Verify that a client advertising `X-Jcode-Capabilities` supports all
 /// `required` capabilities. Clients that do not send the header are treated as
 /// unspecified (legacy/curl) so basic tooling keeps working.
-pub fn check_capabilities(header: Option<&str>, required: &[&str]) -> std::result::Result<(), Vec<String>> {
+pub fn check_capabilities(
+    header: Option<&str>,
+    required: &[&str],
+) -> std::result::Result<(), Vec<String>> {
     let Some(raw) = header else {
         return Ok(());
     };
@@ -197,10 +200,7 @@ fn sample_runtime_socket_clients() -> Vec<ConnectedClientSnapshot> {
                 .split_whitespace()
                 .find(|tok| tok.contains("jcode-runtime-"))
                 .unwrap_or("/tmp/jcode-runtime-1.sock");
-            let peer_id = line
-                .split_whitespace()
-                .nth(5)
-                .unwrap_or("-");
+            let peer_id = line.split_whitespace().nth(5).unwrap_or("-");
             out.push(ConnectedClientSnapshot {
                 id: format!("client-{idx}"),
                 kind: "tui-client".to_string(),
@@ -392,10 +392,8 @@ impl GatewayMetrics {
     }
 
     fn snapshot(&mut self) -> GatewayStatusSnapshot {
-        let host = sample_host_resources(
-            &mut self.prev_cpu,
-            std::path::Path::new(&self.storage_root),
-        );
+        let host =
+            sample_host_resources(&mut self.prev_cpu, std::path::Path::new(&self.storage_root));
         let mut connected_clients = sample_runtime_socket_clients();
         for w in &self.active_workers {
             connected_clients.push(ConnectedClientSnapshot {
@@ -479,9 +477,8 @@ pub type WorkerAttachHandler = Arc<
         + Sync,
 >;
 
-pub type AccountVerifier = Arc<
-    dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<TenantId>> + Send>> + Send + Sync,
->;
+pub type AccountVerifier =
+    Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<TenantId>> + Send>> + Send + Sync>;
 
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct AuthExchangeRequest {
@@ -569,10 +566,7 @@ impl ServerlessGateway {
         let listener = TcpListener::bind(bind_addr).await?;
         let addr = listener.local_addr()?;
         let recovered = scan_inflight_checkpoints(&storage_root);
-        let mut initial_metrics = GatewayMetrics::new(
-            proxy_endpoint.clone(),
-            storage_root.clone(),
-        );
+        let mut initial_metrics = GatewayMetrics::new(proxy_endpoint.clone(), storage_root.clone());
         initial_metrics.resumed_on_boot = recovered.len();
         let metrics = Arc::new(StdMutex::new(initial_metrics));
 
@@ -723,7 +717,13 @@ async fn handle_request(
             tokio::time::timeout(REQUEST_READ_TIMEOUT, reader.read_line(&mut line)).await
         else {
             drop(reader);
-            return respond(&mut stream, "408 Request Timeout", "text/plain", b"request timeout").await;
+            return respond(
+                &mut stream,
+                "408 Request Timeout",
+                "text/plain",
+                b"request timeout",
+            )
+            .await;
         };
         if n == 0 || line == "\r\n" || line == "\n" {
             break;
@@ -773,7 +773,13 @@ async fn handle_request(
             tokio::time::timeout(REQUEST_READ_TIMEOUT, reader.read_exact(&mut body)).await
         else {
             drop(reader);
-            return respond(&mut stream, "408 Request Timeout", "text/plain", b"body read timeout").await;
+            return respond(
+                &mut stream,
+                "408 Request Timeout",
+                "text/plain",
+                b"body read timeout",
+            )
+            .await;
         };
     }
     drop(reader);
@@ -811,18 +817,12 @@ async fn handle_request(
                 Some(_) => {}
             }
         }
-        let mut snap = metrics
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .snapshot();
+        let mut snap = metrics.lock().unwrap_or_else(|e| e.into_inner()).snapshot();
         let proxy_addr = proxy_endpoint
             .strip_prefix("http://")
             .unwrap_or(proxy_endpoint.as_str());
-        if let Ok(Ok(mut proxy_sock)) = tokio::time::timeout(
-            Duration::from_millis(500),
-            TcpStream::connect(proxy_addr),
-        )
-        .await
+        if let Ok(Ok(mut proxy_sock)) =
+            tokio::time::timeout(Duration::from_millis(500), TcpStream::connect(proxy_addr)).await
         {
             let req = format!(
                 "GET /v1/vault/summary HTTP/1.1\r\nHost: {proxy_addr}\r\nConnection: close\r\n\r\n"
@@ -882,7 +882,13 @@ async fn handle_request(
             }
         } else {
             let Ok(parsed) = serde_json::from_slice(&body) else {
-                return respond(&mut stream, "400 Bad Request", "text/plain", b"invalid reload json").await;
+                return respond(
+                    &mut stream,
+                    "400 Bad Request",
+                    "text/plain",
+                    b"invalid reload json",
+                )
+                .await;
             };
             parsed
         };
@@ -898,11 +904,23 @@ async fn handle_request(
         match handler(req).await {
             Ok(detail) => {
                 let out = serde_json::json!({ "reloading": true, "detail": detail }).to_string();
-                return respond(&mut stream, "202 Accepted", "application/json", out.as_bytes()).await;
+                return respond(
+                    &mut stream,
+                    "202 Accepted",
+                    "application/json",
+                    out.as_bytes(),
+                )
+                .await;
             }
             Err(err) => {
                 let msg = format!("reload failed: {err}");
-                return respond(&mut stream, "500 Internal Server Error", "text/plain", msg.as_bytes()).await;
+                return respond(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    "text/plain",
+                    msg.as_bytes(),
+                )
+                .await;
             }
         }
     }
@@ -918,14 +936,26 @@ async fn handle_request(
             .await;
         };
         let Ok(req) = serde_json::from_slice::<AuthExchangeRequest>(&body) else {
-            return respond(&mut stream, "400 Bad Request", "text/plain", b"invalid exchange json").await;
+            return respond(
+                &mut stream,
+                "400 Bad Request",
+                "text/plain",
+                b"invalid exchange json",
+            )
+            .await;
         };
         let Ok(tenant_id) = verifier(req.account_token).await else {
             metrics
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .auth_rejections += 1;
-            return respond(&mut stream, "401 Unauthorized", "text/plain", b"invalid account token").await;
+            return respond(
+                &mut stream,
+                "401 Unauthorized",
+                "text/plain",
+                b"invalid account token",
+            )
+            .await;
         };
         const GRANT_TTL_SECS: u64 = 3600;
         let grant = signer.issue(&tenant_id, &req.provider, GRANT_TTL_SECS);
@@ -936,7 +966,13 @@ async fn handle_request(
             .unwrap_or(proxy_endpoint.as_str());
         if !req.credentials.is_empty() {
             let Ok(mut proxy_sock) = TcpStream::connect(proxy_addr).await else {
-                return respond(&mut stream, "502 Bad Gateway", "text/plain", b"auth proxy unreachable").await;
+                return respond(
+                    &mut stream,
+                    "502 Bad Gateway",
+                    "text/plain",
+                    b"auth proxy unreachable",
+                )
+                .await;
             };
             let cred_json = serde_json::to_string(&req.credentials)?;
             let http_req = format!(
@@ -951,7 +987,13 @@ async fn handle_request(
             let mut raw = String::new();
             proxy_sock.read_to_string(&mut raw).await?;
             if !raw.starts_with("HTTP/1.1 200") {
-                return respond(&mut stream, "502 Bad Gateway", "text/plain", b"vault import failed").await;
+                return respond(
+                    &mut stream,
+                    "502 Bad Gateway",
+                    "text/plain",
+                    b"vault import failed",
+                )
+                .await;
             }
             if let Some((_, body_str)) = raw.split_once("\r\n\r\n")
                 && let Ok(v) = serde_json::from_str::<serde_json::Value>(body_str)
@@ -1078,14 +1120,22 @@ async fn handle_request(
                 )
                 .await;
             }
-            if let Err(missing) = check_capabilities(capabilities_header.as_deref(), &[CAP_EXEC_WORKER_V1]) {
+            if let Err(missing) =
+                check_capabilities(capabilities_header.as_deref(), &[CAP_EXEC_WORKER_V1])
+            {
                 let err_body = serde_json::json!({
                     "error": "missing_capabilities",
                     "missing": missing,
                     "required": [CAP_EXEC_WORKER_V1],
                 })
                 .to_string();
-                return respond(&mut stream, "426 Upgrade Required", "application/json", err_body.as_bytes()).await;
+                return respond(
+                    &mut stream,
+                    "426 Upgrade Required",
+                    "application/json",
+                    err_body.as_bytes(),
+                )
+                .await;
             }
             if upgrade_proto.as_deref() != Some(WORKER_UPGRADE_PROTOCOL) {
                 return respond(
@@ -1145,16 +1195,26 @@ async fn handle_request(
                 )
                 .await;
             }
-            if let Err(missing) = check_capabilities(capabilities_header.as_deref(), &[CAP_TURNS_V1]) {
+            if let Err(missing) =
+                check_capabilities(capabilities_header.as_deref(), &[CAP_TURNS_V1])
+            {
                 let err_body = serde_json::json!({
                     "error": "missing_capabilities",
                     "missing": missing,
                     "required": [CAP_TURNS_V1],
                 })
                 .to_string();
-                return respond(&mut stream, "426 Upgrade Required", "application/json", err_body.as_bytes()).await;
+                return respond(
+                    &mut stream,
+                    "426 Upgrade Required",
+                    "application/json",
+                    err_body.as_bytes(),
+                )
+                .await;
             }
-            let max_rpm = handlers.max_turns_per_minute.unwrap_or(MAX_TURNS_PER_MINUTE);
+            let max_rpm = handlers
+                .max_turns_per_minute
+                .unwrap_or(MAX_TURNS_PER_MINUTE);
             let allowed = metrics
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1286,7 +1346,9 @@ async fn handle_live_turn(
         let _ = ctx.store.write_scoped(&cp_rel, &cp_bytes);
     }
 
-    let outcome: std::result::Result<String, (String, String)> = if let Some(executor) = turn_executor {
+    let outcome: std::result::Result<String, (String, String)> = if let Some(executor) =
+        turn_executor
+    {
         match executor(ctx.clone(), session_id.to_string(), req.clone()).await {
             Ok(result) => Ok(result.response),
             Err(err) => Err((
@@ -1455,8 +1517,14 @@ mod tests {
         .unwrap();
 
         let health = http_call(gw.addr(), "GET", "/health", None, "").await;
-        assert!(health.contains("200 OK") && health.contains(r#""ok":true"#), "{health}");
-        assert!(health.contains(CAP_EXEC_WORKER_V1) && health.contains(CAP_TURNS_V1), "{health}");
+        assert!(
+            health.contains("200 OK") && health.contains(r#""ok":true"#),
+            "{health}"
+        );
+        assert!(
+            health.contains(CAP_EXEC_WORKER_V1) && health.contains(CAP_TURNS_V1),
+            "{health}"
+        );
 
         // Self-dev / custom client missing a required capability gets 426 with exact missing list.
         let grant_cap = signer.issue(&TenantId::remote("tenant-cap").unwrap(), "anthropic", 60);
@@ -1708,7 +1776,10 @@ mod tests {
         sock.write_all(ok_req.as_bytes()).await.unwrap();
         let mut ok_resp = String::new();
         sock.read_to_string(&mut ok_resp).await.unwrap();
-        assert!(ok_resp.contains("200 OK") && ok_resp.contains(r#""ok":true"#), "{ok_resp}");
+        assert!(
+            ok_resp.contains("200 OK") && ok_resp.contains(r#""ok":true"#),
+            "{ok_resp}"
+        );
 
         // 2. Oversized Content-Length rejected with 413 before allocation.
         let mut sock = TcpStream::connect(gw.addr()).await.unwrap();
@@ -1723,9 +1794,30 @@ mod tests {
 
         // 3. Per-tenant rate limit (2/min) blocks 3rd turn with 429.
         let grant = signer.issue(&TenantId::remote("rate-tenant").unwrap(), "anthropic", 60);
-        let r1 = http_call(gw.addr(), "POST", "/v1/sessions/s1/turn", Some(grant.expose()), r#"{"prompt":"1"}"#).await;
-        let r2 = http_call(gw.addr(), "POST", "/v1/sessions/s1/turn", Some(grant.expose()), r#"{"prompt":"2"}"#).await;
-        let r3 = http_call(gw.addr(), "POST", "/v1/sessions/s1/turn", Some(grant.expose()), r#"{"prompt":"3"}"#).await;
+        let r1 = http_call(
+            gw.addr(),
+            "POST",
+            "/v1/sessions/s1/turn",
+            Some(grant.expose()),
+            r#"{"prompt":"1"}"#,
+        )
+        .await;
+        let r2 = http_call(
+            gw.addr(),
+            "POST",
+            "/v1/sessions/s1/turn",
+            Some(grant.expose()),
+            r#"{"prompt":"2"}"#,
+        )
+        .await;
+        let r3 = http_call(
+            gw.addr(),
+            "POST",
+            "/v1/sessions/s1/turn",
+            Some(grant.expose()),
+            r#"{"prompt":"3"}"#,
+        )
+        .await;
         assert!(r1.contains("200 OK"), "{r1}");
         assert!(r2.contains("200 OK"), "{r2}");
         assert!(r3.contains("429 Too Many Requests"), "{r3}");
@@ -1846,7 +1938,10 @@ mod tests {
             r#"{"prompt":"hi","provider":"anthropic"}"#,
         )
         .await;
-        assert!(turn.contains("200 OK") && turn.contains("Bearer ALICE_BYOK_KEY"), "{turn}");
+        assert!(
+            turn.contains("200 OK") && turn.contains("Bearer ALICE_BYOK_KEY"),
+            "{turn}"
+        );
     }
 
     #[tokio::test]
@@ -1925,7 +2020,10 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
-        assert!(saved.contains("resumed:s-interrupted:finish refactor"), "{saved}");
+        assert!(
+            saved.contains("resumed:s-interrupted:finish refactor"),
+            "{saved}"
+        );
 
         // Checkpoint should now be cleared (in_flight == false).
         let cleared: TurnCheckpoint = serde_json::from_slice(
@@ -1937,7 +2035,14 @@ mod tests {
         assert!(!cleared.in_flight);
 
         // 3. Event-driven POST /v1/admin/reload rejects unauth (401) and accepts valid admin token (202).
-        let unauth = http_call(gw.addr(), "POST", "/v1/admin/reload", None, r#"{"release_tag":"v1.2.0"}"#).await;
+        let unauth = http_call(
+            gw.addr(),
+            "POST",
+            "/v1/admin/reload",
+            None,
+            r#"{"release_tag":"v1.2.0"}"#,
+        )
+        .await;
         assert!(unauth.contains("401 Unauthorized"), "{unauth}");
 
         let mut sock = TcpStream::connect(gw.addr()).await.unwrap();

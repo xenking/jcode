@@ -264,10 +264,15 @@ async fn account_report(socket: &Path, kind: &str) -> Result<Value> {
     let mut line = String::new();
     // Native lightweight requests send one receipt before their asynchronous report.
     for frame in 0..2 {
-        anyhow::ensure!(read_frame(&mut reader, &mut line).await? > 0, "Missing usage report");
+        anyhow::ensure!(
+            read_frame(&mut reader, &mut line).await? > 0,
+            "Missing usage report"
+        );
         let reply: Value = serde_json::from_str(&line)?;
         anyhow::ensure!(reply["id"] == 1, "Uncorrelated usage reply");
-        if frame == 0 && reply["type"] == "ack" { continue; }
+        if frame == 0 && reply["type"] == "ack" {
+            continue;
+        }
         anyhow::ensure!(reply["type"] == kind, "Unexpected usage reply");
         return Ok(reply);
     }
@@ -331,7 +336,9 @@ async fn account_usage_forwards_only_typed_daemon_snapshot() {
                 }
                 other => panic!("unexpected request {other}"),
             };
-            write_json_line(&mut stream, &serde_json::json!({"type":"ack", "id":1})).await.unwrap();
+            write_json_line(&mut stream, &serde_json::json!({"type":"ack", "id":1}))
+                .await
+                .unwrap();
             write_json_line(&mut stream, &reply).await.unwrap();
         }
     });

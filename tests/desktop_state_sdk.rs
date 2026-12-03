@@ -488,21 +488,38 @@ fn paired_session_lists_and_reads_its_remote_project() {
     std::fs::write(project.join("docs/note.md"), "# WORK only\n").unwrap();
     machine.start();
     let paired = paired_client(&machine);
-    let id = paired.create_session(Some(project.display().to_string())).unwrap().session_id;
-    paired.rename_session(&id, Some("WORK file browser".into())).unwrap();
+    let id = paired
+        .create_session(Some(project.display().to_string()))
+        .unwrap()
+        .session_id;
+    paired
+        .rename_session(&id, Some("WORK file browser".into()))
+        .unwrap();
     let files = paired_client(&machine);
     files.attach_session(&id).unwrap();
-    let reply = files.request(jcode_harness_api::ApiRequest::ListDirectory {
-        session_id: id.clone(), path: "docs".into(),
-    }).unwrap();
-    let jcode_harness_api::ApiEvent::DirectoryEntries { entries, truncated, .. } = reply.event else {
+    let reply = files
+        .request(jcode_harness_api::ApiRequest::ListDirectory {
+            session_id: id.clone(),
+            path: "docs".into(),
+        })
+        .unwrap();
+    let jcode_harness_api::ApiEvent::DirectoryEntries {
+        entries, truncated, ..
+    } = reply.event
+    else {
         panic!("expected the remote directory listing");
     };
     assert!(!truncated);
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].path, "docs/note.md");
     assert!(!entries[0].is_dir);
-    assert_eq!(files.read_file(&id, &entries[0].path, None).unwrap().content, "# WORK only\n");
+    assert_eq!(
+        files
+            .read_file(&id, &entries[0].path, None)
+            .unwrap()
+            .content,
+        "# WORK only\n"
+    );
 }
 
 #[test]

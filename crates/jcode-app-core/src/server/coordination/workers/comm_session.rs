@@ -1064,9 +1064,8 @@ pub(super) async fn handle_comm_list_models(
     provider_template: &Arc<dyn Provider>,
     send_event: impl FnOnce(ServerEvent),
 ) {
-    let template_offers = || {
-        crate::provider::model_subset::offered_routes(provider_template.model_routes())
-    };
+    let template_offers =
+        || crate::provider::model_subset::offered_routes(provider_template.model_routes());
     if req_session_id.is_empty() {
         let mut model_routes = template_offers();
         crate::model_usage::enrich_routes(&mut model_routes);

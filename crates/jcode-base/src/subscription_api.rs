@@ -596,13 +596,9 @@ pub async fn fetch_subscription_me() -> Result<SubscriptionMe> {
     let api_key = subscription_catalog::configured_api_key()
         .context("no Jcode account credential configured (run `jcode account login`)")?;
     let api_base = configured_api_base().context(subscription_catalog::CLOUD_NOT_CONFIGURED)?;
-    fetch_subscription_me_with(
-        &crate::provider::shared_http_client(),
-        &api_base,
-        &api_key,
-    )
-    .await
-    .map_err(anyhow::Error::new)
+    fetch_subscription_me_with(&crate::provider::shared_http_client(), &api_base, &api_key)
+        .await
+        .map_err(anyhow::Error::new)
 }
 
 pub async fn revoke_current_key(

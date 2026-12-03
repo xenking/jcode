@@ -320,7 +320,6 @@ mod tests {
         }
     }
 
-
     #[test]
     fn jcode_models_are_pinned_to_the_managed_transport() {
         assert_eq!(
@@ -336,5 +335,4 @@ mod tests {
             "jcode:gpt-6.1-sol"
         );
     }
-
 }

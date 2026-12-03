@@ -897,9 +897,12 @@ impl JcodeClient {
 
     /// List immediate directories on the runtime before creating a session.
     pub fn list_project_directories(&self, directory: &str) -> Result<Vec<String>> {
-        match self.request_ok(ApiRequest::ListProjectDirectories {
-            directory: directory.to_owned(),
-        })?.event {
+        match self
+            .request_ok(ApiRequest::ListProjectDirectories {
+                directory: directory.to_owned(),
+            })?
+            .event
+        {
             ApiEvent::ProjectDirectories { directories, .. } => Ok(directories),
             other => Err(unexpected("project_directories", &other)),
         }

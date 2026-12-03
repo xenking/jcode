@@ -24,7 +24,9 @@ use std::os::unix::net::UnixStream as LocalStream;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest, protocol::WebSocketConfig};
+use tokio_tungstenite::tungstenite::{
+    Message, client::IntoClientRequest, protocol::WebSocketConfig,
+};
 
 /// Largest single message accepted from the gateway. A session's whole history is one
 /// message (long sessions with big tool outputs reach tens of MB); tungstenite's default
@@ -219,7 +221,12 @@ async fn dial(
         }
     }
     let remaining = deadline.saturating_sub(started.elapsed());
-    match tokio::time::timeout(remaining, tokio_tungstenite::connect_async_with_config(request, Some(websocket_config()), false)).await {
+    match tokio::time::timeout(
+        remaining,
+        tokio_tungstenite::connect_async_with_config(request, Some(websocket_config()), false),
+    )
+    .await
+    {
         Err(_) => Err(paired_error(PairedFailure::TimedOut)),
         Ok(Ok((ws, _))) => Ok(ws),
         Ok(Err(error)) => Err(paired_error(
@@ -467,7 +474,10 @@ mod tests {
         listener.set_nonblocking(true).unwrap();
         let token = "a".repeat(64);
         let server = std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
             rt.block_on(async move {
                 let listener = tokio::net::TcpListener::from_std(listener).unwrap();
                 let (stream, _) = listener.accept().await.unwrap();
@@ -481,8 +491,15 @@ mod tests {
                 let _ = ws.next().await;
             });
         });
-        let client = crate::JcodeClient::connect_paired_harness(&format!("http://{address}"), &token, crate::ConnectOptions::default()).unwrap();
-        client.ping().expect("a 20 MiB reply must not drop the connection");
+        let client = crate::JcodeClient::connect_paired_harness(
+            &format!("http://{address}"),
+            &token,
+            crate::ConnectOptions::default(),
+        )
+        .unwrap();
+        client
+            .ping()
+            .expect("a 20 MiB reply must not drop the connection");
         drop(client);
         server.join().unwrap();
     }
@@ -494,7 +511,10 @@ mod tests {
         listener.set_nonblocking(true).unwrap();
         let token = "a".repeat(64);
         let server = std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
             rt.block_on(async move {
                 let listener = tokio::net::TcpListener::from_std(listener).unwrap();
                 let (stream, _) = listener.accept().await.unwrap();
@@ -514,11 +534,27 @@ mod tests {
                 let _ = ws.next().await;
             });
         });
-        let options = crate::ConnectOptions { request_timeout: Some(Duration::from_millis(250)), ..Default::default() };
-        let client = crate::JcodeClient::connect_paired_harness(&format!("http://{address}"), &token, options).unwrap();
-        let history = client.request(crate::ApiRequest::GetHistory { session_id: "s".into() });
-        assert!(history.is_ok(), "history must wait for a slow reply: {history:?}");
-        assert!(client.ping().is_err(), "an ordinary request keeps its short timeout");
+        let options = crate::ConnectOptions {
+            request_timeout: Some(Duration::from_millis(250)),
+            ..Default::default()
+        };
+        let client = crate::JcodeClient::connect_paired_harness(
+            &format!("http://{address}"),
+            &token,
+            options,
+        )
+        .unwrap();
+        let history = client.request(crate::ApiRequest::GetHistory {
+            session_id: "s".into(),
+        });
+        assert!(
+            history.is_ok(),
+            "history must wait for a slow reply: {history:?}"
+        );
+        assert!(
+            client.ping().is_err(),
+            "an ordinary request keeps its short timeout"
+        );
         drop(client);
         server.join().unwrap();
     }

@@ -139,7 +139,10 @@ fn a_capped_seat_without_a_stated_reset_gets_an_estimated_monthly_one() {
     let reset = chrono::DateTime::parse_from_rfc3339(wham.resets_at.as_deref().unwrap())
         .expect("rfc3339 reset");
     assert_eq!(reset.day(), 1);
-    assert!(reset > chrono::Utc::now(), "the next boundary, not a past one");
+    assert!(
+        reset > chrono::Utc::now(),
+        "the next boundary, not a past one"
+    );
 }
 
 #[test]
