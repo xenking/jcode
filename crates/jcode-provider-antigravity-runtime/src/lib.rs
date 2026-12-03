@@ -344,6 +344,10 @@ impl Provider for AntigravityProvider {
                 detail: "Official agy agent".into(),
                 usage: None,
                 cheapness: None,
+                speed_options: Vec::new(),
+                reasoning_efforts: None,
+                account: None,
+                icon: None,
             })
             .collect()
     }
