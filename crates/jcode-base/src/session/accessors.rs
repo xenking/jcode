@@ -148,6 +148,10 @@ impl Session {
     pub fn agent_profile(&self) -> Option<&str> {
         self.agent_profile.as_deref()
     }
+
+    pub fn spawn_grant(&self) -> Option<&jcode_session_types::SpawnGrant> {
+        self.spawn_grant.as_ref()
+    }
 }
 
 /// Per-session autonomy preferences.

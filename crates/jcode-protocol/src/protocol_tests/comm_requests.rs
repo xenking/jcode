@@ -446,8 +446,16 @@ fn test_comm_stop_roundtrip_with_force() -> Result<()> {
 }
 
 #[test]
-fn test_comm_spawn_roundtrip_with_optional_nonce() -> Result<()> {
+fn test_comm_spawn_grant_roundtrip_with_optional_nonce() -> Result<()> {
+    let wire_grant = serde_json::json!({
+        "modes": ["swarm"],
+        "profile": "scout",
+        "tools": [],
+        "spawn": {"depth": 1, "max_agents": 3, "profiles": ["task"], "models": ["provider:model"]},
+        "limits": {"requests": 20, "runtime_secs": 30, "cost_usd_milli": 40, "context_tokens": 50}
+    });
     let req = Request::CommSpawn {
+        grant: Some(serde_json::from_value(wire_grant.clone())?),
         id: 59,
         session_id: "sess_coord".to_string(),
         lane_id: Some("lane:1:parser".to_string()),
@@ -463,6 +471,7 @@ fn test_comm_spawn_roundtrip_with_optional_nonce() -> Result<()> {
     };
     let json = serde_json::to_string(&req)?;
     assert!(json.contains("\"type\":\"comm_spawn\""));
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&json)?["grant"], wire_grant);
     assert!(json.contains("\"lane_id\":\"lane:1:parser\""));
     assert!(json.contains("\"request_nonce\":\"planner-fresh-123\""));
     assert!(json.contains("\"spawn_mode\":\"headless\""));
@@ -484,6 +493,7 @@ fn test_comm_spawn_roundtrip_with_optional_nonce() -> Result<()> {
         speed,
         label,
         profile,
+        grant,
         ..
     } = decoded
     else {
@@ -500,6 +510,7 @@ fn test_comm_spawn_roundtrip_with_optional_nonce() -> Result<()> {
     assert_eq!(speed, Some(jcode_message_types::SpeedMode::Fast));
     assert_eq!(label.as_deref(), Some("review auth flow"));
     assert_eq!(profile.as_deref(), Some("scout"));
+    assert_eq!(serde_json::to_value(grant)?, wire_grant);
     Ok(())
 }
 

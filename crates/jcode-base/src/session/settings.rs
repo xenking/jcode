@@ -96,6 +96,7 @@ pub struct SwarmWorkerSetup {
     pub speed_selection: Option<StoredSpeedSelection>,
     /// A worker never keeps a root default profile, only its spawn profile.
     pub profile: Option<String>,
+    pub grant: Option<jcode_session_types::SpawnGrant>,
 }
 
 /// When an imported session happened, as its source recorded it.
@@ -256,6 +257,7 @@ impl Session {
         self.worker_speed = Some(setup.speed);
         self.is_swarm_worker = true;
         self.agent_profile = setup.profile;
+        self.spawn_grant = setup.grant;
     }
 
     /// Adopt `profile` (a trimmed, non-empty name) and say whether it differs

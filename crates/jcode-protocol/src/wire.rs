@@ -1149,7 +1149,7 @@ pub enum Request {
         reason: Option<String>,
     },
 
-    /// Spawn a new agent session (coordinator only)
+    /// Spawn a new agent session under the requester's grant
     #[serde(rename = "comm_spawn")]
     CommSpawn {
         id: u64,
@@ -1187,6 +1187,8 @@ pub enum Request {
         /// Unset uses the lane's `lane_profile`, then no profile.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         profile: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grant: Option<Box<jcode_session_types::SpawnGrant>>,
     },
 
     /// List models/routes available for spawning swarm agents

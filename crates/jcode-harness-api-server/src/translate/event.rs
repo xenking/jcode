@@ -1820,6 +1820,13 @@ impl BridgeState {
                                 .as_str()
                                 .map(str::to_owned),
                             agent_label: member["task_label"].as_str().map(str::to_owned),
+                            spawn_grant: serde_json::from_value(
+                                member["runtime"]["spawn_grant"].clone(),
+                            )
+                            .unwrap_or_else(|error| {
+                                eprintln!("invalid swarm spawn grant: {error}");
+                                None
+                            }),
                             model: member["runtime"]["model"].as_str().map(str::to_owned),
                             provider: member["runtime"]["provider"].as_str().map(str::to_owned),
                             effort: member["runtime"]["effort"].as_str().map(str::to_owned),

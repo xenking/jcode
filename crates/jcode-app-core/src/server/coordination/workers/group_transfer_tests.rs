@@ -56,6 +56,7 @@ fn agents() -> SessionAgents {
 }
 fn member(id: &str, swarm: &str) -> PersistedSwarmMember {
     PersistedSwarmMember {
+        spawn_grant: None,
         record: SwarmMemberRecord {
             session_id: id.into(),
             working_dir: None,

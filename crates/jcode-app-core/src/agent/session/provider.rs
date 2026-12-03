@@ -258,10 +258,7 @@ impl Agent {
         &mut self,
         provider_key: Option<String>,
         route_api_method: Option<String>,
-        approval: Option<crate::session::WorkerModelApproval>,
-        speed: jcode_message_types::WorkerSpeedStatus,
-        speed_selection: Option<crate::session::StoredSpeedSelection>,
-        profile: Option<String>,
+        setup: crate::session::SwarmWorkerSetup,
     ) -> Result<()> {
         if provider_key.is_some() {
             self.session.apply_route(crate::session::Route {
@@ -279,15 +276,8 @@ impl Agent {
         });
         // The fresh-session constructor clears any inherited provider speed.
         // Reinstall only the selection granted for this new worker.
-        self.session
-            .enlist_swarm_worker(crate::session::SwarmWorkerSetup {
-                approval,
-                speed,
-                speed_selection,
-                profile: self.session.agent_profile().map(str::to_owned),
-            });
-        // A worker never keeps a root default; it gets only its spawn profile.
-        self.set_agent_profile(profile)?;
+        self.session.enlist_swarm_worker(setup);
+        self.refresh_profile_tool_policy();
         if let Some(choice) = &self.session.speed_state().selection {
             self.ensure_worker_speed_allowed(choice.mode)?;
             Self::apply_speed_to_provider(self.provider.as_ref(), choice.mode)?;

@@ -113,6 +113,7 @@ pub(super) async fn broadcast_swarm_status_now(
                         todo_progress: m.todo_progress,
                         todo_items: m.todo_items.clone(),
                         runtime: crate::protocol::SwarmMemberRuntime {
+                            spawn_grant: m.runtime.spawn_grant.clone(),
                             snapshot_at_unix_ms: Some(snapshot_at_unix_ms),
                             live_status: super::live_status::snapshot(&m.session_id),
                             wait_reason: wait.as_ref().map(|(reason, _)| reason.clone()).or_else(

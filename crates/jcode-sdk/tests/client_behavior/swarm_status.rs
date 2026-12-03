@@ -10,6 +10,7 @@ fn scoped_sdk_stream_preserves_ready_then_running_within_100_ms() {
                         session_id: "lead".into(),
                         updated_at_unix_ms,
                         members: vec![jcode_sdk::SwarmMemberInfo {
+                            spawn_grant: None,
                             model: None,
                             provider: None,
                             effort: None,

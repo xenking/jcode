@@ -1077,6 +1077,9 @@ pub struct SwarmMemberInfo {
     pub parent_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_label: Option<String>,
+    /// Effective authority of a spawned session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn_grant: Option<jcode_session_types::SpawnGrant>,
     /// The live route, when the daemon supplied a model in this snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
