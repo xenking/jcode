@@ -29,6 +29,7 @@ pub(super) fn ensure_mcp_action_allowed(session_id: &str, surface: &str) -> Resu
 pub(super) struct SessionToolPolicy {
     pub(super) allowed_tools: Option<HashSet<String>>,
     pub(super) disabled_tools: HashSet<String>,
+    pub(super) grant_locked: bool,
     owner: Option<u64>,
 }
 
@@ -61,10 +62,20 @@ impl Drop for SessionToolPolicyRegistration {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn register_session_tool_policy(
     session_id: &str,
     allowed_tools: Option<HashSet<String>>,
     disabled_tools: HashSet<String>,
+) -> SessionToolPolicyRegistration {
+    register_granted_tool_policy(session_id, allowed_tools, disabled_tools, false)
+}
+
+pub(crate) fn register_granted_tool_policy(
+    session_id: &str,
+    allowed_tools: Option<HashSet<String>>,
+    disabled_tools: HashSet<String>,
+    grant_locked: bool,
 ) -> SessionToolPolicyRegistration {
     let owner = NEXT_SESSION_TOOL_POLICY_OWNER.fetch_add(1, Ordering::Relaxed);
     let mut policies = SESSION_TOOL_POLICIES
@@ -75,6 +86,7 @@ pub(crate) fn register_session_tool_policy(
         SessionToolPolicy {
             allowed_tools,
             disabled_tools,
+            grant_locked,
             owner: Some(owner),
         },
     );
@@ -98,6 +110,7 @@ pub(crate) fn set_session_tool_policy(
         SessionToolPolicy {
             allowed_tools,
             disabled_tools,
+            grant_locked: false,
             owner: None,
         },
     );
@@ -132,15 +145,37 @@ pub(super) fn session_tool_policy(session_id: &str) -> Option<SessionToolPolicy>
     if let Some(config) = sdk::config(session_id) {
         let policy = policy.get_or_insert_with(SessionToolPolicy::default);
         if let Some(enabled) = config.enabled {
-            policy.allowed_tools = Some(enabled.into_iter().collect());
-            policy.disabled_tools.clear();
+            let sdk_allowed = enabled
+                .into_iter()
+                .chain(config.custom.iter().map(|tool| tool.name.clone()))
+                .collect();
+            if policy.grant_locked {
+                policy.allowed_tools = super::intersect_tool_allowlists(
+                    policy.allowed_tools.as_ref(),
+                    Some(&sdk_allowed),
+                );
+            } else {
+                policy.allowed_tools = Some(sdk_allowed);
+                policy.disabled_tools.clear();
+            }
         }
         policy.disabled_tools.extend(config.disabled);
-        if let Some(allowed) = policy.allowed_tools.as_mut() {
+        if !policy.grant_locked
+            && let Some(allowed) = policy.allowed_tools.as_mut()
+        {
             allowed.extend(config.custom.into_iter().map(|t| t.name));
         }
     }
     policy
+}
+
+pub(crate) fn session_delegable_tool_selection(
+    session_id: &str,
+) -> Option<crate::config::ToolSelection> {
+    session_tool_policy(session_id).map(|policy| crate::config::ToolSelection {
+        allowed_tools: policy.allowed_tools,
+        disabled_tools: policy.disabled_tools,
+    })
 }
 
 /// Whether the session policy (config, SDK and agent profile) lets this
@@ -196,7 +231,7 @@ pub(crate) fn session_mcp_alias_is_allowed(
     let allowed = policy.allowed_tools.as_ref().is_none_or(|allowed| {
         tool_name_is_allowed(allowed, alias)
             || tool_name_is_allowed(allowed, legacy_name)
-            || allowed.contains(fixed_surface)
+            || (!policy.grant_locked && allowed.contains(fixed_surface))
     });
     allowed
         && !tool_name_is_disabled(&policy.disabled_tools, alias)

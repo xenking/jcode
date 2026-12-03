@@ -451,6 +451,7 @@ fn test_comm_spawn_grant_roundtrip_with_optional_nonce() -> Result<()> {
         "modes": ["swarm"],
         "profile": "scout",
         "tools": [],
+        "exclude_tools": ["bash"],
         "spawn": {"depth": 1, "max_agents": 3, "profiles": ["task"], "models": ["provider:model"]},
         "limits": {"requests": 20, "runtime_secs": 30, "cost_usd_milli": 40, "context_tokens": 50}
     });
@@ -471,7 +472,10 @@ fn test_comm_spawn_grant_roundtrip_with_optional_nonce() -> Result<()> {
     };
     let json = serde_json::to_string(&req)?;
     assert!(json.contains("\"type\":\"comm_spawn\""));
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&json)?["grant"], wire_grant);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&json)?["grant"],
+        wire_grant
+    );
     assert!(json.contains("\"lane_id\":\"lane:1:parser\""));
     assert!(json.contains("\"request_nonce\":\"planner-fresh-123\""));
     assert!(json.contains("\"spawn_mode\":\"headless\""));
@@ -683,8 +687,14 @@ fn test_ask_user_request_and_response_roundtrip() -> Result<()> {
         question: "Which DB?".to_string(),
         header: Some("DB".to_string()),
         options: vec![
-            AskOption { label: "Postgres (Recommended)".to_string(), description: Some("default".to_string()) },
-            AskOption { label: "SQLite".to_string(), description: None },
+            AskOption {
+                label: "Postgres (Recommended)".to_string(),
+                description: Some("default".to_string()),
+            },
+            AskOption {
+                label: "SQLite".to_string(),
+                description: None,
+            },
         ],
         multi_select: true,
         allow_other: true,
@@ -705,7 +715,13 @@ fn test_ask_user_request_and_response_roundtrip() -> Result<()> {
     let old: ServerEvent = serde_json::from_str(
         r#"{"type":"ask_user_request","request_id":"ask-0","questions":[],"tool_call_id":"c"}"#,
     )?;
-    assert!(matches!(old, ServerEvent::AskUserRequest { kind: AskKind::Question, .. }));
+    assert!(matches!(
+        old,
+        ServerEvent::AskUserRequest {
+            kind: AskKind::Question,
+            ..
+        }
+    ));
     let decoded: ServerEvent = serde_json::from_str(json.trim())?;
     let ServerEvent::AskUserRequest { request_id, questions: q, kind, revision, body: rendered, .. } = decoded else {
         return Err(anyhow!("expected AskUserRequest"));
@@ -723,10 +739,16 @@ fn test_ask_user_request_and_response_roundtrip() -> Result<()> {
             other: Some("libsql".to_string()),
             comments: Default::default(),
             other_images: vec![("image/png".into(), "YWJj".into())],
-            comment_images: [("SQLite".into(), vec![("image/jpeg".into(), "ZGVm".into())])].into_iter().collect(),
+            comment_images: [("SQLite".into(), vec![("image/jpeg".into(), "ZGVm".into())])]
+                .into_iter()
+                .collect(),
         }]),
     };
-    let req = Request::AskUserResponse { id: 7, request_id: "ask-1".to_string(), response: response.clone() };
+    let req = Request::AskUserResponse {
+        id: 7,
+        request_id: "ask-1".to_string(),
+        response: response.clone(),
+    };
     let json = serde_json::to_string(&req)?;
     assert!(json.contains("\"type\":\"ask_user_response\""));
     assert!(json.contains("\"other_images\":[[\"image/png\",\"YWJj\"]]"));
@@ -741,15 +763,23 @@ fn test_ask_user_request_and_response_roundtrip() -> Result<()> {
         AskRecord::new(questions.clone(), r.clone()).model_text(),
         "User answers:\n1. Which DB? -> SQLite; Other: libsql\n"
     );
-    let legacy: Request = parse_request_json(r#"{"type":"ask_user_response","id":9,"request_id":"ask-1","response":{"answers":[{"selected":["SQLite"]}]}}"#)?;
-    let Request::AskUserResponse { response: legacy_response, .. } = &legacy else {
+    let legacy: Request = parse_request_json(
+        r#"{"type":"ask_user_response","id":9,"request_id":"ask-1","response":{"answers":[{"selected":["SQLite"]}]}}"#,
+    )?;
+    let Request::AskUserResponse {
+        response: legacy_response,
+        ..
+    } = &legacy
+    else {
         return Err(anyhow!("expected legacy AskUserResponse"));
     };
     let answer = &legacy_response.answers.as_ref().unwrap()[0];
     assert!(answer.other_images.is_empty() && answer.comment_images.is_empty());
     let encoded_legacy = serde_json::to_string(&legacy)?;
     assert!(!encoded_legacy.contains("other_images") && !encoded_legacy.contains("comment_images"));
-    let declined: Request = parse_request_json(r#"{"type":"ask_user_response","id":8,"request_id":"ask-1","response":{}}"#)?;
+    let declined: Request = parse_request_json(
+        r#"{"type":"ask_user_response","id":8,"request_id":"ask-1","response":{}}"#,
+    )?;
     let Request::AskUserResponse { response, .. } = declined else {
         return Err(anyhow!("expected AskUserResponse"));
     };

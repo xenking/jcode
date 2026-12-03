@@ -277,6 +277,8 @@ impl Agent {
         // The fresh-session constructor clears any inherited provider speed.
         // Reinstall only the selection granted for this new worker.
         self.session.enlist_swarm_worker(setup);
+        self.session.pin_granted_modes()?;
+        self.restore_pinned_skill();
         self.refresh_profile_tool_policy();
         if let Some(choice) = &self.session.speed_state().selection {
             self.ensure_worker_speed_allowed(choice.mode)?;

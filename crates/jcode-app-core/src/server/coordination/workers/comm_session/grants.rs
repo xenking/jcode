@@ -1,4 +1,4 @@
-use super::{HashMap, RwLock, Session, SwarmMember};
+use super::{HashMap, RwLock, Session, SwarmMember, granted_tools};
 use crate::config::AgentsConfig;
 use crate::server::{member_consumes_swarm_capacity, swarm_ancestry::swarm_ancestors};
 use anyhow::{Result, anyhow, ensure};
@@ -39,6 +39,7 @@ pub(super) async fn admit(
     config: &AgentsConfig,
     request: Option<SpawnGrant>,
     profile: Option<String>,
+    cwd: Option<&std::path::Path>,
     prepared: &crate::server::premium_spawn::PreparedSwarmWorker,
 ) -> Result<Option<SpawnGrant>> {
     let (parent, ancestry_depth, committed, agents_at_level) = {
@@ -99,6 +100,12 @@ pub(super) async fn admit(
     }
     let mut request = request.unwrap_or_default();
     request.profile = profile;
+    request.modes = crate::session::resolve_spawn_modes(&request.modes, cwd)?;
+    if let Some(tools) = request.tools.as_mut() {
+        granted_tools::normalize_selectors(tools);
+    }
+    granted_tools::normalize_selectors(&mut request.exclude_tools);
+    let selection = granted_tools::spawner_tool_selection(session_id);
     if let Some(profiles) = level
         .profiles
         .as_ref()
@@ -115,7 +122,7 @@ pub(super) async fn admit(
             .as_ref()
             .map_or_else(SpawnLimits::default, |grant| grant.limits),
     )?;
-    let effective = SpawnAuthority {
+    let mut effective = SpawnAuthority {
         rights,
         remaining_depth: MAX_SWARM_DEPTH.saturating_sub(parent_depth),
         remaining_slots: rights.map_or(0, |rights| {
@@ -124,8 +131,9 @@ pub(super) async fn admit(
         limits,
     }
     .narrow(request, |tool| {
-        crate::tool::session_allows_tool(session_id, tool)
+        crate::tool::can_delegate_tool(&selection, tool)
     })?;
+    granted_tools::freeze_selection(&mut effective, selection);
     let route = prepared
         .provider_key
         .as_deref()

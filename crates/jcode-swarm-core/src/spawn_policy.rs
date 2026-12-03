@@ -92,9 +92,10 @@ impl SpawnAuthority<'_> {
                 return Err(GrantError::Tool(tool.clone()));
             }
         }
-        if let Some(profile) = &requested.profile {
-            if !parent.profiles.is_empty() && !parent.profiles.contains(profile) {
-                return Err(GrantError::Profile(profile.clone()));
+        if !parent.profiles.is_empty() {
+            let profile = requested.profile.as_deref().unwrap_or("(default)");
+            if !parent.profiles.iter().any(|allowed| allowed == profile) {
+                return Err(GrantError::Profile(profile.to_owned()));
             }
         }
         if let Some(spawn) = &mut requested.spawn {
@@ -256,8 +257,16 @@ mod tests {
             },
             ..authority(&parent)
         };
+        let with_profile = || SpawnGrant {
+            profile: Some("task".into()),
+            ..delegation(1, 2)
+        };
+        assert_eq!(
+            policy.narrow(delegation(1, 2), |_| true),
+            Err(GrantError::Profile("(default)".into()))
+        );
         let effective = policy
-            .narrow(delegation(1, 2), |_| true)
+            .narrow(with_profile(), |_| true)
             .expect("valid grant");
         let child = effective.spawn.expect("child can spawn");
         assert_eq!(child.profiles, parent.profiles);
@@ -269,7 +278,7 @@ mod tests {
                 requests: Some(41),
                 ..SpawnLimits::default()
             },
-            ..SpawnGrant::default()
+            ..with_profile()
         };
         assert_eq!(
             policy.narrow(wider, |_| true),
