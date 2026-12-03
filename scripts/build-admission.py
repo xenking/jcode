@@ -2,12 +2,16 @@
 """Reserve shared filesystem headroom before a managed local build writes."""
 
 import argparse
+from contextlib import ExitStack
 import errno
 import fcntl
+import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import plistlib
+import re
 import shutil
 import stat
 import subprocess
@@ -28,6 +32,7 @@ DEFAULT_POLICY = {
 BUILD_ACTIONS = {"build", "b", "check", "c", "clippy", "test", "t", "bench", "run", "r",
                  "doc", "rustc", "rustdoc", "fix", "zigbuild"}
 LEASE_FD = "JCODE_BUILD_LEASE_FD"
+SLOT_IDLE_SECONDS = 30 * 60
 
 
 class Blocked(Exception):
@@ -37,40 +42,133 @@ class Blocked(Exception):
 class Short(Blocked):
     """Free space is below the request. Reclaiming build litter may fix it."""
 
-    def __init__(self, message, free, needed):
+    def __init__(self, message, free, needed, paths):
         super().__init__(message)
         self.free, self.needed = free, needed
+        self.paths = paths
 
 
-def reclaim(short):
-    """Ask the host's build-litter collector for space once, outside the gate.
+def gib(size):
+    return f"{size / GIB:.2f} GiB"
 
-    `JCODE_BUILD_RECLAIM` names the command (empty disables). Without it the
-    user-level `rust-disk-gc --guard <free GiB>` runs when installed. The
-    collector only removes regenerable, lock-free build state.
-    """
+
+def available(paths):
+    return min(info.f_bavail * info.f_frsize for info in map(os.statvfs, set(paths)))
+
+
+def external_reclaim(configured, short):
+    env = {**os.environ, "JCODE_BUILD_FREE_GIB": str(short.free // GIB),
+           "JCODE_BUILD_NEEDED_GIB": str(-(-short.needed // GIB))}
+    try:
+        result = subprocess.run([configured], env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                timeout=int(os.environ.get("JCODE_BUILD_RECLAIM_TIMEOUT", "900")),
+                                check=False)
+        return f"custom collector exit {result.returncode}"
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        return f"custom collector failed: {error}"
+
+
+def slot_inventory(slot, cutoff, locks):
+    root = slot.lstat()
+    if not stat.S_ISDIR(root.st_mode):
+        raise Blocked("not a slot directory")
+    stack = [slot]
+    size = 0
+    while stack:
+        path = stack.pop()
+        info = path.lstat()
+        if info.st_dev != root.st_dev or max(info.st_mtime, info.st_ctime) >= cutoff:
+            raise Blocked("recent write or nested filesystem")
+        size += info.st_blocks * 512
+        if stat.S_ISDIR(info.st_mode):
+            stack.extend(path.iterdir())
+        elif path.name in {".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"}:
+            lock = locks.enter_context(os.fdopen(file_fd(path, os.O_RDWR), "rb"))
+            if not flock_now(lock.fileno()):
+                raise Blocked("live Cargo lock")
+    return size
+
+
+def open_by_other_process(slot):
+    result = subprocess.run(["lsof", "-nP", "-Fp", "+D", str(slot), str(slot.with_suffix(".lock"))],
+                            stdin=subprocess.DEVNULL, capture_output=True, timeout=10, check=False)
+    if result.returncode not in (0, 1) or result.stderr:
+        raise Blocked("could not verify open files")
+    return any(line.startswith(b"p") and line[1:] != str(os.getpid()).encode()
+               for line in result.stdout.splitlines())
+
+
+def reclaim_slot(slot, cutoff, dry_run):
+    def sidecar(suffix):
+        return slot.with_suffix(suffix)
+
+    with ExitStack() as locks:
+        lock = locks.enter_context(os.fdopen(file_fd(sidecar(".lock"), os.O_RDWR), "rb"))
+        if not flock_now(lock.fileno()):
+            raise Blocked("live justrust lock")
+        with os.fdopen(file_fd(sidecar(".json"), os.O_RDONLY), "rb") as meta:
+            record = json.load(meta)
+            last = record["last_used"]
+            if (not isinstance(record["owner"], str) or not math.isfinite(last) or last <= 0
+                    or max(last, os.fstat(meta.fileno()).st_mtime,
+                           os.fstat(meta.fileno()).st_ctime) >= cutoff):
+                raise Blocked("recent or unrecognized slot metadata")
+        size = slot_inventory(slot, cutoff, locks)
+        if open_by_other_process(slot):
+            raise Blocked("files held by a live process")
+        if not dry_run:
+            if not shutil.rmtree.avoids_symlink_attacks:
+                raise Blocked("safe recursive removal is unavailable")
+            shutil.rmtree(slot)
+            for suffix in (".json", ".req", ".run"):
+                sidecar(suffix).unlink(missing_ok=True)
+        return size
+
+
+def reclaim(short, targets, free_space, now, dry_run):
     configured = os.environ.get("JCODE_BUILD_RECLAIM")
     if configured == "":
-        return False
-    free_gib = short.free // GIB
+        return ["disabled"]
     if configured:
-        argv = [configured]
-    else:
-        default = Path.home() / ".local/bin/rust-disk-gc"
-        if not os.access(default, os.X_OK):
-            return False
-        argv = [str(default), "--guard", str(free_gib)]
-    env = {**os.environ, "JCODE_BUILD_FREE_GIB": str(free_gib),
-           "JCODE_BUILD_NEEDED_GIB": str(-(-short.needed // GIB))}
-    print(f"build admission: {free_gib} GiB free, {-(-short.needed // GIB)} GiB needed; "
-          f"reclaiming build litter with {argv[0]}", file=sys.stderr)
+        return ["custom collector not run in dry-run" if dry_run else external_reclaim(configured, short)]
+    notes = []
+    cutoff = now() - SLOT_IDLE_SECONDS
+    for target in map(Path, sorted(set(short.paths) & {str(Path(path).resolve()) for path in targets})):
+        root = target / "justrust-slots"
+        if not root.is_dir() or root.is_symlink() or root.stat().st_dev != target.stat().st_dev:
+            continue
+        for slot in sorted(root.iterdir()):
+            if not re.fullmatch(r"0|[1-9][0-9]*", slot.name):
+                continue
+            try:
+                size = reclaim_slot(slot, cutoff, dry_run)
+            except (Blocked, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+                notes.append(f"kept {slot} ({error})")
+                continue
+            action = "would remove" if dry_run else "removed"
+            notes.append(f"{action} {slot} (~{gib(size)} allocated, before reflinks)")
+            if not dry_run and free_space(short.paths.values()) >= short.needed:
+                return notes
+    return notes or ["no stale managed slots on the short filesystem"]
+
+
+def usage(paths):
+    roots = [path for path in paths if path.is_dir()]
+    candidates = []
+    for path in roots:
+        children = [path / name for name in ("debug", "release", "selfdev", "justrust-slots")]
+        candidates.extend([child for child in children if child.is_dir() and not child.is_symlink()] or [path])
+    if not candidates:
+        return "no existing build output at " + (", ".join(map(str, paths)) or "the requested paths")
     try:
-        subprocess.run(argv, env=env, stdin=subprocess.DEVNULL, stdout=sys.stderr,
-                       timeout=int(os.environ.get("JCODE_BUILD_RECLAIM_TIMEOUT", "900")), check=False)
-    except (OSError, subprocess.SubprocessError) as error:
-        print(f"build admission: reclaim failed: {error}", file=sys.stderr)
-        return False
-    return True
+        result = subprocess.run(["/usr/bin/du", "-skx", *map(str, candidates)], check=True,
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
+        sizes = [(int(kb) * 1024, path) for kb, path in
+                 (line.split("\t", 1) for line in result.stdout.splitlines())]
+        return ", ".join(f"{path} {gib(size)}" for size, path in sorted(sizes, reverse=True))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return "size probe unavailable for " + ", ".join(map(str, candidates))
 
 
 def bounded_output(argv, env=None):
@@ -92,17 +190,33 @@ def existing(path):
             path = path.parent
 
 
-def pool_key(path, devices):
+def pool_key(path, devices, state, mount_session, dry_run):
     device = path.stat().st_dev
     if device not in devices:
         key = f"device:{device}"
-        if sys.platform == "darwin":
+        if mount_session:
+            cache = state / f"pool-{device}.json"
+            try:
+                saved_session, saved_key = json.loads(cache.read_text())
+                if saved_session == mount_session and re.fullmatch(r"apfs:disk\d+|device:\d+", saved_key):
+                    devices[device] = saved_key
+                    return saved_key
+            except (OSError, TypeError, ValueError):
+                pass
             source = bounded_output(["/bin/df", "-P", str(path)]).splitlines()[1].split()[0]
             if source.startswith(b"/dev/disk"):
                 info = plistlib.loads(bounded_output(["/usr/sbin/diskutil", "info", "-plist",
                                                       os.fsdecode(source)]))
-                if info["FilesystemType"] == "apfs":
+                if info.get("FilesystemType") == "apfs":
                     key = "apfs:" + info["APFSContainerReference"]
+            if not dry_run:
+                tmp = state / f".pool-{uuid.uuid4()}.tmp"
+                try:
+                    with os.fdopen(file_fd(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL), "w") as fh:
+                        json.dump([mount_session, key], fh)
+                    tmp.replace(cache)
+                finally:
+                    tmp.unlink(missing_ok=True)
         devices[device] = key
     return devices[device]
 
@@ -157,25 +271,39 @@ def read_policy(state):
     try:
         overrides = json.loads((state / "policy.json").read_text())
     except FileNotFoundError:
-        return DEFAULT_POLICY
+        overrides = {}
     if not isinstance(overrides, dict) or any(
         key not in DEFAULT_POLICY or type(value) is not int or not 0 <= value < 2**63
         for key, value in overrides.items()
     ):
         raise Blocked(f"invalid byte thresholds in {state / 'policy.json'}")
-    return {**DEFAULT_POLICY, **overrides}
+    policy = {**DEFAULT_POLICY, **overrides}
+    if value := os.environ.get("JCODE_BUILD_MIN_FREE_GIB"):
+        minimum = int(value) * GIB
+        if not 0 <= minimum < 2**63:
+            raise Blocked("invalid JCODE_BUILD_MIN_FREE_GIB")
+        policy["floor"] = max(policy["floor"], minimum)
+        policy["aux_floor"] = max(policy["aux_floor"], minimum)
+    return policy
 
 
-def demands(paths, auxiliary, policy, kind, units):
+def demands(paths, auxiliary, policy, kind, units, state, dry_run):
     devices = {}
     result = {}
+    mount_session = None
+    if sys.platform == "darwin":
+        # Refresh diskutil's container answer when this boot's mounts change.
+        boot = bounded_output(["/usr/sbin/sysctl", "-n", "kern.boottime"])
+        stable_boot = boot.split(b"}", 1)[0]
+        mounts = bounded_output(["/sbin/mount"])
+        mount_session = hashlib.sha256(stable_boot + mounts).hexdigest()
     for candidates, amount, floor in (
         (paths, policy[kind] * units, policy["floor"]),
         (auxiliary, policy["aux"], policy["aux_floor"]),
     ):
         for path in candidates:
             ancestor = existing(path)
-            pool = pool_key(ancestor, devices)
+            pool = pool_key(ancestor, devices, state, mount_session, dry_run)
             demand = result.setdefault(pool, {"amount": 0, "floor": 0, "paths": {}})
             demand["amount"] = max(demand["amount"], amount)
             demand["floor"] = max(demand["floor"], floor)
@@ -227,11 +355,14 @@ def inherited(state, requested):
                           f"floor={demand['floor']})")
 
 
-def reserve(state, requested, owner):
+def prepare_state(state):
     state.mkdir(mode=0o700, parents=True, exist_ok=True)
     status = state.lstat()
     if not stat.S_ISDIR(status.st_mode) or status.st_uid != os.getuid() or status.st_mode & 0o077:
         raise Blocked(f"admission directory must be owned by this user and private: {state}")
+
+
+def reserve(state, requested, owner, free_space=available, dry_run=False):
     gate = state / "lock"
     with os.fdopen(file_fd(gate, os.O_RDWR | os.O_CREAT), "rb") as lock:
         deadline = time.monotonic() + 2
@@ -243,22 +374,27 @@ def reserve(state, requested, owner):
         for path in state.glob("lease-*.json"):
             with os.fdopen(file_fd(path, os.O_RDONLY), "rb") as candidate:
                 if flock_now(candidate.fileno()):
-                    path.unlink()
+                    if not dry_run:
+                        path.unlink()
                 else:
                     active.append(lease_from(candidate.fileno()))
+        budgets = []
         for pool, demand in requested.items():
-            stats = [os.statvfs(path) for path in set(demand["paths"].values())]
-            free = min(info.f_bavail * info.f_frsize for info in stats)
+            free = free_space(demand["paths"].values())
             competitors = [lease for lease in active if pool in lease["claims"]]
             reserved = sum(lease["claims"][pool]["amount"] for lease in competitors)
             floor = max([demand["floor"], *(lease["claims"][pool]["floor"] for lease in competitors)])
             amount = demand["amount"]
-            if free < floor + reserved + amount:
-                owners = ", ".join(f"{x['owner']} (lease pid {x['pid']}, {x['claims'][pool]['amount']} B)"
+            needed = floor + reserved + amount
+            budgets.append(f"{pool}: {gib(free)} free, {gib(needed)} needed")
+            if free < needed:
+                owners = ", ".join(f"{x['owner']} (pid {x['pid']}, {gib(x['claims'][pool]['amount'])})"
                                    for x in competitors) or "none"
-                raise Short(f"paths={list(demand['paths'])} pool={pool} free={free} B "
-                            f"floor={floor} B request={amount} B reserved={reserved} B "
-                            f"active owners: {owners}", free, floor + reserved + amount)
+                raise Short(f"{pool}: {gib(free)} free, {gib(needed)} needed "
+                            f"(floor={gib(floor)}, build={gib(amount)}, reserved={gib(reserved)}). "
+                            f"Active leases: {owners}.", free, needed, demand["paths"])
+        if dry_run:
+            return budgets
         lease_id = str(uuid.uuid4())
         path = state / f"lease-{lease_id}.json"
         fd = file_fd(path, os.O_RDWR | os.O_CREAT | os.O_EXCL)
@@ -289,21 +425,26 @@ def cargo_proxy(cargo):
                                 (justrust is not None and os.path.samefile(path, justrust)))
 
 
-def main():
+def main(argv=None, free_space=available, now=time.time):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--owner", required=True)
     parser.add_argument("--kind", choices=("checkout", "dev", "release", "desktop"), default="dev")
     parser.add_argument("--units", type=int, default=1)
     parser.add_argument("--path", action="append", default=[])
+    parser.add_argument("--aux-path", action="append", default=[])
     parser.add_argument("--workspace", action="append", default=[])
     parser.add_argument("--cargo", action="store_true", help="resolve storage from the Cargo command")
     parser.add_argument("--check-inherited", action="store_true")
+    parser.add_argument("--dry-run", action="store_true", help="show the disk budget and eligible slots, then stop")
     parser.add_argument("command", nargs=argparse.REMAINDER)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
-    if not command and not args.check_inherited:
+    if not command and not (args.check_inherited or args.dry_run and not args.cargo):
         parser.error("a command is required")
+    if args.check_inherited and args.dry_run:
+        parser.error("--check-inherited and --dry-run cannot be combined")
     policy = DEFAULT_POLICY
+    reclaimed = []
     try:
         if args.cargo:
             cargo_args = command[1:]
@@ -311,11 +452,14 @@ def main():
             if cargo_action(cargo_args) not in BUILD_ACTIONS or any(
                 word in ("-h", "--help", "-V", "--version") for word in action_args
             ):
+                if args.dry_run:
+                    print("build admission dry-run: this Cargo command does not build")
+                    return 0
                 execute(command)
             proxy_local = (os.environ.get("JUSTRUST_REMOTE") == "off" or
                            os.environ.get("JUSTRUST_CARGO_ROUTE") in ("0", "off", "false", "no"))
-            if cargo_proxy(command[0]) and not proxy_local:
-                # The proxy owns its hosted/default router. It has no supported pre-seeding hook.
+            if cargo_proxy(command[0]) and not proxy_local and not args.dry_run:
+                # The proxy admits its local path after routing, before it seeds slots.
                 execute(command)
             if args.kind == "dev" and any(word in ("-r", "--release", "--profile=release", "release",
                                                     "--profile=release-lto", "release-lto")
@@ -326,34 +470,50 @@ def main():
             args.path.extend(cargo_storage("cargo", ["--manifest-path", manifest]))
         home = Path.home()
         state = home / ".local/state/jcode/build-admission"
+        prepare_state(state)
         policy = read_policy(state)
         if not args.path or not 1 <= args.units <= 8:
             raise Blocked("expected resolved build paths and 1–8 build units")
-        auxiliary = []
+        auxiliary = args.aux_path[:]
         if args.kind != "checkout":
             auxiliary.extend((os.environ.get("TMPDIR") or "/tmp",
                               os.environ.get("CARGO_HOME") or home / ".cargo",
                               os.environ.get("RUSTUP_HOME") or home / ".rustup"))
             auxiliary.extend(os.environ[key] for key in ("SCCACHE_DIR", "XDG_CACHE_HOME")
                              if os.environ.get(key))
-        requested = demands(args.path, auxiliary, policy, args.kind, args.units)
-        if LEASE_FD in os.environ:
+        requested = demands(args.path, auxiliary, policy, args.kind, args.units, state, args.dry_run)
+        if LEASE_FD in os.environ and not args.dry_run:
             inherited(state, requested)
         elif args.check_inherited:
             raise Blocked("no inherited build lease")
         else:
             try:
-                reserve(state, requested, args.owner)
+                budgets = reserve(state, requested, args.owner, free_space, args.dry_run)
             except Short as short:
                 # Reclaim runs without the admission gate held: it can take
                 # minutes, and competing reservations must stay responsive.
-                if not reclaim(short):
+                reclaimed = reclaim(short, args.path, free_space, now, args.dry_run)
+                if args.dry_run:
                     raise
-                policy = read_policy(state)
-                requested = demands(args.path, auxiliary, policy, args.kind, args.units)
-                reserve(state, requested, args.owner)
-        if not args.check_inherited:
+                new_policy = read_policy(state)
+                if new_policy != policy:
+                    policy = new_policy
+                    requested = demands(args.path, auxiliary, policy, args.kind, args.units, state, False)
+                reserve(state, requested, args.owner, free_space)
+                if any(note.startswith("removed ") for note in reclaimed):
+                    print(f"build admission: {'; '.join(reclaimed)}", file=sys.stderr)
+        if args.dry_run:
+            print(f"build admission dry-run: {'; '.join(budgets)}. No reclaim needed.")
+        elif not args.check_inherited:
             execute(command)
+    except Short as error:
+        build_usage = usage(sorted({Path(path).resolve() for path in args.path}
+                                   & set(map(Path, error.paths))))
+        label = "dry-run (would block)" if args.dry_run else "blocked"
+        print(f"build admission {label}: {args.owner}: {error} Build output: {build_usage}. "
+              f"Reclaim: {'; '.join(reclaimed)}. Free space on this filesystem or wait for an active build, then retry.",
+              file=sys.stderr)
+        return 75
     except (Blocked, OSError, ValueError, KeyError, IndexError, StopIteration, AttributeError, TypeError,
             RuntimeError, subprocess.SubprocessError, plistlib.InvalidFileException) as error:
         print(f"build admission blocked: owner={args.owner} cwd={Path.cwd()} "
