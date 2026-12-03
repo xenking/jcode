@@ -396,6 +396,11 @@ impl DiagramPane {
         self.dragging
     }
 
+    #[cfg(test)]
+    pub(in crate::tui::app) fn hide(&mut self) {
+        self.mode = DiagramDisplayMode::None;
+    }
+
     /// Start a benchmark override and retain the state needed to undo it.
     pub(super) fn begin_benchmark(&mut self, mode: DiagramDisplayMode) -> DiagramSnapshot {
         let snapshot = self.snapshot();

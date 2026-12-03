@@ -214,9 +214,9 @@ pub(crate) fn build_preview_header(
     }
     fit_header_lines(lines, width)
 }
-/// Per-test changelog fixture. Thread-local, not process-wide: every test that
-/// draws a header reads it, and a fixture visible to tests that never asked for
-/// it injected an "Updates" box into their frames.
+// Per-test changelog fixture. Thread-local, not process-wide: every test that
+// draws a header reads it, and a fixture visible to tests that never asked for
+// it injected an "Updates" box into their frames.
 #[cfg(test)]
 thread_local! {
     static UNSEEN_CHANGELOG_OVERRIDE: std::cell::RefCell<Option<Vec<String>>> =
