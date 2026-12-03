@@ -864,9 +864,6 @@ fn build_detached_shell_wrapper(command: &str, receipt: &Path, timeout: Option<u
         .arg(timeout.map(timeout_message).unwrap_or_default())
         .envs(NON_INTERACTIVE_ENV.iter().copied())
         .env_remove("SSH_ASKPASS");
-    if let Some(dir) = tool_scratch_dir() {
-        cmd.env("TMPDIR", &dir).env("JCODE_SCRATCH_DIR", dir);
-    }
     cmd
 }
 
@@ -885,6 +882,9 @@ fn launch_detached_bash(
     );
     cmd.envs(cloud_command_environment(ctx.working_dir.as_deref())?);
     cmd.envs(session_environment);
+    if let Some(dir) = tool_scratch_dir() {
+        cmd.env("TMPDIR", &dir).env("JCODE_SCRATCH_DIR", dir);
+    }
     cmd.env("JCODE_SESSION_ID", &ctx.session_id);
     let stdout = OpenOptions::new()
         .create_new(true)
