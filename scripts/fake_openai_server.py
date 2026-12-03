@@ -29,6 +29,61 @@ def text_of(message):
     return "\n".join(part.get("text", "") for part in content if isinstance(part, dict))
 
 
+def nested_response(messages, text_of, control, hold):
+    # Look at the original brief too: the await notification is a new turn.
+    marker = next((match for message in messages if message.get("role") == "user"
+                   if (match := re.search(r"\[e2e:nested:(root|lead|a|b):([a-z0-9_]+)\]",
+                                          text_of(message)))), None)
+    if marker is None:
+        return None
+
+    role, token = marker.groups()
+    replies = {m.get("tool_call_id"): text_of(m) for m in messages if m.get("role") == "tool"}
+
+    def call(step, tool, **args):
+        return "", [{"id": f"call_nested_{step}", "type": "function", "function": {
+            "name": tool, "arguments": json.dumps(dict(args, intent=f"Nested swarm fixture: {step}")),
+        }}]
+
+    def spawn(child, step=None, **grant):
+        return call(step or child, "swarm", action="spawn", label=f"nested-{child}",
+                    prompt=f"[e2e:nested:{child}:{token}]", spawn_mode="headless",
+                    working_dir=str(control.parent / f"nested-{child}"), **grant)
+
+    def done(lane):
+        return call(f"done_{lane}", "todo", update=[{"name": f"nested-{lane}",
+                    "status": "completed", "completion_confidence": "verified"}])
+
+    if role == "root":
+        if "call_nested_lead" not in replies:
+            return spawn("lead", modes=["poteto-mode", "swarm"], tools=["swarm", "todo", "read"],
+                         spawn={"depth": 1, "max_agents": 2})
+        return "Nested orchestrator dispatched.", None
+
+    if role == "lead":
+        if "call_nested_a" not in replies:
+            return spawn("a", tools=["todo", "read"], limits={"requests": 16})
+        if "call_nested_b" not in replies:
+            return spawn("b", tools=["todo", "read"], limits={"requests": 16})
+        if "call_nested_wait" not in replies:
+            return call("wait", "swarm", action="await_members", mode="all", wake=True, notify=True)
+        if not any("All 2 members are done:" in text_of(m) for m in messages if m.get("role") == "user"):
+            return "Waiting for both workers.", None
+        if "call_nested_done_lead" not in replies:
+            return done("lead")
+        if any(m.get("role") == "assistant" and text_of(m) == f"NESTED_AGGREGATE_{token}" for m in messages):
+            return "Nested work was already integrated.", None
+        return f"NESTED_AGGREGATE_{token}", None
+
+    if "call_nested_read" not in replies:
+        return call("read", "read", file_path="nested-fixture.txt")
+    if not hold(f"{token}_{role}"):
+        return False
+    if f"call_nested_done_{role}" not in replies:
+        return done(role)
+    return f"NESTED_LEAF_{role}_{token}", None
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -70,7 +125,12 @@ class H(BaseHTTPRequestHandler):
         tool_calls = None
         if CONTROL and (next_turn := re.search(r"\[e2e:stream-next:([a-z0-9_]+)\]", prompt)):
             text = "STAGEC_" + next_turn.group(1)
-        if "[e2e:session-mcp]" in prompt:
+        nested = nested_response(msgs, text_of, CONTROL, self.hold) if CONTROL and req.get("tools") else None
+        if nested is False:
+            return
+        if nested:
+            text, tool_calls = nested
+        elif "[e2e:session-mcp]" in prompt:
             tool_name = "mcp__session_fixture__receipt"
             if has_tool_result:
                 text = text_of(next(m for m in reversed(msgs) if m.get("role") == "tool"))
