@@ -80,7 +80,8 @@ grant. Retuning, fallback, and resume cannot widen it. A spawn's `limits` field
 expresses cost as `cost_usd_milli`. Once a worker hits a request, time, or cost threshold, the
 next round includes a reminder. At 150% it uses FinishNow, with a bounded closing
 window. A zero limit grants no request and no closing window. A context cap
-rejects an over-cap estimate before provider dispatch.
+rejects an over-cap estimate before provider dispatch. An omitted field adds no
+limit at every source (level, spawn request, parent grant); zero is a limit.
 Known cost is estimated from reported usage and route pricing, not a billing
 guarantee. With a cost limit, unpriced previous usage blocks another request.
 Each request is saved as unsettled before dispatch and settled when its usage is
