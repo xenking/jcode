@@ -33,9 +33,9 @@ use crate::{
 /// Deliberately absent:
 /// - words that only add scrutiny when seen (`rm`, `chmod`, `chown`, `mv`,
 ///   `ssh`, ...): defining one can make the gate refuse more, never less;
-/// - `alias`, `unalias`, `hash` and `enable`, whose *arguments* are read
-///   unconditionally: no definition of the word itself can make a name that
-///   command defines more trusted.
+/// - `alias`, `unalias`, `hash`, `enable` and `shopt`, whose *arguments* are
+///   read unconditionally: no definition of the word itself can make a name
+///   that command defines more trusted.
 pub(crate) const GATE_WORDS: &[&str] = &[
     // The directory builtins.
     "cd",
@@ -124,6 +124,8 @@ pub(crate) struct Lookup {
     variables_unknown: bool,
     /// `BASH_ENV` or `ENV` is assigned, so child shells run startup code.
     shell_startup: bool,
+    /// `shopt -s cdable_vars` is set, so `cd NAME` may enter `$NAME`.
+    cd_targets_unknown: bool,
 }
 
 impl Lookup {
@@ -164,6 +166,11 @@ impl Lookup {
         self.shell_startup
     }
 
+    /// Whether `cd NAME` may enter the directory `$NAME` names.
+    pub(crate) fn cd_targets_unknown(&self) -> bool {
+        self.cd_targets_unknown
+    }
+
     /// PATH was assigned by code that has now run.
     pub(crate) fn note_path_change(&mut self) {
         self.path_changed = true;
@@ -181,6 +188,7 @@ impl Lookup {
             definitions_unknown: true,
             variables_unknown: true,
             path_changed: true,
+            cd_targets_unknown: true,
             ..Self::default()
         }
     }
@@ -195,6 +203,7 @@ impl Lookup {
         self.variables_unknown |= other.variables_unknown;
         self.shell_startup |= other.shell_startup;
         self.path_changed |= other.path_changed;
+        self.cd_targets_unknown |= other.cd_targets_unknown;
     }
 
     /// Read every fact out of the whole command and the code it runs later.
@@ -229,6 +238,7 @@ impl Lookup {
                 "unalias" => {}
                 "enable" => self.scan_enable(args),
                 "hash" => self.scan_hash(args),
+                "shopt" => self.scan_shopt(args),
                 "readonly" => self.scan_declaration(args, true),
                 "declare" | "typeset" | "local" => self.scan_declaration(args, false),
                 // A file the gate cannot read may define any word. At the top
@@ -305,6 +315,18 @@ impl Lookup {
             for operand in operands.iter().skip(1) {
                 self.override_word(&operand.text);
             }
+        }
+    }
+
+    fn scan_shopt(&mut self, args: &[Token]) {
+        // `shopt -s cdable_vars`: `cd NAME` with a word that is not a
+        // directory enters the directory the variable NAME names.
+        if flag_letters(args).contains('s')
+            && args
+                .iter()
+                .any(|word| !word.is_flag() && word.text == "cdable_vars")
+        {
+            self.cd_targets_unknown = true;
         }
     }
 
@@ -394,6 +416,15 @@ impl Trust<'_> {
             Trust::Facts(facts) => facts.trusts_builtin(word),
             Trust::All => true,
             Trust::Nothing => !GATE_WORDS.contains(&word),
+        }
+    }
+
+    /// Whether `cd NAME` may enter the directory `$NAME` names.
+    pub(crate) fn cd_targets_unknown(&self) -> bool {
+        match self {
+            Trust::Facts(facts) => facts.cd_targets_unknown(),
+            Trust::All => false,
+            Trust::Nothing => true,
         }
     }
 }
@@ -698,7 +729,7 @@ mod tests {
         for word in RECOGNISED {
             assert!(GATE_WORDS.contains(word), "{word}");
         }
-        for word in ["alias", "unalias", "hash", "enable"] {
+        for word in ["alias", "unalias", "hash", "enable", "shopt"] {
             assert!(!GATE_WORDS.contains(&word), "{word} reads its operands");
         }
     }

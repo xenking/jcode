@@ -163,3 +163,78 @@ fn declaration_and_lookup_forms_are_each_read() {
         ],
     );
 }
+
+#[test]
+fn another_users_home_is_not_a_path_under_the_working_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = jcode_command_risk::RiskContext {
+        working_dir: Some(root.path().into()),
+        home_dir: Some("/home/example".into()),
+        ..Default::default()
+    };
+    // Whatever user `~name` is, the shell expands it to a home directory,
+    // never to a path under the working directory.
+    for command in [
+        "rm -rf ~root/.ssh",
+        "D=~root; rm -rf \"$D/.ssh\"",
+        "cmd > ~root/out",
+        "rm -rf ~+/.ssh",
+        "find ~root -delete",
+    ] {
+        let assessment = jcode_command_risk::assess(command, &ctx);
+        assert!(
+            !assessment.runs_immediately(),
+            "{command}: {}",
+            assessment.explanation()
+        );
+    }
+    // The gate's own home forms keep their meaning.
+    assert_eq!(
+        jcode_command_risk::assess("rm -rf ~", &ctx).level,
+        jcode_command_risk::RiskLevel::Catastrophic
+    );
+    for command in ["rm -rf ./notes", "rm -rf ~/notes", "cmd > ./out"] {
+        let assessment = jcode_command_risk::assess(command, &ctx);
+        assert!(
+            assessment.runs_immediately(),
+            "{command}: {}",
+            assessment.explanation()
+        );
+    }
+}
+
+#[test]
+fn cdable_vars_makes_a_relative_cd_target_unknown() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = jcode_command_risk::RiskContext {
+        working_dir: Some(root.path().into()),
+        home_dir: Some("/home/example".into()),
+        ..Default::default()
+    };
+    // `cd NAME` may enter `$NAME`, not a directory under the working
+    // directory, so the later relative delete has no known directory.
+    for command in [
+        "shopt -s cdable_vars; proj=/home/example/proj; cd proj && rm -rf src",
+        "shopt -s cdable_vars; cd proj && rm -rf src",
+        "f() { shopt -s cdable_vars; }; f; cd proj && rm -rf src",
+    ] {
+        let assessment = jcode_command_risk::assess(command, &ctx);
+        assert!(
+            !assessment.runs_immediately(),
+            "{command}: {}",
+            assessment.explanation()
+        );
+    }
+    // Without the option, or with an explicit target, the directory is known.
+    for command in [
+        "proj=/home/example/proj; cd proj && rm -rf src",
+        "shopt -s cdable_vars; cd /tmp/def-x || exit 1; rm -rf notes",
+    ] {
+        let assessment = jcode_command_risk::assess(command, &ctx);
+        assert!(
+            assessment.runs_immediately(),
+            "{command}: {}",
+            assessment.explanation()
+        );
+    }
+}

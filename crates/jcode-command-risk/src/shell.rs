@@ -763,12 +763,13 @@ fn directory_change(
     if paths::disposable_escape(&target.text, ctx) {
         return Some(None);
     }
-    // With CDPATH set, `cd name` may enter a directory found on CDPATH.
+    // With CDPATH set, `cd name` may enter a directory found on CDPATH; with
+    // `cdable_vars`, it may enter the directory the variable `name` names.
     let explicit = target.text.starts_with(['/', '~'])
         || matches!(target.text.as_str(), "." | "..")
         || target.text.starts_with("./")
         || target.text.starts_with("../");
-    if cdpath && !explicit {
+    if (cdpath || trust.cd_targets_unknown()) && !explicit {
         return Some(None);
     }
     Some(path.is_absolute().then_some(path))

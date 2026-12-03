@@ -205,6 +205,20 @@ pub fn classify_target(
     recursive: bool,
     ctx: &RiskContext,
 ) -> Option<RiskFinding> {
+    // `~name` is another user's home; `~+`/`~-` are the directory stack.
+    // This gate expands only `~` and `~/`, so treating the word as a path
+    // under the working directory would name a harmless path while the shell
+    // expands it to a home directory.
+    if raw.starts_with('~') && raw != "~" && !raw.starts_with("~/") {
+        return Some(RiskFinding {
+            level: RiskLevel::Confirm,
+            reason: format!(
+                "`{raw}` names another user's home or a directory-stack entry, which this \
+                 gate cannot resolve; write the literal path instead"
+            ),
+            target: Some(raw.to_string()),
+        });
+    }
     if ctx.working_dir.is_none() && expanded.is_relative() {
         return Some(RiskFinding {
             level: RiskLevel::Confirm,
