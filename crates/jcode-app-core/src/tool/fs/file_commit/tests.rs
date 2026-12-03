@@ -162,3 +162,43 @@ async fn concurrent_tool_commits_serialized_by_path() {
     }
     assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 32);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn removing_a_link_to_a_directory_keeps_the_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    let link = dir.path().join("link");
+    fs::create_dir(&real).unwrap();
+    fs::write(real.join("kept"), b"kept").unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+
+    let (snapshot, bytes) = observe(link.clone()).await.unwrap();
+    assert!(bytes.is_none());
+    assert!(snapshot.entry_exists());
+    let locks = lock(&link).await;
+    commit_all(locks, vec![snapshot.remove()]).await.unwrap();
+
+    assert!(fs::symlink_metadata(&link).is_err());
+    assert_eq!(fs::read(real.join("kept")).unwrap(), b"kept");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn writing_through_a_link_to_a_directory_fails_and_keeps_the_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    let link = dir.path().join("link");
+    fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+
+    let (snapshot, _) = observe(link.clone()).await.unwrap();
+    let locks = lock(&link).await;
+    assert!(
+        commit_all(locks, vec![snapshot.replace(b"bytes".to_vec())])
+            .await
+            .is_err()
+    );
+    assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert!(real.is_dir());
+}
