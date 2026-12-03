@@ -179,9 +179,6 @@ impl Agent {
                 ));
                 break;
             }
-            if matches!(finish, FinishPhase::Closed) {
-                break;
-            }
             let finish_request = finish.start(&_turn_cancel_guard);
             let finish_mode = finish_request.as_ref().map(|(mode, _)| *mode);
             let tools_forbidden = finish_mode == Some(FinishRequest::NoTools);
@@ -964,7 +961,12 @@ impl Agent {
                         tool_name,
                         input,
                     } => {
-                        if finish_mode.is_some() {
+                        if finish_mode.is_some()
+                            || matches!(
+                                _turn_cancel_guard.stop_intent(),
+                                StopIntent::FinishNow { .. }
+                            )
+                        {
                             refused_native_tool = true;
                             if let Some(sender) = self.provider.native_result_sender() {
                                 let _ = sender

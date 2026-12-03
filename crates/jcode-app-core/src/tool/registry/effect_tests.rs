@@ -120,7 +120,10 @@ async fn check_composition(name: &str, input: Value) {
     .unwrap();
     let calls = calls.lock().unwrap();
     assert_eq!(calls.started, 6, "{output:?}");
-    assert!(calls.overlaps > 0, "a read and an unknown call never overlapped");
+    assert!(
+        calls.overlaps > 0,
+        "a read and an unknown call never overlapped"
+    );
     assert_eq!(
         calls.barrier_overlaps, 0,
         "a workspace write overlapped another call"
