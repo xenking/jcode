@@ -52,11 +52,16 @@ next rebuild in the same worktree drew 1.06 GiB and is included as warm.
 The warm test and selfdev claims are about three times their measured p95;
 the cold claims round up 1.5 times the single observed cold peaks. The check
 claim keeps the existing 2 GiB temp/cache allowance for workloads bigger than
-the sampled crate. Warm means a completed Cargo fingerprint for every selected
-package, matching the workload and profile. For selfdev, Cargo's exported
-dep-info must also name the current workspace. An unrecognized selection or
-an explicit feature change uses cold. justrust falls back to the shared
-profile if a warm build cannot seed a slot and lacks a compatible slot already.
+the sampled crate. Warm requires a completed Cargo fingerprint for each
+selected target and, for builds and tests, its compiled artifact. A successful
+managed run records the matching fingerprints for the Cargo arguments, worktree,
+toolchain, manifests and build configuration. Artifacts from independent runs
+do not establish that the combined request is warm. The first use after the
+update is cold, as are unverified configurations, explicit features, unknown
+targets, workspace-wide commands, and tests that would run doctests. For selfdev,
+Cargo's exported dep-info must also name the current workspace. justrust falls
+back to the shared profile if it cannot seed a warm slot and lacks a compatible
+one. A native justrust toolchain selection the helper cannot verify is cold.
 
 Rollout keeps its separate 24 GiB floor, and its original 2 GiB checkout,
 16 GiB dev, 24 GiB release and 24 GiB per-architecture packaging claims. Both
