@@ -5,8 +5,8 @@ use super::{
     command_words, functions, paths, push_finding, tokenize, vars,
 };
 
-#[path = "shell_calls.rs"]
 mod calls;
+mod plan;
 
 const MAX_DIRECTORIES: usize = 16;
 
@@ -109,20 +109,18 @@ fn walk(
     let mut links = Vec::new();
     let mut written = Vec::new();
     let mut skip_exit = false;
-    let plan = super::plan::Plan::new(segments);
+    let plan = plan::Plan::new(segments);
     // Code walked from here on (bodies, `eval`, substitutions) is part of a
     // larger command its own plan cannot see.
     let whole_command = std::mem::replace(&mut state.whole_command, false);
     let mut open_loops: Vec<(String, usize)> = Vec::new();
-    if plan.unreadable {
+    if plan.unreadable() {
         state.env.pin_all();
     }
-    state
-        .env
-        .pin_unknown(plan.tainted.iter().map(String::as_str));
+    state.env.pin_unknown(plan.unknown_names());
     let mut modified_ifs = plan.assigns("IFS");
     // A function, trap or `eval` may turn errexit off before a `cd` fails.
-    let errexit_trusted = plan.functions.is_empty() && plan.traps.is_empty() && !plan.unreadable;
+    let errexit_trusted = plan.errexit_trusted();
     for (i, (segment, end)) in segments.iter().enumerate() {
         let end = end.as_str();
         if skip_until.is_some_and(|last| i <= last) {
@@ -135,8 +133,7 @@ fn walk(
         }
         // A `cd` inside a construct, body or trap moves the shell on some
         // passes only, so from there on the directory is unknown.
-        if plan.unknown_directory_from.is_some_and(|from| i >= from) && state.directories != [None]
-        {
+        if plan.directory_unknown_at(i) && state.directories != [None] {
             state.directories = vec![None];
             state.env.set_pwd(&state.directories);
         }
@@ -178,12 +175,12 @@ fn walk(
         if pending_name.is_some()
             && segment.is_empty()
             && end == "("
-            && let Some((_, last)) = plan.bodies.get(&i)
+            && let Some(last) = plan.body_end(i)
         {
             // `f() ( ... )`: a subshell body that runs when called.
             pending_name = None;
-            walk_later(&segments[i..=*last], i, &plan, &state, ctx, findings, scope);
-            skip_until = Some(*last);
+            walk_later(&segments[i..=last], i, &plan, &state, ctx, findings, scope);
+            skip_until = Some(last);
             continue;
         }
         if pending_name.is_some()
@@ -435,7 +432,7 @@ fn walk(
 fn walk_later(
     body: &[(Vec<Token>, String)],
     at: usize,
-    plan: &super::plan::Plan,
+    plan: &plan::Plan,
     state: &State,
     ctx: &RiskContext,
     findings: &mut Vec<RiskFinding>,

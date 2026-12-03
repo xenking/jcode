@@ -30,27 +30,27 @@ const SPECIAL_BUILTINS: &[&str] = &[
 #[derive(Debug, Default)]
 pub(crate) struct Plan {
     /// Per segment: straight-line code, whose effects the walk applies.
-    pub(crate) straight: Vec<bool>,
+    straight: Vec<bool>,
     /// Per segment: the first segment of a function body that starts there,
     /// and its last segment. The walk assesses a body once, where it starts.
-    pub(crate) bodies: BTreeMap<usize, (String, usize)>,
+    bodies: BTreeMap<usize, (String, usize)>,
     /// Variables some command outside straight-line code assigns.
-    pub(crate) tainted: BTreeSet<String>,
+    tainted: BTreeSet<String>,
     /// Straight-line assignment positions of each variable.
     sites: BTreeMap<String, Vec<usize>>,
     /// Every segment that may change the directory.
     cd_sites: Vec<usize>,
     /// From this segment on, the directory is unknown.
-    pub(crate) unknown_directory_from: Option<usize>,
+    unknown_directory_from: Option<usize>,
     /// Segments that run code the gate cannot read (`source`, `eval`, ...).
     opaque: Vec<usize>,
     /// Trap actions by the segment that registers them.
-    pub(crate) traps: BTreeMap<usize, String>,
+    traps: BTreeMap<usize, String>,
     /// Every function the command defines.
-    pub(crate) functions: BTreeSet<String>,
+    functions: BTreeSet<String>,
     /// Code the gate cannot read runs outside straight-line code, so it may
     /// assign any variable on any pass.
-    pub(crate) unreadable: bool,
+    unreadable: bool,
     /// How many commands assign each variable, in any form and position.
     assignments: BTreeMap<String, usize>,
     /// `for NAME in <literal words>` loops by header segment: the name, the
@@ -256,6 +256,33 @@ impl Plan {
             .iter()
             .filter(move |(_, sites)| sites.iter().any(|site| *site > at))
             .map(|(name, _)| name.as_str())
+    }
+
+    /// Variables the walk must keep unknown in the whole command.
+    pub(crate) fn unknown_names(&self) -> impl Iterator<Item = &str> {
+        self.tainted.iter().map(String::as_str)
+    }
+
+    /// Whether code the gate cannot read may assign any variable.
+    pub(crate) fn unreadable(&self) -> bool {
+        self.unreadable
+    }
+
+    /// Whether `set -e` proves that a failing command stops the script: no
+    /// function, trap or unreadable code may turn it off first.
+    pub(crate) fn errexit_trusted(&self) -> bool {
+        self.functions.is_empty() && self.traps.is_empty() && !self.unreadable
+    }
+
+    /// Whether the directory at segment `index` is unknown.
+    pub(crate) fn directory_unknown_at(&self, index: usize) -> bool {
+        self.unknown_directory_from
+            .is_some_and(|from| index >= from)
+    }
+
+    /// The last segment of a function body that starts at `start`.
+    pub(crate) fn body_end(&self, start: usize) -> Option<usize> {
+        self.bodies.get(&start).map(|(_, last)| *last)
     }
 
     /// Whether any command assigns `name`.
