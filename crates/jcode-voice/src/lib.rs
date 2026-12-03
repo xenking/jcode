@@ -439,7 +439,7 @@ fn validate_wav(bytes: &[u8]) -> Result<(u32, std::ops::Range<usize>), VoiceErro
     Ok((rate, data_start..data_start + data_len))
 }
 
-#[cfg(all(feature = "desktop-config", any(feature = "voice-capture", test)))]
+#[cfg(feature = "desktop-config")]
 fn encode_wav(samples: &[i16], sample_rate: u32) -> Result<Vec<u8>, VoiceError> {
     let len = samples
         .len()
