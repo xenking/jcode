@@ -702,21 +702,35 @@ fn directory_change(
     let mut trusted = trust.trusts(&program.text);
     loop {
         let name = program.text.as_str();
-        if matches!(name, "builtin" | "command") {
-            if !trusted {
+        // `time` runs the command in this shell, so `time cd` moves it.
+        // `builtin` and `command` reach past a function to the builtin.
+        let wrapper = match name {
+            "builtin" | "command" => Some(true),
+            "time" => Some(false),
+            _ => None,
+        };
+        let Some(bypasses_functions) = wrapper else {
+            if matches!(name, "cd" | "pushd" | "popd") && !trusted {
                 return Some(None);
             }
-            let next = words.next()?;
-            program = next;
-            // The builtin reaches through a function, but not through a
-            // disabled builtin or a forced PATH entry.
-            trusted = trust.trusts_builtin(&program.text);
-            continue;
-        }
-        if matches!(name, "cd" | "pushd" | "popd") && !trusted {
+            break;
+        };
+        if !trusted {
             return Some(None);
         }
-        break;
+        // Skip the wrapper's own options (`time -p`, `command -p`, `--`).
+        let mut next = words.next()?;
+        while next.is_flag() {
+            next = words.next()?;
+        }
+        program = next;
+        // The builtin reaches through a function, but not through a
+        // disabled builtin or a forced PATH entry.
+        trusted = if bypasses_functions {
+            trust.trusts_builtin(&program.text)
+        } else {
+            trust.trusts(&program.text)
+        };
     }
     match program.text.as_str() {
         "pushd" | "popd" => return Some(None),
