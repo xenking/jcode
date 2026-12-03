@@ -1554,7 +1554,7 @@ impl Registry {
 }
 
 #[cfg(test)]
-#[path = "registry/registry_mcp_allow_list_tests.rs"]
+#[path = "registry/tests/mcp_allow_list.rs"]
 mod mcp_allow_list_tests;
 
 #[cfg(test)]
@@ -1562,5 +1562,5 @@ mod mcp_allow_list_tests;
 mod tests;
 
 #[cfg(test)]
-#[path = "registry/effect_tests.rs"]
+#[path = "registry/tests/effect.rs"]
 mod effect_tests;

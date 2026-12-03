@@ -40,8 +40,6 @@ mod profile;
 mod setting_log;
 use profile::effective_tool_selection;
 pub(crate) use setting_log::SettingCause;
-#[path = "agent/turn/attempt_recorder.rs"]
-mod attempt_recorder;
 #[path = "agent/context/prompt_context.rs"]
 mod prompt_context;
 #[path = "agent/context/prompting.rs"]

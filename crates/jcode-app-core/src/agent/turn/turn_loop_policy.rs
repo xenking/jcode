@@ -41,26 +41,6 @@ pub(in crate::agent) fn finish_instruction(reason: &str) -> Message {
 }
 
 impl Agent {
-    pub(super) fn refuse_finish_tools(&mut self, calls: &[ToolCall]) -> Result<()> {
-        if !calls.is_empty() {
-            self.add_message(
-                Role::User,
-                calls
-                    .iter()
-                    .map(|call| ContentBlock::ToolResult {
-                        tool_use_id: call.id.clone(),
-                        content: FINISH_TOOL_REFUSAL.into(),
-                        is_error: Some(true),
-                    })
-                    .collect::<Vec<_>>(),
-            );
-            self.session.save()?;
-        }
-        Ok(())
-    }
-}
-
-impl Agent {
     /// Stable opening of the continuation injected by
     /// [`Self::maybe_continue_empty_post_tool_response`].
     ///

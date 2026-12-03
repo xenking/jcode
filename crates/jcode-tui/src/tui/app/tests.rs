@@ -874,17 +874,15 @@ fn remote_token_usage_records_cache_stats_before_done_and_dedupes_snapshots() {
         },
         &mut remote,
     );
-    app.handle_server_event(
-        crate::protocol::ServerEvent::TokenUsage {
-            output_tps_milli: None,
-            effective_budget: None,
-            input: 63_762,
-            output: 153,
-            cache_read_input: Some(0),
-            cache_creation_input: None,
-        },
-        &mut remote,
-    );
+    let usage = || crate::protocol::ServerEvent::TokenUsage {
+        output_tps_milli: None,
+        effective_budget: None,
+        input: 63_762,
+        output: 153,
+        cache_read_input: Some(0),
+        cache_creation_input: None,
+    };
+    app.handle_server_event(usage(), &mut remote);
 
     assert_eq!(
         app.token_accounting.total_cache_reported_input_tokens,
@@ -899,17 +897,7 @@ fn remote_token_usage_records_cache_stats_before_done_and_dedupes_snapshots() {
     assert!(app.last_api_completed.is_some());
     assert!(app.kv_cache.pending_kv_cache_request.is_none());
 
-    app.handle_server_event(
-        crate::protocol::ServerEvent::TokenUsage {
-            output_tps_milli: None,
-            effective_budget: None,
-            input: 63_762,
-            output: 153,
-            cache_read_input: Some(0),
-            cache_creation_input: None,
-        },
-        &mut remote,
-    );
+    app.handle_server_event(usage(), &mut remote);
 
     assert_eq!(
         app.token_accounting.total_cache_reported_input_tokens,

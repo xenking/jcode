@@ -1252,6 +1252,18 @@ impl App {
             self.streaming.attempt_timing = Some(timing.clone());
             attempt_timings.push(timing);
 
+            // Persisted usage is what this request reported. The streaming
+            // display counters can still hold the previous request's numbers.
+            let stored_usage = crate::session::StoredTokenUsage {
+                prompt_tokens: None,
+                input_tokens: call_usage.input_tokens.unwrap_or(0),
+                output_tokens: call_usage.output_tokens.unwrap_or(0),
+                cache_read_input_tokens: call_usage.cache_read_input_tokens,
+                cache_creation_input_tokens: call_usage.cache_creation_input_tokens,
+                request_elapsed_ms: Some(api_start.elapsed().as_millis() as u64),
+                attempt_timings,
+            };
+
             // Record before the interleave early-continue: an interrupted call
             // still consumed whatever the provider reported.
             crate::telemetry::record_simple_completion_usage(
@@ -1298,15 +1310,7 @@ impl App {
                     Role::Assistant,
                     content_clone,
                     None,
-                    Some(crate::session::StoredTokenUsage {
-                        prompt_tokens: None,
-                        input_tokens: self.streaming.streaming_input_tokens,
-                        output_tokens: self.streaming.streaming_output_tokens,
-                        cache_read_input_tokens: self.streaming.streaming_cache_read_tokens,
-                        cache_creation_input_tokens: self.streaming.streaming_cache_creation_tokens,
-                        request_elapsed_ms: Some(api_start.elapsed().as_millis() as u64),
-                        attempt_timings,
-                    }),
+                    Some(stored_usage),
                 );
                 let _ = self.session.save();
                 for tc in &tool_calls {
