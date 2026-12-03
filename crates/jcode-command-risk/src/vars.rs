@@ -102,9 +102,9 @@ impl VarEnv {
             }
         }
         for (name, mut theirs) in other.values {
-            if !self.values.contains_key(&name) {
+            if let std::collections::btree_map::Entry::Vacant(slot) = self.values.entry(name) {
                 one_branch(&mut theirs);
-                self.values.insert(name, theirs);
+                slot.insert(theirs);
             }
         }
     }
