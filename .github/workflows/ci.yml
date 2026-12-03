@@ -213,7 +213,7 @@ jobs:
 
   build:
     name: Build & Test (${{ matrix.os }})
-    runs-on: ${{ matrix.os == 'macos-latest' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubuntu-latest' || matrix.os }}
+    runs-on: ${{ matrix.os }}
     # 35 minutes covers a normal push (~12 min with a warm Swatinem cache) but
     # not a *rerun*, where the cache is cold: three consecutive reruns of a
     # known-good commit were cancelled at the cap, each getting further through
@@ -232,6 +232,10 @@ jobs:
     # pinning it here makes every step use this job's installed stable toolchain.
     env:
       RUSTUP_TOOLCHAIN: stable
+      # Several cohorts execute Cargo tests directly on the runner. The hosted
+      # installer is Linux-only, so keep the entire macOS job native.
+      JCODE_CI_HAS_JUSTRUST: ${{ matrix.os != 'macos-latest' && github.repository != 'xenking/jcode' && secrets.JUSTRUST_API_KEY != '' }}
+      JUSTRUST_CI_DISABLE: ${{ (matrix.os == 'macos-latest' || github.repository == 'xenking/jcode') && '1' || '0' }}
     strategy:
       fail-fast: false
       matrix:
