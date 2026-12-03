@@ -390,6 +390,7 @@ async fn register_visible_spawned_member_marks_startup_as_running() {
         Some("/tmp/worktree"),
         true,
         Some("owner"),
+        None,
         &swarm_members,
         &swarms_by_id,
         &event_history,
@@ -1167,6 +1168,7 @@ async fn auto_lane_worker_publishes_a_task_label_without_a_spawn_prompt() {
         None,
         None,
         None,
+        None,
         "auto-lane-test",
         &sessions,
         &Arc::new(RwLock::new(String::new())),
@@ -1270,6 +1272,7 @@ async fn session_agent_models_update_and_spawn_while_coordinator_busy() {
             None,
             None,
             Some("routing test".into()),
+            None,
             None,
             "coordinator-route-test",
             &sessions,
@@ -1411,9 +1414,8 @@ async fn spawn_bootstraps_coordinator_when_swarm_has_none() {
 }
 
 #[tokio::test]
-async fn nested_agent_cannot_spawn_regardless_of_root_effort() {
-    // Swarms are one-level fan-out. A spawned child cannot grow another
-    // generation, even if the root still reports the retired deep sentinel.
+async fn spawn_grant_required_regardless_of_root_effort() {
+    // Without a spawn grant, even the retired deep sentinel confers no authority.
     for (root_id, effort) in [
         ("light-root-no-recursion", Some("swarm")),
         ("deep-root-no-recursion", Some("swarm-deep")),
@@ -1475,8 +1477,7 @@ async fn nested_agent_cannot_spawn_regardless_of_root_effort() {
         assert!(matches!(
             client_event_rx.recv().await,
             Some(ServerEvent::Error { message, .. })
-                if message.contains("Recursive swarm spawning is disabled")
-                    && message.contains(&format!("Only the root session ({root_id}) may spawn agents"))
+                if message.contains("the parent did not grant this session `spawn` rights")
         ));
     }
 }

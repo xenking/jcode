@@ -98,14 +98,18 @@ pub(super) async fn create_headless_session(
         working_dir_string.as_deref(),
         report_back_to_session_id.clone(),
     );
+    let spawn_grant = prepared.as_ref().and_then(|worker| worker.grant.clone());
     if let Some(worker) = prepared {
         new_agent.prepare_swarm_worker(
             worker.provider_key,
             worker.route_api_method,
-            worker.approval,
-            worker.speed,
-            worker.speed_selection,
-            worker.profile,
+            crate::session::SwarmWorkerSetup {
+                approval: worker.approval,
+                speed: worker.speed,
+                speed_selection: worker.speed_selection,
+                profile: worker.profile,
+                grant: worker.grant,
+            },
         )?;
     } else if report_back_to_session_id.is_some() {
         new_agent.mark_swarm_worker()?;
@@ -246,6 +250,7 @@ pub(super) async fn create_headless_session(
                 todo_progress: None,
                 todo_items: Vec::new(),
                 runtime: crate::protocol::SwarmMemberRuntime {
+                    spawn_grant,
                     model: Some(provider_model),
                     provider: Some(provider_name),
                     auth_method,

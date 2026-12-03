@@ -298,6 +298,7 @@ pub(super) async fn dispatch_comm_request(
             speed,
             label,
             profile,
+            grant,
         } => {
             let spawn_mode = match parse_swarm_spawn_mode(id, spawn_mode, client_event_tx) {
                 Some(spawn_mode) => spawn_mode,
@@ -334,6 +335,7 @@ pub(super) async fn dispatch_comm_request(
                     speed,
                     label,
                     profile,
+                    grant.map(|grant| *grant),
                     &client_event_tx,
                     &sessions,
                     &global_session_id,

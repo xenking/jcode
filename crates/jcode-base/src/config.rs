@@ -12,10 +12,11 @@ pub use jcode_config_types::{
     GatewayConfig, HookCommands, HooksConfig, KeybindingsConfig, LabelledApiKeyConfig,
     LatexRenderingMode, LaunchHotkeyEntry, LaunchHotkeysConfig, MarkdownSpacingMode, MenubarConfig,
     ModelPromptConfig, ModelPromptMode, NamedProviderAuth, NamedProviderConfig,
-    NamedProviderModelConfig, NamedProviderType, NativeScrollbarConfig, NotificationsConfig,
-    PowerConfig, ProviderConfig, ReasoningDisplayMode, ResumeOpenElsewhere, ResumeTimeMode,
-    SafetyConfig, SessionConfig, SessionPickerResumeAction, SwarmSpawnMode, TerminalConfig,
-    TodoHeaderMode, UpdateChannel, WebSearchConfig, WebSearchEngine, WorkerModelSlot,
+    NamedProviderModelConfig, NamedProviderType, NativeScrollbarConfig, NestingLevel,
+    NotificationsConfig, PowerConfig, ProviderConfig, ReasoningDisplayMode, ResumeOpenElsewhere,
+    ResumeTimeMode, SafetyConfig, SessionConfig, SessionPickerResumeAction, SwarmSpawnMode,
+    TerminalConfig, TodoHeaderMode, UpdateChannel, WebSearchConfig, WebSearchEngine,
+    WorkerModelSlot,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};

@@ -299,6 +299,7 @@ async fn stop_swarm_sessions(
 
 async fn spawn_assignment_session(ctx: &ToolContext, worker: &WorkerSpawn) -> Result<String> {
     let spawn_request = Request::CommSpawn {
+        grant: None,
         id: REQUEST_ID,
         session_id: ctx.session_id.clone(),
         working_dir: worker.working_dir.clone(),
@@ -1295,6 +1296,7 @@ impl Tool for CommunicateTool {
                     (lane_id, seeded_count)
                 };
                 let request = Request::CommSpawn {
+                    grant: None,
                     id: REQUEST_ID,
                     session_id: ctx.session_id.clone(),
                     working_dir: spawn.working_dir,

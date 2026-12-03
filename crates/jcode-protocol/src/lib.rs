@@ -785,6 +785,9 @@ pub struct SwarmMemberStatus {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SwarmMemberRuntime {
+    /// Effective grant persisted on the worker session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn_grant: Option<jcode_session_types::SpawnGrant>,
     /// Daemon publication order as monotonic Unix milliseconds. This versions
     /// the whole swarm snapshot, not a transcript or a liveness heartbeat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -838,7 +841,8 @@ pub struct SwarmMemberRuntime {
 
 impl SwarmMemberRuntime {
     fn is_empty(&self) -> bool {
-        self.snapshot_at_unix_ms.is_none()
+        self.spawn_grant.is_none()
+            && self.snapshot_at_unix_ms.is_none()
             && self.live_status.is_none()
             && self.wait_reason.is_none()
             && self.todo_blocked_reason.is_none()
