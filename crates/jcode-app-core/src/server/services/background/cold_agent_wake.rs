@@ -95,6 +95,7 @@ impl Risk {
             options: vec![AskOption { label: QUEUE.into(), description: Some("Keep the message for the recipient’s next user-started turn; do not wake it now or ask again for this sender.".into()) }, AskOption { label: ALLOW.into(), description: Some("Permit this sender to wake cold large-context recipients without asking again.".into()) }],
             multi_select: false,
             allow_other: false,
+            approval: None,
         }
     }
 }

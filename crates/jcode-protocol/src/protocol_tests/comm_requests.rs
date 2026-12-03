@@ -677,6 +677,7 @@ fn test_ask_user_request_and_response_roundtrip() -> Result<()> {
         ],
         multi_select: true,
         allow_other: true,
+        approval: None,
     }];
     let event = ServerEvent::AskUserRequest {
         request_id: "ask-1".to_string(),

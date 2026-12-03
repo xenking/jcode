@@ -301,6 +301,7 @@ mod tests {
             ],
             multi_select: multi,
             allow_other: other,
+            approval: None,
         }
     }
 

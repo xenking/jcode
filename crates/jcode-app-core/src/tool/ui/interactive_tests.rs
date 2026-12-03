@@ -20,6 +20,7 @@ fn question(text: &str) -> AskQuestion {
         ],
         multi_select: false,
         allow_other: false,
+        approval: None,
     }
 }
 
@@ -244,6 +245,37 @@ fn clients_are_named_by_where_they_run() {
     );
     assert_eq!(client_label(Some("jcode-tui")), "the terminal");
     assert_eq!(client_label(None), "another client");
+}
+
+#[tokio::test]
+async fn a_late_client_gets_an_approval_with_its_typed_payload() {
+    let session = "approval-replay-session";
+    let (_first, mut first_rx) = client(session, false);
+    let approval = crate::protocol::ToolApproval {
+        server: "xdev".into(),
+        tool: "slack_post".into(),
+        arguments: serde_json::json!({"text": "## Line one\nline two", "dryRun": true}),
+        worker: None,
+        choices: vec![
+            crate::protocol::ApprovalChoice::Deny,
+            crate::protocol::ApprovalChoice::AllowOnce,
+        ],
+    };
+    let mut asked = question("Allow?");
+    asked.approval = Some(approval.clone());
+    let waiter = spawn_ask(AskRequest {
+        questions: vec![asked],
+        kind: AskKind::McpApproval,
+        ..request(session, "approval-late")
+    });
+    next(&mut first_rx).await;
+    let (_late, mut late_rx) = client(session, false);
+    let shown = next(&mut late_rx).await;
+    let replayed: Vec<AskQuestion> =
+        serde_json::from_value(shown.ask_questions.clone().unwrap()).unwrap();
+    assert_eq!(replayed[0].approval.as_ref(), Some(&approval));
+    shown.response_tx.send(pick("B")).unwrap();
+    assert!(waiter.await.unwrap().is_ok());
 }
 
 #[tokio::test]

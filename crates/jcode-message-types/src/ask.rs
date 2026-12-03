@@ -76,6 +76,60 @@ pub struct AskQuestion {
     /// Offer a free-text "Other" answer.
     #[serde(default)]
     pub allow_other: bool,
+    /// Set when this question asks permission to run a tool call. Clients
+    /// render the approval from it; `question` stays as the prose fallback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<ToolApproval>,
+}
+
+/// A tool call waiting on a person's permission, carried as data so a client
+/// never parses it back out of the question's prose.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolApproval {
+    /// MCP server the tool belongs to.
+    pub server: String,
+    /// Tool name, as the server lists it.
+    pub tool: String,
+    /// The arguments the call will send, minus the harness's own flags.
+    pub arguments: serde_json::Value,
+    /// The swarm worker that made the call, when not the session itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<String>,
+    /// The answers offered, in the order of the question's options.
+    pub choices: Vec<ApprovalChoice>,
+}
+
+/// One answer to a tool approval. Its [`label`](Self::label) is the option
+/// label a client selects to give it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalChoice {
+    Deny,
+    AllowOnce,
+    AlwaysAllowTool,
+    AlwaysAllowServer,
+}
+
+impl ApprovalChoice {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Deny => "Deny",
+            Self::AllowOnce => "Allow once",
+            Self::AlwaysAllowTool => "Always allow this tool",
+            Self::AlwaysAllowServer => "Always allow every tool on this server",
+        }
+    }
+
+    pub fn from_label(label: &str) -> Option<Self> {
+        [
+            Self::Deny,
+            Self::AllowOnce,
+            Self::AlwaysAllowTool,
+            Self::AlwaysAllowServer,
+        ]
+        .into_iter()
+        .find(|choice| choice.label() == label)
+    }
 }
 
 /// One question's answer: chosen labels plus optional free text. An empty
@@ -321,6 +375,7 @@ impl AskRecord {
                         options: Vec::new(),
                         multi_select: false,
                         allow_other: false,
+                        approval: None,
                     });
                     answers.push(answer.to_owned());
                 }
@@ -401,6 +456,7 @@ mod tests {
             ],
             multi_select: true,
             allow_other: true,
+            approval: None,
         }
     }
 

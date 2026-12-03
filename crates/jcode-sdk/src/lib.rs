@@ -177,8 +177,8 @@ pub use diagnostics::{SocketState, Stage, describe_disconnect, explain, human_du
 pub use errors::{Error, ErrorKind, PairedFailure, Result};
 pub use jcode_applet_types as applet;
 pub use jcode_harness_api::{
-    AskAnswer, AskOption, AskQuestion, AskResponse, PendingAwait, SessionEditStats,
-    enrich_sessions_from_edit_stats, enrich_sessions_from_local_edit_stats,
+    ApprovalChoice, AskAnswer, AskOption, AskQuestion, AskResponse, PendingAwait, SessionEditStats,
+    ToolApproval, enrich_sessions_from_edit_stats, enrich_sessions_from_local_edit_stats,
     enrich_sessions_from_local_swarm_state, enrich_sessions_from_swarm_state,
     forbid_blocking_local_io, local_worker_meta, pending_awaits_for_session, pending_awaits_in,
     worker_ids, worker_meta, worker_meta_for,
