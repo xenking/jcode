@@ -479,10 +479,15 @@ pub fn content_estimator(family: TokenFamily, content: &[ContentBlock]) -> Estim
                 estimator.text(tool_name);
             }
             ContentBlock::ProviderNative { provider, item } => {
-                if jcode_message_types::provider_native::is_openai_web_search_call(provider, item) {
-                    // The item is only the call record. The provider's fetched
-                    // pages are replayed into the next request but never enter
-                    // the transcript, so charge the measured per-call cost.
+                if family == TokenFamily::OpenAi
+                    && jcode_message_types::provider_native::is_openai_web_search_call(
+                        provider, item,
+                    )
+                {
+                    // The item is only the call record. OpenAI replays the
+                    // fetched pages into the next request without storing
+                    // them, so charge the measured per-call cost. Another
+                    // provider receives a short text summary of the call.
                     estimator.fixed_tokens(WEB_SEARCH_CALL_TOKEN_COST);
                 } else {
                     // Search results are billed as input tokens on replay; the

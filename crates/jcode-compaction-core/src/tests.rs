@@ -978,6 +978,10 @@ fn openai_web_search_call_carries_its_measured_context_cost() {
         message_token_estimate(TokenFamily::OpenAi, &search) >= WEB_SEARCH_CALL_TOKEN_COST,
         "a search call includes the replayed page content"
     );
+    assert!(
+        message_token_estimate(TokenFamily::Anthropic, &search) < 200,
+        "after a switch to another provider only a summary of the call is sent"
+    );
     let other = block_message(
         Role::Assistant,
         ContentBlock::ProviderNative {
