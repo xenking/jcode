@@ -76,3 +76,62 @@ fn a_word_no_definition_touches_keeps_its_meaning() {
         ],
     );
 }
+
+#[test]
+fn a_definition_in_later_text_is_still_whole_command() {
+    Fixture::new().check(
+        false,
+        &[
+            // Literal eval text and a trap action run in this shell.
+            "cd /tmp && rm -rf .ssh; eval 'cd() { :; }'",
+            "cd /tmp && rm -rf .ssh; trap 'cd() { :; }' EXIT",
+            "rm -rf \"/tmp/$(date +%s)/.ssh\"; eval 'date() { echo ../root; }'",
+        ],
+    );
+}
+
+#[test]
+fn path_changes_are_read_in_the_order_they_run() {
+    Fixture::new().check(
+        false,
+        &[
+            // A path lookup after PATH changed.
+            "PATH=/tmp/def-x:$PATH; rm -rf \"/tmp/$(date +%s)/.ssh\"",
+            // A body is written before the change but may run after it.
+            "f() { rm -rf \"/tmp/$(date +%s)/.ssh\"; }; PATH=/tmp/def-x:$PATH; f",
+            "trap 'rm -rf \"/tmp/$(date +%s)/.ssh\"' EXIT; PATH=/tmp/def-x:$PATH",
+        ],
+    );
+    Fixture::new().check(
+        true,
+        &[
+            // The substitution ran before PATH changed.
+            "rm -rf \"/tmp/$(date +%s)/.ssh\"; PATH=/tmp/def-x:$PATH",
+            // A word that merely spells PATH is not an assignment.
+            "echo PATH; rm -rf \"/tmp/$(date +%s)/.ssh\"",
+        ],
+    );
+}
+
+#[test]
+fn declaration_and_lookup_forms_are_each_read() {
+    Fixture::new().check(
+        false,
+        &[
+            "builtin readonly HOME=<HOME>; export HOME=/tmp/x; rm -rf ~/.ssh",
+            "declare -r HOME=<HOME>; declare HOME=/tmp/x; rm -rf ~/.ssh",
+            "f() { local -r HOME=<HOME>; }; f; HOME=/tmp/x; rm -rf ~/.ssh",
+            "unset PATH; rm -rf \"/tmp/$(date +%s)/.ssh\"",
+            "printf -v BASH_ENV /tmp/def-x/env; bash -c true",
+            "hash -p /bin/false date; rm -rf \"/tmp/$(date +%s)/.ssh\"",
+        ],
+    );
+    Fixture::new().check(
+        true,
+        &[
+            // Printing a declaration declares nothing.
+            "readonly -p; rm -rf /tmp/def-x/notes",
+            "declare -p HOME; rm -rf /tmp/def-x/notes",
+        ],
+    );
+}
