@@ -389,7 +389,7 @@ pub fn metered_usage_cost_usd(
         .unwrap_or(input_price);
     let anthropic = source_key.starts_with("claude");
     let openai = source_key.starts_with("openai:");
-    let split = anthropic || (!openai && (cache_creation > 0 || cache_read > input));
+    let split = split_cache_accounting(source_key, input, cache_read, cache_creation);
     let fresh = if split {
         input
     } else {
@@ -419,6 +419,19 @@ pub fn metered_usage_cost_usd(
         + cache_read as f64 * read_price
         + cache_creation as f64 * write_price;
     cost.is_finite().then_some(cost)
+}
+
+fn split_cache_accounting(source: &str, input: u64, reads: u64, writes: u64) -> bool {
+    source.starts_with("claude")
+        || (!source.starts_with("openai:") && (writes > 0 || reads > input))
+}
+
+pub fn metered_prompt_tokens(source: &str, input: u64, reads: u64, writes: u64) -> u64 {
+    if split_cache_accounting(source, input, reads, writes) {
+        input.saturating_add(reads).saturating_add(writes)
+    } else {
+        input
+    }
 }
 
 pub(crate) fn cheapness_for_route(

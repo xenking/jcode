@@ -66,6 +66,7 @@ mod model;
 mod parallel_messages;
 mod persistence;
 mod pinned_skill;
+mod spawn_budget;
 mod spawn_modes;
 pub use spawn_modes::resolve_spawn_modes;
 mod presence;
@@ -211,6 +212,11 @@ pub struct Session {
     agent_profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     spawn_grant: Option<jcode_session_types::SpawnGrant>,
+    #[serde(
+        default,
+        skip_serializing_if = "jcode_session_types::SpawnUsage::is_empty"
+    )]
+    spawn_usage: jcode_session_types::SpawnUsage,
     /// Last requested `/improve` mode for this session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     improve_mode: Option<SessionImproveMode>,
@@ -362,6 +368,8 @@ struct SessionStartupStub {
     #[serde(default)]
     spawn_grant: Option<jcode_session_types::SpawnGrant>,
     #[serde(default)]
+    spawn_usage: jcode_session_types::SpawnUsage,
+    #[serde(default)]
     improve_mode: Option<SessionImproveMode>,
     #[serde(default)]
     autoreview_enabled: Option<bool>,
@@ -497,6 +505,7 @@ impl Session {
         session.agent_model_overrides = stub.agent_model_overrides;
         session.agent_profile = stub.agent_profile;
         session.spawn_grant = stub.spawn_grant;
+        session.spawn_usage = stub.spawn_usage;
         session.improve_mode = stub.improve_mode;
         session.autoreview_enabled = stub.autoreview_enabled;
         session.autojudge_enabled = stub.autojudge_enabled;
@@ -552,6 +561,7 @@ impl Session {
         session.agent_model_overrides = snapshot.agent_model_overrides;
         session.agent_profile = snapshot.agent_profile;
         session.spawn_grant = snapshot.spawn_grant;
+        session.spawn_usage = snapshot.spawn_usage;
         session.improve_mode = snapshot.improve_mode;
         session.autoreview_enabled = snapshot.autoreview_enabled;
         session.autojudge_enabled = snapshot.autojudge_enabled;
@@ -807,6 +817,7 @@ impl Session {
             agent_model_overrides: self.agent_model_overrides.clone(),
             agent_profile: self.agent_profile.clone(),
             spawn_grant: self.spawn_grant.clone(),
+            spawn_usage: self.spawn_usage,
             improve_mode: self.improve_mode,
             autoreview_enabled: self.autoreview_enabled,
             autojudge_enabled: self.autojudge_enabled,
@@ -1031,6 +1042,7 @@ impl Session {
         self.agent_model_overrides = meta.agent_model_overrides;
         self.agent_profile = meta.agent_profile;
         self.spawn_grant = meta.spawn_grant;
+        self.spawn_usage = meta.spawn_usage;
         self.improve_mode = meta.improve_mode;
         self.autoreview_enabled = meta.autoreview_enabled;
         self.autojudge_enabled = meta.autojudge_enabled;
@@ -1099,6 +1111,7 @@ impl Session {
             agent_model_overrides: AgentModelOverrides::new(),
             agent_profile: None,
             spawn_grant: None,
+            spawn_usage: Default::default(),
             improve_mode: None,
             autoreview_enabled: None,
             autojudge_enabled: None,
@@ -1177,6 +1190,7 @@ impl Session {
             agent_model_overrides: AgentModelOverrides::new(),
             agent_profile: None,
             spawn_grant: None,
+            spawn_usage: Default::default(),
             improve_mode: None,
             autoreview_enabled: None,
             autojudge_enabled: None,
@@ -2231,6 +2245,8 @@ struct RemoteStartupSessionSnapshot {
     agent_profile: Option<String>,
     #[serde(default)]
     spawn_grant: Option<jcode_session_types::SpawnGrant>,
+    #[serde(default)]
+    spawn_usage: jcode_session_types::SpawnUsage,
     #[serde(default)]
     improve_mode: Option<SessionImproveMode>,
     #[serde(default)]

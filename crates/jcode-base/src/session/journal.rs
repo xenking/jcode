@@ -57,6 +57,11 @@ pub(super) struct SessionJournalMeta {
     pub(super) agent_profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) spawn_grant: Option<jcode_session_types::SpawnGrant>,
+    #[serde(
+        default,
+        skip_serializing_if = "jcode_session_types::SpawnUsage::is_empty"
+    )]
+    pub(super) spawn_usage: jcode_session_types::SpawnUsage,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) worker_model_approval: Option<AuthorizedWorkerModel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

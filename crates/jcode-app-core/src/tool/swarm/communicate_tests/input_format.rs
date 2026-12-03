@@ -183,7 +183,9 @@ fn format_tool_summary_includes_call_count() {
                 timestamp_secs: None,
             },
         ],
-        Some(crate::protocol::CommToolCallSnapshot::Available { captured_at_secs: 0 }),
+        Some(crate::protocol::CommToolCallSnapshot::Available {
+            captured_at_secs: 0,
+        }),
     );
 
     assert!(
@@ -207,9 +209,15 @@ async fn swarm_summary_rejects_missing_target_or_aggregate_scope_before_dispatch
         json!({"action":"summary", "session_ids":["session_1"]}),
         json!({"action":"summary", "to_swarm":"another-swarm"}),
     ] {
-        let error = tool.execute(input, test_ctx("no-dispatch", Path::new(".")))
-            .await.unwrap_err().to_string();
-        assert!(error.contains("to_session") && error.contains("list") && error.contains("plan_status"), "{error}");
+        let error = tool
+            .execute(input, test_ctx("no-dispatch", Path::new(".")))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("to_session") && error.contains("list") && error.contains("plan_status"),
+            "{error}"
+        );
         assert!(!error.contains("target_session"), "{error}");
     }
 }
@@ -295,6 +303,16 @@ fn format_members_renders_activity_progress_churn_and_turns() {
             recent_output_tokens: Some(2_000),
             recent_window_secs: Some(10),
             cumulative_total_tokens: Some(98_765),
+            usage: Some(jcode_session_types::SwarmUsage {
+                own: jcode_session_types::SpawnUsage {
+                    requests: 7,
+                    ..Default::default()
+                },
+                subtree: jcode_session_types::SpawnUsage {
+                    requests: 10,
+                    ..Default::default()
+                },
+            }),
             todos_completed: Some(3),
             todos_total: Some(7),
         }],
@@ -306,6 +324,7 @@ fn format_members_renders_activity_progress_churn_and_turns() {
     assert!(text.contains("12.3k tok/10s"), "got: {text}");
     assert!(text.contains("7 turns"), "got: {text}");
     assert!(text.contains("98.8k tok total"), "got: {text}");
+    assert!(text.contains("own/subtree: 7/10 requests"), "got: {text}");
     assert!(
         text.contains("Model: anthropic/claude-sonnet (medium)"),
         "got: {text}"

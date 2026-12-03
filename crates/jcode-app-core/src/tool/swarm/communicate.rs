@@ -416,7 +416,11 @@ fn format_status_snapshot(snapshot: &AgentStatusSnapshot) -> ToolOutput {
 }
 
 fn format_plan_status(summary: &PlanGraphStatus) -> ToolOutput {
-    ToolOutput::new(format_comm_plan_status(summary))
+    let mut text = format_comm_plan_status(summary);
+    if let Some(usage) = summary.usage {
+        text.push_str(&format!("\nUsage {usage}"));
+    }
+    ToolOutput::new(text)
 }
 
 fn format_context_history(target: &str, messages: &[HistoryMessage]) -> ToolOutput {
