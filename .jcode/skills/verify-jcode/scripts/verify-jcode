@@ -48,6 +48,24 @@ def run(argv, **kwargs):
                           text=True, timeout=kwargs.pop("timeout", 30), **kwargs)
 
 
+def prepare_nested_swarm(root, env):
+    workspace = root / "workspace"
+    for name in ("poteto-mode", "swarm"):
+        directory = workspace / ".jcode/skills" / name
+        directory.mkdir(parents=True)
+        (directory / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: Isolated verification fixture\n---\n"
+            f"NESTED_MODE_{name.upper()}\n")
+    (workspace / "nested-fixture.txt").write_text("NESTED_REAL_READ\n")
+    run(["git", "init", "-q", workspace], env=env)
+    run(["git", "add", "."], cwd=workspace, env=env)
+    run(["git", "-c", "user.name=Verification Fixture", "-c", "user.email=verify@example.invalid",
+         "commit", "-qm", "Seed isolated fixtures"], cwd=workspace, env=env)
+    for role in ("lead", "a", "b"):
+        run(["git", "worktree", "add", "-qd", root / f"nested-{role}", "HEAD"], cwd=workspace, env=env)
+    (root / "data/config.toml").write_text("[agents.nesting]\ndefault_depth = 2\n")
+
+
 def identity(pid):
     result = subprocess.run(["ps", "-p", str(pid), "-o", "lstart=", "-o", "pgid="],
                             capture_output=True, text=True, timeout=5)
@@ -530,6 +548,116 @@ class Harness:
         return {"session_id": sid, "worker_id": worker_id, "restarts": [first_restart, second_restart],
                 "reload_id": reload_id}
 
+    def nested_swarm(self, label, token, start):
+        require((self.root / "nested-lead/.git").is_file(), "Launch with --nested-swarm")
+        sid = self.observe("state")["remote_session_id"]
+        roles = ("lead", "a", "b")
+        gates = [self.root / "control" / f"{token}_{role}.held" for role in roles[1:]]
+        aggregate = f"NESTED_AGGREGATE_{token}"
+
+        def requests(role, start_at=start):
+            brief = f"[e2e:nested:{role}:{token}]"
+            return [r for r in self.records()[start_at:] if r["agent"] and any(
+                m.get("role") == "user" and brief in json.dumps(m.get("content")) for m in r["messages"])]
+
+        def roster():
+            for path in (self.root / "durable-state/swarm").glob("*.json"):
+                members = json.loads(path.read_text()).get("members", [])
+                if not any(m["session_id"] == sid for m in members):
+                    continue
+                return {m["task_label"].removeprefix("nested-"): m for m in members
+                        if (m.get("task_label") or "").startswith("nested-")}
+            return {}
+
+        def replies(record):
+            return {m.get("tool_call_id"): json.dumps(m.get("content"))
+                    for m in record["messages"] if m.get("role") == "tool"}
+
+        def member_ids():
+            return {m["session_id"] for m in self.debug("swarm:members")}
+
+        def full_roster():
+            members = roster()
+            return members if set(members) == set(roles) else None
+
+        def leaves_held():
+            for role in ("root", "lead", "a", "b"):
+                for request in requests(role):
+                    for step, result in replies(request).items():
+                        require(not result.startswith('"[Error]'), f"{role}: {step} failed: {result}")
+            return all(gate.is_file() for gate in gates)
+
+        self.send(f"[e2e:nested:root:{token}]")
+        try:
+            wait_for(leaves_held, "both leaves held after real read tool")
+            self.persisted(sid, f"[e2e:nested:root:{token}]", "Nested orchestrator dispatched.")
+            before = wait_for(full_roster, "persisted nested roster")
+            lead = before["lead"]["session_id"]
+            require(before["lead"]["report_back_to_session_id"] == sid and all(
+                before[r]["report_back_to_session_id"] == lead for r in roles[1:]), "Wrong report-back tree")
+            first = requests("lead")[0]
+            require(all(f"NESTED_MODE_{name}" in json.dumps(first["messages"])
+                        for name in ("POTETO-MODE", "SWARM")), "Modes missing from first lead inference")
+            grant = before["lead"]["spawn_grant"]
+            require(grant["spawn"]["depth"] == 1 and grant["spawn"]["max_agents"] == 2,
+                    f"Wrong orchestrator grant: {grant}")
+            wait_for(lambda: any("call_nested_wait" in replies(r) for r in requests("lead")),
+                     "orchestrator registered background await")
+            self.persisted(lead, f"[e2e:nested:lead:{token}]", "Waiting for both workers.")
+            held = {role: replies(requests(role)[-1]) for role in roles[1:]}
+            for role, results in held.items():
+                require("NESTED_REAL_READ" in results.get("call_nested_read", ""),
+                        f"Read was not executed for leaf {role}")
+            dump(self.evidence / f"{label}-before-restart.json", before)
+            previous = self.debug("server:info")["id"]
+            post = len(self.records())
+            reload_id = self.debug("reload:verify-exec", private_exec=True)["request_id"]
+
+            def successor():
+                try:
+                    current = self.debug("server:info")["id"]
+                    return current if current != previous else None
+                except (OSError, RuntimeError, ValueError):
+                    return None
+
+            replacement = wait_for(successor, "replacement daemon image")
+            wait_for(lambda: {sid, *(m["session_id"] for m in before.values())} <= member_ids(),
+                     "the same three workers restored in the live registry")
+            for role in roles[1:]:
+                resumed = wait_for(lambda: requests(role, post), f"leaf {role} resumed automatically")[0]
+                require(replies(resumed) == held[role],
+                        f"Leaf {role} did not recover the completed read")
+                require("swarm" not in {t["function"]["name"] for t in resumed["tools"]},
+                        f"Leaf {role} gained swarm after reload")
+                dump(self.evidence / f"{label}-leaf-{role}-resumed.json", resumed)
+            trace = self.root / "data/reload-traces" / (reload_id + ".jsonl")
+            shutil.copy2(trace, self.evidence / f"{label}-exec.jsonl")
+        finally:
+            for gate in gates:
+                gate.with_suffix(".release").write_text("release held leaf\n")
+
+        report = wait_for(lambda: next((r for r in requests("root", post) if any(
+            m.get("role") == "user" and aggregate in json.dumps(m.get("content"))
+            for m in r["messages"])), None), "one integrated report to the root")
+        delivered = [json.dumps(m.get("content")) for m in report["messages"] if m.get("role") == "user"]
+        require(sum(aggregate in text for text in delivered) == 1 and not any(
+            f"NESTED_LEAF_{role}_{token}" in text for text in delivered for role in roles[1:]),
+            "Root did not receive exactly one integrated result")
+        integrated = next(r for r in requests("lead", post) if any(
+            "All 2 members are done:" in json.dumps(m.get("content")) for m in r["messages"]))
+        require(all(f"NESTED_LEAF_{role}_{token}" in json.dumps(integrated["messages"]) for role in roles[1:]),
+                "Orchestrator did not see both results in its drain")
+        after = roster()
+        keys = ("session_id", "report_back_to_session_id", "spawn_grant")
+        require(set(after) == set(before) and all(after[r][k] == before[r][k] for r in roles for k in keys),
+                "Reload changed the tree, parent edges, or grants")
+        dump(self.evidence / f"{label}-after-restart.json", after)
+        dump(self.evidence / f"{label}-lead-first-request.json", first)
+        dump(self.evidence / f"{label}-lead-drained.json", integrated)
+        dump(self.evidence / f"{label}-root-report.json", report)
+        return {"session_id": sid, "worker_ids": {r: after[r]["session_id"] for r in roles},
+                "reload_id": reload_id, "servers": [previous, replacement]}
+
     def frame(self, label):
         require(re.fullmatch(r"[a-zA-Z0-9_-]+", label), "Frame label must be a basename")
         dump(self.evidence / f"{label}.frame.json", self.debug("client:frame"))
@@ -942,6 +1070,11 @@ class Harness:
                 dump(self.evidence / f"{label}-session.json", self.persisted(sid, token + "_continued"))
             elif feature == "worker-reload":
                 result.update(self.worker_reload(label, token, start))
+            elif feature == "nested-swarm":
+                result.update(self.nested_swarm(label, token, start))
+                self.frame(label + "-after")
+                result["status"] = "passed"
+                return result
             elif feature == "premium-spawn":
                 result.update(self.premium_spawn(label, token, start))
             elif feature in {"reload-bg", "reload-bg-before-attach", "reload-bg-wait"}:
@@ -1283,6 +1416,8 @@ def launch(args, *, prepare_workspace=None):
         (review / "SKILL.md").write_text(
             '---\nname: verify-review\ndescription: A second isolated verification skill\n---\n'
             'VERIFY_REVIEW_SKILL_BODY\nAcknowledge the user prompt.\n')
+        if getattr(args, "nested_swarm", False):
+            prepare_nested_swarm(root, env)
         if prepare_workspace is not None:
             prepare_workspace(root)
         if getattr(args, "premium_spawn", False):
@@ -1419,6 +1554,7 @@ def main():
     start.add_argument("--rows", type=int, default=48)
     start.add_argument("--line-anchors", action="store_true", help="Enable experimental version-checked file anchors")
     start.add_argument("--premium-spawn", action="store_true", help="Expose a synthetic Astra model at loopback")
+    start.add_argument("--nested-swarm", action="store_true", help="Seed distinct disposable worktrees and a depth-two policy")
     start.add_argument("--extra-config", help="TOML file appended to the isolated config.toml")
     start.add_argument("--loopback-exec-worker", action="store_true",
                        help="Route Bash through the staged executable's execution worker, with no SSH")
@@ -1434,7 +1570,7 @@ def main():
         command.add_argument("--evidence", required=True)
         if name == "drive":
             command.add_argument("feature", choices=["cli", "tui", "terminal-journey", "slash", "resume", "restart", "reload-bg", "reload-bg-before-attach", "reload-bg-wait", "reload-selfdev", "cancel",
-                                                     "side-panel", "file-tools", "line-anchors", "read-overlap", "mode", "mode-set", "draft-models", "worker-reload", "premium-spawn", "input", "keys"])
+                                                     "side-panel", "file-tools", "line-anchors", "read-overlap", "mode", "mode-set", "draft-models", "worker-reload", "nested-swarm", "premium-spawn", "input", "keys"])
             command.add_argument("--mode", choices=["plain", "json", "ndjson"], default="json")
             command.add_argument("--text", help="Text for exploratory input drive")
             command.add_argument("--keys", nargs="+", help="tmux keys, e.g. Escape or C-u")
