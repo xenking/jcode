@@ -16,6 +16,8 @@ use crate::provider::Provider;
 use crate::session::Session;
 use jcode_session_types::SpawnGrant;
 
+#[path = "comm_session/granted_tools.rs"]
+mod granted_tools;
 #[path = "comm_session/grants.rs"]
 mod grants;
 use std::collections::{HashMap, HashSet};
@@ -95,6 +97,7 @@ fn create_visible_spawn_session(
         working_dir: Some(cwd.display().to_string()),
         ..session.workspace()
     });
+    session.pin_granted_modes()?;
     if let Some(model) = model_override {
         session.apply_route(crate::session::Route {
             model: Some(model.to_string()),
@@ -238,7 +241,12 @@ fn inherit_visible_spawn_preferences(parent_id: &str, child_id: &str) -> anyhow:
     // A startup stub deliberately refuses to overwrite the transcript. Load
     // the just-prepared child in full before updating its initial snapshot.
     let mut child = Session::load(child_id)?;
-    child.inherit_pinned_skill(&parent);
+    if child
+        .spawn_grant()
+        .is_none_or(|grant| grant.modes.is_empty())
+    {
+        child.inherit_pinned_skill(&parent);
+    }
     child.apply_worker_routing(crate::session::WorkerRouting {
         agent_model_overrides: parent.agent_model_overrides(),
         ..child.worker_routing()
@@ -617,6 +625,7 @@ pub(super) async fn spawn_swarm_agent(
         agents_config,
         grant,
         profile_name.clone(),
+        resolved_working_dir.as_deref().map(std::path::Path::new),
         &prepared,
     )
     .await?;

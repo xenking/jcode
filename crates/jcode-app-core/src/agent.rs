@@ -38,7 +38,7 @@ mod parallel_reads;
 mod profile;
 #[path = "agent/context/setting_log.rs"]
 mod setting_log;
-use profile::effective_tool_selection;
+pub(crate) use profile::effective_tool_selection;
 pub(crate) use setting_log::SettingCause;
 #[path = "agent/context/prompt_context.rs"]
 mod prompt_context;
@@ -575,11 +575,13 @@ impl Agent {
             &base_tool_selection,
             session.agent_profile(),
             session.pinned_skill_names(),
+            session.spawn_grant(),
         );
-        let tool_policy_registration = crate::tool::register_session_tool_policy(
+        let tool_policy_registration = crate::tool::register_granted_tool_policy(
             session.id(),
             allowed_tools.clone(),
             disabled_tools.clone(),
+            session.spawn_grant().is_some(),
         );
         let mut agent = Self {
             turn_ownership: Default::default(),

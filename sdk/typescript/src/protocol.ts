@@ -283,6 +283,7 @@ export interface SpawnGrant {
   modes?: string[];
   profile?: string;
   tools?: string[];
+  exclude_tools?: string[];
   spawn?: { depth: number; max_agents: number; profiles?: string[]; models?: string[] };
   limits?: { requests?: number; runtime_secs?: number; cost_usd_milli?: number; context_tokens?: number };
 }

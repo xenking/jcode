@@ -14,6 +14,7 @@ fn spawn_grant_survives_snapshot_journal_and_startup_restore() -> Result<()> {
         modes: vec!["swarm".into()],
         profile: Some("orchestrator".into()),
         tools: Some(vec!["swarm".into(), "read".into()]),
+        exclude_tools: vec!["bash".into()],
         spawn: Some(SpawnRights {
             depth: 1,
             max_agents: 2,

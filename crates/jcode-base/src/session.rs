@@ -66,6 +66,8 @@ mod model;
 mod parallel_messages;
 mod persistence;
 mod pinned_skill;
+mod spawn_modes;
+pub use spawn_modes::resolve_spawn_modes;
 mod presence;
 pub mod prewarm;
 mod prewarm_store;

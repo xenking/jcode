@@ -102,6 +102,62 @@ fn mentions_hint(sent: &Sent) -> bool {
 }
 
 #[tokio::test]
+async fn spawn_grant_rejects_a_direct_registry_call_outside_allowlist() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let mut fx = Fixture::new(false).await;
+    fx.agent
+        .prepare_swarm_worker(
+            None,
+            None,
+            crate::session::SwarmWorkerSetup {
+                approval: None,
+                speed: jcode_message_types::WorkerSpeedStatus {
+                    requested: Default::default(),
+                    effective: Default::default(),
+                    reason: None,
+                },
+                speed_selection: None,
+                profile: None,
+                grant: Some(jcode_session_types::SpawnGrant {
+                    modes: vec!["native-ui".into()],
+                    tools: Some(vec!["read".into()]),
+                    ..Default::default()
+                }),
+            },
+        )
+        .unwrap();
+    let ctx = ToolContext {
+        session_id: fx.agent.session_id().to_owned(),
+        message_id: "spawn-grant-test".into(),
+        tool_call_id: "spawn-grant-tool-test".into(),
+        working_dir: Some(fx._project.path().to_owned()),
+        stdin_request_tx: None,
+        graceful_shutdown_signal: None,
+        execution_mode: crate::tool::ToolExecutionMode::Direct,
+    };
+    let error = fx
+        .registry
+        .execute(
+            "functions.shell_exec",
+            serde_json::json!({"command": "true"}),
+            ctx,
+        )
+        .await
+        .expect_err("the registry must reject Bash even when the caller uses an alias");
+    assert!(error.to_string().contains("Tool 'bash' is not allowed"));
+    Fixture::ask(&mut fx.agent).await;
+    let first = fx.last_request();
+    assert!(first.text.contains("Active mode: native-ui"));
+    assert!(first.tools.iter().any(|tool| tool.name == "read"));
+    assert!(
+        !first
+            .tools
+            .iter()
+            .any(|tool| tool.name == "bash" || tool.name == "applet")
+    );
+}
+
+#[tokio::test]
 async fn applet_costs_nothing_until_the_mode_is_on_and_follows_it_both_ways() {
     let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let mut fx = Fixture::new(false).await;

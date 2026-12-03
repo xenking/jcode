@@ -12,6 +12,9 @@ pub struct SpawnGrant {
     /// None inherits the spawner's ceiling. An empty list allows no tools.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<String>>,
+    /// Denials carried from the spawner and profile even after config changes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub exclude_tools: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spawn: Option<SpawnRights>,
     #[serde(skip_serializing_if = "SpawnLimits::is_empty")]
