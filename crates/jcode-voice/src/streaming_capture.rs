@@ -33,6 +33,7 @@ impl MicrophoneRecording {
         PcmRecording::start(cancel)
     }
 }
+
 impl PcmRecording {
     #[cfg(feature = "voice-capture")]
     fn start(
@@ -680,6 +681,15 @@ pub struct NariRecording {
     // against stop() so a release during setup is never lost.
     mic_stop: Arc<Mutex<Option<StopHandle>>>,
 }
+
+enum CaptureTarget {
+    Streaming {
+        target: Target,
+        tuning: StreamTuning,
+    },
+    Subscription(SubscriptionVoice),
+}
+
 impl NariRecording {
     /// Native microphone capture. Requires the `voice-capture` feature.
     #[cfg(feature = "voice-capture")]
@@ -746,6 +756,44 @@ impl NariRecording {
         )?;
         Ok((recording, plan))
     }
+
+    /// Local Desktop dictation, including the account-backed batch route.
+    /// The returned label is safe to show in the UI and never includes credentials.
+    pub fn start_configured_capture(cancel: Arc<AtomicBool>) -> Result<(Self, String), VoiceError> {
+        use super::backend::{CapturePlan, plan_capture};
+        let dictation = jcode_base::config::config().dictation.clone();
+        let (recording, label, auto) = match plan_capture(&dictation, StreamingBackend::api_key)? {
+            CapturePlan::Streaming(plan) => (
+                Self::start_streaming(
+                    cancel,
+                    plan.backend,
+                    &plan.key,
+                    plan.url.as_deref(),
+                    plan.model.as_deref(),
+                    &dictation.recorder,
+                )?,
+                plan.label(),
+                plan.auto,
+            ),
+            CapturePlan::Subscription { auto } => (
+                Self::start_using_recorder(
+                    cancel,
+                    CaptureTarget::Subscription(SubscriptionVoice::configured()?),
+                    &dictation.recorder,
+                )?,
+                "Jcode account".into(),
+                auto,
+            ),
+        };
+        Ok((
+            recording,
+            if auto {
+                format!("Auto: {label}")
+            } else {
+                label
+            },
+        ))
+    }
     /// Backend-selectable push-to-talk. Same handle, events and semantics as
     /// `start_auto`; `url` overrides the backend's public endpoint when set.
     /// Soniox `Partial` revisions arrive as `NariEvent::Transcript`.
@@ -762,38 +810,41 @@ impl NariRecording {
             .filter(|u| !u.is_empty())
             .unwrap_or(backend.default_url())
             .to_owned();
-        let custom = recorder.trim().to_owned();
-        #[cfg(feature = "voice-capture")]
-        if custom.is_empty() {
-            return Self::start_backend_with(
-                cancel,
-                backend,
-                key,
-                &url,
-                model,
-                StreamTuning {
+        Self::start_using_recorder(
+            cancel,
+            CaptureTarget::Streaming {
+                target: Target {
+                    backend,
+                    url,
+                    key: key.to_owned(),
+                    model: model.map(str::to_owned),
+                },
+                tuning: StreamTuning {
                     recovery_dir: super::recovery::default_dir(),
                     ..StreamTuning::default()
                 },
-                MicrophoneRecording::start_pcm_cancellable,
-            );
+            },
+            recorder,
+        )
+    }
+
+    fn start_using_recorder(
+        cancel: Arc<AtomicBool>,
+        target: CaptureTarget,
+        recorder: &str,
+    ) -> Result<Self, VoiceError> {
+        let custom = recorder.trim();
+        #[cfg(feature = "voice-capture")]
+        if custom.is_empty() {
+            return Self::start_capture(cancel, target, MicrophoneRecording::start_pcm_cancellable);
         }
-        let recorders = super::detect_recorders(&custom);
+        let recorders = super::detect_recorders(custom);
         if recorders.is_empty() {
             return Err(VoiceError::MicrophoneUnavailable);
         }
-        Self::start_backend_with(
-            cancel,
-            backend,
-            key,
-            &url,
-            model,
-            StreamTuning {
-                recovery_dir: super::recovery::default_dir(),
-                ..StreamTuning::default()
-            },
-            move |c| super::command_capture::start_pcm(c, recorders),
-        )
+        Self::start_capture(cancel, target, move |c| {
+            super::command_capture::start_pcm(c, recorders)
+        })
     }
     fn start_with(
         cancel: Arc<AtomicBool>,
@@ -847,15 +898,29 @@ impl NariRecording {
         > + Send
         + 'static,
     ) -> Result<Self, VoiceError> {
-        if cancel.load(Ordering::SeqCst) {
-            return Err(VoiceError::Cancelled);
-        }
         let target = Target {
             backend,
             url: url.to_owned(),
             key: key.to_owned(),
             model: model.map(str::to_owned),
         };
+        Self::start_capture(cancel, CaptureTarget::Streaming { target, tuning }, factory)
+    }
+
+    fn start_capture(
+        cancel: Arc<AtomicBool>,
+        target: CaptureTarget,
+        factory: impl FnOnce(
+            Arc<AtomicBool>,
+        ) -> Result<
+            (PcmRecording, tokio::sync::mpsc::Receiver<Vec<i16>>),
+            VoiceError,
+        > + Send
+        + 'static,
+    ) -> Result<Self, VoiceError> {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(VoiceError::Cancelled);
+        }
         let events = Arc::new(Mutex::new(Events::default()));
         let stop = Arc::new(AtomicBool::new(false));
         let level = Arc::new(std::sync::OnceLock::new());
@@ -879,30 +944,40 @@ impl NariRecording {
                         // The press is the consent to record. Open the microphone
                         // while the provider handshake is in flight and buffer PCM
                         // until it is configured, so the first words are never lost.
-                        let connect = tokio::spawn({
-                            let (c, target) = (c.clone(), target.clone());
-                            async move { target.connect(&c).await }
-                        });
-                        let setup_cancel = Arc::new(AtomicBool::new(false));
-                        let factory_cancel = setup_cancel.clone();
-                        let (mic, pcm) = tokio::select! {
-                            biased;
-                            _ = super::nari::cancelled(&c) => { setup_cancel.store(true, Ordering::SeqCst); return Err(VoiceError::Cancelled); },
-                            result = tokio::task::spawn_blocking(move || factory(factory_cancel)) => result.map_err(|_|VoiceError::CaptureFailed)??,
-                        };
-                        l.set(mic.level.clone()).map_err(|_| VoiceError::CaptureFailed)?;
-                        super::timing::mark("microphone capturing");
-                        // Release reaches the microphone directly, even while still
-                        // connecting. Buffered audio then drains and commits once
-                        // the session is up.
-                        {
+                        let microphone = async {
+                            let setup_cancel = Arc::new(AtomicBool::new(false));
+                            let factory_cancel = setup_cancel.clone();
+                            let (mic, pcm) = tokio::select! {
+                                biased;
+                                _ = super::nari::cancelled(&c) => { setup_cancel.store(true, Ordering::SeqCst); return Err(VoiceError::Cancelled); },
+                                result = tokio::task::spawn_blocking(move || factory(factory_cancel)) => result.map_err(|_|VoiceError::CaptureFailed)??,
+                            };
+                            l.set(mic.level.clone()).map_err(|_| VoiceError::CaptureFailed)?;
+                            super::timing::mark("microphone capturing");
+                            // Release reaches the microphone even while connecting.
                             let mut slot = m.lock().map_err(|_| VoiceError::CaptureFailed)?;
                             let handle = mic.stop_handle();
                             if s.load(Ordering::SeqCst) {
                                 handle.stop();
                             }
                             *slot = Some(handle);
-                        }
+                            Ok((mic, pcm))
+                        };
+                        let (target, tuning, connect) = match target {
+                            CaptureTarget::Streaming { target, tuning } => {
+                                let connect = tokio::spawn({
+                                    let (c, target) = (c.clone(), target.clone());
+                                    async move { target.connect(&c).await }
+                                });
+                                (target, tuning, connect)
+                            }
+                            CaptureTarget::Subscription(account) => {
+                                let (mic, pcm) = microphone.await?;
+                                Events::lock(&e).push(NariEvent::Started);
+                                return account.transcribe_pcm(mic, pcm, &c).await;
+                            }
+                        };
+                        let (mic, pcm) = microphone.await?;
                         // Audio goes to disk as well, so a failure keeps it.
                         let (pcm, spill) = match tuning.recovery_dir.as_deref() {
                             Some(dir) => match super::recovery::tee(pcm, dir) {

@@ -149,9 +149,36 @@ pub fn plan_streaming(
     })
 }
 
+#[cfg(feature = "desktop-config")]
+pub(super) enum CapturePlan {
+    Streaming(StreamingPlan),
+    Subscription { auto: bool },
+}
+
+#[cfg(feature = "desktop-config")]
+pub(super) fn plan_capture(
+    dictation: &jcode_base::config::DictationConfig,
+    key_for: impl Fn(StreamingBackend) -> Option<String>,
+) -> Result<CapturePlan, super::VoiceError> {
+    use jcode_base::config::DictationBackend as B;
+    if dictation.backend == B::Subscription {
+        return Ok(CapturePlan::Subscription { auto: false });
+    }
+    match plan_streaming(dictation, key_for) {
+        Ok(plan) => Ok(CapturePlan::Streaming(plan)),
+        Err(super::VoiceError::NariNotConfigured)
+            if dictation.backend == B::Auto
+                && dictation.base_url.trim().is_empty()
+                && dictation.model.trim().is_empty() =>
+        {
+            Ok(CapturePlan::Subscription { auto: true })
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// What `[dictation]` selects, for status lines and errors that must name the
-/// backend and model in use: `Soniox (stt-rt-v6)`, `external command`, or
-/// `auto (Nari or Soniox, by key)`.
+/// backend and model in use, or `Auto` when the account or provider is not resolved.
 #[cfg(feature = "desktop-config")]
 pub fn configured_label() -> String {
     use jcode_base::config::DictationBackend as B;
@@ -169,7 +196,7 @@ pub fn configured_label() -> String {
         B::Nari => with_model(StreamingBackend::Nari),
         B::Soniox => with_model(StreamingBackend::Soniox),
         B::ElevenLabs => with_model(StreamingBackend::ElevenLabs),
-        B::Auto => "auto (Nari or Soniox, by key)".to_owned(),
+        B::Auto => "Auto".to_owned(),
         B::Subscription => "Jcode subscription".to_owned(),
         B::Command => "external command".to_owned(),
     }
@@ -210,6 +237,41 @@ pub fn configured_backend() -> (jcode_base::config::DictationBackend, Option<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "desktop-config")]
+    #[test]
+    fn account_capture_does_not_override_provider_choices() {
+        use jcode_base::config::{DictationBackend as B, DictationConfig};
+        let mut cfg = DictationConfig::default();
+        assert!(matches!(
+            plan_capture(&cfg, |_| None),
+            Ok(CapturePlan::Subscription { auto: true })
+        ));
+        let soniox = |provider| (provider == StreamingBackend::Soniox).then(|| "key".to_owned());
+        assert!(matches!(
+            plan_capture(&cfg, soniox),
+            Ok(CapturePlan::Streaming(StreamingPlan {
+                backend: StreamingBackend::Soniox,
+                ..
+            }))
+        ));
+        cfg.base_url = "wss://custom.invalid".into();
+        assert!(matches!(
+            plan_capture(&cfg, |_| None),
+            Err(super::super::VoiceError::NariNotConfigured)
+        ));
+        cfg.base_url.clear();
+        cfg.backend = B::Soniox;
+        assert!(matches!(
+            plan_capture(&cfg, |_| None),
+            Err(super::super::VoiceError::SonioxNotConfigured)
+        ));
+        cfg.backend = B::Subscription;
+        assert!(matches!(
+            plan_capture(&cfg, soniox),
+            Ok(CapturePlan::Subscription { auto: false })
+        ));
+    }
 
     #[test]
     fn backend_metadata() {

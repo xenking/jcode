@@ -81,6 +81,7 @@ pub enum VoiceError {
     NariCreditsExhausted,
     NariRejected,
     NotConfigured,
+    SignInRequired,
     InvalidAudio,
     InvalidLanguage,
     Unavailable,
@@ -113,7 +114,7 @@ impl fmt::Display for VoiceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NariNotConfigured => {
-                f.write_str("Configure a valid Nari API key to use voice transcription")
+                f.write_str("Add a Nari API key in Settings > Voice")
             }
             Self::NariCreditsExhausted => {
                 f.write_str("Nari credits are exhausted. Add credits before retrying")
@@ -121,34 +122,36 @@ impl fmt::Display for VoiceError {
             Self::NariRejected => f.write_str(
                 "Nari rejected the voice session. Check your key, credits, and settings",
             ),
-            Self::NotConfigured => f.write_str("Set JCODE_API_BASE and JCODE_API_KEY to use Jcode voice transcription"),
+            Self::NotConfigured => f.write_str("No Jcode account server is configured. Set up a Jcode account or choose a provider in Settings > Voice"),
+            Self::SignInRequired => f.write_str("Sign in to your Jcode account to use account transcription"),
             Self::InvalidAudio => {
                 f.write_str("Audio must be a nonempty mono PCM16 WAV, at most 5 minutes and 10 MiB")
             }
             Self::InvalidLanguage => f.write_str("Invalid transcription language code"),
             Self::Unavailable => {
-                f.write_str("Voice transcription is unavailable for this subscription")
+                f.write_str("Transcription is not available on this Jcode account or server. Choose another provider in Settings > Voice")
             }
-            Self::Timeout => f.write_str("Voice transcription request timed out"),
-            Self::Network => f.write_str("Unable to reach the voice transcription service"),
-            Self::Http(status) => write!(f, "Voice transcription service returned HTTP {status}"),
+            Self::Timeout => f.write_str("Voice transcription timed out. Try again"),
+            Self::Network => f.write_str("Could not reach the voice service. Check your connection and try again"),
+            Self::Http(429) => f.write_str("The voice service is busy. Wait a moment and try again"),
+            Self::Http(status) => write!(f, "The voice service returned HTTP {status}. Try again"),
             Self::InvalidResponse => f.write_str("Invalid voice transcription response"),
             Self::ResponseTooLarge => {
                 f.write_str("Voice transcription response exceeds the size limit")
             }
             Self::MicrophoneUnavailable => {
-                f.write_str("No supported microphone is available. Check microphone permissions")
+                f.write_str("Could not open your microphone. Check microphone access in your system privacy settings and try again")
             }
-            Self::CaptureFailed => f.write_str("Microphone recording failed"),
+            Self::CaptureFailed => f.write_str("Could not record from your microphone. Check your input device and try again"),
             Self::Cancelled => f.write_str("Microphone recording was cancelled"),
             Self::SonioxNotConfigured => f.write_str(
-                "Configure a valid Soniox API key (SONIOX_API_KEY or <jcode config dir>/soniox.env)",
+                "Add a Soniox API key in Settings > Voice",
             ),
             Self::SonioxRejected => f.write_str(
                 "Soniox rejected the voice session. Check your key, balance, and settings",
             ),
             Self::ElevenLabsNotConfigured => f.write_str(
-                "Configure a valid ElevenLabs API key (ELEVENLABS_API_KEY or <jcode config dir>/elevenlabs.env)",
+                "Add an ElevenLabs API key in Settings > Voice",
             ),
             Self::ElevenLabsRejected => f.write_str(
                 "ElevenLabs rejected the voice session. Check your Scribe access and balance",
@@ -196,7 +199,8 @@ async fn response_bytes(mut response: reqwest::Response) -> Result<Vec<u8>, Voic
     let status = response.status();
     if !status.is_success() {
         return Err(match status.as_u16() {
-            401 | 403 | 404 => VoiceError::Unavailable,
+            401 => VoiceError::SignInRequired,
+            403 | 404 => VoiceError::Unavailable,
             status => VoiceError::Http(status),
         });
     }
@@ -264,19 +268,71 @@ async fn voice_available_with(
 /// Dropping the future cancels the request. Neither audio nor transcripts are logged.
 #[cfg(feature = "desktop-config")]
 pub async fn transcribe_wav(wav: Vec<u8>, language: Option<&str>) -> Result<String, VoiceError> {
-    let key = subscription_catalog::configured_api_key()
-        .filter(|key| !key.trim().is_empty())
-        .ok_or(VoiceError::NotConfigured)?;
-    let base = subscription_api::configured_api_base().ok_or(VoiceError::NotConfigured)?;
-    transcribe_with(
-        &client()?,
-        &base,
-        &key,
-        wav,
-        language,
-        TRANSCRIPTION_TIMEOUT,
-    )
-    .await
+    SubscriptionVoice::configured()?
+        .transcribe(wav, language)
+        .await
+}
+
+#[cfg(feature = "desktop-config")]
+struct SubscriptionVoice {
+    base: String,
+    key: String,
+}
+
+#[cfg(feature = "desktop-config")]
+impl SubscriptionVoice {
+    fn configured() -> Result<Self, VoiceError> {
+        let base = subscription_api::configured_api_base().ok_or(VoiceError::NotConfigured)?;
+        let key = subscription_catalog::configured_api_key()
+            .filter(|key| !key.trim().is_empty())
+            .ok_or(VoiceError::SignInRequired)?;
+        Ok(Self { base, key })
+    }
+
+    async fn transcribe(self, wav: Vec<u8>, language: Option<&str>) -> Result<String, VoiceError> {
+        transcribe_with(
+            &client()?,
+            &self.base,
+            &self.key,
+            wav,
+            language,
+            TRANSCRIPTION_TIMEOUT,
+        )
+        .await
+    }
+
+    async fn transcribe_pcm(
+        self,
+        mic: PcmRecording,
+        mut pcm: tokio::sync::mpsc::Receiver<Vec<i16>>,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<String, VoiceError> {
+        const RATE: u32 = 16_000;
+        const LIMIT: usize = RATE as usize * MAX_RECORDING_DURATION.as_secs() as usize;
+        tokio::select! {
+            biased;
+            _ = nari::cancelled(cancel) => Err(VoiceError::Cancelled),
+            result = async {
+                let mut samples = Vec::new();
+                while let Some(chunk) = pcm.recv().await {
+                    let remaining = LIMIT - samples.len();
+                    samples.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+                    if samples.len() == LIMIT {
+                        mic.stop();
+                    }
+                }
+                mic.finish()?;
+                if samples.is_empty() {
+                    return Ok(String::new());
+                }
+                let wav = encode_wav(&samples, RATE)?;
+                if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(VoiceError::Cancelled);
+                }
+                self.transcribe(wav, None).await
+            } => result,
+        }
+    }
 }
 
 #[cfg(feature = "desktop-config")]
@@ -749,7 +805,7 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
 
-    fn mock(
+    pub(super) fn mock(
         status: u16,
         headers: &str,
         body: Vec<u8>,
@@ -847,7 +903,7 @@ mod tests {
         assert!(!subscription_voice_available().await);
         assert_eq!(
             transcribe_wav(wav(), None).await,
-            Err(VoiceError::NotConfigured)
+            Err(VoiceError::SignInRequired)
         );
         jcode_base::env::set_var("JCODE_API_KEY", "public-api-test-key");
         let (base, worker) = mock(
@@ -944,7 +1000,7 @@ mod tests {
     #[tokio::test]
     async fn failures_never_expose_credentials_or_server_bodies() {
         for (status, body, expected) in [
-            (401, "jcode-secret-key", VoiceError::Unavailable),
+            (401, "jcode-secret-key", VoiceError::SignInRequired),
             (403, "groq-secret-key", VoiceError::Unavailable),
             (404, "legacy", VoiceError::Unavailable),
             (429, "groq-secret-key", VoiceError::Http(429)),
