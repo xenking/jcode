@@ -122,6 +122,31 @@ async fn prepare_granted_worker(fx: &mut Fixture, grant: jcode_session_types::Sp
 }
 
 #[tokio::test]
+async fn spawn_model_policy_denies_provider_dispatch_after_restore() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let mut fx = Fixture::new(false).await;
+    prepare_granted_worker(
+        &mut fx,
+        jcode_session_types::SpawnGrant {
+            model_policy: jcode_session_types::SpawnModelPolicy {
+                route_allowlists: vec![vec!["different-model-from-fixture".into()]],
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .await;
+    fx.agent.session = crate::session::Session::load(fx.agent.session_id()).unwrap();
+    let error = fx
+        .agent
+        .run_once_capture("no provider call")
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("outside its spawn grant"));
+    assert!(fx.capture.sent.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn spawn_grant_context_budget_refuses_before_provider_dispatch() {
     let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let mut fx = Fixture::new(false).await;

@@ -31,6 +31,9 @@ fn worker_effort_cap<'a>(
         .min_by_key(|cap| jcode_provider_core::reasoning_effort_rank(cap))
 }
 
+#[path = "provider/spawn_model_policy.rs"]
+pub(crate) mod spawn_model_policy;
+
 /// Whether a worker on `provider_key`/`model` is inside the allowlist. An entry
 /// `prefix:model` matches the exact model on that provider or one of its auth
 /// variants (`openai` covers `openai-oauth`). An empty list is unrestricted.
@@ -345,7 +348,22 @@ impl Agent {
             return Ok(());
         }
         let provider_key = self.session.provider_key().unwrap_or(self.provider.name());
-        Self::validate_worker_route(provider_key, &self.provider_model())
+        self.validate_granted_worker_route(provider_key, &self.provider_model())
+    }
+
+    fn validate_granted_worker_route(&self, provider_key: &str, model: &str) -> Result<()> {
+        Self::validate_worker_route(provider_key, model)?;
+        if let Some(grant) = self.session.spawn_grant() {
+            spawn_model_policy::check_route(&grant.model_policy, provider_key, model)?;
+        }
+        Ok(())
+    }
+
+    fn validate_granted_worker_effort(&self, effort: Option<&str>) -> Result<()> {
+        if let Some(grant) = self.session.spawn_grant() {
+            spawn_model_policy::check_effort(&grant.model_policy, effort)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn validate_worker_route(provider_key: &str, model: &str) -> Result<()> {
@@ -365,6 +383,7 @@ impl Agent {
         }
         self.enforce_worker_model()?;
         self.enforce_worker_effort()?;
+        self.validate_granted_worker_effort(self.provider.reasoning_effort().as_deref())?;
         let speed = self.provider.speed_mode();
         self.ensure_worker_speed_allowed(speed)?;
         let model = self.provider_model();
@@ -747,7 +766,7 @@ impl Agent {
             candidate.name(),
             self.session.provider_key(),
         );
-        Self::validate_worker_route(
+        self.validate_granted_worker_route(
             provider_key.as_deref().unwrap_or_else(|| candidate.name()),
             &candidate_model,
         )?;
@@ -781,10 +800,11 @@ impl Agent {
                 "This retune would invalidate the worker's approved speed. Select Standard before retuning."
             );
         }
-        Self::validate_worker_route(
+        self.validate_granted_worker_route(
             provider_key.as_deref().unwrap_or_else(|| candidate.name()),
             &candidate_model,
         )?;
+        self.validate_granted_worker_effort(candidate.reasoning_effort().as_deref())?;
         anyhow::ensure!(
             (speed.is_none()
                 && !crate::session::WorkerModelApproval::required_for(&candidate_model))

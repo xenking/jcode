@@ -65,8 +65,9 @@ requests = 120
 
 A level can set `profiles`, `models`, `effort_cap`, `max_agents`, `requests`,
 `runtime_secs`, `cost_usd`, and `context_tokens`. Unspecified fields inherit the
-previous level. `limits` on an individual spawn expresses cost as
-`cost_usd_milli`. Once a worker hits a soft request, time, or cost threshold, the
+previous level. The daemon saves the model and effort ceiling in the effective
+grant. Retuning, fallback, and resume cannot widen it. A spawn's `limits` field
+expresses cost as `cost_usd_milli`. Once a worker hits a request, time, or cost threshold, the
 next round includes a reminder. At 150% it uses FinishNow, with a bounded closing
 window. A context cap rejects an over-cap estimate before provider dispatch.
 Known cost is estimated from reported usage and route pricing, not a billing
