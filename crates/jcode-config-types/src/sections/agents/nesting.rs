@@ -33,6 +33,43 @@ pub struct NestingLevel {
     pub context_tokens: Option<u64>,
 }
 
+impl NestingLevel {
+    /// One line for the owner's approval card. Lists only what is set.
+    pub fn describe(&self) -> String {
+        let names = |names: &[String]| names.join("/");
+        let parts: Vec<String> = [
+            self.max_agents.map(|n| format!("up to {n} agents")),
+            self.profiles
+                .as_deref()
+                .filter(|p| !p.is_empty())
+                .map(|p| format!("profiles {}", names(p))),
+            self.models
+                .as_deref()
+                .filter(|m| !m.is_empty())
+                .map(|m| format!("models {}", names(m))),
+            self.effort_cap
+                .as_deref()
+                .map(|effort| format!("effort up to {effort}")),
+            self.requests.map(|n| format!("{n} requests")),
+            self.runtime_secs.map(|secs| match secs {
+                secs if secs >= 60 && secs % 60 == 0 => format!("{} min", secs / 60),
+                secs => format!("{secs} s"),
+            }),
+            self.cost_usd.map(|usd| format!("${usd:.2}")),
+            self.context_tokens
+                .map(|tokens| format!("{tokens} context tokens")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if parts.is_empty() {
+            "no limits".to_owned()
+        } else {
+            parts.join(", ")
+        }
+    }
+}
+
 impl NestingConfig {
     /// Each level inherits unspecified fields from the preceding level.
     pub fn policy_at(&self, depth: u8) -> NestingLevel {
@@ -54,6 +91,23 @@ impl NestingConfig {
 #[cfg(test)]
 mod tests {
     use crate::AgentsConfig;
+
+    #[test]
+    fn level_description_lists_only_what_is_set() {
+        let level = super::NestingLevel {
+            profiles: Some(vec!["task".into(), "scout".into()]),
+            max_agents: Some(4),
+            requests: Some(200),
+            runtime_secs: Some(1800),
+            cost_usd: Some(5.0),
+            ..super::NestingLevel::default()
+        };
+        assert_eq!(
+            level.describe(),
+            "up to 4 agents, profiles task/scout, 200 requests, 30 min, $5.00"
+        );
+        assert_eq!(super::NestingLevel::default().describe(), "no limits");
+    }
 
     #[test]
     fn nesting_defaults_off_and_levels_inherit_omitted_fields() {

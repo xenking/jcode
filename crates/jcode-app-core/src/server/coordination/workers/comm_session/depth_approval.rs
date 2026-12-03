@@ -76,10 +76,7 @@ impl DepthApproval {
         );
         let policy = policy.context("missing nesting policy for depth approval")?;
         let levels = (1..=self.depth)
-            .map(|depth| {
-                let level = policy.policy_at(depth);
-                format!("Level {depth}: {level:?}")
-            })
+            .map(|depth| format!("Level {depth}: {}", policy.policy_at(depth).describe()))
             .collect::<Vec<_>>()
             .join("\n");
         let question = AskQuestion {
@@ -152,7 +149,8 @@ mod tests {
                     .unwrap()
                     .unwrap();
                 let text = ask.ask_questions.unwrap().to_string();
-                assert!(text.contains("Level 2"));
+                assert!(text.contains("Level 2: no limits"));
+                assert!(!text.contains("NestingLevel"));
                 assert!(text.contains(root));
                 assert!(!crate::tool::interactive::answer_with_text(
                     root,
