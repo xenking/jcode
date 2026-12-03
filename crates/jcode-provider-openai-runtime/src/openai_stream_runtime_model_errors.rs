@@ -70,8 +70,7 @@ pub(super) fn classify_unavailable_model_error(status: StatusCode, body: &str) -
     None
 }
 
-/// Check if an error is transient and should be retried
-pub(in super::super) fn is_retryable_error(error_str: &str) -> bool {
+pub(in super::super) fn is_openai_transport_error(error_str: &str) -> bool {
     // Shared transport-layer classifier used by every other provider. This
     // covers transient TLS/network faults (connection reset/closed/refused/
     // aborted, broken pipe, timeouts, unexpected EOF, error decoding/reading,
@@ -86,6 +85,11 @@ pub(in super::super) fn is_retryable_error(error_str: &str) -> bool {
         || error_str.contains("stream disconnected before completion")
         || error_str.contains("ended before message completion marker")
         || error_str.contains("falling back from websockets to https transport")
+}
+
+/// Check if an error is transient and should be retried
+pub(in super::super) fn is_retryable_error(error_str: &str) -> bool {
+    is_openai_transport_error(error_str)
         // Server errors (5xx)
         || error_str.contains("500 internal server error")
         || error_str.contains("502 bad gateway")

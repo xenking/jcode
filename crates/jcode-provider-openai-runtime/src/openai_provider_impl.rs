@@ -826,7 +826,7 @@ impl Provider for OpenAIProvider {
                             // request to OpenAI API")` (e.g. TLS BadRecordMac) is
                             // visible to the retry classifier.
                             let error_str = format!("{error:#}").to_lowercase();
-                            if jcode_provider_core::is_transient_transport_error(&error_str)
+                            if super::openai_stream_runtime::is_openai_transport_error(&error_str)
                                 && let Some(proxy) = egress.required_proxy_unavailable().await
                             {
                                 let _ = tx.send(Err(proxy.into())).await;
