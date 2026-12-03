@@ -510,6 +510,8 @@ pub struct ContextEntry {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AgentInfo {
     pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<jcode_session_types::SwarmUsage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub friendly_name: Option<String>,
     /// Files this agent has touched
@@ -633,6 +635,8 @@ pub struct AgentStatusSnapshot {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PlanGraphStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<jcode_session_types::SwarmUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swarm_id: Option<String>,
     pub version: u64,
     pub item_count: usize,
@@ -670,6 +674,7 @@ pub struct PlanGraphStatus {
 impl PlanGraphStatus {
     pub fn empty_for_swarm(swarm_id: impl Into<String>) -> Self {
         Self {
+            usage: None,
             swarm_id: Some(swarm_id.into()),
             version: 0,
             item_count: 0,
@@ -704,6 +709,7 @@ impl PlanGraphStatus {
             })
             .collect();
         Self {
+            usage: None,
             swarm_id: Some(swarm_id.into()),
             version: plan.version,
             item_count: plan.items.len(),

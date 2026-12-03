@@ -16,6 +16,7 @@ fn test_swarm_plan_event_roundtrip_with_summary() -> Result<()> {
         participants: vec!["session_fox".to_string()],
         reason: Some("task_completed".to_string()),
         summary: Some(crate::protocol::PlanGraphStatus {
+            usage: None,
             swarm_id: Some("swarm_123".to_string()),
             version: 7,
             item_count: 1,
@@ -66,6 +67,7 @@ fn test_comm_task_control_response_roundtrip() -> Result<()> {
         target_session: Some("sess_worker".to_string()),
         status: "running".to_string(),
         summary: crate::protocol::PlanGraphStatus {
+            usage: None,
             swarm_id: Some("swarm_123".to_string()),
             version: 3,
             item_count: 2,

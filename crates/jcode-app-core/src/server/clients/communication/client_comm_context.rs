@@ -251,6 +251,7 @@ pub(super) async fn handle_comm_list(
             live_attachments: usize,
             status_age_secs: u64,
             provider: super::comm_sync::MemberProviderExtras,
+            ancestors: Vec<String>,
         }
 
         let touches = file_touch.reverse_snapshot().await;
@@ -281,12 +282,20 @@ pub(super) async fn handle_comm_list(
                             live_attachments: member.event_txs.len(),
                             status_age_secs: member.last_status_change.elapsed().as_secs(),
                             provider: (&member.runtime).into(),
+                            ancestors: super::swarm_ancestry::swarm_ancestors(&members, sid),
                         }
                     })
                 })
                 .collect()
         };
 
+        let mut usage = super::swarm_usage::load(
+            statics
+                .iter()
+                .map(|m| (m.session_id.clone(), m.ancestors.clone()))
+                .collect(),
+        )
+        .await;
         let mut member_list: Vec<AgentInfo> = Vec::with_capacity(statics.len());
         for m in statics {
             let extras = super::comm_sync::member_runtime_extras(
@@ -301,6 +310,7 @@ pub(super) async fn handle_comm_list(
 
             let stalled_secs = super::swarm_watchdog::stalled_for_secs(&m.session_id);
             member_list.push(AgentInfo {
+                usage: usage.remove(&m.session_id),
                 session_id: m.session_id,
                 friendly_name: m.friendly_name,
                 files_touched: m.files,

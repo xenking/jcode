@@ -447,7 +447,7 @@ pub(super) async fn handle_comm_plan_status(
         return;
     };
 
-    let summary = {
+    let mut summary = {
         let plans = swarm_plans.read().await;
         let plan = plans.get(&swarm_id);
         if let Some(plan) = plan {
@@ -457,6 +457,21 @@ pub(super) async fn handle_comm_plan_status(
         }
     };
 
+    let chains = {
+        let members = swarm_members.read().await;
+        members
+            .values()
+            .filter(|member| member.swarm_id.as_ref() == Some(&swarm_id))
+            .filter_map(|member| {
+                let chain = super::swarm_ancestry::swarm_ancestors(&members, &member.session_id);
+                (member.session_id == req_session_id || chain.contains(&req_session_id))
+                    .then(|| (member.session_id.clone(), chain))
+            })
+            .collect()
+    };
+    summary.usage = super::swarm_usage::load(chains)
+        .await
+        .remove(&req_session_id);
     let _ = client_event_tx.send(ServerEvent::CommPlanStatusResponse { id, summary });
 }
 

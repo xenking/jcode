@@ -207,6 +207,41 @@ impl StreamUsageRecorder {
         }
     }
 
+    pub(super) fn estimated_prompt_tokens(&self) -> u64 {
+        self.attempt
+            .as_ref()
+            .map_or(0, |attempt| attempt.estimated_input_tokens)
+    }
+
+    fn book_spawn_attempt(&self, session: &mut crate::session::Session, end: AttemptEnd) {
+        if session.spawn_grant().is_none() || self.attempt.is_none() {
+            return;
+        }
+        let (prompt, output, cost) = match self.observed.as_ref() {
+            Some(usage) => {
+                let [input, output, cached, writes] =
+                    usage.counters.map(|value| value.unwrap_or(0));
+                let attempt = self.attempt.as_ref();
+                let source = attempt
+                    .and_then(|attempt| attempt.metered_source.as_deref())
+                    .unwrap_or(&usage.provider);
+                let model = self.resolved_model.as_deref().unwrap_or(&usage.model);
+                let cost = crate::provider::pricing::metered_usage_cost_usd(
+                    source, model, input, output, cached, writes,
+                )
+                .map(|cost| (cost * 1_000_000.0).ceil() as u64);
+                let prompt =
+                    crate::provider::pricing::metered_prompt_tokens(source, input, cached, writes);
+                (prompt, output, cost)
+            }
+            None if matches!(end, AttemptEnd::NotSent) => (0, 0, Some(0)),
+            None => (0, 0, None),
+        };
+        if let Err(error) = session.book_spawn_attempt(prompt, output, cost) {
+            crate::logging::warn(&format!("could not persist worker attempt usage: {error}"));
+        }
+    }
+
     /// Closes the attempt. Returns the spend to book when it ended without usage.
     pub(super) fn end_attempt(&mut self, end: AttemptEnd) -> Option<UnknownSpend> {
         let attempt = self.attempt.take()?;
@@ -549,6 +584,7 @@ impl Agent {
         recorder: &mut StreamUsageRecorder,
         end: AttemptEnd,
     ) {
+        recorder.book_spawn_attempt(&mut self.session, end);
         let unknown = recorder.end_attempt(end);
         self.book_unknown_spend(unknown);
     }
@@ -563,6 +599,17 @@ impl Agent {
     }
 
     pub(in crate::agent) fn rollback_attempt(&mut self, recorder: &mut StreamUsageRecorder) {
+        recorder.book_spawn_attempt(
+            &mut self.session,
+            AttemptEnd::Unreported(UnknownSpendReason::StreamInterrupted),
+        );
+        if self.session.spawn_grant().is_some()
+            && let Err(error) = self.session.reserve_spawn_request()
+        {
+            crate::logging::warn(&format!(
+                "could not persist worker retry reservation: {error}"
+            ));
+        }
         let unknown = recorder.end_for_retry(self.provider.as_ref());
         self.book_unknown_spend(unknown);
     }

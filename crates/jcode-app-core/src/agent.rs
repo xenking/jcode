@@ -61,6 +61,8 @@ mod runtime_recovery;
 mod session_title;
 #[path = "agent/tools/shake_tools.rs"]
 mod shake_tools;
+#[path = "agent/turn/spawn_budget.rs"]
+mod spawn_budget;
 #[path = "agent/session/status.rs"]
 mod status;
 #[path = "agent/turn/streaming.rs"]
