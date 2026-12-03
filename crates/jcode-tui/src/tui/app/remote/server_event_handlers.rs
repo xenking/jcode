@@ -1,5 +1,36 @@
 use super::*;
 
+pub(super) fn handle_ask_request(
+    app: &mut App,
+    request_id: String,
+    tool_call_id: String,
+    kind: jcode_session_types::AskKind,
+    questions: Vec<crate::protocol::AskQuestion>,
+) -> bool {
+    if !tool_call_id.is_empty() {
+        let input = serde_json::json!({"questions": questions});
+        if let Some(tool) = app
+            .streaming_tool_calls
+            .iter_mut()
+            .find(|tool| tool.id == tool_call_id)
+        {
+            if tool.input.get("questions").is_none() {
+                tool.input = input;
+            }
+        } else {
+            app.streaming_tool_calls.push(ToolCall {
+                id: tool_call_id.clone(),
+                name: jcode_session_types::ASK_TOOL_NAME.into(),
+                input,
+                intent: None,
+                thought_signature: None,
+            });
+        }
+    }
+    app.open_ask_picker(request_id, tool_call_id, kind, questions);
+    true
+}
+
 /// Typed data a finished tool result carries next to its text.
 pub(super) struct ToolReceipts {
     pub(super) codemode: Option<Box<jcode_session_types::CodemodeSummary>>,

@@ -9,6 +9,7 @@ mod desktop_state;
 mod event;
 mod request;
 mod search_hooks;
+mod session_list_swarm;
 mod swarm_status;
 mod turn_identity;
 #[cfg(test)]
