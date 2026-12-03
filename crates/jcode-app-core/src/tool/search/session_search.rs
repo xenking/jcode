@@ -1845,7 +1845,7 @@ fn role_label(msg: &StoredMessage) -> &'static str {
     }
 }
 
-#[path = "session_search_grouping.rs"]
+#[path = "../session_search_grouping.rs"]
 mod session_search_grouping;
 use session_search_grouping::{compare_results, group_and_limit_results};
 
