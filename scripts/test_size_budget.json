@@ -39,7 +39,7 @@
     "crates/jcode-sdk/tests/client_behavior.rs": 1328,
     "crates/jcode-tui/src/tui/app/commands_cloud_tests.rs": 1289,
     "crates/jcode-tui/src/tui/app/remote_tests.rs": 1496,
-    "crates/jcode-tui/src/tui/app/tests.rs": 2037,
+    "crates/jcode-tui/src/tui/app/tests.rs": 2025,
     "crates/jcode-tui/src/tui/app/tests/onboarding_eval.rs": 3306,
     "crates/jcode-tui/src/tui/app/tests/onboarding_flow.rs": 1770,
     "crates/jcode-tui/src/tui/app/tests/parts/commands_accounts_01/part_01.rs": 1583,

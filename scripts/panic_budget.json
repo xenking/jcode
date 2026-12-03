@@ -7,7 +7,7 @@
     "crates/jcode-app-core/src/agent/recovery/reload_resume.rs": 1,
     "crates/jcode-app-core/src/agent/session/provider.rs": 1,
     "crates/jcode-app-core/src/agent/tools/tools.rs": 1,
-    "crates/jcode-app-core/src/agent/turn/attempt_recorder.rs": 1,
+    "crates/jcode-app-core/src/agent/turn/streaming.rs": 1,
     "crates/jcode-app-core/src/agent/turn/turn_execution.rs": 1,
     "crates/jcode-app-core/src/ambient_runner.rs": 1,
     "crates/jcode-app-core/src/await_members_state.rs": 1,
