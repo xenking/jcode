@@ -14,13 +14,31 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-DESKTOP_PACKAGE = Path(sys.argv.pop(1)).resolve()
+
+
+def desktop_package_path():
+    if override := os.environ.get("JCODE_TEST_DESKTOP_PACKAGE"):
+        return Path(override).resolve(strict=True)
+    relative = Path("jcode-desktop/scripts/package-macos.sh")
+    sibling = ROOT.parent / relative
+    if sibling.is_file():
+        return sibling
+    common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                            cwd=ROOT, capture_output=True, text=True, check=False)
+    if common.returncode == 0:
+        candidate = Path(common.stdout.strip()).parent.parent / relative
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 class BuildAdmission(unittest.TestCase):
     def test_entrypoints_share_reapable_lease(self):
         if sys.platform != "darwin":
             self.skipTest("macOS packaging entry point")
+        desktop_package = desktop_package_path()
+        if desktop_package is None:
+            self.skipTest("Desktop packaging script not found; set JCODE_TEST_DESKTOP_PACKAGE")
         rustup = shutil.which("rustup")
         cargo = subprocess.check_output([rustup, "which", "cargo"], text=True).strip()
         rustc = subprocess.check_output([rustup, "which", "rustc"], text=True).strip()
@@ -76,7 +94,8 @@ fn main() {
             (cli / "scripts/build-admission.py").symlink_to(ROOT / "scripts/build-admission.py")
             package = desktop / "scripts/package-macos.sh"
             package.parent.mkdir()
-            shutil.copy2(DESKTOP_PACKAGE, package)
+            shutil.copyfile(desktop_package, package)
+            package.chmod(0o755)
             put(desktop / "scripts/apple-network-retry.sh", "apple_network_retry() { \"$@\"; }\n")
             put(desktop / "scripts/fetch-sparkle.sh", '#!/bin/sh\nmkdir -p "$1/Sparkle.framework"\n', True)
             put(desktop / "scripts/render-macos-plist.py", "", True)
@@ -197,4 +216,6 @@ fn main() {
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and not sys.argv[1].startswith("-") and sys.argv[1].endswith(".sh"):
+        os.environ["JCODE_TEST_DESKTOP_PACKAGE"] = sys.argv.pop(1)
     unittest.main()
