@@ -159,21 +159,19 @@ fn persisted_session_widget_matches_real_margin_engine_and_buffer() {
         info_widget::toggle_enabled();
     }
     let mut session = selected_session();
-    let (mut stored, snapshot) = super::telemetry_tests::fixture();
+    let (mut stored, _) = super::telemetry_tests::fixture();
     session.id = stored.id().to_owned();
     session.model = stored.model().map(str::to_owned);
     session.provider_key = stored.provider_key().map(str::to_owned);
     stored.short_name = Some(session.short_name.clone());
-    stored.model = session.model.clone();
-    stored.provider_key = session.provider_key.clone();
     // Session identity belongs to the status line. A margin widget requires a
     // genuine detail, here an attributed quota observation from the saved route.
     let identity_only = persisted_info_from_snapshot(&stored, None);
     assert!(identity_only.available_widgets().is_empty());
     let snapshot = crate::session_telemetry::SessionTelemetry {
-        session_id: stored.id.clone(),
-        model: stored.model.clone(),
-        provider: stored.provider_key.clone(),
+        session_id: stored.id().to_owned(),
+        model: stored.model().map(str::to_owned),
+        provider: stored.provider_key().map(str::to_owned),
         serving_provider: Some("openai".into()),
         measured_at: chrono::Utc::now(),
         credential: Some(jcode_provider_core::ResolvedCredential::Oauth),
@@ -192,6 +190,8 @@ fn persisted_session_widget_matches_real_margin_engine_and_buffer() {
             banked_resets: None,
             banked_expires_at: None,
             banked_next_at: None,
+            banked_usable: None,
+            banked_cached_source: None,
         }),
         ..Default::default()
     };

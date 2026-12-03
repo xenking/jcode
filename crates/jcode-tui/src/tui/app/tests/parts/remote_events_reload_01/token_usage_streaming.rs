@@ -407,16 +407,44 @@ fn test_remote_tool_exec_after_turn_step_detail_shows_running_tool() {
     app.status = ProcessingStatus::Streaming;
     use crate::protocol::ServerEvent as E;
     for event in [
-        E::ToolStart { id: "t1".into(), name: "bg".into() },
-        E::ConnectionPhase { phase: "streaming".into() },
-        E::ToolInput { id: Some("t1".into()), delta: r#"{"action":"wait","intent":"wait deploy"}"#.into() },
-        E::MessageEnd { stop_reason: Some("tool_use".into()) },
-        E::StatusDetail { detail: crate::protocol::turn_step_detail("waiting for provider to close stream") },
-        E::TokenUsage { effective_budget: None, input: 1, output: 2, cache_read_input: None, cache_creation_input: None },
-        E::StatusDetail { detail: crate::protocol::turn_step_detail("saving response, preparing tools") },
-        E::ToolExec { id: "t1".into(), name: "bg".into() },
+        E::ToolStart {
+            id: "t1".into(),
+            name: "bg".into(),
+        },
+        E::ConnectionPhase {
+            phase: "streaming".into(),
+        },
+        E::ToolInput {
+            id: Some("t1".into()),
+            delta: r#"{"action":"wait","intent":"wait deploy"}"#.into(),
+        },
+        E::MessageEnd {
+            stop_reason: Some("tool_use".into()),
+        },
+        E::StatusDetail {
+            detail: crate::protocol::turn_step_detail("waiting for provider to close stream"),
+        },
+        E::TokenUsage {
+            effective_budget: None,
+            input: 1,
+            output: 2,
+            cache_read_input: None,
+            cache_creation_input: None,
+            output_tps_milli: None,
+        },
+        E::StatusDetail {
+            detail: crate::protocol::turn_step_detail("saving response, preparing tools"),
+        },
+        E::ToolExec {
+            id: "t1".into(),
+            name: "bg".into(),
+        },
     ] {
         app.handle_server_event(event, &mut remote);
     }
-    assert!(matches!(app.status, ProcessingStatus::RunningTool(_)), "{:?}", app.status);
+    assert!(
+        matches!(app.status, ProcessingStatus::RunningTool(_)),
+        "{:?}",
+        app.status
+    );
 }

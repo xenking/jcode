@@ -491,8 +491,7 @@ async fn forked_session_accepts_a_prompt_on_the_requesting_connection() {
         "parent session must be visible before forking"
     );
 
-    let socket = crate::server::socket_path();
-    std::fs::create_dir_all(socket.parent().expect("socket parent")).expect("runtime dir");
+    let socket = _home._directory.path().join("s");
     let listener = tokio::net::UnixListener::bind(&socket).expect("bind fake daemon");
     let prompt_rx = spawn_fake_acp_daemon(listener);
 

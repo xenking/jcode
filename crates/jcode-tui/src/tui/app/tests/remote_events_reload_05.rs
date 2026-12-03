@@ -736,15 +736,15 @@ fn documented_iteration_stops_do_not_retire_partially_delivered_goals() {
         ] {
             let mut app = create_test_app();
             app.auto_poke_incomplete_todos = true;
-            save_unfinished_ownership_fixture(&app.session.id);
-            let mut goals = crate::todo::load_goals(&app.session.id).unwrap();
+            save_unfinished_ownership_fixture(app.session.id());
+            let mut goals = crate::todo::load_goals(app.session.id()).unwrap();
             goals[0].iteration_maturity = Some(maturity);
             goals[0].autonomy = Some(crate::todo::Autonomy::RequestedOnly);
             goals[0].stopping_evidence = Some(
                 "The current approach stopped; the requested outcome is not yet delivered.".into(),
             );
             assert!(goals[0].cannot_complete.is_none());
-            crate::todo::save_goals(&app.session.id, &goals).unwrap();
+            crate::todo::save_goals(app.session.id(), &goals).unwrap();
 
             assert!(app.schedule_auto_poke_followup_if_needed());
             assert_eq!(app.queued_messages.len(), 1);
@@ -766,7 +766,7 @@ fn documented_iteration_stops_do_not_retire_partially_delivered_goals() {
             assert!(!app.todo_final_response_requested);
             assert!(app.auto_poke_incomplete_todos);
             assert_eq!(app.todo_completion_gate_attempts, 1);
-            assert_eq!(crate::todo::load_goals(&app.session.id).unwrap(), goals);
+            assert_eq!(crate::todo::load_goals(app.session.id()).unwrap(), goals);
         }
     });
 }

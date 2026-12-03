@@ -848,7 +848,7 @@ fn model_widget_renders_upstream_provider() {
         upstream_provider: Some("fireworks".to_string()),
         ..Default::default()
     };
-    let text = render_model_widget(&data, Rect::new(0, 0, 40, 10))
+    let text = super::model::render_model_widget(&data, Rect::new(0, 0, 40, 10))
         .all_lines()
         .iter()
         .flat_map(|line| line.spans.iter())
