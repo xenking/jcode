@@ -337,23 +337,15 @@ jobs:
       - name: Run secret-input pty cohort (all platforms with a pty)
         if: runner.os != 'Windows'
         shell: bash
-        env:
-          JCODE_API_KEY: ${{ secrets.JUSTRUST_API_KEY }}
-        # `jcode-base --lib` is never executed on Linux CI: the only jcode-base
-        # test invocation anywhere in this workflow is a Windows-only
-        # `power_inhibit::tests::windows_` filter. So the masking fix for #660 had
-        # a test that was compiled and never run, which is the same
-        # looks-green-but-never-ran shape as the warning budget and the stdin
-        # detector (#651). These tests fork a pty, so they cannot run on the
-        # Windows runner; everywhere else they take about a second.
-        #
-        # 600s, not 300s: the budget is dominated by cold-compiling the
-        # jcode-base lib test harness, which exceeded 300s on a hosted macOS
-        # runner (run 30591536707) while the cohort itself runs in a second.
+        # These tests fork a native PTY. Require the two results so a moved or
+        # renamed module cannot turn this step into a successful zero-test run.
         run: |
+          log="$RUNNER_TEMP/jcode-secret-input-pty.log"
           python3 .github/scripts/run_with_timeout.py 600 \
-            bash scripts/justrust_ci_run.sh test --locked --target ${{ matrix.target }} \
-            -p jcode-base --lib secret_input -- --nocapture
+            "$(rustup which cargo)" test --locked --target ${{ matrix.target }} \
+            -p jcode-terminal-prompt --lib secret::pty_tests -- --nocapture | tee "$log"
+          grep -Fq 'test secret::pty_tests::typing_a_secret_on_a_tty_echoes_a_mask_and_never_the_secret ... ok' "$log"
+          grep -Fq 'test secret::pty_tests::backspace_erases_one_mask_and_one_character ... ok' "$log"
 
       - name: Run browser session liveness and reuse regressions
         shell: bash
