@@ -630,6 +630,12 @@ impl RemoteConnection {
         });
     }
 
+    #[cfg(test)]
+    async fn send_message(&mut self, content: String) -> Result<u64> {
+        self.send_message_with_images_and_reminder(content, vec![], None)
+            .await
+    }
+
     /// Execute a daemon-owned command without submitting a conversation turn.
     pub async fn runtime_command(&mut self, command: &str, args: Vec<String>) -> Result<u64> {
         let id = self.next_request_id;
@@ -1530,6 +1536,11 @@ impl RemoteConnection {
                 .shrink_to(self.read_buffer.len().max(READ_BUFFER_RETAIN_CAPACITY));
         }
         Some(line)
+    }
+
+    #[cfg(test)]
+    fn writer(&self) -> Arc<Mutex<WriteHalf>> {
+        Arc::clone(&self.writer)
     }
 
     /// Get session ID
