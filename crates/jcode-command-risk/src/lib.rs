@@ -55,6 +55,8 @@ mod unchecked_mktemp;
 mod vars;
 mod word_ops;
 
+use lookup::Trust;
+
 pub use gate::{GateOutcome, Justification, gate};
 pub use paths::{ProtectedPaths, is_catastrophic_target};
 pub use tokenize::{Token, tokenize};
@@ -264,7 +266,7 @@ fn push_finding(findings: &mut Vec<RiskFinding>, finding: RiskFinding) {
 fn assess_segment(
     tokens: &[Token],
     ctx: &RiskContext,
-    lookup: &lookup::Lookup,
+    trust: &Trust,
     findings: &mut Vec<RiskFinding>,
 ) {
     // Shell redirects happen even when a wrapper only prints information.
@@ -317,9 +319,9 @@ fn assess_segment(
         };
         let name = first.basename();
         let trusted = if reached_by_builtin {
-            lookup.trusts_builtin(&name)
+            trust.trusts_builtin(&name)
         } else {
-            lookup.trusts(&name)
+            trust.trusts(&name)
         };
         if !trusted {
             // A definition in this command has taken the word over, so the
@@ -689,7 +691,7 @@ fn assess_find(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFindi
                     let mut nested = Vec::new();
                     // `find -exec` runs its payload as a new program, so a
                     // function or alias in this command cannot reach it.
-                    assess_segment(payload, ctx, &lookup::Lookup::default(), &mut nested);
+                    assess_segment(payload, ctx, &Trust::All, &mut nested);
                     if payload.iter().any(|t| t.text.contains("{}")) {
                         for root in roots
                             .iter()
@@ -704,12 +706,7 @@ fn assess_find(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFindi
                                     token
                                 })
                                 .collect();
-                            assess_segment(
-                                &substituted,
-                                ctx,
-                                &lookup::Lookup::default(),
-                                &mut nested,
-                            );
+                            assess_segment(&substituted, ctx, &Trust::All, &mut nested);
                         }
                     }
                     findings.extend(nested);

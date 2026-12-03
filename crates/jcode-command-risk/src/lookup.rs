@@ -338,6 +338,32 @@ pub(crate) fn redefined(name: &str) -> RiskFinding {
     }
 }
 
+/// What a recogniser may trust about the word it found. A recogniser outside
+/// this module asks this, never the facts themselves.
+pub(crate) enum Trust<'a> {
+    /// The whole command's facts.
+    Facts(&'a Lookup),
+    /// A program that runs as a new process, which no definition in this
+    /// command can reach (`find -exec` payloads).
+    All,
+}
+
+impl Trust<'_> {
+    pub(crate) fn trusts(&self, word: &str) -> bool {
+        match self {
+            Trust::Facts(facts) => facts.trusts(word),
+            Trust::All => true,
+        }
+    }
+
+    pub(crate) fn trusts_builtin(&self, word: &str) -> bool {
+        match self {
+            Trust::Facts(facts) => facts.trusts_builtin(word),
+            Trust::All => true,
+        }
+    }
+}
+
 /// Whether a segment gives PATH a value from outside the gate's reading: an
 /// assignment word or the operand of a word that writes a variable.
 pub(crate) fn sets_path(words: &[Token]) -> bool {

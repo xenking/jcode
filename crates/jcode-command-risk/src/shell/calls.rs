@@ -194,7 +194,7 @@ pub(super) fn stdin_scripts(
         // A child shell may run functions exported from this command.
         whole_command: false,
     };
-    fresh.env.learn(state.env.lookup());
+    fresh.env.learn(&state.env.facts());
     let mut fed = false;
     for token in segment
         .iter()
