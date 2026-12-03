@@ -77,10 +77,10 @@ pub(super) fn parameters() -> Value {
                 "type": "string",
                 "description": "scout, task, sonic or reviewer."
             },
-            "modes": {"type": "array", "items": {"type": "string"}, "description": "Pin skills before the worker's first turn."},
-            "tools": {"type": "array", "items": {"type": "string"}, "description": "Worker allowlist: names, mcp, mcp__server, or mcp__server__tool."},
+            "modes": {"type": "array", "items": {"type": "string"}, "description": "Skills to pin."},
+            "tools": {"type": "array", "items": {"type": "string"}, "description": "Tool allowlist (names or mcp scopes)."},
             "spawn": {
-                "type": "object", "description": "Delegated spawning. Omit for a leaf worker.",
+                "type": "object", "description": "Omit for a leaf worker.",
                 "required": ["depth", "max_agents"], "additionalProperties": false,
                 "properties": {
                     "depth": {"type": "integer", "minimum": 1, "maximum": 2},
@@ -90,7 +90,7 @@ pub(super) fn parameters() -> Value {
                 }
             },
             "limits": {
-                "type": "object", "description": "Narrow worker resource limits.", "additionalProperties": false,
+                "type": "object", "description": "Resource caps.", "additionalProperties": false,
                 "properties": {
                     "requests": {"type": "integer", "minimum": 0},
                     "runtime_secs": {"type": "integer", "minimum": 0},
