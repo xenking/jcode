@@ -1604,7 +1604,7 @@ impl Provider for AnthropicProvider {
         };
         tokio::spawn(jcode_provider_core::cache_keepalive::Capture::scope(
             cache_capture,
-            stream_task,
+            jcode_provider_core::RequestScope::capture().run(stream_task),
         ));
 
         Ok(Box::pin(ReceiverStream::new(rx)))
@@ -2128,7 +2128,7 @@ impl Provider for AnthropicProvider {
         };
         tokio::spawn(jcode_provider_core::cache_keepalive::Capture::scope(
             cache_capture,
-            stream_task,
+            jcode_provider_core::RequestScope::capture().run(stream_task),
         ));
 
         Ok(Box::pin(ReceiverStream::new(rx)))

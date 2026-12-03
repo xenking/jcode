@@ -192,19 +192,17 @@ pub(super) async fn run_stream_with_retries(
                 }
                 if retryable_stream_failure(&e) && attempt + 1 < max_retries {
                     if saw_output {
-                        // Partial output already reached the consumer; tell it
-                        // to discard the partial attempt so the retried
-                        // response replays cleanly instead of duplicating.
+                        // Partial output already reached the consumer: it
+                        // discards the attempt and must admit the replay.
                         jcode_base::logging::warn(&format!(
                             "Transient API error after partial output; rolling back partial attempt and retrying: {}",
                             e
                         ));
-                        let _ = tx
-                            .send(Ok(StreamEvent::RetryRollback {
-                                attempt: attempt + 2,
-                                max: max_retries,
-                            }))
-                            .await;
+                        if !jcode_provider_core::roll_back_for_replay(&tx, attempt + 2, max_retries)
+                            .await
+                        {
+                            return;
+                        }
                     } else {
                         jcode_base::logging::info(&format!(
                             "Transient API error, will retry: {}",
