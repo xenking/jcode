@@ -265,11 +265,14 @@ impl Agent {
             trim(tail);
             after = projected_route_tokens(manager, messages);
         }
-        if after >= target {
+        // Dropping history loses context without a summary. The cold-cache
+        // target is a cost preference, so only the model budget justifies it.
+        let budget = manager.token_budget();
+        if after >= budget {
             let family = manager.token_family();
             let mut cutoff = 0;
             for message in &messages[..protected] {
-                if after < target {
+                if after < budget {
                     break;
                 }
                 after = after.saturating_sub(message_token_estimate(family, message));
@@ -287,7 +290,6 @@ impl Agent {
             after = projected_route_tokens(manager, messages);
         }
 
-        let budget = manager.token_budget();
         let fixed = projected_route_tokens(manager, &[]);
         anyhow::ensure!(
             after < budget,
