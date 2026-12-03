@@ -301,11 +301,19 @@ def run(binary):
             request_id = ask_both("two")
             local.request("ask_response", session_id=session, request_id=request_id,
                           response=answer("Alpha"))
-            notice = remote.wait(closed(request_id), "ask_closed on remote")
+            try:
+                notice = remote.wait(closed(request_id), "ask_closed on remote", timeout=5)
+            except TimeoutError:
+                notice = None
+            # What the owner saw: the card left on the other client still takes a
+            # click, and the daemon rejects it.
             stale = remote.request("ask_response", session_id=session, request_id=request_id,
                                    response=answer("Beta"))
             turn_done(local)
-            return f"remote got {notice['closure']}; late remote answer -> {stale.get('ev')}"
+            evidence = f"late remote answer -> {stale.get('ev')}: {stale.get('message', '')}"
+            if notice is None:
+                raise RuntimeError(f"remote was never told the ask closed; {evidence}")
+            return f"remote got {notice['closure']} before it could answer; {evidence}"
 
         def late_attach():
             request_id = ask_both("three")
