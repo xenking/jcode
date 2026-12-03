@@ -1357,3 +1357,6 @@ fn goal_updates_for_groups_without_todos_are_reported_not_silently_dropped() {
     let note = ignored_goal_groups_note(&incoming[..1], &flat).unwrap();
     assert!(note.contains("Current groups: (ungrouped)."), "{note}");
 }
+
+#[path = "todo_hierarchy_order_tests.rs"]
+mod todo_hierarchy_order_tests;

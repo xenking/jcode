@@ -212,52 +212,69 @@ impl Agent {
             self.apply_pending_reasoning_effort();
             self.log_unrecorded_setting_changes();
             self.ensure_session_speed()?;
-            // Start provider transport setup before deriving and potentially
-            // compacting the request history. This is the first point where the
-            // stable request settings are available.
-            let mut tools = self.tool_definitions().await;
-            self.freeze_static_prompt();
-            self.record_prompt_inputs()?;
-            let mut split_prompt = self.build_system_prompt_split(None);
-            self.provider
-                .prewarm(&tools, &split_prompt.static_part)
-                .await;
-            let (messages, compaction_event) = self.messages_for_provider(None).await?;
-            if let Some(event) = compaction_event {
-                let route_switch_notice = self.route_switch_compaction_notice(&event);
-                // Reset cache tracker and tool lock on compaction since the message history changes
-                self.cache_tracker.reset();
-                self.kv_cache_monitor.reset();
-                self.tool_lock.unlock();
-                if print_output && let Some(notice) = route_switch_notice {
-                    crate::terminal_println!("{notice}");
-                } else if print_output {
-                    let tokens_str = event
-                        .pre_tokens
-                        .map(|t| format!(" ({} tokens)", t))
-                        .unwrap_or_default();
-                    crate::terminal_println!(
-                        "📦 Context compacted ({}){}",
-                        event.trigger,
-                        tokens_str
-                    );
+            self.bind_provider_workspace();
+            let (tools, split_prompt, messages) = if self.provider.owns_agent_loop() {
+                (
+                    Vec::new(),
+                    crate::prompt::SplitSystemPrompt {
+                        static_part: String::new(),
+                        dynamic_part: String::new(),
+                    },
+                    self.native_agent_messages(),
+                )
+            } else {
+                // Start provider transport setup before deriving and potentially
+                // compacting the request history. This is the first point where the
+                // stable request settings are available.
+                let mut tools = self.tool_definitions().await;
+                self.freeze_static_prompt();
+                self.record_prompt_inputs()?;
+                let mut split_prompt = self.build_system_prompt_split(None);
+                self.provider
+                    .prewarm(&tools, &split_prompt.static_part)
+                    .await;
+                let (messages, compaction_event) = self.messages_for_provider(None).await?;
+                if let Some(event) = compaction_event {
+                    let route_switch_notice = self.route_switch_compaction_notice(&event);
+                    // Reset cache tracker and tool lock on compaction since the message history changes
+                    self.cache_tracker.reset();
+                    self.kv_cache_monitor.reset();
+                    self.tool_lock.unlock();
+                    if print_output && let Some(notice) = route_switch_notice {
+                        crate::terminal_println!("{notice}");
+                    } else if print_output {
+                        let tokens_str = event
+                            .pre_tokens
+                            .map(|t| format!(" ({} tokens)", t))
+                            .unwrap_or_default();
+                        crate::terminal_println!(
+                            "📦 Context compacted ({}){}",
+                            event.trigger,
+                            tokens_str
+                        );
+                    }
+                    tools = self.tool_definitions().await;
+                    split_prompt = self.build_system_prompt_split(None);
                 }
-                // Compaction clears the tool lock, so rebuild the foreground
-                // request metadata rather than relying on the pre-compaction snapshot.
-                tools = self.tool_definitions().await;
-                split_prompt = self.build_system_prompt_split(None);
-            }
+                let tools = self.prepare_tools_for_request(tools, &messages)?;
+                (tools, split_prompt, messages)
+            };
 
-            let tools = self.prepare_tools_for_request(tools, &messages)?;
             let tools = if tools_forbidden && !self.provider.supports_tool_choice_none() {
                 Vec::new()
             } else {
                 tools
             };
+            if self.provider.owns_agent_loop() && messages.is_empty() {
+                break;
+            }
             let messages: std::sync::Arc<[Message]> = messages.into();
             // Non-blocking memory: uses pending result from last turn, spawns check for next turn
-            let memory_pending =
-                self.build_memory_prompt_nonblocking_shared(std::sync::Arc::clone(&messages), None);
+            let memory_pending = if self.provider.owns_agent_loop() {
+                None
+            } else {
+                self.build_memory_prompt_nonblocking_shared(std::sync::Arc::clone(&messages), None)
+            };
             // Use split prompt for better caching - static content cached, dynamic not
             self.log_prompt_prefix_accounting(&split_prompt, &tools);
 
@@ -310,8 +327,7 @@ impl Agent {
             // shows the upgrade prompt instead of silently degrading.
             // Agents without memory (auth smoke tests, headless probes) leave
             // the notice for a user-facing session.
-            if let Some(notice) = self
-                .memory_enabled
+            if let Some(notice) = (self.memory_enabled && !self.provider.owns_agent_loop())
                 .then(crate::subscription_notice::take)
                 .flatten()
             {
@@ -355,10 +371,9 @@ impl Agent {
                 model: Some(self.provider.model()),
             }));
 
-            let stamped = crate::config::config()
-                .features
-                .message_timestamps
-                .then(|| Message::with_timestamps(&messages_with_memory));
+            let stamped = (crate::config::config().features.message_timestamps
+                && !self.provider.owns_agent_loop())
+            .then(|| Message::with_timestamps(&messages_with_memory));
             let send_messages = stamped.as_deref().unwrap_or(&messages_with_memory);
             self.enforce_worker_request()?;
             let mut usage_recorder = StreamUsageRecorder::new(
@@ -397,6 +412,7 @@ impl Agent {
             self.sync_bound_account_route();
             let mut stream = match completion {
                 Ok(stream) => stream,
+                Err(e) if self.provider.owns_agent_loop() => return Err(e),
                 Err(e) => {
                     attempt.stop();
                     if let Some(proxy) = RequiredProxyUnavailable::from_error(&e) {
@@ -511,6 +527,7 @@ impl Agent {
             while let Some(event) = stream.next().await {
                 let event = match event {
                     Ok(event) => event,
+                    Err(e) if self.provider.owns_agent_loop() => return Err(e),
                     Err(e) => {
                         attempt.stop();
                         let err_str = crate::util::format_error_chain(&e);
@@ -1347,6 +1364,10 @@ impl Agent {
             }
 
             self.observe_cache_protection(cache_breaker_route, cache_breaker_invalidated)?;
+            if self.provider.owns_agent_loop() {
+                final_text = text_content;
+                break;
+            }
 
             // If stop_reason indicates truncation (e.g. max_tokens), discard tool calls
             // with null/empty inputs since they were likely truncated mid-generation.

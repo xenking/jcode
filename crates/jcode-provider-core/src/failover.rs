@@ -212,6 +212,21 @@ pub fn is_exhausted_account_limit(message: &str, retry_after: Option<std::time::
 
 fn is_auth_or_access_failure(lower: &str) -> bool {
     [
+        "account_deactivated",
+        "account_disabled",
+        "account_banned",
+        "account_suspended",
+        "account has been deactivated",
+        "account has been disabled",
+        "account has been banned",
+        "account has been suspended",
+        "account is deactivated",
+        "account is disabled",
+        "account is banned",
+        "account is suspended",
+        "account suspended",
+        "account banned",
+        "organization has been disabled",
         "access denied",
         "not accessible by integration",
         "provider not configured",
@@ -358,6 +373,34 @@ mod tests {
         assert_eq!(usage_limit_details("Rate limited: The usage limit has been reached. Plan: team. Resets in 30d 4h 29m (2026-08-21 04:31 UTC).").unwrap().reset.as_deref(), Some("2026-08-21 04:31 UTC"));
         assert!(usage_limit_details("401 invalid token id 14290").is_none());
         assert!(usage_limit_details("insufficient_quota").is_some());
+    }
+
+    #[test]
+    fn disabled_accounts_trigger_rotation_without_http_status() {
+        for message in [
+            "account_deactivated: contact support",
+            "Your account has been banned",
+            "Your account is suspended",
+            "account_disabled",
+            "account_suspended",
+            "account banned",
+            "Your organization has been disabled",
+        ] {
+            assert_eq!(
+                classify_failover_error_message(message),
+                FailoverDecision::RetryAndMarkUnavailable,
+                "{message}"
+            );
+        }
+        for message in [
+            "content blocked by safety policy",
+            "tool execution disabled",
+        ] {
+            assert_eq!(
+                classify_failover_error_message(message),
+                FailoverDecision::None
+            );
+        }
     }
 
     #[test]

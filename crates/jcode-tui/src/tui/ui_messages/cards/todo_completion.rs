@@ -25,7 +25,15 @@ pub(crate) fn completed_at(msg: &DisplayMessage) -> Option<chrono::DateTime<chro
     {
         return None;
     }
-    let snapshot: Snapshot = serde_json::from_str(&msg.content).ok()?;
+    let snapshot: Snapshot = match serde_json::from_str(&msg.content) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            crate::logging::debug(&format!(
+                "Could not decode todo completion timestamp: {error}"
+            ));
+            return None;
+        }
+    };
     if snapshot.todo_completion_version != 1 {
         return None;
     }

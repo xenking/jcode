@@ -1120,6 +1120,12 @@ fn login_cursor_api_key_flow(options: &LoginOptions) -> Result<()> {
 }
 
 async fn login_antigravity_flow(no_browser: bool) -> Result<()> {
+    if crate::auth::antigravity::uses_official_cli() {
+        eprintln!("Starting official Antigravity CLI login...");
+        crate::auth::antigravity::login_official_cli(no_browser).await?;
+        crate::telemetry::record_auth_success("antigravity", "official_cli");
+        return Ok(());
+    }
     eprintln!("Starting native Antigravity login...");
     eprintln!(
         "jcode will authenticate directly with Google Antigravity; the Antigravity desktop app is not required."

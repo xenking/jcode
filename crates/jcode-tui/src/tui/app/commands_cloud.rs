@@ -15,6 +15,10 @@
 //! at dispatch. A changed active session also cancels it. Canceled host-only
 //! preparation does not prevent continued work in the original session.
 
+#[path = "commands_cloud_failure_details.rs"]
+mod failure_details;
+use failure_details::{cloud_failure_details, cloud_failure_reason};
+
 use super::{App, CloudHandoff, DisplayMessage};
 #[path = "commands_cloud_completion.rs"]
 mod completion;
@@ -1178,12 +1182,10 @@ fn record_cloud_problem(command: &str, session_id: &str, exit: Option<i32>, stde
 fn report_session_ids(report: &serde_json::Value, field: &str) -> Vec<String> {
     report[field]
         .as_array()
-        .map(|ids| {
-            ids.iter()
-                .filter_map(|id| id.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
+        .into_iter()
+        .flatten()
+        .filter_map(|id| id.as_str().map(str::to_string))
+        .collect()
 }
 
 #[cfg(test)]

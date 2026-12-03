@@ -209,6 +209,10 @@ pub(super) async fn start_scriptable_login(
             )
         }
         LoginProviderTarget::Antigravity => {
+            anyhow::ensure!(
+                !auth::antigravity::uses_official_cli(),
+                "Antigravity ACP does not support --print-auth-url or scriptable OAuth completion. Run agy acp --login interactively."
+            );
             let (verifier, challenge) = auth::oauth::generate_pkce_public();
             let state = auth::oauth::generate_state_public();
             let redirect_uri = auth::antigravity::redirect_uri(auth::antigravity::DEFAULT_PORT);
@@ -393,6 +397,10 @@ pub(super) async fn complete_scriptable_login(
                 .await
         }
         LoginProviderTarget::Antigravity => {
+            anyhow::ensure!(
+                !auth::antigravity::uses_official_cli(),
+                "Antigravity ACP does not support scriptable OAuth completion. Run agy acp --login interactively."
+            );
             complete_scriptable_antigravity_login(
                 provider.id,
                 options,

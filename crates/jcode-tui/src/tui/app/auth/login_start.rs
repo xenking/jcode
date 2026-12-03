@@ -1528,6 +1528,9 @@ impl App {
     }
 
     pub(super) fn start_antigravity_login(&mut self) {
+        if self.try_start_antigravity_cli_login() {
+            return;
+        }
         let (verifier, challenge) = crate::auth::oauth::generate_pkce_public();
         let expected_state = crate::auth::oauth::generate_state_public();
         let port = crate::auth::antigravity::DEFAULT_PORT;

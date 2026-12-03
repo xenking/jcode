@@ -3,12 +3,15 @@ use super::{
     Margins, MemoryActivity, MemoryEvent, MemoryEventKind, MemoryInfo, MemoryState, PipelineState,
     StepStatus, SwarmInfo, UsageInfo, UsageProvider, WidgetKind, calculate_placements,
     calculate_widget_height, effective_prompt_tokens, occasional_status_tip,
-    render_kv_cache_widget, render_memory_compact, render_memory_widget, render_model_widget,
-    render_usage_compact, render_usage_widget,
+    render_kv_cache_widget, render_memory_compact, render_memory_widget, render_usage_compact,
+    render_usage_widget,
 };
 use crate::protocol::SwarmMemberStatus;
 use ratatui::layout::Rect;
 use std::time::{Duration, Instant};
+
+#[path = "info_widget_runtime_tests.rs"]
+mod runtime_tests;
 
 fn lines_text_concat(lines: &[ratatui::text::Line<'_>]) -> String {
     lines
@@ -745,10 +748,13 @@ fn overview_requires_multiple_sections() {
     // Status-line facts (model identity) are never an overview section.
     let identity_only = InfoWidgetData {
         model: Some("gpt-test".to_string()),
+        session_name: Some("sauropod".to_string()),
+        connection_type: Some("websocket".to_string()),
         queue_mode: Some(true),
         ..Default::default()
     };
     assert!(!identity_only.has_data_for(WidgetKind::Overview));
+    assert!(!identity_only.has_data_for(WidgetKind::ModelInfo));
 
     let one_section = InfoWidgetData {
         tokens_per_second: Some(42.0),

@@ -199,7 +199,7 @@ async fn run_unix(args: Args) -> Result<()> {
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut quit = signal(SignalKind::quit())?;
     let result = tokio::select! {
-        result = super::tui_launch::run_tui_client(super::tui_launch::TuiClientLaunch {
+        result = super::tui_launch::run_tui_client(super::tui_launch::TuiLaunchOptions {
             resume_session: args.resume.clone(),
             fresh_spawn: true,
             remote_working_dir: Some(working_dir.clone()),

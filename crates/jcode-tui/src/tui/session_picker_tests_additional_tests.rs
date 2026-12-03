@@ -87,6 +87,21 @@ fn copy_result_is_visible_when_bounded_footer_omits_shortcut() {
         .collect();
     assert!(text.contains("Ctrl+Enter"));
     assert!(!text.contains("y copy ID"));
+    // The unbounded list retains the shortcut omitted from the resume card.
+    terminal
+        .draw(|frame| picker.render_session_list(frame, frame.area()))
+        .unwrap();
+    let text: String = terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(
+        text.contains("y copy ID"),
+        "footer missing copy shortcut: {text}"
+    );
     picker
         .handle_overlay_key(KeyCode::Char('y'), KeyModifiers::empty())
         .unwrap();

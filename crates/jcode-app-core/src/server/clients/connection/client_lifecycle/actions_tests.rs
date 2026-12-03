@@ -1299,3 +1299,6 @@ async fn daemon_saved_flag_survives_later_session_writes() {
         crate::env::remove_var("JCODE_HOME");
     }
 }
+
+#[path = "client_actions_resume_tests.rs"]
+mod client_actions_resume_tests;

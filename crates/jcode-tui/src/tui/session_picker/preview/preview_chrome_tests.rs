@@ -164,6 +164,37 @@ fn persisted_session_widget_matches_real_margin_engine_and_buffer() {
     session.model = stored.model().map(str::to_owned);
     session.provider_key = stored.provider_key().map(str::to_owned);
     stored.short_name = Some(session.short_name.clone());
+    stored.model = session.model.clone();
+    stored.provider_key = session.provider_key.clone();
+    // Session identity belongs to the status line. A margin widget requires a
+    // genuine detail, here an attributed quota observation from the saved route.
+    let identity_only = persisted_info_from_snapshot(&stored, None);
+    assert!(identity_only.available_widgets().is_empty());
+    let snapshot = crate::session_telemetry::SessionTelemetry {
+        session_id: stored.id.clone(),
+        model: stored.model.clone(),
+        provider: stored.provider_key.clone(),
+        serving_provider: Some("openai".into()),
+        measured_at: chrono::Utc::now(),
+        credential: Some(jcode_provider_core::ResolvedCredential::Oauth),
+        account_label: Some("preview-account".into()),
+        account_usage: Some(crate::protocol::AccountUsageSnapshot {
+            additional_windows: Vec::new(),
+            label: "preview-account".into(),
+            email: None,
+            exhausted: false,
+            primary_label: Some("5-hour".into()),
+            five_hour_ratio: Some(0.25),
+            secondary_label: None,
+            seven_day_ratio: None,
+            resets_at: None,
+            error: None,
+            banked_resets: None,
+            banked_expires_at: None,
+            banked_next_at: None,
+        }),
+        ..Default::default()
+    };
     let extras = PreviewExtras {
         info_data: Some(persisted_info_from_snapshot(&stored, Some(snapshot))),
         ..Default::default()
@@ -180,8 +211,11 @@ fn persisted_session_widget_matches_real_margin_engine_and_buffer() {
         &[],
     );
     assert!(
-        !placements.visible.is_empty(),
-        "persisted account usage must yield a real widget"
+        placements
+            .visible
+            .iter()
+            .any(|widget| widget.kind == info_widget::WidgetKind::UsageLimits),
+        "persisted attributed quota must yield a real widget"
     );
     let mut actual = Terminal::new(TestBackend::new(120, 30)).unwrap();
     let mut expected = Terminal::new(TestBackend::new(120, 30)).unwrap();

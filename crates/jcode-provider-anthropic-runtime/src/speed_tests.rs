@@ -218,6 +218,7 @@ fn cache_keepalive_replays_the_accepted_messages_request_without_generation() {
                 &request.model,
                 "offline",
                 &provider.direct_transport,
+                jcode_provider_core::request_compression::CompressionMode::Off,
                 &mut accepted,
                 None,
             ),

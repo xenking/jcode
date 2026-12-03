@@ -1,3 +1,7 @@
+#[path = "commands_git_status.rs"]
+mod git_status;
+use git_status::{build_git_status_message_for_dir, git_command_repo_dir};
+
 #[path = "commands_release_prompts.rs"]
 mod release_prompts;
 pub(super) use release_prompts::*;

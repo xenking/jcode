@@ -3703,7 +3703,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "jcode"
-version = "1.2.0"
+version = "1.4.1"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -4349,19 +4349,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "chrono",
  "jcode-base",
  "jcode-message-types",
  "jcode-provider-antigravity",
  "jcode-provider-core",
- "jcode-provider-gemini",
- "jcode-schema-dialect",
- "reqwest 0.12.28",
  "serde_json",
  "tempfile",
  "tokio",
  "tokio-stream",
- "uuid",
 ]
 
 [[package]]

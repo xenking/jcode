@@ -267,7 +267,12 @@ pub(super) fn inventory_lines(
             .unwrap_or(&host)
             .to_string();
         let stored = std::env::var(crate::serverless_client::SERVERLESS_STORED_PROVIDERS_ENV)
-            .unwrap_or_default();
+            .unwrap_or_else(|error| {
+                if matches!(error, std::env::VarError::NotUnicode(_)) {
+                    crate::logging::debug("Stored serverless provider list is not Unicode");
+                }
+                String::new()
+            });
         let vault_text = if stored.trim().is_empty() {
             "none".to_string()
         } else {
@@ -438,16 +443,10 @@ pub(super) fn load_inventory() -> Inventory {
 /// meters them by. Models that share a remaining fraction and reset time draw
 /// from one pool, so a row shows a handful of limits instead of every model.
 fn load_antigravity_quota() -> Option<AntigravityQuota> {
-    if !crate::auth::antigravity::has_cached_auth() {
+    if crate::auth::antigravity::uses_official_cli() {
         return None;
     }
-    let email = match crate::auth::antigravity::load_tokens() {
-        Ok(tokens) => tokens.email,
-        Err(error) => {
-            crate::logging::debug(&format!("Header Antigravity tokens unavailable: {error}"));
-            None
-        }
-    };
+    let email = crate::auth::antigravity::load_tokens().ok()?.email;
     let models = match crate::provider::antigravity::load_persisted_catalog() {
         Some(catalog) => catalog.models,
         None => Vec::new(),

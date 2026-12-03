@@ -77,14 +77,8 @@ fn prefer_width_stable_system_glyphs() -> bool {
 
 #[cfg(not(test))]
 fn prefer_width_stable_system_glyphs() -> bool {
-    std::env::var("TERM_PROGRAM")
-        .ok()
-        .map(|value| value.eq_ignore_ascii_case("kitty"))
-        .unwrap_or(false)
-        || std::env::var("TERM")
-            .ok()
-            .map(|value| value.to_ascii_lowercase().contains("kitty"))
-            .unwrap_or(false)
+    std::env::var("TERM_PROGRAM").is_ok_and(|value| value.eq_ignore_ascii_case("kitty"))
+        || std::env::var("TERM").is_ok_and(|value| value.to_ascii_lowercase().contains("kitty"))
 }
 
 fn width_stable_system_title<'a>(normal: &'a str, stable: &'a str) -> &'a str {

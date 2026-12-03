@@ -1534,3 +1534,6 @@ mod tests;
 
 #[path = "background/cleanup.rs"]
 mod cleanup;
+
+#[path = "background/reload.rs"]
+mod reload;
