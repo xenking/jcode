@@ -169,6 +169,11 @@ impl Lookup {
         self.path_changed = true;
     }
 
+    /// Any gate word may be defined: code the scan cannot read runs.
+    pub(crate) fn untrust_words(&mut self) {
+        self.definitions_unknown = true;
+    }
+
     /// Code the gate cannot read (`source`, a runtime `eval`) runs from here
     /// on, so nothing about a name may be trusted any more.
     pub(crate) fn nothing_trusted() -> Self {
@@ -176,7 +181,6 @@ impl Lookup {
             definitions_unknown: true,
             variables_unknown: true,
             path_changed: true,
-            shell_startup: true,
             ..Self::default()
         }
     }
@@ -195,10 +199,12 @@ impl Lookup {
 
     /// Read every fact out of the whole command and the code it runs later.
     pub(crate) fn scan(&mut self, segments: &[(Vec<Token>, String)]) {
-        self.scan_text(segments, 0);
+        self.scan_text(segments, 0, false);
     }
 
-    fn scan_text(&mut self, segments: &[(Vec<Token>, String)], depth: usize) {
+    /// `later` is true for text read out of an `eval` or a trap action: it can
+    /// run unreadable code before the commands that follow it.
+    fn scan_text(&mut self, segments: &[(Vec<Token>, String)], depth: usize, later: bool) {
         if depth > MAX_TEXT_DEPTH {
             self.definitions_unknown = true;
             self.variables_unknown = true;
@@ -225,6 +231,13 @@ impl Lookup {
                 "hash" => self.scan_hash(args),
                 "readonly" => self.scan_declaration(args, true),
                 "declare" | "typeset" | "local" => self.scan_declaration(args, false),
+                // A file the gate cannot read may define any word. At the top
+                // level the walk stops trusting words from this point on; in
+                // text that runs later, the whole command loses the meaning.
+                "source" | "." if later => {
+                    self.definitions_unknown = true;
+                    self.variables_unknown = true;
+                }
                 "eval" => {
                     let source = args
                         .iter()
@@ -236,12 +249,29 @@ impl Lookup {
                         // walk already refuses this case outright.
                         self.definitions_unknown = true;
                     } else {
-                        self.scan_text(&tokenize::segments_with_terminators(&source), depth + 1);
+                        self.scan_text(
+                            &tokenize::segments_with_terminators(&source),
+                            depth + 1,
+                            true,
+                        );
                     }
                 }
                 "trap" => {
                     if let Some(action) = trap_action(args) {
-                        self.scan_text(&tokenize::segments_with_terminators(&action), depth + 1);
+                        if action.contains(['$', '`']) {
+                            // A trap that can fire before later commands may
+                            // define any word, and its text cannot be read.
+                            // One that only runs at exit cannot affect them.
+                            if trap_acts_before_exit(args) {
+                                self.definitions_unknown = true;
+                            }
+                        } else {
+                            self.scan_text(
+                                &tokenize::segments_with_terminators(&action),
+                                depth + 1,
+                                true,
+                            );
+                        }
                     }
                 }
                 _ => {}
@@ -346,6 +376,8 @@ pub(crate) enum Trust<'a> {
     /// A program that runs as a new process, which no definition in this
     /// command can reach (`find -exec` payloads).
     All,
+    /// Code the gate cannot read has run, so no gate word keeps a meaning.
+    Nothing,
 }
 
 impl Trust<'_> {
@@ -353,6 +385,7 @@ impl Trust<'_> {
         match self {
             Trust::Facts(facts) => facts.trusts(word),
             Trust::All => true,
+            Trust::Nothing => !GATE_WORDS.contains(&word),
         }
     }
 
@@ -360,6 +393,7 @@ impl Trust<'_> {
         match self {
             Trust::Facts(facts) => facts.trusts_builtin(word),
             Trust::All => true,
+            Trust::Nothing => !GATE_WORDS.contains(&word),
         }
     }
 }
@@ -507,6 +541,24 @@ fn trap_action(args: &[Token]) -> Option<String> {
         .iter()
         .find(|word| word.text != "--" && !word.is_flag())?;
     (action.text != "-").then(|| action.text.clone())
+}
+
+/// Whether a `trap` command installs an action that can run before the rest of
+/// the command: `DEBUG`, `RETURN`, `ERR` and every real signal do. `EXIT`/`0`
+/// and a missing signal list cannot.
+fn trap_acts_before_exit(args: &[Token]) -> bool {
+    let mut words = args
+        .iter()
+        .filter(|word| word.text != "--" && !word.is_flag());
+    if words.next().is_none() {
+        return false;
+    }
+    let signals: Vec<&Token> = words.collect();
+    // `trap ACTION` with no signal is an error; it installs nothing.
+    !signals.is_empty()
+        && signals
+            .iter()
+            .any(|signal| !matches!(signal.text.to_ascii_uppercase().as_str(), "EXIT" | "0"))
 }
 
 #[cfg(test)]
