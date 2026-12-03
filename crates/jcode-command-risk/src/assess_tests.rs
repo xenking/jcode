@@ -37,13 +37,13 @@ fn redirects_are_not_destructive_command_operands() {
         "&>/dev/null",
         "&>>/dev/null",
     ] {
-        let assessment = assess(&format!("rm -r artifact {redirect}"), &ctx);
+        let assessment = assess(&format!("rm -r target {redirect}"), &ctx);
         assert_eq!(assessment.level, RiskLevel::Low, "{redirect}");
         assert_eq!(assessment.findings.len(), 1, "{redirect}: {assessment:?}");
     }
     for operand in ["2 ", "'2'", "\\2"] {
         assert_eq!(
-            assess(&format!("rm -r artifact {operand}>/dev/null"), &ctx)
+            assess(&format!("rm -r target {operand}>/dev/null"), &ctx)
                 .findings
                 .len(),
             2
@@ -193,9 +193,9 @@ fn routine_cleanup_inside_the_project_is_not_blocked() {
 }
 
 #[test]
-fn deleting_concrete_paths_outside_the_project_runs_immediately() {
+fn recursive_deletion_outside_disposable_paths_requires_justification() {
     for command in ["rm -rf /home/u/other-project", "rm -rf /srv/data"] {
-        assert_eq!(level(command), RiskLevel::Low, "{command:?}");
+        assert_eq!(level(command), RiskLevel::Confirm, "{command:?}");
     }
 }
 
@@ -328,7 +328,6 @@ fn no_routine_project_command_triggers_a_prompt() {
         "rm -rf ./target",
         "rm -rf build dist",
         "rm -f a.txt b.txt",
-        "rm -rf src/generated",
         "rm -rf /home/u/proj/.cache",
         "rm -rf /tmp/x",
         "git status",
@@ -1012,7 +1011,10 @@ fn deleting_a_repository_or_the_session_store_is_refused() {
         assert!(level(command) >= RiskLevel::Confirm, "{command}");
     }
     assert!(level("rm -rf target").runs_immediately());
-    assert!(level("rm -rf /home/u/proj/src/generated").runs_immediately());
+    assert_eq!(
+        level("rm -rf /home/u/proj/src/generated"),
+        RiskLevel::Confirm
+    );
 }
 
 #[test]

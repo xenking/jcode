@@ -36,16 +36,16 @@
 //!
 //! A target spelled `$R/out.ndjson` is unknowable in general, but the shell
 //! idiom that assigns `R` earlier on the same line is not a guess: the value is
-//! right there. Assignments and `for NAME in <literal words>` lists are
-//! therefore resolved before classification, while anything read from the
-//! environment, a command substitution, or a glob stays unresolved and stays at
-//! the Confirm tier. Disposable locations (the scratch directory, `TMPDIR`, and
-//! `~/.jcode/wt/<name>/target`) are exempt outright, and every refusal names the
-//! token that tripped it so the next attempt can be made to pass deliberately
-//! rather than by adding a hollow justification.
+//! right there. The assessor follows literal assignments and checked directory
+//! changes, and models the output of `mktemp` when its success and destination
+//! are known. Unknown targets require confirmation. A temporary path is exempt
+//! only when its existing ancestors stay inside the disposable directory.
+//! The filesystem check is a snapshot, not an execution sandbox.
 
 mod gate;
+mod mutations;
 mod paths;
+mod shell;
 mod tokenize;
 mod vars;
 
@@ -229,74 +229,11 @@ const CONDITIONALLY_DESTRUCTIVE: &[(&str, &[&str])] =
 /// including garbage, produces an assessment rather than an error.
 pub fn assess(command: &str, ctx: &RiskContext) -> RiskAssessment {
     let mut findings = Vec::new();
-    collect_findings(command, ctx, &mut findings);
+    shell::collect_findings(command, ctx, &mut findings);
     if findings.is_empty() {
         return RiskAssessment::safe();
     }
     RiskAssessment::from_findings(findings)
-}
-
-fn collect_findings(command: &str, ctx: &RiskContext, findings: &mut Vec<RiskFinding>) {
-    const MAX_DIRECTORY_CANDIDATES: usize = 16;
-    let segments = tokenize::split_segments(command);
-    // Values assigned on this command line (`R=$HOME/scratch/x`) and loop
-    // variables with literal word lists (`for w in a b`) are known to the shell
-    // that will run, so resolving them is not a guess. Unknown values stay
-    // unresolved and therefore stay guarded. The environment is folded in as
-    // segments are reached, so a variable used before it is assigned stays
-    // unresolved just as the shell would see it unset.
-    let mut env = vars::VarEnv::default();
-    let mut directories = vec![ctx.working_dir.clone()];
-    for segment in &segments {
-        // Assigning a variable the guard trusts is judged on the assignment
-        // token itself; ordinary commands that merely print such a variable
-        // (`grep JCODE_HOME=`) are untouched.
-        let words = command_words(segment);
-        for finding in vars::reassignment_findings(&words) {
-            push_finding(findings, finding);
-        }
-        env.absorb(&words);
-        let mut changes = Vec::new();
-        for expanded in env.expand_segment(segment) {
-            for directory in &directories {
-                let local = RiskContext {
-                    working_dir: directory.clone(),
-                    ..ctx.clone()
-                };
-                let mut local_findings = Vec::new();
-                assess_segment(&expanded, &local, &mut local_findings);
-                for finding in local_findings {
-                    push_finding(findings, finding);
-                }
-                if let Some(mut change) = directory_change(&expanded, &local) {
-                    if changes.len() >= MAX_DIRECTORY_CANDIDATES {
-                        change = None;
-                    }
-                    if !changes.contains(&change) {
-                        changes.push(change);
-                    }
-                }
-            }
-        }
-        // A failed, conditional, or subshell-local cd can leave any previous
-        // directory in effect. Keep it rather than assuming the last cd ran.
-        for directory in changes {
-            if !directories.contains(&directory) {
-                if directories.len() < MAX_DIRECTORY_CANDIDATES || directory.is_none() {
-                    directories.push(directory);
-                } else if !directories.contains(&None) {
-                    directories.push(None);
-                }
-            }
-        }
-    }
-
-    // `"$(...)"`, backticks and unquoted heredoc bodies run commands the
-    // word tokenizer flattens into literals (#1753). Each body is strictly
-    // shorter than its parent, so the recursion terminates.
-    for source in tokenize::embedded_substitutions(command) {
-        collect_findings(&source, ctx, findings);
-    }
 }
 
 fn command_words(tokens: &[Token]) -> std::borrow::Cow<'_, [Token]> {
@@ -310,52 +247,6 @@ fn command_words(tokens: &[Token]) -> std::borrow::Cow<'_, [Token]> {
     } else {
         tokens.into()
     }
-}
-
-fn directory_change(tokens: &[Token], ctx: &RiskContext) -> Option<Option<std::path::PathBuf>> {
-    let mut words = tokens
-        .iter()
-        .filter(|token| !token.is_redirect_target)
-        .peekable();
-    while words.peek().is_some_and(|token| {
-        SHELL_CONTROL_PREFIXES.contains(&token.text.as_str())
-            || matches!(token.text.as_str(), "{" | "!")
-            || vars::starts_with_assignment(std::slice::from_ref(*token))
-    }) {
-        words.next();
-    }
-    let mut program = words.next()?;
-    while matches!(program.text.as_str(), "builtin" | "command") {
-        program = words.next()?;
-    }
-    match program.text.as_str() {
-        "pushd" | "popd" => return Some(None),
-        "cd" => {}
-        _ => return None,
-    }
-    while words
-        .peek()
-        .is_some_and(|token| matches!(token.text.as_str(), "-L" | "-P" | "-Pe"))
-    {
-        words.next();
-    }
-    if words.peek().is_some_and(|token| token.text == "--") {
-        words.next();
-    }
-    let Some(target) = words.next() else {
-        return Some(ctx.home_dir.clone());
-    };
-    if words.next().is_some()
-        || target.text.is_empty()
-        || target.text.starts_with('-')
-        || target.text.contains(['$', '`', '*', '?', '[', '{'])
-        || (target.text.starts_with('~')
-            && (ctx.home_dir.is_none() || (target.text != "~" && !target.text.starts_with("~/"))))
-    {
-        return Some(None);
-    }
-    let path = paths::expand(&target.text, ctx);
-    Some(path.is_absolute().then_some(path))
 }
 
 fn push_finding(findings: &mut Vec<RiskFinding>, finding: RiskFinding) {
@@ -465,7 +356,13 @@ fn assess_segment(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFi
             }
             break;
         }
-        if name == "env" && idx == rest.len() {
+        if (matches!(name.as_str(), "env" | "time") && idx == rest.len())
+            || (name == "sudo"
+                && rest
+                    .iter()
+                    .all(|word| matches!(word.text.as_str(), "-l" | "-n"))
+                && rest.iter().any(|word| word.text == "-l"))
+        {
             return;
         }
         tokens = &rest[idx..];
@@ -486,6 +383,8 @@ fn assess_segment(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFi
         return;
     };
     let program_name = program.basename();
+
+    mutations::assess_other_mutations(&program_name, tokens, ctx, findings);
 
     if program_name == "find" {
         assess_find(tokens, ctx, findings);
@@ -587,10 +486,18 @@ fn assess_segment(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFi
 /// These are irreversible in the same way `rm -rf` is: the blobs are gone, and
 /// no later command brings them back.
 fn irreversible_git_finding(tokens: &[Token]) -> Option<RiskFinding> {
-    let subcommand = tokens
-        .iter()
-        .skip(1)
-        .find(|token| !token.is_flag() && !token.is_operator)?;
+    let mut args = tokens.iter().skip(1);
+    let subcommand = loop {
+        let token = args.next()?;
+        if matches!(
+            token.text.as_str(),
+            "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env"
+        ) {
+            args.next()?;
+        } else if !token.is_flag() && !token.is_operator {
+            break token;
+        }
+    };
     match subcommand.text.as_str() {
         "reset" if tokens.iter().any(|token| token.text == "--hard") => Some(RiskFinding {
             level: RiskLevel::Confirm,
@@ -613,25 +520,25 @@ fn irreversible_git_finding(tokens: &[Token]) -> Option<RiskFinding> {
                 target: Some(force.text.clone()),
             })
         }
-        "clean" if tokens.iter().any(is_forced_clean_flag) => Some(RiskFinding {
+        "clean" if !args.next().is_some_and(|token| matches!(token.text.as_str(), "--dry-run" | "-n")) => Some(RiskFinding {
             level: RiskLevel::Confirm,
-            reason: "`git clean -f` permanently removes untracked files; preview it with \
+            reason: "`git clean` can permanently remove untracked files; preview it with \
                      `git clean -n` first, or name the paths explicitly instead"
                 .into(),
             target: Some("git clean".into()),
+        }),
+        "worktree" if args.next().is_some_and(|t| t.text == "remove") && tokens.iter().any(|t| matches!(t.text.as_str(), "--force" | "-f")) => Some(RiskFinding {
+            level: RiskLevel::Confirm,
+            reason: "`git worktree remove --force` can discard uncommitted work; inspect the worktree first instead".into(),
+            target: Some("git worktree remove".into()),
         }),
         _ => None,
     }
 }
 
-/// `clean` only deletes when forced (`-f`, bundled as in `-fdx`); `git clean -n`
-/// is a dry run and must stay usable.
-fn is_forced_clean_flag(token: &Token) -> bool {
-    token.is_flag() && !token.text.starts_with("--") && token.text[1..].contains('f')
-}
-
 fn is_force_push_token(text: &str) -> bool {
-    matches!(text, "-f" | "--force" | "--force-if-includes")
+    matches!(text, "--force" | "--force-if-includes" | "--mirror" | "--delete")
+        || (text.starts_with('-') && !text.starts_with("--") && text[1..].contains('f'))
         || text.starts_with("--force-with-lease")
         // `push origin +main` is a forced refspec.
         || (text.starts_with('+') && text.len() > 1)
@@ -662,7 +569,19 @@ fn assess_find(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFindi
     let mut index = 1;
     while index < tokens.len() {
         match tokens[index].text.as_str() {
-            "-delete" => classify_roots(findings),
+            "-delete" => {
+                classify_roots(findings);
+                if tokens
+                    .iter()
+                    .any(|word| matches!(word.text.as_str(), "-L" | "-follow"))
+                {
+                    findings.push(RiskFinding {
+                        level: RiskLevel::Confirm,
+                        reason: "`find -delete` may follow symlinks out of scratch; use physical traversal instead".into(),
+                        target: Some("-delete".into()),
+                    });
+                }
+            }
             "-fprint" | "-fprint0" | "-fprintf" | "-fls" => {
                 if let Some(target) = tokens.get(index + 1) {
                     if !is_safe_redirect_sink(&target.text) {
@@ -760,6 +679,7 @@ const READ_ONLY_FIND_PAYLOADS: &[&str] = &[
     "egrep",
     "fgrep",
     "rg",
+    "jq",
     "ls",
     "file",
     "du",
