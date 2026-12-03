@@ -106,6 +106,7 @@ pub(in crate::server) mod tests {
                 options: Vec::new(),
                 multi_select: false,
                 allow_other: false,
+                approval: None,
             }],
             kind: AskKind::Question,
             chain: None,

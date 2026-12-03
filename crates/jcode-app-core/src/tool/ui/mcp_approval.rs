@@ -21,17 +21,15 @@
 use super::ToolContext;
 use super::interactive::{self, AskFailure, AskRequest};
 use crate::mcp::approvals::{self, Grant};
-use crate::protocol::{AskKind, AskOption, AskQuestion, AskResponse};
+use crate::protocol::{ApprovalChoice, AskKind, AskOption, AskQuestion, AskResponse, ToolApproval};
 use anyhow::Result;
 use jcode_tool_core::McpApprovalRequest;
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const ALLOW: &str = "Allow once";
-const DENY: &str = "Deny";
-const ALWAYS_TOOL: &str = "Always allow this tool";
-const ALWAYS_SERVER: &str = "Always allow every tool on this server";
+const ALLOW: &str = ApprovalChoice::AllowOnce.label();
+const ALWAYS_TOOL: &str = ApprovalChoice::AlwaysAllowTool.label();
 
 /// How long a session with no attached client waits for one before the call is
 /// refused. `0` refuses at once (headless batch runs).
@@ -48,38 +46,27 @@ fn attach_wait() -> Duration {
     }
 }
 
-/// What the user chose. Only the exact option strings the card offers count;
+/// What the user chose. Only the exact option labels the card offers count;
 /// anything else, including a free-text answer, is a denial.
-enum Decision {
-    Deny,
-    Once,
-    AlwaysTool,
-    AlwaysServer,
+fn decision(response: AskResponse) -> ApprovalChoice {
+    let Some(answers) = response.answers else {
+        return ApprovalChoice::Deny;
+    };
+    match answers.as_slice() {
+        [answer] if answer.other.is_none() => match answer.selected.as_slice() {
+            [choice] => ApprovalChoice::from_label(choice).unwrap_or(ApprovalChoice::Deny),
+            _ => ApprovalChoice::Deny,
+        },
+        _ => ApprovalChoice::Deny,
+    }
 }
 
-impl Decision {
-    fn from_response(response: AskResponse) -> Self {
-        let Some(answers) = response.answers else {
-            return Self::Deny;
-        };
-        match answers.as_slice() {
-            [answer] if answer.other.is_none() => match answer.selected.as_slice() {
-                [choice] if choice == ALLOW => Self::Once,
-                [choice] if choice == ALWAYS_TOOL => Self::AlwaysTool,
-                [choice] if choice == ALWAYS_SERVER => Self::AlwaysServer,
-                _ => Self::Deny,
-            },
-            _ => Self::Deny,
-        }
-    }
-
-    fn label(&self) -> &'static str {
-        match self {
-            Self::Deny => "denied",
-            Self::Once => "allowed_once",
-            Self::AlwaysTool => "allowed_always_tool",
-            Self::AlwaysServer => "allowed_always_server",
-        }
+fn decision_label(choice: ApprovalChoice) -> &'static str {
+    match choice {
+        ApprovalChoice::Deny => "denied",
+        ApprovalChoice::AllowOnce => "allowed_once",
+        ApprovalChoice::AlwaysAllowTool => "allowed_always_tool",
+        ApprovalChoice::AlwaysAllowServer => "allowed_always_server",
     }
 }
 
@@ -135,20 +122,27 @@ tokio::task_local! {
 /// The answers, in the order the card shows them. Each fits one line of an
 /// 80-column terminal next to the picker's `› 4. ` prefix, so none is cut.
 /// A call the server gates (`approval = "server"`) offers no "always allow".
-fn card_options(every_time: bool) -> Vec<AskOption> {
-    let option = |label: &str, description: &str| AskOption {
-        label: label.into(),
-        description: Some(description.into()),
-    };
-    let mut options = vec![
-        option(DENY, "Do not run this call"),
-        option(ALLOW, "Run this one call only"),
-    ];
+fn card_choices(every_time: bool) -> Vec<ApprovalChoice> {
+    let mut choices = vec![ApprovalChoice::Deny, ApprovalChoice::AllowOnce];
     if !every_time {
-        options.push(option(ALWAYS_TOOL, "Run it now; never ask again"));
-        options.push(option(ALWAYS_SERVER, "Run it now; never ask again"));
+        choices.push(ApprovalChoice::AlwaysAllowTool);
+        choices.push(ApprovalChoice::AlwaysAllowServer);
     }
-    options
+    choices
+}
+
+fn card_option(choice: ApprovalChoice) -> AskOption {
+    let description = match choice {
+        ApprovalChoice::Deny => "Do not run this call",
+        ApprovalChoice::AllowOnce => "Run this one call only",
+        ApprovalChoice::AlwaysAllowTool | ApprovalChoice::AlwaysAllowServer => {
+            "Run it now; never ask again"
+        }
+    };
+    AskOption {
+        label: choice.label().into(),
+        description: Some(description.into()),
+    }
 }
 
 /// Ask for a yes to one call, or fail. The arguments are shown as given, minus
@@ -173,24 +167,29 @@ async fn require_within(
     // A swarm worker has no client; its approvals go to the nearest client up
     // its spawn chain (see `interactive::ask`).
     let info = interactive::spawn_info(&ctx.session_id).await;
-    let who = if info.ancestors.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "Worker \"{}\": ",
-            interactive::worker_name(&ctx.session_id, info.label.as_deref())
-        )
-    };
+    let worker = (!info.ancestors.is_empty())
+        .then(|| interactive::worker_name(&ctx.session_id, info.label.as_deref()));
+    let who = worker
+        .as_ref()
+        .map_or_else(String::new, |name| format!("Worker \"{name}\": "));
     let chain = info.ancestors;
+    let choices = card_choices(*every_time);
     let questions = vec![AskQuestion {
         question: format!(
             "{who}Allow MCP tool \"{tool}\" on server \"{server}\" with arguments {}?",
             render_arguments(arguments)
         ),
         header: Some("MCP approval".into()),
-        options: card_options(*every_time),
+        options: choices.iter().copied().map(card_option).collect(),
         multi_select: false,
         allow_other: false,
+        approval: Some(ToolApproval {
+            server: server.clone(),
+            tool: tool.clone(),
+            arguments: shown_arguments(arguments),
+            worker,
+            choices,
+        }),
     }];
     let kind = if chain.is_empty() {
         AskKind::McpApproval
@@ -265,10 +264,10 @@ async fn require_within(
         }
         Ok(response) => response,
     };
-    let decision = Decision::from_response(response);
+    let decision = decision(response);
     let grant = match decision {
-        Decision::Deny => {
-            log(decision.label(), ctx, request, routed_to);
+        ApprovalChoice::Deny => {
+            log(decision_label(decision), ctx, request, routed_to);
             return Err(Refusal::error(
                 "Denied by the user",
                 format!(
@@ -277,18 +276,18 @@ async fn require_within(
                 ),
             ));
         }
-        Decision::Once => None,
+        ApprovalChoice::AllowOnce => None,
         // Not offered for a server-gated call; an answer that names it anyway
         // runs the call once and records nothing.
-        Decision::AlwaysTool | Decision::AlwaysServer if *every_time => None,
-        Decision::AlwaysTool => Some(Grant::Tool(tool.as_str())),
-        Decision::AlwaysServer => Some(Grant::Server),
+        ApprovalChoice::AlwaysAllowTool | ApprovalChoice::AlwaysAllowServer if *every_time => None,
+        ApprovalChoice::AlwaysAllowTool => Some(Grant::Tool(tool.as_str())),
+        ApprovalChoice::AlwaysAllowServer => Some(Grant::Server),
     };
     if let Some(grant) = grant {
         match approvals::grant(project_dir.as_deref(), server, grant) {
             Ok(path) => crate::logging::info(&format!(
                 "MCP_APPROVAL saved {} in {}",
-                decision.label(),
+                decision_label(decision),
                 path.display()
             )),
             Err(error) => {
@@ -303,19 +302,24 @@ async fn require_within(
             }
         }
     }
-    log(decision.label(), ctx, request, routed_to);
+    log(decision_label(decision), ctx, request, routed_to);
     Ok(())
 }
 
-/// The arguments on one line: the ask pickers flatten line breaks, so pretty
-/// JSON would run together.
-fn render_arguments(input: &Value) -> String {
+/// The arguments as the user is shown them: without the harness's own flags.
+fn shown_arguments(input: &Value) -> Value {
     let mut shown = input.clone();
     if let Some(object) = shown.as_object_mut() {
         object.remove(jcode_tool_core::ACCEPT_LARGE_OUTPUT_KEY);
         object.remove("intent");
     }
-    let text = shown.to_string();
+    shown
+}
+
+/// The arguments on one line, for the prose fallback: the ask pickers flatten
+/// line breaks, so pretty JSON would run together.
+fn render_arguments(input: &Value) -> String {
+    let text = shown_arguments(input).to_string();
     if text.chars().count() <= MAX_ARGUMENT_CHARS {
         return text;
     }

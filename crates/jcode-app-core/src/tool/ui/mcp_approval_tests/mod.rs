@@ -7,13 +7,16 @@
 
 use super::*;
 use crate::mcp::{McpApproval, McpConfig, McpManager};
-use crate::protocol::{AskAnswer, AskResponse};
+use crate::protocol::{AskAnswer, AskResponse, ToolApproval};
 use crate::tool::codemode::CodemodeTool;
 use crate::tool::{Registry, StdinInputRequest, ToolContext, ToolExecutionMode};
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::sync::RwLock;
+
+const DENY: &str = ApprovalChoice::Deny.label();
+const ALWAYS_SERVER: &str = ApprovalChoice::AlwaysAllowServer.label();
 
 const SERVER: &str = r#"
 import json, os, sys
@@ -255,6 +258,8 @@ fn ctx(session: &str) -> ToolContext {
 /// prompts it was shown.
 struct Ui {
     prompts: Arc<Mutex<Vec<(String, String)>>>,
+    /// The typed approval each prompt carried.
+    approvals: Arc<Mutex<Vec<Option<ToolApproval>>>>,
     /// What the registry said each prompt is, read while it was shown.
     kinds: Arc<Mutex<Vec<crate::protocol::AskKind>>>,
     _attachment: crate::tool::interactive::Attachment,
@@ -267,11 +272,19 @@ fn attach_ui(session: &str, answer: &'static str) -> Ui {
     let seen = Arc::clone(&prompts);
     let kinds = Arc::new(Mutex::new(Vec::new()));
     let seen_kinds = Arc::clone(&kinds);
+    let approvals = Arc::new(Mutex::new(Vec::new()));
+    let seen_approvals = Arc::clone(&approvals);
     tokio::spawn(async move {
         while let Some(request) = rx.recv().await {
             if let Some(kind) = crate::tool::interactive::kind_of(&request.request_id) {
                 seen_kinds.lock().unwrap().push(kind);
             }
+            seen_approvals.lock().unwrap().push(
+                request
+                    .ask_questions
+                    .as_ref()
+                    .and_then(|q| serde_json::from_value(q[0]["approval"].clone()).ok()),
+            );
             let question = request
                 .ask_questions
                 .as_ref()
@@ -292,6 +305,7 @@ fn attach_ui(session: &str, answer: &'static str) -> Ui {
     });
     Ui {
         prompts,
+        approvals,
         kinds,
         _attachment: attachment,
     }
@@ -406,6 +420,40 @@ async fn write_tool_asks_once_per_call_with_name_and_arguments() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_prompt_carries_the_call_as_data_with_long_text_whole() {
+    let Some(f) = Fixture::new(json!("annotations"), &[]).await else {
+        return;
+    };
+    let ui = attach_ui("typed-approval", "Allow once");
+    let text = "## Release notes\n\n".to_owned() + &"- a line of markdown\n".repeat(120);
+    f.call(
+        "typed-approval",
+        "write-item",
+        json!({"dryRun": true, "text": text, "intent": "harness flag"}),
+    )
+    .await
+    .unwrap();
+    let approvals = ui.approvals.lock().unwrap().clone();
+    let approval = approvals[0].clone().expect("typed approval");
+    assert_eq!(approval.tool, "write-item");
+    assert_eq!(approval.server, "fake");
+    assert_eq!(approval.worker, None);
+    // The whole value, real newlines and all; the harness's own flag is gone.
+    assert_eq!(approval.arguments, json!({"dryRun": true, "text": text}));
+    assert_eq!(
+        approval.choices,
+        [
+            ApprovalChoice::Deny,
+            ApprovalChoice::AllowOnce,
+            ApprovalChoice::AlwaysAllowTool,
+            ApprovalChoice::AlwaysAllowServer,
+        ]
+    );
+    // Only the prose fallback for older clients is cut.
+    assert!(ui.prompts.lock().unwrap()[0].1.contains("chars total"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn denied_call_does_not_run() {
     let Some(f) = Fixture::new(json!("annotations"), &[]).await else {
         return;
@@ -486,7 +534,10 @@ async fn server_approval_asks_the_server_per_call_and_no_grant_skips_it() {
         .unwrap();
     assert_eq!(ui.prompts.lock().unwrap().len(), 2, "asked every time");
     assert_eq!(f.writes().len(), 4);
-    let labels: Vec<_> = card_options(true).into_iter().map(|o| o.label).collect();
+    let labels: Vec<_> = card_choices(true)
+        .into_iter()
+        .map(ApprovalChoice::label)
+        .collect();
     assert_eq!(labels, [DENY, ALLOW]);
 }
 
@@ -773,18 +824,15 @@ fn the_card_offers_four_one_line_options_and_nothing_else_counts() {
             ..AskAnswer::default()
         }]),
     };
-    assert!(matches!(
-        Decision::from_response(answer(&[ALLOW], None)),
-        Decision::Once
-    ));
-    assert!(matches!(
-        Decision::from_response(answer(&[ALWAYS_TOOL], None)),
-        Decision::AlwaysTool
-    ));
-    assert!(matches!(
-        Decision::from_response(answer(&[ALWAYS_SERVER], None)),
-        Decision::AlwaysServer
-    ));
+    assert_eq!(decision(answer(&[ALLOW], None)), ApprovalChoice::AllowOnce);
+    assert_eq!(
+        decision(answer(&[ALWAYS_TOOL], None)),
+        ApprovalChoice::AlwaysAllowTool
+    );
+    assert_eq!(
+        decision(answer(&[ALWAYS_SERVER], None)),
+        ApprovalChoice::AlwaysAllowServer
+    );
     for refused in [
         answer(&[DENY], None),
         answer(&[ALLOW, ALWAYS_SERVER], None),
@@ -792,7 +840,7 @@ fn the_card_offers_four_one_line_options_and_nothing_else_counts() {
         answer(&["always allow this tool"], None),
         AskResponse { answers: None },
     ] {
-        assert!(matches!(Decision::from_response(refused), Decision::Deny));
+        assert_eq!(decision(refused), ApprovalChoice::Deny);
     }
 }
 
@@ -800,7 +848,7 @@ fn the_card_offers_four_one_line_options_and_nothing_else_counts() {
 fn every_option_line_fits_an_80_column_terminal() {
     // Picker row: "› 4. <label> - <description>" inside a 2-column border.
     const INNER_WIDTH: usize = 80 - 2;
-    for option in card_options(false) {
+    for option in card_choices(false).into_iter().map(card_option) {
         let line = format!(
             "› 4. {} - {}",
             option.label,

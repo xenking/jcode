@@ -20,6 +20,7 @@ fn question(text: &str) -> AskQuestion {
         ],
         multi_select: false,
         allow_other: false,
+        approval: None,
     }
 }
 

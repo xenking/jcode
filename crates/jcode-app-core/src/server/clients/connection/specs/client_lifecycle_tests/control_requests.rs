@@ -196,6 +196,7 @@ async fn background_request_is_refused_while_a_prompt_waits_for_a_person() {
                 options: Vec::new(),
                 multi_select: false,
                 allow_other: true,
+                approval: None,
             }],
             kind: crate::protocol::AskKind::McpApproval,
             chain: Some(Vec::new()),

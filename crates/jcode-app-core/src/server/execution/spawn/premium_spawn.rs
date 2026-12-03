@@ -231,6 +231,7 @@ impl PreparedSwarmWorker {
             ],
             multi_select: false,
             allow_other: false,
+            approval: None,
         }];
         let response = tokio::time::timeout(
             std::time::Duration::from_secs(120),

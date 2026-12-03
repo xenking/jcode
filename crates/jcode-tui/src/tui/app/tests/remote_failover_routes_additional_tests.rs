@@ -78,6 +78,7 @@ fn open_approval_prompt(app: &mut App) {
             }],
             multi_select: false,
             allow_other: false,
+            approval: None,
         }],
     );
 }
