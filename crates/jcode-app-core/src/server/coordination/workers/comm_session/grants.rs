@@ -1,4 +1,4 @@
-use super::{HashMap, RwLock, Session, SwarmMember, granted_tools};
+use super::{HashMap, RwLock, Session, SwarmMember, depth_approval::DepthApproval, granted_tools};
 use crate::config::AgentsConfig;
 use crate::server::{member_consumes_swarm_capacity, swarm_ancestry::swarm_ancestors};
 use anyhow::{Result, anyhow, ensure};
@@ -42,7 +42,7 @@ pub(super) async fn admit(
     cwd: Option<&std::path::Path>,
     prepared: &crate::server::premium_spawn::PreparedSwarmWorker,
 ) -> Result<Option<SpawnGrant>> {
-    let (parent, ancestry_depth, committed, agents_at_level) = {
+    let (parent, ancestry_depth, committed, agents_at_level, is_headless) = {
         let members = members.read().await;
         let depth = swarm_ancestors(&members, session_id).len();
         let level_population = config.nesting.as_ref().map_or(0, |_| {
@@ -64,6 +64,9 @@ pub(super) async fn admit(
             depth,
             committed_slots(&members, session_id, MAX_SWARM_DEPTH),
             level_population,
+            members
+                .get(session_id)
+                .is_none_or(|member| member.is_headless),
         )
     };
     let root = parent.is_none() && ancestry_depth == 0 && !was_spawned(session_id);
@@ -71,12 +74,21 @@ pub(super) async fn admit(
         return Ok(None);
     }
     let parent_depth = u8::try_from(ancestry_depth).unwrap_or(u8::MAX);
-    let default_depth = config
-        .nesting
-        .as_ref()
-        .map_or(1, |nesting| nesting.default_depth.min(nesting.max_depth));
+    let approval = if root {
+        let requested = request
+            .as_ref()
+            .and_then(|grant| grant.spawn.as_ref())
+            .map_or(1, |spawn| spawn.depth.saturating_add(1));
+        Some(DepthApproval::check(
+            session_id,
+            config.nesting.as_ref(),
+            requested,
+        )?)
+    } else {
+        None
+    };
     let root_rights = SpawnRights {
-        depth: default_depth.min(MAX_SWARM_DEPTH),
+        depth: approval.as_ref().map_or(0, |approval| approval.depth),
         max_agents: u16::try_from(global_slots(config)).unwrap_or(u16::MAX),
         profiles: vec![],
         models: config.spawn_allowed_models.clone(),
@@ -159,6 +171,11 @@ pub(super) async fn admit(
             actual_rank.is_some_and(|rank| rank <= cap_rank),
             "worker effort exceeds nesting cap `{cap}`"
         );
+    }
+    if let Some(approval) = approval {
+        approval
+            .authorize(session_id, is_headless, config.nesting.as_ref())
+            .await?;
     }
     Ok(Some(effective))
 }

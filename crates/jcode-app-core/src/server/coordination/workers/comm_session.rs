@@ -16,6 +16,8 @@ use crate::provider::Provider;
 use crate::session::Session;
 use jcode_session_types::SpawnGrant;
 
+#[path = "comm_session/depth_approval.rs"]
+mod depth_approval;
 #[path = "comm_session/granted_tools.rs"]
 mod granted_tools;
 #[path = "comm_session/grants.rs"]
@@ -619,6 +621,8 @@ pub(super) async fn spawn_swarm_agent(
             "The configured worker route was unavailable; using Standard on its fallback".into(),
         );
     }
+    // Both owner decisions must let a concurrent stop acquire the tree lock.
+    drop(parent_guard);
     prepared.grant = grants::admit(
         req_session_id,
         swarm_members,
@@ -643,8 +647,6 @@ pub(super) async fn spawn_swarm_agent(
         initial_message.clone()
     };
 
-    // Stopping the coordinator must not wait on its approval dialog.
-    drop(parent_guard);
     prepared
         .authorize(
             req_session_id,
