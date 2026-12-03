@@ -15,10 +15,10 @@
 //! `/subscribe` remains a compatibility alias for the hosted-model pitch.
 
 use super::{App, AppRuntimeMode, DisplayMessage};
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// Minimum gap between two nudges, across sessions.
+#[cfg(test)]
 const NUDGE_INTERVAL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// A todo group must have been in flight at least this long to count as a
 /// "long task" for the goodwill trigger.
@@ -60,61 +60,8 @@ pub(super) enum SubscribeNudgeTrigger {
     SlowRustBuild,
 }
 
-impl SubscribeNudgeTrigger {
-    fn as_str(self) -> &'static str {
-        match self {
-            SubscribeNudgeTrigger::RateLimited => "rate_limited",
-            SubscribeNudgeTrigger::LongTaskCompleted => "long_task_completed",
-            SubscribeNudgeTrigger::TurnInterrupted => "turn_interrupted",
-            SubscribeNudgeTrigger::SlowRustBuild => "slow_rust_build",
-        }
-    }
-}
-
-/// Persisted nudge bookkeeping (one small JSON file under the jcode dir).
-#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
-struct NudgeState {
-    /// Unix seconds when a nudge was last shown, across all sessions.
-    #[serde(default)]
-    last_shown_unix: u64,
-    /// Which trigger produced the last nudge (diagnostic only).
-    #[serde(default)]
-    last_trigger: String,
-}
-
-fn state_path() -> Option<PathBuf> {
-    crate::storage::jcode_dir()
-        .ok()
-        .map(|dir| dir.join("subscribe-nudge.json"))
-}
-
-fn load_state() -> NudgeState {
-    let Some(path) = state_path() else {
-        return NudgeState::default();
-    };
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
-}
-
-fn store_state(state: &NudgeState) {
-    let Some(path) = state_path() else {
-        return;
-    };
-    if let Ok(raw) = serde_json::to_string_pretty(state) {
-        let _ = std::fs::write(path, raw);
-    }
-}
-
-fn now_unix() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|dur| dur.as_secs())
-        .unwrap_or(0)
-}
-
 /// Whether the persisted weekly gate allows another nudge at `now_unix`.
+#[cfg(test)]
 fn weekly_gate_allows(last_shown_unix: u64, now_unix: u64) -> bool {
     now_unix.saturating_sub(last_shown_unix) >= NUDGE_INTERVAL.as_secs()
 }
@@ -157,16 +104,7 @@ fn long_task_message(elapsed: Duration) -> String {
     )
 }
 
-/// The full hosted-model pitch. Reuses the live curated catalog so models
-/// never drift from the account status surface.
-pub(super) fn subscribe_pitch_markdown() -> String {
-    HOSTED_UNAVAILABLE.to_string()
-}
-
-/// Contextual pitch tailored to the pain point the user just hit, with clear
-/// subscribe-and-use steps. Falls back to [`subscribe_pitch_markdown`] when no
-/// contextual trigger fired in this session.
-pub(super) fn subscribe_pitch_for_trigger(_trigger: Option<SubscribeNudgeTrigger>) -> String {
+fn subscribe_pitch_for_trigger(_trigger: Option<SubscribeNudgeTrigger>) -> String {
     HOSTED_UNAVAILABLE.to_string()
 }
 
@@ -222,8 +160,6 @@ pub(super) fn is_slow_or_oom_cargo_build(
 pub(super) struct SubscribeNudgeState {
     /// Whether the nudge already fired this session.
     shown_this_session: bool,
-    /// Last trigger that fired in this session, used to tailor `/subscribe`.
-    last_trigger: Option<SubscribeNudgeTrigger>,
     /// When this session's todo list first showed incomplete work, for the
     /// 1h+ long-task nudge.
     todo_started: Option<std::time::Instant>,
@@ -283,7 +219,7 @@ impl App {
     /// off browser sign-in / account linking (or open pricing if already signed in)
     /// so the user can subscribe and start using the feature in one step.
     pub(super) fn show_subscribe_pitch(&mut self) {
-        self.push_display_message(DisplayMessage::system(HOSTED_UNAVAILABLE.to_string()));
+        self.push_display_message(DisplayMessage::system(subscribe_pitch_for_trigger(None)));
         self.set_status_notice("Jcode hosted models are not part of this build");
     }
 
@@ -484,13 +420,16 @@ mod tests {
 
     #[test]
     fn hosted_pitch_is_absent_from_this_fork() {
-        let pitch = subscribe_pitch_markdown();
+        let pitch = subscribe_pitch_for_trigger(None);
         assert!(pitch.contains("not part of this build"));
         assert_eq!(
             pitch,
             subscribe_pitch_for_trigger(Some(SubscribeNudgeTrigger::RateLimited))
         );
-        assert_eq!(pitch, subscribe_pitch_for_trigger(None));
+        assert_eq!(
+            pitch,
+            subscribe_pitch_for_trigger(Some(SubscribeNudgeTrigger::SlowRustBuild))
+        );
     }
 
     #[test]

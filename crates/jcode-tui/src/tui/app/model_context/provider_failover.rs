@@ -227,7 +227,7 @@ impl App {
                 "session_id",
                 self.remote_session_id
                     .as_deref()
-                    .unwrap_or(&self.session.id())
+                    .unwrap_or(self.session.id())
                     .to_string(),
             ),
             (

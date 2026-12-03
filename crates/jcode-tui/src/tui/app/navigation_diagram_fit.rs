@@ -1,17 +1,6 @@
 use super::*;
 
 impl App {
-    pub(super) fn current_visible_diagram_hash(&self) -> Option<u64> {
-        self.diagram.visible_hash(
-            &crate::tui::mermaid::get_active_diagrams(),
-            self.side_panel.focused_page().is_some(),
-        )
-    }
-
-    pub(in crate::tui::app) fn reset_diagram_view_to_fit(&mut self) {
-        self.diagram.reset_to_fit();
-    }
-
     pub(in crate::tui::app) fn sync_diagram_fit_context(&mut self) {
         let side_panel_focused = self.side_panel.focused_page().is_some();
         self.diagram.sync_fit_context(

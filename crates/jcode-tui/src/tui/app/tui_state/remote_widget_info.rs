@@ -205,7 +205,6 @@ impl App {
             self.remote_resolved_credential.or_else(|| {
                 self.session
                     .route_api_method()
-                    .as_deref()
                     .and_then(jcode_provider_core::AuthRoute::parse)
                     .filter(|route| {
                         route.active_provider() == jcode_provider_core::ActiveProvider::OpenAI
@@ -292,7 +291,6 @@ impl App {
             return self
                 .session
                 .route_api_method()
-                .as_deref()
                 .and_then(jcode_provider_core::AuthRoute::parse)
                 .filter(|auth_route| auth_route.active_provider() == provider)
                 .map(|auth_route| auth_route.resolved_credential().into());

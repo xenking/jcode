@@ -7,8 +7,7 @@ pub(super) fn build_skills_report(app: &App) -> String {
 
     let pinned = app.session.pinned_skill_names().to_vec();
     let active = app.active_skill();
-    let is_active =
-        |name: &str| active.as_deref() == Some(name) || pinned.iter().any(|pinned| pinned == name);
+    let is_active = |name: &str| active == Some(name) || pinned.iter().any(|pinned| pinned == name);
     let mode_tag = |is_mode: bool| if is_mode { " [mode]" } else { "" };
 
     // Loaded skills. In remote mode we only have names; locally we have full

@@ -44,6 +44,7 @@ mod copy_badge_state;
 mod core;
 mod idle_donut;
 mod picker_overlay;
+pub use picker_overlay::SessionPickerOverlay;
 mod redraw_reason;
 mod time_labels;
 pub(crate) use idle_donut::{REDRAW_DEEP_IDLE_AFTER, idle_donut_active};
@@ -707,11 +708,7 @@ pub trait TuiState {
         None
     }
     /// Session picker overlay for /resume command
-    fn session_picker_overlay(
-        &self,
-    ) -> Option<&std::cell::RefCell<dyn picker_overlay::SessionPickerOverlay>> {
-        None
-    }
+    fn session_picker_overlay(&self) -> Option<&std::cell::RefCell<dyn SessionPickerOverlay>>;
     /// Login picker overlay for /login command
     fn login_picker_overlay(&self) -> Option<&std::cell::RefCell<login_picker::LoginPicker>>;
     /// Account picker overlay for /account command
