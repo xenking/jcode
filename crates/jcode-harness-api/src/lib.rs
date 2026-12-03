@@ -45,6 +45,7 @@ pub use blocking_io::forbid_blocking_local_io;
 pub use client::{FrameError, HarnessClient, read_frame, write_frame};
 pub use events::*;
 pub use jcode_applet_types;
+pub use jcode_message_types::ConversationPart;
 pub use jcode_message_types::{SpeedAvailability, SpeedMode, SpeedOption};
 pub use jcode_selfdev_types::ServingIdentity;
 pub use jcode_session_types::SessionImageRef;
@@ -56,14 +57,13 @@ pub use jcode_session_types::routing::{
     RoutingGateChoice, RoutingGateLimit, RoutingGateOption, RoutingGateTarget, RoutingGateWait,
     RoutingIntentAction, RoutingKeyView, RoutingView, RoutingWindowView,
 };
-pub use jcode_message_types::ConversationPart;
 pub use jcode_session_types::{
     AskAnswer, AskOption, AskQuestion, AskResponse, CONTEXT_BREAKDOWN_CAPABILITY,
     ContextActionForecast, ContextActionMeasurement, ContextActionSavings, ContextActionStatus,
-    ContextBreakdown, ContextBreakdownCategory, ContextBreakdownKind,
-    ContextConversationBreakdown, ContextConversationPart, ContextConversationTool, ContextMeter,
-    ContextMeterState, ContextOccupancySource, SHAKE_TOOLS_CAPABILITY, SessionCatalogActivity,
-    SessionCatalogContext, SessionOrigin, ShakeToolsAction, ShakeToolsResult, ShakeToolsStats,
+    ContextBreakdown, ContextBreakdownCategory, ContextBreakdownKind, ContextConversationBreakdown,
+    ContextConversationPart, ContextConversationTool, ContextMeter, ContextMeterState,
+    ContextOccupancySource, SHAKE_TOOLS_CAPABILITY, SessionCatalogActivity, SessionCatalogContext,
+    SessionOrigin, ShakeToolsAction, ShakeToolsResult, ShakeToolsStats,
 };
 pub use jcode_session_types::{
     Attachment, FILE_ATTACHMENTS_CAPABILITY, RewindAnchor, RewindMessageKey, StoredAttachment,
