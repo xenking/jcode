@@ -1,0 +1,106 @@
+use jcode_command_risk::{GateOutcome, Justification, RiskContext, assess, gate};
+
+fn context() -> RiskContext {
+    RiskContext {
+        working_dir: Some("/home/risk-fixture/repo".into()),
+        home_dir: Some("/home/risk-fixture".into()),
+        scratch_dir: Some("/tmp/risk-fixture/scratch".into()),
+        temp_dir: Some("/tmp/risk-fixture/temp".into()),
+    }
+}
+
+fn check(ctx: &RiskContext, allow: bool, commands: &[&str]) {
+    for command in commands {
+        let assessment = assess(command, ctx);
+        let verdict = gate(&assessment, &Justification::default());
+        assert_eq!(
+            matches!(verdict, GateOutcome::Allow),
+            allow,
+            "{command}: {}",
+            assessment.explanation(),
+        );
+    }
+}
+
+#[test]
+fn disposable_targets_run_without_justification() {
+    check(
+        &context(),
+        true,
+        &[
+            "rm -rf \"$TMPDIR/cache\"",
+            "rm -rf \"$JCODE_SCRATCH_DIR/cache\"",
+            "rm -rf /tmp/risk-fixture-cache",
+            "W=$(mktemp -d); rm -rf \"$W/x\"",
+            "W=$(mktemp -d \"$JCODE_SCRATCH_DIR/run.XXXXXX\") || exit; echo x > \"$W/app.log\"",
+            "W=$JCODE_SCRATCH_DIR/run; echo x > \"$W/app.log\"",
+            "T=$(mktemp \"${TMPDIR:-/tmp}/merge.XXXXXX\"); git show HEAD:file > \"$T.base\"; rm -f \"$T.base\"",
+            "W=$(mktemp -d); HOME=\"$W/home\" cargo test",
+            "HOME=/tmp/risk-fixture-isolated cargo test",
+            "W=$(mktemp -d); export HOME=\"$W/home\" TMPDIR=\"$W/tmp\"; rm -rf \"$TMPDIR/cache\"",
+            "cd \"$JCODE_SCRATCH_DIR/x\" && echo x > app.log",
+            "cd \"$JCODE_SCRATCH_DIR/x\" || exit; echo x > app.log",
+        ],
+    );
+}
+
+#[test]
+fn unproven_targets_still_require_justification() {
+    check(
+        &context(),
+        false,
+        &[
+            "rm -rf /home/risk-fixture",
+            "rm -rf /home/risk-fixture/repo",
+            "rm -rf src",
+            "git reset --hard",
+            "git clean -fdx",
+            "git push --force origin main",
+            "git -C /home/risk-fixture/repo reset --hard",
+            "git -C /home/risk-fixture/repo clean -fdx",
+            "rm -rf \"$UNKNOWN/x\"",
+            "rm -rf \"$TMPDIR/../..\"",
+            "rm -rf \"$JCODE_SCRATCH_DIR/../../..\"",
+            "TMPDIR=/home/risk-fixture/repo; rm -rf \"$TMPDIR/src\"",
+            "JCODE_SCRATCH_DIR=/home/risk-fixture/repo; rm -rf \"$JCODE_SCRATCH_DIR/src\"",
+            "HOME=/home/risk-fixture/repo cargo test",
+            "HOME=/tmp/risk-fixture/../../home/risk-fixture/repo cargo test",
+            "W=$(mktemp -d /home/risk-fixture/repo/example.XXXXXX); rm -rf \"$W/x\"",
+            "W=$(mktemp -d -u); rm -rf \"$W/x\"",
+            "W=$(mktemp -d; echo /home/risk-fixture/repo); rm -rf \"$W/x\"",
+            "W=$(mktemp -d); W=$UNKNOWN; rm -rf \"$W/x\"",
+            "false && W=$(mktemp -d); rm -rf \"$W/x\"",
+            "(W=$(mktemp -d)); rm -rf \"$W/x\"",
+            "W=/tmp/risk-fixture/run true; rm -rf \"$W/x\"",
+            "W=$(mktemp -d); unset W; rm -rf \"$W/x\"",
+            "W=$(mktemp -d); read W; rm -rf \"$W/x\"",
+            "cd \"$JCODE_SCRATCH_DIR/x\"; rm -rf src",
+            "cd \"$JCODE_SCRATCH_DIR/x\" || rm -rf src",
+            "ln -s /home/risk-fixture/repo \"$TMPDIR/link\"; rm -rf \"$TMPDIR/link/src\"",
+        ],
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn existing_symlink_ancestors_do_not_confer_disposable_status() {
+    let root = tempfile::tempdir().unwrap();
+    let scratch = root.path().join("scratch");
+    std::fs::create_dir(&scratch).unwrap();
+    std::os::unix::fs::symlink("/home/risk-fixture/repo", scratch.join("link")).unwrap();
+    let ctx = RiskContext {
+        scratch_dir: Some(scratch),
+        ..context()
+    };
+    check(
+        &ctx,
+        false,
+        &[
+            "rm -rf \"$JCODE_SCRATCH_DIR/link/src\"",
+            "rm -rf \"$JCODE_SCRATCH_DIR/link/../src\"",
+            "echo x > \"$JCODE_SCRATCH_DIR/link/Cargo.toml\"",
+            "cd \"$JCODE_SCRATCH_DIR/link\" && rm -rf src",
+            "HOME=\"$JCODE_SCRATCH_DIR/link\" cargo test",
+        ],
+    );
+}
