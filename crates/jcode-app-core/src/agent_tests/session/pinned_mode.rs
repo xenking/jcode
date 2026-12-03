@@ -23,13 +23,25 @@ fn mode_announcements(messages: &[Message]) -> usize {
     )).count()
 }
 
-#[tokio::test]
-async fn runtime_skills_list_reports_the_winning_skill_origin() {
-    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+#[test]
+fn runtime_skills_list_reports_the_winning_skill_origin() {
+    let home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let user_skill = home.root().join("skills/pinned-probe");
+    std::fs::create_dir_all(&user_skill).unwrap();
+    std::fs::write(
+        user_skill.join("SKILL.md"),
+        "---\nname: pinned-probe\ndescription: User override\nmode: true\n---\nUSER\n",
+    )
+    .unwrap();
     let (project, agent) = mode_agent();
+    *agent.registry.skills().try_write().unwrap() = SkillRegistry::load_global().unwrap();
     let snapshot = agent.runtime_skills_snapshot();
     let rows = snapshot["skills"].as_array().unwrap();
-    let find = |name| rows.iter().find(|row| row["name"] == name).unwrap();
+    let find = |name| {
+        rows.iter()
+            .find(|row| row["name"] == name)
+            .unwrap_or_else(|| panic!("missing skill {name}"))
+    };
     let local = find("pinned-probe");
     assert_eq!(local["description"], "Mode test");
     assert_eq!(local["mode"], false);
