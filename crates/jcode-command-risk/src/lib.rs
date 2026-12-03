@@ -46,6 +46,7 @@ mod assign;
 mod checkout;
 mod functions;
 mod gate;
+mod grammar;
 mod lookup;
 mod mutations;
 mod paths;
@@ -58,6 +59,7 @@ mod word_ops;
 use lookup::Trust;
 
 pub use gate::{GateOutcome, Justification, gate};
+pub use grammar::in_closed_grammar;
 pub use paths::{ProtectedPaths, is_catastrophic_target};
 pub use tokenize::{Token, tokenize};
 
@@ -267,6 +269,7 @@ fn assess_segment(
     tokens: &[Token],
     ctx: &RiskContext,
     trust: &Trust,
+    simple: bool,
     findings: &mut Vec<RiskFinding>,
 ) {
     // Shell redirects happen even when a wrapper only prints information.
@@ -374,10 +377,15 @@ fn assess_segment(
                 };
                 if let Some(value) = value {
                     let path = paths::expand(value, ctx);
-                    chdir = Some(
+                    // Outside the closed grammar the wrapper may not be the
+                    // program it spells, so the directory its payload runs in
+                    // is unknown rather than the named one.
+                    chdir = Some(if simple {
                         (path.is_absolute() && !value.contains(['$', '`', '*', '?', '~']))
-                            .then_some(path),
-                    );
+                            .then_some(path)
+                    } else {
+                        None
+                    });
                     idx += 1;
                     continue;
                 }
@@ -457,7 +465,7 @@ fn assess_segment(
     mutations::assess_other_mutations(&program_name, tokens, findings);
 
     if program_name == "find" {
-        assess_find(tokens, ctx, findings);
+        assess_find(tokens, ctx, simple, findings);
         return;
     }
 
@@ -615,7 +623,7 @@ fn is_force_push_token(text: &str) -> bool {
 
 /// Find actions run a separate argv. Search roots are deletion targets only
 /// for -delete or a destructive action, not for read-only inspection.
-fn assess_find(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFinding>) {
+fn assess_find(tokens: &[Token], ctx: &RiskContext, simple: bool, findings: &mut Vec<RiskFinding>) {
     let roots: Vec<_> = tokens
         .iter()
         .skip(1)
@@ -691,7 +699,7 @@ fn assess_find(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFindi
                     let mut nested = Vec::new();
                     // `find -exec` runs its payload as a new program, so a
                     // function or alias in this command cannot reach it.
-                    assess_segment(payload, ctx, &Trust::All, &mut nested);
+                    assess_segment(payload, ctx, &Trust::All, simple, &mut nested);
                     if payload.iter().any(|t| t.text.contains("{}")) {
                         for root in roots
                             .iter()
@@ -706,7 +714,7 @@ fn assess_find(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFindi
                                     token
                                 })
                                 .collect();
-                            assess_segment(&substituted, ctx, &Trust::All, &mut nested);
+                            assess_segment(&substituted, ctx, &Trust::All, simple, &mut nested);
                         }
                     }
                     findings.extend(nested);

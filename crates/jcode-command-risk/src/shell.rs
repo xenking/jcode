@@ -23,6 +23,10 @@ struct State {
     /// The walk covers the whole command, so its plan sees every function
     /// and assignment a literal loop body could meet.
     whole_command: bool,
+    /// The whole command is in the closed grammar, so the walk may use the
+    /// same-command values, substitutions and directory changes it models.
+    /// Outside it, only a literal target counts.
+    simple: bool,
 }
 
 impl State {
@@ -34,12 +38,41 @@ impl State {
 }
 
 pub(super) fn collect_findings(command: &str, ctx: &RiskContext, findings: &mut Vec<RiskFinding>) {
+    // The allow list decides whether the model may be used to clear a target. A
+    // command outside it gets no same-command value, no substitution and no
+    // assumed directory change.
+    let simple = crate::grammar::in_closed_grammar(command);
     let state = State {
         env: vars::VarEnv::runtime(ctx),
         directories: vec![ctx.working_dir.clone()],
         in_function: false,
         whole_command: true,
+        simple,
     };
+    if simple {
+        walk_source(
+            command,
+            ctx,
+            findings,
+            state,
+            &mut functions::Scope::default(),
+        );
+        return;
+    }
+    // Conservative pass: no value may clear a target.
+    let mut frozen = state.clone();
+    frozen.env.freeze();
+    frozen.directories = conservative_directories(command, ctx);
+    walk_source(
+        command,
+        ctx,
+        findings,
+        frozen,
+        &mut functions::Scope::default(),
+    );
+    // Detection pass: the model may only ever add a finding. It sees a
+    // destructive word spelled through a variable that the conservative pass
+    // cannot resolve, and every finding it adds raises the verdict.
     walk_source(
         command,
         ctx,
@@ -84,7 +117,11 @@ fn walk_source(
             directories: vec![ctx.working_dir.clone()],
             in_function: false,
             whole_command: false,
+            simple: state.simple,
         };
+        if state.env.frozen() {
+            fresh.env.freeze();
+        }
         fresh.env.learn(&state.env.facts());
         walk_source(
             &body,
@@ -95,6 +132,22 @@ fn walk_source(
         );
     }
     state
+}
+
+/// The directories a command outside the closed grammar may run in: the
+/// caller's own, and unknown as soon as the text mentions a directory change,
+/// because an unmodelled word may not be the `cd` it spells.
+fn conservative_directories(command: &str, ctx: &RiskContext) -> Directories {
+    let mut directories = vec![ctx.working_dir.clone()];
+    if tokenize::tokenize(command).iter().any(|token| {
+        matches!(
+            token.text.as_str(),
+            "cd" | "pushd" | "popd" | "-C" | "--chdir" | "-D"
+        )
+    }) {
+        directories.push(None);
+    }
+    directories
 }
 
 /// Assess `segments` as a shell starting in `state` would run them, and
@@ -315,7 +368,7 @@ fn walk(
                 let mut local_findings = Vec::new();
                 // `name()` writes a definition; its header word is not a call.
                 if !defining_function {
-                    assess_segment(&expanded, &local, &trust, &mut local_findings);
+                    assess_segment(&expanded, &local, &trust, state.simple, &mut local_findings);
                 }
                 inspect_paths(
                     segment,
@@ -329,8 +382,14 @@ fn walk(
                     push_finding(findings, finding);
                 }
                 if !defining_function
-                    && let Some(change) =
-                        directory_change(&expanded, &local, home.as_deref(), cdpath, &trust)
+                    && let Some(change) = directory_change(
+                        &expanded,
+                        &local,
+                        home.as_deref(),
+                        cdpath,
+                        &trust,
+                        state.simple,
+                    )
                 {
                     let change =
                         change.filter(|path| !links.iter().any(|link| path.starts_with(link)));
@@ -481,7 +540,10 @@ fn walk(
         }
         // A trap action may run after any command, with the state then.
         calls::run_traps(&state, ctx, findings, scope);
-        if whole_command && let Some((name, words, done)) = plan.literal_loop(i) {
+        if whole_command
+            && state.simple
+            && let Some((name, words, done)) = plan.literal_loop(i)
+        {
             state.env.bind_loop(name, words);
             open_loops.push((name.clone(), *done));
         }
@@ -683,7 +745,14 @@ fn directory_change(
     home: Option<&std::path::Path>,
     cdpath: bool,
     trust: &Trust,
+    simple: bool,
 ) -> Option<Option<std::path::PathBuf>> {
+    // Outside the closed grammar a word that looks like `cd` may not be the
+    // builtin, so nothing here may move the directory. The caller already
+    // treats its directory as unknown.
+    if !simple {
+        return None;
+    }
     let mut words = tokens
         .iter()
         .filter(|token| !token.is_redirect_target)

@@ -78,6 +78,9 @@ pub(crate) struct VarEnv {
     /// Every variable stays unknown: code the gate cannot read may assign any
     /// of them on any pass.
     pinned_all: bool,
+    /// The command is outside the closed grammar, so no same-command value may
+    /// be used at all: a construct may assign any name, in any form.
+    frozen: bool,
 }
 
 impl VarEnv {
@@ -138,6 +141,17 @@ impl VarEnv {
         self.facts.clone()
     }
 
+    /// The command is outside the closed grammar. Keep the facts the walk reads
+    /// (a definition still removes a word's meaning), but no same-command value:
+    /// a construct the grammar does not model may assign any name.
+    pub(crate) fn freeze(&mut self) {
+        self.frozen = true;
+    }
+
+    pub(crate) fn frozen(&self) -> bool {
+        self.frozen
+    }
+
     /// Whether a declaration or `source` makes every variable unknown.
     pub(crate) fn untrust_variables(&mut self) {
         self.learn(&Lookup::nothing_trusted());
@@ -190,6 +204,9 @@ impl VarEnv {
         abort_on_failure: bool,
         local_declares: bool,
     ) {
+        if self.frozen {
+            return;
+        }
         let segment = trim_control(segment);
         // `X=1 cmd` scopes X to cmd. Only the words after the prefix decide
         // whether this shell's own variables change.
@@ -458,6 +475,9 @@ impl VarEnv {
 
     /// Inside a literal loop's body its variable is one of the loop words.
     pub(crate) fn bind_loop(&mut self, name: &str, words: &[String]) {
+        if self.frozen {
+            return;
+        }
         self.pinned.remove(name);
         self.unchecked.remove(name);
         self.values.insert(name.to_owned(), words.to_vec());
@@ -529,7 +549,7 @@ impl VarEnv {
     /// union) takes one value per run, so it is bound once for the whole
     /// segment rather than independently in each word.
     pub(crate) fn expand_segment(&self, segment: &[Token]) -> Vec<Vec<Token>> {
-        if self.values.is_empty() {
+        if self.frozen || self.values.is_empty() {
             return vec![segment.to_vec()];
         }
         let tilde = segment

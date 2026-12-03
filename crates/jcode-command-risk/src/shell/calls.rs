@@ -193,7 +193,12 @@ pub(super) fn stdin_scripts(
         in_function: false,
         // A child shell may run functions exported from this command.
         whole_command: false,
+        // The body is part of the same command and inherits its mode.
+        simple: state.simple,
     };
+    if state.env.frozen() {
+        fresh.env.freeze();
+    }
     fresh.env.learn(&state.env.facts());
     let mut fed = false;
     for token in segment
