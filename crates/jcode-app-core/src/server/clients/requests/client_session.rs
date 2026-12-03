@@ -52,7 +52,16 @@ pub(super) fn restored_session_was_interrupted(
     let last = last_turn_message_for_recovery(agent.iter_messages());
     let last_is_reload_interrupted = last.is_some_and(message_has_reload_interruption);
     let pending_turn = last.is_some_and(|message| {
-        (message.role == crate::message::Role::User && !message.has_context_display_role())
+        // A scheduled turn uses the System display role but still drives the model.
+        let scheduled_turn = message.display_role
+            == Some(crate::session::StoredDisplayRole::System)
+            && matches!(
+                &message.content[..],
+                [crate::message::ContentBlock::Text { text, .. }]
+                    if text.lines().next() == Some(crate::ambient::SCHEDULED_SESSION_HEADER)
+            );
+        (message.role == crate::message::Role::User
+            && (!message.has_context_display_role() || scheduled_turn))
             || last_message_has_pending_tool(message)
     });
     let closed_pending_turn_during_reload =

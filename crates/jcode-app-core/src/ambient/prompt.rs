@@ -1,6 +1,9 @@
 use chrono::{DateTime, Utc};
 
-use super::{AmbientState, Priority, ScheduleTarget, ScheduledItem, take_pending_directives};
+use super::{
+    AmbientState, Priority, SCHEDULED_SESSION_HEADER, ScheduleTarget, ScheduledItem,
+    take_pending_directives,
+};
 
 // ---------------------------------------------------------------------------
 // Ambient System Prompt Builder
@@ -524,7 +527,7 @@ pub fn build_ambient_system_prompt(
 
 pub fn format_scheduled_session_message(item: &ScheduledItem) -> String {
     let mut lines = vec![
-        "[Scheduled task]".to_string(),
+        SCHEDULED_SESSION_HEADER.to_string(),
         "A scheduled task for this session is now due.".to_string(),
         String::new(),
         format!(

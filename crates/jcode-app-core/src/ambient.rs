@@ -8,6 +8,8 @@ mod persistence;
 mod prompt;
 pub mod scheduler;
 
+pub(crate) const SCHEDULED_SESSION_HEADER: &str = "[Scheduled task]";
+
 pub use crate::ambient_directives::{
     UserDirective, add_directive, has_pending_directives, load_directives, take_pending_directives,
 };
