@@ -1003,8 +1003,9 @@ fn claude_thinking_keeps_native_tool_order_and_respects_replay_setting() {
             assert!(matches!(blocks.as_slice(), [
                 ContentBlock::ProviderNative { .. },
                 ContentBlock::Text { .. },
-                ContentBlock::ReasoningTrace { text },
-            ] if text == "unsignedsigned"));
+                ContentBlock::ReasoningTrace { text: first },
+                ContentBlock::ReasoningTrace { text: second },
+            ] if first == "unsigned" && second == "signed"));
         }
     }
 }
