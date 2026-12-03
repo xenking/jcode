@@ -4,6 +4,9 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
+mod spawn_policy;
+pub use spawn_policy::{GrantError, MAX_SWARM_DEPTH, SpawnAuthority};
+
 pub const MAX_SWARM_COMPLETION_REPORT_CHARS: usize = 4000;
 /// Approximate recent-output budget, using the shared four-bytes-per-token heuristic.
 pub const SWARM_OUTPUT_TAIL_TOKENS: usize = 1000;

@@ -3,6 +3,10 @@
 
 use serde::{Deserialize, Serialize};
 
+#[path = "agents/nesting.rs"]
+mod nesting;
+pub use nesting::{NestingConfig, NestingLevel};
+
 /// Agent-specific model defaults.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -112,6 +116,9 @@ pub struct AgentsConfig {
     /// Env override: `JCODE_SWARM_MAX_CONCURRENT_AGENTS`.
     #[serde(default = "default_swarm_max_concurrent_agents")]
     pub swarm_max_concurrent_agents: usize,
+    /// Authority and resource limits for nested swarm spawning.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nesting: Option<NestingConfig>,
     /// Stalled-worker watchdog window in seconds. A running swarm worker with
     /// no streamed tokens, tool events, or task heartbeats for this long, and
     /// no tool currently executing, is flagged as stalled in swarm status and

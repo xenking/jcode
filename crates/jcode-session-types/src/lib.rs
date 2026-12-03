@@ -27,7 +27,9 @@ mod rewind;
 pub mod routing;
 pub mod routing_acct;
 pub mod routing_gate;
+mod spawn_grant;
 pub use rewind::{RewindAnchor, RewindMessageKey};
+pub use spawn_grant::{SpawnGrant, SpawnLimits, SpawnRights};
 mod title;
 pub use jcode_message_types::ask::{
     ASK_DECLINED_MESSAGE, ASK_MAX_OPTIONS, ASK_MAX_QUESTIONS, ASK_MIN_OPTIONS, ASK_TOOL_NAME,

@@ -53,7 +53,7 @@ mod web_search;
 
 pub use agents::{
     AdvisorConfig, AgentProfileConfig, AgentsConfig, AgentsSummary, ModelPromptConfig,
-    ModelPromptMode, RemoteEmbedding, SwarmSpawnMode, WorkerModelSlot,
+    ModelPromptMode, NestingConfig, NestingLevel, RemoteEmbedding, SwarmSpawnMode, WorkerModelSlot,
 };
 pub use ambient::{AmbientConfig, NotificationsConfig, SafetyConfig};
 pub use compaction::{CompactionConfig, CompactionMode, CompactionOverride, CompactionSummary};
