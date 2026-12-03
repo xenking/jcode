@@ -4027,6 +4027,7 @@ dependencies = [
 name = "jcode-command-risk"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "tempfile",
 ]
 
