@@ -202,7 +202,7 @@ def answer(label, revision=None):
 
 def run(binary):
     results = []
-    root = Path(tempfile.mkdtemp(prefix="jc-ask-", dir="/tmp"))
+    root = Path(tempfile.mkdtemp(prefix="jc-ask-"))
     home, run_dir = root / "home", root / "run"
     for directory in (home, run_dir, root / "os-home", root / "tmp"):
         directory.mkdir(mode=0o700)
@@ -223,6 +223,7 @@ def run(binary):
         "JCODE_OPENAI_COMPAT_DEFAULT_MODEL": "fake-model", "OPENAI_COMPAT_API_KEY": "fixture-only",
     }
     processes = []
+    original_cwd = Path.cwd()
 
     def spawn(command, log, extra=None):
         process = subprocess.Popen(command, cwd=root, env={**env, **(extra or {})},
@@ -237,10 +238,13 @@ def run(binary):
                       "FAKE_CONTROL_DIR": str(control)})
         wait_for(lambda: port_file.exists() and port_file.read_text().strip(), "fake provider", fake)
         env["JCODE_OPENAI_COMPAT_API_BASE"] = f"http://127.0.0.1:{port_file.read_text().strip()}/v1"
-        base = [str(binary), "--no-update", "--no-selfdev", "--socket", str(run_dir / "d.sock")]
+        # All clients and children use root as cwd. Relative socket paths fit
+        # macOS's sockaddr_un even when the inherited TMPDIR is long.
+        os.chdir(root)
+        base = [str(binary), "--no-update", "--no-selfdev", "--socket", "run/d.sock"]
         daemon = spawn([*base, "serve"], "daemon.log")
         wait_for(lambda: (run_dir / "d.sock").is_socket(), "daemon socket", daemon)
-        bridge = spawn([*base, "api-bridge", "--api-socket", str(run_dir / "a.sock")], "bridge.log")
+        bridge = spawn([*base, "api-bridge", "--api-socket", "run/a.sock"], "bridge.log")
         wait_for(lambda: (run_dir / "a.sock").is_socket(), "bridge socket", bridge)
 
         def gateway_up():
@@ -269,7 +273,7 @@ def run(binary):
             hello(client, "jcode-desktop-paired/acceptance")
             return client
 
-        local = unix_client("local", run_dir / "a.sock")
+        local = unix_client("local", Path("run/a.sock"))
         hello(local, "jcode-desktop-panel/acceptance")
         created = local.request("create_session", "attached", working_dir=str(root))
         session = created["session"]["session_id"]
@@ -425,6 +429,7 @@ def run(binary):
         for mode in ("withdraw", "update_wins", "answer_wins"):
             check(f"live-{mode}", lambda: live(mode))
     finally:
+        os.chdir(original_cwd)
         for process in reversed(processes):
             if process.poll() is None:
                 try:
