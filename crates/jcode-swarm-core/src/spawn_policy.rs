@@ -9,6 +9,7 @@ pub enum GrantError {
     NoSpawnRight,
     EmptySpawnRight,
     Depth { requested: u8, available: u8 },
+    RootDepth { requested: u8, available: u8 },
     Capacity { requested: usize, available: usize },
     LevelFull { level: u8, max_agents: u16 },
     Tool(String),
@@ -37,9 +38,18 @@ impl fmt::Display for GrantError {
             } => {
                 write!(
                     f,
-                    "spawn depth {requested} exceeds the available depth {available}"
+                    "spawn depth {requested} exceeds the available depth {available}. \
+                     Nested escalation is unsupported: ask your parent for a deeper `spawn.depth`"
                 )
             }
+            Self::RootDepth {
+                requested,
+                available,
+            } => write!(
+                f,
+                "spawn depth {requested} exceeds this root's limit {available}. \
+                 The owner can raise `max_depth` in `[agents.nesting]`, up to {MAX_SWARM_DEPTH}"
+            ),
             Self::Capacity {
                 requested,
                 available,
@@ -219,6 +229,11 @@ mod tests {
                 available: 1,
             })
         );
+        let refusal = authority(&parent)
+            .narrow(delegation(2, 1), |_| true)
+            .unwrap_err()
+            .to_string();
+        assert!(refusal.contains("ask your parent"), "{refusal}");
         assert!(
             authority(&parent)
                 .narrow(delegation(1, 1), |_| true)

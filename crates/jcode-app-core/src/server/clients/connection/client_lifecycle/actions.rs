@@ -1150,8 +1150,7 @@ pub(super) struct ActionCx<'a> {
     client_session_id: &'a str,
     client_is_processing: bool,
     stdin_responses: &'a Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<String>>>>,
-    local_jcode_peer: bool,
-    connection_client_name: Option<&'a str>,
+    owner_ui: bool,
     friendly_name: &'a Option<String>,
     swarm_enabled: &'a mut bool,
 }
@@ -1168,8 +1167,7 @@ impl<'a> ActionCx<'a> {
         client_session_id: &'a str,
         client_is_processing: bool,
         stdin_responses: &'a Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<String>>>>,
-        local_jcode_peer: bool,
-        connection_client_name: Option<&'a str>,
+        owner_ui: bool,
         friendly_name: &'a Option<String>,
         swarm_enabled: &'a mut bool,
     ) -> Self {
@@ -1180,8 +1178,7 @@ impl<'a> ActionCx<'a> {
             client_session_id,
             client_is_processing,
             stdin_responses,
-            local_jcode_peer,
-            connection_client_name,
+            owner_ui,
             friendly_name,
             swarm_enabled,
         }
@@ -1296,7 +1293,7 @@ impl<'a> ActionCx<'a> {
             } => {
                 if crate::tool::interactive::kind_of(&request_id)
                     .is_some_and(crate::protocol::AskKind::is_owner_approval)
-                    && !(self.local_jcode_peer && self.connection_client_name == Some("jcode-tui"))
+                    && !self.owner_ui
                 {
                     send_client_event_best_effort(
                         self.client_event_tx,

@@ -51,7 +51,7 @@ impl DepthApproval {
 
     fn within(requested: u8, depth: u8, pending: Option<PathBuf>) -> Result<Self> {
         if requested > depth {
-            return Err(GrantError::Depth {
+            return Err(GrantError::RootDepth {
                 requested: requested.saturating_sub(1),
                 available: depth.saturating_sub(1),
             }

@@ -169,6 +169,7 @@ impl ClientConnection {
             Route::Settings => self.settings_requests(request).await,
             Route::RuntimeCommand => self.runtime_command_requests(request).await,
             Route::Actions => {
+                let owner_ui = self.owner_ui();
                 let mut cx = actions::ActionCx::new(
                     &self.env,
                     &self.client_event_tx,
@@ -176,8 +177,7 @@ impl ClientConnection {
                     &self.client_session_id,
                     self.client_is_processing,
                     &self.stdin_responses,
-                    self.local_jcode_peer,
-                    self.connection_client_name.as_deref(),
+                    owner_ui,
                     &self.friendly_name,
                     &mut self.swarm_enabled,
                 );

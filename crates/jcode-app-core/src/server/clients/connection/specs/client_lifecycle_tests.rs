@@ -295,6 +295,9 @@ mod effort_oauth_socket_tests;
 #[path = "ask_reload_socket_tests.rs"]
 mod ask_reload_socket_tests;
 
+#[path = "owner_approval_socket_tests.rs"]
+mod owner_approval_socket_tests;
+
 #[path = "client_lifecycle_tests/system_prompt.rs"]
 mod system_prompt;
 
