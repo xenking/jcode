@@ -850,6 +850,27 @@ impl Tool for CommunicateTool {
                     "type": "string",
                     "description": "scout, task, sonic or reviewer."
                 },
+                "modes": {"type": "array", "items": {"type": "string"}, "description": "Pin skills before the worker's first turn."},
+                "tools": {"type": "array", "items": {"type": "string"}, "description": "Worker allowlist: names, mcp, mcp__server, or mcp__server__tool."},
+                "spawn": {
+                    "type": "object", "description": "Delegated spawning. Omit for a leaf worker.",
+                    "required": ["depth", "max_agents"], "additionalProperties": false,
+                    "properties": {
+                        "depth": {"type": "integer", "minimum": 1, "maximum": 2},
+                        "max_agents": {"type": "integer", "minimum": 1, "maximum": 999},
+                        "profiles": {"type": "array", "items": {"type": "string"}},
+                        "models": {"type": "array", "items": {"type": "string"}}
+                    }
+                },
+                "limits": {
+                    "type": "object", "description": "Narrow worker resource limits.", "additionalProperties": false,
+                    "properties": {
+                        "requests": {"type": "integer", "minimum": 0},
+                        "runtime_secs": {"type": "integer", "minimum": 0},
+                        "cost_usd_milli": {"type": "integer", "minimum": 0},
+                        "context_tokens": {"type": "integer", "minimum": 0}
+                    }
+                },
                 "session_ids": {
                     "type": "array",
                     "items": {"type": "string"}
@@ -1311,7 +1332,7 @@ impl Tool for CommunicateTool {
                     (lane_id, seeded_count)
                 };
                 let request = Request::CommSpawn {
-                    grant: None,
+                    grant: spawn.grant.map(Box::new),
                     id: REQUEST_ID,
                     session_id: ctx.session_id.clone(),
                     working_dir: spawn.working_dir,
