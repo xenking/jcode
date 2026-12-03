@@ -215,6 +215,8 @@ jobs:
 
   build:
     name: Build & Test (${{ matrix.os }})
+    # Keep platform tests on their native runner, including secretless runs.
+    # Hosted compilation does not make later local Cargo tests cross-runnable.
     runs-on: ${{ matrix.os }}
     # 35 minutes covers a normal push (~12 min with a warm Swatinem cache) but
     # not a *rerun*, where the cache is cold: three consecutive reruns of a
@@ -265,14 +267,14 @@ jobs:
           components: rust-src
 
       - uses: Swatinem/rust-cache@v2
-        if: ${{ env.JCODE_CI_HAS_JUSTRUST != 'true' }}
+        if: ${{ runner.os == 'macOS' || env.JCODE_CI_HAS_JUSTRUST != 'true' }}
         with:
           # Suffix bumped to evict caches that held 1.83.0 / <unknown rustc>
           # artifacts produced before RUSTUP_TOOLCHAIN=stable pinned the job.
           key: ${{ matrix.os }}-stablepin
 
       - name: Install hosted justrust client
-        if: ${{ env.JCODE_CI_HAS_JUSTRUST == 'true' }}
+        if: ${{ runner.os == 'Linux' && env.JCODE_CI_HAS_JUSTRUST == 'true' }}
         run: bash scripts/install_justrust_hosted_ci.sh
 
       - name: Install Linux test dependencies

@@ -270,7 +270,15 @@ impl App {
                     Some(crate::tui::display_messages_from_session(&self.session))
                 } else if let Some(session_id) = self.remote_session_id.as_deref() {
                     crate::session::Session::load(session_id)
-                        .ok()
+                        .map_or_else(
+                            |error| {
+                                crate::logging::debug(&format!(
+                                    "Could not restore reasoning transcript: {error}"
+                                ));
+                                None
+                            },
+                            Some,
+                        )
                         .filter(|session| !session.has_no_messages())
                         .map(|session| crate::tui::display_messages_from_session(&session))
                 } else {

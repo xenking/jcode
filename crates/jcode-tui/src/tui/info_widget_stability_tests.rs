@@ -1,7 +1,7 @@
 use super::*;
 use crate::tui::info_widget::InfoWidgetData;
 
-/// Build widget data that yields a stable overview widget (model + queue line etc).
+/// Build widget data that yields a stable overview widget (runtime throughput + queue mode).
 fn sample_data() -> InfoWidgetData {
     InfoWidgetData {
         tokens_per_second: Some(42.0),
@@ -44,6 +44,13 @@ fn flat_content_is_perfectly_stable() {
     let content: Vec<u16> = vec![20; 200];
     let report = measure_scroll(&content, 100, 20, &sample_data());
     assert!(report.frames > 10, "expected many scroll frames");
+    assert!(
+        report
+            .widgets
+            .iter()
+            .any(|widget| widget.frames_present > 0),
+        "fixture must place a widget: {report:#?}"
+    );
     assert_eq!(
         report.total_content_travel, 0,
         "uniform content should produce zero content-relative travel, got {:#?}",

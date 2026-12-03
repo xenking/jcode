@@ -130,7 +130,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                     .collect::<Vec<_>>()
                     .join("\n")
             })
-            .unwrap_or_default();
+            .ok_or_else(|| anyhow::anyhow!("serverless turn requires a user message"))?;
         let sid = resume_session_id
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(&self.session_id);
@@ -254,7 +254,10 @@ pub async fn exchange_grant(
         .with_context(|| format!("could not reach serverless gateway at {url}"))?;
     if !resp.status().is_success() {
         let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
+        let body = resp
+            .text()
+            .await
+            .unwrap_or_else(|error| format!("<could not read error response: {error}>"));
         anyhow::bail!("auth exchange failed ({status}): {}", body.trim());
     }
     resp.json::<GrantExchange>()
@@ -287,7 +290,10 @@ pub async fn send_turn(
         .with_context(|| format!("failed to send turn to {url}"))?;
     if !resp.status().is_success() {
         let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
+        let body = resp
+            .text()
+            .await
+            .unwrap_or_else(|error| format!("<could not read error response: {error}>"));
         anyhow::bail!("turn failed ({status}): {}", body.trim());
     }
     let val: serde_json::Value = resp
@@ -331,15 +337,15 @@ pub async fn run_interactive_session(
         let addr = gateway_url.to_string();
         let sid = session_id.clone();
         let grant = exch.grant.clone();
-        let cwd = std::env::current_dir().ok();
+        let cwd =
+            std::env::current_dir().context("could not determine reverse-worker workspace")?;
         Some(tokio::spawn(async move {
-            let _ = crate::tool::remote_exec::connect_worker_to_gateway(
-                &addr,
-                &sid,
-                &grant,
-                cwd.as_deref(),
-            )
-            .await;
+            if let Err(error) =
+                crate::tool::remote_exec::connect_worker_to_gateway(&addr, &sid, &grant, Some(&cwd))
+                    .await
+            {
+                crate::logging::warn(&format!("Reverse execution worker disconnected: {error}"));
+            }
         }))
     } else {
         None

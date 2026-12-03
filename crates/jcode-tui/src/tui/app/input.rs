@@ -1,6 +1,14 @@
 #![cfg_attr(test, allow(clippy::items_after_test_module))]
 
+#[path = "input_dropped_files.rs"]
+mod dropped_files;
 mod pinned_skill;
+use dropped_files::{dropped_image_files, format_dropped_path};
+
+#[path = "input_submission_limits.rs"]
+mod submission_limits;
+use submission_limits::{input_exceeds_submit_limit, merge_turn_reminders};
+
 mod terminal_reports;
 mod word_boundaries;
 
@@ -58,15 +66,6 @@ fn mission_turn_reminder(session_id: &str) -> Option<String> {
         .flatten()
 }
 
-fn merge_turn_reminders(a: Option<String>, b: Option<String>) -> Option<String> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some(format!("{}\n\n{}", a, b)),
-        (Some(a), None) => Some(a),
-        (None, Some(b)) => Some(b),
-        (None, None) => None,
-    }
-}
-
 pub(super) use crate::tui::composer_grammar::extract_input_shell_command;
 
 pub(super) struct PreparedInput {
@@ -79,18 +78,6 @@ pub(super) struct PreparedInput {
 // Roughly 500k English words at ~6 bytes/word including spaces. This is still
 // low enough to avoid multi-megabyte submit-path hangs while allowing very large logs.
 pub(super) const MAX_SUBMITTED_TEXT_BYTES: usize = 3 * 1024 * 1024;
-
-fn oversized_message_notice(size: usize) -> String {
-    format!(
-        "Message is too large to send ({} bytes). Save it as a file or attach it instead. Your input was preserved.",
-        crate::util::format_number(size)
-    )
-}
-
-fn input_exceeds_submit_limit(input: &str) -> Option<String> {
-    let size = input.len();
-    (size > MAX_SUBMITTED_TEXT_BYTES).then(|| oversized_message_notice(size))
-}
 
 #[cfg(test)]
 #[path = "input/tests/inline_tests.rs"]

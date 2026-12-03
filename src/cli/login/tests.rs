@@ -935,6 +935,24 @@ fn obtain_api_key_prefers_flag_then_env_var() {
     assert!(obtain_api_key(&options, "Test").is_err());
 }
 
+#[tokio::test]
+async fn antigravity_acp_scriptable_login_is_explicitly_unsupported() {
+    let _guard = crate::storage::lock_test_env();
+    let previous = std::env::var_os("JCODE_ANTIGRAVITY_CLI");
+    crate::env::set_var("JCODE_ANTIGRAVITY_CLI", "test-acp-executable");
+    let provider = crate::provider_catalog::resolve_login_provider("antigravity").unwrap();
+    let options = LoginOptions::default();
+    let begin = start_scriptable_login(provider, None, &options).await;
+    let complete = complete_scriptable_login(provider, None, &options, None).await;
+    set_or_clear_env("JCODE_ANTIGRAVITY_CLI", previous);
+    let begin = begin.unwrap_err().to_string();
+    let complete = complete.unwrap_err().to_string();
+    assert!(begin.contains("does not support --print-auth-url"));
+    assert!(begin.contains("agy acp --login"));
+    assert!(complete.contains("does not support scriptable"));
+    assert!(complete.contains("agy acp --login"));
+}
+
 #[test]
 fn every_api_key_provider_accepts_api_key_flag_and_oauth_ones_do_not() {
     for id in [

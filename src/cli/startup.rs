@@ -234,7 +234,7 @@ pub fn register_external_provider_runtimes() {
     );
     crate::provider::external::register_external_provider(
         crate::provider::external::ANTIGRAVITY_RUNTIME,
-        || std::sync::Arc::new(jcode_provider_antigravity_runtime::AntigravityProvider::new()),
+        jcode_provider_antigravity_runtime::configured_provider,
     );
     crate::provider::external::register_external_provider(
         crate::provider::external::ANTHROPIC_RUNTIME,

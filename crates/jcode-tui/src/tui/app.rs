@@ -64,6 +64,7 @@ mod routing_gate;
 pub(crate) use routing_gate::routing_gate_view_for_tests;
 mod auth;
 mod auth_account_picker_saved_accounts;
+mod auth_antigravity_cli;
 mod auth_remote;
 mod btw;
 mod cache_diagnostics;

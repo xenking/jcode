@@ -386,7 +386,7 @@ async fn a_late_client_gets_an_approval_with_its_typed_payload() {
     let session = "approval-replay-session";
     let (_first, mut first_rx) = client(session, false);
     let approval = crate::protocol::ToolApproval {
-        server: "chat".into(),
+        server: "example-mcp".into(),
         tool: "slack_post".into(),
         arguments: serde_json::json!({"text": "## Line one\nline two", "dryRun": true}),
         worker: None,

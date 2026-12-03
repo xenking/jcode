@@ -93,6 +93,9 @@ impl Agent {
             self.log_unrecorded_setting_changes();
             self.ensure_session_speed()?;
             let (tools, split_prompt, messages) = self.prepare_stream_request(&event_tx).await?;
+            if self.provider.owns_agent_loop() && messages.is_empty() {
+                break;
+            }
             let tools = if tools_forbidden && !self.provider.supports_tool_choice_none() {
                 Vec::new()
             } else {
@@ -101,15 +104,19 @@ impl Agent {
 
             let messages: std::sync::Arc<[Message]> = messages.into();
             // Non-blocking memory: uses pending result from last turn, spawns check for next turn
-            let memory_pending = self.build_memory_prompt_nonblocking_shared(
-                std::sync::Arc::clone(&messages),
-                Some(std::sync::Arc::new({
-                    let event_tx = event_tx.unbatched();
-                    move |event| {
-                        event_tx.send(event);
-                    }
-                })),
-            );
+            let memory_pending = if self.provider.owns_agent_loop() {
+                None
+            } else {
+                self.build_memory_prompt_nonblocking_shared(
+                    std::sync::Arc::clone(&messages),
+                    Some(std::sync::Arc::new({
+                        let event_tx = event_tx.unbatched();
+                        move |event| {
+                            event_tx.send(event);
+                        }
+                    })),
+                )
+            };
             // Use split prompt for better caching - static content cached, dynamic not
             self.log_prompt_prefix_accounting(&split_prompt, &tools);
 
@@ -148,8 +155,7 @@ impl Agent {
             }
             // Surface background plan-limit hits once so the user sees the
             // upgrade prompt in the reply (see turn_loops for rationale).
-            if let Some(notice) = self
-                .memory_enabled
+            if let Some(notice) = (self.memory_enabled && !self.provider.owns_agent_loop())
                 .then(crate::subscription_notice::take)
                 .flatten()
             {
@@ -186,10 +192,9 @@ impl Agent {
             let cache_breaker_route = self.cache_breaker_route();
             let api_start = Instant::now();
 
-            let stamped = crate::config::config()
-                .features
-                .message_timestamps
-                .then(|| Message::with_timestamps(&messages_with_memory));
+            let stamped = (crate::config::config().features.message_timestamps
+                && !self.provider.owns_agent_loop())
+            .then(|| Message::with_timestamps(&messages_with_memory));
             let send_messages = stamped.as_deref().unwrap_or(&messages_with_memory);
             self.enforce_worker_request()?;
             let mut usage_recorder = StreamUsageRecorder::new(
@@ -304,6 +309,7 @@ impl Agent {
                             self.sync_bound_account_route();
                             match result {
                                 Ok(stream) => break (stream, canonical_input),
+                                Err(e) if self.provider.owns_agent_loop() => return Err(e),
                                 Err(e) => {
                                     attempt.stop();
                                     if let Some(proxy) = RequiredProxyUnavailable::from_error(&e) {
@@ -552,6 +558,10 @@ impl Agent {
                 };
                 let event = match event {
                     Ok(event) => event,
+                    Err(e) if self.provider.owns_agent_loop() => {
+                        usage_recorder.finish();
+                        return Err(e);
+                    }
                     Err(e) => {
                         attempt.stop();
                         self.finish_attempt(&mut usage_recorder, AttemptEnd::error(&e, true));
@@ -1166,6 +1176,11 @@ impl Agent {
                         let _ = event_tx.send(ServerEvent::MessageEnd {
                             stop_reason: stop_reason.clone(),
                         });
+                        let _ = event_tx.send(ServerEvent::StatusDetail {
+                            detail: crate::protocol::turn_step_detail(
+                                "waiting for provider to close stream",
+                            ),
+                        });
                     }
                     StreamEvent::SessionId(sid) => {
                         // This is the *provider's* session id (Gemini/Claude
@@ -1376,6 +1391,15 @@ impl Agent {
                 }
             }
 
+            if saw_message_end {
+                let _ = event_tx.send(ServerEvent::StatusDetail {
+                    detail: crate::protocol::turn_step_detail(if tool_calls.is_empty() {
+                        "saving response"
+                    } else {
+                        "saving response, preparing tools"
+                    }),
+                });
+            }
             // The stream is over, so no timer will flush what is still held.
             event_tx.flush();
             self.finish_stream_attempt(&mut usage_recorder, saw_message_end);
@@ -1695,6 +1719,11 @@ impl Agent {
             }
 
             self.observe_cache_protection(cache_breaker_route, cache_breaker_invalidated)?;
+            // The official agent already completed its own task/tool loop. Never
+            // synthesize inference continuations or execute its tools in Jcode.
+            if self.provider.owns_agent_loop() {
+                break;
+            }
 
             // If stop_reason indicates truncation (e.g. max_tokens), discard tool calls
             // with null/empty inputs since they were likely truncated mid-generation.

@@ -78,6 +78,13 @@ impl Agent {
         tokio::pin!(cancel_fut);
 
         let raw_tx = event_tx.unbatched();
+        let send_recovery_event = |event| {
+            if let Err(error) = event_tx.send(event) {
+                logging::debug(&format!(
+                    "Network recovery event receiver disconnected: {error}"
+                ));
+            }
+        };
         let mut rollback_emitted = false;
         let session_id = self.session.id().to_owned();
 
@@ -92,7 +99,7 @@ impl Agent {
                             NetworkWaitNotice::Offline { .. } => (1, 1),
                             NetworkWaitNotice::OnlineRetry { attempt, max, .. } => (*attempt, *max),
                         };
-                        let _ = event_tx.send(ServerEvent::RetryRollback { attempt, max });
+                        send_recovery_event(ServerEvent::RetryRollback { attempt, max });
                     }
                     match notice {
                         NetworkWaitNotice::Offline { listener_summary } => {
@@ -100,12 +107,12 @@ impl Agent {
                                 "Network disconnect during turn for {}: {} ({}). Waiting for connectivity ({}).",
                                 session_id, reason, error_detail, listener_summary
                             ));
-                            let _ = event_tx.send(ServerEvent::ConnectionPhase {
+                            send_recovery_event(ServerEvent::ConnectionPhase {
                                 phase: crate::network_retry::waiting_for_network_connection_phase(
                                     &listener_summary,
                                 ),
                             });
-                            let _ = event_tx.send(ServerEvent::StatusDetail {
+                            send_recovery_event(ServerEvent::StatusDetail {
                                 detail: format!(
                                     "Network disconnected; waiting to reconnect ({})",
                                     listener_summary
@@ -121,11 +128,11 @@ impl Agent {
                                 "Transient network error during turn for {}: {} ({}). Retrying in {}s ({}/{}).",
                                 session_id, reason, error_detail, delay_secs, attempt, max
                             ));
-                            let _ = event_tx.send(ServerEvent::ConnectionPhase {
+                            send_recovery_event(ServerEvent::ConnectionPhase {
                                 phase: crate::message::ConnectionPhase::Retrying { attempt, max }
                                     .to_string(),
                             });
-                            let _ = event_tx.send(ServerEvent::StatusDetail {
+                            send_recovery_event(ServerEvent::StatusDetail {
                                 detail: format!(
                                     "Connection interrupted; retrying in {}s ({}/{})",
                                     delay_secs, attempt, max
@@ -147,10 +154,10 @@ impl Agent {
                     "Network connectivity restored for {}; automatically resuming turn",
                     self.session.id()
                 ));
-                let _ = event_tx.send(ServerEvent::ConnectionPhase {
+                send_recovery_event(ServerEvent::ConnectionPhase {
                     phase: crate::message::ConnectionPhase::Connecting.to_string(),
                 });
-                let _ = event_tx.send(ServerEvent::StatusDetail {
+                send_recovery_event(ServerEvent::StatusDetail {
                     detail: "Network restored; resuming...".to_string(),
                 });
                 NetworkRecoveryAction::Retry
@@ -162,7 +169,7 @@ impl Agent {
                     attempt,
                     max
                 ));
-                let _ = event_tx.send(ServerEvent::ConnectionPhase {
+                send_recovery_event(ServerEvent::ConnectionPhase {
                     phase: crate::message::ConnectionPhase::Retrying { attempt, max }.to_string(),
                 });
                 NetworkRecoveryAction::Retry
@@ -499,155 +506,6 @@ pub(super) enum NetworkRecoveryAction {
     GiveUp,
 }
 
-#[cfg(test)]
-mod usage_capture_tests {
-    use super::*;
-
-    #[test]
-    fn response_model_metadata_is_late_bound_and_cleared_between_attempts() {
-        let mut reports = Vec::new();
-        {
-            let mut recorder = StreamUsageRecorder {
-                session_id: "session".into(),
-                observed: None,
-                resolved_model: None,
-                attempt: None,
-                emit: |_: &str, _: &str, requested: &str, resolved: Option<&str>, counts| {
-                    reports.push((requested.to_string(), resolved.map(str::to_string), counts));
-                },
-            };
-            recorder.observe("openrouter", "high", [Some(20), Some(2), None, None]);
-            recorder.resolve_model("anthropic/claude-future-99".into());
-            recorder.finish();
-            // No metadata on the fallback attempt must not reuse the old ID.
-            recorder.observe("openrouter", "high", [Some(30), Some(3), None, None]);
-            recorder.finish();
-            // Nor can a metadata-only attempt leak into the next response.
-            recorder.resolve_model("failed-metadata-only".into());
-            recorder.finish();
-            recorder.observe("openrouter", "coder", [Some(40), Some(4), None, None]);
-            recorder.resolve_model("actual-coder".into());
-            recorder.resolve_model("\n\0".into());
-            recorder.resolve_model("x".repeat(257));
-            // Drop persists the last response with its valid metadata.
-        }
-        assert_eq!(reports.len(), 3);
-        assert_eq!(reports[0].0, "high");
-        assert_eq!(reports[0].1.as_deref(), Some("anthropic/claude-future-99"));
-        assert_eq!(reports[1].1, None);
-        assert_eq!(reports[2].0, "coder");
-        assert_eq!(reports[2].1.as_deref(), Some("actual-coder"));
-        assert_eq!(reports[2].2, [Some(40), Some(4), None, None]);
-    }
-
-    #[test]
-    fn metadata_without_usage_does_not_invent_a_report() {
-        let mut recorder = StreamUsageRecorder {
-            session_id: "session".into(),
-            observed: None,
-            resolved_model: None,
-            attempt: None,
-            emit: |_: &str, _: &str, _: &str, _: Option<&str>, _| panic!("metadata is not usage"),
-        };
-        recorder.resolve_model("actual-model".into());
-    }
-
-    #[test]
-    fn cumulative_usage_is_emitted_once_with_observed_fallback_identity() {
-        let mut reports = Vec::new();
-        {
-            let mut recorder = StreamUsageRecorder {
-                session_id: "worker-session".to_string(),
-                observed: None,
-                resolved_model: None,
-                attempt: None,
-                emit: |session: &str, provider: &str, model: &str, _: Option<&str>, counts| {
-                    reports.push((
-                        session.to_string(),
-                        provider.to_string(),
-                        model.to_string(),
-                        counts,
-                    ));
-                },
-            };
-            recorder.observe("anthropic", "requested", [Some(10), Some(1), None, None]);
-            recorder.observe(
-                "anthropic",
-                "served-fallback",
-                [Some(10), Some(5), Some(100), None],
-            );
-            recorder.finish();
-            recorder.finish();
-        }
-        assert_eq!(reports.len(), 1);
-        assert_eq!(reports[0].0, "worker-session");
-        assert_eq!(reports[0].2, "served-fallback");
-        assert_eq!(reports[0].3, [Some(10), Some(5), Some(100), None]);
-    }
-
-    #[test]
-    fn error_exit_preserves_cached_only_usage_without_inventing_unreported_tokens() {
-        let mut reports = Vec::new();
-        let result: Result<(), ()> = {
-            let mut recorder = StreamUsageRecorder {
-                session_id: "worker-session".to_string(),
-                observed: None,
-                resolved_model: None,
-                attempt: None,
-                emit: |_: &str, _: &str, _: &str, _: Option<&str>, counts| reports.push(counts),
-            };
-            recorder.observe("anthropic", "model", [None, None, None, Some(20)]);
-            Err(())
-        };
-        assert!(result.is_err());
-        assert_eq!(reports, vec![[None, None, None, Some(20)]]);
-        {
-            let _unobserved = StreamUsageRecorder {
-                session_id: "worker-session".to_string(),
-                observed: None,
-                resolved_model: None,
-                attempt: None,
-                emit: |_: &str, _: &str, _: &str, _: Option<&str>, _| {
-                    panic!("invented unreported usage")
-                },
-            };
-        }
-    }
-
-    #[tokio::test]
-    async fn aborting_a_stream_task_preserves_already_observed_usage() {
-        let reports = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let captured = reports.clone();
-        let (ready, observed) = tokio::sync::oneshot::channel();
-        let task = tokio::spawn(async move {
-            let mut recorder = StreamUsageRecorder {
-                session_id: "worker-session".to_string(),
-                observed: None,
-                resolved_model: None,
-                attempt: None,
-                emit: move |_: &str, _: &str, _: &str, _: Option<&str>, counts| {
-                    captured.lock().unwrap().push(counts)
-                },
-            };
-            recorder.observe(
-                "openai",
-                "served-model",
-                [Some(100), Some(7), Some(90), None],
-            );
-            ready.send(()).unwrap();
-            std::future::pending::<()>().await;
-            recorder.finish();
-        });
-        observed.await.unwrap();
-        task.abort();
-        assert!(task.await.unwrap_err().is_cancelled());
-        assert_eq!(
-            *reports.lock().unwrap(),
-            vec![[Some(100), Some(7), Some(90), None]]
-        );
-    }
-}
-
 pub(super) struct AttemptRecorder<'a> {
     clock: Option<AttemptClock>,
     ended: Option<Instant>,
@@ -796,5 +654,154 @@ impl Agent {
             self.session.save()?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod usage_capture_tests {
+    use super::*;
+
+    #[test]
+    fn response_model_metadata_is_late_bound_and_cleared_between_attempts() {
+        let mut reports = Vec::new();
+        {
+            let mut recorder = StreamUsageRecorder {
+                session_id: "session".into(),
+                observed: None,
+                resolved_model: None,
+                attempt: None,
+                emit: |_: &str, _: &str, requested: &str, resolved: Option<&str>, counts| {
+                    reports.push((requested.to_string(), resolved.map(str::to_string), counts));
+                },
+            };
+            recorder.observe("openrouter", "high", [Some(20), Some(2), None, None]);
+            recorder.resolve_model("anthropic/claude-future-99".into());
+            recorder.finish();
+            // No metadata on the fallback attempt must not reuse the old ID.
+            recorder.observe("openrouter", "high", [Some(30), Some(3), None, None]);
+            recorder.finish();
+            // Nor can a metadata-only attempt leak into the next response.
+            recorder.resolve_model("failed-metadata-only".into());
+            recorder.finish();
+            recorder.observe("openrouter", "coder", [Some(40), Some(4), None, None]);
+            recorder.resolve_model("actual-coder".into());
+            recorder.resolve_model("\n\0".into());
+            recorder.resolve_model("x".repeat(257));
+            // Drop persists the last response with its valid metadata.
+        }
+        assert_eq!(reports.len(), 3);
+        assert_eq!(reports[0].0, "high");
+        assert_eq!(reports[0].1.as_deref(), Some("anthropic/claude-future-99"));
+        assert_eq!(reports[1].1, None);
+        assert_eq!(reports[2].0, "coder");
+        assert_eq!(reports[2].1.as_deref(), Some("actual-coder"));
+        assert_eq!(reports[2].2, [Some(40), Some(4), None, None]);
+    }
+
+    #[test]
+    fn metadata_without_usage_does_not_invent_a_report() {
+        let mut recorder = StreamUsageRecorder {
+            session_id: "session".into(),
+            observed: None,
+            resolved_model: None,
+            attempt: None,
+            emit: |_: &str, _: &str, _: &str, _: Option<&str>, _| panic!("metadata is not usage"),
+        };
+        recorder.resolve_model("actual-model".into());
+    }
+
+    #[test]
+    fn cumulative_usage_is_emitted_once_with_observed_fallback_identity() {
+        let mut reports = Vec::new();
+        {
+            let mut recorder = StreamUsageRecorder {
+                session_id: "worker-session".to_string(),
+                observed: None,
+                resolved_model: None,
+                attempt: None,
+                emit: |session: &str, provider: &str, model: &str, _: Option<&str>, counts| {
+                    reports.push((
+                        session.to_string(),
+                        provider.to_string(),
+                        model.to_string(),
+                        counts,
+                    ));
+                },
+            };
+            recorder.observe("anthropic", "requested", [Some(10), Some(1), None, None]);
+            recorder.observe(
+                "anthropic",
+                "served-fallback",
+                [Some(10), Some(5), Some(100), None],
+            );
+            recorder.finish();
+            recorder.finish();
+        }
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].0, "worker-session");
+        assert_eq!(reports[0].2, "served-fallback");
+        assert_eq!(reports[0].3, [Some(10), Some(5), Some(100), None]);
+    }
+
+    #[test]
+    fn error_exit_preserves_cached_only_usage_without_inventing_unreported_tokens() {
+        let mut reports = Vec::new();
+        let result: Result<(), ()> = {
+            let mut recorder = StreamUsageRecorder {
+                session_id: "worker-session".to_string(),
+                observed: None,
+                resolved_model: None,
+                attempt: None,
+                emit: |_: &str, _: &str, _: &str, _: Option<&str>, counts| reports.push(counts),
+            };
+            recorder.observe("anthropic", "model", [None, None, None, Some(20)]);
+            Err(())
+        };
+        assert!(result.is_err());
+        assert_eq!(reports, vec![[None, None, None, Some(20)]]);
+        {
+            let _unobserved = StreamUsageRecorder {
+                session_id: "worker-session".to_string(),
+                observed: None,
+                resolved_model: None,
+                attempt: None,
+                emit: |_: &str, _: &str, _: &str, _: Option<&str>, _| {
+                    panic!("invented unreported usage")
+                },
+            };
+        }
+    }
+
+    #[tokio::test]
+    async fn aborting_a_stream_task_preserves_already_observed_usage() {
+        let reports = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = reports.clone();
+        let (ready, observed) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            let mut recorder = StreamUsageRecorder {
+                session_id: "worker-session".to_string(),
+                observed: None,
+                resolved_model: None,
+                attempt: None,
+                emit: move |_: &str, _: &str, _: &str, _: Option<&str>, counts| {
+                    captured.lock().unwrap().push(counts)
+                },
+            };
+            recorder.observe(
+                "openai",
+                "served-model",
+                [Some(100), Some(7), Some(90), None],
+            );
+            ready.send(()).unwrap();
+            std::future::pending::<()>().await;
+            recorder.finish();
+        });
+        observed.await.unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert_eq!(
+            *reports.lock().unwrap(),
+            vec![[Some(100), Some(7), Some(90), None]]
+        );
     }
 }

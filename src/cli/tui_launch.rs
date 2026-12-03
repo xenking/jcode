@@ -136,19 +136,19 @@ mod turn_envelope_tests {
 }
 
 #[derive(Default)]
-pub(super) struct TuiClientLaunch {
-    pub(super) resume_session: Option<String>,
-    pub(super) startup_hints: Option<setup_hints::StartupHints>,
-    pub(super) server_spawning: bool,
-    pub(super) fresh_spawn: bool,
-    pub(super) remote_working_dir: Option<String>,
-    pub(super) onboarding_sim: bool,
-    pub(super) update_sim: bool,
-    pub(super) initial_model_spec: Option<String>,
+pub struct TuiLaunchOptions {
+    pub resume_session: Option<String>,
+    pub startup_hints: Option<setup_hints::StartupHints>,
+    pub server_spawning: bool,
+    pub fresh_spawn: bool,
+    pub remote_working_dir: Option<String>,
+    pub onboarding_sim: bool,
+    pub update_sim: bool,
+    pub initial_model_spec: Option<String>,
 }
 
-pub(super) async fn run_tui_client(launch: TuiClientLaunch) -> Result<()> {
-    let TuiClientLaunch {
+pub async fn run_tui_client(options: TuiLaunchOptions) -> Result<()> {
+    let TuiLaunchOptions {
         resume_session,
         startup_hints,
         server_spawning,
@@ -157,7 +157,7 @@ pub(super) async fn run_tui_client(launch: TuiClientLaunch) -> Result<()> {
         onboarding_sim,
         update_sim,
         initial_model_spec,
-    } = launch;
+    } = options;
     startup_profile::mark("tui_client_enter");
     let (terminal, tui_runtime) = init_tui_runtime()?;
     startup_profile::mark("tui_terminal_init");

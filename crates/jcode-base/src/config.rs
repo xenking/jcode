@@ -94,6 +94,8 @@ snippet_pointer = "/summary"
     assert_eq!(no_count.method, CustomWebSearchMethod::Get);
     assert!(WebSearchConfig::default().custom.is_none());
 }
+#[cfg(test)]
+mod documented_examples_tests;
 
 const CONFIG_ENV_KEYS: &[&str] = &[
     "JCODE_HIBERNATION_IDLE_SECS",
@@ -863,6 +865,9 @@ pub enum McpToolsMode {
     Eager,
     /// Same as `Auto` (kept for existing configs).
     Deferred,
+    /// Use the fixed `mcp` search/call surface on every provider.
+    #[serde(rename = "on-demand")]
+    OnDemand,
 }
 
 impl McpToolsMode {
@@ -871,6 +876,7 @@ impl McpToolsMode {
             Self::Auto => "auto",
             Self::Eager => "eager",
             Self::Deferred => "deferred",
+            Self::OnDemand => "on-demand",
         }
     }
 
@@ -879,6 +885,7 @@ impl McpToolsMode {
             "auto" => Some(Self::Auto),
             "eager" => Some(Self::Eager),
             "deferred" => Some(Self::Deferred),
+            "on-demand" => Some(Self::OnDemand),
             _ => None,
         }
     }

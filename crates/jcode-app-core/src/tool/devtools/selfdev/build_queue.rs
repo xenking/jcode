@@ -922,7 +922,15 @@ impl SelfDevTool {
         // to the background task status otherwise.
         let build_request = request_id
             .as_deref()
-            .and_then(|id| BuildRequest::load(id).ok().flatten());
+            .and_then(|id| match BuildRequest::load(id) {
+                Ok(request) => request,
+                Err(error) => {
+                    crate::logging::warn(&format!(
+                        "Could not load selfdev build request {id}: {error}"
+                    ));
+                    None
+                }
+            });
         let task_status = wait_result
             .as_ref()
             .map(|result| result.task.status.clone());

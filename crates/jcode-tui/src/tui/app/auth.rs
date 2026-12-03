@@ -385,7 +385,7 @@ impl App {
 mod login_completion;
 
 impl App {
-    fn begin_pending_login(&mut self, pending: PendingLogin) {
+    pub(super) fn begin_pending_login(&mut self, pending: PendingLogin) {
         if let Some((provider, method)) = pending.telemetry_context() {
             crate::telemetry::record_auth_started(&provider, &method);
         }
@@ -839,14 +839,9 @@ impl App {
         }
 
         match &pending {
-            PendingLogin::OpenAiAccount { .. } if !looks_like_oauth_callback_input(trimmed) => {
-                self.push_display_message(DisplayMessage::system(
-                    "Still waiting for the browser callback. Paste the full callback URL or query string if you want to finish manually, or keep waiting for the automatic redirect.".to_string(),
-                ));
-                self.pending_login = Some(pending);
-                return;
-            }
-            PendingLogin::Antigravity { .. } if !looks_like_oauth_callback_input(trimmed) => {
+            PendingLogin::OpenAiAccount { .. } | PendingLogin::Antigravity { .. }
+                if !looks_like_oauth_callback_input(trimmed) =>
+            {
                 self.push_display_message(DisplayMessage::system(
                     "Still waiting for the browser callback. Paste the full callback URL or query string if you want to finish manually, or keep waiting for the automatic redirect.".to_string(),
                 ));
@@ -992,6 +987,7 @@ impl App {
                 });
                 self.update_login_progress_exchange(auth_progress::GEMINI_LOGIN_TITLE, None);
             }
+            PendingLogin::AntigravityCli { input: tx } => self.submit_agy_code(&tx, &input),
             PendingLogin::Antigravity {
                 verifier,
                 expected_state,

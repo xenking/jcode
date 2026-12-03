@@ -1,5 +1,5 @@
 {
-  "total": 256,
+  "total": 250,
   "tracked_files": {
     "crates/jcode-app-core/examples/tool_projection_probe.rs": 1,
     "crates/jcode-app-core/src/agent/context/prompting.rs": 1,
@@ -76,7 +76,6 @@
     "crates/jcode-sdk/src/ssh.rs": 8,
     "crates/jcode-sdk/src/structured.rs": 1,
     "crates/jcode-sdk/src/worktrees.rs": 1,
-    "crates/jcode-serverless-tui/src/main.rs": 6,
     "crates/jcode-session-types/src/codemode.rs": 6,
     "crates/jcode-session-types/src/lib.rs": 2,
     "crates/jcode-session-types/src/prelowercased_tokenization_probe.rs": 1,

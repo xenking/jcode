@@ -21,6 +21,20 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// Missing optional configuration is normal, invalid Unicode is a configuration error.
+fn optional_env(key: &str) -> Option<String> {
+    match std::env::var(key) {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            crate::logging::warn(&format!(
+                "Invalid serverless configuration {key}: value is not Unicode"
+            ));
+            None
+        }
+    }
+}
+
 /// Factory that constructs the `Provider` for a given tenant and provider name.
 pub type ProviderFactory =
     Arc<dyn Fn(&TenantContext, &str) -> Result<Arc<dyn Provider>> + Send + Sync>;
@@ -96,7 +110,10 @@ impl ByokTenantProvider {
             .map_err(|e| anyhow::anyhow!("auth proxy unreachable: {e}"))?;
         if !resp.status().is_success() {
             let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
+            let body = resp
+                .text()
+                .await
+                .unwrap_or_else(|error| format!("<could not read error response: {error}>"));
             anyhow::bail!(
                 "no BYOK credential in AuthProxy for provider `{}` ({status}): {}",
                 self.provider_name,
@@ -160,7 +177,10 @@ impl Provider for ByokTenantProvider {
                 .await?;
             if !resp.status().is_success() {
                 let status = resp.status();
-                let txt = resp.text().await.unwrap_or_default();
+                let txt = resp
+                    .text()
+                    .await
+                    .unwrap_or_else(|error| format!("<could not read error response: {error}>"));
                 anyhow::bail!("OpenAI BYOK error ({status}): {}", txt.trim());
             }
             let val: serde_json::Value = resp.json().await?;
@@ -270,7 +290,10 @@ impl Provider for ByokTenantProvider {
         let resp = req.send().await?;
         if !resp.status().is_success() {
             let status = resp.status();
-            let txt = resp.text().await.unwrap_or_default();
+            let txt = resp
+                .text()
+                .await
+                .unwrap_or_else(|error| format!("<could not read error response: {error}>"));
             anyhow::bail!("Anthropic BYOK error ({status}): {}", txt.trim());
         }
         let val: serde_json::Value = resp.json().await?;
@@ -369,26 +392,24 @@ pub async fn start_agent_gateway(
         })
     });
 
-    let admin_token = std::env::var("JCODE_ADMIN_TOKEN")
-        .ok()
+    let admin_token = optional_env("JCODE_ADMIN_TOKEN")
         .filter(|s| !s.trim().is_empty())
         .map(jcode_serverless::SecretString::new);
 
     let reload_handler: Option<jcode_serverless::gateway::ReloadHandler> =
-        std::env::var("JCODE_RELOAD_CMD")
-            .ok()
+        optional_env("JCODE_RELOAD_CMD")
             .filter(|s| !s.trim().is_empty())
             .map(|cmd| -> jcode_serverless::gateway::ReloadHandler {
                 Arc::new(move |req| {
                     let cmd = cmd.clone();
                     Box::pin(async move {
                         let tag = req.release_tag.unwrap_or_else(|| "latest".to_string());
-                        let url = req.download_url.unwrap_or_default();
+                        let url = req.download_url.as_deref().unwrap_or("");
                         tokio::process::Command::new("sh")
                             .arg("-c")
                             .arg(&cmd)
                             .env("JCODE_RELEASE_TAG", &tag)
-                            .env("JCODE_RELEASE_URL", &url)
+                            .env("JCODE_RELEASE_URL", url)
                             .spawn()?;
                         Ok(format!("spawned reload command for release `{tag}`"))
                     })

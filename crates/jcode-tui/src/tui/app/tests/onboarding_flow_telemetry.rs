@@ -22,6 +22,7 @@ fn telemetry_page_is_informational_and_returns_to_summary() {
 
         // t opens the page; Esc returns without touching anything.
         assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Char('t')));
+        assert!(!app.onboarding_flow.as_ref().unwrap().decision_timed_out());
         assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Esc));
         // Enter on the page returns to the summary with Continue focused.
         assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Char('t')));

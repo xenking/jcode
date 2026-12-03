@@ -647,6 +647,10 @@ async fn validate_grok_build_import() -> Result<String> {
 }
 
 async fn validate_antigravity_import() -> Result<String> {
+    anyhow::ensure!(
+        !auth::antigravity::uses_official_cli(),
+        "Antigravity ACP uses the official CLI session. Run agy acp --login."
+    );
     let tokens = auth::antigravity::load_tokens()?;
     if tokens.access_token.trim().is_empty() && tokens.refresh_token.trim().is_empty() {
         anyhow::bail!("Antigravity source did not expose a usable access or refresh token.");

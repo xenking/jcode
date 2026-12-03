@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
+
+# The fixture launches its own supervisor even when invoked inside a sync run.
+unset XK_BUMP_LOCK_FD XK_BUMP_RUN_DIR
 umask 077
 
 launcher=${XK_BUMP_TEST_LAUNCHER:-$(cd "$(dirname "$0")" && pwd)/xk-upstream-agent.sh}
