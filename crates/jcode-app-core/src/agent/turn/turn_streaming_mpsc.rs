@@ -14,9 +14,6 @@ mod stream_request_preparation;
 mod streamed_tools;
 use streamed_tools::{StreamedToolRound, ToolRoundEnd};
 
-#[path = "turn_network_recovery_mpsc.rs"]
-mod turn_network_recovery_mpsc;
-
 impl Agent {
     pub(super) async fn run_turn_streaming_mpsc(
         &mut self,

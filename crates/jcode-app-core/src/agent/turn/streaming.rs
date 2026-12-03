@@ -78,6 +78,13 @@ impl Agent {
         tokio::pin!(cancel_fut);
 
         let raw_tx = event_tx.unbatched();
+        let send_recovery_event = |event| {
+            if let Err(error) = event_tx.send(event) {
+                logging::debug(&format!(
+                    "Network recovery event receiver disconnected: {error}"
+                ));
+            }
+        };
         let mut rollback_emitted = false;
         let session_id = self.session.id().to_owned();
 
@@ -92,7 +99,7 @@ impl Agent {
                             NetworkWaitNotice::Offline { .. } => (1, 1),
                             NetworkWaitNotice::OnlineRetry { attempt, max, .. } => (*attempt, *max),
                         };
-                        let _ = event_tx.send(ServerEvent::RetryRollback { attempt, max });
+                        send_recovery_event(ServerEvent::RetryRollback { attempt, max });
                     }
                     match notice {
                         NetworkWaitNotice::Offline { listener_summary } => {
@@ -100,12 +107,12 @@ impl Agent {
                                 "Network disconnect during turn for {}: {} ({}). Waiting for connectivity ({}).",
                                 session_id, reason, error_detail, listener_summary
                             ));
-                            let _ = event_tx.send(ServerEvent::ConnectionPhase {
+                            send_recovery_event(ServerEvent::ConnectionPhase {
                                 phase: crate::network_retry::waiting_for_network_connection_phase(
                                     &listener_summary,
                                 ),
                             });
-                            let _ = event_tx.send(ServerEvent::StatusDetail {
+                            send_recovery_event(ServerEvent::StatusDetail {
                                 detail: format!(
                                     "Network disconnected; waiting to reconnect ({})",
                                     listener_summary
@@ -121,11 +128,11 @@ impl Agent {
                                 "Transient network error during turn for {}: {} ({}). Retrying in {}s ({}/{}).",
                                 session_id, reason, error_detail, delay_secs, attempt, max
                             ));
-                            let _ = event_tx.send(ServerEvent::ConnectionPhase {
+                            send_recovery_event(ServerEvent::ConnectionPhase {
                                 phase: crate::message::ConnectionPhase::Retrying { attempt, max }
                                     .to_string(),
                             });
-                            let _ = event_tx.send(ServerEvent::StatusDetail {
+                            send_recovery_event(ServerEvent::StatusDetail {
                                 detail: format!(
                                     "Connection interrupted; retrying in {}s ({}/{})",
                                     delay_secs, attempt, max
@@ -147,10 +154,10 @@ impl Agent {
                     "Network connectivity restored for {}; automatically resuming turn",
                     self.session.id()
                 ));
-                let _ = event_tx.send(ServerEvent::ConnectionPhase {
+                send_recovery_event(ServerEvent::ConnectionPhase {
                     phase: crate::message::ConnectionPhase::Connecting.to_string(),
                 });
-                let _ = event_tx.send(ServerEvent::StatusDetail {
+                send_recovery_event(ServerEvent::StatusDetail {
                     detail: "Network restored; resuming...".to_string(),
                 });
                 NetworkRecoveryAction::Retry
@@ -162,7 +169,7 @@ impl Agent {
                     attempt,
                     max
                 ));
-                let _ = event_tx.send(ServerEvent::ConnectionPhase {
+                send_recovery_event(ServerEvent::ConnectionPhase {
                     phase: crate::message::ConnectionPhase::Retrying { attempt, max }.to_string(),
                 });
                 NetworkRecoveryAction::Retry
