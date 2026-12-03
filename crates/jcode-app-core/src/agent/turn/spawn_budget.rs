@@ -47,6 +47,7 @@ impl WorkerBudget {
         let Some(limits) = agent.session.spawn_grant().map(|grant| grant.limits) else {
             return Ok(None);
         };
+        agent.session.settle_interrupted_spawn_attempts()?;
         let usage = agent.session.spawn_usage();
         if let Some((reason, started_at)) = self.closing {
             if usage.requests.saturating_sub(started_at) >= CLOSING_REQUESTS {
