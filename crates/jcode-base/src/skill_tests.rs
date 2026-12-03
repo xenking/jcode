@@ -33,7 +33,7 @@ fn reloading_skill_replaces_only_the_mutated_snapshot() {
         "---\nname: reloadable\ndescription: Original\n---\n\nOriginal body\n",
     );
     let mut registry = SkillRegistry::default();
-    registry.insert_loaded_skill(SkillRegistry::parse_skill(&path).unwrap());
+    registry.insert_loaded_skill(SkillRegistry::parse_skill(&path, SkillSource::User).unwrap());
     let snapshot = registry.clone();
     let old_prompt = snapshot.get("reloadable").unwrap().get_prompt();
     std::fs::write(
@@ -78,6 +78,7 @@ fn test_skill(name: &str, description: &str, content: &str) -> Skill {
         arguments: Vec::new(),
         content: content.to_string(),
         path: PathBuf::from(format!("/tmp/{name}/SKILL.md")),
+        source: SkillSource::User,
         search_text: std::sync::OnceLock::from(build_skill_search_text(name, description, content)),
     }
 }
@@ -153,7 +154,8 @@ fn allowed_tools_accepts_legacy_string_sequence_and_absence() {
             format!("---\nname: test\ndescription: Test skill\n{allowed_tools}---\n\nBody\n"),
         )
         .expect("write skill");
-        let skill = SkillRegistry::parse_skill_inner(&path).expect("parse skill");
+        let skill =
+            SkillRegistry::parse_skill_inner(&path, SkillSource::User).expect("parse skill");
         let expected = expected.map(|tools| {
             tools
                 .into_iter()
@@ -174,7 +176,7 @@ fn allowed_tools_rejects_non_string_sequence_values() {
     )
     .expect("write skill");
 
-    assert!(SkillRegistry::parse_skill_inner(&path).is_err());
+    assert!(SkillRegistry::parse_skill_inner(&path, SkillSource::User).is_err());
 }
 
 #[test]
@@ -418,20 +420,13 @@ fn malformed_skill_does_not_block_directory_loaders() {
     );
 
     let mut registry = SkillRegistry::default();
-    registry
-        .load_from_dir(&skills_dir)
+    let count = registry
+        .load_from_dir(&skills_dir, SkillSource::User)
         .expect("load skills while skipping malformed file");
+    assert_eq!(count, 1);
     assert!(registry.contains("valid"));
     assert!(!registry.contains("malformed"));
     assert_eq!(registry.load_errors().len(), 1);
-
-    let mut counted_registry = SkillRegistry::default();
-    let count = counted_registry
-        .load_from_dir_count(&skills_dir)
-        .expect("count skills while skipping malformed file");
-    assert_eq!(count, 1);
-    assert!(counted_registry.contains("valid"));
-    assert!(!counted_registry.contains("malformed"));
 }
 
 #[test]
@@ -499,6 +494,8 @@ fn native_ui_mode_is_built_in_and_any_same_named_skill_file_replaces_it() {
     let mut registry = SkillRegistry::load_global().unwrap();
     let builtin = registry.get("native-ui").expect("built-in mode is missing");
     assert!(builtin.is_mode());
+    assert_eq!(builtin.source(), SkillSource::Bundled);
+    assert_eq!(builtin.path, Path::new("builtin:native-ui/SKILL.md"));
     assert!(
         !builtin.is_model_invocable(),
         "the model must not self-enable it"
@@ -524,19 +521,28 @@ fn native_ui_mode_is_built_in_and_any_same_named_skill_file_replaces_it() {
             loaded.reload_global().unwrap();
         }
         assert_eq!(loaded.get("native-ui").unwrap().content, "USER");
+        assert_eq!(loaded.get("native-ui").unwrap().source(), SkillSource::User);
     }
     assert_eq!(loaded.reload("native-ui").unwrap(), true);
     assert_eq!(loaded.get("native-ui").unwrap().content, "USER");
 
     // A project skill beats both.
     let project = tempfile::tempdir().unwrap();
-    write_skill_file(
+    let path = write_skill_file(
         &project.path().join(".jcode/skills"),
         "native-ui",
         "---\nname: native-ui\ndescription: project\nmode: true\n---\nPROJECT\n",
     );
-    let effective = SkillRegistry::effective_for_working_dir(&loaded, Some(project.path()));
-    assert_eq!(effective.get("native-ui").unwrap().content, "PROJECT");
+    let mut effective = SkillRegistry::effective_for_working_dir(&loaded, Some(project.path()));
+    for reload in [false, true] {
+        if reload {
+            assert!(effective.reload("native-ui").unwrap());
+        }
+        let skill = effective.get("native-ui").unwrap();
+        assert_eq!(skill.content, "PROJECT");
+        assert_eq!(skill.source(), SkillSource::Project);
+        assert_eq!(skill.path, path);
+    }
 
     match previous {
         Some(value) => crate::env::set_var("JCODE_HOME", value),
@@ -796,7 +802,7 @@ fn explicit_jcode_skill_wins_over_plugin_skill_with_same_name() {
     let mut registry = SkillRegistry::default();
     registry.load_plugin_skills_from_root(&plugins_root);
     registry
-        .load_from_dir(&temp.path().join(".jcode/skills"))
+        .load_from_dir(&temp.path().join(".jcode/skills"), SkillSource::User)
         .expect("load explicit skills");
 
     let skill = registry.get("shared-name").expect("skill present");
@@ -832,7 +838,7 @@ fn long_unquoted_description_containing_a_colon_still_loads() {
             "---\nname: zig\ndescription: {description}\nlicense: MIT\ncompatibility:\n  - claude-code\n  - codex\nmetadata:\n  version: \"0.17.0-dev\"\n  note: nested: colon\nallowed-tools:\n  - bash\n  - read\n---\n\n# Zig\n"
         ),
     );
-    let skill = SkillRegistry::parse_skill(&path).expect("skill should load");
+    let skill = SkillRegistry::parse_skill(&path, SkillSource::User).expect("skill should load");
     assert_eq!(skill.name, "zig");
     assert_eq!(skill.description, description);
     assert_eq!(
@@ -868,7 +874,12 @@ fn unloadable_skills_are_reported_instead_of_silently_skipped() {
     let no_frontmatter = write_skill_file(temp.path(), "plain", "# just markdown\n");
 
     let mut registry = SkillRegistry::default();
-    assert_eq!(registry.load_from_dir_count(temp.path()).unwrap(), 1);
+    assert_eq!(
+        registry
+            .load_from_dir(temp.path(), SkillSource::User)
+            .unwrap(),
+        1
+    );
     assert!(registry.get("good").is_some());
     let errors = registry.load_errors();
     assert_eq!(errors.len(), 2);
@@ -891,7 +902,12 @@ fn unloadable_skills_are_reported_instead_of_silently_skipped() {
     let mut merged = SkillRegistry::default();
     merged.merge_overlay(registry.clone());
     assert_eq!(merged.load_errors().len(), 2);
-    assert_eq!(registry.load_from_dir_count(temp.path()).unwrap(), 2);
+    assert_eq!(
+        registry
+            .load_from_dir(temp.path(), SkillSource::User)
+            .unwrap(),
+        2
+    );
     assert_eq!(registry.load_errors().len(), 1);
 }
 

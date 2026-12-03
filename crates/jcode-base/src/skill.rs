@@ -1,6 +1,6 @@
 use anyhow::Result;
 use chrono::Utc;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -30,6 +30,15 @@ pub fn unknown_skill_message(name: &str) -> String {
         .unwrap_or_else(|| format!("Unknown skill: /{name}"))
 }
 
+/// The scope that supplied the winning skill definition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillSource {
+    User,
+    Project,
+    Bundled,
+}
+
 /// A skill definition from SKILL.md
 #[derive(Debug, Clone)]
 pub struct Skill {
@@ -43,6 +52,7 @@ pub struct Skill {
     arguments: Vec<String>,
     pub content: String,
     pub path: PathBuf,
+    source: SkillSource,
     /// Normalized search text, built on first use. Normalizing every skill
     /// body eagerly dominated `load_global` (the TUI loads it before its first
     /// frame), yet only memory-entry conversion ever reads it.
@@ -345,14 +355,14 @@ impl SkillRegistry {
         if let Ok(agents_skills) = crate::storage::user_home_path(".agents/skills")
             && agents_skills.exists()
         {
-            registry.load_from_dir(&agents_skills)?;
+            registry.load_from_dir(&agents_skills, SkillSource::User)?;
         }
 
         // Load from ~/.jcode/skills/ (jcode's own global skills)
         if let Ok(jcode_dir) = crate::storage::jcode_dir() {
             let jcode_skills = jcode_dir.join("skills");
             if jcode_skills.exists() {
-                registry.load_from_dir(&jcode_skills)?;
+                registry.load_from_dir(&jcode_skills, SkillSource::User)?;
             }
         }
 
@@ -415,7 +425,7 @@ impl SkillRegistry {
         for scope in [".claude", ".agents", ".jcode"] {
             let dir = Self::project_local_dir(working_dir, scope);
             if dir.exists() {
-                self.load_from_dir(&dir)?;
+                self.load_from_dir(&dir, SkillSource::Project)?;
             }
         }
 
@@ -435,7 +445,7 @@ impl SkillRegistry {
     fn load_plugin_skills_from_root(&mut self, plugins_root: &Path) -> usize {
         let mut count = 0;
         for dir in Self::plugin_skill_dirs_under(plugins_root) {
-            count += self.load_from_dir_count(&dir).unwrap_or(0);
+            count += self.load_from_dir(&dir, SkillSource::User).unwrap_or(0);
         }
         count
     }
@@ -549,31 +559,32 @@ impl SkillRegistry {
         })
     }
 
-    /// Load skills from a directory
-    fn load_from_dir(&mut self, dir: &Path) -> Result<()> {
+    /// Load skills from a directory and return the number loaded.
+    fn load_from_dir(&mut self, dir: &Path, source: SkillSource) -> Result<usize> {
         if !dir.is_dir() {
-            return Ok(());
+            return Ok(0);
         }
 
+        let mut count = 0;
         for entry in std::fs::read_dir(dir)? {
             let entry = entry?;
             let path = entry.path();
 
             if path.is_dir() {
                 let skill_file = path.join("SKILL.md");
-                if skill_file.exists() {
-                    self.load_skill_file(&skill_file);
+                if skill_file.exists() && self.load_skill_file(&skill_file, source) {
+                    count += 1;
                 }
             }
         }
 
-        Ok(())
+        Ok(count)
     }
 
     /// Parse one discovered `SKILL.md` and register it, or record why it was
     /// rejected. Returns whether the skill loaded.
-    fn load_skill_file(&mut self, skill_file: &Path) -> bool {
-        match Self::parse_skill(skill_file) {
+    fn load_skill_file(&mut self, skill_file: &Path, source: SkillSource) -> bool {
+        match Self::parse_skill(skill_file, source) {
             Ok(skill) => {
                 self.load_errors.retain(|failed| failed.path != skill_file);
                 self.insert_loaded_skill(skill);
@@ -599,8 +610,8 @@ impl SkillRegistry {
     }
 
     /// Parse a SKILL.md file
-    fn parse_skill(path: &Path) -> Result<Skill> {
-        Self::parse_skill_inner(path).map_err(|error| {
+    fn parse_skill(path: &Path, source: SkillSource) -> Result<Skill> {
+        Self::parse_skill_inner(path, source).map_err(|error| {
             crate::logging::warn(&format!(
                 "Failed to parse skill file '{}': {}",
                 path.display(),
@@ -610,11 +621,11 @@ impl SkillRegistry {
         })
     }
 
-    fn parse_skill_inner(path: &Path) -> Result<Skill> {
-        Self::parse_skill_content(&std::fs::read_to_string(path)?, path.to_path_buf())
+    fn parse_skill_inner(path: &Path, source: SkillSource) -> Result<Skill> {
+        Self::parse_skill_content(&std::fs::read_to_string(path)?, path.to_path_buf(), source)
     }
 
-    fn parse_skill_content(content: &str, path: PathBuf) -> Result<Skill> {
+    fn parse_skill_content(content: &str, path: PathBuf, source: SkillSource) -> Result<Skill> {
         // Parse YAML frontmatter
         let (frontmatter, body) = Self::parse_frontmatter(content)?;
 
@@ -650,6 +661,7 @@ impl SkillRegistry {
             arguments: arguments::names(arguments),
             content: body,
             path,
+            source,
             search_text: std::sync::OnceLock::new(),
         })
     }
@@ -814,14 +826,14 @@ impl SkillRegistry {
     /// Reload a specific skill by name
     pub fn reload(&mut self, name: &str) -> Result<bool> {
         // Find the skill's path first
-        let path = self.skills.get(name).map(|s| s.path.clone());
+        let definition = self.skills.get(name).map(|s| (&s.path, s.source));
 
-        if let Some(path) = path {
-            if builtin::is_builtin_path(&path) {
+        if let Some((path, source)) = definition {
+            if source == SkillSource::Bundled {
                 // Embedded in the binary: nothing on disk to re-read or lose.
                 Ok(true)
             } else if path.exists() {
-                let skill = Self::parse_skill(&path)?;
+                let skill = Self::parse_skill(path, source)?;
                 self.skills.insert(skill.name.clone(), Arc::new(skill));
                 Ok(true)
             } else {
@@ -871,36 +883,14 @@ impl SkillRegistry {
         if let Ok(agents_skills) = crate::storage::user_home_path(".agents/skills")
             && agents_skills.exists()
         {
-            count += self.load_from_dir_count(&agents_skills)?;
+            count += self.load_from_dir(&agents_skills, SkillSource::User)?;
         }
 
         // Load from ~/.jcode/skills/ (jcode's own global skills)
         if let Ok(jcode_dir) = crate::storage::jcode_dir() {
             let jcode_skills = jcode_dir.join("skills");
             if jcode_skills.exists() {
-                count += self.load_from_dir_count(&jcode_skills)?;
-            }
-        }
-
-        Ok(count)
-    }
-
-    /// Load skills from a directory and return count
-    fn load_from_dir_count(&mut self, dir: &Path) -> Result<usize> {
-        if !dir.is_dir() {
-            return Ok(0);
-        }
-
-        let mut count = 0;
-        for entry in std::fs::read_dir(dir)? {
-            let entry = entry?;
-            let path = entry.path();
-
-            if path.is_dir() {
-                let skill_file = path.join("SKILL.md");
-                if skill_file.exists() && self.load_skill_file(&skill_file) {
-                    count += 1;
-                }
+                count += self.load_from_dir(&jcode_skills, SkillSource::User)?;
             }
         }
 
@@ -914,7 +904,7 @@ impl SkillRegistry {
     fn insert_shared_skill(&mut self, skill: Arc<Skill>) {
         if let Some(shadowed) = self.skills.get(&skill.name)
             && shadowed.path != skill.path
-            && !builtin::is_builtin_path(&shadowed.path)
+            && shadowed.source != SkillSource::Bundled
             && shadow_warning_is_new(&skill.name, &skill.path)
         {
             crate::logging::warn(&format!(
@@ -1176,6 +1166,19 @@ pub fn name_implies_mode(name: &str) -> bool {
 }
 
 impl Skill {
+    pub fn source(&self) -> SkillSource {
+        self.source
+    }
+
+    /// Picker metadata shared by the runtime listing and local fallback.
+    pub fn listing_entry(&self) -> serde_json::Value {
+        serde_json::json!({
+            "name": self.name, "description": self.description, "icon": self.icon,
+            "mode": self.is_mode(), "path": self.path, "source": self.source(),
+            "allowed_tools": self.allowed_tools,
+        })
+    }
+
     /// Whether this skill acts as a session mode: an explicit `mode:`
     /// frontmatter value wins, otherwise the name decides.
     pub fn is_mode(&self) -> bool {

@@ -2,14 +2,10 @@
 //! in the user's skills dirs or cwd. They load first, so any same-named skill
 //! from a plugin, `~/.agents`, `~/.jcode` or the project overrides them whole.
 
-use super::{Arc, Path, PathBuf, SkillRegistry};
+use super::{Arc, PathBuf, SkillRegistry, SkillSource};
 
 const BUILTIN_SKILLS: &[(&str, &str)] =
     &[("native-ui", include_str!("../builtin_skills/native-ui.md"))];
-
-pub(super) fn is_builtin_path(path: &Path) -> bool {
-    path.to_str().is_some_and(|p| p.starts_with("builtin:"))
-}
 
 impl SkillRegistry {
     pub(super) fn insert_builtin_skills(&mut self) {
@@ -17,6 +13,7 @@ impl SkillRegistry {
             match Self::parse_skill_content(
                 content,
                 PathBuf::from(format!("builtin:{name}/SKILL.md")),
+                SkillSource::Bundled,
             ) {
                 Ok(skill) => {
                     self.skills.insert(skill.name.clone(), Arc::new(skill));

@@ -40,17 +40,10 @@ impl Agent {
 
     pub(crate) fn runtime_skills_snapshot(&self) -> serde_json::Value {
         let registry = self.current_skills_snapshot();
-        let mut loaded = registry.list();
-        loaded.sort_by(|a, b| a.name.cmp(&b.name));
-        let skills: Vec<_> = loaded
-            .iter()
-            .map(|skill| {
-                serde_json::json!({
-                    "name": skill.name, "description": skill.description,
-                    "path": skill.path, "allowed_tools": skill.allowed_tools,
-                    "icon": skill.icon, "mode": skill.is_mode(),
-                })
-            })
+        let skills: Vec<_> = registry
+            .list()
+            .into_iter()
+            .map(crate::skill::Skill::listing_entry)
             .collect();
         let endorsed: Vec<_> = crate::skill::endorsed_skills().iter().map(|skill| serde_json::json!({
             "name": skill.name, "description": skill.description, "category": skill.category,
