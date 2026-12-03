@@ -20,7 +20,7 @@
 //! persisted interrupted call is replayed through [`ask`] again.
 
 use super::StdinInputRequest;
-use crate::protocol::{AskKind, AskQuestion, AskResponse};
+use crate::protocol::{AskClosure, AskKind, AskQuestion, AskResponse};
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -31,6 +31,19 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 type ClientTx = UnboundedSender<StdinInputRequest>;
+
+/// Tells a client that an ask it was shown no longer takes its answer.
+#[derive(Debug)]
+pub(crate) struct AskClosedNotice {
+    pub(crate) request_id: String,
+    pub(crate) closure: AskClosure,
+}
+
+type NoticeTx = UnboundedSender<AskClosedNotice>;
+
+const TURN_STOPPED: &str = "The turn that asked this question stopped before anyone answered.";
+const SESSION_STOPPED: &str =
+    "The session that asked this question stopped before anyone answered.";
 
 /// What the swarm knows about a session that runs without a client.
 #[derive(Default)]
@@ -79,6 +92,11 @@ struct Client {
     target: ClientTx,
     owner_ui: bool,
     desktop: DesktopCapabilities,
+    /// How other clients name this one when it answers.
+    who: String,
+    /// Where to say that an ask shown here closed; `None` for clients that
+    /// cannot show it.
+    notices: Option<NoticeTx>,
 }
 
 impl Client {
@@ -107,6 +125,8 @@ struct Pending {
     direct: Option<ClientTx>,
     /// The session whose clients show the card.
     presented_to: Option<String>,
+    /// The registered clients the card was sent to, told when it closes.
+    shown_on: Vec<u64>,
     answer: Option<oneshot::Sender<String>>,
     closed: CancellationToken,
 }
@@ -117,27 +137,84 @@ impl Pending {
     }
 }
 
+/// One place a card can be shown: a registered client (by id) or the asker's
+/// own channel.
+type Target = (Option<u64>, ClientTx);
+
 /// The nearest session up the chain with a client that may answer, and those
 /// clients.
-fn reachable(state: &State, pending: &Pending) -> Option<(String, Vec<ClientTx>)> {
+fn reachable(state: &State, pending: &Pending) -> Option<(String, Vec<Target>)> {
     pending.sessions().find_map(|session| {
-        let mut targets: Vec<ClientTx> = state
+        let mut targets: Vec<Target> = state
             .clients
             .get(session)
             .into_iter()
             .flatten()
             .filter(|client| client.live() && client.can_answer(pending.kind))
-            .map(|client| client.target.clone())
+            .map(|client| (Some(client.id), client.target.clone()))
             .collect();
         if targets.is_empty() && session == pending.requester && !pending.kind.is_owner_approval() {
-            targets.extend(pending.direct.clone().filter(|tx| !tx.is_closed()));
+            targets.extend(
+                pending
+                    .direct
+                    .clone()
+                    .filter(|tx| !tx.is_closed())
+                    .map(|tx| (None, tx)),
+            );
         }
         (!targets.is_empty()).then(|| (session.to_owned(), targets))
     })
 }
 
+fn client_by_id(state: &State, id: u64) -> Option<&Client> {
+    state
+        .clients
+        .values()
+        .flatten()
+        .find(|client| client.id == id)
+}
+
+/// Tell every client the card was shown on, except the one that answered it,
+/// that it no longer takes an answer.
+fn announce_closed(state: &State, pending: &Pending, closure: &AskClosure, except: Option<u64>) {
+    for id in pending.shown_on.iter().filter(|id| Some(**id) != except) {
+        if let Some(notices) = client_by_id(state, *id).and_then(|client| client.notices.as_ref()) {
+            // A client that is going away needs no notice.
+            let _ = notices.send(AskClosedNotice {
+                request_id: pending.request_id.clone(),
+                closure: closure.clone(),
+            });
+        }
+    }
+}
+
+/// Send the card to one client and record it there.
+fn show(state: &mut State, request_id: &str, session: &str, target: &Target) -> bool {
+    let Some(pending) = state.pending.get(request_id) else {
+        return false;
+    };
+    let shown = dispatch(pending, session, target);
+    if shown
+        && let Some(id) = target.0
+        && let Some(pending) = state.pending.get_mut(request_id)
+        && !pending.shown_on.contains(&id)
+    {
+        pending.shown_on.push(id);
+    }
+    shown
+}
+
+/// Who answered an ask.
+#[derive(Clone, Copy)]
+enum Answerer {
+    /// The client with this id, or the asker's own channel.
+    Client(Option<u64>),
+    /// A message typed in the session.
+    Text,
+}
+
 /// Send the card to one client and route its reply back to the entry.
-fn dispatch(pending: &Pending, session: &str, target: &ClientTx) -> bool {
+fn dispatch(pending: &Pending, session: &str, (client, target): &Target) -> bool {
     let mut questions = pending.questions.clone();
     if session != pending.requester && pending.kind == AskKind::Question {
         for question in &mut questions {
@@ -168,11 +245,12 @@ fn dispatch(pending: &Pending, session: &str, target: &ClientTx) -> bool {
     let request_id = pending.request_id.clone();
     let generation = pending.generation;
     let closed = pending.closed.clone();
+    let answerer = Answerer::Client(*client);
     tokio::spawn(async move {
         tokio::select! {
             reply = response_rx => {
                 if let Ok(raw) = reply {
-                    resolve(&request_id, generation, raw);
+                    resolve(&request_id, generation, raw, answerer);
                 }
             }
             _ = closed.cancelled() => {}
@@ -191,7 +269,7 @@ fn present(state: &mut State, request_id: &str) {
     };
     let shown = targets
         .iter()
-        .filter(|target| dispatch(pending, &session, target))
+        .filter(|target| show(state, request_id, &session, target))
         .count();
     if shown > 0
         && let Some(pending) = state.pending.get_mut(request_id)
@@ -212,8 +290,9 @@ fn by_generation(state: &State, filter: impl Fn(&Pending) -> bool) -> Vec<String
 }
 
 /// Deliver a client's reply to the waiter and drop the entry. A stale
-/// generation (the ask was asked again) is ignored.
-fn resolve(request_id: &str, generation: u64, raw: String) {
+/// generation (the ask was asked again) is ignored. Every other client the
+/// card was shown on is told who answered it.
+fn resolve(request_id: &str, generation: u64, raw: String, answerer: Answerer) {
     let pending = {
         let mut state = state();
         if state
@@ -223,7 +302,19 @@ fn resolve(request_id: &str, generation: u64, raw: String) {
         {
             return;
         }
-        state.pending.remove(request_id)
+        let pending = state.pending.remove(request_id);
+        if let Some(pending) = &pending {
+            let (by, except) = match answerer {
+                Answerer::Client(id) => (
+                    id.and_then(|id| client_by_id(&state, id))
+                        .map_or_else(|| "another client".to_owned(), |client| client.who.clone()),
+                    id,
+                ),
+                Answerer::Text => ("a message typed in the chat".to_owned(), None),
+            };
+            announce_closed(&state, pending, &AskClosure::Answered { by }, except);
+        }
+        pending
     };
     if let Some(mut pending) = pending {
         pending.closed.cancel();
@@ -250,6 +341,10 @@ impl Drop for Entry {
             .is_some_and(|pending| pending.generation == self.generation)
             && let Some(pending) = state.pending.remove(&self.request_id)
         {
+            let closure = AskClosure::Withdrawn {
+                reason: TURN_STOPPED.to_owned(),
+            };
+            announce_closed(&state, &pending, &closure, None);
             pending.closed.cancel();
         }
     }
@@ -330,6 +425,7 @@ pub(crate) async fn ask(request: AskRequest) -> Result<AskResponse, AskFailure> 
                 kind,
                 direct,
                 presented_to: None,
+                shown_on: Vec::new(),
                 answer: Some(answer_tx),
                 closed: CancellationToken::new(),
             },
@@ -377,9 +473,17 @@ pub(crate) fn withdraw(session_id: &str) {
         let mut state = state();
         state.spawn_chains.remove(session_id);
         let ids = by_generation(&state, |pending| pending.requester == session_id);
-        ids.iter()
+        let withdrawn: Vec<Pending> = ids
+            .iter()
             .filter_map(|id| state.pending.remove(id))
-            .collect()
+            .collect();
+        let closure = AskClosure::Withdrawn {
+            reason: SESSION_STOPPED.to_owned(),
+        };
+        for pending in &withdrawn {
+            announce_closed(&state, pending, &closure, None);
+        }
+        withdrawn
     };
     for pending in withdrawn {
         pending.closed.cancel();
@@ -464,6 +568,20 @@ impl Attachment {
         self.session_id == session_id
     }
 
+    /// Name this client for the others and have it told when an ask it shows
+    /// closes elsewhere.
+    pub(crate) fn announce_closures(&self, who: String, notices: NoticeTx) {
+        let mut state = state();
+        if let Some(client) = state
+            .clients
+            .get_mut(&self.session_id)
+            .and_then(|clients| clients.iter_mut().find(|client| client.id == self.id))
+        {
+            client.who = who;
+            client.notices = Some(notices);
+        }
+    }
+
     pub(crate) fn set_desktop_capabilities(&mut self, desktop: DesktopCapabilities) {
         if self.desktop == desktop {
             return;
@@ -535,6 +653,8 @@ pub(crate) fn attach_client(session_id: &str, sender: ClientTx, owner_ui: bool) 
             target: sender.clone(),
             owner_ui,
             desktop: DesktopCapabilities::default(),
+            who: "another client".to_owned(),
+            notices: None,
         });
     for request_id in by_generation(&state, |_| true) {
         let Some(pending) = state.pending.get(&request_id) else {
@@ -543,7 +663,12 @@ pub(crate) fn attach_client(session_id: &str, sender: ClientTx, owner_ui: bool) 
         match pending.presented_to.as_deref() {
             Some(session) if session == session_id => {
                 if owner_ui || !pending.kind.is_owner_approval() {
-                    dispatch(pending, session_id, &sender);
+                    show(
+                        &mut state,
+                        &request_id,
+                        session_id,
+                        &(Some(id), sender.clone()),
+                    );
                 }
             }
             Some(_) => {}
@@ -641,8 +766,25 @@ pub(crate) fn answer_with_text(
         let generation = state.pending[&request_id].generation;
         (request_id, generation)
     };
-    resolve(&request_id, generation, response);
+    resolve(&request_id, generation, response, Answerer::Text);
     true
+}
+
+/// How other clients name a client that answered, from the name it connected
+/// with (`jcode-desktop-remote/1.2.0`, `jcode-tui`, ...).
+pub(crate) fn client_label(client_name: Option<&str>) -> String {
+    let Some(name) = client_name.map(|name| name.split('/').next().unwrap_or(name)) else {
+        return "another client".to_owned();
+    };
+    match name {
+        "jcode-desktop-remote" | "jcode-desktop-paired" => {
+            "Jcode Desktop on a remote machine".to_owned()
+        }
+        name if name.starts_with("jcode-desktop") => "Jcode Desktop on the host machine".to_owned(),
+        "jcode-tui" => "the terminal".to_owned(),
+        "" => "another client".to_owned(),
+        name => format!("client {name}"),
+    }
 }
 
 #[cfg(test)]

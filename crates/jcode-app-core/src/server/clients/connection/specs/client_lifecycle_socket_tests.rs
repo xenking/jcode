@@ -925,15 +925,30 @@ async fn sdk_socket_cancel_workflow(
                 matches!(event, ServerEvent::Done { id: 42 })
             })
             .await;
-            tokio::time::timeout(
-                Duration::from_secs(2),
-                until(
-                    &mut legacy_reader,
-                    |event| matches!(event, ServerEvent::ToolDone { name, .. } if name == "ask"),
-                ),
-            )
+            // The peer still shows the card: it must be told the answer came
+            // from elsewhere, or a later click there is rejected as stale. The
+            // notice and the tool's completion reach it in either order.
+            let (mut closed, mut completed) = (None, false);
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while closed.is_none() || !completed {
+                    match until(&mut legacy_reader, |event| {
+                        matches!(event, ServerEvent::AskClosed { .. })
+                            || matches!(event, ServerEvent::ToolDone { name, .. } if name == "ask")
+                    })
+                    .await
+                    {
+                        event @ ServerEvent::AskClosed { .. } => closed = Some(event),
+                        _ => completed = true,
+                    }
+                }
+            })
             .await
-            .expect("peer must receive completion of answered ask");
+            .expect("peer must be told the ask was answered elsewhere, and see it complete");
+            let closed = closed.unwrap();
+            assert!(
+                matches!(&closed, ServerEvent::AskClosed { request_id: closed_id, closure: crate::protocol::AskClosure::Answered { .. } } if closed_id == &request_id),
+                "{closed:?}"
+            );
             until(&mut reopened_reader, |event| {
                 matches!(event, ServerEvent::Done { id: 2 })
             })

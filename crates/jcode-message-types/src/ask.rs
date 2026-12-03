@@ -111,6 +111,30 @@ impl AskResponse {
     }
 }
 
+/// Why an ask shown on a client stopped waiting for that client's answer. Sent to
+/// every other client still showing it, so no card stays answerable after the
+/// question is gone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum AskClosure {
+    /// A person answered it elsewhere. `by` names where, as a noun phrase such
+    /// as "Jcode Desktop on another machine".
+    Answered { by: String },
+    /// The call that asked stopped before anyone answered; `reason` is one
+    /// sentence for the user.
+    Withdrawn { reason: String },
+}
+
+impl AskClosure {
+    /// The sentence a client shows in place of the card.
+    pub fn notice(&self) -> String {
+        match self {
+            Self::Answered { by } => format!("This question was answered from {by}."),
+            Self::Withdrawn { reason } => reason.clone(),
+        }
+    }
+}
+
 /// Validate question shape; returns a model-facing error message.
 pub fn validate_ask_questions(questions: &[AskQuestion]) -> Result<(), String> {
     if questions.is_empty() || questions.len() > ASK_MAX_QUESTIONS {
