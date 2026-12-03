@@ -218,6 +218,7 @@ fn walk(
             push_finding(findings, finding);
         }
         let home = state.env.home();
+        let cdpath = state.env.value("CDPATH").is_some();
         let mut changes = Vec::new();
         for expanded in state.env.expand_segment(segment) {
             for directory in &state.directories {
@@ -238,7 +239,7 @@ fn walk(
                 for finding in local_findings {
                     push_finding(findings, finding);
                 }
-                if let Some(change) = directory_change(&expanded, &local, home.as_deref()) {
+                if let Some(change) = directory_change(&expanded, &local, home.as_deref(), cdpath) {
                     let change =
                         change.filter(|path| !links.iter().any(|link| path.starts_with(link)));
                     add_directories(&mut changes, [change]);
@@ -326,12 +327,14 @@ fn walk(
                 modified_ifs = true;
             }
             calls::exported_functions(&words, &state, ctx, findings, scope);
+            calls::stdin_scripts(segment, &state, ctx, findings, scope);
             if program.as_deref() == Some("trap") {
                 calls::record_trap(segment, &state, scope);
             }
             state.env.absorb(
                 &words,
                 (compound == 0 || loops.last().is_some_and(|(depth, _)| *depth == compound))
+                    && !subshell
                     && !matches!(end, "&" | "|" | "|&"),
                 succeeded,
             );
@@ -344,6 +347,10 @@ fn walk(
         }
         // A function or `eval` may have assigned IFS.
         modified_ifs |= state.env.value("IFS").is_some();
+        // A `cd` in a pipeline element or background job stays in its subshell.
+        if subshell {
+            changes.clear();
+        }
         if !changes.is_empty() {
             if compound == 0 && !unchecked_cd && succeeded {
                 state.directories = changes;
@@ -515,17 +522,21 @@ fn directory_change(
     tokens: &[Token],
     ctx: &RiskContext,
     home: Option<&std::path::Path>,
+    cdpath: bool,
 ) -> Option<Option<std::path::PathBuf>> {
     let mut words = tokens
         .iter()
         .filter(|token| !token.is_redirect_target)
         .peekable();
+    let mut cdpath = cdpath;
     while words.peek().is_some_and(|token| {
         SHELL_CONTROL_PREFIXES.contains(&token.text.as_str())
             || matches!(token.text.as_str(), "{" | "!")
             || vars::starts_with_assignment(std::slice::from_ref(*token))
     }) {
-        words.next();
+        cdpath |= words
+            .next()
+            .is_some_and(|token| token.text.starts_with("CDPATH="));
     }
     let mut program = words.next()?;
     while matches!(program.text.as_str(), "builtin" | "command") {
@@ -560,6 +571,14 @@ fn directory_change(
     }
     let path = paths::expand(&target.text, ctx);
     if paths::disposable_escape(&target.text, ctx) {
+        return Some(None);
+    }
+    // With CDPATH set, `cd name` may enter a directory found on CDPATH.
+    let explicit = target.text.starts_with(['/', '~'])
+        || matches!(target.text.as_str(), "." | "..")
+        || target.text.starts_with("./")
+        || target.text.starts_with("../");
+    if cdpath && !explicit {
         return Some(None);
     }
     Some(path.is_absolute().then_some(path))

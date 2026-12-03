@@ -270,6 +270,79 @@ pub(super) fn unwrap_program<'a>(
     Some((program, words.collect()))
 }
 
+/// A shell that reads its script from stdin runs a heredoc or here-string
+/// body as code, so that body is walked. A script piped in cannot be read.
+pub(super) fn stdin_scripts(
+    segment: &[Token],
+    state: &State,
+    ctx: &RiskContext,
+    findings: &mut Vec<RiskFinding>,
+    scope: &mut functions::Scope,
+) {
+    let words = command_words(segment);
+    let Some((program, args)) = words
+        .split_first()
+        .and_then(|(program, args)| unwrap_program(program, args))
+    else {
+        return;
+    };
+    if !super::super::SHELL_COMMANDS.contains(&program.basename().as_str()) {
+        return;
+    }
+    let reads_stdin = args.iter().any(|arg| arg.text == "-s")
+        || args
+            .iter()
+            .find(|arg| !arg.is_flag())
+            .is_none_or(|arg| matches!(arg.text.as_str(), "-" | "/dev/stdin"));
+    if !reads_stdin {
+        return;
+    }
+    let fresh = State {
+        env: vars::VarEnv::runtime(ctx),
+        directories: state.directories.clone(),
+    };
+    let mut fed = false;
+    for token in segment
+        .iter()
+        .filter(|token| token.heredoc || token.herestring)
+    {
+        fed = true;
+        let script = match &token.heredoc_body {
+            // A quoted delimiter leaves `$X` for the child, which sees only
+            // exported variables; an unquoted one is expanded here first.
+            Some((body, true)) => Some((body.clone(), fresh.clone())),
+            Some((body, false)) => Some((body.clone(), state.clone())),
+            None if token.herestring && !token.literal_dollar => {
+                Some((token.text.clone(), state.clone()))
+            }
+            None if token.herestring => Some((token.text.clone(), fresh.clone())),
+            None => None,
+        };
+        match script {
+            Some((source, base)) => {
+                walk_source(&source, ctx, findings, base, scope);
+            }
+            None => unseen_script(findings),
+        }
+    }
+    if !fed && segment.first().is_some_and(|token| token.receives_pipe) {
+        unseen_script(findings);
+    }
+}
+
+fn unseen_script(findings: &mut Vec<RiskFinding>) {
+    push_finding(
+        findings,
+        RiskFinding {
+            level: RiskLevel::Confirm,
+            reason: "a shell here reads its script from a pipe or input that cannot be \
+                     checked, which may modify files; run the commands directly instead"
+                .into(),
+            target: Some("stdin script".into()),
+        },
+    );
+}
+
 /// A trap action may run after any command, with the state at that point.
 pub(super) fn run_traps(
     state: &State,
