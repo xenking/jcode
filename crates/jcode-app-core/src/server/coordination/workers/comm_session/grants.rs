@@ -107,11 +107,13 @@ pub(super) async fn admit(
             policy.policy_at(parent_depth.saturating_add(1))
         });
     if let Some(max_agents) = level.max_agents {
-        ensure!(
-            agents_at_level < usize::from(max_agents),
-            "spawn level {} reached its cap of {max_agents} agents",
-            parent_depth.saturating_add(1)
-        );
+        if agents_at_level >= usize::from(max_agents) {
+            return Err(GrantError::LevelFull {
+                level: parent_depth.saturating_add(1),
+                max_agents,
+            }
+            .into());
+        }
     }
     let mut request = request.unwrap_or_else(SpawnGrant::default);
     request.profile = profile;
