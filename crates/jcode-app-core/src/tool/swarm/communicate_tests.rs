@@ -155,6 +155,7 @@ fn communicate_input_aliases_to_session_and_target_session() {
 #[test]
 fn format_plan_status_includes_next_ready() {
     let output = format_plan_status(&crate::protocol::PlanGraphStatus {
+        tree: vec![],
         usage: None,
         swarm_id: Some("swarm-a".to_string()),
         version: 3,
@@ -180,6 +181,7 @@ fn format_plan_status_includes_next_ready() {
 #[test]
 fn in_flight_slot_accounting_counts_queued_workers_not_coordinator() {
     let summary = crate::protocol::PlanGraphStatus {
+        tree: vec![],
         usage: None,
         swarm_id: Some("swarm-a".to_string()),
         version: 3,
@@ -252,6 +254,7 @@ fn in_flight_count_excludes_foreign_queued_session() {
     // run_plan: it is never auto-driven, so awaiting it would hang the run even
     // though no plan task is assigned to it. Regression for the run_plan stall.
     let summary = crate::protocol::PlanGraphStatus {
+        tree: vec![],
         usage: None,
         swarm_id: Some("swarm-a".to_string()),
         version: 1,

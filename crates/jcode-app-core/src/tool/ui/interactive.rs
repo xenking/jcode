@@ -113,8 +113,21 @@ struct Pending {
 
 impl Pending {
     fn sessions(&self) -> impl Iterator<Item = &str> {
-        std::iter::once(self.requester.as_str()).chain(self.chain.iter().map(String::as_str))
+        presentation_sessions(&self.requester, &self.chain)
     }
+}
+
+fn presentation_sessions<'a>(
+    requester: &'a str,
+    chain: &'a [String],
+) -> impl Iterator<Item = &'a str> {
+    let nested = chain.len() > 1;
+    (!nested).then_some(requester).into_iter().chain(
+        chain
+            .iter()
+            .skip(if nested { chain.len() - 1 } else { 0 })
+            .map(String::as_str),
+    )
 }
 
 /// The nearest session up the chain with a client that may answer, and those
@@ -409,14 +422,12 @@ pub(crate) async fn spawn_info(session_id: &str) -> SpawnInfo {
 pub(crate) async fn has_reachable_client(session_id: &str) -> bool {
     let chain = spawn_chain(session_id).await;
     let state = state();
-    std::iter::once(session_id)
-        .chain(chain.iter().map(String::as_str))
-        .any(|session| {
-            state
-                .clients
-                .get(session)
-                .is_some_and(|clients| clients.iter().any(Client::live))
-        })
+    presentation_sessions(session_id, &chain).any(|session| {
+        state
+            .clients
+            .get(session)
+            .is_some_and(|clients| clients.iter().any(Client::live))
+    })
 }
 
 /// What a pending ask is, for authority checks on a reply.

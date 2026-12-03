@@ -631,9 +631,24 @@ pub struct AgentStatusSnapshot {
     pub worker_speed: Option<jcode_message_types::WorkerSpeedStatus>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SwarmPlanNode {
+    pub session_id: String,
+    pub depth: usize,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub todo_progress: Option<(u32, u32)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub todo_items: Vec<SwarmTodoItem>,
+}
+
 /// Lightweight swarm plan graph summary for planner-friendly reads.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PlanGraphStatus {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tree: Vec<SwarmPlanNode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<jcode_session_types::SwarmUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -674,6 +689,7 @@ pub struct PlanGraphStatus {
 impl PlanGraphStatus {
     pub fn empty_for_swarm(swarm_id: impl Into<String>) -> Self {
         Self {
+            tree: Vec::new(),
             usage: None,
             swarm_id: Some(swarm_id.into()),
             version: 0,
@@ -709,6 +725,7 @@ impl PlanGraphStatus {
             })
             .collect();
         Self {
+            tree: Vec::new(),
             usage: None,
             swarm_id: Some(swarm_id.into()),
             version: plan.version,
