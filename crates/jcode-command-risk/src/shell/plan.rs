@@ -16,9 +16,9 @@
 //! body) is assessed once, where it is written, and sees a value only if
 //! nothing after that point assigns it.
 //!
-//! The plan also owns the whole-command [`Lookup`]: which words a definition
-//! has taken over, and which names a readonly declaration owns. `shell` asks
-//! it before every recogniser.
+//! The plan also owns the whole-command [`Lookup`]: the names a readonly
+//! declaration owns, a nameref, and a `BASH_ENV` assignment, none of which
+//! changes what a word means.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -57,7 +57,7 @@ pub(crate) struct Plan {
     /// `for NAME in <literal words>` loops by header segment: the name, the
     /// words and the `done` segment. See [`Plan::literal_loop`].
     loops: BTreeMap<usize, (String, Vec<String>, usize)>,
-    /// What a definition anywhere in the command takes away. See [`Lookup`].
+    /// The variable facts a declaration anywhere in the command establishes.
     facts: Lookup,
     /// Segments that assign PATH, in source order.
     path_sites: Vec<usize>,

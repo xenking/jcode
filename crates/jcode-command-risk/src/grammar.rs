@@ -169,7 +169,11 @@ fn source(text: &str) -> bool {
             return false;
         }
     }
-    frames.is_empty() && !in_double_bracket && substitutions(text)
+    frames.is_empty()
+        && !in_double_bracket
+        && tokenize::embedded_substitutions(text)
+            .into_iter()
+            .all(|body| source(&body))
 }
 
 fn terminator_ok(end: &str) -> bool {
@@ -351,13 +355,29 @@ fn program_ok(name: &str, args: &[Token]) -> bool {
         // assesses the payload and the script text it is given.
         return true;
     }
+    // A wrapper's payload is a command too, and is validated here.
+    match name {
+        "env" => {
+            return match env_payload(args) {
+                Ok(Some(index)) => command(&args[index..]),
+                Ok(None) => true,
+                Err(()) => false,
+            };
+        }
+        "time" => {
+            return match time_payload(args) {
+                Ok(Some(index)) => command(&args[index..]),
+                Ok(None) => args.is_empty(),
+                Err(()) => false,
+            };
+        }
+        _ => {}
+    }
     match name {
         "cd" => cd(args),
         "export" | "typeset" | "declare" | "local" | "readonly" | "unset" => declaration(args),
         "set" => set(args),
-        "env" => env(args),
         "printf" => !args.iter().any(|arg| arg.text == "-v"),
-        "time" => time(args),
         "trap" => trap(args),
         "exit" => args.len() <= 1,
         // Builtins that write no variable the gate reads, enter no directory
@@ -458,56 +478,46 @@ fn option_name(option: Option<&Token>) -> bool {
     )
 }
 
-/// `time [-p] command`: the wrapper runs its payload in this shell, so the
-/// payload has to be a modelled command too. `time VAR=value` with no command
-/// leaves the assignment behind, which the value model does not fold in.
-fn time(args: &[Token]) -> bool {
-    let rest = match args.first() {
-        Some(first) if first.text == "-p" => &args[1..],
-        Some(first) if first.is_flag() => return false,
-        _ => args,
+/// `time [-p] command` returns where its payload starts. The wrapper runs the
+/// payload in this shell. `time VAR=value` with no command leaves the
+/// assignment behind, which the value model does not fold in, so it is outside.
+fn time_payload(args: &[Token]) -> Result<Option<usize>, ()> {
+    let start = match args.first() {
+        Some(first) if first.text == "-p" => 1,
+        Some(first) if first.is_flag() => return Err(()),
+        _ => 0,
     };
+    let rest = &args[start..];
     if rest.is_empty() {
-        return true;
+        return Ok(None);
     }
-    rest.iter()
+    Ok(rest
+        .iter()
         .any(|arg| !assign::is_assignment_word(&arg.text))
-        && command(rest)
+        .then_some(start))
 }
 
-/// `env` with the options whose effect the model reads: `-i`/`--ignore-environment`,
-/// `-u NAME`, `-C DIR`, and `NAME=value` prefixes. The payload runs as a child
-/// process, so it cannot change this shell's words, values or directory, but it
-/// is code and is held to the grammar like any other command. `-S` splits a
-/// string into words the model would not see, so it is outside.
-fn env(args: &[Token]) -> bool {
+/// Where `env`'s payload starts, after the options whose effect the model reads
+/// (`-i`, `-u NAME`, `-C DIR`, `NAME=value`). The payload runs as a child
+/// process and is still code, so the caller holds it to the grammar. `-S`
+/// splits a string into words the model would not see, so it is outside.
+fn env_payload(args: &[Token]) -> Result<Option<usize>, ()> {
     let mut iter = args.iter().enumerate();
     while let Some((index, arg)) = iter.next() {
         match arg.text.as_str() {
             "-i" | "--ignore-environment" | "--" => {}
             "-u" | "--unset" | "-C" | "--chdir" => {
-                if iter.next().is_none() {
-                    return false;
-                }
+                iter.next().ok_or(())?;
             }
             _ if arg.text.starts_with("--unset=")
                 || arg.text.starts_with("--chdir=")
                 || assign::is_assignment_word(&arg.text) => {}
-            _ if arg.is_flag() => return false,
+            _ if arg.is_flag() => return Err(()),
             // The first other word starts the payload.
-            _ => return command(&args[index..]),
+            _ => return Ok(Some(index)),
         }
     }
-    true
-}
-
-/// Every `$(...)` and backtick body is code too, and a body runs in a subshell,
-/// so it cannot assign a parent variable or move the parent's directory. It is
-/// held to this grammar, and the walk assesses it separately.
-fn substitutions(text: &str) -> bool {
-    tokenize::embedded_substitutions(text)
-        .into_iter()
-        .all(|body| source(&body))
+    Ok(None)
 }
 
 #[cfg(test)]

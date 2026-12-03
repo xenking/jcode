@@ -24,6 +24,15 @@
 //!    A false negative costs a home directory. When parsing is ambiguous we
 //!    escalate rather than allow.
 //!
+//! # Trust is granted, never withdrawn
+//!
+//! Seven review rounds answered each way a shell construct could make a trusted
+//! spelling mean something else with a longer deny list, and each round found
+//! the next construct. The burden is therefore inverted: [`in_closed_grammar`]
+//! states the small closed language the model implements, and only a command
+//! wholly inside it may use the model. Everything else is judged
+//! conservatively, where a destructive target has to be a literal path.
+//!
 //! # Honest limitations
 //!
 //! This is defense in depth, not a sandbox. A determined or unlucky
