@@ -59,6 +59,10 @@ const LEDGER: &[(&str, Disposition)] = &[
     ("ConfigureTools", Covered),
     ("CycleModel", ClientInternal),
     ("EditQueuedPrompt", Covered),
+    (
+        "FinishNow",
+        Gap("clients cannot ask a running turn to stop taking new tool calls and summarize"),
+    ),
     ("ForceStopTurn", Covered),
     ("GetCompactedHistory", ClientInternal),
     ("GetHistory", Covered),
@@ -113,7 +117,6 @@ const LEDGER: &[(&str, Disposition)] = &[
     ("SetTransport", ClientInternal),
     ("SoftInterrupt", Covered),
     ("Split", ClientInternal),
-    ("StdinResponse", ClientInternal),
     ("Subscribe", Covered),
     ("SwitchAnthropicAccount", ClientInternal),
     ("SwitchOpenAiAccount", ClientInternal),
