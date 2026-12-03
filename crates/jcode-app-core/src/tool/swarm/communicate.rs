@@ -1195,7 +1195,7 @@ impl Tool for CommunicateTool {
                     (lane_id, seeded_count)
                 };
                 let request = Request::CommSpawn {
-                    grant: spawn.grant.map(Box::new),
+                    grant: spawn.grant,
                     id: REQUEST_ID,
                     session_id: ctx.session_id.clone(),
                     working_dir: spawn.working_dir,

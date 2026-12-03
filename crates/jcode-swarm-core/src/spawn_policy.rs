@@ -171,10 +171,10 @@ fn narrow_limit<T: Ord>(
     ceiling: Option<T>,
     request: Option<T>,
 ) -> Result<Option<T>, GrantError> {
-    if let (Some(ceiling), Some(request)) = (&ceiling, &request) {
-        if request > ceiling {
-            return Err(GrantError::Limit(name));
-        }
+    if let (Some(ceiling), Some(request)) = (&ceiling, &request)
+        && request > ceiling
+    {
+        return Err(GrantError::Limit(name));
     }
     Ok(request.or(ceiling))
 }

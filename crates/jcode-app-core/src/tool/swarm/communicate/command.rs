@@ -141,7 +141,7 @@ pub(super) struct SpawnLane {
     pub(super) model: Option<String>,
     pub(super) speed: Option<SpeedMode>,
     pub(super) profile: Option<String>,
-    pub(super) grant: Option<jcode_session_types::SpawnGrant>,
+    pub(super) grant: Option<Box<jcode_session_types::SpawnGrant>>,
 }
 
 pub(super) struct AssignTask {
@@ -488,7 +488,7 @@ impl CommunicateInput {
                     model: self.model.take(),
                     speed: self.speed,
                     profile: self.profile.take(),
-                    grant: (grant != Default::default()).then_some(grant),
+                    grant: (grant != Default::default()).then(|| Box::new(grant)),
                 })
             }
             "list_models" => Command::ListModels,
