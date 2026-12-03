@@ -5,6 +5,9 @@ use jcode_session_types::SpawnGrant;
 
 use super::{HashMap, RwLock, SwarmMember};
 
+/// A spawned agent that delegates must give each of its workers a checkout
+/// nobody else holds. A root's own workers keep today's rule: they may share
+/// the root's directory, which automatic lane dispatch relies on.
 pub(super) async fn check(
     path: Option<&str>,
     requester: &str,
@@ -13,6 +16,12 @@ pub(super) async fn check(
     members: &RwLock<HashMap<String, SwarmMember>>,
 ) -> Result<()> {
     let Some(grant) = grant else { return Ok(()) };
+    let spawner_is_root = members.read().await.get(requester).is_none_or(|member| {
+        member.report_back_to_session_id.is_none() && member.runtime.spawn_grant.is_none()
+    });
+    if spawner_is_root {
+        return Ok(());
+    }
     let requested = path
         .map_or_else(std::env::current_dir, |path| Path::new(path).canonicalize())
         .context("cannot resolve spawn working directory")?;
@@ -70,6 +79,56 @@ fn read_only(grant: &SpawnGrant) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn member(id: &str, dir: &Path, parent: Option<&str>) -> SwarmMember {
+        let now = std::time::Instant::now();
+        SwarmMember {
+            session_id: id.into(),
+            event_tx: tokio::sync::mpsc::unbounded_channel().0,
+            event_txs: HashMap::new(),
+            working_dir: Some(dir.to_path_buf()),
+            swarm_id: Some("swarm".into()),
+            swarm_enabled: true,
+            status: "running".into(),
+            detail: None,
+            friendly_name: None,
+            report_back_to_session_id: parent.map(str::to_owned),
+            latest_completion_report: None,
+            role: "agent".into(),
+            joined_at: now,
+            last_status_change: now,
+            is_headless: true,
+            output_tail: None,
+            todo_progress: None,
+            todo_items: Vec::new(),
+            runtime: crate::protocol::SwarmMemberRuntime::default(),
+            task_label: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn spawn_grant_shared_checkout_is_refused_below_the_root_only() {
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(repo.path().join(".git")).unwrap();
+        let dir = repo.path().to_str().unwrap();
+        let members = RwLock::new(HashMap::from([
+            ("root".to_owned(), member("root", repo.path(), None)),
+            ("lead".to_owned(), member("lead", repo.path(), Some("root"))),
+        ]));
+        let grant = SpawnGrant::default();
+
+        check(Some(dir), "root", "swarm", Some(&grant), &members)
+            .await
+            .expect("a root's workers may share its checkout, as lane dispatch does");
+        let refused = check(Some(dir), "lead", "swarm", Some(&grant), &members)
+            .await
+            .expect_err("an orchestrator must give its worker another checkout");
+        assert!(
+            refused
+                .to_string()
+                .contains("give the worker its own checkout")
+        );
+    }
 
     #[test]
     fn spawn_grant_worktree_identity_resolves_subdirectories_and_linked_worktrees() {
