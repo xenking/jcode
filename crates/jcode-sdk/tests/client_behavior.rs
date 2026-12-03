@@ -37,26 +37,7 @@ impl Transport for PairTransport {
 }
 
 fn session(id: &str) -> SessionInfo {
-    SessionInfo {
-        edit_stats: None,
-        context: None,
-        user_connected: false,
-        parent_session_id: None,
-        agent_label: None,
-        spawn_grant: None,
-        swarm_status: None,
-        session_id: id.to_string(),
-        working_dir: None,
-        title: None,
-        status: "idle".to_string(),
-        transcript_bytes: None,
-        saved: false,
-        updated_at_ms: None,
-        last_active_at_ms: None,
-        archived: false,
-        archived_at_ms: None,
-        save_label: None,
-    }
+    serde_json::from_value(serde_json::json!({"session_id": id, "status": "idle"})).unwrap()
 }
 
 /// Start a fake harness on one end of a socket pair. `handle` is called for

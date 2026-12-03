@@ -1774,30 +1774,14 @@ fn handle_server_event_inner(
             kind,
             revision,
             ..
-        } => {
-            if !tool_call_id.is_empty() {
-                let input = serde_json::json!({"questions": questions});
-                if let Some(tool) = app
-                    .streaming_tool_calls
-                    .iter_mut()
-                    .find(|tool| tool.id == tool_call_id)
-                {
-                    if tool.input.get("questions").is_none() {
-                        tool.input = input;
-                    }
-                } else {
-                    app.streaming_tool_calls.push(ToolCall {
-                        id: tool_call_id.clone(),
-                        name: jcode_session_types::ASK_TOOL_NAME.into(),
-                        input,
-                        intent: None,
-                        thought_signature: None,
-                    });
-                }
-            }
-            app.open_ask_picker(request_id, tool_call_id, kind, questions, revision);
-            true
-        }
+        } => super::server_event_handlers::handle_ask_request(
+            app,
+            request_id,
+            tool_call_id,
+            kind,
+            questions,
+            revision,
+        ),
         ServerEvent::AskClosed {
             request_id,
             closure,
