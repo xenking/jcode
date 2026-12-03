@@ -160,6 +160,7 @@ fn nesting_capacity_refusals_queue_a_retry_and_permission_refusals_do_not() {
     }
     for denied in [
         GrantError::NoSpawnRight,
+        GrantError::LevelClosed { level: 1 },
         GrantError::Tool("bash".into()),
         GrantError::Depth {
             requested: 2,
