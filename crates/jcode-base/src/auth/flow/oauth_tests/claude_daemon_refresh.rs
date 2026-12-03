@@ -43,6 +43,8 @@ fn serve_daemon(path: &std::path::Path, endpoint_up: bool) -> Arc<AtomicUsize> {
     let exchanges = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&exchanges);
     tokio::spawn(async move {
+        #[cfg(windows)]
+        let mut listener = listener;
         loop {
             let (stream, _) = listener.accept().await.unwrap();
             let counted = Arc::clone(&counted);

@@ -709,7 +709,9 @@ pub trait TuiState {
     /// Session picker overlay for /resume command
     fn session_picker_overlay(
         &self,
-    ) -> Option<&std::cell::RefCell<dyn picker_overlay::SessionPickerOverlay>>;
+    ) -> Option<&std::cell::RefCell<dyn picker_overlay::SessionPickerOverlay>> {
+        None
+    }
     /// Login picker overlay for /login command
     fn login_picker_overlay(&self) -> Option<&std::cell::RefCell<login_picker::LoginPicker>>;
     /// Account picker overlay for /account command
