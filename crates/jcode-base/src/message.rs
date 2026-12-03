@@ -21,11 +21,12 @@ mod notifications;
 
 pub use notifications::{
     ParsedBackgroundTaskNotification, ParsedBackgroundTaskProgressNotification,
-    ParsedBackgroundTaskStartedNotification, background_task_display_label,
-    background_task_status_notice, format_background_task_notification_markdown,
-    format_background_task_progress_markdown, format_background_task_stalled_markdown,
-    format_input_shell_result_markdown, format_model_refresh_progress_markdown,
-    input_shell_status_notice, parse_background_task_notification_markdown,
+    ParsedBackgroundTaskStartedNotification, SHELL_COMMAND_NOT_FOUND,
+    background_task_display_label, background_task_status_notice,
+    format_background_task_notification_markdown, format_background_task_progress_markdown,
+    format_background_task_stalled_markdown, format_input_shell_result_markdown,
+    format_model_refresh_progress_markdown, input_shell_status_notice,
+    parse_background_task_notification_markdown,
     parse_background_task_progress_notification_markdown,
     parse_background_task_started_notification_markdown, strip_ansi_escape_sequences,
 };
@@ -377,6 +378,7 @@ pub struct TurnReasoning<'a> {
     store_replay_context: bool,
     replay_anthropic: bool,
     trace: String,
+    trace_boundaries: Vec<usize>,
     signature: String,
     block_start: usize,
     signed_text_len: usize,
@@ -391,6 +393,7 @@ impl<'a> TurnReasoning<'a> {
             replay_anthropic: store_replay_context
                 && is_anthropic_reasoning_provider(provider_name),
             trace: String::new(),
+            trace_boundaries: Vec::new(),
             signature: String::new(),
             block_start: 0,
             signed_text_len: 0,
@@ -413,9 +416,6 @@ impl<'a> TurnReasoning<'a> {
         items: &mut provider_native::ProviderNativeItems,
         text_len: usize,
     ) {
-        if !self.replay_anthropic {
-            return;
-        }
         if !self.signature.is_empty() {
             let thinking = if self.block_start == 0 {
                 std::mem::take(&mut self.trace)
@@ -425,6 +425,8 @@ impl<'a> TurnReasoning<'a> {
             self.signed_text_len += thinking.len();
             self.signed_has_text |= !thinking.trim().is_empty();
             items.push_anthropic_thinking(text_len, thinking, std::mem::take(&mut self.signature));
+        } else if self.block_start != self.trace.len() {
+            self.trace_boundaries.push(self.trace.len());
         }
         self.block_start = self.trace.len();
     }
@@ -442,13 +444,22 @@ impl<'a> TurnReasoning<'a> {
     }
 
     pub fn append_history(&self, blocks: &mut Vec<ContentBlock>) {
-        push_reasoning_blocks(
-            blocks,
-            self.provider_name,
-            &self.trace,
-            None,
-            self.store_replay_context,
-        );
+        let mut start = 0;
+        for end in self
+            .trace_boundaries
+            .iter()
+            .copied()
+            .chain([self.trace.len()])
+        {
+            push_reasoning_blocks(
+                blocks,
+                self.provider_name,
+                &self.trace[start..end],
+                None,
+                self.store_replay_context,
+            );
+            start = end;
+        }
     }
 }
 

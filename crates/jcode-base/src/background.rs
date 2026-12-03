@@ -236,6 +236,9 @@ impl BackgroundTaskManager {
                 timeout_error
                     .map(str::to_owned)
                     .unwrap_or_else(|| match exit_code {
+                        Some(127) if status.tool_name == "bash" => {
+                            crate::message::SHELL_COMMAND_NOT_FOUND.into()
+                        }
                         Some(code) => format!("Command exited with code {}", code),
                         None => "Detached command exited without a readable exit code".to_string(),
                     }),
@@ -490,6 +493,7 @@ impl BackgroundTaskManager {
             progress: None,
             event_history: Vec::new(),
             stall_wake_seconds: None,
+            execution_timeout_ms: None,
         };
         self.save_status_file(&info.status_file, &status).await?;
         self.arm_elapsed_review(tool_name, &info.task_id);
@@ -500,6 +504,18 @@ impl BackgroundTaskManager {
             session_id,
             notify,
         );
+        Ok(())
+    }
+
+    pub async fn record_execution_timeout(&self, task_id: &str, timeout_ms: u64) -> Result<()> {
+        let _guard = self.progress_updates.lock().await;
+        let path = self.status_path_for(task_id);
+        if let Some(mut status) = self.read_status_file(&path).await
+            && status.status == BackgroundTaskStatus::Running
+        {
+            status.execution_timeout_ms = Some(timeout_ms);
+            self.save_status_file(&path, &status).await?;
+        }
         Ok(())
     }
 
@@ -581,6 +597,7 @@ impl BackgroundTaskManager {
             progress: None,
             event_history: Vec::new(),
             stall_wake_seconds: None,
+            execution_timeout_ms: None,
         };
         let output_path_clone = output_path.clone();
         let status_path_clone = status_path.clone();
@@ -657,6 +674,7 @@ impl BackgroundTaskManager {
                 progress: prior_progress,
                 event_history: prior_event_history,
                 stall_wake_seconds: None,
+                execution_timeout_ms: None,
             };
             push_task_event(
                 &mut final_status,
@@ -795,6 +813,7 @@ impl BackgroundTaskManager {
             progress: None,
             event_history: Vec::new(),
             stall_wake_seconds: None,
+            execution_timeout_ms: None,
         };
         let output_path_clone = output_path.clone();
         let status_path_clone = status_path.clone();
@@ -883,6 +902,7 @@ impl BackgroundTaskManager {
                 progress: prior_progress,
                 event_history: prior_event_history,
                 stall_wake_seconds: None,
+                execution_timeout_ms: None,
             };
             push_task_event(
                 &mut final_status,
@@ -1213,6 +1233,7 @@ impl BackgroundTaskManager {
                 progress: None,
                 event_history: Vec::new(),
                 stall_wake_seconds: None,
+                execution_timeout_ms: None,
             };
             let event_status = final_status.status.clone();
             let event_exit_code = final_status.exit_code;
@@ -1348,6 +1369,7 @@ impl BackgroundTaskManager {
                     .map(|status| status.event_history)
                     .unwrap_or_default(),
                 stall_wake_seconds: None,
+                execution_timeout_ms: None,
             };
             push_task_event(
                 &mut final_status,

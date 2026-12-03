@@ -1431,14 +1431,15 @@ impl BashTool {
         let manager = self.manager();
         let info = manager.reserve_task_info();
         let supervised = BASH_SUPERVISED.try_with(|_| ()).is_ok();
+        let execution_timeout = supervised
+            .then(|| background_timeout_ms(params.timeout))
+            .flatten();
         let mut child = launch_detached_bash(
             params,
             ctx,
             &info,
             crate::session_env::session_env(&ctx.session_id),
-            supervised
-                .then(|| background_timeout_ms(params.timeout))
-                .flatten(),
+            execution_timeout,
         )?;
         let pid = child.id();
         let mut guard = ProcessGroupKillGuard::new(Some(pid));
@@ -1521,6 +1522,7 @@ impl BashTool {
             )
             .await?;
         guard.disarm();
+        record_execution_timeout(manager, &info.task_id, execution_timeout).await;
         let cancellation = shutdown
             .cloned()
             .filter(|_| !reload)
@@ -1558,6 +1560,7 @@ impl BashTool {
         let wake = params.wake;
         let notify = params.notify || wake;
         let manager = self.manager();
+        let timeout_ms = background_timeout_ms(params.timeout);
         #[cfg(unix)]
         let info = {
             let session_environment = crate::session_env::session_env(&ctx.session_id);
@@ -1565,13 +1568,8 @@ impl BashTool {
             tests::wait_for_session_env_launch_gate(&ctx.session_id).await;
             let info = manager.reserve_task_info();
             let started_at = Utc::now().to_rfc3339();
-            let child = launch_detached_bash(
-                &params,
-                &ctx,
-                &info,
-                session_environment,
-                background_timeout_ms(params.timeout),
-            )?;
+            let child =
+                launch_detached_bash(&params, &ctx, &info, session_environment, timeout_ms)?;
             let pid = child.id();
             let mut guard = ProcessGroupKillGuard::new(Some(pid));
             manager
@@ -1604,7 +1602,6 @@ impl BashTool {
             // Capture before handing work to the manager. Its closure can start
             // after a caller has already replaced or cleared these overrides.
             let session_environment = crate::session_env::session_env(&ctx.session_id);
-            let timeout_ms = background_timeout_ms(params.timeout);
             let timeout_duration = timeout_ms.map(Duration::from_millis);
 
             self.manager()
@@ -1729,7 +1726,11 @@ impl BashTool {
                         } else {
                             Ok(TaskResult::failed(
                                 exit_code,
-                                format!("Command exited with code {}", exit_code.unwrap_or(-1)),
+                                if exit_code == Some(127) {
+                                    crate::message::SHELL_COMMAND_NOT_FOUND.to_owned()
+                                } else {
+                                    format!("Command exited with code {}", exit_code.unwrap_or(-1))
+                                },
                             ))
                         }
                     },
@@ -1737,6 +1738,7 @@ impl BashTool {
                 .await
         };
 
+        record_execution_timeout(manager, &info.task_id, timeout_ms).await;
         let notify_msg = if wake {
             "The agent will be woken when the task completes."
         } else if notify {
@@ -1756,6 +1758,11 @@ impl BashTool {
             None => String::new(),
         };
 
+        let wait_guidance = if timeout_ms.is_some() {
+            BACKGROUND_WAIT_GUIDANCE
+        } else {
+            "No execution timeout is set. Leave continuing jobs in the background. If you need a result now, use a bounded `bg wait` and report what is still running when it returns."
+        };
         let output = format!(
             "Command started in background as requested.\n\n\
              Task ID: {}\n\
@@ -1763,7 +1770,7 @@ impl BashTool {
              Output file: {}\n\
              Status file: {}\n\n\
              {}\n{}\n\
-             {BACKGROUND_WAIT_GUIDANCE}",
+             {wait_guidance}",
             info.task_id,
             display_name,
             info.output_file.display(),
@@ -1781,6 +1788,20 @@ impl BashTool {
                 "output_file": info.output_file.to_string_lossy(),
                 "status_file": info.status_file.to_string_lossy(),
             })))
+    }
+}
+
+async fn record_execution_timeout(
+    manager: &crate::background::BackgroundTaskManager,
+    task_id: &str,
+    timeout_ms: Option<u64>,
+) {
+    if let Some(timeout_ms) = timeout_ms
+        && let Err(error) = manager.record_execution_timeout(task_id, timeout_ms).await
+    {
+        crate::logging::warn(&format!(
+            "Could not record execution timeout for {task_id}: {error}"
+        ));
     }
 }
 

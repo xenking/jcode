@@ -491,7 +491,7 @@ fn cloud_environment_hydrates_commands_without_transcript_values() {
 async fn background_handoff_names_reason_task_and_productive_wait_without_bg_tutorial() {
     let result = BashTool::new()
         .execute(
-            json!({"command": "printf done", "run_in_background": true, "wake": true}),
+            json!({"command": "printf done", "run_in_background": true, "wake": true, "timeout": 5000}),
             make_ctx(None),
         )
         .await
@@ -515,6 +515,35 @@ async fn background_handoff_names_reason_task_and_productive_wait_without_bg_tut
     crate::background::global()
         .wait(id, Duration::from_secs(5), false)
         .await;
+}
+
+#[tokio::test]
+async fn background_bash_exit_127_reports_command_not_found() {
+    let root = tempfile::tempdir().unwrap();
+    let manager = std::sync::Arc::new(crate::background::BackgroundTaskManager::with_output_dir(
+        root.path().to_path_buf(),
+    ));
+    let tool = BashTool {
+        manager: Some(manager.clone()),
+    };
+    let launched = tool
+        .execute(
+            json!({
+                "command": "missing_jcode_test_command_810c9a", "run_in_background": true,
+                "notify": false
+            }),
+            make_ctx(None),
+        )
+        .await
+        .unwrap();
+    let metadata = launched.metadata.unwrap();
+    let task = metadata["task_id"].as_str().unwrap();
+    let result = manager
+        .wait(task, Duration::from_secs(5), false)
+        .await
+        .unwrap();
+    assert_eq!(result.task.exit_code, Some(127));
+    assert!(result.task.error.unwrap().contains("Command not found"));
 }
 
 fn make_agent_ctx(signal: jcode_agent_runtime::InterruptSignal) -> ToolContext {

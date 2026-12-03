@@ -131,7 +131,9 @@ fn format_reasoning_markup(text: &str) -> String {
     for line in text.split('\n') {
         out.push_str(&jcode_render_core::reasoning_line_markup(line));
     }
-    // Blank line terminates the reasoning block.
+    out.push_str(&jcode_render_core::reasoning_line_markup(
+        jcode_render_core::REASONING_PART_BOUNDARY,
+    ));
     out.push('\n');
     out
 }

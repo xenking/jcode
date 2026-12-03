@@ -902,6 +902,23 @@ fn push_reasoning_blocks_always_captures_history() {
 }
 
 #[test]
+fn reasoning_history_keeps_completed_parts_separate() {
+    let mut trace = TurnReasoning::new("Any provider", false);
+    let mut native = provider_native::ProviderNativeItems::default();
+    trace.push_text("```js\n");
+    trace.push_text("const x = 1;");
+    trace.finish_block(&mut native, 0);
+    trace.finish_block(&mut native, 0);
+    trace.push_text("Следующая мысль.");
+    let mut stored = Vec::new();
+    trace.append_history(&mut stored);
+    assert!(
+        matches!(stored.as_slice(), [ContentBlock::ReasoningTrace { text: first }, ContentBlock::ReasoningTrace { text: second }]
+        if first == "```js\nconst x = 1;" && second == "Следующая мысль.")
+    );
+}
+
+#[test]
 fn push_reasoning_blocks_anthropic_signed_replay() {
     let mut blocks = Vec::new();
     push_reasoning_blocks(

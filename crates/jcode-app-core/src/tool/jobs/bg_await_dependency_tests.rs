@@ -59,6 +59,7 @@ fn write_completed_task(task_id: &str, session: &str) {
         progress: None,
         event_history: Vec::new(),
         stall_wake_seconds: None,
+        execution_timeout_ms: None,
     };
     std::fs::write(&path, serde_json::to_vec(&status).unwrap()).unwrap();
 }

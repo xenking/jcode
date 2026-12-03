@@ -1220,6 +1220,13 @@ impl Tool for BgTool {
                             background::BackgroundTaskWaitReason::Stalled => {
                                 "Background task stall watchdog fired: no output or progress for its stall window. The task is still running; inspect it and decide whether to keep waiting or cancel.\n\n".to_string()
                             }
+                            background::BackgroundTaskWaitReason::Timeout
+                                if task.tool_name == "bash" && task.execution_timeout_ms.is_none() =>
+                            {
+                                format!(
+                                    "Wait ended after {capped_wait}s. The Bash task is still running with no execution timeout. Report that status and continue without waiting for it to exit.\n\n"
+                                )
+                            }
                             background::BackgroundTaskWaitReason::Timeout => format!(
                                 "No terminal event before max wait of {}s. Check again with `bg action=\"wait\" task_id=\"{}\"` or inspect status/output.\n\n",
                                 capped_wait, task_id
@@ -1381,6 +1388,34 @@ mod tests {
         let rows = filtered_tasks(&manager, &ctx, &input, true).await;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].task_id, "task00");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn background_wait_reports_an_unbounded_bash_task_without_canceling() -> Result<()> {
+        let sid = "bg_wait_unbounded_bash";
+        let manager = background::global();
+        let task = manager.spawn("bash", sid, |_| std::future::pending()).await;
+        let result = BgTool::new()
+            .execute(
+                json!({
+                    "action": "wait", "intent": "check unbounded task", "task_id": task.task_id,
+                    "max_wait_seconds": 1,
+                }),
+                test_ctx(sid),
+            )
+            .await;
+        let status = manager.status(&task.task_id).await;
+        manager.cancel(&task.task_id).await?;
+        let result = result?;
+        assert_eq!(status.unwrap().status, BackgroundTaskStatus::Running);
+        assert_eq!(result.metadata.unwrap()["wait_reason"], "timeout");
+        assert!(
+            result
+                .output
+                .contains("still running with no execution timeout")
+        );
+        assert!(result.output.contains("continue without waiting"));
         Ok(())
     }
 

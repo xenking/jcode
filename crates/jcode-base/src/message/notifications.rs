@@ -250,6 +250,9 @@ fn background_task_failure_summary(preview: &str) -> Option<String> {
     fallback
 }
 
+pub const SHELL_COMMAND_NOT_FOUND: &str =
+    "Command not found (shell exit 127). Check the command and PATH before retrying.";
+
 pub fn format_background_task_notification_markdown(task: &BackgroundTaskCompleted) -> String {
     let exit_code = task
         .exit_code
@@ -276,13 +279,16 @@ pub fn format_background_task_notification_markdown(task: &BackgroundTaskComplet
         }
     }
 
-    if matches!(task.status, BackgroundTaskStatus::Failed)
-        && let Some(summary) = background_task_failure_summary(&task.output_preview)
-    {
-        message.push_str(&format!(
-            "\n\n_Failure:_ {}",
-            sanitize_fenced_block(&summary)
-        ));
+    if matches!(task.status, BackgroundTaskStatus::Failed) {
+        if task.tool_name == "bash" && task.exit_code == Some(127) {
+            message.push_str("\n\n_Failure:_ ");
+            message.push_str(SHELL_COMMAND_NOT_FOUND);
+        } else if let Some(summary) = background_task_failure_summary(&task.output_preview) {
+            message.push_str(&format!(
+                "\n\n_Failure:_ {}",
+                sanitize_fenced_block(&summary)
+            ));
+        }
     }
 
     if let Some(preview) = normalize_background_task_preview(&task.output_preview) {

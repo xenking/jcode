@@ -849,6 +849,7 @@ fn running_status_fixture(task_id: &str, session_id: &str) -> TaskStatusFile {
         progress: None,
         event_history: Vec::new(),
         stall_wake_seconds: None,
+        execution_timeout_ms: None,
     }
 }
 

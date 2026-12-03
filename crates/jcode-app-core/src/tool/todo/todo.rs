@@ -175,6 +175,11 @@ async fn prepare_background_dependencies(
             bail!("waiting_on background task does not belong to this session: {id}");
         }
         if active && task.status == crate::bus::BackgroundTaskStatus::Running {
+            if is_new && task.tool_name == "bash" && task.execution_timeout_ms.is_none() {
+                bail!(
+                    "Cannot park on background task {id}: its Bash command has no execution timeout. Leave it running and report its status, or use `bg` with `action=\"wait\"` and a bounded `max_wait_seconds`."
+                );
+            }
             running.push(id);
         }
     }

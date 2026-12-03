@@ -39,6 +39,7 @@ fn reconcile_keeps_running_request_not_yet_registered_in_live_task_map() {
             progress: None,
             event_history: Vec::new(),
             stall_wake_seconds: None,
+            execution_timeout_ms: None,
         },
     )
     .expect("write running status file");
