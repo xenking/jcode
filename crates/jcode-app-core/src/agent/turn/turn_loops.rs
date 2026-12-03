@@ -1446,6 +1446,13 @@ impl Agent {
             let mut ambient_cycle_ended = false;
             let mut parallel_reads = super::parallel_reads::ParallelReads::default();
             for (tool_index, tc) in tool_calls.iter().cloned().enumerate() {
+                if matches!(
+                    _turn_cancel_guard.stop_intent(),
+                    StopIntent::FinishNow { .. }
+                ) {
+                    self.refuse_finish_tools(&tool_calls[tool_index..])?;
+                    break;
+                }
                 let message_id = assistant_message_id
                     .clone()
                     .unwrap_or_else(|| self.session.id().to_owned());

@@ -9,6 +9,7 @@ enum Reaction {
     Ignore,
     Abort,
     LoseClosingRequestOnce,
+    SecondCallQueued,
 }
 
 #[derive(Clone)]
@@ -52,21 +53,28 @@ impl Provider for FinishFixture {
             })])));
         }
         let events = if sequence == 0 || matches!(self.reaction, Reaction::Ignore) {
-            let id = format!("finish-fixture-{sequence}");
-            vec![
-                StreamEvent::ToolUseStart {
-                    id: id.clone(),
-                    name: "finish-fixture".into(),
-                },
-                StreamEvent::ToolInputDeltaFor {
-                    id: id.clone(),
-                    delta: "{\"fixture\":true}".into(),
-                },
-                StreamEvent::ToolUseEndFor { id },
-                StreamEvent::MessageEnd {
-                    stop_reason: Some("tool_use".into()),
-                },
-            ]
+            let mut ids = vec![format!("finish-fixture-{sequence}")];
+            if matches!(self.reaction, Reaction::SecondCallQueued) {
+                ids.push(format!("finish-fixture-{sequence}-queued"));
+            }
+            let mut events = Vec::new();
+            for id in ids {
+                events.extend([
+                    StreamEvent::ToolUseStart {
+                        id: id.clone(),
+                        name: "finish-fixture".into(),
+                    },
+                    StreamEvent::ToolInputDeltaFor {
+                        id: id.clone(),
+                        delta: "{\"fixture\":true}".into(),
+                    },
+                    StreamEvent::ToolUseEndFor { id },
+                ]);
+            }
+            events.push(StreamEvent::MessageEnd {
+                stop_reason: Some("tool_use".into()),
+            });
+            events
         } else {
             vec![
                 StreamEvent::TextDelta("Completed the fixture. Nothing left.".into()),
@@ -301,4 +309,21 @@ async fn finish_now_still_summarizes_after_the_closing_request_is_lost() {
         .flat_map(|m| m.content.iter())
         .any(|block| matches!(block, ContentBlock::Text { text, .. } if text.contains("Completed the fixture")));
     assert!(summary, "the turn ended without the requested summary");
+}
+
+#[tokio::test]
+async fn finish_now_refuses_calls_queued_behind_the_running_tool() {
+    let (calls, history) = run(Dialect::Responses, Reaction::SecondCallQueued).await;
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        results(&history),
+        vec![
+            ("finish-fixture-0", "original tool completed", false),
+            (
+                "finish-fixture-0-queued",
+                "Tool not run: the turn is finishing. Summarize the completed work and what remains.",
+                true
+            ),
+        ]
+    );
 }

@@ -100,6 +100,24 @@ impl Agent {
                 self.persist_session_best_effort("streamed tool output");
                 break; // Skip remaining tools
             }
+            if matches!(
+                turn_cancel_guard.stop_intent(),
+                crate::turn_cancel_registry::StopIntent::FinishNow { .. }
+            ) {
+                let unstarted = &tool_calls[tool_index..];
+                self.refuse_finish_tools(unstarted)?;
+                for call in unstarted {
+                    let _ = event_tx.send(ServerEvent::ToolDone {
+                        id: call.id.clone(),
+                        name: call.name.clone(),
+                        output: super::turn_loop_policy::FINISH_TOOL_REFUSAL.into(),
+                        error: Some(super::turn_loop_policy::FINISH_TOOL_REFUSAL.into()),
+                        codemode: None,
+                        ask: None,
+                    });
+                }
+                break;
+            }
             let tc = &tool_calls[tool_index];
 
             let message_id = assistant_message_id
