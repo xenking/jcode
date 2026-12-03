@@ -277,6 +277,7 @@ struct AccountFailoverProvider {
     calls: Arc<AtomicUsize>,
     account: Arc<std::sync::Mutex<String>>,
     sizes: Arc<std::sync::Mutex<Vec<usize>>>,
+    warm_usage: Option<u64>,
 }
 
 #[async_trait]
@@ -299,7 +300,11 @@ impl Provider for AccountFailoverProvider {
         let (read, write) = if call == 0 { (33_000, 96) } else { (0, 39_721) };
         Ok(Box::pin(futures::stream::iter(vec![
             Ok(StreamEvent::TokenUsage {
-                input_tokens: Some(483),
+                input_tokens: Some(if call == 0 {
+                    self.warm_usage.map_or(483, |tokens| tokens - read - write)
+                } else {
+                    483
+                }),
                 output_tokens: Some(5),
                 cache_read_input_tokens: Some(read),
                 cache_creation_input_tokens: Some(write),
@@ -317,6 +322,10 @@ impl Provider for AccountFailoverProvider {
 
     fn model(&self) -> String {
         "claude-opus-5-5".into()
+    }
+
+    fn supports_compaction(&self) -> bool {
+        self.warm_usage.is_some()
     }
 
     fn active_resolved_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
@@ -338,6 +347,7 @@ async fn run_account_turns(switch_account: bool) -> Vec<ServerEvent> {
         calls: Arc::new(AtomicUsize::new(0)),
         account: account.clone(),
         sizes: Arc::default(),
+        warm_usage: None,
     });
     let registry = Registry::new(provider.clone()).await;
     let mut agent = Agent::new(provider, registry);
@@ -371,6 +381,15 @@ async fn run_account_turns(switch_account: bool) -> Vec<ServerEvent> {
 
 #[tokio::test]
 async fn cold_route_switch_compacts_when_only_the_oauth_account_changes() {
+    check_cold_account_switch(None).await;
+}
+
+#[tokio::test]
+async fn cold_route_switch_recovers_when_previous_usage_undercounts_replay() {
+    check_cold_account_switch(Some(137_804)).await;
+}
+
+async fn check_cold_account_switch(previous_usage: Option<u64>) {
     let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let account = Arc::new(std::sync::Mutex::new("claude-fox".to_string()));
     let sizes = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -378,6 +397,7 @@ async fn cold_route_switch_compacts_when_only_the_oauth_account_changes() {
         calls: Arc::new(AtomicUsize::new(0)),
         account: account.clone(),
         sizes: sizes.clone(),
+        warm_usage: previous_usage,
     });
     let mut agent = Agent::new(provider, Registry::empty());
     for i in 0..24 {
@@ -412,6 +432,53 @@ async fn cold_route_switch_compacts_when_only_the_oauth_account_changes() {
     assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|event| matches!(event,
         ServerEvent::Compaction { divider: Some(copy), .. } if copy.contains("cache is not shared across accounts")
     )));
+}
+
+#[tokio::test]
+async fn cold_route_switch_sends_a_protected_turn_that_fits_the_model() {
+    check_cold_route_protected_turn(None).await;
+}
+
+#[tokio::test]
+async fn cold_route_switch_explains_when_a_protected_turn_cannot_fit() {
+    check_cold_route_protected_turn(Some(160_000)).await;
+}
+
+async fn check_cold_route_protected_turn(cap: Option<usize>) {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let sizes = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let provider = Arc::new(AccountFailoverProvider {
+        calls: Arc::new(AtomicUsize::new(0)),
+        account: Arc::new(std::sync::Mutex::new("claude-otter".into())),
+        sizes: sizes.clone(),
+        warm_usage: None,
+    });
+    let mut agent = Agent::new(provider, Registry::empty());
+    agent.set_context_cap(cap).await.unwrap();
+    let mut previous = agent.request_cache_domain();
+    previous.account = Some("claude-fox".into());
+    agent
+        .session
+        .set_last_provider_cache_domain_for_tests(Some(previous));
+    let prompt =
+        crate::test_tokens::text_of_tokens(crate::message::TokenFamily::Anthropic, 175_000);
+    agent.add_message(Role::User, Message::user(&prompt).content.to_vec());
+    let (tx, _) = mpsc::unbounded_channel();
+    let result = agent.run_turn_streaming_mpsc(tx).await;
+    let sizes = sizes.lock().unwrap();
+    if let Some(cap) = cap {
+        let error = result.unwrap_err().to_string();
+        assert!(sizes.is_empty(), "{sizes:?}");
+        assert!(error.contains(&format!("budget {cap}")), "{error}");
+        assert!(error.contains("Shorten the latest message"), "{error}");
+        return;
+    }
+    result.unwrap();
+    assert_eq!(sizes.len(), 1, "{sizes:?}");
+    assert!(
+        sizes[0] > 150_000,
+        "the latest message must not be trimmed: {sizes:?}"
+    );
 }
 
 #[tokio::test]

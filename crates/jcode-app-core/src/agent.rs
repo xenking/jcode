@@ -1263,8 +1263,15 @@ impl Agent {
                 let ttl = self.cache_expiry_ttl_secs(&manager);
                 let switched_route_budget = if let Some(reason) = route_switch {
                     Some(
-                        self.compact_before_route_switch(&mut manager, &model, reason, event_tx)
-                            .await?,
+                        self.compact_before_route_switch(
+                            &mut manager,
+                            &model,
+                            reason,
+                            supports_archive,
+                            accepts_native,
+                            event_tx,
+                        )
+                        .await?,
                     )
                 } else {
                     None
@@ -1417,26 +1424,15 @@ impl Agent {
                     }
                 }
                 Self::log_provider_message_count("compaction", &messages);
-                let messages = Self::bounded_outbound_images(messages);
+                let mut messages = Self::bounded_outbound_images(messages);
                 if let Some(budget) = switched_route_budget {
-                    let target = budget.limit;
-                    let family = manager.token_family();
-                    let tokens = messages
-                        .iter()
-                        .map(|message| crate::compaction::message_token_estimate(family, message))
-                        .sum();
-                    let projected = crate::compaction::estimate_compaction_tokens(
-                        family,
-                        None,
-                        tokens,
-                        manager.token_budget(),
-                    );
-                    anyhow::ensure!(
-                        projected < target,
-                        "The projected request to {model} still needs ~{}K tokens (target <{}K); refusing to send it",
-                        projected / 1000,
-                        target / 1000,
-                    );
+                    Self::fit_cold_route_request(
+                        &manager,
+                        &mut messages,
+                        budget.limit,
+                        &model,
+                        event_tx,
+                    )?;
                 }
                 return Ok((messages, event));
             }

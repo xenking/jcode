@@ -1,5 +1,6 @@
 use super::*;
 
+use crate::compaction::{CompactionManager, message_token_estimate};
 use crate::kv_cache_monitor::{MissReason, RequestCacheDomain};
 
 /// The outcome of the compaction routing runs before a forced account move.
@@ -13,6 +14,7 @@ pub(crate) enum PreMoveCompaction {
     Skipped(String),
 }
 
+// Replaying a cold cache costs more. This is a target, not a model limit.
 const SWITCHED_ROUTE_COLD_LIMIT: usize = 150_000;
 
 fn cold_route_limit(manager: &crate::compaction::CompactionManager) -> usize {
@@ -20,6 +22,19 @@ fn cold_route_limit(manager: &crate::compaction::CompactionManager) -> usize {
         manager
             .resolved_compaction_threshold_tokens()
             .unwrap_or(usize::MAX),
+    )
+}
+
+fn projected_route_tokens(manager: &CompactionManager, messages: &[Message]) -> usize {
+    let family = manager.token_family();
+    crate::compaction::estimate_compaction_tokens(
+        family,
+        None,
+        messages
+            .iter()
+            .map(|message| message_token_estimate(family, message))
+            .sum(),
+        manager.token_budget(),
     )
 }
 
@@ -140,11 +155,23 @@ impl Agent {
         manager: &mut crate::compaction::CompactionManager,
         model: &str,
         reason: MissReason,
+        supports_archive: bool,
+        accepts_native: bool,
         event_tx: Option<&crate::stream_batching::BatchingSender>,
     ) -> Result<SwitchedRouteBudget> {
         let target = cold_route_limit(manager);
-        let messages = self.session.provider_messages();
-        let before = manager.effective_token_count_with(messages);
+        // A usage sample describes the old request. The cold route sends a
+        // fresh replay, including the archive and retained checkpoint messages.
+        let project = |agent: &Self, manager: &CompactionManager| {
+            let replay = manager.inspect_provider_messages(
+                &agent.session,
+                agent.session.provider_messages(),
+                supports_archive,
+                accepts_native,
+            );
+            projected_route_tokens(manager, &Self::bounded_outbound_images(replay.messages))
+        };
+        let before = project(self, manager);
         if before < target {
             return Ok(SwitchedRouteBudget {
                 limit: target,
@@ -160,35 +187,127 @@ impl Agent {
 
         // Reuse any completed fold first, even if it had been waiting for the
         // next turn to apply. Don't start a remote summarizer on the cold route.
-        manager.check_and_apply_compaction_with(messages);
-        if manager.effective_token_count_with(messages) >= target {
-            manager.start_route_switch_compaction(messages, self.provider.clone(), target);
-            self.wait_for_request_compaction(manager).await?;
+        let mut after = before;
+        if manager.is_compacting() {
+            manager.check_and_apply_compaction_with(self.session.provider_messages());
+            if !manager.is_compacting() {
+                after = project(self, manager);
+            }
         }
-        let messages = self.session.provider_messages();
-        if manager.effective_token_count_with(messages) >= target {
+        if after >= target {
+            manager.start_route_switch_compaction(
+                self.session.provider_messages(),
+                self.provider.clone(),
+                target,
+            );
+            if manager.is_compacting() {
+                if let Err(error) = self.wait_for_request_compaction(manager).await {
+                    if self.is_graceful_shutdown() {
+                        return Err(error);
+                    }
+                    logging::warn(&format!("Route-switch compaction did not finish: {error}"));
+                }
+                after = project(self, manager);
+            }
+        }
+        if after >= target {
             if let Some(error) = manager.take_compaction_error() {
                 logging::warn(&format!("Route-switch snapcompact failed: {error}"));
             }
-            manager
-                .hard_compact_for_route_switch(messages, target)
-                .map_err(|error| {
-                    anyhow::anyhow!(
-                        "Cannot fit the cold request to {model}; refusing to send it: {error}"
-                    )
-                })?;
+            match manager.hard_compact_for_route_switch(self.session.provider_messages(), target) {
+                Ok(_) => after = project(self, manager),
+                Err(error) => logging::info(&format!(
+                    "Route-switch hard compaction unavailable: {error}"
+                )),
+            }
         }
-        let after = manager.effective_token_count_with(messages);
-        anyhow::ensure!(
-            after < target,
-            "Cold request to {model} is still ~{}K tokens (target <{}K); refusing to send it",
-            after / 1000,
-            target / 1000,
-        );
         Ok(SwitchedRouteBudget {
             limit: target,
-            reduction: Some((before as u64, after as u64)),
+            reduction: (after < before).then_some((before as u64, after as u64)),
         })
+    }
+
+    pub(super) fn fit_cold_route_request(
+        manager: &CompactionManager,
+        messages: &mut Vec<Message>,
+        target: usize,
+        model: &str,
+        event_tx: Option<&crate::stream_batching::BatchingSender>,
+    ) -> Result<()> {
+        let before = projected_route_tokens(manager, messages);
+        if before < target {
+            return Ok(());
+        }
+
+        // Preserve the current input and its attachments, even if the request
+        // is the continuation of a tool round. These edits are request-only.
+        let latest_user = messages.iter().rposition(|message| {
+            message.role == Role::User
+                && !message.is_internal_system_reminder()
+                && !message
+                    .content
+                    .iter()
+                    .any(|block| matches!(block, ContentBlock::ToolResult { .. }))
+        });
+        let protected = latest_user.unwrap_or_else(|| messages.len().saturating_sub(1));
+        let trim = |messages: &mut [Message]| {
+            crate::compaction::emergency_truncate_large_payloads(
+                messages,
+                crate::compaction::EMERGENCY_TOOL_RESULT_MAX_CHARS,
+                crate::compaction::EMERGENCY_IMAGE_MAX_CHARS,
+            );
+        };
+        trim(&mut messages[..protected]);
+        let mut after = projected_route_tokens(manager, messages);
+        if after >= target
+            && let Some((_, tail)) = messages[protected..].split_first_mut()
+        {
+            trim(tail);
+            after = projected_route_tokens(manager, messages);
+        }
+        if after >= target {
+            let family = manager.token_family();
+            let mut cutoff = 0;
+            for message in &messages[..protected] {
+                if after < target {
+                    break;
+                }
+                after = after.saturating_sub(message_token_estimate(family, message));
+                cutoff += 1;
+            }
+            let safe = crate::compaction::safe_compaction_cutoff(messages, cutoff);
+            // A tool result can pull the cutoff back. When that fails to free
+            // enough room, try skipping the full earlier tool round instead.
+            let cutoff = if safe < cutoff {
+                crate::compaction::safe_compaction_cutoff(messages, protected).max(safe)
+            } else {
+                safe
+            };
+            messages.drain(..cutoff);
+            after = projected_route_tokens(manager, messages);
+        }
+
+        let budget = manager.token_budget();
+        let fixed = projected_route_tokens(manager, &[]);
+        anyhow::ensure!(
+            after < budget,
+            "{model} cannot fit the remaining request (~{after} tokens; budget {budget}). The retained conversation accounts for ~{} tokens, plus ~{fixed} estimated for the system prompt and tools. Shorten the latest message or switch to a model with a larger context window, then resend.",
+            after.saturating_sub(fixed),
+        );
+        let detail = if after < before {
+            format!(
+                "Reduced the request to {model} from ~{before} to ~{after} tokens. The full transcript is still saved."
+            )
+        } else {
+            format!(
+                "Sending the protected turn to {model} (~{after} tokens). It exceeds the cold-cache target but fits the model budget."
+            )
+        };
+        logging::info(&detail);
+        if let Some(tx) = event_tx {
+            let _ = tx.send(ServerEvent::StatusDetail { detail });
+        }
+        Ok(())
     }
 
     pub(super) fn warn_missing_native_compaction_summary(
