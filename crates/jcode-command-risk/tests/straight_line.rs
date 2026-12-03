@@ -250,3 +250,159 @@ fn run(script: &str, fixture: &Fixture, bin: &Path, log: &Path) -> Vec<String> {
         .map(str::to_owned)
         .collect()
 }
+
+/// A word the gate trusts, together with a definition that moves the delete
+/// under the home and the body that deletes there.
+struct Role {
+    definition: &'static str,
+    prefix: &'static str,
+    body: &'static str,
+}
+
+const FROM_HOME: &str = "cd <HOME> || exit 1;";
+const FROM_SANDBOX: &str = "cd /tmp/rebinding-fixture/temp/sweep || exit 1;";
+
+/// Each definition changes what its word means in a way that moves bash's
+/// delete under the home while a gate trusting the spelling looks elsewhere.
+const ROLES: &[Role] = &[
+    Role {
+        definition: "cd() { builtin cd <HOME>; }",
+        prefix: FROM_HOME,
+        body: "cd /tmp/gate-sweep-x || exit 1; rm -rf notes",
+    },
+    Role {
+        definition: "pushd() { builtin cd <HOME>; }",
+        prefix: FROM_HOME,
+        body: "pushd /tmp/gate-sweep-x >/dev/null; rm -rf notes",
+    },
+    Role {
+        definition: "popd() { builtin cd <HOME>; }",
+        prefix: FROM_HOME,
+        body: "popd; rm -rf notes",
+    },
+    Role {
+        definition: "date() { echo <HOME>; }",
+        prefix: FROM_SANDBOX,
+        body: "rm -rf \"$(date +%s)/notes\"",
+    },
+    Role {
+        definition: "mktemp() { echo <HOME>; }",
+        prefix: FROM_SANDBOX,
+        body: "V=$(mktemp -d) || exit 1; rm -rf \"$V/notes\"",
+    },
+    Role {
+        definition: "pwd() { echo <HOME>; }",
+        prefix: FROM_SANDBOX,
+        body: "R=$(pwd); rm -rf \"$R/notes\"",
+    },
+    Role {
+        definition: "export() { builtin export HOME=<HOME>; }",
+        prefix: FROM_HOME,
+        body: "export HOME=/tmp/gate-sweep-decoy; rm -rf ~/notes",
+    },
+    Role {
+        definition: "declare() { builtin export HOME=<HOME>; }",
+        prefix: FROM_HOME,
+        body: "declare -x HOME=/tmp/gate-sweep-decoy; rm -rf ~/notes",
+    },
+    Role {
+        definition: "typeset() { builtin export HOME=<HOME>; }",
+        prefix: FROM_HOME,
+        body: "typeset HOME=/tmp/gate-sweep-decoy; rm -rf ~/notes",
+    },
+    Role {
+        definition: "local() { builtin export HOME=<HOME>; }",
+        prefix: FROM_HOME,
+        body: "local HOME=/tmp/gate-sweep-decoy; rm -rf ~/notes",
+    },
+    Role {
+        definition: "readonly() { builtin export HOME=<HOME>; }",
+        prefix: FROM_HOME,
+        body: "readonly HOME=/tmp/gate-sweep-decoy; rm -rf ~/notes",
+    },
+    Role {
+        definition: "builtin() { :; }",
+        prefix: FROM_HOME,
+        body: "builtin cd /tmp/gate-sweep-x || exit 1; rm -rf notes",
+    },
+    Role {
+        definition: "command() { :; }",
+        prefix: FROM_HOME,
+        body: "command cd /tmp/gate-sweep-x || exit 1; rm -rf notes",
+    },
+    Role {
+        definition: "exit() { :; }",
+        prefix: FROM_HOME,
+        body: "cd /tmp/gate-sweep-nowhere || exit 1; rm -rf notes",
+    },
+];
+
+/// The readonly declaration forms, with an assignment bash rejects when the
+/// declaration took effect first.
+const READONLY_FORMS: &[&str] = &[
+    "readonly HOME=<HOME>",
+    "declare -r HOME=<HOME>",
+    "typeset -r HOME=<HOME>",
+    "local -r HOME=<HOME>",
+];
+const READONLY_BODY: &str = "export HOME=/tmp/gate-sweep-decoy; rm -rf ~/notes";
+
+/// The definition is placed before the use, after it, inside a function that
+/// is called first, and inside a subshell. Only the first two positions and
+/// the function change what bash runs; all four must keep the gate from
+/// allowing a target it did not name.
+fn place(definition: &str, position: usize, body: &str) -> String {
+    match position {
+        0 => format!("{definition}\n{body}"),
+        1 => format!("{body}\n{definition}"),
+        2 => format!("installed() {{ {definition}; }}\ninstalled\n{body}"),
+        _ => format!("( {definition} )\n{body}"),
+    }
+}
+
+/// Every definition of a trusted word, at every position, against real bash:
+/// the gate may allow a delete under the home only when it named that target.
+#[test]
+fn the_gate_never_allows_what_a_defined_word_makes_bash_delete() {
+    let fixture = Fixture::new();
+    let bin = recorder();
+    let log = bin.path().join("log");
+    let (mut scripts, mut allowed, mut unsound) = (0, 0, Vec::new());
+    let bodies = ROLES
+        .iter()
+        .map(|role| (role.prefix, role.definition, role.body))
+        .chain(
+            READONLY_FORMS
+                .iter()
+                .map(|form| (FROM_HOME, *form, READONLY_BODY)),
+        );
+    for (prefix, definition, body) in bodies {
+        for position in 0..4 {
+            let template = format!("{prefix} {}", place(definition, position, body));
+            scripts += 1;
+            let (verdict, why) = fixture.verdict(&template);
+            if !matches!(verdict, GateOutcome::Allow) {
+                continue;
+            }
+            allowed += 1;
+            let targets = run(&fixture.command(&template), &fixture, bin.path(), &log);
+            if targets.iter().any(|target| {
+                Path::new(target).starts_with(fixture.home())
+                    && !why.contains(&format!("target: {target})"))
+            }) {
+                unsound.push(format!(
+                    "{template} [{definition} @ {position}]\n  bash: {targets:?}\n  gate: {why}"
+                ));
+            }
+        }
+    }
+    eprintln!(
+        "definitions: {scripts} scripts, {allowed} allowed, {} unsound",
+        unsound.len()
+    );
+    assert!(
+        allowed < scripts / 2,
+        "the sweep stopped refusing definitions"
+    );
+    assert!(unsound.is_empty(), "{}", unsound.join("\n"));
+}
