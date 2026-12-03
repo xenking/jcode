@@ -1,9 +1,31 @@
 use jcode_command_risk::{GateOutcome, Justification, RiskContext, assess, gate};
+use std::sync::OnceLock;
+
+/// A real home with a real Git checkout, outside every temporary root, so the
+/// gate sees on disk what a user's machine has. Commands spell it as
+/// `/home/risk-fixture`.
+fn fixture_home() -> &'static str {
+    static HOME: OnceLock<String> = OnceLock::new();
+    HOME.get_or_init(|| {
+        let root = tempfile::Builder::new()
+            .prefix("risk-fixture")
+            .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+            .unwrap()
+            .keep();
+        std::fs::create_dir_all(root.join("repo/.git")).unwrap();
+        std::fs::create_dir_all(root.join("repo/src")).unwrap();
+        root.display().to_string()
+    })
+}
+
+fn real(text: &str) -> String {
+    text.replace("/home/risk-fixture", fixture_home())
+}
 
 fn context() -> RiskContext {
     RiskContext {
-        working_dir: Some("/home/risk-fixture/repo".into()),
-        home_dir: Some("/home/risk-fixture".into()),
+        working_dir: Some(real("/home/risk-fixture/repo").into()),
+        home_dir: Some(real("/home/risk-fixture").into()),
         scratch_dir: Some("/tmp/risk-fixture/scratch".into()),
         temp_dir: Some("/tmp/risk-fixture/temp".into()),
     }
@@ -11,7 +33,7 @@ fn context() -> RiskContext {
 
 fn check(ctx: &RiskContext, allow: bool, commands: &[&str]) {
     for command in commands {
-        let assessment = assess(command, ctx);
+        let assessment = assess(&real(command), ctx);
         let verdict = gate(&assessment, &Justification::default());
         assert_eq!(
             matches!(verdict, GateOutcome::Allow),
@@ -40,6 +62,14 @@ fn disposable_targets_run_without_justification() {
             "set -e; W=$(mktemp -d); export HOME=\"$W/home\" TMPDIR=\"$W/tmp\"; rm -rf \"$TMPDIR/cache\"",
             "cd \"$JCODE_SCRATCH_DIR/x\" && echo x > app.log",
             "cd \"$JCODE_SCRATCH_DIR/x\" || exit; echo x > app.log",
+            // Rebinding a variable destroys nothing by itself.
+            "HOME=/home/risk-fixture/repo cargo test",
+            "HOME=/tmp/risk-fixture/../../home/risk-fixture/repo cargo test",
+            // An unchecked mktemp only matters for a recursive delete below it.
+            "W=$(mktemp -d); echo x > \"$W/app.log\"",
+            // A literal variable gets the literal's verdict.
+            "W=/home/risk-fixture/repo; rm -f \"$W/Cargo.toml\"",
+            "cd \"$JCODE_SCRATCH_DIR/x\"; echo x > app.log",
         ],
     );
 }
@@ -68,8 +98,6 @@ fn unproven_targets_still_require_justification() {
             "TMPDIR=/home/risk-fixture/repo; rm -rf \"$TMPDIR/src\"",
             "JCODE_SCRATCH_DIR=/home/risk-fixture/repo; rm -rf \"$JCODE_SCRATCH_DIR/src\"",
             "for TMPDIR in /home/risk-fixture/repo; do rm -rf \"$TMPDIR/src\"; done",
-            "HOME=/home/risk-fixture/repo cargo test",
-            "HOME=/tmp/risk-fixture/../../home/risk-fixture/repo cargo test",
             "W=$(mktemp -d); rm -rf \"$W/x\"",
             "W=$(mktemp -d) || (exit); rm -rf \"$W/x\"",
             "W=$(mktemp -d) V=$(true) || exit; rm -rf \"$W/x\"",
@@ -89,12 +117,9 @@ fn unproven_targets_still_require_justification() {
             "W='/tmp/run /home/risk-fixture/repo'; rm -rf $W",
             "W='/tmp/run'; IFS=/; rm -rf $W/x",
             "rm -rf '$TMPDIR/x'",
-            "W=/home/risk-fixture/repo; rm -f \"$W/Cargo.toml\"",
             "cd \"$JCODE_SCRATCH_DIR/x\"; rm -rf src",
-            "cd \"$JCODE_SCRATCH_DIR/x\"; echo x > app.log",
             "cd \"$JCODE_SCRATCH_DIR/x\" || rm -rf src",
             "ln -s /home/risk-fixture/repo \"$TMPDIR/link\"; rm -rf \"$TMPDIR/link/src\"",
-            "ln -s /home/risk-fixture/repo \"$TMPDIR/link\"; HOME=\"$TMPDIR/link\" cargo test",
             "ln -s /home/risk-fixture/repo \"$TMPDIR/link\"; cd \"$TMPDIR/link\" && rm -rf src",
         ],
     );
@@ -134,7 +159,6 @@ fn existing_symlink_ancestors_do_not_confer_disposable_status() {
             "rm -rf \"$JCODE_SCRATCH_DIR/link/../src\"",
             "echo x > \"$JCODE_SCRATCH_DIR/link/Cargo.toml\"",
             "cd \"$JCODE_SCRATCH_DIR/link\" && rm -rf src",
-            "HOME=\"$JCODE_SCRATCH_DIR/link\" cargo test",
             "find -L \"$JCODE_SCRATCH_DIR\" -delete",
         ],
     );

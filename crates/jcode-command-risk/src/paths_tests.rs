@@ -113,11 +113,11 @@ fn non_recursive_delete_inside_cwd_is_unremarkable() {
 }
 
 #[test]
-fn recursive_deletion_outside_working_directory_requires_justification() {
+fn concrete_outside_working_directory_target_is_low_risk() {
     let ctx = ctx();
     let expanded = expand("/home/u/other-project", &ctx);
     let finding = classify_target(&expanded, "/home/u/other-project", true, &ctx).expect("finding");
-    assert_eq!(finding.level, RiskLevel::Confirm);
+    assert_eq!(finding.level, RiskLevel::Low);
 }
 
 #[test]
@@ -138,11 +138,12 @@ fn temp_paths_are_exempt() {
 
 #[test]
 fn a_worktree_itself_is_not_disposable_scratch() {
-    // Only `<worktree>/target` is build output. The checkout can hold unpushed commits.
+    // Only `<worktree>/target` is build output. The checkout may hold unpushed
+    // commits, so deleting it stays a visible (Low) operation.
     let ctx = ctx();
     let raw = "/home/u/.jcode/wt/gro";
     let finding = classify_target(&expand(raw, &ctx), raw, true, &ctx).expect("finding");
-    assert_eq!(finding.level, RiskLevel::Confirm);
+    assert_eq!(finding.level, RiskLevel::Low);
 }
 
 #[test]

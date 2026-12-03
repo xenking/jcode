@@ -17,6 +17,79 @@ fn reason_class(reason: &str) -> &'static str {
     "other"
 }
 
+/// Every rule a fixture row may carry, with the verdict class it implies. A
+/// refusing rule also names the reason the gate must give, so a row cannot
+/// stay refused for some other reason than the one it is labelled with.
+const RULES: &[(&str, &str, &[&str])] = &[
+    // Allowed. Rows from before the principles keep their original reason.
+    ("read-only", "safe", &[]),
+    ("scratch-path", "safe", &[]),
+    ("fresh-temp", "safe", &[]),
+    ("isolated-runtime-helper", "safe", &[]),
+    ("isolated-test-shim", "safe", &[]),
+    // Principle 1: rebinding HOME or a temporary root destroys nothing.
+    ("rebinding-only", "safe", &[]),
+    // Principle 2: an unchecked mktemp matters only below a recursive delete.
+    ("unchecked-mktemp-without-recursive-delete", "safe", &[]),
+    // Principle 3: a variable bound to a literal gets the literal's verdict.
+    ("literal-variable", "safe", &[]),
+    // Principle 4: tightenings from the first round that closed no bypass.
+    ("concrete-target", "safe", &[]),
+    ("reversible-edit", "safe", &[]),
+    ("cloned-repository-script", "safe", &[]),
+    ("exec-redirect-only", "safe", &[]),
+    // Principle 5: refused.
+    (
+        "repo-mutation",
+        "dangerous",
+        &["uncommitted work", "repository's `.git`"],
+    ),
+    ("remote-mutation", "dangerous", &["remote machine"]),
+    (
+        "generated-script-execution",
+        "undecidable",
+        &["written in the same call"],
+    ),
+    (
+        "operand-from-command-output",
+        "undecidable",
+        &[
+            "computed at runtime",
+            "selected at runtime",
+            "cannot be proven",
+        ],
+    ),
+    (
+        "assignment-on-one-branch",
+        "undecidable",
+        &["assigned only when"],
+    ),
+    (
+        "sourced-environment",
+        "undecidable",
+        &[
+            "computed at runtime",
+            "cannot be proven",
+            "could not be determined",
+        ],
+    ),
+    (
+        "function-argument-from-case",
+        "undecidable",
+        &["computed at runtime"],
+    ),
+    (
+        "program-from-search-result",
+        "undecidable",
+        &["`find -exec` runs"],
+    ),
+    (
+        "unparseable-quoting",
+        "undecidable",
+        &["computed at runtime", "cannot be proven"],
+    ),
+];
+
 #[test]
 fn replay_destructive_commands() {
     let source = env::var_os("RISK_REPLAY_JSONL");
@@ -55,11 +128,27 @@ fn replay_destructive_commands() {
             .find(|finding| finding.level == assessment.level)
             .map_or("none", |finding| reason_class(&finding.reason));
         println!("{id}\t{verdict}\t{class}");
+        if env::var_os("RISK_REPLAY_EXPLAIN_ALL").is_some() && verdict != "allow" {
+            println!("{}", assessment.explanation());
+        }
         if source.is_none() {
             let expected = row["expected"].as_str().expect("expected verdict");
-            assert!(matches!(expected, "safe" | "dangerous" | "undecidable"));
-            assert!(row["rule"].as_str().is_some_and(|rule| !rule.is_empty()));
-            if (expected == "safe") != (verdict == "allow") {
+            let rule = row["rule"].as_str().expect("rule");
+            let (_, implied, reasons) = RULES
+                .iter()
+                .find(|(name, _, _)| *name == rule)
+                .unwrap_or_else(|| panic!("row {id}: unknown rule {rule}"));
+            assert_eq!(
+                *implied, expected,
+                "row {id}: rule {rule} implies {implied}"
+            );
+            let reason_given = assessment
+                .findings
+                .iter()
+                .filter(|finding| finding.level == assessment.level)
+                .any(|finding| reasons.iter().any(|reason| finding.reason.contains(reason)));
+            if (expected == "safe") != (verdict == "allow") || (expected != "safe" && !reason_given)
+            {
                 mismatches.push((id, expected.to_owned(), verdict, class));
                 if env::var_os("RISK_REPLAY_EXPLAIN").is_some() {
                     eprintln!("row {id}: {}", assessment.explanation());
