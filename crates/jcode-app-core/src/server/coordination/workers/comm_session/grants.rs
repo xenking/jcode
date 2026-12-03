@@ -207,26 +207,24 @@ fn committed_slots(members: &HashMap<String, SwarmMember>, parent: &str, depth: 
         .sum()
 }
 
+/// The level's limits under the parent's: an omitted field adds no limit, and
+/// zero is a limit like any other value.
 fn level_limits(level: &NestingLevel, parent: SpawnLimits) -> Result<SpawnLimits> {
-    let cost = level.cost_usd.unwrap_or(0.0);
-    ensure!(
-        cost.is_finite() && cost >= 0.0 && cost * 1000.0 < u64::MAX as f64,
-        "invalid nesting cost_usd"
-    );
+    let cost_usd_milli = level
+        .cost_usd
+        .map(|usd| {
+            ensure!(
+                usd.is_finite() && usd >= 0.0 && usd * 1000.0 < u64::MAX as f64,
+                "invalid nesting cost_usd"
+            );
+            Ok((usd * 1000.0).floor() as u64)
+        })
+        .transpose()?;
     Ok(SpawnLimits {
-        requests: lower(parent.requests, level.requests.filter(|limit| *limit > 0)),
-        runtime_secs: lower(
-            parent.runtime_secs,
-            level.runtime_secs.filter(|limit| *limit > 0),
-        ),
-        cost_usd_milli: lower(
-            parent.cost_usd_milli,
-            (cost > 0.0).then_some((cost * 1000.0).floor() as u64),
-        ),
-        context_tokens: lower(
-            parent.context_tokens,
-            level.context_tokens.filter(|limit| *limit > 0),
-        ),
+        requests: lower(parent.requests, level.requests),
+        runtime_secs: lower(parent.runtime_secs, level.runtime_secs),
+        cost_usd_milli: lower(parent.cost_usd_milli, cost_usd_milli),
+        context_tokens: lower(parent.context_tokens, level.context_tokens),
     })
 }
 
