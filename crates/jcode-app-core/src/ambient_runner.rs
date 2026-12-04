@@ -485,7 +485,7 @@ impl AmbientRunnerHandle {
     }
 
     async fn wait_for_request_done(
-        client: &mut crate::server::Client,
+        client: &mut crate::server_client::Client,
         request_id: u64,
     ) -> anyhow::Result<()> {
         loop {
@@ -500,7 +500,7 @@ impl AmbientRunnerHandle {
     }
 
     async fn notify_live_session(&self, session_id: &str, message: &str) -> anyhow::Result<()> {
-        let mut client = crate::server::Client::connect().await?;
+        let mut client = crate::server_client::Client::connect().await?;
         let request_id = client.notify_session(session_id, message).await?;
         Self::wait_for_request_done(&mut client, request_id).await
     }
