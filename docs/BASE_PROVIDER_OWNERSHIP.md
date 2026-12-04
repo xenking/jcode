@@ -35,3 +35,37 @@ Credential invalidation still clears auth snapshots and auth-derived state befor
 returning. Merely changing a bound account does not invalidate route catalogs.
 A successful usage probe clears only the matching quota unavailability. Preserve
 these distinctions when moving the state or adding synchronous notification.
+
+## Remaining production cycles
+
+`auth`, `usage`, `provider_activity`, and `routing_availability` still form a
+cycle. A Claude credential save must clear the rejected account's in-memory
+and on-disk 401 state before returning. It must retain any longer 429 deadline.
+Moving that call to a UI event would miss refreshes and other processes.
+The account pool also ranks from quota snapshots without fetching new usage.
+
+`session`, `recent_session_index`, `todo`, and `provider` form the other cycle.
+The index is a synchronous projection of durable saves, todo titles, and
+provider cache expiry. The backfill fingerprints the snapshot and journal
+under a SQLite write transaction. Replacing these writes with asynchronous
+notifications would change immediate resume and session-list results. A further
+cut needs a dedicated index row contract and a separate cache-retention owner.
+
+## Upstream merge points
+
+- `auth/lifecycle/lifecycle.rs` and the old `lifecycle_activation.rs` split
+  between catalog ranking and `provider/activation.rs`. Keep upstream ranking
+  changes in `provider_catalog/model_ranking.rs`, not in credential storage.
+- `provider_catalog/api_key_accounts.rs` and `profile_credentials.rs` moved to
+  `auth/accounts/`. Keep credential writes, invalidation, and labelled lookup
+  with the account store. Keep endpoint and model metadata in the catalog.
+- The old `provider/antigravity.rs` split between credential probes and
+  `provider_catalog/antigravity.rs`. `provider/cursor.rs` moved to
+  `provider_catalog/cursor.rs` for model metadata. Upstream also moves some
+  Antigravity and Cursor logic into runtime crates. Retarget edits by owner.
+- Provider cooldown changes formerly landed in
+  `provider/models/model_catalog_state.rs`. Account cooldowns now live in
+  `routing_availability.rs`. Model availability stays with the model catalog.
+- Leave `usage/disk_cache.rs` and OAuth refresh paths in place. Recent upstream
+  changes to cross-process recovery and rejected-token polling touch both.
+  Moving the whole cache for one edge would make those changes harder to merge.
