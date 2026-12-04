@@ -257,7 +257,7 @@ impl Agent {
                                         .with_extension("attachments");
                                     let prepared =
                                         crate::attachment::prepare(&dir, item.attachments)?;
-                                    item.content.push_str(&prepared.text);
+                                    prepared.apply_to(&mut item.content);
                                     item.images.extend(prepared.images);
                                     (!prepared.items.is_empty()).then_some(
                                         jcode_session_types::MessageAttachments {

@@ -118,8 +118,9 @@ pub(super) fn history_payload_fingerprint(messages: &[crate::protocol::HistoryMe
                     size.hash(&mut hasher);
                     path.hash(&mut hasher);
                 }
-                jcode_session_types::StoredAttachment::PastedText { text } => {
+                jcode_session_types::StoredAttachment::PastedText { text, anchor } => {
                     1u8.hash(&mut hasher);
+                    anchor.hash(&mut hasher);
                     text.hash(&mut hasher);
                 }
                 jcode_session_types::StoredAttachment::Unknown => 2u8.hash(&mut hasher),

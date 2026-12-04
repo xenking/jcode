@@ -1169,6 +1169,18 @@ async fn daemon_listener_delivers_all_queue_modes_once() {
 #[tokio::test]
 async fn attachments_reach_the_provider_over_daemon_socket() {
     use serde_json::json;
+    let js =
+        std::iter::once("const load = async () => tools.mcp__xdev__gitlab_api_get();".to_owned())
+            .chain((1..15).map(|n| format!("// JS line {n}")))
+            .collect::<Vec<_>>()
+            .join("\n");
+    let markdown = ["# Notes", "- Review this", "## Транскрипт"]
+        .into_iter()
+        .map(str::to_owned)
+        .chain((1..=147).map(|n| format!("{n:02}:00 transcript paragraph")))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let compact = "Inspect the JS.[#paste 1]Now compare.[#paste 2]That is all.";
     let _lock = crate::storage::lock_test_env();
     let home = IsolatedReloadRecoveryEnv::new();
     let provider = TerminalSocketProvider::default();
@@ -1209,10 +1221,12 @@ async fn attachments_reach_the_provider_over_daemon_socket() {
         .write_all(
             format!(
                 "{}\n",
-                json!({"type":"message","id":2,"content":"inspect","attachments":[
+                json!({"type":"message","id":2,"content":compact,"attachments":[
                     {"type":"file","name":"example.rs","mime":"text/plain","size":3,"data":"YWJj"},
                     {"type":"file","name":"image.png","mime":"image/png","size":3,"data":"AQID"},
-                    {"type":"pasted_text","text":"one\ntwo"}
+                    {"type":"pasted_text","text":"one\ntwo"},
+                    {"type":"pasted_text","text":js,"anchor":1},
+                    {"type":"pasted_text","text":markdown,"anchor":2}
                 ]})
             )
             .as_bytes(),
@@ -1223,9 +1237,16 @@ async fn attachments_reach_the_provider_over_daemon_socket() {
         .await
         .unwrap();
     let messages = provider.messages.lock().unwrap().clone();
-    assert!(messages[0].iter().any(|text| text.contains("example.rs")
-        && text.contains("abc")
-        && text.contains("one\ntwo")));
+    let expected = format!(
+        "Inspect the JS.\n\n[Paste #1: javascript, {} bytes]\n```javascript\n{js}\n```\n\nNow compare.\n\n[Paste #2: markdown, {} bytes]\n```markdown\n{markdown}\n```\n\nThat is all.\n\n[Attachment: example.rs (text/plain, 3 bytes)]\nabc\n\n[Attached image: image.png (image/png, 3 bytes)]\n\n[Pasted text]\none\ntwo",
+        js.len(),
+        markdown.len(),
+    );
+    assert!(
+        messages[0].contains(&expected),
+        "captured provider user messages: {:?}",
+        messages[0]
+    );
     assert!(provider.images.lock().unwrap()[0].contains(&("image/png".into(), "AQID".into())));
     provider.finish_first.notify_one();
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -1268,17 +1289,30 @@ async fn attachments_reach_the_provider_over_daemon_socket() {
         .iter()
         .find(|message| message.role == "user")
         .unwrap();
-    assert_eq!(user.content, "inspect");
-    assert_eq!(user.attachments.len(), 3);
+    assert_eq!(user.content, compact);
+    assert_eq!(user.attachments.len(), 5);
     assert!(
-        matches!(&user.attachments[2], jcode_session_types::StoredAttachment::PastedText { text } if text == "one\ntwo")
+        matches!(&user.attachments[2], jcode_session_types::StoredAttachment::PastedText { text, .. } if text == "one\ntwo")
+    );
+    assert_eq!(
+        &user.attachments[3..],
+        &[
+            jcode_session_types::StoredAttachment::PastedText {
+                text: js,
+                anchor: Some(1)
+            },
+            jcode_session_types::StoredAttachment::PastedText {
+                text: markdown,
+                anchor: Some(2)
+            },
+        ]
     );
     let persisted = crate::session::Session::load(&history.0).unwrap();
     assert!(persisted.iter_messages().any(|message| {
         message
             .attachment_data
             .as_ref()
-            .is_some_and(|data| data.items.len() == 3)
+            .is_some_and(|data| data.display_content == compact && data.items == user.attachments)
     }));
     drop(writer);
     drop(reader);

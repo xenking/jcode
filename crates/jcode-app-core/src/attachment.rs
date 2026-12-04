@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use jcode_session_types::{Attachment, StoredAttachment};
+use jcode_session_types::{Attachment, StoredAttachment, paste_marker};
 use std::{
     io::{Read, Write},
     path::Path,
@@ -17,6 +17,36 @@ pub(crate) struct PreparedAttachments {
     pub text: String,
     pub images: Vec<(String, String)>,
     pub items: Vec<StoredAttachment>,
+    positioned: Vec<(u32, String)>,
+}
+
+impl PreparedAttachments {
+    pub fn apply_to(&self, content: &mut String) {
+        let mut replacements = Vec::new();
+        let mut unplaced = Vec::new();
+        for (anchor, block) in &self.positioned {
+            let marker = paste_marker(*anchor);
+            match content.find(&marker) {
+                Some(start) if !replacements.iter().any(|(at, ..)| *at == start) => {
+                    replacements.push((start, marker.len(), block));
+                }
+                _ => unplaced.push(block),
+            }
+        }
+        replacements.sort_unstable_by_key(|(start, ..)| *start);
+        for (start, width, block) in replacements.into_iter().rev() {
+            content.replace_range(start..start + width, block);
+        }
+        for block in unplaced {
+            content.push_str(block);
+        }
+        content.push_str(&self.text);
+    }
+}
+
+enum DecodedAttachment {
+    File(String, String, Vec<u8>),
+    Paste { text: String, anchor: Option<u32> },
 }
 
 /// Snapshot path-based files before acknowledging a queued prompt, so later
@@ -93,7 +123,7 @@ pub(super) fn normalize(attachments: Vec<Attachment>) -> Result<Vec<Attachment>>
                     path: None,
                 });
             }
-            Attachment::PastedText { text } => {
+            Attachment::PastedText { text, anchor } => {
                 total = total
                     .checked_add(text.len())
                     .context("Attachment size overflow")?;
@@ -101,7 +131,7 @@ pub(super) fn normalize(attachments: Vec<Attachment>) -> Result<Vec<Attachment>>
                     total <= MAX_TOTAL_BYTES,
                     "Attachments exceed total size limit"
                 );
-                normalized.push(Attachment::PastedText { text });
+                normalized.push(Attachment::PastedText { text, anchor });
             }
             Attachment::Unknown => {}
         }
@@ -173,9 +203,9 @@ pub(crate) fn prepare(dir: &Path, attachments: Vec<Attachment>) -> Result<Prepar
                     total <= MAX_TOTAL_BYTES,
                     "Attachments exceed total size limit"
                 );
-                decoded.push((name, mime, bytes, false));
+                decoded.push(DecodedAttachment::File(name, mime, bytes));
             }
-            Attachment::PastedText { text } => {
+            Attachment::PastedText { text, anchor } => {
                 total = total
                     .checked_add(text.len())
                     .context("Attachment size overflow")?;
@@ -183,12 +213,7 @@ pub(crate) fn prepare(dir: &Path, attachments: Vec<Attachment>) -> Result<Prepar
                     total <= MAX_TOTAL_BYTES,
                     "Attachments exceed total size limit"
                 );
-                decoded.push((
-                    "Pasted text".into(),
-                    "text/plain".into(),
-                    text.into_bytes(),
-                    true,
-                ));
+                decoded.push(DecodedAttachment::Paste { text, anchor });
             }
             Attachment::Unknown => {}
         }
@@ -197,24 +222,24 @@ pub(crate) fn prepare(dir: &Path, attachments: Vec<Attachment>) -> Result<Prepar
         text: String::new(),
         images: Vec::new(),
         items: Vec::new(),
+        positioned: Vec::new(),
     };
-    for (name, mime, bytes, pasted) in decoded {
-        if pasted {
-            let text = String::from_utf8(bytes)?;
-            if text.len() > MAX_INLINE_TEXT_BYTES {
-                let path = save(dir, text.as_bytes())?;
-                result.text.push_str(&format!(
-                    "\n\n[Pasted text: {} bytes, {} lines, saved at {}. Too large to inline: read the parts you need from that file.]",
-                    text.len(),
-                    text.lines().count(),
-                    path.display()
-                ));
-            } else {
-                result.text.push_str(&format!("\n\n[Pasted text]\n{text}"));
+    for attachment in decoded {
+        let (name, mime, bytes) = match attachment {
+            DecodedAttachment::File(name, mime, bytes) => (name, mime, bytes),
+            DecodedAttachment::Paste { text, anchor } => {
+                let block = paste_block(dir, &text, anchor)?;
+                if let Some(anchor) = anchor {
+                    result.positioned.push((anchor, block));
+                } else {
+                    result.text.push_str(&block);
+                }
+                result
+                    .items
+                    .push(StoredAttachment::PastedText { text, anchor });
+                continue;
             }
-            result.items.push(StoredAttachment::PastedText { text });
-            continue;
-        }
+        };
         let mut saved_path = None;
         if mime.starts_with("image/") {
             result.text.push_str(&format!(
@@ -262,6 +287,48 @@ pub(crate) fn prepare(dir: &Path, attachments: Vec<Attachment>) -> Result<Prepar
         });
     }
     Ok(result)
+}
+
+fn paste_block(dir: &Path, text: &str, anchor: Option<u32>) -> Result<String> {
+    let name = anchor.map_or_else(|| "Pasted text".into(), |n| format!("Paste #{n}"));
+    let kind = paste_kind(text);
+    if text.len() > MAX_INLINE_TEXT_BYTES {
+        let path = save(dir, text.as_bytes())?;
+        return Ok(format!(
+            "\n\n[{name}: {} bytes, {} lines, {kind}, saved at {}. Too large to inline: read the parts you need from that file.]\n\n",
+            text.len(),
+            text.lines().count(),
+            path.display()
+        ));
+    }
+    if anchor.is_none() {
+        return Ok(format!("\n\n[Pasted text]\n{text}"));
+    }
+    let fence = "`".repeat(3.max(text.split(|c| c != '`').map(str::len).max().unwrap_or(0) + 1));
+    Ok(format!(
+        "\n\n[{name}: {kind}, {} bytes]\n{fence}{kind}\n{text}\n{fence}\n\n",
+        text.len()
+    ))
+}
+
+fn paste_kind(text: &str) -> &'static str {
+    let lines = || text.lines().map(str::trim_start);
+    if lines().any(|line| line.starts_with("# ") || line.starts_with("## ")) {
+        "markdown"
+    } else if lines().any(|line| {
+        line.starts_with("const ")
+            || line.starts_with("let ")
+            || line.starts_with("async function ")
+    }) && (text.contains("=>") || text.contains(';') || text.contains("await "))
+    {
+        "javascript"
+    } else if matches!(text.trim_start().as_bytes().first(), Some(b'{' | b'['))
+        && serde_json::from_str::<serde_json::Value>(text).is_ok()
+    {
+        "json"
+    } else {
+        "text"
+    }
 }
 
 /// Write attachment bytes to a private file under the session's attachment dir.

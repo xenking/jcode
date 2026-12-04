@@ -8,8 +8,18 @@ pub fn format_attachment_chips(
     for attachment in attachments {
         let label = match attachment {
             jcode_session_types::StoredAttachment::File { name, .. } => format!("[{name}]"),
-            jcode_session_types::StoredAttachment::PastedText { text } => {
-                format!("[Pasted text, {} lines]", text.lines().count().max(1))
+            jcode_session_types::StoredAttachment::PastedText { text, anchor } => {
+                if let Some(anchor) = anchor {
+                    let marker = jcode_session_types::paste_marker(*anchor);
+                    let label = jcode_session_types::paste_label(*anchor, text);
+                    if content.contains(&marker) {
+                        content = content.replacen(&marker, &label, 1);
+                        continue;
+                    }
+                    label
+                } else {
+                    format!("[Pasted text, {} lines]", text.lines().count().max(1))
+                }
             }
             jcode_session_types::StoredAttachment::Unknown => continue,
         };
@@ -744,6 +754,7 @@ mod tests {
                 },
                 jcode_session_types::StoredAttachment::PastedText {
                     text: "one\ntwo\nthree".into(),
+                    anchor: None,
                 },
             ],
             response_stats: None,

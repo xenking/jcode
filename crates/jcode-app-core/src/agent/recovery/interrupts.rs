@@ -584,7 +584,7 @@ impl Agent {
                 };
                 let display_content = message.content.clone();
                 let mut content = message.content;
-                content.push_str(&prepared.text);
+                prepared.apply_to(&mut content);
                 current_parts.push(content);
                 current_images.extend(message.images);
                 current_images.extend(prepared.images);
@@ -606,6 +606,8 @@ impl Agent {
                     );
                 }
                 if let Some(event) = injected.last_mut() {
+                    event.image_ids_event = self
+                        .user_image_ids_event(self.session.message_count() - 1, &display_content);
                     event.content = display_content;
                 }
                 continue;
@@ -741,6 +743,10 @@ impl Agent {
 impl Agent {
     pub(super) fn user_image_ids_event(&self, index: usize, original: &str) -> Option<ServerEvent> {
         if let Some(message) = self.session.message_at(index) {
+            let original = message
+                .attachment_data
+                .as_ref()
+                .map_or(original, |attachments| attachments.display_content.as_str());
             let count = message
                 .content
                 .iter()

@@ -83,6 +83,7 @@ impl ClientConnection {
         images: &[(String, String)],
         system_reminder: Option<String>,
         client_id: Option<String>,
+        attachments: Vec<jcode_session_types::Attachment>,
     ) -> bool {
         use jcode_agent_runtime::QueuedMessageMode::AfterYield;
         if !crate::turn_activity::global().new_turns_held(&self.client_session_id) {
@@ -99,7 +100,7 @@ impl ClientConnection {
                 AfterYield,
                 system_reminder,
                 None,
-                Vec::new(),
+                attachments,
             )
             .and_then(|_| {
                 self.session_control
@@ -187,6 +188,40 @@ impl ClientConnection {
                 active_skill,
                 no_reply,
             } => {
+                if !no_reply
+                    && !self.client_is_processing
+                    && !attachments.is_empty()
+                    && crate::turn_activity::global().new_turns_held(&self.client_session_id)
+                {
+                    let queued = match super::super::attachment::normalize(attachments.clone()) {
+                        Ok(queued) => queued,
+                        Err(error) => {
+                            send_client_event_best_effort(
+                                &self.client_event_tx,
+                                ServerEvent::Error {
+                                    id,
+                                    message: format!("Invalid attachment: {error:#}"),
+                                    retry_after_secs: None,
+                                },
+                                "client_lifecycle: Error",
+                            );
+                            return Ok(Outcome::SkipEpilogue);
+                        }
+                    };
+                    if self
+                        .park_behind_update(
+                            id,
+                            &content,
+                            &images,
+                            system_reminder.clone(),
+                            None,
+                            queued,
+                        )
+                        .await
+                    {
+                        return Ok(Outcome::SkipEpilogue);
+                    }
+                }
                 let mut attachment_data = None;
                 if !attachments.is_empty() {
                     let prepared =
@@ -198,13 +233,14 @@ impl ClientConnection {
                         });
                     match prepared {
                         Ok(prepared) => {
+                            let display_content = content.clone();
+                            prepared.apply_to(&mut content);
                             if !prepared.items.is_empty() {
                                 attachment_data = Some(jcode_session_types::MessageAttachments {
-                                    display_content: content.clone(),
+                                    display_content,
                                     items: prepared.items,
                                 });
                             }
-                            content.push_str(&prepared.text);
                             images.extend(prepared.images);
                         }
                         Err(error) => {
@@ -269,7 +305,14 @@ impl ClientConnection {
                     .then(|| crate::turn_activity::global().admit_turn(&self.client_session_id));
                 if matches!(start_reservation, Some(Err(_)))
                     && self
-                        .park_behind_update(id, &content, &images, system_reminder.clone(), None)
+                        .park_behind_update(
+                            id,
+                            &content,
+                            &images,
+                            system_reminder.clone(),
+                            None,
+                            Vec::new(),
+                        )
                         .await
                 {
                     return Ok(Outcome::SkipEpilogue);
@@ -296,8 +339,18 @@ impl ClientConnection {
                             jcode_session_types::StoredAttachment::File { name, .. } => {
                                 format!("[{name}]")
                             }
-                            jcode_session_types::StoredAttachment::PastedText { text } => {
-                                format!("[Pasted text, {} lines]", text.lines().count().max(1))
+                            jcode_session_types::StoredAttachment::PastedText { text, anchor } => {
+                                if let Some(anchor) = anchor {
+                                    let marker = jcode_session_types::paste_marker(*anchor);
+                                    let label = jcode_session_types::paste_label(*anchor, text);
+                                    if display.contains(&marker) {
+                                        display = display.replacen(&marker, &label, 1);
+                                        continue;
+                                    }
+                                    label
+                                } else {
+                                    format!("[Pasted text, {} lines]", text.lines().count().max(1))
+                                }
                             }
                             jcode_session_types::StoredAttachment::Unknown => continue,
                         };
@@ -501,7 +554,14 @@ impl ClientConnection {
                 };
                 if start_idle_turn
                     && self
-                        .park_behind_update(id, &content, &images, None, client_id.clone())
+                        .park_behind_update(
+                            id,
+                            &content,
+                            &images,
+                            None,
+                            client_id.clone(),
+                            Vec::new(),
+                        )
                         .await
                 {
                     let mut connections = self.env.client_connections.write().await;

@@ -1370,7 +1370,10 @@ pub(super) fn paste_attachment_payload(
         let placeholder = paste_placeholder(text);
         if let Some(position) = content.rfind(&placeholder) {
             content.replace_range(position..position + placeholder.len(), "[Pasted text]");
-            attachments.push(jcode_session_types::Attachment::PastedText { text: text.clone() });
+            attachments.push(jcode_session_types::Attachment::PastedText {
+                text: text.clone(),
+                anchor: None,
+            });
         }
     }
     attachments.reverse();
@@ -1402,10 +1405,12 @@ mod paste_attachment_tests {
             attachments,
             vec![
                 Attachment::PastedText {
-                    text: "one\ntwo".into()
+                    text: "one\ntwo".into(),
+                    anchor: None,
                 },
                 Attachment::PastedText {
-                    text: "three\nfour".into()
+                    text: "three\nfour".into(),
+                    anchor: None,
                 }
             ]
         );

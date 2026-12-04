@@ -71,6 +71,8 @@ pub enum Attachment {
     },
     PastedText {
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anchor: Option<u32>,
     },
     #[serde(other)]
     Unknown,
@@ -88,6 +90,8 @@ pub enum StoredAttachment {
     },
     PastedText {
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anchor: Option<u32>,
     },
     #[serde(other)]
     Unknown,
@@ -97,6 +101,19 @@ pub enum StoredAttachment {
 pub struct MessageAttachments {
     pub display_content: String,
     pub items: Vec<StoredAttachment>,
+}
+
+pub fn paste_marker(anchor: u32) -> String {
+    format!("[#paste {anchor}]")
+}
+
+pub fn paste_label(anchor: u32, text: &str) -> String {
+    let lines = text.split('\n').count();
+    if lines == 1 {
+        format!("[Paste #{anchor}, {} chars]", text.encode_utf16().count())
+    } else {
+        format!("[Paste #{anchor}, {lines} lines]")
+    }
 }
 
 /// Identifies a session to resume, across the agent backends jcode can import
