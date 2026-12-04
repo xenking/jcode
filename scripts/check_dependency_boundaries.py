@@ -62,6 +62,7 @@ FORBIDDEN_MODULE_EDGES = {
         ("tool", "session_http"),
     },
     "jcode-base": {
+        ("bus", "message"),
         ("bus", "todo"),
         ("companion_client", "terminal_launch"),
         ("runtime_memory_log", "embedding"),

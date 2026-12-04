@@ -1,4 +1,3 @@
-use crate::message::ToolCall;
 use crate::side_panel::SidePanelSnapshot;
 pub use jcode_background_types::{
     BackgroundTaskCompleted, BackgroundTaskProgress, BackgroundTaskProgressEvent,
@@ -6,6 +5,7 @@ pub use jcode_background_types::{
     BackgroundTaskStatus,
 };
 pub use jcode_batch_types::{BatchProgress, BatchSubcallProgress, BatchSubcallState};
+use jcode_message_types::{InputShellResult, ToolCall};
 use jcode_task_types::TodoItem;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -168,7 +168,7 @@ pub struct OnboardingModelValidated {
 #[derive(Clone, Debug)]
 pub struct InputShellCompleted {
     pub session_id: String,
-    pub result: crate::message::InputShellResult,
+    pub result: InputShellResult,
 }
 
 #[derive(Clone, Debug)]
