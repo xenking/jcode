@@ -151,6 +151,24 @@ fn variable_writing_builtins_cannot_reuse_an_old_value() {
 }
 
 #[test]
+fn parameter_and_arithmetic_assignments_are_outside_the_grammar() {
+    Fixture::new().check(
+        false,
+        &[
+            "V=$(mktemp -d) || exit 1; : $((V=0)); rm -rf \"$V/.ssh\"",
+            "V=$(mktemp -d) || exit 1; : $[V=0]; rm -rf \"$V/.ssh\"",
+            "V=$(mktemp -d) || exit 1; ((V=0)); rm -rf \"$V/.ssh\"",
+            "V=$(mktemp -d) || exit 1; let V=0; rm -rf \"$V/.ssh\"",
+            "V=$(mktemp -d) || exit 1; : \"${V:=x}\"; rm -rf \"$V/.ssh\"",
+            "V=$(mktemp -d) || exit 1; : \"${V=x}\"; rm -rf \"$V/.ssh\"",
+            "V=$(mktemp -d) || exit 1; : \"${HOME:V=0}\"; rm -rf \"$V/.ssh\"",
+            "V=$(mktemp -d) || exit 1; [[ 0 -eq V=0 ]]; rm -rf \"$V/.ssh\"",
+            "V=$(mktemp -d) || exit 1; : <<EOF\n$((V=0))\nEOF\nrm -rf \"$V/.ssh\"",
+        ],
+    );
+}
+
+#[test]
 fn unchecked_mktemp_refuses_only_a_recursive_delete_below_it() {
     let fixture = Fixture::new();
     let (verdict, explanation) = fixture.verdict("V=$(mktemp -d); rm -rf \"$V/home\"");

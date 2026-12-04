@@ -145,11 +145,19 @@ fn source(text: &str) -> bool {
     let mut in_double_bracket = false;
     let mut open_paren = false;
     for (words, end) in &segments {
-        if !terminator_ok(end) {
+        if !terminator_ok(end)
+            || words.iter().any(|word| {
+                stateful_expansion(&word.text)
+                    || word
+                        .heredoc_body
+                        .as_ref()
+                        .is_some_and(|(body, quoted)| !quoted && stateful_expansion(body))
+            })
+        {
             return false;
         }
         // `((` starts an arithmetic command, which assigns variables the model
-        // does not evaluate. A `$((` expansion lives inside a word instead.
+        // does not evaluate.
         if words.is_empty() && end == "(" {
             if open_paren {
                 return false;
@@ -159,6 +167,9 @@ fn source(text: &str) -> bool {
             open_paren = false;
         }
         if in_double_bracket {
+            if !conditional_ok(words) {
+                return false;
+            }
             // Inside `[[ ... ]]` bash evaluates a pattern, not a command.
             if words.iter().any(|word| word.text == "]]") {
                 in_double_bracket = false;
@@ -174,6 +185,28 @@ fn source(text: &str) -> bool {
         && tokenize::embedded_substitutions(text)
             .into_iter()
             .all(|body| source(&body))
+}
+
+// Expansions are checked before redirections and shell syntax are stripped.
+// The tokenizer loses per-character quoting, so ambiguous matches also fall back.
+fn stateful_expansion(text: &str) -> bool {
+    text.contains("$((")
+        || text.contains("$[")
+        || text.split("${").skip(1).any(|part| {
+            let part = part.strip_prefix('#').unwrap_or(part);
+            let operator = part.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
+            operator.starts_with(['=', '[', '!'])
+                || (operator.starts_with(':') && !operator[1..].starts_with(['-', '+', '?']))
+        })
+}
+
+fn conditional_ok(words: &[Token]) -> bool {
+    !words.iter().any(|word| {
+        matches!(
+            word.text.as_str(),
+            "-eq" | "-ne" | "-lt" | "-le" | "-gt" | "-ge" | "-v" | "-R"
+        )
+    })
 }
 
 fn terminator_ok(end: &str) -> bool {
@@ -276,7 +309,8 @@ fn words_ok(words: &[Token], frames: &mut Vec<Frame>, in_double_bracket: &mut bo
                 // The tokenizer splits on the `&&` and `||` a pattern may
                 // contain, so the region ends at the segment holding `]]`.
                 *in_double_bracket = !rest.iter().any(|word| word.text == "]]");
-                return *in_double_bracket || rest.last().is_some_and(|word| word.text == "]]");
+                return conditional_ok(rest)
+                    && (*in_double_bracket || rest.last().is_some_and(|word| word.text == "]]"));
             }
             "case" | "esac" | "select" | "function" | "coproc" | "]]" | "in" => return false,
             _ => return command(&words[at..]),
@@ -298,7 +332,7 @@ fn condition(words: &[Token]) -> bool {
     if words.first().is_some_and(|word| word.text == "[[")
         && words.last().is_some_and(|word| word.text == "]]")
     {
-        return true;
+        return conditional_ok(&words);
     }
     command(&words)
 }
@@ -378,14 +412,17 @@ fn program_ok(name: &str, args: &[Token]) -> bool {
         "export" | "typeset" | "declare" | "local" | "readonly" | "unset" => declaration(args),
         "set" => set(args),
         "printf" => printf(args),
+        "test" | "[" => !args
+            .iter()
+            .any(|arg| matches!(arg.text.as_str(), "-v" | "-R")),
         "trap" => trap(args),
         "exit" => args.len() <= 1,
         // Builtins that write no variable the gate reads, enter no directory
         // and run nothing: their name is the whole of their modelled effect.
-        "echo" | "true" | "false" | "test" | "[" | ":" | "pwd" | "return" | "shift" | "break"
-        | "continue" | "wait" | "jobs" | "kill" | "umask" | "ulimit" | "type" | "dirs"
-        | "times" | "caller" | "logout" | "suspend" | "bind" | "complete" | "compgen" | "fc"
-        | "disown" | "bg" | "fg" => true,
+        "echo" | "true" | "false" | ":" | "pwd" | "return" | "shift" | "break" | "continue"
+        | "wait" | "jobs" | "kill" | "umask" | "ulimit" | "type" | "dirs" | "times" | "caller"
+        | "logout" | "suspend" | "bind" | "complete" | "compgen" | "fc" | "disown" | "bg"
+        | "fg" => true,
         _ => false,
     }
 }
