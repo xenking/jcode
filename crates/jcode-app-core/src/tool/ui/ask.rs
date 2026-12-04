@@ -194,7 +194,7 @@ impl Tool for AskTool {
                 ));
             }
             Action::Withdraw => {
-                let reason = input.reason.as_deref().map(str::trim).unwrap_or_default();
+                let reason = input.reason.as_deref().map(str::trim).unwrap_or("");
                 anyhow::ensure!(
                     !reason.is_empty() && reason.len() <= 1000,
                     "withdraw needs a reason of 1 to 1000 bytes"
@@ -237,7 +237,7 @@ impl Tool for AskTool {
         let request = super::interactive::AskRequest {
             requester: ctx.session_id.clone(),
             call: ctx.tool_call_id.clone(),
-            questions: input.questions.unwrap_or_default(),
+            questions: input.questions.unwrap_or_else(Vec::new),
             kind: AskKind::Question,
             chain: None,
             direct: ctx.stdin_request_tx.clone(),

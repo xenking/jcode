@@ -947,10 +947,10 @@ impl Registry {
             );
         }
 
-        let prepared = mcp_approval::PREPARED
-            .try_with(|slot| slot.borrow_mut().take())
-            .ok()
-            .flatten();
+        let prepared = match mcp_approval::PREPARED.try_with(|slot| slot.borrow_mut().take()) {
+            Ok(prepared) => prepared,
+            Err(_) => None,
+        };
         let approval = if is_custom {
             Ok(None)
         } else {
@@ -1129,7 +1129,10 @@ impl Registry {
         } else {
             structured.as_deref().unwrap_or(&output.output)
         };
-        let parsed = serde_json::from_str::<Value>(text).ok();
+        let parsed = match serde_json::from_str::<Value>(text) {
+            Ok(parsed) => Some(parsed),
+            Err(_) => None,
+        };
         let descriptor = match result_artifact::save(session, text, parsed.as_ref()) {
             Ok(descriptor) => descriptor,
             Err(error) if nested => {

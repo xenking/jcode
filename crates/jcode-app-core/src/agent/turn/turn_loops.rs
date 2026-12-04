@@ -8,31 +8,14 @@ use crate::turn_cancel_registry::StopIntent;
 use crate::{terminal_eprintln as eprintln, terminal_print as print, terminal_println as println};
 use jcode_base::egress::RequiredProxyUnavailable;
 
+#[path = "turn_loops/egress_wait.rs"]
+mod egress_wait;
 #[path = "turn_loops/network_recovery.rs"]
 mod network_recovery;
 #[path = "provider_prewarm.rs"]
 mod provider_prewarm;
 
 impl Agent {
-    async fn wait_for_egress_blocking(
-        &self,
-        proxy: &RequiredProxyUnavailable,
-        print_output: bool,
-    ) -> bool {
-        crate::egress_wait::until_reachable(
-            self.session.id(),
-            proxy,
-            &self.graceful_shutdown,
-            |phase| {
-                if print_output {
-                    eprintln!("[{phase}]");
-                }
-            },
-            || {},
-        )
-        .await
-    }
-
     /// Run turns until no more tool calls
     pub(super) async fn run_turn(&mut self, print_output: bool) -> Result<String> {
         let _runtime_activity =

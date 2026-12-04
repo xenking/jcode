@@ -10,6 +10,10 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod raw_exec;
+pub(crate) use raw_exec::raw_exec_arguments;
+pub use raw_exec::use_raw_exec_input;
+
 static REWRITTEN_ORPHAN_TOOL_OUTPUTS: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,34 +60,10 @@ pub fn build_tools(tools: &[ToolDefinition]) -> Vec<Value> {
         .collect()
 }
 
-const RAW_EXEC_SCHEMA_KEY: &str = "x-jcode-openai-raw-exec";
-const RAW_EXEC_INPUT_KEY: &str = "__jcode_openai_raw_exec";
-
-pub fn use_raw_exec_input(tool: &mut ToolDefinition) {
-    tool.input_schema[RAW_EXEC_SCHEMA_KEY] = Value::Bool(true);
-}
-
-pub(crate) fn raw_exec_arguments(source: &str) -> String {
-    serde_json::json!({"code": source, RAW_EXEC_INPUT_KEY: true}).to_string()
-}
-
-fn raw_exec_source<'a>(name: &str, input: &'a Value) -> Option<&'a str> {
-    if name == "exec" && input[RAW_EXEC_INPUT_KEY].as_bool() == Some(true) {
-        input["code"].as_str()
-    } else {
-        None
-    }
-}
-
 /// Build the Responses API definition for one tool.
 pub fn build_tool(t: &ToolDefinition) -> Value {
-    if t.name == "exec" && t.input_schema[RAW_EXEC_SCHEMA_KEY].as_bool() == Some(true) {
-        return serde_json::json!({
-            "type": "custom",
-            "name": t.name,
-            "description": t.description,
-            "format": {"type": "text"},
-        });
+    if let Some(tool) = raw_exec::custom_tool(t) {
+        return tool;
     }
     let compatible_schema = openai_compatible_schema(&t.input_schema);
     let supports_strict = schema_supports_strict(&compatible_schema);
@@ -297,8 +277,6 @@ pub fn build_responses_input_with_logger(
     let mut skipped_results = 0usize;
     let mut delayed_results = 0usize;
     let mut injected_missing = 0usize;
-    let mut has_raw_exec = false;
-
     for (idx, msg) in messages.iter().enumerate() {
         match msg.role {
             Role::User => {
@@ -449,27 +427,7 @@ pub fn build_responses_input_with_logger(
                         ContentBlock::ToolUse {
                             id, name, input, ..
                         } => {
-                            if let Some(source) = raw_exec_source(name, input) {
-                                has_raw_exec = true;
-                                items.push(serde_json::json!({
-                                    "type": "custom_tool_call",
-                                    "name": name,
-                                    "input": source,
-                                    "call_id": sanitize_tool_id(id),
-                                }));
-                            } else {
-                                let arguments = if input.is_object() {
-                                    serde_json::to_string(&input).unwrap_or_default()
-                                } else {
-                                    "{}".to_string()
-                                };
-                                items.push(serde_json::json!({
-                                    "type": "function_call",
-                                    "name": name,
-                                    "arguments": arguments,
-                                    "call_id": sanitize_tool_id(id)
-                                }));
-                            }
+                            items.push(raw_exec::tool_call_item(name, id, input));
 
                             if let Some(output) = pending_outputs.remove(id.as_str()) {
                                 items.push(serde_json::json!({
@@ -634,23 +592,7 @@ pub fn build_responses_input_with_logger(
     }
 
     let mut ordered = reorder_outputs(normalized, &missing_output, logger);
-    if !has_raw_exec {
-        return ordered;
-    }
-    // Reordering puts each result immediately after its call. Match the ID as
-    // well so a future normalization change cannot relabel an unrelated result.
-    for index in 1..ordered.len() {
-        let (preceding, rest) = ordered.split_at_mut(index);
-        let call = &preceding[index - 1];
-        let output = &mut rest[0];
-        if call["type"] == "custom_tool_call"
-            && call["name"] == "exec"
-            && output["type"] == "function_call_output"
-            && call["call_id"] == output["call_id"]
-        {
-            output["type"] = Value::String("custom_tool_call_output".into());
-        }
-    }
+    raw_exec::relabel_outputs(&mut ordered);
     ordered
 }
 
@@ -828,41 +770,6 @@ mod tests {
             timestamp: None,
             tool_duration_ms: None,
         }
-    }
-
-    #[test]
-    fn raw_exec_uses_matching_wire_types_without_changing_old_exec_history() {
-        let mut definition = ToolDefinition::new("exec", "Run JS", json!({"type":"object"}));
-        assert_eq!(build_tool(&definition)["type"], "function");
-        use_raw_exec_input(&mut definition);
-        assert_eq!(build_tool(&definition)["type"], "custom");
-
-        let exec = |id: &str, input: Value| ChatMessage {
-            role: Role::Assistant,
-            content: vec![ContentBlock::ToolUse {
-                id: id.into(),
-                name: "exec".into(),
-                input,
-                thought_signature: None,
-            }]
-            .into(),
-            timestamp: None,
-            tool_duration_ms: None,
-        };
-        let source = "const s = \"éñ\";\nreturn s;";
-        let raw = serde_json::from_str(&raw_exec_arguments(source)).unwrap();
-        let wire = build_responses_input(&[
-            exec("old", json!({"code": source})),
-            ChatMessage::tool_result("old", "old result", false),
-            exec("new", raw),
-            ChatMessage::tool_result("new", "new result", false),
-        ]);
-        assert_eq!(wire[0]["type"], "function_call");
-        assert_eq!(wire[1]["type"], "function_call_output");
-        assert_eq!(wire[2]["type"], "custom_tool_call");
-        assert_eq!(wire[2]["input"], source);
-        assert_eq!(wire[3]["type"], "custom_tool_call_output");
-        assert_eq!(wire[3]["output"], "new result");
     }
 
     fn assert_responses_rounds_keep_dynamic_prefix(mut history: Vec<ChatMessage>) {

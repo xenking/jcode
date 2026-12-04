@@ -124,10 +124,11 @@ pub(crate) async fn execute_with_background_budget(
     let bash_handoff = BashHandoff::for_tool(&name);
     let bash_handoff_for_tool = bash_handoff.clone();
     let shutdown = ctx.graceful_shutdown_signal.clone();
-    let prepared = crate::tool::mcp_approval::PREPARED
-        .try_with(|slot| slot.borrow_mut().take())
-        .ok()
-        .flatten();
+    let prepared =
+        match crate::tool::mcp_approval::PREPARED.try_with(|slot| slot.borrow_mut().take()) {
+            Ok(prepared) => prepared,
+            Err(_) => None,
+        };
     let handoff = if prepared.is_some() {
         None
     } else {

@@ -32,6 +32,12 @@ mod command;
 mod schema;
 use command::{AssignTask, Cleanup, Command, CommunicateInput, WorkerSpawn};
 
+#[path = "communicate/reasoning.rs"]
+mod reasoning;
+use reasoning::{
+    Spawned, append_notes, external_dm_output, queued_cold_output, spawn_result, wake,
+};
+
 fn check_error(response: &ServerEvent) -> Option<&str> {
     if let ServerEvent::Error { message, .. } = response {
         Some(message)
@@ -45,32 +51,6 @@ fn ensure_success(response: &ServerEvent) -> Result<()> {
         Err(anyhow::anyhow!(message.to_string()))
     } else {
         Ok(())
-    }
-}
-
-fn with_wake_reasoning(mut output: ToolOutput, response: &ServerEvent) -> ToolOutput {
-    if let ServerEvent::RuntimeCommandResult { command, data, .. } = response
-        && command == "swarm_message"
-        && let Some(notes) = data["approval_notes"].as_array()
-    {
-        for note in notes {
-            super::interactive::append_approval_note(&mut output.output, note.as_str());
-        }
-    }
-    output
-}
-
-fn queued_cold_output(response: &ServerEvent) -> Option<ToolOutput> {
-    match response {
-        ServerEvent::RuntimeCommandResult {
-            command,
-            data,
-            message,
-            ..
-        } if command == "swarm_message" && data["status"] == "queued_cold" => Some(
-            with_wake_reasoning(ToolOutput::new(message.clone()), response),
-        ),
-        _ => None,
     }
 }
 
@@ -311,10 +291,7 @@ async fn stop_swarm_sessions(
     WorkerCleanupOutcome { stopped, failed }
 }
 
-async fn spawn_assignment_session(
-    ctx: &ToolContext,
-    worker: &WorkerSpawn,
-) -> Result<(String, Vec<String>)> {
+async fn spawn_assignment_session(ctx: &ToolContext, worker: &WorkerSpawn) -> Result<Spawned> {
     let spawn_request = Request::CommSpawn {
         grant: None,
         id: REQUEST_ID,
@@ -349,28 +326,6 @@ async fn spawn_assignment_session(
             "Failed to spawn agent for task assignment: {}",
             e
         )),
-    }
-}
-
-fn with_spawn_reasoning(result: Result<ToolOutput>, notes: &[String]) -> Result<ToolOutput> {
-    if notes.is_empty() {
-        return result;
-    }
-    let append = |text: &mut String| {
-        for note in notes {
-            super::interactive::append_approval_note(text, Some(note));
-        }
-    };
-    match result {
-        Ok(mut output) => {
-            append(&mut output.output);
-            Ok(output)
-        }
-        Err(error) => {
-            let mut message = format!("{error:#}");
-            append(&mut message);
-            Err(anyhow::anyhow!(message))
-        }
     }
 }
 
@@ -541,25 +496,6 @@ fn default_await_target_statuses() -> Vec<String> {
 
 fn non_blank(value: Option<String>) -> Option<String> {
     value.filter(|value| !value.trim().is_empty())
-}
-
-fn external_dm_output(response: &ServerEvent, body: &str) -> Option<ToolOutput> {
-    let ServerEvent::RuntimeCommandResult { command, data, .. } = response else {
-        return None;
-    };
-    if command != "swarm_message" {
-        return None;
-    }
-    let target = data["external_target"].as_str()?;
-    let text = match data["status"].as_str()? {
-        "queued_cold" => format!("External DM queued for {target}: {body}"),
-        "sent" => format!("External DM sent to {target}: {body}"),
-        _ => return None,
-    };
-    Some(with_wake_reasoning(
-        ToolOutput::new(text).with_metadata(json!({"external_dm_target": target})),
-        response,
-    ))
 }
 
 /// Render the `list_swarms` directory: one line per live swarm with label,
@@ -928,10 +864,7 @@ impl Tool for CommunicateTool {
                                 format!("Broadcast sent to your spawned subtree: {}", message)
                             }
                         };
-                        Ok(with_wake_reasoning(
-                            ToolOutput::new(confirmation),
-                            &response,
-                        ))
+                        Ok(wake(ToolOutput::new(confirmation), &response))
                     }
                     Err(e) => Err(anyhow::anyhow!("Failed to send message: {}", e)),
                 }
@@ -957,13 +890,8 @@ impl Tool for CommunicateTool {
                         if let Some(output) = queued_cold_output(&response) {
                             return Ok(output);
                         }
-                        Ok(with_wake_reasoning(
-                            ToolOutput::new(format!(
-                                "Broadcast sent to your spawned subtree: {}",
-                                message
-                            )),
-                            &response,
-                        ))
+                        let text = format!("Broadcast sent to your spawned subtree: {message}");
+                        Ok(wake(ToolOutput::new(text), &response))
                     }
                     Err(e) => Err(anyhow::anyhow!("Failed to broadcast message: {}", e)),
                 }
@@ -993,13 +921,8 @@ impl Tool for CommunicateTool {
                         if let Some(output) = queued_cold_output(&response) {
                             return Ok(output);
                         }
-                        Ok(with_wake_reasoning(
-                            ToolOutput::new(format!(
-                                "Channel message sent to #{}: {}",
-                                channel, message
-                            )),
-                            &response,
-                        ))
+                        let text = format!("Channel message sent to #{channel}: {message}");
+                        Ok(wake(ToolOutput::new(text), &response))
                     }
                     Err(e) => Err(anyhow::anyhow!("Failed to send channel message: {}", e)),
                 }
@@ -1277,9 +1200,7 @@ impl Tool for CommunicateTool {
                         let mut message = format!(
                             "Spawned new agent: {new_session_id}{speed}\nLane {lane_id}: {seeded_count} todo item(s) prepopulated before startup and synced to your lane. The worker received its lane tasks automatically."
                         );
-                        for note in &approval_notes {
-                            super::interactive::append_approval_note(&mut message, Some(note));
-                        }
+                        append_notes(&mut message, &approval_notes);
                         Ok(ToolOutput::new(message)
                         .with_metadata(
                             serde_json::json!({"session_id": new_session_id, "lane": lane_id, "seeded_todo_count": seeded_count, "lane_synced": true, "worker_speed": worker_speed}),
@@ -1508,16 +1429,14 @@ impl Tool for CommunicateTool {
                 if assignment.prefer_spawn && assignment.target_session.is_none() {
                     let (spawned_session, notes) =
                         spawn_assignment_session(&ctx, &assignment.spawn).await?;
-                    return with_spawn_reasoning(
-                        assign_task_to_session(
-                            &ctx,
-                            &assignment,
-                            spawned_session,
-                            " (spawned by planner preference)",
-                        )
-                        .await,
-                        &notes,
-                    );
+                    let assigned = assign_task_to_session(
+                        &ctx,
+                        &assignment,
+                        spawned_session,
+                        " (spawned by planner preference)",
+                    )
+                    .await;
+                    return spawn_result(assigned, &notes);
                 }
 
                 let request = Request::CommAssignTask {
@@ -1548,16 +1467,14 @@ impl Tool for CommunicateTool {
                     {
                         let (spawned_session, notes) =
                             spawn_assignment_session(&ctx, &assignment.spawn).await?;
-                        with_spawn_reasoning(
-                            assign_task_to_session(
-                                &ctx,
-                                &assignment,
-                                spawned_session,
-                                " (spawned automatically)",
-                            )
-                            .await,
-                            &notes,
+                        let assigned = assign_task_to_session(
+                            &ctx,
+                            &assignment,
+                            spawned_session,
+                            " (spawned automatically)",
                         )
+                        .await;
+                        spawn_result(assigned, &notes)
                     }
                     Ok(response) => {
                         ensure_success(&response)?;

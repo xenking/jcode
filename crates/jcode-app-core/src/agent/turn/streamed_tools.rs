@@ -601,7 +601,9 @@ impl Agent {
                 abort_tool_on_drop.0 = None;
 
                 let reason = if automatic_background {
-                    tool_handoff::automatic_handoff_reason(foreground_limit.unwrap_or_default())
+                    tool_handoff::automatic_handoff_reason(
+                        foreground_limit.unwrap_or(std::time::Duration::ZERO),
+                    )
                 } else {
                     "by the user".to_string()
                 };

@@ -104,7 +104,7 @@ pub(super) fn render(descriptor: &Value, bytes: usize) -> String {
     format!(
         "Result stored ({} bytes): {}",
         descriptor["bytes"],
-        descriptor["handle"].as_str().unwrap_or_default()
+        descriptor["handle"].as_str().unwrap_or("")
     )
 }
 
@@ -298,7 +298,7 @@ fn read(session: &str, request: Request) -> Result<Value> {
         .context("result not available in this session")?;
     if let Selection::Bytes { offset, limit } = request.select {
         let size = file.metadata()?.len();
-        let offset = offset.unwrap_or_default().min(size);
+        let offset = offset.unwrap_or(0).min(size);
         file.seek(SeekFrom::Start(offset))?;
         let mut bytes = Vec::new();
         file.take(limit.unwrap_or(4096).clamp(1, 4096) as u64)
@@ -311,18 +311,13 @@ fn read(session: &str, request: Request) -> Result<Value> {
     match request.select {
         Selection::Bytes { .. } => unreachable!(),
         Selection::Lines { offset, limit } => {
-            line_page(BufReader::new(file), offset.unwrap_or_default(), limit)
+            line_page(BufReader::new(file), offset.unwrap_or(0), limit)
         }
         Selection::Search {
             query,
             offset,
             limit,
-        } => search_page(
-            BufReader::new(file),
-            &query,
-            offset.unwrap_or_default(),
-            limit,
-        ),
+        } => search_page(BufReader::new(file), &query, offset.unwrap_or(0), limit),
         Selection::Json {
             pointer,
             offset,
@@ -332,9 +327,9 @@ fn read(session: &str, request: Request) -> Result<Value> {
             let mut text = String::new();
             file.read_to_string(&mut text)?;
             let json: Value = serde_json::from_str(&text).context("stored result is not JSON")?;
-            let offset = offset.unwrap_or_default();
+            let offset = offset.unwrap_or(0);
             let selected = json
-                .pointer(pointer.as_deref().unwrap_or_default())
+                .pointer(pointer.as_deref().unwrap_or(""))
                 .context("JSON pointer not found")?;
             if let Some(array) = selected.as_array() {
                 page_rows(

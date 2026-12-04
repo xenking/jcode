@@ -1651,3 +1651,6 @@ async fn sdk_socket_cancel_workflow(
 
 #[path = "client_lifecycle_socket_tests/part1.rs"]
 mod part1;
+
+#[path = "client_lifecycle_socket_tests/attachments.rs"]
+mod attachments;

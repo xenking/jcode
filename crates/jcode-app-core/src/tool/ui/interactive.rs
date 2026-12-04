@@ -35,6 +35,11 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
+#[path = "interactive/ask.rs"]
+mod ask;
+pub(crate) use ask::{AnsweredAsk, ask_with_body, open, owned_pending, update, wait, withdraw_ask};
+use ask::{Deferred, register, wait_for_answer};
+
 type ClientTx = UnboundedSender<StdinInputRequest>;
 
 /// Tells a client that an ask it was shown no longer takes its answer.
@@ -654,10 +659,22 @@ pub(crate) async fn ask(request: AskRequest) -> Result<AskResponse, AskFailure> 
     if let Some(note) = response.approval_note() {
         match kind {
             AskKind::ComputerUse => {
-                let _ = COMPUTER_REASONING.try_with(|slot| slot.set(Some(note.to_owned())));
+                if let Err(error) =
+                    COMPUTER_REASONING.try_with(|slot| slot.set(Some(note.to_owned())))
+                {
+                    crate::logging::debug(&format!(
+                        "approval note left no computer reasoning slot: {error}"
+                    ));
+                }
             }
             AskKind::PremiumSpawn => {
-                let _ = SPAWN_REASONING.try_with(|slot| slot.borrow_mut().push(note.to_owned()));
+                if let Err(error) =
+                    SPAWN_REASONING.try_with(|slot| slot.borrow_mut().push(note.to_owned()))
+                {
+                    crate::logging::debug(&format!(
+                        "approval note left no spawn reasoning slot: {error}"
+                    ));
+                }
             }
             _ => {}
         }
@@ -688,9 +705,43 @@ pub(super) async fn present_ask(
     })
 }
 
+/// Register an ask and hand its waiter to the caller.
+pub(super) async fn prepare_ask(
+    request: AskRequest,
+    body: Option<Box<View>>,
+    mcp_scope: Option<super::mcp_approval::Scope>,
+) -> Result<impl Future<Output = Result<AnsweredAsk, AskFailure>> + use<>, AskFailure> {
+    let (requester, call, attach_wait, parks_turn) = (
+        request.requester.clone(),
+        request.call.clone(),
+        request.attach_wait,
+        request.parks_turn,
+    );
+    let (entry, answer_rx) = register(request, body, false, mcp_scope).await?;
+    let Some(answer_rx) = answer_rx else {
+        return Err(AskFailure::Invalid(
+            "a blocking ask must register an answer receiver".into(),
+        ));
+    };
+    Ok(async move {
+        wait_for_answer(entry, answer_rx, &requester, &call, attach_wait, parks_turn).await
+    })
+}
+
 tokio::task_local! {
     pub(super) static COMPUTER_REASONING: std::cell::Cell<Option<String>>;
     pub(crate) static SPAWN_REASONING: std::cell::RefCell<Vec<String>>;
+}
+
+/// Run `future` inside a spawn-reasoning scope and return its result with the
+/// approval notes the scoped call collected.
+pub(crate) async fn with_spawn_reasoning<F: Future>(future: F) -> (F::Output, Vec<String>) {
+    SPAWN_REASONING
+        .scope(std::cell::RefCell::new(Vec::new()), async {
+            let result = future.await;
+            (result, SPAWN_REASONING.with(std::cell::RefCell::take))
+        })
+        .await
 }
 
 pub(super) fn approval_note_body() -> Box<View> {
@@ -711,341 +762,6 @@ pub(crate) fn append_approval_note(output: &mut String, note: Option<&str>) {
         output.push_str("\n\n[User reasoning for this approval]\n");
         output.push_str(note);
     }
-}
-
-#[derive(Clone)]
-pub(super) struct AnsweredAsk {
-    pub questions: Vec<AskQuestion>,
-    pub response: AskResponse,
-}
-
-type AnswerRx = oneshot::Receiver<Result<AnsweredAsk, AskFailure>>;
-
-struct Deferred {
-    requester: String,
-    generation: u64,
-    answer: AnswerRx,
-    observes_approval: bool,
-}
-
-fn deferred_capacity(state: &State, requester: &str) -> bool {
-    state
-        .deferred
-        .values()
-        .filter(|ask| ask.requester == requester)
-        .count()
-        < 8
-}
-
-pub(super) async fn ask_with_body(
-    request: AskRequest,
-    body: Option<Box<View>>,
-) -> Result<AnsweredAsk, AskFailure> {
-    prepare_ask(request, body, None).await?.await
-}
-
-pub(super) async fn prepare_ask(
-    request: AskRequest,
-    body: Option<Box<View>>,
-    mcp_scope: Option<super::mcp_approval::Scope>,
-) -> Result<impl Future<Output = Result<AnsweredAsk, AskFailure>> + use<>, AskFailure> {
-    let (requester, call, attach_wait, parks_turn) = (
-        request.requester.clone(),
-        request.call.clone(),
-        request.attach_wait,
-        request.parks_turn,
-    );
-    let (entry, answer_rx) = register(request, body, false, mcp_scope).await?;
-    Ok(async move {
-        wait_for_answer(
-            entry,
-            answer_rx.expect("blocking ask has a receiver"),
-            &requester,
-            &call,
-            attach_wait,
-            parks_turn,
-        )
-        .await
-    })
-}
-
-pub(super) async fn open(
-    request: AskRequest,
-    body: Option<Box<View>>,
-) -> Result<String, AskFailure> {
-    Ok(register(request, body, true, None)
-        .await?
-        .0
-        .request_id
-        .clone())
-}
-
-async fn register(
-    request: AskRequest,
-    body: Option<Box<View>>,
-    deferred: bool,
-    mcp_scope: Option<super::mcp_approval::Scope>,
-) -> Result<(Entry, Option<AnswerRx>), AskFailure> {
-    let AskRequest {
-        requester,
-        call,
-        questions,
-        kind,
-        chain,
-        direct,
-        ..
-    } = request;
-    validate_card(kind, &questions, body.as_deref())
-        .map_err(|error| AskFailure::Invalid(error.to_string()))?;
-    let info = spawn_info(&requester).await;
-    let worker = worker_name(&requester, info.label.as_deref());
-    let chain = chain.unwrap_or(info.ancestors);
-    let generation = NEXT.fetch_add(1, Ordering::Relaxed);
-    let request_id = if deferred {
-        format!("ask-{call}-{generation}")
-    } else {
-        format!("ask-{call}")
-    };
-    let (answer_tx, answer_rx) = oneshot::channel();
-    let mut answer_rx = Some(answer_rx);
-    {
-        let mut state = state();
-        if deferred {
-            if !deferred_capacity(&state, &requester) {
-                return Err(AskFailure::Invalid(
-                    "wait on or withdraw an open ask before opening another (limit: 8)".into(),
-                ));
-            }
-            state.deferred.insert(
-                request_id.clone(),
-                Deferred {
-                    requester: requester.clone(),
-                    generation,
-                    answer: answer_rx.take().expect("ask receiver"),
-                    observes_approval: false,
-                },
-            );
-        }
-        let previous = state.pending.insert(
-            request_id.clone(),
-            Pending {
-                generation,
-                request_id: request_id.clone(),
-                call: call.clone(),
-                requester: requester.clone(),
-                chain,
-                worker,
-                questions,
-                revision: 0,
-                body,
-                kind,
-                direct,
-                presented_to: None,
-                shown_on: Vec::new(),
-                answer: answer_tx,
-                context_reply: None,
-                mcp_scope,
-                closed: CancellationToken::new(),
-            },
-        );
-        if let Some(previous) = previous {
-            previous.closed.cancel();
-        }
-        if state.pending[&request_id]
-            .mcp_scope
-            .as_ref()
-            .is_some_and(|scope| scope.already_granted(&state.pending[&request_id].requester))
-        {
-            if let Some(pending) = state.pending.remove(&request_id) {
-                pending.complete(Ok(covered_reply(0, None)));
-            }
-        } else {
-            present(&mut state, &request_id);
-        }
-    }
-    let entry = Entry {
-        request_id: request_id.clone(),
-        generation,
-        withdraw_on_drop: !deferred,
-    };
-    Ok((entry, answer_rx))
-}
-
-async fn wait_for_answer(
-    entry: Entry,
-    answer_rx: AnswerRx,
-    requester: &str,
-    call: &str,
-    attach_wait: Option<Duration>,
-    parks_turn: bool,
-) -> Result<AnsweredAsk, AskFailure> {
-    let wait = async {
-        let mut answer_rx = std::pin::pin!(answer_rx);
-        if let Some(bound) = attach_wait {
-            tokio::select! {
-                answer = &mut answer_rx => return answer.map_err(|_| AskFailure::Withdrawn)?,
-                _ = tokio::time::sleep(bound) => {}
-            }
-            // An entry that is gone was answered or withdrawn: its waiter says which.
-            let unshown = state()
-                .pending
-                .get(&entry.request_id)
-                .is_some_and(|pending| {
-                    pending.generation == entry.generation && pending.presented_to.is_none()
-                });
-            if unshown {
-                return Err(AskFailure::NoClient);
-            }
-        }
-        answer_rx.await.map_err(|_| AskFailure::Withdrawn)?
-    };
-    if parks_turn {
-        crate::turn_activity::global()
-            .wait_for_ask(requester, call, wait)
-            .await
-    } else {
-        wait.await
-    }
-}
-
-pub(super) async fn wait(
-    requester: &str,
-    call: &str,
-    request_id: String,
-) -> Result<AnsweredAsk, AskFailure> {
-    let deferred = {
-        let mut state = state();
-        if state
-            .deferred
-            .get(&request_id)
-            .is_none_or(|ask| ask.requester != requester)
-        {
-            return Err(AskFailure::Invalid(
-                "no open ask with that ID in this session".into(),
-            ));
-        }
-        state.deferred.remove(&request_id).expect("owned ask")
-    };
-    let entry = Entry {
-        request_id,
-        generation: deferred.generation,
-        withdraw_on_drop: !deferred.observes_approval,
-    };
-    wait_for_answer(
-        entry,
-        deferred.answer,
-        requester,
-        call,
-        None,
-        !deferred.observes_approval,
-    )
-    .await
-}
-
-pub(super) fn owned_pending(requester: &str) -> Vec<(String, AskKind, u64)> {
-    let state = state();
-    by_generation(&state, |pending| pending.requester == requester)
-        .into_iter()
-        .map(|id| {
-            let pending = &state.pending[&id];
-            (id, pending.kind, pending.revision)
-        })
-        .collect()
-}
-
-pub(super) fn update(
-    requester: &str,
-    request_id: &str,
-    questions: Option<Vec<AskQuestion>>,
-    body: Option<Option<Box<View>>>,
-) -> anyhow::Result<u64> {
-    let mut state = state();
-    let pending = state
-        .pending
-        .get(request_id)
-        .filter(|pending| pending.requester == requester)
-        .ok_or_else(|| anyhow::anyhow!("no pending ask with that ID in this session"))?;
-    anyhow::ensure!(
-        questions.is_none() || pending.kind.is_question(),
-        "approval questions and choices cannot be changed"
-    );
-    let has_fields = validate_card(
-        pending.kind,
-        questions.as_deref().unwrap_or(&pending.questions),
-        body.as_ref()
-            .map_or(pending.body.as_deref(), |body| body.as_deref()),
-    )?;
-    let observe_approval =
-        has_fields && pending.kind.is_human_approval() && pending.context_reply.is_none();
-    if observe_approval {
-        anyhow::ensure!(
-            deferred_capacity(&state, requester),
-            "wait on an open ask before adding approval fields (limit: 8)"
-        );
-        let generation = pending.generation;
-        let (send, answer) = oneshot::channel();
-        state.deferred.insert(
-            request_id.to_owned(),
-            Deferred {
-                requester: requester.to_owned(),
-                generation,
-                answer,
-                observes_approval: true,
-            },
-        );
-        state
-            .pending
-            .get_mut(request_id)
-            .expect("owned approval")
-            .context_reply = Some(send);
-    }
-    let pending = state.pending.get_mut(request_id).expect("owned ask");
-    if let Some(questions) = questions {
-        pending.questions = questions;
-    }
-    if let Some(body) = body {
-        pending.body = body;
-    }
-    pending.revision += 1;
-    let pending = &state.pending[request_id];
-    if let Some(session) = &pending.presented_to {
-        for id in &pending.shown_on {
-            if let Some(events) =
-                client_by_id(&state, *id).and_then(|client| client.events.as_ref())
-            {
-                let _ = events.send(pending.snapshot(session));
-            }
-        }
-    }
-    Ok(pending.revision)
-}
-
-pub(super) fn withdraw_ask(
-    requester: &str,
-    request_id: &str,
-    reason: String,
-) -> anyhow::Result<()> {
-    let mut state = state();
-    anyhow::ensure!(
-        state
-            .pending
-            .get(request_id)
-            .is_some_and(|pending| pending.requester == requester),
-        "no pending ask with that ID in this session"
-    );
-    let pending = state.pending.remove(request_id).expect("owned ask");
-    announce_closed(
-        &state,
-        &pending,
-        &AskClosure::Withdrawn {
-            reason: reason.clone(),
-        },
-        None,
-    );
-    pending.closed.cancel();
-    pending.complete(Err(AskFailure::WithdrawnWithReason(reason)));
-    state.deferred.remove(request_id);
-    Ok(())
 }
 
 /// Withdraw everything `session_id` asked and forget its spawn chain. Called when

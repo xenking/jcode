@@ -339,7 +339,11 @@ impl AskRecord {
     /// native fields project into it, while notes and images stay annotations.
     pub fn values(&self) -> std::collections::BTreeMap<String, serde_json::Value> {
         use serde_json::json;
-        let mut values = self.response.fields.clone().unwrap_or_default();
+        let mut values = self
+            .response
+            .fields
+            .clone()
+            .unwrap_or_else(std::collections::BTreeMap::new);
         for (i, answer) in self.response.answers.iter().flatten().enumerate() {
             let Some(question) = self.questions.get(i) else {
                 break;
@@ -366,10 +370,11 @@ impl AskRecord {
         if self.declined() {
             return ASK_DECLINED_MESSAGE.to_string();
         }
-        let mut out = format!(
-            "User answers:\n{}",
-            serde_json::to_string_pretty(&self.values()).expect("answer JSON")
-        );
+        let answers = match serde_json::to_string_pretty(&self.values()) {
+            Ok(answers) => answers,
+            Err(error) => return format!("User answers could not be encoded: {error}"),
+        };
+        let mut out = format!("User answers:\n{answers}");
         let Some(answers) = &self.response.answers else {
             return out;
         };
@@ -440,10 +445,14 @@ impl AskRecord {
             if let Some((_, notes)) = body.split_once("\n\nQuestions and notes:\n") {
                 notes
             } else {
+                let fields = match serde_json::from_str(body) {
+                    Ok(fields) => fields,
+                    Err(_) => return None,
+                };
                 return Some(Self {
                     questions: Vec::new(),
                     response: AskResponse {
-                        fields: Some(serde_json::from_str(body).ok()?),
+                        fields: Some(fields),
                         ..AskResponse::default()
                     },
                 });

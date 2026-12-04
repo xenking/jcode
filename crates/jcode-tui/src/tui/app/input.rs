@@ -1355,35 +1355,6 @@ fn paste_placeholder(content: &str) -> String {
     )
 }
 
-pub(super) fn paste_attachment_payload(
-    raw: &str,
-    expanded: &str,
-    pastes: &[String],
-    supported: bool,
-) -> (String, Vec<jcode_session_types::Attachment>) {
-    if !supported || pastes.is_empty() {
-        return (expanded.to_owned(), Vec::new());
-    }
-    let mut content = raw.to_owned();
-    let mut attachments = Vec::new();
-    for text in pastes.iter().rev() {
-        let placeholder = paste_placeholder(text);
-        if let Some(position) = content.rfind(&placeholder) {
-            content.replace_range(position..position + placeholder.len(), "[Pasted text]");
-            attachments.push(jcode_session_types::Attachment::PastedText {
-                text: text.clone(),
-                anchor: None,
-            });
-        }
-    }
-    attachments.reverse();
-    if attachments.is_empty() {
-        (expanded.to_owned(), attachments)
-    } else {
-        (content, attachments)
-    }
-}
-
 #[cfg(test)]
 mod paste_attachment_tests {
     #[test]

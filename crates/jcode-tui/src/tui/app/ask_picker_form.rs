@@ -12,7 +12,9 @@ pub(super) struct FormEntry {
 
 impl FormEntry {
     pub(super) fn new(body: Box<View>, previous: Option<&Self>) -> Option<Self> {
-        let fields = form::fields(&body).ok()?;
+        let Ok(fields) = form::fields(&body) else {
+            return None;
+        };
         if fields.is_empty() {
             return None;
         }
@@ -21,7 +23,10 @@ impl FormEntry {
             .filter_map(|field| Some((field.id.to_owned(), field.initial()?)))
             .collect();
         let (text, notice, accepted_context) = if let Some(previous) = previous {
-            let changed = form::fields(&previous.body).ok().as_deref() != Some(&fields);
+            let changed = match form::fields(&previous.body) {
+                Ok(previous_fields) => previous_fields != fields,
+                Err(_) => true,
+            };
             let notice =
                 changed.then(|| "The form changed. Review your draft before submitting.".into());
             (
@@ -32,11 +37,11 @@ impl FormEntry {
                     .flatten(),
             )
         } else {
-            (
-                serde_json::to_string(&defaults).expect("form defaults"),
-                None,
-                None,
-            )
+            let text = match serde_json::to_string(&defaults) {
+                Ok(text) => text,
+                Err(_) => return None,
+            };
+            (text, None, None)
         };
         Some(Self {
             body,
@@ -105,7 +110,7 @@ impl FormEntry {
         }
         let mut lines = Vec::new();
         context(&self.body, &mut lines);
-        for field in form::fields(&self.body).unwrap_or_default() {
+        for field in form::fields(&self.body).unwrap_or_else(|_| Vec::new()) {
             let kind = match field.kind {
                 FieldKind::Text { .. } => "text".into(),
                 FieldKind::Number => "number".into(),

@@ -118,7 +118,12 @@ fn prune_orphan_tool_results(base: &Path, now: std::time::SystemTime) {
                         .is_ok_and(|age| age.as_secs() >= PRUNE_INTERVAL_SECS)
                 })
         {
-            let _ = std::fs::remove_dir_all(entry.path());
+            if let Err(error) = std::fs::remove_dir_all(entry.path()) {
+                crate::logging::warn(&format!(
+                    "Cannot prune tool results at {}: {error}",
+                    entry.path().display()
+                ));
+            }
         }
     }
 }
