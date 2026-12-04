@@ -286,6 +286,13 @@ impl Config {
         Ok(())
     }
 
+    /// Save the onboarding choice without persisting environment overrides.
+    pub fn set_serverless_preference(enabled: bool) -> anyhow::Result<()> {
+        let mut config = Self::load_for_update()?;
+        config.features.serverless = Some(enabled);
+        config.save()
+    }
+
     /// Update the persisted OpenAI transport preference.
     pub fn set_openai_transport(value: Option<&str>) -> anyhow::Result<()> {
         let mut cfg = Self::load_for_update()?;

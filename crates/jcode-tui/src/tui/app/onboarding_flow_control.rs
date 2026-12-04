@@ -256,7 +256,10 @@ impl App {
             crate::external_auth::pending_external_auth_review_candidates()
         };
         let import = match detected {
-            Ok(candidates) => ImportReview::new(candidates),
+            Ok(candidates) => ImportReview::new(candidates).map(|mut review| {
+                review.serverless = crate::config::config().features.serverless.unwrap_or(false);
+                review
+            }),
             Err(err) => {
                 crate::logging::error(&format!(
                     "onboarding: failed to inspect external login sources: {err}"
@@ -749,10 +752,15 @@ impl App {
     fn onboarding_finish_import_review(&mut self) {
         // Take the candidates and approved indices out of the phase, then clear
         // the import sub-state so the welcome card stops rendering the prompt.
-        let (candidates, approved) = match self.onboarding_import_review_mut() {
-            Some(review) => review.approved_candidates(),
+        let ((candidates, approved), serverless) = match self.onboarding_import_review_mut() {
+            Some(review) => (review.approved_candidates(), review.serverless),
             None => return,
         };
+        if !self.onboarding_sim_active()
+            && let Err(error) = crate::config::Config::set_serverless_preference(serverless)
+        {
+            crate::logging::warn(&format!("Could not save serverless preference: {error:#}"));
+        }
         if let Some(flow) = self.onboarding_flow.as_mut()
             && let OnboardingPhase::Login { ref mut import } = flow.phase
         {

@@ -91,6 +91,7 @@ pub(crate) struct ImportReview {
     /// `Some` while the "Telemetry settings" sub-page is open, holding the
     /// highlighted level. Committing or pressing Esc returns to the summary.
     pub(crate) telemetry: Option<TelemetrySettings>,
+    pub(crate) serverless: bool,
     /// When the screen was first shown, for the single decision countdown.
     pub(crate) shown_at: Instant,
 }
@@ -104,13 +105,15 @@ pub(crate) enum SummaryPill {
     ImportLess,
     /// Open the telemetry settings sub-page.
     Telemetry,
+    Serverless,
 }
 
 impl SummaryPill {
-    const ORDER: [SummaryPill; 3] = [
+    const ORDER: [SummaryPill; 4] = [
         SummaryPill::Continue,
         SummaryPill::ImportLess,
         SummaryPill::Telemetry,
+        SummaryPill::Serverless,
     ];
 
     fn index(self) -> usize {
@@ -148,6 +151,7 @@ impl ImportReview {
             choosing: false,
             summary_pill: SummaryPill::Continue,
             telemetry: None,
+            serverless: false,
             shown_at: Instant::now(),
         })
     }
@@ -315,7 +319,6 @@ impl ImportReview {
                 _ => return ReviewKey::Ignored,
             }
         } else if !self.choosing {
-            // Summary: Continue, Import less, and Telemetry pills.
             // Arrows/Tab move; Enter/Space commits the focused one.
             match code {
                 KeyCode::Left
@@ -339,6 +342,7 @@ impl ImportReview {
                     SummaryPill::Continue => return ReviewKey::Commit,
                     SummaryPill::ImportLess => self.enter_choose_mode(),
                     SummaryPill::Telemetry => self.open_telemetry(),
+                    SummaryPill::Serverless => self.serverless = !self.serverless,
                 },
                 _ => return ReviewKey::Ignored,
             }
@@ -427,6 +431,7 @@ impl ImportReview {
                 SummaryPill::Continue => crate::tui::ImportSummaryPill::Continue,
                 SummaryPill::ImportLess => crate::tui::ImportSummaryPill::ImportLess,
                 SummaryPill::Telemetry => crate::tui::ImportSummaryPill::Telemetry,
+                SummaryPill::Serverless => crate::tui::ImportSummaryPill::Serverless,
             },
             telemetry: self.telemetry.map(|t| crate::tui::TelemetryPage {
                 cursor: t.cursor,
@@ -435,6 +440,7 @@ impl ImportReview {
             telemetry_env_forced_off: crate::telemetry::opt_out_forced_by_env(),
             checked_count: self.checked_count(),
             seconds_left: self.seconds_remaining(),
+            serverless: self.serverless,
         }
     }
 
@@ -809,5 +815,20 @@ mod tests {
         // A different extension should not match.
         assert!(!external_transcripts_present(&dir, "json"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn onboarding_serverless_is_off_until_the_user_toggles_it() {
+        let mut review = ImportReview::new(vec![
+            crate::external_auth::ExternalAuthReviewCandidate::fixture("Codex", "auth.json"),
+        ])
+        .unwrap();
+        assert!(!review.welcome_prompt().serverless);
+        review.handle_key(KeyCode::Left);
+        assert_eq!(review.summary_pill, SummaryPill::Serverless);
+        review.handle_key(KeyCode::Char(' '));
+        assert!(review.welcome_prompt().serverless);
+        review.handle_key(KeyCode::Enter);
+        assert!(!review.welcome_prompt().serverless);
     }
 }

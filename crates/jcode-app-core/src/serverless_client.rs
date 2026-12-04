@@ -11,7 +11,9 @@
 
 use anyhow::{Context, Result};
 use jcode_serverless::auth_proxy::GRANT_HEADER;
+use reqwest::StatusCode;
 use std::collections::HashMap;
+use std::fmt;
 use std::io::{self, Write};
 use std::time::Duration;
 
@@ -258,11 +260,47 @@ pub async fn exchange_grant(
             .text()
             .await
             .unwrap_or_else(|error| format!("<could not read error response: {error}>"));
-        anyhow::bail!("auth exchange failed ({status}): {}", body.trim());
+        return Err(GrantExchangeRejection { status, body }.into());
     }
-    resp.json::<GrantExchange>()
+    let body = resp
+        .bytes()
         .await
-        .context("invalid JSON from /v1/auth/exchange")
+        .context("could not read response from /v1/auth/exchange")?;
+    serde_json::from_slice(&body).context("invalid JSON from /v1/auth/exchange")
+}
+
+#[derive(Debug)]
+struct GrantExchangeRejection {
+    status: StatusCode,
+    body: String,
+}
+
+impl fmt::Display for GrantExchangeRejection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "auth exchange failed ({}): {}",
+            self.status,
+            self.body.trim()
+        )
+    }
+}
+
+impl std::error::Error for GrantExchangeRejection {}
+
+pub fn is_retryable_grant_exchange_error(error: &anyhow::Error) -> bool {
+    if let Some(rejection) = error.downcast_ref::<GrantExchangeRejection>() {
+        let status = rejection.status;
+        return match status {
+            StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS => true,
+            StatusCode::NOT_IMPLEMENTED | StatusCode::HTTP_VERSION_NOT_SUPPORTED => false,
+            _ => status.is_server_error(),
+        };
+    }
+    // JSON is parsed separately, so reqwest decode errors here are body reads.
+    error
+        .downcast_ref::<reqwest::Error>()
+        .is_some_and(|error| error.is_request() || error.is_timeout() || error.is_decode())
 }
 
 /// Execute a single turn on `POST /v1/sessions/<session_id>/turn`.
@@ -331,9 +369,10 @@ pub async fn run_interactive_session(
         format!("sess_{ts}")
     });
 
-    // If connecting over plain HTTP (e.g., local/dev gateway), attach a reverse
-    // exec-worker so workspace tools execute on this machine.
-    let worker_task = if gateway_url.starts_with("http://") {
+    // Attach a reverse exec-worker so workspace tools execute on this machine.
+    // It registers as a named execution environment (hostname, or
+    // JCODE_EXEC_ENV_NAME), next to any others such as jcode-cloud.
+    let worker_task = if gateway_url.starts_with("http://") || gateway_url.starts_with("https://") {
         let addr = gateway_url.to_string();
         let sid = session_id.clone();
         let grant = exch.grant.clone();

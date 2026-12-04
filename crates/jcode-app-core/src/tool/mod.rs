@@ -93,6 +93,7 @@ pub mod background_worker;
 #[cfg(unix)]
 #[path = "jobs/detached_jobs.rs"]
 pub mod detached_jobs;
+pub mod env;
 #[path = "mcp/mcp.rs"]
 pub mod mcp;
 #[path = "ui/mcp_approval.rs"]

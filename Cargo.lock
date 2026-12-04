@@ -3846,9 +3846,11 @@ dependencies = [
  "serde_path_to_error",
  "sha2 0.10.9",
  "similar",
+ "socket2",
  "tar",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "tokio-stream",
  "tokio-tungstenite",
  "tokio-util",
@@ -3856,6 +3858,7 @@ dependencies = [
  "url",
  "urlencoding",
  "uuid",
+ "webpki-roots",
  "windows-sys 0.59.0",
 ]
 

@@ -92,22 +92,9 @@ pub(in super::super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiS
     } else {
         Alignment::Right
     };
-    let area = if let Some(label) = serverless {
-        let badge = overscroll_serverless_badge(&label, usize::from(area.width / 3));
-        let width = badge.width() as u16;
-        if width == 0 {
-            area
-        } else {
-            frame.render_widget(Paragraph::new(badge), Rect { width, ..area });
-            let gap = (width + 2).min(area.width);
-            Rect {
-                x: area.x + gap,
-                width: area.width - gap,
-                ..area
-            }
-        }
-    } else {
-        area
+    let area = match serverless {
+        Some(label) => super::serverless_badge::render(frame, &label, area),
+        None => area,
     };
     let (spans, _) = overscroll_fit_facts(&facts, usize::from(area.width));
     if spans.is_empty() {
@@ -115,19 +102,6 @@ pub(in super::super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiS
     }
     let line = Line::from(spans).alignment(alignment);
     frame.render_widget(Paragraph::new(line), area);
-}
-
-fn overscroll_serverless_badge(label: &str, max_width: usize) -> Line<'static> {
-    let icon = Style::default().fg(rgb(142, 134, 178));
-    let text = Style::default().fg(rgb(162, 154, 194));
-    match max_width {
-        0..=1 => Line::default(),
-        2..=11 => Line::from(Span::styled("☁", icon)),
-        _ => Line::from(vec![
-            Span::styled("☁ ", icon),
-            Span::styled(overscroll_truncate_label(label, max_width - 2), text),
-        ]),
-    }
 }
 
 /// Render only the supplied session facts. Unlike the live adapter this never

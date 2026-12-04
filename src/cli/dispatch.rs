@@ -11,6 +11,7 @@ use super::args::{
     ModelCommand, ProviderCommand, RestartCommand, ServerCommand, SessionCommand,
     TranscriptModeArg,
 };
+use crate::serverless_client::{exchange_grant, is_retryable_grant_exchange_error};
 use crate::{
     agent, auth, build, provider, provider_catalog, server, session, setup_hints, startup_profile,
     tui,
@@ -284,25 +285,59 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 session,
                 grant,
                 workdir,
+                env_name,
+                persist,
             } => {
                 crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
+                if let Some(name) = env_name {
+                    crate::env::set_var(crate::tool::remote_exec::ENV_NAME_ENV, name);
+                }
                 if let Some(addr) = connect {
                     let session_id = session
                         .ok_or_else(|| anyhow::anyhow!("--session is required with --connect"))?;
-                    let grant_token = grant
-                        .or_else(|| optional_env("JCODE_TENANT_GRANT"))
-                        .ok_or_else(|| {
-                            anyhow::anyhow!(
-                                "--grant (or JCODE_TENANT_GRANT) is required with --connect"
-                            )
-                        })?;
-                    crate::tool::remote_exec::connect_worker_to_gateway(
-                        &addr,
-                        &session_id,
-                        &grant_token,
-                        workdir.as_deref(),
-                    )
-                    .await?;
+                    let explicit_grant = grant.or_else(|| optional_env("JCODE_TENANT_GRANT"));
+                    loop {
+                        // Without an explicit grant, mint one from the signed-in
+                        // Jcode account (same tenant as the session owner).
+                        let grant_token = match &explicit_grant {
+                            Some(grant) => Ok(grant.clone()),
+                            None => {
+                                let token = crate::subscription_catalog::configured_api_key()
+                                    .ok_or_else(|| {
+                                        anyhow::anyhow!(
+                                            "--grant (or JCODE_TENANT_GRANT) is required with --connect unless signed in (`jcode account login`)"
+                                        )
+                                    })?;
+                                exchange_grant(&addr, &token, "anthropic", Default::default())
+                                    .await
+                                    .map(|exchange| exchange.grant)
+                            }
+                        };
+                        let result = match grant_token {
+                            Ok(grant) => {
+                                crate::tool::remote_exec::connect_worker_to_gateway(
+                                    &addr,
+                                    &session_id,
+                                    &grant,
+                                    workdir.as_deref(),
+                                )
+                                .await
+                            }
+                            Err(error) if !is_retryable_grant_exchange_error(&error) => {
+                                return Err(error);
+                            }
+                            Err(error) => Err(error),
+                        };
+                        if !persist {
+                            result?;
+                            break;
+                        }
+                        match result {
+                            Ok(()) => eprintln!("execution worker disconnected; reconnecting"),
+                            Err(error) => eprintln!("execution worker error: {error:#}; retrying"),
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                    }
                 } else {
                     crate::tool::remote_exec::run_worker_stdio().await?;
                 }
@@ -1147,51 +1182,5 @@ use server_lifecycle::{spawn_lock_path, try_acquire_spawn_lock};
 #[path = "dispatch_tests.rs"]
 mod dispatch_tests;
 
-fn serverless_default_enabled(has_cli_url: bool) -> bool {
-    match optional_env("JCODE_SERVERLESS")
-        .as_deref()
-        .map(str::trim)
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        Some("0" | "false" | "no" | "off") => false,
-        Some("1" | "true" | "yes" | "on") => true,
-        // The fork ships no default gateway, so a bare TUI must keep using the daemon.
-        _ => {
-            has_cli_url
-                || optional_env(crate::serverless_client::SERVERLESS_URL_ENV)
-                    .is_some_and(|url| !url.trim().is_empty())
-        }
-    }
-}
-
-async fn prepare_serverless_transport(
-    target: ServerlessTarget<'_>,
-    provider: &ProviderChoice,
-) -> Result<()> {
-    if optional_env("JCODE_SERVERLESS_RUNTIME").is_none() {
-        crate::env::set_var("JCODE_SERVERLESS_RUNTIME", "serverless");
-    }
-    match target {
-        ServerlessTarget::ExistingSocket => {}
-        ServerlessTarget::Ssh(host) => {
-            server::set_socket_path(&ensure_serverless_runtime_tunnel(host)?);
-        }
-        ServerlessTarget::Gateway(url) => {
-            let configured = optional_env(crate::serverless_client::SERVERLESS_URL_ENV);
-            let url = url
-                .or(configured.as_deref())
-                .filter(|url| !url.trim().is_empty())
-                .context("--serverless requires --serverless-url or JCODE_SERVERLESS_URL")?;
-            let socket =
-                std::env::temp_dir().join(format!("jcode-serverless-{}.sock", std::process::id()));
-            let socket = socket
-                .to_str()
-                .context("Serverless socket path is not UTF-8")?;
-            crate::serverless_client::bootstrap_serverless_tui_env(url, provider.as_arg_value())
-                .await?;
-            server::set_socket_path(socket);
-        }
-    }
-    Ok(())
-}
+mod serverless_transport;
+use serverless_transport::{prepare_serverless_transport, serverless_default_enabled};
