@@ -199,16 +199,3 @@ async fn per_session_worker_registration_isolates_routing() {
     unregister_session_worker("session-remote-1").await;
     assert!(!has_remote_worker("session-remote-1"));
 }
-
-#[tokio::test]
-async fn per_session_worker_registration_isolates_routing() {
-    WORKER_MODE.store(false, Ordering::Relaxed);
-    assert!(!has_remote_worker("session-local-only"));
-    register_session_worker("session-remote-1", "cat", Some(PathBuf::from("/tmp/w1")));
-    assert!(has_remote_worker("session-remote-1"));
-    assert!(routes("bash", "session-remote-1"));
-    assert!(!routes("todo", "session-remote-1"));
-    assert!(!has_remote_worker("session-local-only"));
-    unregister_session_worker("session-remote-1").await;
-    assert!(!has_remote_worker("session-remote-1"));
-}
