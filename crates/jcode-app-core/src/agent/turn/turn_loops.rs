@@ -8,6 +8,8 @@ use crate::turn_cancel_registry::StopIntent;
 use crate::{terminal_eprintln as eprintln, terminal_print as print, terminal_println as println};
 use jcode_base::egress::RequiredProxyUnavailable;
 
+#[path = "turn_loops/network_recovery.rs"]
+mod network_recovery;
 #[path = "provider_prewarm.rs"]
 mod provider_prewarm;
 
@@ -29,123 +31,6 @@ impl Agent {
             || {},
         )
         .await
-    }
-
-    async fn wait_for_network_recovery_blocking(
-        &mut self,
-        tracker: &mut crate::network_retry::NetworkRecoveryTracker,
-        reason: &str,
-        error_detail: &str,
-        offline_only: bool,
-        print_output: bool,
-        had_printed_text: bool,
-    ) -> NetworkRecoveryAction {
-        use crate::network_retry::{NetworkRecoveryOutcome, NetworkWaitNotice};
-
-        let cancel_signal = self.graceful_shutdown.clone();
-        let cancel_fut = async move {
-            cancel_signal.notified().await;
-        };
-        tokio::pin!(cancel_fut);
-
-        let session_id = self.session.id().to_owned();
-        let model = self.provider.model();
-        let mut printed_notice = false;
-
-        let outcome = tracker
-            .wait_for_recovery(
-                offline_only,
-                cancel_fut,
-                |notice| match notice {
-                    NetworkWaitNotice::Offline { listener_summary } => {
-                        logging::warn(&format!(
-                            "Network disconnect during turn for {}: {} ({}). Waiting for connectivity ({}).",
-                            session_id, reason, error_detail, listener_summary
-                        ));
-                        Bus::global().publish(BusEvent::SubagentStatus(SubagentStatus {
-                            session_id: session_id.clone(),
-                            status: format!("waiting for network ({})", listener_summary),
-                            model: Some(model.clone()),
-                        }));
-                        if print_output && !printed_notice {
-                            printed_notice = true;
-                            if had_printed_text {
-                                eprintln!(
-                                    "\n[network disconnected; waiting for connectivity to resume...]"
-                                );
-                            } else {
-                                eprintln!(
-                                    "[network disconnected; waiting for connectivity to resume...]"
-                                );
-                            }
-                        }
-                    }
-                    NetworkWaitNotice::OnlineRetry {
-                        attempt,
-                        max,
-                        delay_secs,
-                    } => {
-                        logging::warn(&format!(
-                            "Transient network error during turn for {}: {} ({}). Retrying in {}s ({}/{}).",
-                            session_id, reason, error_detail, delay_secs, attempt, max
-                        ));
-                        Bus::global().publish(BusEvent::SubagentStatus(SubagentStatus {
-                            session_id: session_id.clone(),
-                            status: format!("retrying connection ({}/{})", attempt, max),
-                            model: Some(model.clone()),
-                        }));
-                        if print_output && !printed_notice {
-                            printed_notice = true;
-                            if had_printed_text {
-                                eprintln!(
-                                    "\n[connection interrupted; retrying in {}s ({}/{})...]",
-                                    delay_secs, attempt, max
-                                );
-                            } else {
-                                eprintln!(
-                                    "[connection interrupted; retrying in {}s ({}/{})...]",
-                                    delay_secs, attempt, max
-                                );
-                            }
-                        }
-                    }
-                },
-                std::time::Duration::from_secs(20),
-                || {},
-            )
-            .await;
-
-        match outcome {
-            NetworkRecoveryOutcome::RestoredAfterOffline => {
-                logging::info(&format!(
-                    "Network connectivity restored for {}; automatically resuming turn",
-                    self.session.id()
-                ));
-                if print_output {
-                    eprintln!("[network restored; resuming...]");
-                }
-                NetworkRecoveryAction::Retry
-            }
-            NetworkRecoveryOutcome::RetryingWhileOnline { attempt, max } => {
-                logging::info(&format!(
-                    "Retrying turn for {} after transient network error ({}/{})",
-                    self.session.id(),
-                    attempt,
-                    max
-                ));
-                NetworkRecoveryAction::Retry
-            }
-            NetworkRecoveryOutcome::Cancelled => {
-                logging::info(&format!(
-                    "Turn cancelled while waiting for network recovery in {}",
-                    self.session.id()
-                ));
-                NetworkRecoveryAction::Cancelled
-            }
-            NetworkRecoveryOutcome::OnlineRetryBudgetExhausted { .. } => {
-                NetworkRecoveryAction::GiveUp
-            }
-        }
     }
 
     /// Run turns until no more tool calls
@@ -183,6 +68,7 @@ impl Agent {
         let mut consecutive_malformed_tool_rounds = 0u32;
         let mut network_recovery = crate::network_retry::NetworkRecoveryTracker::new();
         let mut finish = FinishPhase::Open;
+        let mut worker_budget = super::spawn_budget::WorkerBudget::for_turn(self);
         let mut attempt_timings = Vec::new();
 
         'turn_loop: loop {
@@ -199,6 +85,7 @@ impl Agent {
                 ));
                 break;
             }
+            let budget_notice = worker_budget.before_round(self)?;
             let finish_request = finish.start(&_turn_cancel_guard);
             let finish_mode = finish_request.as_ref().map(|(mode, _)| *mode);
             let tools_forbidden = finish_mode == Some(FinishRequest::NoTools);
@@ -344,6 +231,8 @@ impl Agent {
             // only makes this particular continuation valid on the wire.
             messages_with_memory.extend(ephemeral_memory);
             messages_with_memory.extend(guardrail_retry_prompt.take());
+            messages_with_memory
+                .extend(budget_notice.map(|notice| Message::user(&notice).into_request_only()));
             messages_with_memory.extend(finish_request.map(|(_, message)| message));
             if let Some(mut nudge) =
                 super::messages::trailing_assistant_nudge(&messages_with_memory)
@@ -383,6 +272,7 @@ impl Agent {
                 &tools,
                 &split_prompt,
             );
+            self.reserve_swarm_request(usage_recorder.estimated_prompt_tokens())?;
             self.last_status_detail = None;
             self.provider.set_session_id(self.session.id());
             let cache_capture = cache_turn
@@ -391,8 +281,7 @@ impl Agent {
             let mut attempt = AttemptRecorder::new(&mut attempt_timings, &_turn_cancel_guard);
             let completion = jcode_provider_core::cache_keepalive::Capture::scope(
                 cache_capture.clone(),
-                jcode_provider_core::with_pinned_worker_request(
-                    self.session.is_swarm_worker(),
+                worker_budget.request_scope(&self.session).run(
                     jcode_provider_core::with_account_limit_fail_fast(
                         self.routing_fail_fast_limits,
                         jcode_provider_core::with_tools_forbidden(
@@ -895,7 +784,7 @@ impl Agent {
                     StreamEvent::RetryRollback { attempt, max } => {
                         // Preserve reported usage from the failed attempt, but
                         // never let its model or counters bleed into the retry.
-                        self.rollback_attempt(&mut usage_recorder);
+                        self.rollback_attempt(&mut usage_recorder, &mut worker_budget)?;
                         usage_input = None;
                         usage_output = None;
                         usage_cache_read = None;
@@ -1827,6 +1716,7 @@ impl Agent {
             }
         }
 
+        worker_budget.runtime_ended(self)?;
         Ok(final_text)
     }
 }

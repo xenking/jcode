@@ -192,6 +192,8 @@ mod swarm_status;
 pub(crate) mod swarm_todo_link;
 #[path = "server/swarms/state/swarm_todo_projection.rs"]
 mod swarm_todo_projection;
+#[path = "server/swarms/state/swarm_usage.rs"]
+mod swarm_usage;
 #[path = "server/swarms/supervision/swarm_watchdog.rs"]
 mod swarm_watchdog;
 #[path = "server/swarms/supervision/swarm_watchdog_delivery.rs"]

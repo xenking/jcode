@@ -138,7 +138,7 @@ struct Pending {
 
 impl Pending {
     fn sessions(&self) -> impl Iterator<Item = &str> {
-        std::iter::once(self.requester.as_str()).chain(self.chain.iter().map(String::as_str))
+        presentation_sessions(&self.requester, &self.chain)
     }
 
     fn withdrawal(&self, stopped: &str) -> AskClosure {
@@ -167,6 +167,7 @@ impl Pending {
             request_id: self.request_id.clone(),
             questions: self.questions_for(session),
             tool_call_id: self.call.clone(),
+            requester_label: (session != self.requester).then(|| self.worker.clone()),
             kind: self.kind,
             revision: Some(self.revision),
             body: self.body.clone(),
@@ -177,6 +178,21 @@ impl Pending {
 /// One place a card can be shown: a registered client (by id) or the asker's
 /// own channel.
 type Target = (Option<u64>, ClientTx);
+
+/// Where a nested worker's card may be shown: its own session and spawner
+/// only when it is one level below the root, otherwise the root alone.
+fn presentation_sessions<'a>(
+    requester: &'a str,
+    chain: &'a [String],
+) -> impl Iterator<Item = &'a str> {
+    let nested = chain.len() > 1;
+    (!nested).then_some(requester).into_iter().chain(
+        chain
+            .iter()
+            .skip(if nested { chain.len() - 1 } else { 0 })
+            .map(String::as_str),
+    )
+}
 
 /// The nearest session up the chain with a client that may answer, and those
 /// clients.
@@ -284,6 +300,7 @@ fn dispatch(pending: &Pending, session: &str, (client, target): &Target) -> bool
         prompt: pending.call.clone(),
         is_password: false,
         ask_questions: Some(questions),
+        ask_requester_label: (session != pending.requester).then(|| pending.worker.clone()),
         response_tx,
     };
     if target.send(request).is_err() {
@@ -759,14 +776,12 @@ pub(crate) async fn spawn_info(session_id: &str) -> SpawnInfo {
 pub(crate) async fn has_reachable_client(session_id: &str) -> bool {
     let chain = spawn_chain(session_id).await;
     let state = state();
-    std::iter::once(session_id)
-        .chain(chain.iter().map(String::as_str))
-        .any(|session| {
-            state
-                .clients
-                .get(session)
-                .is_some_and(|clients| clients.iter().any(Client::live))
-        })
+    presentation_sessions(session_id, &chain).any(|session| {
+        state
+            .clients
+            .get(session)
+            .is_some_and(|clients| clients.iter().any(Client::live))
+    })
 }
 
 /// What a pending ask is, for authority checks on a reply.

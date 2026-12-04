@@ -298,7 +298,7 @@ impl ClientConnection {
         servers: Vec<crate::protocol::SessionMcpServer>,
     ) -> Result<()> {
         anyhow::ensure!(
-            self.local_jcode_peer,
+            self.peer.is_jcode_build(),
             "Session MCP requires a local Jcode client"
         );
         if servers.is_empty() {

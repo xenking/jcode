@@ -124,6 +124,9 @@ mod connection_loop;
 mod dispatch;
 #[path = "client_lifecycle/outcome.rs"]
 mod outcome;
+#[path = "client_lifecycle/peer.rs"]
+mod peer;
+use peer::Peer;
 #[path = "client_lifecycle/runtime_command.rs"]
 mod runtime_command;
 #[path = "client_lifecycle/session_requests.rs"]
@@ -186,44 +189,6 @@ use request_watchdog::{
 #[path = "client_event_control.rs"]
 mod client_event_control;
 use client_event_control::*;
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn is_local_jcode_peer(stream: &Stream) -> bool {
-    if !stream
-        .peer_cred()
-        .is_ok_and(|cred| cred.uid() == unsafe { libc::geteuid() })
-    {
-        return false;
-    }
-    let Ok((_, peer)) = crate::tool::peer_process(stream) else {
-        return false;
-    };
-    let Ok(peer) = peer.canonicalize() else {
-        return false;
-    };
-    if std::env::current_exe()
-        .and_then(|path| path.canonicalize())
-        .is_ok_and(|path| path == peer)
-    {
-        return true;
-    }
-    // A shared daemon and its TUI can run different installed revisions.
-    let Ok(home) = crate::storage::jcode_dir() else {
-        return false;
-    };
-    let Ok(versions) = home.join("builds/versions").canonicalize() else {
-        return false;
-    };
-    peer.strip_prefix(versions).is_ok_and(|relative| {
-        relative.components().count() == 2
-            && relative.file_name().is_some_and(|name| name == "jcode")
-    })
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn is_local_jcode_peer(_: &Stream) -> bool {
-    false
-}
 
 fn queued_skill_working_dir(session_id: &str, initial_working_dir: &str) -> anyhow::Result<String> {
     match crate::session::Session::load(session_id) {
@@ -317,7 +282,7 @@ pub(super) async fn handle_client(
 ) -> Result<()> {
     let sessions = Arc::clone(&env.sessions);
     let handler_start = Instant::now();
-    let local_jcode_peer = is_local_jcode_peer(&stream);
+    let peer = Peer::of(&stream);
     let (reader, writer) = stream.into_split();
     let mut reader = BufReader::new(reader);
     let writer = Arc::new(Mutex::new(writer));
@@ -520,7 +485,7 @@ pub(super) async fn handle_client(
         reader,
         writer,
         line,
-        local_jcode_peer,
+        peer,
         supports_turn_identity,
         initial_working_dir,
         initialization_activity,

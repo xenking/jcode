@@ -11,8 +11,8 @@ use crate::comm_format::{
 };
 use crate::protocol::{
     AgentInfo, AgentStatusSnapshot, AwaitedMemberStatus, CommDeliveryMode, CommToolCallSnapshot,
-    ContextEntry, HistoryMessage, MAX_COMM_SUMMARY_TOOL_CALLS, PlanGraphStatus, Request,
-    ServerEvent, SwarmChannelInfo, ToolCallSummary,
+    ContextEntry, HistoryMessage, PlanGraphStatus, Request, ServerEvent, SwarmChannelInfo,
+    ToolCallSummary,
 };
 use anyhow::Result;
 use async_trait::async_trait;
@@ -28,6 +28,8 @@ use transport::{send_request, send_request_with_timeout};
 
 #[path = "communicate/command.rs"]
 mod command;
+#[path = "communicate/schema.rs"]
+mod schema;
 use command::{AssignTask, Cleanup, Command, CommunicateInput, WorkerSpawn};
 
 fn check_error(response: &ServerEvent) -> Option<&str> {
@@ -299,6 +301,7 @@ async fn stop_swarm_sessions(
 
 async fn spawn_assignment_session(ctx: &ToolContext, worker: &WorkerSpawn) -> Result<String> {
     let spawn_request = Request::CommSpawn {
+        grant: None,
         id: REQUEST_ID,
         session_id: ctx.session_id.clone(),
         working_dir: worker.working_dir.clone(),
@@ -415,7 +418,22 @@ fn format_status_snapshot(snapshot: &AgentStatusSnapshot) -> ToolOutput {
 }
 
 fn format_plan_status(summary: &PlanGraphStatus) -> ToolOutput {
-    ToolOutput::new(format_comm_plan_status(summary))
+    let mut text = format_comm_plan_status(summary);
+    if let Some(usage) = summary.usage {
+        text.push_str(&format!("\nUsage {usage}"));
+    }
+    for node in &summary.tree {
+        let indent = "  ".repeat(node.depth);
+        let label = node.label.as_deref().unwrap_or(&node.session_id);
+        text.push_str(&format!("\n{indent}{label} [{}]", node.status));
+        if let Some((done, total)) = node.todo_progress {
+            text.push_str(&format!(" {done}/{total} todos"));
+        }
+        for item in &node.todo_items {
+            text.push_str(&format!("\n{indent}  [{}] {}", item.status, item.content));
+        }
+    }
+    ToolOutput::new(text)
 }
 
 fn format_context_history(target: &str, messages: &[HistoryMessage]) -> ToolOutput {
@@ -760,125 +778,7 @@ impl Tool for CommunicateTool {
     }
 
     fn parameters_schema(&self) -> Value {
-        let mut schema = json!({
-            "type": "object",
-            "required": ["action"],
-            "properties": {
-                "intent": super::intent_schema_property(),
-                "action": {
-                    "type": "string",
-                    "enum": ADVERTISED_SWARM_ACTIONS
-                },
-                "message": {
-                    "type": "string",
-                    "description": "to_session, then channel. Else DM parent/coordinator or broadcast as coordinator."
-                },
-                "tldr": {
-                    "type": "string",
-                    "description": "Summary under ~120 chars; auto-derived if omitted."
-                },
-                "to_session": {
-                    "type": "string",
-                    "description": "ID/unique name. Optional for message. summary needs exact same-swarm ID from list."
-                },
-                "effort": {
-                    "type": "string",
-                    "description": "Reasoning effort for set_model, within configured caps."
-                },
-                "to_swarm": {
-                    "type": "string",
-                    "description": "Swarm ID/label; targets to_session or its coordinator."
-                },
-                "channel": {
-                    "type": "string",
-                    "description": "Prefer DMs."
-                },
-                "label": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": "Required for spawn: todo lane (source of truth)."
-                },
-                "phase": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "description": "Spawn lane phase; defaults to active phase."
-                },
-                "working_dir": {
-                    "type": "string",
-                    "description": "Spawn working directory override. Omit to inherit the requesting session's working directory."
-                },
-                "prompt": {
-                    "type": "string",
-                    "description": "Extra spawn context, not lane tasks."
-                },
-                "limit": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": MAX_COMM_SUMMARY_TOOL_CALLS,
-                    "description": "Maximum summary calls (default 10)."
-                },
-                "task_id": {
-                    "type": "string",
-                    "description": "Plan task; auto-selected if omitted."
-                },
-                "spawn_mode": {
-                    "type": "string",
-                    "enum": ["visible", "headless", "inline", "auto"],
-                    "description": "Omit to use the user's configured mode. Set only when the user asks for one."
-                },
-                "speed": {
-                    "type": "string", "enum": ["standard", "fast", "ultrafast"],
-                    "description": "Worker speed. Set only on user request. Faster modes require owner approval."
-                },
-                "profile": {
-                    "type": "string",
-                    "description": "scout, task, sonic or reviewer."
-                },
-                "session_ids": {
-                    "type": "array",
-                    "items": {"type": "string"}
-                },
-                "mode": {
-                    "type": "string",
-                    "enum": ["all", "any"],
-                    "description": "Only for await_members. Not a summary scope."
-                },
-                "target_status": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "await_members; defaults to ready/completed/stopped/failed."
-                },
-                "timeout_minutes": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "description": "await_members; returned ID can be used in todo.waiting_on."
-                },
-                "notify": {
-                    "type": "boolean",
-                    "description": "await_members: default true."
-                },
-                "force": {
-                    "type": "boolean",
-                    "description": "stop: allow stopping non-owned/user-created sessions; default false."
-                },
-                "wake": {
-                    "type": "boolean",
-                    "description": "Wake on message/await completion; default true."
-                },
-                "delivery": {
-                    "type": "string",
-                    "enum": ["notify", "interrupt", "wake"]
-                },
-            }
-        });
-
-        // Advertise one spelling per capability. target_session and
-        // initial_message remain accepted by execute for older callers.
-        // required_spawn_label checks spawn's conditional requirement locally,
-        // before dispatch, without repeating the action enum in schema branches.
-
-        apply_swarm_model_policy(&mut schema, &crate::config::config().agents);
-        schema
+        schema::parameters()
     }
 
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
@@ -1295,6 +1195,7 @@ impl Tool for CommunicateTool {
                     (lane_id, seeded_count)
                 };
                 let request = Request::CommSpawn {
+                    grant: spawn.grant,
                     id: REQUEST_ID,
                     session_id: ctx.session_id.clone(),
                     working_dir: spawn.working_dir,

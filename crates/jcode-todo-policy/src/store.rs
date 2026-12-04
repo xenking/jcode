@@ -136,6 +136,9 @@ pub fn validate_session_lane_dependencies(
     if let Some(link) = links.iter().find(|link| link.worker == session_id)
         && is_safe_session_id(&link.coordinator)
     {
+        if link.independent_plan {
+            crate::stages::validate_lane_dependencies(todos)?;
+        }
         let coordinator: Vec<crate::TodoItem> =
             read_or_default(&todo_file_path(home, &link.coordinator, TodoFile::Todos));
         // Worker snapshots omit prerequisite lanes. Validate their canonicalized
@@ -313,6 +316,7 @@ mod tests {
             coordinator: "root".into(),
             worker: "worker".into(),
             lane: crate::stages::lane_id(&assigned),
+            independent_plan: false,
         };
         write(
             "root",

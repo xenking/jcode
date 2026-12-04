@@ -23,12 +23,76 @@ coordinate, plan, communicate, and integrate work with optional git worktrees.
 
 ## Roles
 
-### Root-only spawning
+### Spawn grants
 
-Swarms are one-level fan-out: only the root session may spawn agents. Workers
-report their result to the root and cannot create another generation. This
-keeps swarm use bounded by construction. The root session that first spawns in
-a repo is depth 0.
+A user-started root is depth 0. By default it may spawn one generation. A worker
+cannot spawn unless its parent supplied `spawn: { depth, max_agents }` when
+creating it. `depth` is the number of generations below that worker. Each edge
+spends one generation and one live slot. A worker's `max_agents` reservation is
+taken from its parent's slots, including any further reservations. The swarm
+still has an absolute live-member ceiling and the configured worker limit.
+
+`swarm spawn` accepts `modes`, `profile`, `tools`, `spawn`, and `limits`. Modes
+must resolve in the worker's checkout before it starts. The registry applies
+the effective profile and allowlist even to direct, SDK, batch, and codemode
+calls. `tools: []` allows no tools. `mcp`, `mcp__server`, and
+`mcp__server__tool` address MCP at different scopes. A narrower scope confers no
+MCP management authority. The daemon saves the effective grant, including
+inherited exclusions, with the worker and publishes it in swarm status.
+
+To enable nesting, configure `[agents.nesting]`. `default_depth` defaults to 1.
+`max_depth` limits what a root can request, up to the hard ceiling of 3. A root
+request above `default_depth` requires approval from that root's attached owner.
+Approval applies to that session only. It does not let an existing worker raise
+its grant. Nested escalation is unsupported: a worker that asks for more depth
+than its grant leaves is refused and must ask its parent for a deeper grant.
+Without a nesting table there is no depth approval path.
+
+Owner approvals (this depth card and premium worker spawns) are shown to and
+answered by the owner's own UI only. That is the local TUI, verified as a
+same-user Jcode build, or a local Desktop panel, verified as a same-user process
+named `jcode-desktop-panel` or `jcode-desktop-private-seat`. Remote, paired, SDK
+and other non-interactive clients cannot see or answer them. The owner accepted
+that an agent driving Desktop through the `desktop` tool can therefore answer
+these cards too, so that tool gets no extra restriction.
+
+```toml
+[agents.nesting]
+default_depth = 1
+max_depth = 3
+
+[agents.nesting.level.1]
+profiles = ["orchestrator"]
+max_agents = 8
+effort_cap = "high"
+requests = 200
+
+[agents.nesting.level.2]
+profiles = ["task", "scout"]
+max_agents = 4
+requests = 120
+```
+
+A level can set `profiles`, `models`, `effort_cap`, `max_agents`, `requests`,
+`runtime_secs`, `cost_usd`, and `context_tokens`. Unspecified fields inherit the
+previous level. The daemon saves the model and effort ceiling in the effective
+grant. Retuning, fallback, and resume cannot widen it. A spawn's `limits` field
+expresses cost as `cost_usd_milli`. Once a worker hits a request, time, or cost threshold, the
+next round includes a reminder. At 150% it uses FinishNow, with a bounded closing
+window. A zero limit grants no request and no closing window. A context cap
+rejects an over-cap estimate before provider dispatch. An omitted field adds no
+limit at every source (level, spawn request, parent grant); zero is a limit.
+A level `max_agents` of zero, or a spawn right with no agents, refuses the spawn
+for good instead of queueing it until capacity frees.
+Known cost is estimated from reported usage and route pricing, not a billing
+guarantee. With a cost limit, unpriced previous usage blocks another request.
+Each request is saved as unsettled before dispatch and settled when its usage is
+booked. One still unsettled at the next round, because the daemon or the turn
+stopped mid-flight, counts as unpriced. A provider that replays a request after
+a mid-stream transport fault waits for the worker before it sends the replay.
+The worker books the failed attempt and admits the replay exactly like a new
+round, so a cost limit refuses the replay of an unpriced attempt. The unknown
+cost rule applies in the closing window too.
 
 The spawn/parent edge is encoded by `report_back_to_session_id`: a child spawned
 by `P` reports back to `P`. Walking that chain reconstructs ancestry and depth,
@@ -53,7 +117,13 @@ shared plan). Only a root session claims that slot, and only when it is empty or
 stale.
 
 Nested owners coordinate their own subtree through spawn prompts, direct
-messages, and stop, not through the shared plan. Plan/task operations
+messages, and stop. Only the assigned lane mirrors to the parent's todo list.
+Lanes created for descendants stay in the orchestrator's own plan.
+`plan_status` shows the subtree with each
+session's todos, and `list` and `plan_status` show own and subtree usage. A deep
+worker's ask is shown on the root client with the worker's path. Granted workers
+use distinct Git checkouts, except a read-only scout may share its spawner's.
+Plan/task operations on the shared plan
 (`assign_task`, `assign_next`, `task_control`, `approve_plan`, `reject_plan`)
 deliberately stay gated to the root coordinator because there is exactly one
 `VersionedPlan` per `swarm_id`; allowing multiple coordinators to mutate it
@@ -340,15 +410,17 @@ own. Its `ask` is routed to a person, never to a model:
 1. The question is registered once, keyed by its ask id, with the spawn chain
    above the worker (`report_back_to_session_id` ancestry: spawner first, root
    last). The worker's tool call parks on it and spends no tokens.
-2. The card is shown on the nearest client in `[worker, spawner, .., root]` as an
-   ordinary `ask_user_request`. The question text names the worker
+2. A first-level worker's card is shown on the nearest client in
+   `[worker, root]`. A deeper worker's card is shown only on the root's
+   client, never on an intermediate orchestrator session. It is an ordinary
+   `ask_user_request`. The question text names the worker
    (`Worker "rabbit": ...`) when the card is shown away from it. When several
    clients are attached to that session all of them see it; the first answer
    wins and the others are dismissed. The client answers with
    `ask_user_response`, and the answer is the worker's ordinary `ask` tool
    result.
 3. If no client is reachable the ask stays pending, with no timeout, and is shown
-   as soon as a client attaches to any session in the chain. Nothing answers it
+   as soon as a client attaches to a session that may show it. Nothing answers it
    for the owner: there is no recommended-option fallback and no escalation to a
    coordinator model. A card whose clients all go away moves to the next
    reachable client.

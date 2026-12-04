@@ -232,7 +232,10 @@ fn target_path(root: &Path, relative: &Path) -> Result<PathBuf> {
             .components()
             .any(|c| !matches!(c, Component::Normal(_)))
     {
-        bail!("Path must be relative under target without . or ..: {}", relative.display());
+        bail!(
+            "Path must be relative under target without . or ..: {}",
+            relative.display()
+        );
     }
     let path = root.join("target").join(relative);
     // Refuse existing symlink components, including target, before anything writes.
@@ -246,10 +249,14 @@ fn screenshot_flags(input: &Input) -> Result<Vec<String>> {
         let name = flag.split('=').next().unwrap_or_default();
         if !name.starts_with("--")
             || name.len() < 3
-            || !name[2..].chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            || !name[2..]
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-')
             || name == "--binary"
         {
-            bail!("Invalid screenshot flag {flag:?}. Use scripts/screenshot.py fixture flags like --accounts.");
+            bail!(
+                "Invalid screenshot flag {flag:?}. Use scripts/screenshot.py fixture flags like --accounts."
+            );
         }
     }
     Ok(flags)
@@ -258,11 +265,25 @@ fn screenshot_flags(input: &Input) -> Result<Vec<String>> {
 fn release_slug(title: &str) -> String {
     let slug: String = title
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
         .collect();
-    let slug = slug.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-");
+    let slug = slug
+        .split('-')
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
     let slug: String = slug.chars().take(60).collect();
-    if slug.is_empty() { "ui-change".into() } else { slug }
+    if slug.is_empty() {
+        "ui-change".into()
+    } else {
+        slug
+    }
 }
 
 /// Desktop analogue of CLI `selfdev before-after`: compose a baseline and a
@@ -272,7 +293,9 @@ async fn before_after(root: &Path, input: &Input, timeout: u64) -> Result<ToolOu
         .before
         .as_deref()
         .filter(|s| !s.trim().is_empty())
-        .context("`before` is required: capture a baseline first with action=screenshot before editing")?;
+        .context(
+            "`before` is required: capture a baseline first with action=screenshot before editing",
+        )?;
     let before = target_path(root, Path::new(before.trim()))?;
     if !before.is_file() {
         bail!("`before` file not found: {}", before.display());
@@ -311,7 +334,15 @@ async fn before_after(root: &Path, input: &Input, timeout: u64) -> Result<ToolOu
         let slug = release_slug(input.title.as_deref().unwrap_or("ui-change"));
         dir.join(format!("desktop-{slug}.png"))
     } else {
-        target_path(root, Path::new(input.output.as_deref().unwrap_or("desktop-before-after.png")))?
+        target_path(
+            root,
+            Path::new(
+                input
+                    .output
+                    .as_deref()
+                    .unwrap_or("desktop-before-after.png"),
+            ),
+        )?
     };
     let mut args = vec![
         "scripts/compose_before_after.py".into(),
@@ -642,10 +673,16 @@ impl Drop for ProcessGroup {
 }
 
 async fn run_command(root: &Path, spec: CommandSpec, timeout: u64) -> Result<ToolOutput> {
-    Ok(ToolOutput::new(run_command_status(root, spec, timeout).await?.1))
+    Ok(ToolOutput::new(
+        run_command_status(root, spec, timeout).await?.1,
+    ))
 }
 
-async fn run_command_status(root: &Path, spec: CommandSpec, timeout: u64) -> Result<(bool, String)> {
+async fn run_command_status(
+    root: &Path,
+    spec: CommandSpec,
+    timeout: u64,
+) -> Result<(bool, String)> {
     let mut command = tokio::process::Command::new(&spec.program);
     command
         .args(&spec.args)
@@ -686,10 +723,13 @@ async fn run_command_status(root: &Path, spec: CommandSpec, timeout: u64) -> Res
             root.display()
         ),
     };
-    Ok((status.success(), serde_json::to_string_pretty(&json!({
-        "program":spec.program,"args":spec.args,"cwd":root,"note":spec.note,
-        "success":status.success(),"exit_code":status.code(),"stdout":stdout,"stderr":stderr
-    }))?))
+    Ok((
+        status.success(),
+        serde_json::to_string_pretty(&json!({
+            "program":spec.program,"args":spec.args,"cwd":root,"note":spec.note,
+            "success":status.success(),"exit_code":status.code(),"stdout":stdout,"stderr":stderr
+        }))?,
+    ))
 }
 
 #[cfg(test)]

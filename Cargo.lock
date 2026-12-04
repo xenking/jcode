@@ -3805,6 +3805,7 @@ dependencies = [
  "jcode-codemode",
  "jcode-command-risk",
  "jcode-computer",
+ "jcode-config-types",
  "jcode-core",
  "jcode-docs-data",
  "jcode-harness-api",
@@ -4828,6 +4829,7 @@ name = "jcode-swarm-core"
 version = "0.1.0"
 dependencies = [
  "jcode-plan",
+ "jcode-session-types",
  "serde",
 ]
 

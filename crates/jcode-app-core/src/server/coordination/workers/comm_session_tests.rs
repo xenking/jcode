@@ -431,6 +431,7 @@ async fn assert_premium_worker_approval(model: &str, auto_lane: bool, speed: Opt
             requested_speed,
             None,
             None,
+            None,
             key,
             &sessions,
             &global,

@@ -32,6 +32,7 @@ impl Default for AgentsConfig {
             memory_embedding_base_url: None,
             memory_embedding_dim: None,
             swarm_max_concurrent_agents: default_swarm_max_concurrent_agents(),
+            nesting: None,
             swarm_stall_after_secs: default_swarm_stall_after_secs(),
             swarm_stall_nudge: false,
             root_profile: None,

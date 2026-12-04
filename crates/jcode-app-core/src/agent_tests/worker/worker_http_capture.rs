@@ -141,3 +141,185 @@ async fn worker_http_capture_real_openai_and_opencode_go_routes() {
     let provider: Arc<dyn Provider> = Arc::new(jcode_provider_openrouter_runtime::OpenRouterProvider::new_openai_compatible_profile_runtime(profile).unwrap());
     worker_http_tools(provider, rx, "opencode-go").await;
 }
+
+/// Every POST gets a partial streamed answer, then the connection drops
+/// mid-stream: a transient fault the provider replays after a rollback.
+fn midstream_fault_endpoint() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let posts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&posts);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut bytes = Vec::new();
+            let mut buffer = [0; 8192];
+            // The whole request, so the fault comes after output, not while
+            // the client is still sending.
+            let complete = |bytes: &[u8]| {
+                let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") else {
+                    return false;
+                };
+                let headers = String::from_utf8_lossy(&bytes[..end]).to_ascii_lowercase();
+                let length = headers
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .map_or(0, |value| value.trim().parse::<usize>().unwrap());
+                bytes.len() >= end + 4 + length
+            };
+            while !complete(&bytes) {
+                let n = stream.read(&mut buffer).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                bytes.extend_from_slice(&buffer[..n]);
+            }
+            if bytes.starts_with(b"GET ") {
+                let body = r#"{"data":[]}"#;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                continue;
+            }
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let chunk = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n";
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{chunk}\r\n",
+                chunk.len()
+            );
+            let _ = stream.flush();
+            // Dropped without ending the chunked body: an unexpected EOF.
+        }
+    });
+    (format!("http://{address}"), posts)
+}
+
+/// Runs one turn of a worker with `limits` and `seeded` priced requests already
+/// spent, against a provider whose every attempt fails after partial output.
+/// Returns how many requests reached the provider, the turn error and usage.
+async fn faulty_worker_turn(
+    limits: jcode_session_types::SpawnLimits,
+    seeded: u32,
+) -> (usize, anyhow::Error, jcode_session_types::SpawnUsage) {
+    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let (base, posts) = midstream_fault_endpoint();
+    std::fs::write(
+        crate::config::Config::path().unwrap(),
+        format!("[provider]\nmax_retries = 3\n\n[api_key_profiles.opencode-go]\nbase_url = \"{base}/v1\"\n"),
+    )
+    .unwrap();
+    crate::config::invalidate_config_cache();
+    sandbox
+        .write_openai_compatible_api_key(crate::provider_catalog::OPENCODE_GO_PROFILE, "sk-test")
+        .unwrap();
+    let provider: Arc<dyn Provider> = Arc::new(
+        jcode_provider_openrouter_runtime::OpenRouterProvider::new_openai_compatible_profile_runtime(
+            crate::provider_catalog::OPENCODE_GO_PROFILE,
+        )
+        .unwrap(),
+    );
+    let registry = Registry::new(provider.clone()).await;
+    let mut worker = Agent::new(provider, registry);
+    worker
+        .prepare_swarm_worker(
+            None,
+            None,
+            crate::session::SwarmWorkerSetup {
+                approval: None,
+                speed: jcode_message_types::WorkerSpeedStatus {
+                    requested: Default::default(),
+                    effective: Default::default(),
+                    reason: None,
+                },
+                speed_selection: None,
+                profile: None,
+                grant: Some(jcode_session_types::SpawnGrant {
+                    limits,
+                    ..Default::default()
+                }),
+            },
+        )
+        .unwrap();
+    for _ in 0..seeded {
+        worker.session.reserve_spawn_request().unwrap();
+        worker.session.book_spawn_attempt(0, 0, Some(0)).unwrap();
+    }
+
+    let error = tokio::time::timeout(Duration::from_secs(60), worker.run_once_capture("go"))
+        .await
+        .expect("the turn ends")
+        .unwrap_err();
+    // A replay would arrive after the provider's one-second backoff.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    crate::config::invalidate_config_cache();
+    let posts = posts.load(std::sync::atomic::Ordering::SeqCst);
+    (posts, error, worker.session.spawn_usage())
+}
+
+#[tokio::test]
+async fn a_cost_limited_worker_refuses_a_transport_replay_of_an_unpriced_attempt() {
+    let (posts, error, usage) = faulty_worker_turn(
+        jcode_session_types::SpawnLimits {
+            cost_usd_milli: Some(1_000_000),
+            ..Default::default()
+        },
+        0,
+    )
+    .await;
+    assert_eq!(
+        posts, 1,
+        "the unpriced partial attempt was replayed: {error:#}"
+    );
+    assert!(format!("{error:#}").contains("limit: cost"), "{error:#}");
+    assert_eq!(
+        (usage.requests, usage.unknown_cost_attempts),
+        (1, 1),
+        "{usage:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_worker_in_its_closing_window_refuses_a_replay_of_an_unpriced_attempt() {
+    // Two priced requests against a limit of one: the turn opens at 150%,
+    // so its first request is a closing request.
+    let (posts, error, usage) = faulty_worker_turn(
+        jcode_session_types::SpawnLimits {
+            requests: Some(1),
+            cost_usd_milli: Some(1_000_000),
+            ..Default::default()
+        },
+        2,
+    )
+    .await;
+    assert_eq!(
+        posts, 1,
+        "the unpriced closing request was replayed: {error:#}"
+    );
+    assert!(format!("{error:#}").contains("limit: cost"), "{error:#}");
+    assert_eq!(
+        (usage.requests, usage.unknown_cost_attempts),
+        (3, 1),
+        "{usage:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_zero_limit_grants_no_request_and_no_closing_window() {
+    let (posts, error, usage) = faulty_worker_turn(
+        jcode_session_types::SpawnLimits {
+            requests: Some(0),
+            ..Default::default()
+        },
+        0,
+    )
+    .await;
+    assert_eq!(posts, 0, "a zero request limit sent a request: {error:#}");
+    assert!(
+        format!("{error:#}").contains("limit: requests"),
+        "{error:#}"
+    );
+    assert_eq!(usage.requests, 0, "{usage:?}");
+}

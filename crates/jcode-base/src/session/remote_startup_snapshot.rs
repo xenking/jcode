@@ -57,6 +57,10 @@ pub(super) struct RemoteStartupSessionSnapshot {
     #[serde(default)]
     pub(super) agent_profile: Option<String>,
     #[serde(default)]
+    pub(super) spawn_grant: Option<jcode_session_types::SpawnGrant>,
+    #[serde(default)]
+    pub(super) spawn_usage: jcode_session_types::SpawnUsage,
+    #[serde(default)]
     pub(super) improve_mode: Option<SessionImproveMode>,
     #[serde(default)]
     pub(super) autoreview_enabled: Option<bool>,

@@ -307,6 +307,9 @@ impl Agent {
             self.apply_mcp_tool_exposure(&mut tools);
         }
         let mut tools = crate::tool::sdk::apply_definitions(self.session.id(), tools);
+        if self.session.spawn_grant().is_some() {
+            tools.retain(|tool| self.allows_granted_tool(&tool.name));
+        }
         if let Some(config) = sdk.as_ref() {
             let disabled = config.disabled.iter().cloned().collect();
             tools.retain(|tool| !self.registry.tool_is_disabled(&disabled, &tool.name));
@@ -582,6 +585,13 @@ impl Agent {
         }
     }
 
+    fn allows_granted_tool(&self, name: &str) -> bool {
+        self.allowed_tools
+            .as_ref()
+            .is_none_or(|allowed| self.registry.tool_is_allowed(allowed, name))
+            && !self.registry.tool_is_disabled(&self.disabled_tools, name)
+    }
+
     pub(super) fn validate_tool_allowed(&self, name: &str) -> Result<()> {
         let unqualified_name = name.strip_prefix("functions.").unwrap_or(name);
         let name = if crate::tool::sdk::custom(self.session.id(), unqualified_name) {
@@ -589,6 +599,12 @@ impl Agent {
         } else {
             Registry::resolve_tool_name(unqualified_name)
         };
+        if self.session.spawn_grant().is_some() {
+            anyhow::ensure!(
+                self.allows_granted_tool(name),
+                "Tool '{name}' is not allowed by the spawn grant"
+            );
+        }
         let mut sdk_enabled = false;
         if let Some(config) = crate::tool::sdk::config(self.session.id()) {
             let disabled = config.disabled.into_iter().collect();
@@ -670,6 +686,7 @@ impl Agent {
             .await
             .into_iter()
             .filter(|name| name.starts_with("mcp__"))
+            .filter(|name| self.session.spawn_grant().is_none() || self.allows_granted_tool(name))
             .filter(|name| allowed.is_none_or(|set| self.registry.tool_is_allowed(set, name)))
             .filter(|name| {
                 enabled.is_some()

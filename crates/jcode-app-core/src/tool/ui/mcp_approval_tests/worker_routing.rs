@@ -232,20 +232,14 @@ fn the_log_line_names_the_worker_and_the_root_it_was_routed_to() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_nearest_client_up_the_chain_gets_the_card_not_the_root() {
+async fn a_deep_workers_card_goes_to_the_root_not_its_spawner() {
     let worker = chain_worker("w4-worker-chain", &["w4-mid-chain", "w4-root-chain"]);
     let mid = attach_ui("w4-mid-chain", ALLOW);
     let root = attach_ui("w4-root-chain", DENY);
-    require_within(&ctx(&worker.id), &request("plan_item"), Duration::ZERO)
-        .await
-        .unwrap();
-    assert_eq!(mid.prompts.lock().unwrap().len(), 1);
-    assert!(root.prompts.lock().unwrap().is_empty());
-    // With the nearer client gone the card moves on up to the root.
-    drop(mid);
     let error = require_within(&ctx(&worker.id), &request("plan_item"), Duration::ZERO)
         .await
         .unwrap_err();
     assert!(format!("{error:#}").contains("denied"), "{error:#}");
+    assert!(mid.prompts.lock().unwrap().is_empty());
     assert_eq!(root.prompts.lock().unwrap().len(), 1);
 }

@@ -24,10 +24,29 @@ pub(crate) fn register(session_id: &str, members: SwarmMembers) {
             let session = session.to_string();
             Box::pin(async move {
                 let members = members.read().await;
-                SpawnInfo {
-                    ancestors: super::swarm_ancestry::swarm_ancestors(&members, &session),
-                    label: members.get(&session).and_then(|m| m.task_label.clone()),
-                }
+                let ancestors = super::swarm_ancestry::swarm_ancestors(&members, &session);
+                let label = if ancestors.len() > 1 {
+                    Some(
+                        ancestors
+                            .iter()
+                            .rev()
+                            .map(String::as_str)
+                            .chain(std::iter::once(session.as_str()))
+                            .map(|id| {
+                                crate::tool::interactive::worker_name(
+                                    id,
+                                    members.get(id).and_then(|m| {
+                                        m.task_label.as_deref().or(m.friendly_name.as_deref())
+                                    }),
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" > "),
+                    )
+                } else {
+                    members.get(&session).and_then(|m| m.task_label.clone())
+                };
+                SpawnInfo { ancestors, label }
             })
         }),
     );
@@ -80,7 +99,7 @@ pub(in crate::server) mod tests {
     }
 
     use crate::protocol::{AskKind, AskQuestion};
-    use crate::tool::interactive::{AskRequest, ask, attach};
+    use crate::tool::interactive::{AskRequest, ask, attach, worker_name};
 
     /// The text of the card the root client is shown for a worker's ask.
     async fn card_text(worker: &str, label: Option<&str>) -> String {
@@ -119,6 +138,7 @@ pub(in crate::server) mod tests {
             .expect("the worker's card reaches the root client")
             .unwrap();
         let text = shown.ask_questions.unwrap().to_string();
+        assert_eq!(shown.ask_requester_label, Some(worker_name(worker, label)));
         waiter.abort();
         withdraw_worker(worker);
         text

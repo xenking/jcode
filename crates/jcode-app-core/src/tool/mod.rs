@@ -155,8 +155,11 @@ mod host;
 use host::{ToolHost, WeakHost};
 #[path = "registry/name_policy.rs"]
 mod name_policy;
+#[path = "registry/spawn_tool_policy.rs"]
+mod spawn_tool_policy;
 use name_policy::is_fixed_mcp_tool;
 pub(crate) use name_policy::{tool_name_is_allowed, tool_name_is_disabled};
+pub(crate) use spawn_tool_policy::{can_delegate_tool, intersect_tool_allowlists};
 
 #[path = "registry/builtin.rs"]
 mod builtin;
@@ -165,12 +168,12 @@ mod read_hint;
 #[path = "registry/session_policy.rs"]
 mod session_policy;
 pub(crate) use session_policy::{
-    SessionToolPolicyRegistration, register_session_tool_policy, session_allows_tool,
-    session_mcp_alias_is_allowed,
+    SessionToolPolicyRegistration, register_granted_tool_policy, session_allows_tool,
+    session_delegable_tool_selection, session_mcp_alias_is_allowed,
 };
 #[cfg(test)]
 pub(crate) use session_policy::{
-    clear_session_tool_policy, session_mcp_dispatch_is_allowed,
+    clear_session_tool_policy, register_session_tool_policy, session_mcp_dispatch_is_allowed,
     session_tool_policy_allows_tool_for_test, set_session_tool_policy,
 };
 use session_policy::{ensure_mcp_action_allowed, session_tool_policy};
@@ -863,7 +866,9 @@ impl Registry {
                 anyhow::bail!("Tool 'desktop_selfdev' requires a Jcode Desktop source checkout.");
             }
         }
-        if !is_custom && let Some(policy) = session_tool_policy(&ctx.session_id) {
+        if let Some(policy) = session_tool_policy(&ctx.session_id)
+            && (!is_custom || policy.grant_locked)
+        {
             if let Some(allowed) = policy.allowed_tools.as_ref()
                 && !self.tool_is_allowed(allowed, resolved_name)
             {
@@ -1356,27 +1361,6 @@ impl Registry {
             .current
             .values()
             .any(|(owner, _)| owner == server)
-    }
-
-    fn mcp_dispatch_is_allowed(
-        &self,
-        session: &str,
-        server: &str,
-        raw: &str,
-        alias: &str,
-        surface: &str,
-    ) -> bool {
-        let Some(policy) = session_tool_policy(session) else {
-            return true;
-        };
-        let mut names = self.mcp_policy_names(server, raw);
-        names.insert(alias.to_string());
-        policy.allowed_tools.as_ref().is_none_or(|allowed| {
-            allowed.contains(surface)
-                || names.iter().any(|name| tool_name_is_allowed(allowed, name))
-        }) && !names
-            .iter()
-            .any(|name| tool_name_is_disabled(&policy.disabled_tools, name))
     }
 
     /// True when every fresh MCP tool already exists with an identical

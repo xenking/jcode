@@ -6,26 +6,60 @@ use anyhow::Result;
 
 type ToolSelection = (Option<HashSet<String>>, HashSet<String>);
 
+pub(super) fn register_session_selection(
+    base: &ToolSelection,
+    session: &crate::session::Session,
+) -> (ToolSelection, crate::tool::SessionToolPolicyRegistration) {
+    let (allowed, disabled) = effective_tool_selection(
+        base,
+        session.agent_profile(),
+        session.pinned_skill_names(),
+        session.spawn_grant(),
+    );
+    let registration = crate::tool::register_granted_tool_policy(
+        session.id(),
+        allowed.clone(),
+        disabled.clone(),
+        session.spawn_grant().is_some(),
+    );
+    ((allowed, disabled), registration)
+}
+
 /// Narrow `base` by the named profile and by the session's pinned modes: a
 /// mode-gated tool (see `tools_withheld_without_mode`) is disabled unless its
 /// mode is pinned. A stored profile that no longer resolves (for example a
 /// custom profile removed from config) keeps the base selection and logs why,
 /// so the session still opens.
-pub(super) fn effective_tool_selection(
+pub(crate) fn effective_tool_selection(
     base: &ToolSelection,
     profile: Option<&str>,
     pinned: &[String],
+    grant: Option<&jcode_session_types::SpawnGrant>,
 ) -> ToolSelection {
     let (mut allowed, mut disabled) = base.clone();
     disabled.extend(crate::agent_profile::tools_withheld_without_mode(pinned).map(str::to_owned));
-    let Some(name) = profile else {
-        return (allowed, disabled);
-    };
-    match crate::agent_profile::resolve_profile(name, &crate::config::config().agents) {
-        Ok(profile) => profile.narrow_selection(&mut allowed, &mut disabled),
-        Err(error) => logging::warn(&format!(
-            "[agent_profile] keeping the unrestricted tool set: {error}"
-        )),
+    if let Some(name) = profile {
+        match crate::agent_profile::resolve_profile(name, &crate::config::config().agents) {
+            Ok(profile) if grant.is_some() => {
+                allowed = crate::tool::intersect_tool_allowlists(
+                    allowed.as_ref(),
+                    profile.tools.as_ref(),
+                );
+                disabled.extend(profile.exclude_tools);
+            }
+            Ok(profile) => profile.narrow_selection(&mut allowed, &mut disabled),
+            Err(error) => logging::warn(&format!(
+                "[agent_profile] keeping the persisted tool policy: {error}"
+            )),
+        }
+    }
+    if let Some(grant) = grant {
+        let ceiling = grant
+            .tools
+            .as_ref()
+            .map(|tools| tools.iter().cloned().collect());
+        allowed = crate::tool::intersect_tool_allowlists(allowed.as_ref(), ceiling.as_ref());
+        disabled.extend(grant.exclude_tools.iter().cloned());
     }
     (allowed, disabled)
 }
@@ -77,14 +111,16 @@ impl Agent {
             &self.base_tool_selection,
             self.agent_profile(),
             self.session.pinned_skill_names(),
+            self.session.spawn_grant(),
         );
         let changed = allowed != self.allowed_tools || disabled != self.disabled_tools;
         self.allowed_tools = allowed;
         self.disabled_tools = disabled;
-        self._tool_policy_registration = crate::tool::register_session_tool_policy(
+        self._tool_policy_registration = crate::tool::register_granted_tool_policy(
             self.session.id(),
             self.allowed_tools.clone(),
             self.disabled_tools.clone(),
+            self.session.spawn_grant().is_some(),
         );
         if changed {
             // The cached tool surface was computed for the old policy. The

@@ -301,6 +301,9 @@ pub fn format_comm_members(current_session_id: &str, members: &[AgentInfo]) -> S
                 meta_suffix,
                 report_suffix,
             ));
+            if let Some(usage) = member.usage {
+                output.push_str(&format!("    Usage {usage}\n"));
+            }
         }
         output
     }

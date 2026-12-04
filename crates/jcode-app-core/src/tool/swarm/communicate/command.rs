@@ -88,6 +88,14 @@ pub(super) struct CommunicateInput {
     /// Spawn: agent profile for the worker (see `agents.profiles`).
     #[serde(default)]
     pub(super) profile: Option<String>,
+    #[serde(default)]
+    pub(super) modes: Vec<String>,
+    #[serde(default)]
+    pub(super) tools: Option<Vec<String>>,
+    #[serde(default)]
+    pub(super) spawn: Option<jcode_session_types::SpawnRights>,
+    #[serde(default)]
+    pub(super) limits: jcode_session_types::SpawnLimits,
     /// One-line summary shown collapsed in the recipient's UI for long
     /// message/report bodies. Required when the body exceeds the collapse
     /// threshold.
@@ -133,6 +141,7 @@ pub(super) struct SpawnLane {
     pub(super) model: Option<String>,
     pub(super) speed: Option<SpeedMode>,
     pub(super) profile: Option<String>,
+    pub(super) grant: Option<Box<jcode_session_types::SpawnGrant>>,
 }
 
 pub(super) struct AssignTask {
@@ -463,6 +472,13 @@ impl CommunicateInput {
             },
             "spawn" => {
                 let label = self.required_spawn_label()?;
+                let grant = jcode_session_types::SpawnGrant {
+                    modes: std::mem::take(&mut self.modes),
+                    tools: self.tools.take(),
+                    spawn: self.spawn.take(),
+                    limits: self.limits,
+                    ..Default::default()
+                };
                 Command::Spawn(SpawnLane {
                     prompt: self.spawn_initial_message(),
                     label,
@@ -472,6 +488,7 @@ impl CommunicateInput {
                     model: self.model.take(),
                     speed: self.speed,
                     profile: self.profile.take(),
+                    grant: (grant != Default::default()).then(|| Box::new(grant)),
                 })
             }
             "list_models" => Command::ListModels,

@@ -1188,8 +1188,7 @@ impl ClientConnection {
                     let attachment = crate::tool::interactive::attach_connection(
                         &self.client_session_id,
                         self.stdin_req_tx.clone(),
-                        self.local_jcode_peer
-                            && self.connection_client_name.as_deref() == Some("jcode-tui"),
+                        self.owner_ui(),
                         crate::tool::interactive::client_label(
                             self.connection_client_name.as_deref(),
                         ),

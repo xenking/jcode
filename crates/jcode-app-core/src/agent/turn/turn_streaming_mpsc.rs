@@ -58,6 +58,7 @@ impl Agent {
         let mut consecutive_malformed_tool_rounds = 0u32;
         let mut network_recovery = crate::network_retry::NetworkRecoveryTracker::new();
         let mut finish = FinishPhase::Open;
+        let mut worker_budget = super::spawn_budget::WorkerBudget::for_turn(self);
         let mut attempt_timings = Vec::new();
 
         'turn_loop: loop {
@@ -77,6 +78,7 @@ impl Agent {
                 ));
                 break;
             }
+            let budget_notice = worker_budget.before_round(self)?;
             let finish_request = finish.start(&turn_cancel_guard);
             let finish_mode = finish_request.as_ref().map(|(mode, _)| *mode);
             let tools_forbidden = finish_mode == Some(FinishRequest::NoTools);
@@ -168,6 +170,8 @@ impl Agent {
             let durable_message_count = messages_with_memory.len();
             messages_with_memory.extend(ephemeral_memory);
             messages_with_memory.extend(guardrail_retry_prompt.take());
+            messages_with_memory
+                .extend(budget_notice.map(|notice| Message::user(&notice).into_request_only()));
             messages_with_memory.extend(finish_request.map(|(_, message)| message));
             if let Some(mut nudge) =
                 super::messages::trailing_assistant_nudge(&messages_with_memory)
@@ -200,6 +204,7 @@ impl Agent {
                 &tools,
                 &split_prompt,
             );
+            self.reserve_swarm_request(usage_recorder.estimated_prompt_tokens())?;
             let provider = Arc::clone(&self.provider);
             // Capture the model id the request was issued with. A provider may
             // transparently switch models mid-request (e.g. Anthropic's retired
@@ -262,8 +267,7 @@ impl Agent {
                     std::pin::pin!(super::cache_request::capture_canonical_input(
                         jcode_provider_core::cache_keepalive::Capture::scope(
                             cache_capture.clone(),
-                            jcode_provider_core::with_pinned_worker_request(
-                                self.session.is_swarm_worker(),
+                            worker_budget.request_scope(&self.session).run(
                                 jcode_provider_core::with_account_limit_fail_fast(
                                     self.routing_fail_fast_limits,
                                     jcode_provider_core::with_tools_forbidden(
@@ -1089,7 +1093,7 @@ impl Agent {
                         openai_ws_delta = false;
                         // Preserve reported usage from the failed attempt, but
                         // never let its model or counters bleed into the retry.
-                        self.rollback_attempt(&mut usage_recorder);
+                        self.rollback_attempt(&mut usage_recorder, &mut worker_budget)?;
                         usage_input = None;
                         usage_output = None;
                         usage_cache_read = None;
@@ -1926,10 +1930,12 @@ impl Agent {
                 self.run_streamed_tool_round(round).await?,
                 ToolRoundEnd::TurnOver
             ) {
+                worker_budget.runtime_ended(self)?;
                 return Ok(());
             }
         }
 
+        worker_budget.runtime_ended(self)?;
         Ok(())
     }
 }

@@ -1,0 +1,248 @@
+use super::{HashMap, RwLock, Session, SwarmMember, depth_approval::DepthApproval, granted_tools};
+use crate::agent::provider::spawn_model_policy;
+use crate::config::AgentsConfig;
+use crate::server::{member_consumes_swarm_capacity, swarm_ancestry::swarm_ancestors};
+use anyhow::{Result, ensure};
+use jcode_config_types::NestingLevel;
+use jcode_session_types::{SpawnGrant, SpawnLimits, SpawnRights};
+use jcode_swarm_core::{GrantError, MAX_SWARM_DEPTH, MAX_SWARM_MEMBERS, SpawnAuthority};
+
+pub(super) fn requested_profile(
+    legacy: Option<String>,
+    grant: Option<&SpawnGrant>,
+) -> Result<Option<String>> {
+    let profile = grant.and_then(|grant| grant.profile.as_ref());
+    if let (Some(legacy), Some(profile)) = (legacy.as_deref(), profile) {
+        ensure!(
+            legacy.trim() == profile.trim(),
+            "profile conflicts with grant.profile"
+        );
+    }
+    Ok(profile.cloned().or(legacy))
+}
+
+pub(super) fn holds_spawn_right(member: &SwarmMember) -> bool {
+    member
+        .runtime
+        .spawn_grant
+        .as_ref()
+        .and_then(|grant| grant.spawn.as_ref())
+        .is_some_and(|rights| rights.depth > 0)
+}
+
+/// A worker does not become a root merely because its report-back edge was lost.
+pub(super) fn was_spawned(session_id: &str) -> bool {
+    Session::load_startup_stub(session_id).is_ok_and(|session| session.is_swarm_worker())
+}
+
+pub(super) async fn admit(
+    session_id: &str,
+    members: &RwLock<HashMap<String, SwarmMember>>,
+    config: &AgentsConfig,
+    request: Option<SpawnGrant>,
+    profile: Option<String>,
+    cwd: Option<&std::path::Path>,
+    prepared: &crate::server::premium_spawn::PreparedSwarmWorker,
+) -> Result<Option<SpawnGrant>> {
+    let (parent, ancestry_depth, committed, agents_at_level, is_headless) = {
+        let members = members.read().await;
+        let depth = swarm_ancestors(&members, session_id).len();
+        let level_population = config.nesting.as_ref().map_or(0, |_| {
+            let ancestry = swarm_ancestors(&members, session_id);
+            let root = ancestry.last().map_or(session_id, String::as_str);
+            members
+                .values()
+                .filter(|member| member_consumes_swarm_capacity(member))
+                .filter(|member| {
+                    let chain = swarm_ancestors(&members, &member.session_id);
+                    chain.len() == depth + 1 && chain.last().is_some_and(|owner| owner == root)
+                })
+                .count()
+        });
+        (
+            members
+                .get(session_id)
+                .and_then(|m| m.runtime.spawn_grant.clone()),
+            depth,
+            committed_slots(&members, session_id, MAX_SWARM_DEPTH),
+            level_population,
+            members
+                .get(session_id)
+                .is_none_or(|member| member.is_headless),
+        )
+    };
+    let root = parent.is_none() && ancestry_depth == 0 && !was_spawned(session_id);
+    if root && request.is_none() && config.nesting.is_none() {
+        return Ok(None);
+    }
+    let parent_depth = u8::try_from(ancestry_depth).unwrap_or(u8::MAX);
+    let approval = if root {
+        let requested = request
+            .as_ref()
+            .and_then(|grant| grant.spawn.as_ref())
+            .map_or(1, |spawn| spawn.depth.saturating_add(1));
+        Some(DepthApproval::check(
+            session_id,
+            config.nesting.as_ref(),
+            requested,
+        )?)
+    } else {
+        None
+    };
+    let root_rights = SpawnRights {
+        depth: approval.as_ref().map_or(0, |approval| approval.depth),
+        max_agents: u16::try_from(global_slots(config)).unwrap_or(u16::MAX),
+        profiles: vec![],
+        models: config.spawn_allowed_models.clone(),
+    };
+    let rights = if root {
+        Some(&root_rights)
+    } else {
+        parent.as_ref().and_then(|grant| grant.spawn.as_ref())
+    };
+    let level = config
+        .nesting
+        .as_ref()
+        .map_or_else(NestingLevel::default, |policy| {
+            policy.policy_at(parent_depth.saturating_add(1))
+        });
+    let level_number = parent_depth.saturating_add(1);
+    match level.max_agents {
+        Some(0) => {
+            return Err(GrantError::LevelClosed {
+                level: level_number,
+            }
+            .into());
+        }
+        Some(max_agents) if agents_at_level >= usize::from(max_agents) => {
+            return Err(GrantError::LevelFull {
+                level: level_number,
+                max_agents,
+            }
+            .into());
+        }
+        _ => {}
+    }
+    let mut request = request.unwrap_or_default();
+    request.profile = profile;
+    request.modes = crate::session::resolve_spawn_modes(&request.modes, cwd)?;
+    if let Some(tools) = request.tools.as_mut() {
+        granted_tools::normalize_selectors(tools);
+    }
+    granted_tools::normalize_selectors(&mut request.exclude_tools);
+    let selection = granted_tools::spawner_tool_selection(session_id);
+    if let Some(profiles) = level
+        .profiles
+        .as_ref()
+        .filter(|profiles| !profiles.is_empty())
+    {
+        let name = request.profile.as_deref().unwrap_or("(default)");
+        if !profiles.iter().any(|profile| profile == name) {
+            return Err(GrantError::Profile(name.into()).into());
+        }
+    }
+    let limits = level_limits(
+        &level,
+        parent
+            .as_ref()
+            .map_or_else(SpawnLimits::default, |grant| grant.limits),
+    )?;
+    let mut effective = SpawnAuthority {
+        rights,
+        remaining_depth: MAX_SWARM_DEPTH.saturating_sub(parent_depth),
+        remaining_slots: rights.map_or(0, |rights| {
+            usize::from(rights.max_agents).saturating_sub(committed)
+        }),
+        limits,
+    }
+    .narrow(request, |tool| {
+        crate::tool::can_delegate_tool(&selection, tool)
+    })?;
+    granted_tools::freeze_selection(&mut effective, selection);
+    let route = prepared
+        .provider_key
+        .as_deref()
+        .unwrap_or_else(|| prepared.provider.name());
+    effective.model_policy = spawn_model_policy::narrow(
+        parent.as_ref().map(|grant| &grant.model_policy),
+        [
+            rights.map_or(&[][..], |rights| rights.models.as_slice()),
+            level.models.as_deref().unwrap_or(&[]),
+        ],
+        level.effort_cap.as_deref(),
+    )?;
+    spawn_model_policy::check_route(&effective.model_policy, route, &prepared.model)
+        .map_err(|_| GrantError::Model(format!("{route}:{}", prepared.model)))?;
+    spawn_model_policy::check_effort(&effective.model_policy, prepared.effort.as_deref())?;
+    if let Some(approval) = approval {
+        approval
+            .authorize(session_id, is_headless, config.nesting.as_ref())
+            .await?;
+    }
+    Ok(Some(effective))
+}
+
+fn global_slots(config: &AgentsConfig) -> usize {
+    match config.swarm_max_concurrent_agents {
+        0 => MAX_SWARM_MEMBERS - 1,
+        limit => limit.min(MAX_SWARM_MEMBERS - 1),
+    }
+}
+
+/// Reserve each live direct child's full delegation, without double-counting
+/// its descendants. A terminal member still accounts for its live descendants.
+fn committed_slots(members: &HashMap<String, SwarmMember>, parent: &str, depth: u8) -> usize {
+    if depth == 0 {
+        return 0;
+    }
+    members
+        .values()
+        .filter(|child| child.report_back_to_session_id.as_deref() == Some(parent))
+        .map(|child| {
+            let descendants = committed_slots(members, &child.session_id, depth - 1);
+            if member_consumes_swarm_capacity(child) {
+                let reserved = child
+                    .runtime
+                    .spawn_grant
+                    .as_ref()
+                    .and_then(|grant| grant.spawn.as_ref())
+                    .map_or(0, |rights| usize::from(rights.max_agents));
+                1 + descendants.max(reserved)
+            } else {
+                descendants
+            }
+        })
+        .sum()
+}
+
+/// The level's limits under the parent's: an omitted field adds no limit, and
+/// zero is a limit like any other value.
+fn level_limits(level: &NestingLevel, parent: SpawnLimits) -> Result<SpawnLimits> {
+    let cost_usd_milli = level
+        .cost_usd
+        .map(|usd| {
+            ensure!(
+                usd.is_finite() && usd >= 0.0 && usd * 1000.0 < u64::MAX as f64,
+                "invalid nesting cost_usd"
+            );
+            Ok((usd * 1000.0).floor() as u64)
+        })
+        .transpose()?;
+    Ok(SpawnLimits {
+        requests: lower(parent.requests, level.requests),
+        runtime_secs: lower(parent.runtime_secs, level.runtime_secs),
+        cost_usd_milli: lower(parent.cost_usd_milli, cost_usd_milli),
+        context_tokens: lower(parent.context_tokens, level.context_tokens),
+    })
+}
+
+fn lower<T: Ord>(parent: Option<T>, level: Option<T>) -> Option<T> {
+    match (parent, level) {
+        (Some(parent), Some(level)) => Some(parent.min(level)),
+        (parent, level) => parent.or(level),
+    }
+}
+
+#[cfg(test)]
+#[path = "grants_tests.rs"]
+mod tests;

@@ -89,6 +89,9 @@ impl BridgeState {
                             context: None,
                             parent_session_id: None,
                             agent_label: None,
+                            spawn_grant: metadata
+                                .as_ref()
+                                .and_then(|record| record.spawn_grant.clone()),
                             swarm_status: None,
                             transcript_bytes: Self::transcript_bytes(&session_id),
                             saved: metadata.as_ref().is_some_and(|value| value.saved),

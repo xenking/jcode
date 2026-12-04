@@ -30,7 +30,8 @@ use super::{
     SwarmMutationRuntime, VersionedPlan, format_structured_completion_report, truncate_detail,
     update_member_status_with_report_tldr,
 };
-use crate::config::SwarmSpawnMode;
+#[path = "client_lightweight_control/spawn_mode.rs"]
+mod spawn_mode;
 use crate::protocol::{Request, ServerEvent};
 use crate::provider::Provider;
 use anyhow::Result;
@@ -169,28 +170,7 @@ mod openrig_identity_tests {
     }
 }
 
-pub(super) fn parse_swarm_spawn_mode(
-    id: u64,
-    spawn_mode: Option<String>,
-    client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
-) -> Option<Option<SwarmSpawnMode>> {
-    match spawn_mode {
-        Some(value) => match SwarmSpawnMode::parse(&value) {
-            Some(mode) => Some(Some(mode)),
-            None => {
-                let _ = client_event_tx.send(ServerEvent::Error {
-                    id,
-                    message: format!(
-                        "Invalid spawn_mode '{value}'. Expected one of: visible, headless, inline, auto"
-                    ),
-                    retry_after_secs: None,
-                });
-                None
-            }
-        },
-        None => Some(None),
-    }
-}
+pub(super) use spawn_mode::parse_swarm_spawn_mode;
 
 /// Extract the session_id from a Comm* request that carries one, so the
 /// lightweight control path can ensure swarm membership before dispatching.
@@ -880,6 +860,7 @@ pub(super) async fn handle_lightweight_control_request(
             speed,
             label,
             profile,
+            grant,
         } => {
             let spawn_mode = match parse_swarm_spawn_mode(id, spawn_mode, &client_event_tx) {
                 Some(spawn_mode) => spawn_mode,
@@ -898,6 +879,7 @@ pub(super) async fn handle_lightweight_control_request(
                 speed,
                 label,
                 profile,
+                grant.map(|grant| *grant),
                 &client_event_tx,
                 sessions,
                 global_session_id,

@@ -66,6 +66,10 @@ mod model;
 mod parallel_messages;
 mod persistence;
 mod pinned_skill;
+mod spawn_budget;
+mod spawn_modes;
+mod swarm_replay;
+pub use spawn_modes::resolve_spawn_modes;
 mod presence;
 pub mod prewarm;
 mod prewarm_store;
@@ -140,6 +144,9 @@ pub struct Session {
     /// Immutable after the initial fork. Hidden is visibility, not provenance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     side_question_message_start: Option<usize>,
+    /// Kept in the header for bounded session metadata reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spawn_grant: Option<jcode_session_types::SpawnGrant>,
     #[serde(deserialize_with = "parallel_messages::deserialize")]
     messages: Vec<StoredMessage>,
     /// Full assembled system prompt replacement, including an intentionally empty prompt.
@@ -207,6 +214,11 @@ pub struct Session {
     /// `jcode_base::agent_profile`). Re-applied from here on restore.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     agent_profile: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "jcode_session_types::SpawnUsage::is_empty"
+    )]
+    spawn_usage: jcode_session_types::SpawnUsage,
     /// Last requested `/improve` mode for this session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     improve_mode: Option<SessionImproveMode>,
@@ -356,6 +368,10 @@ struct SessionStartupStub {
     #[serde(default)]
     agent_profile: Option<String>,
     #[serde(default)]
+    spawn_grant: Option<jcode_session_types::SpawnGrant>,
+    #[serde(default)]
+    spawn_usage: jcode_session_types::SpawnUsage,
+    #[serde(default)]
     improve_mode: Option<SessionImproveMode>,
     #[serde(default)]
     autoreview_enabled: Option<bool>,
@@ -490,6 +506,8 @@ impl Session {
         session.routed_key_account = stub.routed_key_account;
         session.agent_model_overrides = stub.agent_model_overrides;
         session.agent_profile = stub.agent_profile;
+        session.spawn_grant = stub.spawn_grant;
+        session.spawn_usage = stub.spawn_usage;
         session.improve_mode = stub.improve_mode;
         session.autoreview_enabled = stub.autoreview_enabled;
         session.autojudge_enabled = stub.autojudge_enabled;
@@ -544,6 +562,8 @@ impl Session {
         session.routed_key_account = snapshot.routed_key_account;
         session.agent_model_overrides = snapshot.agent_model_overrides;
         session.agent_profile = snapshot.agent_profile;
+        session.spawn_grant = snapshot.spawn_grant;
+        session.spawn_usage = snapshot.spawn_usage;
         session.improve_mode = snapshot.improve_mode;
         session.autoreview_enabled = snapshot.autoreview_enabled;
         session.autojudge_enabled = snapshot.autojudge_enabled;
@@ -798,6 +818,8 @@ impl Session {
             routed_key_account: self.routed_key_account.clone(),
             agent_model_overrides: self.agent_model_overrides.clone(),
             agent_profile: self.agent_profile.clone(),
+            spawn_grant: self.spawn_grant.clone(),
+            spawn_usage: self.spawn_usage,
             improve_mode: self.improve_mode,
             autoreview_enabled: self.autoreview_enabled,
             autojudge_enabled: self.autojudge_enabled,
@@ -1021,6 +1043,8 @@ impl Session {
         self.routed_key_account = meta.routed_key_account;
         self.agent_model_overrides = meta.agent_model_overrides;
         self.agent_profile = meta.agent_profile;
+        self.spawn_grant = meta.spawn_grant;
+        self.spawn_usage = meta.spawn_usage;
         self.improve_mode = meta.improve_mode;
         self.autoreview_enabled = meta.autoreview_enabled;
         self.autojudge_enabled = meta.autojudge_enabled;
@@ -1088,6 +1112,8 @@ impl Session {
             routed_key_account: None,
             agent_model_overrides: AgentModelOverrides::new(),
             agent_profile: None,
+            spawn_grant: None,
+            spawn_usage: Default::default(),
             improve_mode: None,
             autoreview_enabled: None,
             autojudge_enabled: None,
@@ -1165,6 +1191,8 @@ impl Session {
             routed_key_account: None,
             agent_model_overrides: AgentModelOverrides::new(),
             agent_profile: None,
+            spawn_grant: None,
+            spawn_usage: Default::default(),
             improve_mode: None,
             autoreview_enabled: None,
             autojudge_enabled: None,
@@ -1976,57 +2004,6 @@ impl Session {
             summary,
             idle: event.trigger == crate::compaction::IDLE_PRECOMPACTION_TRIGGER,
         };
-        let event = StoredReplayEvent {
-            timestamp: Utc::now(),
-            kind,
-        };
-        self.memory_profile_cache.replay_events_count += 1;
-        self.memory_profile_cache.replay_events_json_bytes += estimate_json_bytes(&event);
-        self.replay_events.push(event);
-        self.mark_replay_events_append_dirty();
-    }
-
-    pub fn record_swarm_status_event(&mut self, members: Vec<crate::protocol::SwarmMemberStatus>) {
-        let kind = StoredReplayEventKind::SwarmStatus { members };
-        if self
-            .replay_events
-            .last()
-            .is_some_and(|last| last.kind == kind)
-        {
-            return;
-        }
-        let event = StoredReplayEvent {
-            timestamp: Utc::now(),
-            kind,
-        };
-        self.memory_profile_cache.replay_events_count += 1;
-        self.memory_profile_cache.replay_events_json_bytes += estimate_json_bytes(&event);
-        self.replay_events.push(event);
-        self.mark_replay_events_append_dirty();
-    }
-
-    pub fn record_swarm_plan_event(
-        &mut self,
-        swarm_id: String,
-        version: u64,
-        items: Vec<crate::plan::PlanItem>,
-        participants: Vec<String>,
-        reason: Option<String>,
-    ) {
-        let kind = StoredReplayEventKind::SwarmPlan {
-            swarm_id,
-            version,
-            items,
-            participants,
-            reason,
-        };
-        if self
-            .replay_events
-            .last()
-            .is_some_and(|last| last.kind == kind)
-        {
-            return;
-        }
         let event = StoredReplayEvent {
             timestamp: Utc::now(),
             kind,

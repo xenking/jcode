@@ -255,6 +255,28 @@ pub struct LaneLink {
     pub coordinator: String,
     pub worker: String,
     pub lane: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub independent_plan: bool,
+}
+
+impl LaneLink {
+    pub fn mirrors(&self, todo: &TodoItem) -> bool {
+        !self.independent_plan || lane_id(todo) == self.lane
+    }
+
+    pub fn refresh_worker_todos(
+        &self,
+        current: &[TodoItem],
+        mut lane: Vec<TodoItem>,
+    ) -> Vec<TodoItem> {
+        if self.independent_plan {
+            for todo in &mut lane {
+                todo.lane_after = None;
+            }
+            lane.extend(current.iter().filter(|todo| !self.mirrors(todo)).cloned());
+        }
+        lane
+    }
 }
 
 /// Seed (or refresh) a worker's todo list from the coordinator's lane: the
@@ -282,6 +304,9 @@ pub fn canonicalize_worker_lane(
     link: &LaneLink,
     worker_todos: &[TodoItem],
 ) -> Vec<TodoItem> {
+    if link.independent_plan {
+        return worker_todos.to_vec();
+    }
     let Some(template) = coordinator_todos
         .iter()
         .find(|todo| lane_id(todo) == link.lane)
@@ -325,6 +350,7 @@ pub fn merge_worker_lane(
         .collect();
     let lane: Vec<TodoItem> = worker_todos
         .iter()
+        .filter(|todo| link.mirrors(todo))
         .map(|todo| {
             let mut item = todo.clone();
             item.stage = template.stage;
@@ -350,6 +376,9 @@ pub fn merge_worker_lane(
             item
         })
         .collect();
+    if link.independent_plan && lane.is_empty() {
+        return None;
+    }
     // An ungrouped lane is keyed by its todo id; a worker that renamed or
     // removed it would orphan the link, so keep that single item stable.
     if template.group.is_none() && lane.iter().all(|todo| todo.id != template.id) {
@@ -400,6 +429,7 @@ mod lane_sync_tests {
             coordinator: "boss".into(),
             worker: "fox".into(),
             lane: "lane:1:parser".into(),
+            independent_plan: false,
         }
     }
 
@@ -424,6 +454,7 @@ mod lane_sync_tests {
             coordinator: "boss".into(),
             worker: "fox".into(),
             lane: "lane:todo:x".into(),
+            independent_plan: false,
         };
         let worker = vec![item("renamed", "completed", Some(1), None)];
         assert_eq!(merge_worker_lane(&coordinator, &link, &worker), None);

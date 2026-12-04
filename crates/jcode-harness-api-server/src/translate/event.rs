@@ -240,6 +240,9 @@ impl BridgeState {
                                 context: None,
                                 parent_session_id: None,
                                 agent_label: None,
+                                spawn_grant: metadata
+                                    .as_ref()
+                                    .and_then(|record| record.spawn_grant.clone()),
                                 swarm_status: None,
                                 transcript_bytes: Self::transcript_bytes(&session_id),
                                 saved: metadata.as_ref().is_some_and(|value| value.saved),
@@ -425,6 +428,7 @@ impl BridgeState {
                             session_id: self.event_session_id(),
                             request_id: event["request_id"].as_str().unwrap_or("").to_string(),
                             tool_call_id: event["tool_call_id"].as_str().unwrap_or("").to_string(),
+                            requester_label: event["requester_label"].as_str().map(str::to_owned),
                             questions,
                             kind,
                             revision,
@@ -1822,51 +1826,7 @@ impl BridgeState {
                     },
                 )]
             }
-            "swarm_status" => {
-                let members = match Self::daemon_list::<Value>(event, "members") {
-                    Ok(members) => members,
-                    Err(message) => {
-                        return vec![ServerFrame::event(ApiEvent::Error {
-                            code: ErrorCode::Internal,
-                            message,
-                        })];
-                    }
-                };
-                let updated_at_unix_ms = members
-                    .iter()
-                    .filter_map(|member| member["runtime"]["snapshot_at_unix_ms"].as_u64())
-                    .max()
-                    .unwrap_or_else(|| {
-                        // Older daemons have no publication stamp. Preserve
-                        // their receive order, including same-millisecond
-                        // transitions, rather than creating equal LWW keys.
-                        static LAST_MS: std::sync::atomic::AtomicU64 =
-                            std::sync::atomic::AtomicU64::new(0);
-                        LAST_MS.fetch_max(Self::now_ms(), std::sync::atomic::Ordering::Relaxed);
-                        LAST_MS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
-                    });
-                let members = members
-                    .into_iter()
-                    .filter_map(|member| {
-                        Some(jcode_harness_api::SwarmMemberInfo {
-                            session_id: member["session_id"].as_str()?.to_string(),
-                            status: member["status"].as_str()?.to_string(),
-                            parent_session_id: member["report_back_to_session_id"]
-                                .as_str()
-                                .map(str::to_owned),
-                            agent_label: member["task_label"].as_str().map(str::to_owned),
-                            model: member["runtime"]["model"].as_str().map(str::to_owned),
-                            provider: member["runtime"]["provider"].as_str().map(str::to_owned),
-                            effort: member["runtime"]["effort"].as_str().map(str::to_owned),
-                        })
-                    })
-                    .collect();
-                vec![ServerFrame::event(ApiEvent::SwarmStatus {
-                    session_id: session(self),
-                    updated_at_unix_ms,
-                    members,
-                })]
-            }
+            "swarm_status" => self.swarm_status_frames(event, session(self)),
             // Everything else on the legacy stream is not part of the stable
             // API surface yet; drop it.
             _ => vec![],

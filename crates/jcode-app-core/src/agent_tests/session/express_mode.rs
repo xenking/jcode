@@ -101,6 +101,192 @@ fn mentions_hint(sent: &Sent) -> bool {
             .any(|tool| tool.description.contains(hint))
 }
 
+async fn prepare_granted_worker(fx: &mut Fixture, grant: jcode_session_types::SpawnGrant) {
+    fx.agent
+        .prepare_swarm_worker(
+            None,
+            None,
+            crate::session::SwarmWorkerSetup {
+                approval: None,
+                speed: jcode_message_types::WorkerSpeedStatus {
+                    requested: Default::default(),
+                    effective: Default::default(),
+                    reason: None,
+                },
+                speed_selection: None,
+                profile: None,
+                grant: Some(grant),
+            },
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn spawn_model_policy_denies_provider_dispatch_after_restore() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let mut fx = Fixture::new(false).await;
+    prepare_granted_worker(
+        &mut fx,
+        jcode_session_types::SpawnGrant {
+            model_policy: jcode_session_types::SpawnModelPolicy {
+                route_allowlists: vec![vec!["different-model-from-fixture".into()]],
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .await;
+    fx.agent.session = crate::session::Session::load(fx.agent.session_id()).unwrap();
+    let error = fx
+        .agent
+        .run_once_capture("no provider call")
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("outside its spawn grant"));
+    assert!(fx.capture.sent.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn spawn_grant_context_budget_refuses_before_provider_dispatch() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let mut fx = Fixture::new(false).await;
+    prepare_granted_worker(
+        &mut fx,
+        jcode_session_types::SpawnGrant {
+            limits: jcode_session_types::SpawnLimits {
+                context_tokens: Some(1),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(
+        fx.agent
+            .run_once_capture("prompt")
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("limit: context")
+    );
+    assert!(fx.capture.sent.lock().unwrap().is_empty());
+    assert_eq!(
+        fx.agent.session.spawn_usage().stopped_by,
+        Some(jcode_session_types::SpawnLimitKind::Context)
+    );
+}
+
+#[tokio::test]
+async fn spawn_grant_request_budget_notices_then_closes_and_stays_closed() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let mut fx = Fixture::new(false).await;
+    prepare_granted_worker(
+        &mut fx,
+        jcode_session_types::SpawnGrant {
+            limits: jcode_session_types::SpawnLimits {
+                requests: Some(1),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .await;
+    Fixture::ask(&mut fx.agent).await;
+    assert!(!fx.last_request().text.contains("Worker budget reached"));
+    Fixture::ask(&mut fx.agent).await;
+    assert!(
+        fx.last_request()
+            .text
+            .contains("Worker budget reached (limit: requests)")
+    );
+    Fixture::ask(&mut fx.agent).await;
+    assert!(
+        fx.last_request()
+            .text
+            .contains("Finish the current turn now (limit: requests)")
+    );
+    let restored = crate::session::Session::load_startup_stub(fx.agent.session_id()).unwrap();
+    assert_eq!(restored.spawn_usage().requests, 3);
+    assert_eq!(
+        restored.spawn_usage().stopped_by,
+        Some(jcode_session_types::SpawnLimitKind::Requests)
+    );
+    let error = fx.agent.run_once_capture("another turn").await.unwrap_err();
+    assert!(error.to_string().contains("limit: requests"));
+    assert!(fx.capture.sent.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn spawn_cost_budget_fails_closed_for_a_request_a_crash_left_unbooked() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let mut fx = Fixture::new(false).await;
+    prepare_granted_worker(
+        &mut fx,
+        jcode_session_types::SpawnGrant {
+            limits: jcode_session_types::SpawnLimits {
+                cost_usd_milli: Some(1_000_000),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .await;
+    // The request was reserved and sent, then the daemon died before booking it.
+    fx.agent.session.reserve_spawn_request().unwrap();
+    fx.agent.session = crate::session::Session::load(fx.agent.session_id()).unwrap();
+    let error = fx
+        .agent
+        .run_once_capture("after restart")
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("limit: cost"), "{error}");
+    assert!(fx.capture.sent.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn spawn_grant_rejects_a_direct_registry_call_outside_allowlist() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let mut fx = Fixture::new(false).await;
+    prepare_granted_worker(
+        &mut fx,
+        jcode_session_types::SpawnGrant {
+            modes: vec!["native-ui".into()],
+            tools: Some(vec!["read".into()]),
+            ..Default::default()
+        },
+    )
+    .await;
+    let ctx = ToolContext {
+        session_id: fx.agent.session_id().to_owned(),
+        message_id: "spawn-grant-test".into(),
+        tool_call_id: "spawn-grant-tool-test".into(),
+        working_dir: Some(fx._project.path().to_owned()),
+        stdin_request_tx: None,
+        graceful_shutdown_signal: None,
+        execution_mode: crate::tool::ToolExecutionMode::Direct,
+    };
+    let error = fx
+        .registry
+        .execute(
+            "functions.shell_exec",
+            serde_json::json!({"command": "true"}),
+            ctx,
+        )
+        .await
+        .expect_err("the registry must reject Bash even when the caller uses an alias");
+    assert!(error.to_string().contains("Tool 'bash' is not allowed"));
+    Fixture::ask(&mut fx.agent).await;
+    let first = fx.last_request();
+    assert!(first.text.contains("Active mode: native-ui"));
+    assert!(first.tools.iter().any(|tool| tool.name == "read"));
+    assert!(
+        !first
+            .tools
+            .iter()
+            .any(|tool| tool.name == "bash" || tool.name == "applet")
+    );
+}
+
 #[tokio::test]
 async fn applet_costs_nothing_until_the_mode_is_on_and_follows_it_both_ways() {
     let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();

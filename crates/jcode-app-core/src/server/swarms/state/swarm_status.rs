@@ -113,6 +113,7 @@ pub(super) async fn broadcast_swarm_status_now(
                         todo_progress: m.todo_progress,
                         todo_items: m.todo_items.clone(),
                         runtime: crate::protocol::SwarmMemberRuntime {
+                            spawn_grant: m.runtime.spawn_grant.clone(),
                             snapshot_at_unix_ms: Some(snapshot_at_unix_ms),
                             live_status: super::live_status::snapshot(&m.session_id),
                             wait_reason: wait.as_ref().map(|(reason, _)| reason.clone()).or_else(
@@ -387,6 +388,39 @@ pub(super) async fn update_member_status_with_report_tldr(
     event_counter: Option<&Arc<std::sync::atomic::AtomicU64>>,
     swarm_event_tx: Option<&broadcast::Sender<SwarmEvent>>,
 ) -> bool {
+    let reason = if matches!(status, "ready" | "failed" | "completed" | "done")
+        && swarm_members
+            .read()
+            .await
+            .get(session_id)
+            .is_some_and(|member| {
+                member
+                    .runtime
+                    .spawn_grant
+                    .as_ref()
+                    .is_some_and(|grant| !grant.limits.is_empty())
+            }) {
+        match crate::session::Session::load_startup_stub(session_id) {
+            Ok(session) => session.spawn_usage().stopped_by,
+            Err(error) => {
+                crate::logging::warn(&format!("cannot recover the worker limit result: {error}"));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let (status, detail, completion_report) = match reason {
+        Some(reason) => (
+            "completed",
+            Some(reason.to_string()),
+            Some(match completion_report {
+                Some(report) => format!("{reason}\n{report}"),
+                None => reason.to_string(),
+            }),
+        ),
+        None => (status, detail, completion_report),
+    };
     let completion_report = normalize_completion_report(completion_report);
     // Snapshot before publishing the status transition. Once published, an
     // await watcher can finalize concurrently and disappear from the pending

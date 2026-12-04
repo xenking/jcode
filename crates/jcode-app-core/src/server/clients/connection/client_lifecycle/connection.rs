@@ -9,7 +9,7 @@ pub(super) struct Handshake {
     pub(super) reader: BufReader<crate::transport::ReadHalf>,
     pub(super) writer: Arc<Mutex<crate::transport::WriteHalf>>,
     pub(super) line: String,
-    pub(super) local_jcode_peer: bool,
+    pub(super) peer: Peer,
     pub(super) supports_turn_identity: bool,
     pub(super) initial_working_dir: String,
     pub(super) initialization_activity: Option<crate::runtime_activity::ActivityReservation>,
@@ -22,7 +22,7 @@ pub(super) struct ClientConnection {
     pub(super) reader: BufReader<crate::transport::ReadHalf>,
     pub(super) writer: Arc<Mutex<crate::transport::WriteHalf>>,
     pub(super) line: String,
-    pub(super) local_jcode_peer: bool,
+    pub(super) peer: Peer,
     pub(super) supports_turn_identity: bool,
     pub(super) initial_working_dir: String,
     pub(super) initialization_activity: Option<crate::runtime_activity::ActivityReservation>,
@@ -73,6 +73,11 @@ pub(super) struct ClientConnection {
 }
 
 impl ClientConnection {
+    /// Whether this connection is the owner's own UI; see [`Peer::owner_ui`].
+    pub(super) fn owner_ui(&self) -> bool {
+        self.peer.owner_ui(self.connection_client_name.as_deref())
+    }
+
     /// Register the connection and its first session with the server.
     pub(super) async fn establish(
         env: ClientEnv,
@@ -84,7 +89,7 @@ impl ClientConnection {
             reader,
             writer,
             line,
-            local_jcode_peer,
+            peer,
             supports_turn_identity,
             initial_working_dir,
             initialization_activity,
@@ -350,6 +355,7 @@ impl ClientConnection {
                                         request_id,
                                         questions,
                                         tool_call_id: req.prompt,
+                                        requester_label: req.ask_requester_label,
                                         kind,
                                         revision: None,
                                         body: None,
@@ -397,7 +403,7 @@ impl ClientConnection {
             reader,
             writer,
             line,
-            local_jcode_peer,
+            peer,
             supports_turn_identity,
             initial_working_dir,
             initialization_activity,

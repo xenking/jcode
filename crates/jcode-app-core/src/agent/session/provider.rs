@@ -31,6 +31,9 @@ fn worker_effort_cap<'a>(
         .min_by_key(|cap| jcode_provider_core::reasoning_effort_rank(cap))
 }
 
+#[path = "provider/spawn_model_policy.rs"]
+pub(crate) mod spawn_model_policy;
+
 /// Whether a worker on `provider_key`/`model` is inside the allowlist. An entry
 /// `prefix:model` matches the exact model on that provider or one of its auth
 /// variants (`openai` covers `openai-oauth`). An empty list is unrestricted.
@@ -258,10 +261,7 @@ impl Agent {
         &mut self,
         provider_key: Option<String>,
         route_api_method: Option<String>,
-        approval: Option<crate::session::WorkerModelApproval>,
-        speed: jcode_message_types::WorkerSpeedStatus,
-        speed_selection: Option<crate::session::StoredSpeedSelection>,
-        profile: Option<String>,
+        setup: crate::session::SwarmWorkerSetup,
     ) -> Result<()> {
         if provider_key.is_some() {
             self.session.apply_route(crate::session::Route {
@@ -279,15 +279,10 @@ impl Agent {
         });
         // The fresh-session constructor clears any inherited provider speed.
         // Reinstall only the selection granted for this new worker.
-        self.session
-            .enlist_swarm_worker(crate::session::SwarmWorkerSetup {
-                approval,
-                speed,
-                speed_selection,
-                profile: self.session.agent_profile().map(str::to_owned),
-            });
-        // A worker never keeps a root default; it gets only its spawn profile.
-        self.set_agent_profile(profile)?;
+        self.session.enlist_swarm_worker(setup);
+        self.session.pin_granted_modes()?;
+        self.restore_pinned_skill();
+        self.refresh_profile_tool_policy();
         if let Some(choice) = &self.session.speed_state().selection {
             self.ensure_worker_speed_allowed(choice.mode)?;
             Self::apply_speed_to_provider(self.provider.as_ref(), choice.mode)?;
@@ -342,53 +337,6 @@ impl Agent {
             requested,
             &self.provider.available_efforts(),
         )
-    }
-
-    /// Refuse a swarm worker turn on a route outside `agents.spawn_allowed_models`.
-    /// Every switch path (spawn, account failover, model fallback, resume of an
-    /// older session) ends here before a request, so a worker can never spend
-    /// on a model the user did not allow, whatever moved it there.
-    pub(super) fn enforce_worker_model(&self) -> Result<()> {
-        if !self.session.is_swarm_worker() {
-            return Ok(());
-        }
-        let provider_key = self.session.provider_key().unwrap_or(self.provider.name());
-        Self::validate_worker_route(provider_key, &self.provider_model())
-    }
-
-    pub(crate) fn validate_worker_route(provider_key: &str, model: &str) -> Result<()> {
-        let allowed = &crate::config::config().agents.spawn_allowed_models;
-        if worker_route_allowed(allowed, provider_key, model) {
-            return Ok(());
-        }
-        anyhow::bail!(
-            "Swarm worker refused to run on {provider_key}:{model}: not in agents.spawn_allowed_models ({})",
-            allowed.join(", ")
-        )
-    }
-
-    pub(crate) fn enforce_worker_request(&self) -> Result<()> {
-        if !self.session.is_swarm_worker() {
-            return Ok(());
-        }
-        self.enforce_worker_model()?;
-        self.enforce_worker_effort()?;
-        let speed = self.provider.speed_mode();
-        self.ensure_worker_speed_allowed(speed)?;
-        let model = self.provider_model();
-        if speed == jcode_provider_core::SpeedMode::Standard
-            && !crate::session::WorkerModelApproval::required_for(&model)
-        {
-            return Ok(());
-        }
-        let effort = self.provider.reasoning_effort();
-        anyhow::ensure!(
-            self.session
-                .is_worker_model_approved(&model, self.provider.name(), effort.as_deref()),
-            "Swarm worker refused to run {model} at {} without matching owner approval",
-            effort.as_deref().unwrap_or("unknown effort")
-        );
-        Ok(())
     }
 
     fn ensure_worker_speed_allowed(&self, mode: jcode_provider_core::SpeedMode) -> Result<()> {
@@ -755,7 +703,7 @@ impl Agent {
             candidate.name(),
             self.session.provider_key(),
         );
-        Self::validate_worker_route(
+        self.validate_granted_worker_route(
             provider_key.as_deref().unwrap_or_else(|| candidate.name()),
             &candidate_model,
         )?;
@@ -789,10 +737,11 @@ impl Agent {
                 "This retune would invalidate the worker's approved speed. Select Standard before retuning."
             );
         }
-        Self::validate_worker_route(
+        self.validate_granted_worker_route(
             provider_key.as_deref().unwrap_or_else(|| candidate.name()),
             &candidate_model,
         )?;
+        self.validate_granted_worker_effort(candidate.reasoning_effort().as_deref())?;
         anyhow::ensure!(
             (speed.is_none()
                 && !crate::session::WorkerModelApproval::required_for(&candidate_model))

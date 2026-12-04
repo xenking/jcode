@@ -38,7 +38,13 @@ class ForkCiTests(unittest.TestCase):
         self.assertIn("github.repository != 'xenking/jcode' && secrets.JUSTRUST_API_KEY != ''", WORKFLOW)
         self.assertIn("JUSTRUST_CI_DISABLE: ${{ github.repository == 'xenking/jcode' && '1' || '0' }}",
                       WORKFLOW)
-        self.assertEqual(WORKFLOW.count("if: ${{ env.JCODE_CI_HAS_JUSTRUST == 'true' }}"), 2)
+        # Both hosted install sites must stay env-gated. The build job's copy is
+        # additionally Linux-scoped because the hosted installer is Linux-only.
+        self.assertEqual(WORKFLOW.count("if: ${{ env.JCODE_CI_HAS_JUSTRUST == 'true' }}"), 1)
+        self.assertEqual(
+            WORKFLOW.count("if: ${{ runner.os == 'Linux' && env.JCODE_CI_HAS_JUSTRUST == 'true' }}"), 1
+        )
+        self.assertEqual(WORKFLOW.count("run: bash scripts/install_justrust_hosted_ci.sh"), 2)
 
     def test_ci_cannot_silently_refresh_the_lockfile(self):
         command = re.compile(r'(?:cargo|"\$CARGO_BIN"|"\$\(rustup which cargo\)"|scripts/justrust_ci_run\.sh) '

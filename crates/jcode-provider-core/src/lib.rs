@@ -17,6 +17,7 @@ pub mod picker_order;
 pub mod pricing;
 pub mod reasoning;
 pub mod request_compression;
+pub mod request_scope;
 pub mod retry_after;
 pub mod selection;
 pub mod service_tier;
@@ -43,31 +44,9 @@ pub fn worker_request_is_pinned() -> bool {
     PIN_WORKER_REQUEST.try_with(|_| ()).is_ok()
 }
 
-tokio::task_local! {
-    static ACCOUNT_LIMITS_FAIL_FAST: ();
-}
-
-/// Run a provider request that must surface an account limit (rate limit or
-/// usage exhaustion) on its first occurrence. The routing service sets this
-/// when another eligible account can take the turn, so retrying the limited
-/// one only burns time. Transient 5xx and network retries are unaffected.
-pub async fn with_account_limit_fail_fast<F: std::future::Future>(
-    fail_fast: bool,
-    request: F,
-) -> F::Output {
-    if fail_fast {
-        ACCOUNT_LIMITS_FAIL_FAST.scope((), request).await
-    } else {
-        request.await
-    }
-}
-
-/// Whether the request being built runs under [`with_account_limit_fail_fast`].
-/// Providers read it while building the request, before any spawned task, and
-/// carry the value into their retry loop.
-pub fn account_limit_fail_fast() -> bool {
-    ACCOUNT_LIMITS_FAIL_FAST.try_with(|_| ()).is_ok()
-}
+pub use request_scope::{
+    RequestScope, account_limit_fail_fast, roll_back_for_replay, with_account_limit_fail_fast,
+};
 
 pub use jcode_usage_types::{ModelUsage, compare_model_usage};
 pub use transport::is_transient_transport_error;

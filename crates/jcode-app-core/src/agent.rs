@@ -38,7 +38,7 @@ mod parallel_reads;
 mod profile;
 #[path = "agent/context/setting_log.rs"]
 mod setting_log;
-use profile::effective_tool_selection;
+pub(crate) use profile::effective_tool_selection;
 pub(crate) use setting_log::SettingCause;
 #[path = "agent/context/prompt_context.rs"]
 mod prompt_context;
@@ -61,6 +61,8 @@ mod runtime_recovery;
 mod session_title;
 #[path = "agent/tools/shake_tools.rs"]
 mod shake_tools;
+#[path = "agent/turn/spawn_budget.rs"]
+mod spawn_budget;
 #[path = "agent/session/status.rs"]
 mod status;
 #[path = "agent/turn/streaming.rs"]
@@ -571,16 +573,8 @@ impl Agent {
         let prompt = prompt_context::PromptContext::new(agents_md_snapshot, static_prompt);
         let initial_provider_model = provider.model();
         let base_tool_selection = (allowed_tools, disabled_tools);
-        let (allowed_tools, disabled_tools) = effective_tool_selection(
-            &base_tool_selection,
-            session.agent_profile(),
-            session.pinned_skill_names(),
-        );
-        let tool_policy_registration = crate::tool::register_session_tool_policy(
-            session.id(),
-            allowed_tools.clone(),
-            disabled_tools.clone(),
-        );
+        let ((allowed_tools, disabled_tools), tool_policy_registration) =
+            profile::register_session_selection(&base_tool_selection, &session);
         let mut agent = Self {
             turn_ownership: Default::default(),
             provider,

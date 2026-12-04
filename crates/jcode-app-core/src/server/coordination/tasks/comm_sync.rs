@@ -200,7 +200,7 @@ async fn ensure_same_swarm_access(
     swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) -> bool {
-    let (req_swarm, target_swarm) = {
+    let (req_swarm, target_swarm, can_see) = {
         let members = swarm_members.read().await;
         (
             members
@@ -209,16 +209,17 @@ async fn ensure_same_swarm_access(
             members
                 .get(target_session)
                 .and_then(|member| member.swarm_id.clone()),
+            super::swarm_ancestry::visible_to(&members, req_session_id, target_session),
         )
     };
 
-    if req_swarm.is_some() && req_swarm == target_swarm {
+    if req_swarm.is_some() && req_swarm == target_swarm && can_see {
         true
     } else {
         let _ = client_event_tx.send(ServerEvent::Error {
             id,
             message: format!(
-                "Session '{}' is not in the same swarm as requester '{}'",
+                "Session '{}' is outside the swarm scope of requester '{}'",
                 target_session, req_session_id
             ),
             retry_after_secs: None,
@@ -424,6 +425,9 @@ pub(super) async fn handle_comm_read_context(
     }
 }
 
+#[path = "comm_sync/plan_tree.rs"]
+mod plan_tree;
+
 pub(super) async fn handle_comm_plan_status(
     id: u64,
     req_session_id: String,
@@ -447,9 +451,11 @@ pub(super) async fn handle_comm_plan_status(
         return;
     };
 
-    let summary = {
+    let scoped =
+        super::swarm_ancestry::scoped_to_subtree(&*swarm_members.read().await, &req_session_id);
+    let mut summary = {
         let plans = swarm_plans.read().await;
-        let plan = plans.get(&swarm_id);
+        let plan = plans.get(&swarm_id).filter(|_| !scoped);
         if let Some(plan) = plan {
             PlanGraphStatus::from_versioned_plan(swarm_id.clone(), plan, Some(8), Vec::new())
         } else {
@@ -457,6 +463,22 @@ pub(super) async fn handle_comm_plan_status(
         }
     };
 
+    let chains = {
+        let members = swarm_members.read().await;
+        summary.tree = plan_tree::snapshot(&members, &req_session_id);
+        members
+            .values()
+            .filter(|member| member.swarm_id.as_ref() == Some(&swarm_id))
+            .filter_map(|member| {
+                let chain = super::swarm_ancestry::swarm_ancestors(&members, &member.session_id);
+                (member.session_id == req_session_id || chain.contains(&req_session_id))
+                    .then(|| (member.session_id.clone(), chain))
+            })
+            .collect()
+    };
+    summary.usage = super::swarm_usage::load(chains)
+        .await
+        .remove(&req_session_id);
     let _ = client_event_tx.send(ServerEvent::CommPlanStatusResponse { id, summary });
 }
 

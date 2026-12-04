@@ -101,6 +101,8 @@ mod tests {
 
     fn summary_fixture() -> PlanGraphStatus {
         PlanGraphStatus {
+            tree: vec![],
+            usage: None,
             swarm_id: Some("swarm-a".to_string()),
             version: 5,
             item_count: 4,

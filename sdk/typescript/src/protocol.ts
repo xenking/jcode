@@ -257,6 +257,8 @@ export interface SessionInfo {
   parent_session_id?: string;
   /** Stable task/role label, separate from the canonical display title. */
   agent_label?: string;
+  /** Effective authority saved when the worker was spawned. */
+  spawn_grant?: SpawnGrant;
   /** Last persisted swarm lifecycle status, not connection status. */
   swarm_status?: string;
   working_dir?: string;
@@ -281,12 +283,24 @@ export interface SideQuestionTopic {
   context?: SessionCatalogContext;
 }
 
+export interface SpawnGrant {
+  modes?: string[];
+  profile?: string;
+  tools?: string[];
+  exclude_tools?: string[];
+  spawn?: { depth: number; max_agents: number; profiles?: string[]; models?: string[] };
+  limits?: { requests?: number; runtime_secs?: number; cost_usd_milli?: number; context_tokens?: number };
+  /** Daemon-derived effective model and effort ceiling. */
+  model_policy?: { route_allowlists?: string[][]; effort_cap?: string };
+}
+
 /** Live lifecycle fact from one daemon publication. */
 export interface SwarmMemberInfo {
   session_id: string;
   status: string;
   parent_session_id?: string;
   agent_label?: string;
+  spawn_grant?: SpawnGrant;
 }
 
 /** What a session's own record says: model, effort, spend and live phase. */
@@ -1028,6 +1042,7 @@ export type ApiEvent =
       session_id: string;
       request_id: string;
       tool_call_id: string;
+      requester_label?: string;
       questions: AskQuestion[];
       /** Replace the card for the same request ID when this increases. */
       revision?: number;

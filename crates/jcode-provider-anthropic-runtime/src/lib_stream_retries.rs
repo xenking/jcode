@@ -505,19 +505,17 @@ pub(super) async fn run_stream_with_retries(
                     }
                     if saw_output {
                         // The fault hit mid-stream after partial output reached
-                        // the consumer. Tell it to discard the partial attempt
-                        // so the retried response replays cleanly instead of
-                        // duplicating.
+                        // the consumer: it discards the attempt and must admit
+                        // the replay.
                         jcode_base::logging::warn(&format!(
                             "Transient error after partial output; rolling back partial attempt and retrying: {}",
                             e
                         ));
-                        let _ = tx
-                            .send(Ok(StreamEvent::RetryRollback {
-                                attempt: attempt + 2,
-                                max: retry_max,
-                            }))
-                            .await;
+                        if !jcode_provider_core::roll_back_for_replay(&tx, attempt + 2, retry_max)
+                            .await
+                        {
+                            return;
+                        }
                     } else {
                         jcode_base::logging::info(&format!("Transient error, will retry: {}", e));
                     }

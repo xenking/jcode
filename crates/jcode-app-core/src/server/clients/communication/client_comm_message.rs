@@ -320,7 +320,7 @@ pub(super) async fn handle_comm_message(
         };
         let delivery_swarm_id = cross_swarm_id.clone().unwrap_or_else(|| swarm_id.clone());
 
-        let swarm_session_ids: Vec<String> = {
+        let mut swarm_session_ids: Vec<String> = {
             let swarms = swarms_by_id.read().await;
             swarms
                 .get(&delivery_swarm_id)
@@ -328,6 +328,16 @@ pub(super) async fn handle_comm_message(
                 .unwrap_or_default()
         };
 
+        {
+            let members = swarm_members.read().await;
+            let parent = members
+                .get(&from_session)
+                .and_then(|member| member.report_back_to_session_id.as_deref());
+            swarm_session_ids.retain(|target| {
+                parent == Some(target)
+                    || super::swarm_ancestry::visible_to(&members, &from_session, target)
+            });
+        }
         let cross_swarm_default_target = if cross_swarm_id.is_some() && to_session.is_none() {
             let members = swarm_members.read().await;
             let mut coordinators: Vec<&String> = swarm_session_ids

@@ -1,6 +1,3 @@
-#[path = "commands_git_status.rs"]
-mod git_status;
-
 #[path = "commands_release_prompts.rs"]
 mod release_prompts;
 pub(super) use release_prompts::*;

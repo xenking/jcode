@@ -122,7 +122,7 @@ jobs:
         shell: bash
         run: |
           python3 scripts/check_dependency_boundaries.py
-          python3 scripts/crate_graph_report.py --max-mean 46.2
+          python3 scripts/crate_graph_report.py --max-mean 46.3
 
       - name: Enforce Rust and TypeScript SDK surface parity
         if: ${{ !cancelled() }}
