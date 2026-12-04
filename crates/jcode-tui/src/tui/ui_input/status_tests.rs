@@ -654,18 +654,18 @@ fn visual_line_move_clamps_to_shorter_target_row() {
 
 #[test]
 fn soft_wrap_keeps_combined_emoji_whole_at_one_cell_width() {
-    let input = "я👩‍💻界";
-    let cursor = "я👩‍💻".len();
+    let input = "λ👩‍💻界";
+    let cursor = "λ👩‍💻".len();
     let (lines, row, col) = wrap_input_text(input, cursor, 1, "1", "> ", Color::White, 3);
     let rendered: Vec<_> = lines
         .iter()
         .map(|line| line.spans.last().unwrap().content.as_ref())
         .collect();
-    assert_eq!(rendered, ["я", "👩‍💻", "界"]);
+    assert_eq!(rendered, ["λ", "👩‍💻", "界"]);
     assert_eq!((row, col), (2, 0));
     assert_eq!(
         visual_line_move(input, cursor, 1, -1, None),
-        Some(("я".len(), 0))
+        Some(("λ".len(), 0))
     );
 }
 

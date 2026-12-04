@@ -78,7 +78,7 @@ async fn peer_prompts_reach_harness_live_and_history() -> Result<()> {
         until(&mut desktop_events, "ev", "hello_ok").await?;
         send(&mut desktop, json!({"v":1,"id":2,"req":"attach_session","session_id":session})).await?;
         until(&mut desktop_events, "ev", "attached").await?;
-        for (id, prompt, active_skill) in [(2, "plain external prompt", None), (3, "давай делать", Some("poteto-mode"))] {
+        for (id, prompt, active_skill) in [(2, "plain external prompt", None), (3, "begin the task", Some("poteto-mode"))] {
             send(&mut tui, json!({"type":"message","id":id,"content":prompt,"images":[],"active_skill":active_skill})).await?;
             let peer = until(&mut desktop_events, "ev", "peer_user_message").await?;
             assert_eq!(peer["session_id"], session);
@@ -89,12 +89,12 @@ async fn peer_prompts_reach_harness_live_and_history() -> Result<()> {
         let saved = serde_json::to_value(Session::load(&session)?)?;
         let stored = saved["messages"].as_array().context("stored messages")?;
         let skill_index = stored.iter().position(|m| m["role"] == "user" && m["display_role"] == "system" && m.to_string().contains("skill instructions")).context("stored skill announcement")?;
-        assert!(stored[skill_index + 1..].iter().any(|m| m["role"] == "user" && m.get("display_role").is_none_or(Value::is_null) && m.to_string().contains("давай делать")));
+        assert!(stored[skill_index + 1..].iter().any(|m| m["role"] == "user" && m.get("display_role").is_none_or(Value::is_null) && m.to_string().contains("begin the task")));
         send(&mut desktop, json!({"v":1,"id":4,"req":"get_history","session_id":session})).await?;
         let history = until(&mut desktop_events, "ev", "history").await?;
         let messages = history["messages"].as_array().context("history messages")?;
         assert!(messages.iter().any(|m| m["role"] == "user" && m["content"].as_str().is_some_and(|s| s.contains("plain external prompt"))));
-        assert!(messages.iter().any(|m| m["role"] == "user" && m["content"].as_str().is_some_and(|s| s.contains("давай делать"))));
+        assert!(messages.iter().any(|m| m["role"] == "user" && m["content"].as_str().is_some_and(|s| s.contains("begin the task"))));
         assert!(!messages.iter().any(|m| m["role"] == "user" && m["content"].as_str().is_some_and(|s| s.contains("skill instructions"))));
         Ok(())
     }.await;

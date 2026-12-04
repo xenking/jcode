@@ -1475,7 +1475,7 @@ mod tests {
             let mut shape = shape.clone();
             shape.frame_size = 128;
             let options = crate::snapcompact::shape_to_render_options(&shape);
-            let text = "¶user:Never delete.█Русский 世界\u{e} tool output\u{f} done.";
+            let text = "¶user:Never delete.█Ελληνικά 世界\u{e} tool output\u{f} done.";
             let fast = render_snapcompact_png(text.into(), options.clone()).unwrap();
             let best = render_snapcompact_png_profiled(
                 text.into(),

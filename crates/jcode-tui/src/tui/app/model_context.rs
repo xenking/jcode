@@ -409,10 +409,10 @@ mod image_marker_tests {
 
     #[test]
     fn malformed_nested_overflowing_and_unicode_markers_preserve_text() {
-        let text = "ёж [image x[image 1] [image 184467440737095516160] [image ١] [image 2";
+        let text = "λπ [image x[image 1] [image 184467440737095516160] [image ١] [image 2";
         assert_eq!(
             remap_restored_image_markers(text, &[Some(7)]),
-            "ёж [image x[image 7] [image 184467440737095516160] [image ١] [image 2"
+            "λπ [image x[image 7] [image 184467440737095516160] [image ١] [image 2"
         );
     }
 }

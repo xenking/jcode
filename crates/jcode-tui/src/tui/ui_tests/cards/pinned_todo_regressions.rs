@@ -74,7 +74,7 @@ fn pinned_todo_header_modes_render_full_one_or_zero_rows() {
                     let mut narrow = state.clone();
                     narrow.pinned_todos_payload = Some(
                         serde_json::json!({"todos": [{
-                            "id": "wide", "content": "検証 👩‍💻\nмного строк",
+                            "id": "wide", "content": "検証 👩‍💻\nπολλές γραμμές",
                             "status": "in_progress", "priority": "high"
                         }]})
                         .to_string(),

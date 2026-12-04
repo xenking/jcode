@@ -1682,7 +1682,7 @@ impl Drop for SavedEnv {
     }
 }
 
-const RUN_TEST_RESPONSE: &str = "  ok\n\nтест \n";
+const RUN_TEST_RESPONSE: &str = "  ok\n\nécho \n";
 
 struct TestProvider;
 

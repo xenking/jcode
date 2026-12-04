@@ -267,8 +267,8 @@ mod tests {
 
     #[test]
     fn diagnostic_offset_inside_utf8_clamps_to_preceding_character() {
-        assert_eq!(line_column("one\nёж", 5), (2, 1));
-        assert_eq!(line_column("one\nёж", 7), (2, 2));
+        assert_eq!(line_column("one\nλπ", 5), (2, 1));
+        assert_eq!(line_column("one\nλπ", 7), (2, 2));
     }
 
     fn code(source: &str) -> String {
@@ -409,8 +409,8 @@ mod tests {
 
     #[test]
     fn remap_keeps_multibyte_text_intact() {
-        let stripped = strip("const s: string = 'да';\nnull.boom(s);").unwrap();
-        let remapped = stripped.remap_error("Error: не найдено — (codemode.ts:3:5)", 1);
-        assert_eq!(remapped, "Error: не найдено — (codemode.ts:2:5)");
+        let stripped = strip("const s: string = 'ναι';\nnull.boom(s);").unwrap();
+        let remapped = stripped.remap_error("Error: non trouvé: (codemode.ts:3:5)", 1);
+        assert_eq!(remapped, "Error: non trouvé: (codemode.ts:2:5)");
     }
 }

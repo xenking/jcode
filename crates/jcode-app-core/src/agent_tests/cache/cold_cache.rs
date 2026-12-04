@@ -762,7 +762,7 @@ async fn compaction_wire_preserves_user_text_plan_environment_and_native_fallbac
     let _guard = crate::storage::lock_test_env();
     let (_home, mut agent, _) = fixture(3_600, 1, 1).await;
     agent.session.ensure_initial_session_context_message();
-    let oversized = format!("Old oversized user message: {}", "я".repeat(8_000));
+    let oversized = format!("Old oversized user message: {}", "λ".repeat(8_000));
     agent.add_message(Role::User, Message::user(&oversized).content.to_vec());
     agent.add_message_with_display_role(
         Role::User,
@@ -772,7 +772,7 @@ async fn compaction_wire_preserves_user_text_plan_environment_and_native_fallbac
         Some(StoredDisplayRole::System),
     );
     let user_lines: Vec<_> = (0..6)
-        .map(|i| format!("Exact original request {i}:  два пробела\nsecond line"))
+        .map(|i| format!("Exact original request {i}:  two spaces\nsecond line"))
         .collect();
     for text in &user_lines {
         agent.add_message(Role::User, Message::user(text).content.to_vec());

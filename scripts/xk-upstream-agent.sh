@@ -98,7 +98,7 @@ with open(os.path.join(state, "run.lock"), "a") as lock:
     except OSError as e:
         if e.errno not in (errno.EACCES, errno.EAGAIN):
             raise
-        sys.exit("upstream-bump: запуск уже выполняется")
+        sys.exit("upstream-bump: another run is active")
     scratch = tempfile.TemporaryDirectory(prefix="xk-bump.", dir=system_tmp)
     tmp = os.path.join(scratch.name, "tmp")
     os.mkdir(tmp, 0o700)
@@ -134,7 +134,7 @@ with open(os.path.join(state, "run.lock"), "a") as lock:
 ' "$STATE" "$system_tmp" "$0" ${args[@]+"${args[@]}"}
 fi
 
-command -v jq >/dev/null || { echo 'upstream-bump: требуется jq' >&2; exit 1; }
+command -v jq >/dev/null || { echo 'upstream-bump: jq is required' >&2; exit 1; }
 if $dry; then
   scratch=$(mktemp -d "$system_tmp/xk-bump.XXXXXX")
   export TMPDIR="$scratch/tmp" TMP="$scratch/tmp" TEMP="$scratch/tmp" JCODE_SCRATCH_DIR="$scratch/tmp"
@@ -148,8 +148,8 @@ upstreams=(1jehuang/jcode 1jehuang/jcode-desktop mvschwarz/openrig nightly-labs/
 id=$(date +%Y%m%dT%H%M%S)-$$
 log="$LOGS/upstream-bump-$id.log"
 result="$STATE/runs/$id"
-mode='модель не запускалась'
-pair_note='не запускался: форки не менялись'
+mode='model did not run'
+pair_note='not started because neither fork changed'
 failed=false moved=() openbot_ship=false
 before=(unknown unknown unknown unknown)
 after=(unknown unknown unknown unknown)
@@ -157,12 +157,12 @@ up=(unknown unknown unknown unknown)
 behind=(- - - -)
 merged=(0 0 0 0)
 action=(none none none none)
-notes=('не проверено' 'не проверено' 'не проверено' 'не проверено')
+notes=('not checked' 'not checked' 'not checked' 'not checked')
 work=("$WT/cli/jcode" "$WT/desktop/jcode-desktop" "$WT/openrig" "$WT/openbot")
 
 if ! $dry; then
   mkdir -p "$result" "$WT"
-  printf 'Журнал: %s\n' "$log"
+  printf 'Log: %s\n' "$log"
   exec >>"$log" 2>&1
 fi
 
@@ -181,41 +181,41 @@ finish() {
     status=PASS
     if [ "$rc" != 0 ] || $failed; then status=ISSUES; rc=1; fi
     {
-      printf '# Синхронизация upstream · %s\n\n' "$(date '+%F %T %Z')"
-      printf '**%s**. Режим: %s.\n\n' "$status" "$mode"
-      printf 'Настройки headless-запуска: `%s`, effort `%s`.\n\n' "$model" "$effort"
+      printf '# Upstream sync: %s\n\n' "$(date '+%F %T %Z')"
+      printf '**%s**. Mode: %s.\n\n' "$status" "$mode"
+      printf 'Headless settings: `%s`, effort `%s`.\n\n' "$model" "$effort"
       if [ -f "$result/session.json" ]; then
         actual_model=$(jq -r 'select(.model != null) | "\(.provider):\(.model)"' "$result/session.json" 2>/dev/null || true)
-        if [ -n "$actual_model" ]; then printf 'Ответившая модель: `%s`.\n\n' "$actual_model"; fi
+        if [ -n "$actual_model" ]; then printf 'Responding model: `%s`.\n\n' "$actual_model"; fi
       fi
-      if [ "${timed_out:-false}" = true ]; then printf 'Выполнение прервано по сигналу либо исчерпан лимит времени.\n\n'; fi
+      if [ "${timed_out:-false}" = true ]; then printf 'The run was interrupted or reached its time limit.\n\n'; fi
       for i in 0 1 2 3; do
         details="$result/${repos[i]}.json"
-        printf '## %s\n\n- Upstream: `%s`. Отставание на входе: %s. Влито коммитов: %s.\n' "${repos[i]}" "${up[i]}" "${behind[i]}" "${merged[i]}"
-        printf -- '- HEAD: `%s` → `%s`.\n- Итог: %s.\n' "${before[i]}" "${after[i]}" "${notes[i]}"
+        printf '## %s\n\n- Upstream: `%s`. Initial commits behind: %s. Commits merged: %s.\n' "${repos[i]}" "${up[i]}" "${behind[i]}" "${merged[i]}"
+        printf -- '- HEAD: `%s` → `%s`.\n- Result: %s.\n' "${before[i]}" "${after[i]}" "${notes[i]}"
         if [ -f "$details" ]; then
-          printf -- '- Конфликты и решения: %s\n- Проверки: %s\n- Доставка: %s\n' "$(fields "$details" conflicts)" "$(fields "$details" checks)" "$(fields "$details" shipment)"
+          printf -- '- Conflicts and resolutions: %s\n- Checks: %s\n- Delivery: %s\n' "$(fields "$details" conflicts)" "$(fields "$details" checks)" "$(fields "$details" shipment)"
         else
-          printf -- '- Конфликты и проверки: нет данных о новом merge.\n'
+          printf -- '- Conflicts and checks: no new merge recorded.\n'
         fi
-        if [ -e "${work[i]}" ]; then printf -- '- Рабочее дерево: `%s`.\n' "${work[i]}"; fi
+        if [ -e "${work[i]}" ]; then printf -- '- Worktree: `%s`.\n' "${work[i]}"; fi
         if [ "$i" = 3 ] && [ -f "$result/openbot-ship.log" ]; then
-          printf -- '- Журнал доставки: `%s/openbot-ship.log`.\n' "$result"
+          printf -- '- Delivery log: `%s/openbot-ship.log`.\n' "$result"
         fi
         printf '\n'
       done
-      printf 'Парный rollout jcode и Desktop: %s.\n\nЖурнал: `%s`.\n' "$pair_note" "$log"
+      printf 'Paired Jcode and Desktop rollout: %s.\n\nLog: `%s`.\n' "$pair_note" "$log"
     } > "$STATE/$id.md"
     cp "$STATE/$id.md" "$STATE/.last-report-$id"
     mv -f "$STATE/.last-report-$id" "$STATE/last-report.md"
     if [ -n "${moved[*]+${moved[*]}}" ]; then
-      summary="$status. Изменились: ${moved[*]}"
+      summary="$status. Changed: ${moved[*]}"
     else
-      summary="$status. Форки не менялись"
+      summary="$status. Neither fork changed"
     fi
-    printf '%s. Отчёт: %s/last-report.md\n' "$summary" "$STATE"
+    printf '%s. Report: %s/last-report.md\n' "$summary" "$STATE"
     if $scheduled; then
-      if notify_user "$summary"; then echo 'Уведомление принято macOS'; else echo 'macOS не приняла уведомление' >&2; fi
+      if notify_user "$summary"; then echo 'macOS accepted the notification'; else echo 'macOS rejected the notification' >&2; fi
     fi
   fi
   if $dry; then rm -rf -- "$scratch"; fi
@@ -262,16 +262,16 @@ preflight() {
 need_agent=false
 for i in 0 1 2 3; do
   if preflight "$i"; then
-    notes[i]='актуален, новый merge не требовался'
-    if [ "${behind[i]}" != 0 ]; then action[i]=sync; notes[i]='ожидает синхронизации'; fi
+    notes[i]='up to date, no merge needed'
+    if [ "${behind[i]}" != 0 ]; then action[i]=sync; notes[i]='sync pending'; fi
   else
-    notes[i]='сбой preflight: checkout, remotes или fetch'; action[i]=blocked; failed=true
+    notes[i]='preflight failed: checkout, remotes, or fetch'; action[i]=blocked; failed=true
   fi
 done
 if [ "${action[3]}" != blocked ]; then
   if ! probe_git 3 cat-file -e "${before[3]}:scripts/xk-upstream-sync.sh" 2>/dev/null ||
      { $ship && ! probe_git 3 cat-file -e "${before[3]}:scripts/xk-ship.sh" 2>/dev/null; }; then
-    action[3]=deferred; notes[3]='пропущен: необходимый опубликованный скрипт недоступен'
+    action[3]=deferred; notes[3]='skipped because the published script was unavailable'
   elif $ship && [ "$(cat "$STATE/openbot-shipped" 2>/dev/null || true)" != "${before[3]}" ]; then
     openbot_ship=true
   fi
@@ -280,7 +280,7 @@ rig_version() { rig --version 2>/dev/null | awk 'NR == 1 {print $1}' || true; }
 if $ship && [ "${action[2]}" = none ]; then
   rig_target=$(probe_git 2 show "${before[2]}:package.json" | jq -er .version || true)
   rig_current=$(rig_version)
-  if [ -n "$rig_target" ] && [ "$rig_current" != "$rig_target" ]; then action[2]=install; notes[2]='ожидает локальной установки'; fi
+  if [ -n "$rig_target" ] && [ "$rig_current" != "$rig_target" ]; then action[2]=install; notes[2]='local installation pending'; fi
 fi
 for i in 0 1 2 3; do
   printf '%-14s upstream +%s  origin %s  upstream %s  %s\n' "${repos[i]}" "${behind[i]}" "${before[i]}" "${up[i]}" "${notes[i]}"
@@ -301,25 +301,25 @@ Only act on entries marked sync or install. Use the inherited per-run TMPDIR and
 
 Follow each fork ledger before choosing a conflict resolution. For a row marked carried upstream PR #N, drop the fork version and delete the ledger row only when the exact upstream PR N is merged and its merge commit is an ancestor of the upstream head being merged. Record N, the merge commit and the ancestry result. Similar-looking upstream code is not a match. For an own row, temporarily revert the fork implementation in the sync worktree and run the row's exact guard against upstream code alone. Drop the fork version only if that guard passes. Record the command and result; if it fails, restore and keep the fork implementation. Never edit a guard to mass-approve either case.
 
-After each fork, before moving to the next, write $result/<repo>.json. Use keys status ("ok" only if the published gate and normal push succeeded; otherwise "failed"), after (full origin SHA), conflicts (array of exact file paths and how resolved, or ["нет"]), checks (array of commands and observed results), shipment (short sentence), and worktree (path or empty). For each failure include why and the retained worktree. Write evidence in Russian. Do not claim a check ran unless it did. Keep the final message short.
+After each fork, before moving to the next, write $result/<repo>.json. Use keys status ("ok" only if the published gate and normal push succeeded; otherwise "failed"), after (full origin SHA), conflicts (array of exact file paths and how resolved, or ["none"]), checks (array of commands and observed results), shipment (short sentence), and worktree (path or empty). For each failure include why and the retained worktree. Write evidence in Russian. Do not claim a check ran unless it did. Keep the final message short.
 EOF
 
 if $dry; then
-  printf '\nOpenBot ожидает доставки: %s. Парный rollout разрешён: %s.\n\nБриф:\n%s\n' "$openbot_ship" "$rollout" "$prompt"
+  printf '\nOpenBot delivery pending: %s. Paired rollout enabled: %s.\n\nBrief:\n%s\n' "$openbot_ship" "$rollout" "$prompt"
   if $failed; then exit 1; fi
   exit 0
 fi
 
 if $need_agent; then
   if ! wait_for_build_slot; then
-    mode='модель не запускалась: не освободилось окно сборки'
-    pair_note='не запускался: не освободилось окно сборки'
+    mode='model did not run: the build slot did not become available'
+    pair_note='not started: the build slot did not become available'
     for i in 0 1 2 3; do
-      case "${action[i]}" in sync|install) notes[i]='проверки не запущены: конкурирующая сборка';; esac
+      case "${action[i]}" in sync|install) notes[i]='checks skipped because another build was active';; esac
     done
     exit 1
   fi
-  mode='headless-модель запущена'
+  mode='headless model started'
   mkdir -p "$result/bin"
   install -m 700 "$0" "$result/bin/with-build-slot"
   if [ "${action[0]}" = sync ] || [ "${action[1]}" = sync ]; then
@@ -327,12 +327,12 @@ if $need_agent; then
       chmod 700 "$result/bin/xk-upstream-sync.sh"
     else
       rm -f "$result/bin/xk-upstream-sync.sh"
-      echo 'Опубликованный xk-upstream-sync.sh недоступен' >&2
+      echo 'The published xk-upstream-sync.sh is unavailable' >&2
     fi
   fi
   echo "Headless: $model / $effort"
   if ! JCODE_OPENAI_REASONING_EFFORT="$effort" jcode run --no-update --no-selfdev --json -C "$result" "${model_args[@]}" "$prompt" > "$result/session.json"; then
-    failed=true; mode='headless-модель завершилась с ошибкой'
+    failed=true; mode='headless model failed'
   fi
 fi
 
@@ -340,7 +340,7 @@ for i in 0 1 2 3; do
   case "${action[i]}" in sync|install) ;; *) continue ;; esac
   details="$result/${repos[i]}.json"
   if ! probe_fetch "$i" origin; then
-    after[i]=unknown; notes[i]='не удалось проверить origin после синхронизации'; action[i]=failed; failed=true; continue
+    after[i]=unknown; notes[i]='could not check origin after sync'; action[i]=failed; failed=true; continue
   fi
   after[i]=$(probe_git "$i" rev-parse "refs/remotes/origin/${branches[i]}")
   if [ "${before[i]}" != "${after[i]}" ]; then
@@ -351,15 +351,15 @@ for i in 0 1 2 3; do
   if ! probe_git "$i" merge-base --is-ancestor "${before[i]}" "${after[i]}" ||
      ! probe_git "$i" merge-base --is-ancestor "${up[i]}" "${after[i]}" ||
      ! jq -e --arg head "${after[i]}" '.status == "ok" and .after == $head and (.checks | type == "array" and length > 0)' "$details" >/dev/null 2>&1; then
-    notes[i]='не подтверждены merge, проверки или публикация; см. журнал'; action[i]=failed; failed=true
+    notes[i]='merge, checks, or push were not confirmed. See the log'; action[i]=failed; failed=true
   else
-    notes[i]='merge и опубликованный HEAD подтверждены'
+    notes[i]='merge and published HEAD confirmed'
     if [ "$i" = 2 ] && $ship; then
       rig_target=$(probe_git 2 show "${after[2]}:package.json" | jq -er .version || true)
       if [ -n "$rig_target" ] && [ "$(rig_version)" = "$rig_target" ] && rig daemon status && rig ps --rig kernel --json > "$result/openrig-kernel.json"; then
-        notes[i]="установлен OpenRig $rig_target; daemon ответил"
+        notes[i]="installed OpenRig $rig_target; daemon responded"
       else
-        notes[i]='не подтверждены установка или ответ OpenRig daemon'; action[i]=failed; failed=true
+        notes[i]='installation or OpenRig daemon response not confirmed'; action[i]=failed; failed=true
       fi
     fi
   fi
@@ -367,9 +367,9 @@ done
 
 if $ship && { $openbot_ship || [ "${action[3]}" = sync ]; } && [[ ${action[3]} == none || ${action[3]} == sync ]]; then
   if [ "$(cat "$STATE/openbot-ship-attempt" 2>/dev/null || true)" = "${after[3]}" ]; then
-    notes[3]='доставка этого SHA уже прерывалась или завершилась ошибкой; не повторена'; failed=true
+    notes[3]='not retried because delivery for this SHA was interrupted or failed'; failed=true
   elif ! wait_for_build_slot; then
-    notes[3]='доставка не запущена: конкурирующая сборка'; failed=true
+    notes[3]='delivery skipped because another build was active'; failed=true
   else
     printf '%s\n' "${after[3]}" > "$STATE/.openbot-ship-attempt-$id"
     mv "$STATE/.openbot-ship-attempt-$id" "$STATE/openbot-ship-attempt"
@@ -382,18 +382,18 @@ if $ship && { $openbot_ship || [ "${action[3]}" = sync ]; } && [[ ${action[3]} =
       printf '%s\n' "${after[3]}" > "$STATE/.openbot-shipped-$id"
       mv "$STATE/.openbot-shipped-$id" "$STATE/openbot-shipped"
       rm -f "$STATE/openbot-ship-attempt"
-      notes[3]='доставка подтверждена опубликованным скриптом'
+      notes[3]='the published script confirmed delivery'
       source_git 3 worktree remove "$bot_ship_work" || { work[3]=$bot_ship_work; failed=true; }
     else
-      notes[3]='доставка завершилась ошибкой; повтор отключён для этого SHA'; work[3]=$bot_ship_work; failed=true
+      notes[3]='delivery failed and will not retry for this SHA'; work[3]=$bot_ship_work; failed=true
     fi
   fi
 fi
 
 pair="$STATE/pending-pair"
 if [[ " ${moved[*]+${moved[*]}} " == *' jcode '* || " ${moved[*]+${moved[*]}} " == *' jcode-desktop '* ]]; then
-  if [[ ${action[0]} == failed || ${action[0]} == blocked || ${action[1]} == failed || ${action[1]} == blocked || $mode == *ошибкой ]]; then
-    pair_note='пропущен: парная синхронизация не завершилась чисто'
+  if [[ ${action[0]} == failed || ${action[0]} == blocked || ${action[1]} == failed || ${action[1]} == blocked || $mode == *failed ]]; then
+    pair_note='skipped because paired sync did not complete'
   elif [ ! -f "$pair" ]; then
     printf '%s %s\n' "${after[0]}" "${after[1]}" > "$STATE/.pending-pair-$id"
     mv "$STATE/.pending-pair-$id" "$pair"
@@ -430,12 +430,12 @@ pair_origins_match() {
 }
 
 if ! $ship; then
-  pair_note='отключён флагом --no-ship'
+  pair_note='disabled by --no-ship'
 elif ! $rollout; then
-  pair_note='отключён флагом --no-rollout'
+  pair_note='disabled by --no-rollout'
 elif [ -f "$pair" ]; then
   read -r cli desktop < "$pair"
-  if [[ ${action[0]} == failed || ${action[0]} == blocked || ${action[1]} == failed || ${action[1]} == blocked || $mode == *ошибкой ]] ||
+  if [[ ${action[0]} == failed || ${action[0]} == blocked || ${action[1]} == failed || ${action[1]} == blocked || $mode == *failed ]] ||
      ! source_git 0 fetch -q --no-tags origin '+refs/heads/master:refs/remotes/origin/master' ||
      ! source_git 1 fetch -q --no-tags origin '+refs/heads/main:refs/remotes/origin/main' ||
      [ "$(source_git 0 rev-parse origin/master)" != "${after[0]}" ] ||
@@ -443,7 +443,7 @@ elif [ -f "$pair" ]; then
      ! pair_origins_match "${after[0]}" "${after[1]}" ||
      ! source_git 0 merge-base --is-ancestor "$cli" "${after[0]}" ||
      ! source_git 1 merge-base --is-ancestor "$desktop" "${after[1]}"; then
-    pair_note='пропущен: origin изменился или синхронизация пары не прошла'; failed=true
+    pair_note='skipped because origin changed or paired sync failed'; failed=true
   else
     if [ "$cli" != "${after[0]}" ] || [ "$desktop" != "${after[1]}" ]; then
       cli=${after[0]} desktop=${after[1]}
@@ -455,21 +455,21 @@ elif [ -f "$pair" ]; then
     status=$(jcode rollout --status || true)
     rollout_id=$(jq -r '.id // empty' <<< "$status" || true)
     if [ -n "$rollout_id" ] && verify_rollout "$cli" "$desktop" "$status"; then
-      pair_note='оба SHA уже установлены, daemon ответил'
+      pair_note='both SHAs already installed, daemon responded'
       rm -f "$pair"
     elif ! probe_git 0 show "$cli:scripts/accept-smoke.py" |
          env CARGO_TARGET_DIR="$pair_target" /bin/bash "$0" --with-build-slot python3 - --jcode-repo "$ROOT/jcode" --desktop-repo "$ROOT/jcode-desktop" --jcode-sha "$cli" --desktop-sha "$desktop" 2>&1 |
          tail -c 65536 > "$result/pair-smoke.log"; then
-      pair_note='приёмочный smoke не прошёл; rollout не запущен'; failed=true
+      pair_note='acceptance smoke test failed. Rollout did not start'; failed=true
     elif ! pair_origins_match "$cli" "$desktop"; then
-      pair_note='origin изменился после smoke; rollout не запущен'; failed=true
+      pair_note='origin changed after the smoke test. Rollout did not start'; failed=true
     elif rollout_id=$(CARGO_TARGET_DIR="$pair_target" jcode rollout --apply-reviewed --jcode-ref "$cli" --desktop-ref "$desktop" | jq -er .id); then
-      pair_note="транзакция $rollout_id не подтвердила приёмку"
+      pair_note="transaction $rollout_id did not confirm acceptance"
       while status=$(jcode rollout --status) && [ "$(jq -r .id <<< "$status")" = "$rollout_id" ]; do
         phase=$(jq -r .phase <<< "$status")
         if [ "$phase" = completed ]; then
           if verify_rollout "$cli" "$desktop" "$status"; then
-            pair_note="транзакция $rollout_id завершена: CLI и Desktop совпадают, daemon ответил"
+            pair_note="transaction $rollout_id completed: CLI and Desktop match, daemon responded"
             rm -f "$pair"
           fi
           break
@@ -479,7 +479,7 @@ elif [ -f "$pair" ]; then
       done
       if [ -f "$pair" ]; then failed=true; fi
     else
-      pair_note='не удалось запустить парный rollout'; failed=true
+      pair_note='could not start paired rollout'; failed=true
     fi
   fi
 fi

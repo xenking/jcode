@@ -489,9 +489,9 @@ mod archive_tests {
 
     #[test]
     fn archive_marker_escapes_reference_fields() {
-        let marker = archive_marker("quote\"\\ёж", "image/\"test\n");
+        let marker = archive_marker("quote\"\\λπ", "image/\"test\n");
         let reference = parse_archive_marker(&marker).unwrap();
-        assert_eq!(reference.image_id, "quote\"\\ёж");
+        assert_eq!(reference.image_id, "quote\"\\λπ");
         assert_eq!(reference.media_type, "image/\"test\n");
     }
 }

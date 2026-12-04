@@ -88,8 +88,8 @@ grep -q 'Exit 124 means the tool cut the command, not the gate' "$fixture/dry-ru
 
 /bin/bash "$launcher" --scheduled --no-rollout --no-ship
 report="$XK_BUMP_STATE_DIR/last-report.md"
-grep -q '^\*\*PASS\*\*.*модель не запускалась' "$report"
-grep -q '^notification:PASS. Форки не менялись$' "$BUMP_TRACE"
+grep -q '^\*\*PASS\*\*.*model did not run' "$report"
+grep -q '^notification:PASS. Neither fork changed$' "$BUMP_TRACE"
 ! grep -q '^jcode:' "$BUMP_TRACE"
 grep -q 'openai:gpt-6.2-sol.*medium' "$report"
 [ "$(grep -c '^## ' "$report")" = 4 ]
@@ -99,9 +99,9 @@ git -C "$XK_FORKS_DIR/jcode" config remote.origin.url https://invalid.example/jc
 if /bin/bash "$launcher" --scheduled --no-rollout --no-ship; then
   echo 'invalid origin should fail only its fork' >&2; exit 1
 fi
-grep -q '^\*\*ISSUES\*\*.*модель не запускалась' "$report"
-grep -q 'сбой preflight' "$report"
-[ "$(grep -c 'актуален' "$report")" = 2 ]
+grep -q '^\*\*ISSUES\*\*.*model did not run' "$report"
+grep -q 'preflight failed' "$report"
+[ "$(grep -c 'up to date' "$report")" = 2 ]
 ! grep -q '^jcode:' "$BUMP_TRACE"
 
 # A killed holder leaves the lock inode behind but not the lock.
@@ -120,13 +120,13 @@ for ((i=0; i<50; i++)); do [ ! -f "$XK_BUMP_STATE_DIR/run.lock.held" ] || break;
 if /bin/bash "$launcher" --scheduled --no-rollout --no-ship > "$fixture/locked" 2>&1; then
   echo 'second run acquired active lock' >&2; exit 1
 fi
-grep -q 'запуск уже выполняется' "$fixture/locked"
+grep -q 'another run is active' "$fixture/locked"
 kill -KILL "$holder"
 wait "$holder" 2>/dev/null || true
 trap 'rm -rf -- "$fixture"' EXIT
 git -C "$XK_FORKS_DIR/jcode" config remote.origin.url https://github.com/xenking/jcode.git
 /bin/bash "$launcher" --scheduled --no-rollout --no-ship
-grep -q '^\*\*PASS\*\*.*модель не запускалась' "$report"
+grep -q '^\*\*PASS\*\*.*model did not run' "$report"
 
 # OpenBot sync does not depend on the deploy script. Later publish a deploy
 # sentinel and make sure --no-ship skips it and a pending paired rollout.
@@ -167,7 +167,7 @@ printf '%s %s\n' "$(git -C "$XK_FORKS_DIR/jcode" rev-parse HEAD)" "$(git -C "$XK
 if BUMP_BUILD=held XK_BUMP_BUILD_WAIT=0 /bin/bash "$launcher" --foreground --no-ship; then
   echo 'busy launcher started the agent instead of returning at its deadline' >&2; exit 1
 fi
-grep -q 'проверки не запущены: конкурирующая сборка' "$report"
+grep -q 'checks skipped because another build was active' "$report"
 ! grep -q '^jcode:' "$BUMP_TRACE"
 if BUMP_BUILD=held XK_BUMP_BUILD_WAIT=0 PATH="$HOME/.local/bin:$PATH" /bin/bash "$launcher" --with-build-slot touch "$fixture/gate-started"; then
   echo 'busy wrapper ran the gate' >&2; exit 1
@@ -182,7 +182,7 @@ grep -q '^openbot-sync$' "$BUMP_TRACE"
 ! grep -Eq '^(rollout|openbot-ship)$' "$BUMP_TRACE"
 [ ! -e "$XK_BUMP_STATE_DIR/openbot-ship-attempt" ] && [ -f "$pair" ]
 [ "$(git -C "$bot" ls-remote origin refs/heads/main | cut -f1)" = "$(git -C "$bot" rev-parse HEAD)" ]
-grep -q 'отключён флагом --no-ship' "$report"
+grep -q 'disabled by --no-ship' "$report"
 while IFS= read -r tmp; do [ ! -e "$tmp" ]; done < "$BUMP_SESSION_TMP"
 
 git -C "$XK_FORKS_DIR/jcode" -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm behind
@@ -193,7 +193,7 @@ rc=$?
 set -e
 [ "$rc" = 124 ]
 grep -q 'jcode:run.*-p openai -m gpt-6.2-sol' "$BUMP_TRACE"
-grep -q 'исчерпан лимит времени' "$report"
+grep -q 'reached its time limit' "$report"
 [ "$(git -C "$XK_FORKS_DIR/jcode" rev-list --count HEAD)" = 2 ]
 [ "$(sort -u "$BUMP_SESSION_TMP" | wc -l | tr -d ' ')" = 2 ]
 while IFS= read -r tmp; do [ ! -e "$tmp" ]; done < "$BUMP_SESSION_TMP"

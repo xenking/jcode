@@ -305,14 +305,14 @@ fn bounded_ledger_keeps_invocation_order_even_when_dispatch_is_reversed() {
 #[test]
 fn message_preview_is_bounded_utf8_single_line_and_redacted() {
     let message = format!(
-        "Проверка\u{202e}\n password=fixture-credential {}",
-        "ёж".repeat(200)
+        "Έλεγχος\u{202e}\n password=fixture-credential {}",
+        "λπ".repeat(200)
     );
     let preview = message_preview(&message).unwrap();
-    assert!(preview.starts_with("Проверка password=[REDACTED_SECRET] "));
+    assert!(preview.starts_with("Έλεγχος password=[REDACTED_SECRET] "));
     assert!(preview.ends_with('…'));
     assert!(preview.len() <= 160);
     assert!(!preview.contains("fixture-credential"));
     assert!(!preview.contains('\n'));
-    assert!(message_preview(&"ёж".repeat(1200)).is_none());
+    assert!(message_preview(&"λπ".repeat(1200)).is_none());
 }

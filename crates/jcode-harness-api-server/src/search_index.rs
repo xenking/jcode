@@ -31,7 +31,7 @@
 //!
 //! Tokenization is `unicode61 remove_diacritics 2`: it splits on Unicode word
 //! boundaries rather than ASCII, so Cyrillic prompts index and match, and it
-//! folds diacritics so `cafe` finds `café` and `еще` finds `ещё`.
+//! folds diacritics so `cafe` finds `café`. It also folds Cyrillic yo to ye.
 
 use jcode_harness_api::{
     SessionSearchHighlight, SessionSearchHit, SessionSearchResults, SessionSearchRole,
@@ -679,11 +679,11 @@ fn match_expression(query: &str) -> Option<String> {
     Some(tokens.join(" AND "))
 }
 
-/// Fold `ё` to `е`.
+/// Fold Cyrillic yo to ye.
 ///
-/// SQLite's `remove_diacritics` does not decompose Cyrillic `ё`, and Russian
+/// SQLite's `remove_diacritics` does not decompose Cyrillic yo, and Russian
 /// typists write either letter for the same word. Folding both the indexed text
-/// and the query means `еще` and `ещё` are the same search.
+/// and the query makes both spellings match.
 fn fold_cyrillic_yo(text: &str) -> String {
     if !text.contains(['ё', 'Ё']) {
         return text.to_string();

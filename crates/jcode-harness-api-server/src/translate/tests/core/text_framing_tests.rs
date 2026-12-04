@@ -10,8 +10,8 @@ fn scoped_text_reconnect_does_not_publish_a_suffix_as_a_new_answer() {
     attached.legacy_event_to_api(&initial);
     let scoped = |event, text_frames| json!({"type":"turn_event", "identity":identity, "event":event, "text_frames":text_frames});
     let id = "text:test-runtime:12:0";
-    let first = "**Список вклад";
-    let suffix = "ок** в окне.";
+    let first = "**Liste des ong";
+    let suffix = "lets** dans la fenêtre.";
     let text = format!("{first}{suffix}");
     let first_frame = scoped(
         json!({"type":"text_delta", "text":first}),
