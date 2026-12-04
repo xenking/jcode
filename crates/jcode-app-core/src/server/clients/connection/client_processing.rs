@@ -173,7 +173,7 @@ pub(super) async fn start_next_queued_prompt(
     // the durable queue: the release re-triggers this dispatch, and a new daemon
     // finds them after the client reconnects.
     let activity = crate::turn_activity::global();
-    let _start_reservation = activity.admit_turn(session_id).ok();
+    let _start_reservation = activity.admit_turn(session_id);
     let queued = control
         .queued_user_prompts()
         .map_or(0, |queued| queued.len());
