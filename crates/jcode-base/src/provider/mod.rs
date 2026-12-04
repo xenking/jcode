@@ -55,6 +55,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use std::time::Instant;
 
+pub use crate::provider_catalog::is_listable_model_name;
 pub use account_failover::{
     has_alternate_account_in_pool, has_eligible_alternate_account, set_routing_decider,
 };
@@ -64,8 +65,6 @@ pub use catalog_routes::{
     remote_model_routes_lightweight_fallback, remote_model_should_offer_copilot_route,
     remote_openai_compatible_route_for_model, simplified_model_routes_for_picker,
 };
-pub use jcode_provider_core::attempt_tracker;
-pub use jcode_provider_core::cli_provider_arg_for_session_key;
 pub use jcode_provider_core::failover::usage_limit_details;
 pub use jcode_provider_core::{
     ALL_CLAUDE_MODELS, ALL_OPENAI_MODELS, CHATGPT_WEB_MODEL, CHEAPNESS_REFERENCE_INPUT_TOKENS,
@@ -85,11 +84,12 @@ pub use jcode_provider_core::{
     pick_next_fallback_route_with_options,
 };
 pub use jcode_provider_core::{ProviderFailoverPrompt, parse_failover_prompt_message};
+pub use jcode_provider_core::{attempt_tracker, cli_provider_arg_for_session_key};
 pub use route_builders::{
     build_anthropic_oauth_route, build_chatgpt_web_route, build_copilot_route,
     build_openai_api_key_route, build_openai_oauth_route, build_openrouter_auto_route,
     build_openrouter_endpoint_route, build_openrouter_fallback_provider_route,
-    is_listable_model_name, listable_model_names_from_routes, openrouter_catalog_model_id,
+    listable_model_names_from_routes, openrouter_catalog_model_id,
 };
 pub(crate) use routing::{
     anthropic_api_key_route_availability, anthropic_oauth_route_availability,

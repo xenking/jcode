@@ -369,7 +369,7 @@ pub fn schedule_refresh() {
 
 /// Fetch the catalog and persist the parsed cache.
 async fn refresh_now() -> anyhow::Result<()> {
-    let client = crate::provider::shared_http_client();
+    let client = jcode_provider_core::shared_http_client();
     let response = client
         .get(API_URL)
         .header("Accept", "application/json")

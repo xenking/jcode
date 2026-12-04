@@ -222,8 +222,8 @@ fn newest_released_model_for_resolved_openai_compatible_profile(
     ranked
 }
 
-#[path = "provider_catalog/model_ranking.rs"]
 mod model_ranking;
+pub use model_ranking::is_listable_model_name;
 #[cfg(test)]
 use model_ranking::openai_compatible_model_quality_tier;
 use model_ranking::rank_newest_released_model;
