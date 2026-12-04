@@ -240,11 +240,7 @@ impl Tool for MemoryTool {
                             detail: truncate_for_widget(&query, 40),
                         });
 
-                        let results = if limit == 0 {
-                            Ok(Vec::new())
-                        } else {
-                            crate::memory_jev::recall(&manager, &query, limit, scope).await
-                        };
+                        let results = manager.recall(&query, limit, scope).await;
                         // A missing Jev credential or failed request must not leave
                         // the widget busy or silently fall back to unjudged recall.
                         memory::set_state(MemoryState::Idle);

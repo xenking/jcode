@@ -75,9 +75,7 @@ pub(super) async fn run_memory_command_for_dir(
 
         MemorySubcommand::Search { query, semantic } => {
             if semantic {
-                match crate::memory_jev::recall(&manager, &query, 20, memory::MemoryScope::All)
-                    .await
-                {
+                match manager.recall(&query, 20, memory::MemoryScope::All).await {
                     Ok(results) => {
                         if results.is_empty() {
                             println!("No memories found matching '{}'", query);

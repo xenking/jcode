@@ -5,9 +5,9 @@
 //! individual memories are skipped (and counted in a content-free log), never
 //! truncated: an unseen suffix must not be injected after scoring a prefix.
 use crate::jev::JevClient;
-use crate::memory::{MemoryEntry, MemoryManager, MemoryScope};
 use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
+use jcode_memory_types::MemoryEntry;
 use serde_json::{Map, Value, json};
 use std::time::Duration;
 
@@ -131,36 +131,6 @@ pub(crate) async fn decide_write_with_transport<T: RelevanceTransport + ?Sized>(
     }
 }
 
-/// Exhaustive scoped scan, with storage errors propagated rather than treated as
-/// empty stores. This intentionally does not use the manager's search methods.
-pub fn collect_scoped(manager: &MemoryManager, scope: MemoryScope) -> Result<Vec<MemoryEntry>> {
-    let mut entries = Vec::new();
-    if scope.includes_project() {
-        entries.extend(manager.load_project_graph()?.active_memories().cloned());
-    }
-    if scope.includes_global() {
-        entries.extend(manager.load_global_graph()?.active_memories().cloned());
-    }
-    Ok(entries)
-}
-
-pub async fn recall(
-    manager: &MemoryManager,
-    query: &str,
-    limit: usize,
-    scope: MemoryScope,
-) -> Result<Vec<(MemoryEntry, f32)>> {
-    if limit == 0 || query.trim().is_empty() {
-        return Ok(Vec::new());
-    }
-    validate_query(query)?;
-    let entries = collect_scoped(manager, scope)?;
-    if entries.is_empty() {
-        return Ok(Vec::new());
-    }
-    select(&JevClient::new()?, query, entries, limit).await
-}
-
 pub async fn select(
     client: &JevClient,
     query: &str,
@@ -177,7 +147,7 @@ pub async fn select(
     .await
 }
 
-fn validate_query(query: &str) -> Result<()> {
+pub(crate) fn validate_query(query: &str) -> Result<()> {
     // Reject rather than slicing UTF-8 or silently changing the user's query.
     ensure!(
         query.len() <= MAX_QUERY_BYTES,

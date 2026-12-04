@@ -30,6 +30,7 @@ mod extraction;
 mod pending;
 #[path = "memory_prompt.rs"]
 mod prompt_support;
+mod recall;
 
 pub use crate::memory_types::{
     MemoryCategory, MemoryEntry, MemoryScope, MemoryStore, Reinforcement, TrustLevel,
@@ -1072,22 +1073,6 @@ impl MemoryManager {
         Ok(ids)
     }
 
-    /// Recall directly through Jev. The legacy `max_candidates` argument now
-    /// limits output, not the input pool: old memories must remain discoverable.
-    pub async fn get_relevant_for_context(
-        &self,
-        context: &str,
-        max_candidates: usize,
-    ) -> Result<Vec<MemoryEntry>> {
-        Ok(
-            crate::memory_jev::recall(self, context, max_candidates, MemoryScope::All)
-                .await?
-                .into_iter()
-                .map(|(entry, _)| entry)
-                .collect(),
-        )
-    }
-
     /// Local keyword lookup, available without a remote decision provider.
     pub fn get_relevant_keywords(
         &self,
@@ -1218,7 +1203,7 @@ impl MemoryManager {
             return Ok(MemoryRelevanceResult::default());
         }
         pipeline_start();
-        let entries = match crate::memory_jev::collect_scoped(self, MemoryScope::All) {
+        let entries = match self.collect_active_for_recall(MemoryScope::All) {
             Ok(entries) => entries,
             Err(error) => {
                 discard_pending_memory(session_id);
