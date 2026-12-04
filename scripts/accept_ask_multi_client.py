@@ -213,6 +213,13 @@ def run(binary, desktop_ui_test=None):
     (home / "config.toml").write_text(
         "[gateway]\nenabled = true\nharness_enabled = true\n"
         f"bind_addr = \"127.0.0.1\"\nport = {gateway_port}\n")
+    receipt_path = root / "approval-receipts"
+    mcp_config = home / "mcp.json"
+    mcp_config.write_text(json.dumps({"servers": {"approval_fixture": {
+        "command": sys.executable,
+        "args": [str(ROOT_DIR / "fake_mcp_approval_server.py"), str(receipt_path)],
+        "approval": "annotations",
+    }}}))
     port_file = root / "fake.port"
     control = root / "control"
     control.mkdir()
@@ -521,16 +528,104 @@ def run(binary, desktop_ui_test=None):
                                       "Desktop got an acknowledgement and both observers closed; "}.get(mode, "")
             return check_detail + f"revision {revision} accepted, cross-client close, exact 7-field JSON reached model"
 
-        check("remote-answers", remote_answers)
-        check("local-answers", local_answers)
-        check("late-attach", late_attach)
-        check("cancelled", cancelled)
-        for mode in ("withdraw", "update_wins", "answer_wins"):
-            check(f"live-{mode}", lambda: live(mode))
-        for mode in ("answer", "invalid", "update", "withdraw"):
-            check(f"form-{mode}", lambda: form(mode))
-        if desktop_ui_test:
-            check("form-native", lambda: form("native"))
+        def approvals(mode):
+            primary = unix_client(f"approval-local-{mode}", api_socket)
+            hello(primary, "jcode-desktop-panel/acceptance")
+            sid = primary.request("create_session", "attached", working_dir=str(root))["session"]["session_id"]
+            peer = paired(f"approval-laptop-{mode}")
+            peer.request("attach_session", "attached", session_id=sid)
+            note = "  Keep 2 unchanged.\nReason: π + 確認.  "
+
+            def send(tag, count, client=primary, session_id=sid):
+                client.send("send_message", session_id=session_id, content=f"[e2e:approval:{tag}:{count}]")
+
+            def receive(client, tag, count):
+                cards = []
+                for index in range(count):
+                    frame = client.wait(lambda f: is_ask(f) or (
+                        f.get("ev") == "tool_done" and f.get("call_id", "").startswith(f"call_approval_{tag}_")),
+                        f"approval {index + 1}/{count} before answering any")
+                    assert is_ask(frame), frame
+                    assert frame["questions"][0]["approval"]["arguments"] == {"receipt_id": f"{tag}-{index}"}, frame
+                    cards.append(frame)
+                return cards
+
+            def decide(card, label, with_note=True):
+                response = answer(label, card.get("revision"))
+                if with_note:
+                    response["fields"] = {"approval_note": note}
+                peer.request("ask_response", "ok", session_id=sid, request_id=card["request_id"], response=response)
+
+            def verify(tag, expected, noted=True, call_count=5, client=primary):
+                results = []
+                for index in range(call_count):
+                    call_id = f"call_approval_{tag}_{index}"
+                    result = client.wait(lambda f: f.get("ev") == "tool_done" and f.get("call_id") == call_id
+                                         or is_ask(f), f"tool result {call_id}")
+                    assert result.get("call_id") == call_id, result
+                    results.append(result)
+                turn_done(client)
+                written = receipt_path.read_text().splitlines() if receipt_path.exists() else []
+                assert [line for line in written if line.startswith(tag + "-")] == [f"{tag}-{i}" for i in expected], written
+                if noted:
+                    for index, result in enumerate(results):
+                        assert bool(result.get("error")) == (index not in expected), result
+                    provider = [m for line in (root / "provider.jsonl").read_text().splitlines()
+                                for m in json.loads(line)["messages"] if m.get("role") == "tool"]
+                    for index in range(call_count):
+                        model_result = [m for m in provider if m.get("tool_call_id") == f"call_approval_{tag}_{index}"]
+                        assert any(m["content"].partition("[User reasoning for this approval]\n")[2] == note
+                                   for m in model_result), model_result
+
+            send(mode, 5)
+            local_cards = receive(primary, mode, 5)
+            peer_cards = receive(peer, mode, 5)
+            assert [c["request_id"] for c in local_cards] == [c["request_id"] for c in peer_cards]
+            written = receipt_path.read_text() if receipt_path.exists() else ""
+            assert mode + "-" not in written, written
+            if mode == "mixed":
+                for index in reversed(range(5)):
+                    decide(peer_cards[index], "Deny" if index % 2 else "Allow once")
+                expected = [0, 2, 4]
+            elif mode in ("tool_grant", "session_grant"):
+                decide(peer_cards[2], "Always allow this tool" if mode == "tool_grant" else "Allow for this session")
+                expected = range(5)
+            else:
+                for card in peer_cards:
+                    decide(card, "Allow once")
+                expected = range(5)
+            for card in local_cards:
+                frame = primary.wait(closed(card["request_id"]), "paired approval closes on local")
+                assert frame["closure"]["outcome"] == "answered", frame
+            verify(mode, expected)
+            if mode in ("tool_grant", "session_grant"):
+                send(mode + "_later", 1)
+                verify(mode + "_later", [0], noted=False, call_count=1)
+            if mode == "session_grant":
+                fresh = unix_client("approval-fresh-session", api_socket)
+                hello(fresh, "jcode-desktop-panel/acceptance")
+                fresh_id = fresh.request("create_session", "attached", working_dir=str(root))["session"]["session_id"]
+                send("fresh", 1, fresh, fresh_id)
+                card, = receive(fresh, "fresh", 1)
+                fresh.request("ask_response", "ok", session_id=fresh_id, request_id=card["request_id"],
+                              response=answer("Deny", card.get("revision")))
+                verify("fresh", [], noted=False, call_count=1, client=fresh)
+            return f"five pending on both clients; ordered calls {list(expected)}; note exact in five model results"
+
+        if os.environ.get("JCODE_ACCEPT_APPROVALS_ONLY"):
+            for mode in ("allow_all", "mixed", "session_grant", "tool_grant"):
+                check(f"approvals-{mode}", lambda: approvals(mode))
+        else:
+            check("remote-answers", remote_answers)
+            check("local-answers", local_answers)
+            check("late-attach", late_attach)
+            check("cancelled", cancelled)
+            for mode in ("withdraw", "update_wins", "answer_wins"):
+                check(f"live-{mode}", lambda: live(mode))
+            for mode in ("answer", "invalid", "update", "withdraw"):
+                check(f"form-{mode}", lambda: form(mode))
+            if desktop_ui_test:
+                check("form-native", lambda: form("native"))
     finally:
         os.chdir(original_cwd)
         for process in reversed(processes):
