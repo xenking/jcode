@@ -485,7 +485,11 @@ impl Tool for CodemodeTool {
         let console = console.lock().unwrap_or_else(|e| e.into_inner()).take();
         let RenderedReport { text: mut report, body_bytes } = budget_report(&mut out, &ctx.session_id, max_bytes, console)
             .context("script ran but its oversized output could not be stored; do not replay solely to recover it")?;
-        for note in approval_notes.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        for note in approval_notes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+        {
             super::interactive::append_approval_note(&mut report, Some(note));
         }
         let store_result = store_result.with_context(|| {

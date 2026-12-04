@@ -11,4 +11,4 @@
 - Desktop binds the existing applet renderer to request-local draft values and owns Submit and Discard. No arbitrary applet actions or nested card chrome.
 - TUI lists the same named fields and accepts a JSON object in its existing text editor. It sends through the same revision and validation path, with errors available for retry.
 - Teach authored decision forms in the system `ask` tool. Keep general applet mounting and its lifecycle opt-in via the native-ui skill.
-- OMP contributes named typed fields, layout independent of answers, prefill, validation and a terminal fallback. Keep native View instead of HTML and omit hidden values, timeout submit, swipe decks and mandatory review tabs. They add another renderer, implicit answers, or unnecessary UI to a decision.
+- A reference form design contributes named typed fields, layout independent of answers, prefill, validation and a terminal fallback. Keep native View instead of HTML and omit hidden values, timeout submit, swipe decks and mandatory review tabs. They add another renderer, implicit answers, or unnecessary UI to a decision.

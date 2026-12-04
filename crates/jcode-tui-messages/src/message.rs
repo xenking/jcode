@@ -785,7 +785,10 @@ mod tests {
             },
         ];
         assert_eq!(
-            format_attachment_chips("before [#paste 1] middle [#paste 2] after".into(), &attachments),
+            format_attachment_chips(
+                "before [#paste 1] middle [#paste 2] after".into(),
+                &attachments
+            ),
             "before [Paste #1, 2 lines] middle [Paste #2, 3 lines] after"
         );
     }

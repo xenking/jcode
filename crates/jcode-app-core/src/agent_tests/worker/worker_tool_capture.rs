@@ -59,7 +59,11 @@ async fn worker_sends_search_and_codemode_to_provider() {
             definitions.len(),
             serde_json::to_vec(&*definitions).unwrap().len()
         );
-        let code_tool = if route == "openai" { "exec" } else { "codemode" };
+        let code_tool = if route == "openai" {
+            "exec"
+        } else {
+            "codemode"
+        };
         for name in ["agentgrep", code_tool] {
             let tool = definitions
                 .iter()

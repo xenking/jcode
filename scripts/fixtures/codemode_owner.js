@@ -1,4 +1,4 @@
-const g=async p=>{const x=await tools.mcp__xdev__gitlab_api_get({path:"/api/v4"+p});if(typeof x==="string")throw new Error(x.slice(0,200));return x.data??x};
+const g=async p=>{const x=await tools.mcp__fixture__gitlab_api_get({path:"/api/v4"+p});if(typeof x==="string")throw new Error(x.slice(0,200));return x.data??x};
 const me=await g("/user"); const u=me.username;
 const since="2026-11-27T13:00:00Z";
 const pages=async base=>{let all=[];for(let p=1;p<=5;p++){const r=await g(`${base}&per_page=100&page=${p}`);all=all.concat(r);if(r.length<100)break}return all};

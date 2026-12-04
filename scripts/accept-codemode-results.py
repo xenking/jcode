@@ -66,12 +66,12 @@ def provider(step):
 
 
 def trial(binary, root, name, planner):
-    peer = {"xdev": {"command": "python3", "args": ["-I", "-u", str(FIXTURES / "codemode_result_mcp.py")],
+    peer = {"fixture": {"command": "python3", "args": ["-I", "-u", str(FIXTURES / "codemode_result_mcp.py")],
                      "shared": False, "timeout_secs": 10}}
     Run.__init__.__globals__["start_provider"] = provider
     run = Run(binary, root, name, peer, planner)
     try:
-        listing = run.cli("mcp", "test", "xdev")
+        listing = run.cli("mcp", "test", "fixture")
         assert listing.returncode == 0 and "gitlab_api_get" in listing.stdout, (listing.stdout, listing.stderr)
         result = run.cli("--socket", run.sock, "run", "go")
         assert result.returncode == 0, (result.stdout, result.stderr)
@@ -114,7 +114,7 @@ def once(name, args):
 
 def direct_page(outputs):
     if not outputs:
-        return "mcp", {"action": "call", "server": "xdev", "tool": "gitlab_api_get",
+        return "mcp", {"action": "call", "server": "fixture", "tool": "gitlab_api_get",
                        "arguments": {"path": "/api/v4/merge_requests?page=1"}}
     if len(outputs) == 1 and (match := re.search(r"result:[a-f0-9]{64}", outputs[0])):
         return "read_result", {"handle": match[0], "select": {"kind": "json", "pointer": "/data",
@@ -130,10 +130,10 @@ def main():
     refusal = """
 const path = '/api/v4/merge_requests?reject=1&page=1';
 try {
-  const value = await tools.mcp__xdev__gitlab_api_get({path});
+  const value = await tools.mcp__fixture__gitlab_api_get({path});
   return {oldType: typeof value};
 } catch (e) {
-  const page = await tools.mcp__xdev__gitlab_api_get({path, fields:['id','title']});
+  const page = await tools.mcp__fixture__gitlab_api_get({path, fields:['id','title']});
   return {kind:e.kind, page:e.data.next_page, count:page.data.length};
 }
 """

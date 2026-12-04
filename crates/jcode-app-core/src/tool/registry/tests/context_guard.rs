@@ -29,7 +29,7 @@ fn ctx(session: &str) -> ToolContext {
 async fn registry() -> Registry {
     let mut config = McpConfig::default();
     config.servers.insert(
-        "xdev".into(),
+        "fixture".into(),
         serde_json::from_value(json!({
             "command":"python3", "args":["-I", "-u", "-c", PEER], "shared":false, "timeout_secs":10
         }))
@@ -81,7 +81,7 @@ async fn large_result_roundtrip_via_mcp_and_codemode() {
 
     let direct = registry
         .execute(
-            "mcp__xdev__gitlab_api_get",
+            "mcp__fixture__gitlab_api_get",
             json!({"path":"/api/v4/merge_requests?page=1"}),
             ctx(&session),
         )
@@ -144,9 +144,9 @@ async fn server_refusal_reaches_js_as_a_structured_error_and_can_be_repaired() {
     let session = format!("result-refusal-{}", uuid::Uuid::new_v4());
     let code = r#"
 const path = '/api/v4/merge_requests?reject=1&page=1';
-try { await tools.mcp__xdev__gitlab_api_get({path}); return {unexpected:true}; }
+try { await tools.mcp__fixture__gitlab_api_get({path}); return {unexpected:true}; }
 catch (e) {
-  const page = await tools.mcp__xdev__gitlab_api_get({path,fields:['id','title']});
+  const page = await tools.mcp__fixture__gitlab_api_get({path,fields:['id','title']});
   return {kind:e.kind, page:e.data.next_page, hint:e.message.includes('fields'), count:page.data.length};
 }
 "#;

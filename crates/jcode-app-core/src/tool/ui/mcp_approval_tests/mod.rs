@@ -662,8 +662,14 @@ async fn codemode_report_carries_the_approval_note_and_the_script_value_stays_ty
     assert_eq!(note, "only this ticket");
     assert!(!report.contains("only this ticket"), "{report}");
 
-    let direct = f.call("script-note", "write-item", json!({ "n": 11 })).await.unwrap();
-    assert!(direct.ends_with("[User reasoning for this approval]\nonly this ticket"), "{direct}");
+    let direct = f
+        .call("script-note", "write-item", json!({ "n": 11 }))
+        .await
+        .unwrap();
+    assert!(
+        direct.ends_with("[User reasoning for this approval]\nonly this ticket"),
+        "{direct}"
+    );
 }
 
 /// A call the gate refuses never reaches the server, but the run's receipt must

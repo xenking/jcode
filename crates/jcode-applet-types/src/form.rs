@@ -88,7 +88,7 @@ impl Field<'_> {
     }
 
     pub fn initial(self) -> Option<Value> {
-        self.props.default.clone().or_else(|| match self.kind {
+        self.props.default.clone().or(match self.kind {
             FieldKind::Toggle => Some(Value::Bool(false)),
             _ => None,
         })

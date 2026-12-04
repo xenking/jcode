@@ -184,7 +184,7 @@ are reclaimed by local session maintenance after the session files are removed.
 Read only the part you need with `read_result` or `tools.read_result()`:
 
 ```js
-const {value, artifact} = await callToolWithResult('mcp__xdev__gitlab_api_get', {
+const {value, artifact} = await callToolWithResult('mcp__fixture__gitlab_api_get', {
   path: '/api/v4/merge_requests?scope=all&per_page=25&page=1',
   fields: ['id', 'project_id', 'title'],
 });
