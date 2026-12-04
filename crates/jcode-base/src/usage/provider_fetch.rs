@@ -584,7 +584,7 @@ pub(super) fn openrouter_rejected_key(
 }
 
 pub(super) fn openrouter_api_key() -> Option<String> {
-    crate::provider::openrouter::standard_openrouter_api_key()
+    crate::auth::openrouter::standard_openrouter_api_key()
 }
 
 /// Antigravity per-model quota report. The backend's `fetchAvailableModels`

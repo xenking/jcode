@@ -14,6 +14,8 @@ mod profile_credentials;
 pub use profile_credentials::*;
 #[path = "status/active_method.rs"]
 pub mod active_method;
+#[path = "providers/anthropic.rs"]
+pub mod anthropic;
 #[path = "providers/antigravity.rs"]
 pub mod antigravity;
 #[path = "status/api_key_login.rs"]
@@ -58,6 +60,10 @@ pub mod login_ui;
 pub mod muse;
 #[path = "flow/oauth.rs"]
 pub mod oauth;
+#[path = "providers/openrouter.rs"]
+pub mod openrouter;
+#[path = "status/pricing_inputs.rs"]
+pub(crate) mod pricing_inputs;
 #[path = "flow/refresh_coordinator.rs"]
 pub(crate) mod refresh_coordinator;
 #[path = "flow/refresh_state.rs"]
@@ -541,7 +547,7 @@ impl AuthStatus {
                 }
             }
             crate::provider_catalog::LoginProviderTarget::OpenRouter => {
-                if crate::provider::openrouter::standard_openrouter_api_key().is_some() {
+                if openrouter::standard_openrouter_api_key().is_some() {
                     AuthState::Available
                 } else {
                     AuthState::NotConfigured
@@ -578,7 +584,7 @@ impl AuthStatus {
             // `openai-api` (handled above) is the API-key login.
             crate::provider_catalog::LoginProviderTarget::OpenAi => self.openai_oauth_state,
             crate::provider_catalog::LoginProviderTarget::Bedrock => {
-                if crate::provider::bedrock::BedrockProvider::has_credentials() {
+                if jcode_provider_bedrock::BedrockProvider::has_credentials() {
                     AuthState::Available
                 } else {
                     AuthState::NotConfigured
@@ -645,7 +651,7 @@ impl AuthStatus {
                 )
             }
             crate::provider_catalog::LoginProviderTarget::OpenRouter => {
-                let own_key = crate::provider::openrouter::standard_openrouter_api_key().is_some();
+                let own_key = openrouter::standard_openrouter_api_key().is_some();
                 let (source, detail) = summarize_sources(vec![
                     env_source("OPENROUTER_API_KEY").filter(|_| own_key),
                     config_source(
@@ -725,10 +731,10 @@ impl AuthStatus {
             }
             crate::provider_catalog::LoginProviderTarget::Bedrock => {
                 let (source, detail) = summarize_sources(vec![
-                    env_source(crate::provider::bedrock::API_KEY_ENV),
+                    env_source(jcode_provider_bedrock::API_KEY_ENV),
                     config_source(
-                        crate::provider::bedrock::API_KEY_ENV,
-                        crate::provider::bedrock::ENV_FILE,
+                        jcode_provider_bedrock::API_KEY_ENV,
+                        jcode_provider_bedrock::ENV_FILE,
                         "~/.config/jcode/bedrock.env",
                     ),
                     env_source("AWS_PROFILE"),
@@ -843,7 +849,7 @@ impl AuthStatus {
     pub fn invalidate_cache() {
         Self::invalidate_cached_status();
         crate::auth::copilot::invalidate_github_token_cache();
-        crate::provider::pricing::invalidate_auth_pricing_memos();
+        pricing_inputs::invalidate_auth_pricing_memos();
         crate::memory_rerank::clear_failure_backoff();
         crate::logging::auth_event("auth_status_cache_invalidated", "all", &[]);
     }
@@ -1025,7 +1031,7 @@ fn probe_anthropic_status(status: &mut AuthStatus) {
     }
 
     // API key overrides expired OAuth.
-    if crate::provider::anthropic::has_anthropic_api_key() {
+    if crate::auth::anthropic::has_anthropic_api_key() {
         anthropic.has_api_key = true;
         anthropic.state = AuthState::Available;
     }
@@ -1034,7 +1040,7 @@ fn probe_anthropic_status(status: &mut AuthStatus) {
 }
 
 fn probe_openrouter_status(status: &mut AuthStatus) {
-    if crate::provider::openrouter::has_openrouter_credentials() {
+    if openrouter::has_openrouter_credentials() {
         status.openrouter = AuthState::Available;
     }
 }
@@ -1048,7 +1054,7 @@ fn probe_azure_status(status: &mut AuthStatus) {
 }
 
 fn probe_bedrock_status(status: &mut AuthStatus) {
-    if crate::provider::bedrock::BedrockProvider::has_credentials() {
+    if jcode_provider_bedrock::BedrockProvider::has_credentials() {
         status.bedrock = AuthState::Available;
     }
 }

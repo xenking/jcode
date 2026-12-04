@@ -1011,7 +1011,7 @@ pub(super) async fn handle_notify_auth_changed(
         if !auth_refresh_is_current(&session_id, auth_refresh_generation) {
             return;
         }
-        let activation = crate::auth::lifecycle::activate_auth_change(&activation_request);
+        let activation = crate::provider::activation::activate_auth_change(&activation_request);
         // A standard Claude login restores access, it is not consent to move
         // an existing session (and its next prompt) to another model.
         let require_model_confirmation =
@@ -1269,10 +1269,9 @@ pub(super) async fn handle_unbound_notify_auth_changed(
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) {
     crate::auth::AuthStatus::invalidate_cache();
-    let activation = crate::auth::lifecycle::activate_auth_change(&AuthActivationRequest::new(
-        provider_hint,
-        auth,
-    ));
+    let activation = crate::provider::activation::activate_auth_change(
+        &AuthActivationRequest::new(provider_hint, auth),
+    );
     super::account_usage::request_after_auth_change(id, client_event_tx.clone());
     if let Some(provider_id) = activation.provider_id.as_deref() {
         crate::provider::clear_provider_unavailable_for_account(provider_id);

@@ -1,7 +1,7 @@
 use anyhow::{Context, ensure};
 
 use jcode_base::auth::lifecycle::{
-    AuthActivationRequest, AuthActivationResult, AuthCatalogInvariantReport, activate_auth_change,
+    AuthActivationRequest, AuthActivationResult, AuthCatalogInvariantReport,
     provider_model_to_select_after_auth, validate_catalog_invariants,
 };
 use jcode_base::auth::test_sandbox::AuthTestSandbox;
@@ -9,6 +9,7 @@ use jcode_base::protocol::{
     AuthChanged, AuthCredentialSource, AuthMethod, CatalogNamespace, RuntimeProviderKey,
 };
 use jcode_base::provider::ModelRoute;
+use jcode_base::provider::activation::activate_auth_change;
 use jcode_base::provider_catalog::OpenAiCompatibleProfile;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

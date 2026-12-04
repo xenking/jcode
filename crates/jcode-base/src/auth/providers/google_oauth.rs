@@ -39,7 +39,7 @@ pub async fn refresh_access_token(
     refresh_token: &str,
     user_agent: Option<&str>,
 ) -> Result<RefreshedGoogleToken> {
-    let client = crate::provider::shared_http_client();
+    let client = jcode_provider_core::shared_http_client();
     let mut request = client.post(GOOGLE_TOKEN_URL).form(&[
         ("grant_type", "refresh_token"),
         ("client_id", client_id),

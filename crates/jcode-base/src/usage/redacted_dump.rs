@@ -212,7 +212,7 @@ async fn claude_account(account: auth::claude::AnthropicAccount, now_ms: i64) ->
             Err(error) => json!(error.to_string()),
             Ok(client) => {
                 let request = |path: &str| {
-                    crate::provider::anthropic::apply_claude_account_headers(
+                    crate::auth::anthropic::apply_claude_account_headers(
                         client.get(format!("{base}/{path}")),
                         &account.access,
                     )

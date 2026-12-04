@@ -208,7 +208,7 @@ impl MultiProvider {
 
         for _attempt in 0..3 {
             let shared_key = self.routes_memo_key();
-            let auth_generation = pricing::auth_pricing_generation();
+            let auth_generation = crate::auth::pricing_inputs::auth_pricing_generation();
             let catalog_gen = catalog_generation();
             let fresh = |entry: &RoutesMemoEntry| {
                 entry.scope_key == shared_key
@@ -257,7 +257,7 @@ impl MultiProvider {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             if self.routes_memo_key() != shared_key
-                || pricing::auth_pricing_generation() != auth_generation
+                || crate::auth::pricing_inputs::auth_pricing_generation() != auth_generation
                 || catalog_generation() != catalog_gen
             {
                 continue;
@@ -270,7 +270,7 @@ impl MultiProvider {
 
             let (routes, offered, listable_models) = self.build_routes_for_offers();
             if self.routes_memo_key() != shared_key
-                || pricing::auth_pricing_generation() != auth_generation
+                || crate::auth::pricing_inputs::auth_pricing_generation() != auth_generation
                 || catalog_generation() != catalog_gen
             {
                 continue;
@@ -305,7 +305,7 @@ impl MultiProvider {
         Arc::new(RoutesMemoEntry {
             built_at: std::time::Instant::now(),
             scope_key: self.routes_memo_key(),
-            auth_generation: pricing::auth_pricing_generation(),
+            auth_generation: crate::auth::pricing_inputs::auth_pricing_generation(),
             catalog_generation: catalog_generation(),
             listable_models,
             routes,

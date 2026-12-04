@@ -1547,13 +1547,13 @@ fn test_multi_provider_fork_switch_request_preserves_route_identity_state_space(
             post_auth_refreshes_pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         };
 
-        let generation_before = crate::provider::pricing::auth_pricing_generation();
+        let generation_before = crate::auth::pricing_inputs::auth_pricing_generation();
         provider
             .set_model("openai-api:gpt-5.5")
             .expect("API-key route should be selectable");
         let api_route_memo_key = provider.routes_memo_key();
         assert_eq!(
-            crate::provider::pricing::auth_pricing_generation(),
+            crate::auth::pricing_inputs::auth_pricing_generation(),
             generation_before,
             "restoring an in-memory credential route must not invalidate global catalogs"
         );
@@ -1563,7 +1563,7 @@ fn test_multi_provider_fork_switch_request_preserves_route_identity_state_space(
         );
         let _fork = provider.fork();
         assert_eq!(
-            crate::provider::pricing::auth_pricing_generation(),
+            crate::auth::pricing_inputs::auth_pricing_generation(),
             generation_before,
             "forking a provider must not invalidate global catalogs"
         );
@@ -1576,7 +1576,7 @@ fn test_multi_provider_fork_switch_request_preserves_route_identity_state_space(
             "OAuth and API-key catalogs need distinct shared memo keys"
         );
         assert_eq!(
-            crate::provider::pricing::auth_pricing_generation(),
+            crate::auth::pricing_inputs::auth_pricing_generation(),
             generation_before
         );
         assert_eq!(

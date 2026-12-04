@@ -38,9 +38,9 @@ fn oauth_beta_headers(model: &str) -> &'static str {
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use futures::StreamExt;
+use jcode_base::auth::anthropic::{CLAUDE_CLI_USER_AGENT, load_anthropic_api_key};
 use jcode_base::provider::anthropic::{
-    AVAILABLE_MODELS, AnthropicCredentialMode, CLAUDE_CLI_USER_AGENT,
-    apply_oauth_attribution_headers, is_cache_ttl_1h, load_anthropic_api_key,
+    AVAILABLE_MODELS, AnthropicCredentialMode, apply_oauth_attribution_headers, is_cache_ttl_1h,
 };
 #[cfg(test)]
 use jcode_base::provider::anthropic::{OAUTH_BETA_HEADERS, effectively_1m};

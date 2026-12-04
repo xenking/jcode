@@ -66,7 +66,7 @@ pub(super) fn authorize(
     request: reqwest::RequestBuilder,
     access_token: &str,
 ) -> reqwest::RequestBuilder {
-    crate::provider::anthropic::apply_claude_account_headers(request, access_token)
+    crate::auth::anthropic::apply_claude_account_headers(request, access_token)
 }
 
 #[cfg(test)]

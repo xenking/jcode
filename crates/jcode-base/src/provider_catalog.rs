@@ -6,6 +6,8 @@ pub use jcode_provider_env::{
 pub use jcode_provider_metadata::*;
 use std::collections::{HashMap, HashSet};
 
+pub mod cursor;
+
 pub const OPENAI_COMPAT_LOCAL_ENABLED_ENV: &str = "JCODE_OPENAI_COMPAT_LOCAL_ENABLED";
 pub const MINIMAX_CHINA_API_BASE: &str = "https://api.minimaxi.com/v1";
 pub const MINIMAX_CHINA_SETUP_URL: &str = "https://platform.minimaxi.com/docs/llms.txt";

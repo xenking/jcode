@@ -6,7 +6,7 @@ fn agent_failover_catalog(provider: &MultiProvider, routes: Vec<ModelRoute>) {
     *provider.routes_memo.lock().unwrap() = Some(Arc::new(RoutesMemoEntry {
         built_at: std::time::Instant::now(),
         scope_key: provider.routes_memo_key(),
-        auth_generation: pricing::auth_pricing_generation(),
+        auth_generation: crate::auth::pricing_inputs::auth_pricing_generation(),
         catalog_generation: catalog_generation(),
         listable_models: listable_model_names_from_routes(&routes),
         routes,

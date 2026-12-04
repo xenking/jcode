@@ -270,10 +270,7 @@ pub async fn fetch_anthropic_model_catalog_oauth(
             client
                 .get("https://api.anthropic.com/v1/models")
                 .header("Authorization", format!("Bearer {}", access_token))
-                .header(
-                    "User-Agent",
-                    crate::provider::anthropic::CLAUDE_CLI_USER_AGENT,
-                )
+                .header("User-Agent", crate::auth::anthropic::CLAUDE_CLI_USER_AGENT)
                 .header("anthropic-version", "2023-06-01")
                 .header(
                     "anthropic-beta",

@@ -37,7 +37,7 @@ pub async fn validate_api_key_for_provider(
     provider: LoginProviderDescriptor,
     api_key: &str,
 ) -> ApiKeyValidationOutcome {
-    let client = crate::provider::shared_http_client();
+    let client = jcode_provider_core::shared_http_client();
     validate_api_key_with_client(&client, provider, api_key, None).await
 }
 
