@@ -1826,7 +1826,7 @@ impl BridgeState {
                     },
                 )]
             }
-            "swarm_status" => self.swarm_status_frames(event, session(self)),
+            "swarm_status" => self.swarm_status_frames(event, self.event_session_id()),
             // Everything else on the legacy stream is not part of the stable
             // API surface yet; drop it.
             _ => vec![],
