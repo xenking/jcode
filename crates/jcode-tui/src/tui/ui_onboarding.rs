@@ -521,6 +521,18 @@ fn welcome_body_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'static>> {
                     lines.extend(import_summary_lines(&prompt));
                     lines.push(Line::from(""));
                     lines.push(import_summary_pills_line(prompt.summary_pill, align));
+                    let label = if prompt.serverless {
+                        "Serverless runtime: On"
+                    } else {
+                        "Serverless runtime: Off"
+                    };
+                    lines.push(
+                        Line::from(lozenge_pill_spans(
+                            label,
+                            prompt.summary_pill == crate::tui::ImportSummaryPill::Serverless,
+                        ))
+                        .alignment(align),
+                    );
                 }
                 Some(prompt) => {
                     // Choose mode: a short "Import:" label, the Continue pill,

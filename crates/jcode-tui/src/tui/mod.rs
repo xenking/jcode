@@ -1119,6 +1119,8 @@ pub struct LoginImportPrompt {
     pub checked_count: usize,
     /// Seconds left before the screen auto-imports all checked logins.
     pub seconds_left: u64,
+    /// Serverless runtime choice for subsequent launches.
+    pub serverless: bool,
 }
 
 /// The actions on the import summary screen, left to right.
@@ -1130,6 +1132,8 @@ pub enum ImportSummaryPill {
     ImportLess,
     /// Open the telemetry settings sub-page.
     Telemetry,
+    /// Toggle the serverless runtime.
+    Serverless,
 }
 
 /// The telemetry settings sub-page: a Continue button (row 0) followed by one

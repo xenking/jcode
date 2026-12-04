@@ -70,6 +70,9 @@ pub struct FeatureConfig {
     /// Branch the "main" (source-build) channel tracks (default: "master").
     /// Env: `JCODE_UPDATE_BRANCH`.
     pub update_branch: String,
+    /// Opt in to serverless for plain interactive sessions. Unset means off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub serverless: Option<bool>,
 }
 
 pub const DEFAULT_UPDATE_REPO: &str = "xenking/jcode";
@@ -93,6 +96,7 @@ impl Default for FeatureConfig {
             update_channel: UpdateChannel::default(),
             update_repo: DEFAULT_UPDATE_REPO.to_string(),
             update_branch: DEFAULT_UPDATE_BRANCH.to_string(),
+            serverless: None,
         }
     }
 }

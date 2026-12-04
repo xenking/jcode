@@ -147,7 +147,7 @@ pub(super) async fn run_stream_with_retries(
         .await
         {
             Ok(served) => {
-                let _ = attempt_guard.finish().await;
+                attempt_guard.finish().await;
                 if let Some(fast) = &fast {
                     if let Some(served) = served {
                         fast.confirm(served);

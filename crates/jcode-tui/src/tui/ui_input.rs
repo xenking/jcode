@@ -5,12 +5,12 @@ use suggestion_geometry::{command_suggestion_window_start, command_suggestions_o
 #[path = "ui_input/command_suggestions.rs"]
 mod command_suggestions;
 use command_suggestions::*;
+#[path = "ui_input/serverless_badge.rs"]
+mod serverless_badge;
 #[path = "ui_input_status_rendering.rs"]
 mod status_rendering;
-pub(super) use status_rendering::build_notification_spans;
-pub(super) use status_rendering::draw_input;
-pub(super) use status_rendering::draw_status;
 pub(super) use status_rendering::last_response_age_for_footer;
+pub(super) use status_rendering::{build_notification_spans, draw_input, draw_status};
 
 use super::inline_interactive_ui::format_elapsed;
 use super::selection_highlight::highlight_line_selection;

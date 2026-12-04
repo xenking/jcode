@@ -1256,5 +1256,9 @@ mod env_overrides;
 mod tests;
 
 #[cfg(test)]
+#[path = "config_mcp_tests.rs"]
+mod mcp_tests;
+
+#[cfg(test)]
 #[path = "config_color_tests.rs"]
 mod color_tests;
