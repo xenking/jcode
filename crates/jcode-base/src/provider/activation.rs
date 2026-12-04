@@ -220,66 +220,40 @@ pub fn activate_auth_change(request: &AuthActivationRequest) -> AuthActivationRe
 /// normalized auth provider id. Empty for OAuth/CLI providers whose
 /// credentials live in token stores, not env vars.
 fn api_key_env_bindings_for_provider(provider_id: &str) -> Vec<(String, String)> {
-    match provider_id {
-        "claude-api" => vec![("ANTHROPIC_API_KEY".to_string(), "anthropic.env".to_string())],
-        "openai-api" => vec![("OPENAI_API_KEY".to_string(), "openai.env".to_string())],
-        "openrouter" => vec![(
-            "OPENROUTER_API_KEY".to_string(),
-            "openrouter.env".to_string(),
-        )],
-        "jcode" => vec![
-            (
-                crate::subscription_catalog::JCODE_API_KEY_ENV.to_string(),
-                crate::subscription_catalog::JCODE_ENV_FILE.to_string(),
-            ),
-            (
-                crate::subscription_catalog::JCODE_API_BASE_ENV.to_string(),
-                crate::subscription_catalog::JCODE_ENV_FILE.to_string(),
-            ),
-        ],
-        "bedrock" => vec![
-            (
-                jcode_provider_bedrock::API_KEY_ENV.to_string(),
-                jcode_provider_bedrock::ENV_FILE.to_string(),
-            ),
-            (
-                jcode_provider_bedrock::REGION_ENV.to_string(),
-                jcode_provider_bedrock::ENV_FILE.to_string(),
-            ),
-        ],
-        "cursor" => vec![("CURSOR_API_KEY".to_string(), "cursor.env".to_string())],
-        "gemini" => crate::auth::gemini::GEMINI_API_KEY_ENV_VARS
-            .iter()
-            .map(|env_key| {
-                (
-                    env_key.to_string(),
-                    crate::auth::gemini::GEMINI_API_KEY_ENV_FILE.to_string(),
-                )
-            })
-            .collect(),
-        "azure-openai" => vec![
-            (
-                crate::auth::azure::API_KEY_ENV.to_string(),
-                crate::auth::azure::ENV_FILE.to_string(),
-            ),
-            (
-                crate::auth::azure::ENDPOINT_ENV.to_string(),
-                crate::auth::azure::ENV_FILE.to_string(),
-            ),
-            (
-                crate::auth::azure::MODEL_ENV.to_string(),
-                crate::auth::azure::ENV_FILE.to_string(),
-            ),
-        ],
-        other => match crate::provider_catalog::openai_compatible_profile_by_id(other) {
-            Some(profile) => {
-                let resolved = crate::provider_catalog::resolve_openai_compatible_profile(profile);
-                vec![(resolved.api_key_env, resolved.env_file)]
-            }
-            // Unknown providers have no saved API-key environment bindings.
-            None => Vec::new(),
-        },
-    }
+    use crate::auth::{azure, gemini};
+    use crate::subscription_catalog::{JCODE_API_BASE_ENV, JCODE_API_KEY_ENV, JCODE_ENV_FILE};
+    use jcode_provider_bedrock as bedrock;
+
+    let (keys, file): (&[&str], &str) = match provider_id {
+        "claude-api" => (&["ANTHROPIC_API_KEY"], "anthropic.env"),
+        "openai-api" => (&["OPENAI_API_KEY"], "openai.env"),
+        "openrouter" => (&["OPENROUTER_API_KEY"], "openrouter.env"),
+        "jcode" => (&[JCODE_API_KEY_ENV, JCODE_API_BASE_ENV], JCODE_ENV_FILE),
+        "bedrock" => (
+            &[bedrock::API_KEY_ENV, bedrock::REGION_ENV],
+            bedrock::ENV_FILE,
+        ),
+        "cursor" => (&["CURSOR_API_KEY"], "cursor.env"),
+        "gemini" => (
+            gemini::GEMINI_API_KEY_ENV_VARS,
+            gemini::GEMINI_API_KEY_ENV_FILE,
+        ),
+        "azure-openai" => (
+            &[azure::API_KEY_ENV, azure::ENDPOINT_ENV, azure::MODEL_ENV],
+            azure::ENV_FILE,
+        ),
+        other => {
+            let Some(profile) = crate::provider_catalog::openai_compatible_profile_by_id(other)
+            else {
+                return Vec::new();
+            };
+            let resolved = crate::provider_catalog::resolve_openai_compatible_profile(profile);
+            return vec![(resolved.api_key_env, resolved.env_file)];
+        }
+    };
+    keys.iter()
+        .map(|key| (key.to_string(), file.to_string()))
+        .collect()
 }
 
 /// Make freshly saved credentials win over stale env vars inherited by this

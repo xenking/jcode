@@ -1033,7 +1033,7 @@ impl OpenRouterProvider {
     /// Fails closed when that key's required proxy is unreachable.
     pub(crate) async fn egress_transport(&self) -> Result<jcode_base::egress::Transport> {
         let provider = self.profile_id.as_deref().unwrap_or("openrouter");
-        jcode_base::egress::transport_for_binding(provider, &self.key_binding_snapshot()).await
+        jcode_base::auth::transport_for_binding(provider, &self.key_binding_snapshot()).await
     }
 
     pub(crate) fn key_binding_snapshot(&self) -> ApiKeyBinding {

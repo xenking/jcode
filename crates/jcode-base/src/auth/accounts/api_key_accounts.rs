@@ -551,6 +551,26 @@ pub fn active_api_key_account(provider: &str) -> Option<AccountId> {
         .map(|account| account.id)
 }
 
+/// The egress transport for the provider's active key.
+pub async fn transport_for_active_key(provider: &str) -> Result<crate::egress::Transport> {
+    transport_for_binding(provider, &ApiKeyBinding::Follow).await
+}
+
+pub async fn transport_for_binding(
+    provider: &str,
+    binding: &ApiKeyBinding,
+) -> Result<crate::egress::Transport> {
+    let active;
+    let label = match binding {
+        ApiKeyBinding::Follow => {
+            active = active_api_key_account(provider);
+            active.as_ref().and_then(AccountId::label)
+        }
+        ApiKeyBinding::Account(label) => label.as_deref(),
+    };
+    crate::egress::transport(provider, label).await
+}
+
 /// The credential requests use right now.
 pub fn active_api_key_credential(provider: &str) -> Result<Option<ApiKeyCredential>> {
     active_api_key_credential_with(crate::config::config(), provider)

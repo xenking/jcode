@@ -452,7 +452,7 @@ pub(super) async fn fetch_openrouter_usage_report() -> Option<ProviderUsage> {
     let api_key = openrouter_api_key()?;
 
     // Credit meters leave from the same egress as OpenRouter inference.
-    let client = crate::egress::transport_for_active_key("openrouter")
+    let client = crate::auth::transport_for_active_key("openrouter")
         .await
         .ok()?
         .client();
