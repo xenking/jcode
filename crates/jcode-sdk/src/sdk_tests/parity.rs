@@ -247,6 +247,15 @@ const RUST_ONLY: &[&str] = &[
     "disconnect_reason",
     // TS reads `client.socketPath` as a field; Rust exposes it as an accessor.
     "socket_path",
+    // Rollout cancellation is driven by Rust clients (TUI, Desktop); the
+    // TypeScript SDK has no rollout surface yet.
+    "cancel_rollout",
+    // Rust's native SSH launcher; same rationale as `connect_ssh`.
+    "connect_native_ssh",
+    // The paired harness supervises a local CLI process pair, which
+    // TypeScript clients do not provision.
+    "connect_paired_harness",
+    "pair_harness",
 ];
 
 /// Public TypeScript methods not yet represented by an equivalent Rust method.
@@ -256,21 +265,76 @@ const RUST_ONLY: &[&str] = &[
 /// added here with a reviewable reason. Removing entries is the parity roadmap.
 const TS_ONLY: &[(&str, &str)] = &[("close", "Rust closes through Drop")];
 
+/// Every SDK source file that may hold `impl JcodeClient` blocks.
+///
+/// The list stays explicit so the checked surface is reviewable, but a
+/// size-budget split that moves methods into a new file must register it
+/// here or those methods silently escape the parity check.
+/// `every_impl_file_is_scanned` enforces that registration.
+const RUST_SOURCE_FILES: &[&str] = &[
+    "client.rs",
+    "client/queued_prompts.rs",
+    "client/routing.rs",
+    "client/side_questions.rs",
+    "native_ssh.rs",
+    "paired_harness.rs",
+    "structured.rs",
+];
+
 fn rust_client_source() -> String {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    [
-        "client.rs",
-        "client/routing.rs",
-        "client/side_questions.rs",
-        "structured.rs",
-    ]
-    .into_iter()
-    .map(|file| {
-        std::fs::read_to_string(root.join(file))
-            .unwrap_or_else(|error| panic!("the Rust SDK source {file} must be readable: {error}"))
-    })
-    .collect::<Vec<_>>()
-    .join("\n")
+    RUST_SOURCE_FILES
+        .iter()
+        .map(|file| {
+            std::fs::read_to_string(root.join(file)).unwrap_or_else(|error| {
+                panic!("the Rust SDK source {file} must be readable: {error}")
+            })
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// No `impl JcodeClient` block lives in a file the parity check skips.
+#[test]
+fn every_impl_file_is_scanned() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut unregistered = Vec::new();
+    let mut pending = vec![root.clone()];
+    while let Some(dir) = pending.pop() {
+        // Test sources describe the surface; they do not add to it.
+        if dir.file_name().and_then(|name| name.to_str()) == Some("sdk_tests") {
+            continue;
+        }
+        for entry in std::fs::read_dir(&dir).expect("the Rust SDK source must be readable") {
+            let path = entry.expect("the Rust SDK source must be readable").path();
+            if path.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            if path.extension().and_then(|extension| extension.to_str()) != Some("rs") {
+                continue;
+            }
+            let source =
+                std::fs::read_to_string(&path).expect("the Rust SDK source must be readable");
+            if !source.contains("impl JcodeClient {") {
+                continue;
+            }
+            let relative = path
+                .strip_prefix(&root)
+                .expect("the source path is under src")
+                .to_string_lossy()
+                .replace('\\', "/");
+            if !RUST_SOURCE_FILES.contains(&relative.as_str()) {
+                unregistered.push(relative);
+            }
+        }
+    }
+    assert!(
+        unregistered.is_empty(),
+        "these files hold impl JcodeClient blocks but are missing from \
+         RUST_SOURCE_FILES, so their public methods escape the parity check: \
+         {unregistered:?}"
+    );
 }
 
 fn ts_client_source() -> Option<String> {
