@@ -93,12 +93,12 @@ def main():
     base = git("merge-base", fork, upstream).strip()
     merged = changed(fork, merge)
     deleted = sorted(path for path in merged if merged[path] == "D")
-    shared = changed(base, fork).keys() & changed(base, upstream).keys()
+    shared = changed(base, fork).keys()
     print(f"merge {merge}\nfork {fork}\nupstream {upstream}\nbase {base}")
     print(f"\nDropped paths ({len(deleted)}):")
     for path in deleted:
         print(path)
-    print(f"\nMissing fork additions ({len(shared)} shared paths scanned):")
+    print(f"\nMissing fork additions ({len(shared & merged.keys())} fork-changed paths the merge touches):")
     lines = hunks = paths = 0
     for path in sorted(shared & merged.keys()):
         missing = missing_lines(base, fork, merge, path)
