@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check lightweight crate dependency boundaries.
+"""Check lightweight crate and module dependency boundaries.
 
 Type crates should remain data-contract crates. This guard intentionally starts
 small: it blocks direct dependencies from any `jcode-*-types` crate to root or
@@ -13,6 +13,8 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+
+from crate_partition_report import module_edges, packages
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -51,6 +53,10 @@ FORBIDDEN_INTERNAL_DEPS = {
 
 FORBIDDEN_RUNTIME_EDGES = {
     ("jcode-base", "jcode-harness-api-server"),
+}
+
+FORBIDDEN_MODULE_EDGES = {
+    "jcode-app-core": {("session_launch", "server")},
 }
 
 
@@ -99,6 +105,16 @@ def main() -> int:
                 warnings.append(
                     f"{name} depends on internal non-type crate {dep_name}; review boundary policy"
                 )
+
+    module_packages = packages(FORBIDDEN_MODULE_EDGES, metadata=metadata)
+    for name, forbidden in sorted(FORBIDDEN_MODULE_EDGES.items()):
+        if name not in module_packages:
+            errors.append(f"module boundary check cannot find {name}")
+            continue
+        graph = module_edges(name, module_packages[name])
+        for source, target in sorted(forbidden):
+            for site in sorted(graph.get((source, target), ())):
+                errors.append(f"{site}: {name}::{source} must not depend on {target}")
 
     for warning in warnings:
         print(f"warning: {warning}", file=sys.stderr)

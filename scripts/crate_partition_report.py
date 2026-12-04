@@ -148,8 +148,8 @@ def module_owners(files, modules):
     return owners
 
 
-def packages(only=None):
-    meta = json.loads(subprocess.check_output(
+def packages(only=None, metadata=None):
+    meta = metadata if metadata is not None else json.loads(subprocess.check_output(
         ["cargo", "metadata", "--format-version", "1", "--no-deps", "--offline"],
         cwd=ROOT, stderr=subprocess.DEVNULL,
     ))

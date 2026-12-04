@@ -10,7 +10,7 @@
 
 use anyhow::Result;
 
-use crate::{id, server};
+use crate::{id, server_endpoint};
 
 /// Map a persisted session/runtime provider key (e.g. `anthropic-api-key`,
 /// `claude-oauth`) to the value the resumed process accepts for `--provider`
@@ -156,7 +156,7 @@ pub fn resumed_window_title(session_id: &str) -> String {
     let display_title = crate::process_title::terminal_display_title_for_id(session_id);
     let session_label = crate::process_title::terminal_session_label(&session_name, None);
     let fallback_label = if let Some(server_info) =
-        crate::registry::find_server_by_socket_sync(&server::socket_path())
+        crate::registry::find_server_by_socket_sync(&server_endpoint::socket_path())
     {
         format!("jcode/{} {}", server_info.name, session_label)
     } else {
