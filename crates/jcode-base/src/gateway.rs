@@ -16,6 +16,7 @@ use anyhow::Result;
 use futures::SinkExt;
 use futures::stream::StreamExt;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -45,10 +46,15 @@ pub const DEFAULT_PORT: u16 = 7643;
 const WEBSOCKET_KEEPALIVE_INTERVAL_SECS: u64 = 20;
 type PairAttempts = Arc<tokio::sync::Mutex<std::collections::VecDeque<std::time::Instant>>>;
 
+/// Serve newline-delimited harness frames on the gateway's IPC stream.
+pub type HarnessBridge =
+    fn(crate::transport::Stream, PathBuf) -> futures::future::BoxFuture<'static, Result<()>>;
+
 #[derive(Clone)]
 struct HarnessConnectionState {
     enabled: bool,
-    daemon_socket: std::path::PathBuf,
+    daemon_socket: PathBuf,
+    bridge: Option<HarnessBridge>,
     slots: Arc<tokio::sync::Semaphore>,
     /// The semaphore's size, named in the refusal so the owner knows what to raise.
     limit: usize,
@@ -80,7 +86,8 @@ fn harness_connection_limit(configured: usize) -> usize {
 pub async fn run_gateway(
     config: GatewayConfig,
     client_tx: tokio::sync::mpsc::UnboundedSender<GatewayClient>,
-    daemon_socket: std::path::PathBuf,
+    daemon_socket: PathBuf,
+    bridge: Option<HarnessBridge>,
 ) -> Result<()> {
     let addr = format!("{}:{}", config.bind_addr, config.port);
     let listener = TcpListener::bind(&addr).await?;
@@ -96,6 +103,7 @@ pub async fn run_gateway(
     let harness = HarnessConnectionState {
         enabled: harness_enabled,
         daemon_socket,
+        bridge,
         slots: Arc::new(tokio::sync::Semaphore::new(limit)),
         limit,
     };
@@ -200,6 +208,7 @@ async fn handle_ws_connection(
     let HarnessConnectionState {
         enabled: harness_enabled,
         daemon_socket,
+        bridge,
         slots: harness_slots,
         limit: harness_limit,
     } = harness_state;
@@ -212,7 +221,7 @@ async fn handle_ws_connection(
         None::<(
             WsAuth,
             AuthorizedDevice,
-            bool,
+            Option<HarnessBridge>,
             Option<tokio::sync::OwnedSemaphorePermit>,
         )>,
     ));
@@ -255,7 +264,17 @@ async fn handle_ws_connection(
             {
                 return Err(ws_error_response(401, "Unauthorized", "Wrong token scope"));
             }
-            let permit = if harness {
+            let bridge = if harness {
+                let bridge = bridge.ok_or_else(|| {
+                    let reason = "Harness bridge handler is not configured";
+                    logging::error(&format!("Gateway: refused {peer_addr}: {reason}"));
+                    ws_error_response(503, "Service Unavailable", reason)
+                })?;
+                Some(bridge)
+            } else {
+                None
+            };
+            let permit = if bridge.is_some() {
                 Some(
                     Arc::clone(&harness_slots)
                         .try_acquire_owned()
@@ -275,17 +294,18 @@ async fn handle_ws_connection(
             let mut guard = auth_cb
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            *guard = Some((ws_auth, device, harness, permit));
+            *guard = Some((ws_auth, device, bridge, permit));
             Ok(response)
         },
     )
     .await?;
 
-    let (auth, device, harness, _permit) = auth
+    let (auth, device, bridge, _permit) = auth
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .take()
         .ok_or_else(|| anyhow::anyhow!("No auth token provided"))?;
+    let harness = bridge.is_some();
     let token = auth.token;
     let (device_name, device_id) = (device.name, device.id);
 
@@ -314,12 +334,11 @@ async fn handle_ws_connection(
         .map_err(|e| anyhow::anyhow!("Failed to create socket pair: {}", e))?;
 
     // Send the server-side stream to the main server loop for handle_client
-    let harness_task = if harness {
-        let (read, write) = server_stream.into_split();
+    let harness_task = if let Some(bridge) = bridge {
         let device = device_name.clone();
         Some(tokio::spawn(async move {
             // The client only sees the stream close: say why in the daemon log.
-            let run = jcode_harness_api_server::run_bridge_stream(read, write, daemon_socket);
+            let run = async move { bridge(server_stream, daemon_socket).await };
             match futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(run)).await {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => {

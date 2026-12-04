@@ -49,6 +49,10 @@ FORBIDDEN_INTERNAL_DEPS = {
     "jcode-tui-workspace",
 }
 
+FORBIDDEN_RUNTIME_EDGES = {
+    ("jcode-base", "jcode-harness-api-server"),
+}
+
 
 def cargo_metadata() -> dict:
     result = subprocess.run(
@@ -79,12 +83,11 @@ def main() -> int:
     for package_id in sorted(workspace_ids, key=lambda pid: package_by_id[pid]["name"]):
         package = package_by_id[package_id]
         name = package["name"]
-        if not is_type_crate(name):
-            continue
-
         for dep in package.get("dependencies", []):
             dep_name = dep["name"]
-            if dep_name not in workspace_names:
+            if (name, dep_name) in FORBIDDEN_RUNTIME_EDGES and dep.get("kind") != "dev":
+                errors.append(f"{name} must not depend on {dep_name} at runtime")
+            if not is_type_crate(name) or dep_name not in workspace_names:
                 continue
             if dep_name in ALLOWED_INTERNAL_TYPE_DEPS:
                 continue
