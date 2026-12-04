@@ -1681,7 +1681,7 @@ impl BridgeState {
             | "rollout_admission"
             | "queued_prompts"
             | "queued_prompt_removed"
-            | "queued_prompt_edited" => self.translate_prompt_queue_event(kind, event),
+            | "queued_prompt_edited" => self.translate_prompt_queue_event(kind, event, session),
             "soft_interrupt_injected" => {
                 // Daemon-originated injections (background task results,
                 // system notes) are also turn boundaries an embedder may care

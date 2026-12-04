@@ -5,8 +5,8 @@ impl BridgeState {
         &mut self,
         kind: &str,
         event: &Value,
+        session: impl Fn(&Self) -> String,
     ) -> Vec<ServerFrame> {
-        let session = |state: &Self| state.session_id.clone().unwrap_or_default();
         match kind {
             "queued_prompt_rejected" => {
                 let id = event["id"].as_u64().unwrap_or(0);
