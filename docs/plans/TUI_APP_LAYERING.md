@@ -1,8 +1,6 @@
-# TUI App layering
+# TUI app layering
 
-`crates/jcode-tui/src/tui/app.rs` defines one `App` struct with about 450 fields.
-Its methods are spread over about 190 files as `impl App` blocks. Those blocks
-call each other in both directions, which is what `deslop-please` reports:
+The goal is no module cycles. At the baseline `66991b3c8`, the TUI `App` had about 450 fields. Its methods spanned about 190 files. The findings below describe that baseline, not the current checkout:
 
 - one module cycle of 79 sibling modules under `tui::app`,
 - one tangle of 380 items (`App` plus the free functions that take `&mut App`),

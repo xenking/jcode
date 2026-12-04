@@ -1,10 +1,10 @@
-# jcode-base layering plan
+# Base layering plan
 
-Why this exists: `deslop-please` reports a 27-module `module-cycle` and a 52-module `tangle` rooted in `jcode_base::auth`. Both are one knot. This note fixes the layers first so each cut can be judged against them.
+The goal is no module cycles. The original `deslop-please` baseline reported a 27-module cycle and a 52-module tangle rooted in `jcode_base::auth`. This plan records the proposed layers. The measurements, paths, and line numbers below describe the baseline, not the current checkout.
 
 Measured on `crates/jcode-base/src` with a `crate::<module>` import scan (non-test code). It finds 36 modules in one strongly connected component, more than deslop counts because deslop follows items, not paths. The shape is the same.
 
-## The knot
+## Baseline dependencies
 
 Hubs by edges into and out of the component:
 
@@ -27,7 +27,7 @@ Hubs by edges into and out of the component:
 3. **L2 routing.** `provider`, `usage`, `subscription_*`, `provider_activity`, `routing_meters`. Depend on L0 and L1.
 4. **L3 workflows.** `session`, `sidecar`, `memory*`, `compaction`, `prompt`, `skill`, `import`, `bus` consumers.
 
-A module may import downward, never upward. Today the upward edges are:
+A module may import downward, never upward. The baseline had these upward edges:
 
 | upward edge | where | proposed cut |
 | --- | --- | --- |

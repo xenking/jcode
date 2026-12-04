@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 
-HEADER = "| ID | Изменение | Вид | Пути | Guard | Коммиты |"
+HEADER = "| ID | Change | Kind | Paths | Guard | Commits |"
 SEPARATOR = "| --- | --- | --- | --- | --- | --- |"
 SPLIT = re.compile(r"(?<!\\)\|")
 KIND = re.compile(r"own|carried upstream PR #[1-9][0-9]*")

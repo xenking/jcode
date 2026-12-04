@@ -99,6 +99,8 @@ run_gate "catalog fanout gate contracts" python3 scripts/test_check_catalog_fano
 run_gate "all runtime catalogs refresh" python3 scripts/check_catalog_fanout.py
 run_gate "private reference gate contracts" python3 scripts/test_check_private_refs.py
 run_gate "no private references in tracked files" python3 scripts/check_private_refs.py
+run_gate "tracked text gate contracts" python3 scripts/test_check_english_only.py
+run_gate "tracked text meets public language policy" python3 scripts/check_english_only.py
 
 # Onboarding state-space invariants. The onboarding flow is a graph, and the
 # properties that keep users unstuck (no dead ends, every failure has a recovery

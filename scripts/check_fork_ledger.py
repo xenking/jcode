@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parent.parent
-HEADER = "| Репозиторий | Изменение | Коммиты | Основные места | Проверка | Статус |"
+HEADER = "| Repository | Change | Commits | Main locations | Check | Status |"
 REFS = {"jcode": "refs/remotes/origin/master", "jcode-desktop": "refs/remotes/origin/main"}
 SHA_CELL = re.compile(r"`([0-9a-f]{7,40})`(?:, `([0-9a-f]{7,40})`)*")
 
