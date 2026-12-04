@@ -57,12 +57,15 @@ class EnglishOnlyTest(unittest.TestCase):
             self.assertNotIn(blocked.upper(), result.stdout)
 
             owner = "xen" + "king"
-            private_path = f"/Users/{owner}/project"
-            tracked.write_text(private_path + "\n", encoding="utf-8")
-            result = check()
-            self.assertEqual(result.returncode, 1)
-            self.assertIn("tracked.txt:1: private home path", result.stdout)
-            self.assertNotIn(private_path, result.stdout)
+            for private_path in (f"/Users/{owner}", f"/Users/{owner}/project", f"/home/{owner}"):
+                with self.subTest(location=private_path.split("/")[1]):
+                    tracked.write_text(json.dumps({"working_dir": private_path}), encoding="utf-8")
+                    result = check()
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("tracked.txt:1: private home path", result.stdout)
+                    self.assertNotIn(private_path, result.stdout)
+            tracked.write_text(f"/Users/{owner}-other/project\n", encoding="utf-8")
+            self.assertEqual(check().returncode, 0)
 
             allowlist.write_text(json.dumps([{
                 "path": "tracked.txt",

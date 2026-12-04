@@ -5,7 +5,7 @@
  "members": [
   {
    "session_id": "session_fish_1794718668083_01dd7767afb8aa44",
-   "working_dir": "/Users/xenking",
+   "working_dir": "/Users/dev",
    "swarm_id": "session:session_microbe_1794670947943_2648f3bbec7c7e5e",
    "swarm_enabled": true,
    "status": "running",
@@ -18,7 +18,7 @@
   },
   {
    "session_id": "session_fox_1794718668160_87674d9271df588d",
-   "working_dir": "/Users/xenking",
+   "working_dir": "/Users/dev",
    "swarm_id": "session:session_microbe_1794670947943_2648f3bbec7c7e5e",
    "swarm_enabled": true,
    "status": "running",
@@ -31,7 +31,7 @@
   },
   {
    "session_id": "session_hamster_1794718698462_fa6bdd5a9eec4f73",
-   "working_dir": "/Users/xenking",
+   "working_dir": "/Users/dev",
    "swarm_id": "session:session_microbe_1794670947943_2648f3bbec7c7e5e",
    "swarm_enabled": true,
    "status": "running",
@@ -44,7 +44,7 @@
   },
   {
    "session_id": "session_microbe_1794670947943_2648f3bbec7c7e5e",
-   "working_dir": "/Users/xenking",
+   "working_dir": "/Users/dev",
    "swarm_id": "session:session_microbe_1794670947943_2648f3bbec7c7e5e",
    "swarm_enabled": true,
    "status": "crashed",
@@ -56,7 +56,7 @@
   },
   {
    "session_id": "session_pig_1794719052030_479fcf881e1b1c52",
-   "working_dir": "/Users/xenking",
+   "working_dir": "/Users/dev",
    "swarm_id": "session:session_microbe_1794670947943_2648f3bbec7c7e5e",
    "swarm_enabled": true,
    "status": "stopped",

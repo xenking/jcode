@@ -24,7 +24,7 @@ CYRILLIC = re.compile(r"[\u0400-\u04FF]")
 TOKEN = re.compile(r"[^\W_]+")
 MAX_TERM_TOKENS = 4
 OWNER_NAME = "xenking"
-OWNER_HOME_PREFIXES = tuple(f"/{base}/{OWNER_NAME}/" for base in ("Users", "home"))
+OWNER_HOME_PATH = re.compile(rf"/(?:Users|home)/{re.escape(OWNER_NAME)}(?![\w.-])")
 
 
 def word_digests(root):
@@ -58,7 +58,7 @@ def has_listed_term(text, digests):
 
 
 def contains_owner_home(text):
-    return any(prefix in text for prefix in OWNER_HOME_PREFIXES)
+    return OWNER_HOME_PATH.search(text) is not None
 
 
 def kinds(text, digests):
