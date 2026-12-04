@@ -7,6 +7,7 @@ Example: python3 scripts/crate_partition_report.py \
 Use --module-scc CRATE (repeatable) to report cyclic top-level module
 components and each internal edge's source sites. This view counts explicit
 crate-root paths in owned module files, including conditional and test code.
+--production excludes test-only items and their external module files.
 It does not resolve names through aliases, relative paths, or macros.
 
 By default, route module references to their proposed owners and replace
@@ -42,6 +43,19 @@ COMMENT_MARK = re.compile(r"/\*|\*/")
 USE = re.compile(r"\b(pub\s+)?use\s+([^;]+);")
 USE_TOKEN = re.compile(r"\w+|::|[{},*]")
 INLINE = re.compile(r"(?<![\w:])(crate|jcode_\w+)\s*::\s*(\w+)")
+ATTRS = r"(?:#\[[^\]\n]*\]\s*)"
+TEST_ATTR = re.compile(
+    r'#\[\s*(?:cfg\(\s*(?:test|feature\s*=\s*"test-support"|'
+    r'any\(\s*test\s*,\s*feature\s*=\s*"test-support"\s*\))\s*\)|(?:tokio::)?test)\s*\]'
+)
+TEST_ITEM = re.compile(
+    rf"({ATTRS}+)(?:pub(?:\([^)]*\))?\s+)?(?:async\s+|unsafe\s+|const\s+)*"
+    r"(mod|fn|impl|use|struct|enum|type|const|static|trait)\b"
+)
+DELIMITER = re.compile(r"[(){}\[\];]")
+MOD_FILE = re.compile(rf"(?m)^\s*({ATTRS}*)(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;")
+MOD_PATH = re.compile(r'#\[\s*path\s*=\s*"([^"]+)"\s*\]')
+INCLUDE_FILE = re.compile(r'(?m)^\s*include!\(\s*"([^"\n]+)"\s*\)\s*;')
 
 
 def whitespace(text):
@@ -64,6 +78,55 @@ def mask_literals(source):
         parts.append(whitespace(source[match.start():end]))
         offset = end
     return "".join(parts) + source[offset:]
+
+
+def without_test_items(source):
+    code = mask_literals(source)
+    if re.match(r"\s*#!\[\s*cfg\s*\(\s*test\s*\)\s*\]", code):
+        return whitespace(source)
+    parts = []
+    offset = 0
+    for match in TEST_ITEM.finditer(code):
+        attrs = source[match.start(1):match.end(1)]
+        if match.start() < offset or not TEST_ATTR.search(attrs):
+            continue
+        depth = 0
+        block_item = match[2] not in {"use", "const", "static", "type"}
+        for token in DELIMITER.finditer(code, match.end()):
+            value = token[0]
+            depth += (value in "([{") - (value in ")]}")
+            if depth < 0:
+                break
+            if depth == 0 and (value == ";" or (value == "}" and block_item)):
+                parts.extend((source[offset:match.start()], whitespace(source[match.start():token.end()])))
+                offset = token.end()
+                break
+    return "".join(parts) + source[offset:]
+
+
+def declared_module_files(files):
+    lib = Path("src/lib.rs")
+    seen = {lib}
+    pending = [lib]
+    while pending:
+        path = pending.pop()
+        source = files.get(path, "")
+        directory = path.parent if path.name in {"lib.rs", "mod.rs"} else path.with_suffix("")
+        code = mask_literals(source)
+        targets = [path.parent / match[1] for match in INCLUDE_FILE.finditer(source)
+                   if code[match.start():match.start(1)].lstrip().startswith("include!(")]
+        for match in MOD_FILE.finditer(code):
+            explicit = MOD_PATH.search(source[match.start(1):match.end(1)])
+            if explicit:
+                targets.append(path.parent / explicit[1])
+            else:
+                targets.extend((directory / f"{match[2]}.rs", directory / match[2] / "mod.rs"))
+        for target in targets:
+            target = Path(os.path.normpath(target))
+            if target in files and target not in seen:
+                seen.add(target)
+                pending.append(target)
+    return seen
 
 
 def use_paths(tree):
@@ -224,19 +287,24 @@ def cyclic_components(closure):
     return sorted(cycles, key=lambda component: (-len(component), component))
 
 
-def module_edges(name, pkg):
+def module_edges(name, pkg, production=False):
     """Explicit source references between distinct top-level modules of one crate."""
     edges = defaultdict(set)
     local_roots = {"crate", name.replace("-", "_")}
+    refs = pkg.refs
+    if production:
+        files = {path: without_test_items(text) for path, text in pkg.files.items()}
+        test_files = declared_module_files(pkg.files) - declared_module_files(files)
+        refs = {path: list(references(files[path], False)) for path in pkg.owners if path not in test_files}
     for file, source in pkg.owners.items():
-        for root, target, line, _ in pkg.refs[file]:
+        for root, target, line, _ in refs.get(file, ()):
             if root in local_roots and target in pkg.modules and source != target:
                 edges[source, target].add(f"{(pkg.root / file).relative_to(ROOT)}:{line}")
     return edges
 
 
-def module_cycles(name, pkg, with_feedback=False):
-    edges = module_edges(name, pkg)
+def module_cycles(name, pkg, with_feedback=False, production=False):
+    edges = module_edges(name, pkg, production=production)
     graph = {module: set() for module in pkg.modules}
     for source, target in edges:
         graph[source].add(target)
@@ -487,6 +555,8 @@ def main():
                         help="report actual intra-crate source cycles, including cfg and test code")
     parser.add_argument("--feedback-edges", action="store_true",
                         help="with --module-scc, price cuts that make each component acyclic")
+    parser.add_argument("--production", action="store_true",
+                        help="with --module-scc, exclude test-only Rust items")
     parser.add_argument("--cut", action="append", metavar="FROM:TO", default=[])
     parser.add_argument("--keep-facades", action="store_true")
     parser.add_argument("--json", action="store_true")
@@ -498,7 +568,8 @@ def main():
         for name in args.module_scc:
             if name not in pkgs or not pkgs[name].modules:
                 parser.error(f"no top-level modules found for {name}")
-        report = {name: module_cycles(name, pkg, args.feedback_edges) for name, pkg in pkgs.items()}
+        report = {name: module_cycles(name, pkg, args.feedback_edges, args.production)
+                  for name, pkg in pkgs.items()}
         if args.json:
             print(json.dumps(report, indent=2, sort_keys=True))
         else:
@@ -517,8 +588,8 @@ def main():
                         print(f"    {edge.replace(':', ' -> ')}:")
                         print("\n".join(f"      {site}" for site in sites))
         return
-    if args.feedback_edges:
-        parser.error("--feedback-edges requires --module-scc")
+    if args.feedback_edges or args.production:
+        parser.error("--feedback-edges and --production require --module-scc")
     if not args.split and not args.singletons:
         parser.error("specify --split, --singletons, or --module-scc")
     pkgs = packages()

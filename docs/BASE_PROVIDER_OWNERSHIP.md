@@ -1,0 +1,36 @@
+# Provider ownership in `jcode-base`
+
+Arrows below point from consumer to owner. This is the target, not the current graph.
+
+- `config` owns persisted settings and defaults. It does not consult login state,
+  model routes, or the prompt. Cross-layer config tests can keep those dependencies.
+- `provider_catalog` owns endpoint/profile metadata, model lists and rank policy.
+  Ranking takes provider identity and candidate model IDs, not an auth snapshot
+  or a synthetic runtime route. The catalog never opens credential stores or
+  invalidates auth. Its configuration reads point to `config`.
+- `auth` owns account IDs, active credential selections, OAuth tokens and
+  labelled API keys. It reads `config` and catalog profile metadata. Endpoint
+  transport adapters read credentials from `auth`. Login code updates the
+  process routing selection at the caller's activation boundary, not from a
+  credential store mutation.
+- `usage` owns quota probes, persisted usage, reset operations and remote usage
+  snapshots. It reads account credentials/identity from `auth` and endpoints
+  from the catalog. It reports availability changes through the owner of the
+  availability state, not through the provider runtime.
+- `provider` owns execution and route selection. It consumes `config`, `auth`,
+  and `provider_catalog`. Routing decisions use observed quota, not the usage
+  probe machinery. Keep the existing probe/reset timing and credential scope.
+
+The 157 baseline sites fall into these seams:
+
+| Baseline edge | Sites | Values or effects crossing it |
+| --- | ---: | --- |
+| `config → auth` | 23 | Tests only: trust rules, saved-account selection, OAuth override settings. |
+| `auth → provider` | 71 | Transport constants/client, route IDs and rank lists, credential detection, post-login activation, pricing invalidation and test fixtures. |
+| `provider → usage` | 49 | Account availability/probes, reset windows and banked resets, startup hydration, extra usage, presentation and fixtures. |
+| `provider_catalog → auth` | 14 | Account store lock, mutation invalidation, Muse credentials, model rank and fixtures. |
+
+Credential invalidation still clears auth snapshots and auth-derived state before
+returning. Merely changing a bound account does not invalidate route catalogs.
+A successful usage probe clears only the matching quota unavailability. Preserve
+these distinctions when moving the state or adding synchronous notification.

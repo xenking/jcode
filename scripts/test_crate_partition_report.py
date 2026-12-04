@@ -4,7 +4,9 @@
 from pathlib import Path
 import unittest
 
-from crate_partition_report import ROOT, Package, estimate, feedback_edges, module_cycles, module_owners, references
+from crate_partition_report import (
+    ROOT, Package, estimate, feedback_edges, module_cycles, module_edges, module_owners, references,
+)
 
 
 def package(name, sources, modules, aliases=None, globs=()):
@@ -93,6 +95,33 @@ fn f() { let _ = crate::logging::init(); }
         plan = feedback_edges(list("abcd"), edges)
         self.assertEqual(plan, {
             "method": "exact", "lower_bound": 1, "edge_count": 1, "site_count": 9, "cuts": {"a:b": 9},
+        })
+
+    def test_production_ignores_test_items_and_test_module_descendants(self):
+        pkg = package("demo", {
+            "src/lib.rs": "mod a;\nmod b;\nmod c;\n",
+            "src/a.rs": '''#[cfg(test)]
+#[path = "cross_layer.rs"]
+mod cross_layer;
+#[cfg(any(test, feature = "test-support"))]
+mod test_support;
+#[test]
+fn probe() { crate::b::probe(); }
+#[cfg(not(test))]
+fn run() { crate::c::run(); }
+#[cfg(any(test, feature = "production-optional"))]
+mod optional { use crate::c; }
+''',
+            "src/cross_layer.rs": 'include!("cross_layer_probe.rs");\nuse crate::b;',
+            "src/cross_layer_probe.rs": "use crate::b;",
+            "src/a/test_support.rs": "use crate::b;",
+            "src/b.rs": "use crate::a;",
+            "src/c.rs": "",
+        }, {"a", "b", "c"})
+        self.assertIn(("a", "b"), module_edges("demo", pkg))
+        self.assertEqual(module_edges("demo", pkg, production=True), {
+            ("a", "c"): {"demo/src/a.rs:9", "demo/src/a.rs:11"},
+            ("b", "a"): {"demo/src/b.rs:1"},
         })
 
     def test_exact_feedback_set_breaks_cardinality_ties_by_site_count(self):
