@@ -256,7 +256,19 @@ fn failure(error: Failure) -> ToolOutput {
         }
         _ => {}
     }
+    explain_ax_messaging(&mut result, error.ax_code, false);
     receipt(result)
+}
+
+fn explain_ax_messaging(result: &mut Value, ax_code: Option<i32>, delivery_unknown: bool) {
+    let message = if delivery_unknown {
+        "macOS did not confirm delivery. Observe the target to check its current state before repeating any input."
+    } else if ax_code == Some(-25204) {
+        "macOS Accessibility could not communicate with the target. Check that the target window is still open, then observe it again."
+    } else {
+        return;
+    };
+    result["message"] = json!(message);
 }
 
 fn observe(request: Observe, slots: &mut Snapshots) -> NativeResult<ToolOutput> {
@@ -368,9 +380,9 @@ fn act(request: Act, slots: &mut Snapshots) -> ToolOutput {
         Err(e) => ("not_sent", "unverified", Some(e.reason), e.ax_code),
     };
     let next_state = slots.refresh();
-    receipt(
-        json!({"delivery": delivery, "effect": effect, "reason": reason, "ax_code": ax_code, "next_state": next_state}),
-    )
+    let mut result = json!({"delivery": delivery, "effect": effect, "reason": reason, "ax_code": ax_code, "next_state": next_state});
+    explain_ax_messaging(&mut result, ax_code, delivery == "unknown");
+    receipt(result)
 }
 
 fn press(element: &Element, before: Option<String>) -> NativeResult<Delivery> {
@@ -521,5 +533,8 @@ fn wait(request: Wait, slots: &mut Snapshots) -> ToolOutput {
     } else {
         None
     };
-    receipt(json!({"matched":matched, "reason":reason, "ax_code":ax_code, "next_state":next_state}))
+    let mut result =
+        json!({"matched":matched, "reason":reason, "ax_code":ax_code, "next_state":next_state});
+    explain_ax_messaging(&mut result, ax_code, false);
+    receipt(result)
 }

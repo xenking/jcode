@@ -3,6 +3,32 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdout, Command, Stdio};
 
+#[test]
+fn ax_messaging_failure_explains_safe_next_step() {
+    let error = super::platform::AxError(-25204);
+    let observed = state(super::failure(error.into()));
+    assert_eq!(observed["reason"], "ax_error");
+    assert_eq!(observed["ax_code"], -25204);
+    assert!(
+        observed["message"]
+            .as_str()
+            .unwrap()
+            .contains("observe it again")
+    );
+
+    let (delivery, effect, error) = super::deliver(Err(error), || panic!("unacknowledged input"));
+    let mut acted = json!({"delivery": delivery, "effect": effect});
+    super::explain_ax_messaging(&mut acted, error.map(|e| e.0), delivery == "unknown");
+    assert_eq!(acted["delivery"], "unknown");
+    assert_eq!(acted["effect"], "unverified");
+    assert!(
+        acted["message"]
+            .as_str()
+            .unwrap()
+            .contains("before repeating any input")
+    );
+}
+
 struct Fixture {
     child: Child,
     stdout: BufReader<ChildStdout>,
