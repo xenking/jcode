@@ -1077,9 +1077,9 @@ mod tests {
         );
         assert_eq!(
             JevProvider::Laya
-                .endpoint("http://node.tailnet.ts.net:8000/v1/decisions")
+                .endpoint("http://workstation.example.ts.net:8000/v1/decisions")
                 .unwrap(),
-            "http://node.tailnet.ts.net:8000/v1/systemone"
+            "http://workstation.example.ts.net:8000/v1/systemone"
         );
         for invalid in [
             "http://public.example.com:8080",

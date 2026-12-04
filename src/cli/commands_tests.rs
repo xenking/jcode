@@ -88,9 +88,9 @@ fn spawn_single_response_http_server_on_host(host: &str, status: u16, body: &str
 
 #[test]
 fn test_parse_tailscale_dns_name_trims_trailing_dot() {
-    let payload = br#"{"Self":{"DNSName":"yashmacbook.tailabc.ts.net."}}"#;
+    let payload = br#"{"Self":{"DNSName":"workstation.example.ts.net."}}"#;
     let parsed = parse_tailscale_dns_name(payload);
-    assert_eq!(parsed.as_deref(), Some("yashmacbook.tailabc.ts.net"));
+    assert_eq!(parsed.as_deref(), Some("workstation.example.ts.net"));
 }
 
 #[test]
