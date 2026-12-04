@@ -983,29 +983,14 @@ pub fn choose_default_model(available_models: &[CopilotModelInfo]) -> String {
                 }
             })
     };
-    let routes: Vec<crate::provider::ModelRoute> = candidates
+    let canonical: Vec<String> = candidates
         .iter()
         .filter(|id| id.starts_with("claude-") || id.starts_with("gpt-"))
-        .map(|id| crate::provider::ModelRoute {
-            speed_options: Vec::new(),
-            reasoning_efforts: None,
-            model: canonical_of(id),
-            provider: "Copilot".to_string(),
-            api_method: "copilot".to_string(),
-            available: true,
-            detail: String::new(),
-            usage: None,
-            cheapness: None,
-            account: None,
-            icon: None,
-        })
+        .map(|id| canonical_of(id))
         .collect();
-    let activation = crate::auth::lifecycle::AuthActivationResult {
-        provider_id: Some("copilot".to_string()),
-        ..Default::default()
-    };
-    if let Some(best) =
-        crate::auth::lifecycle::provider_model_to_select_after_auth(&activation, None, &routes)
+    let ids: Vec<_> = canonical.iter().map(String::as_str).collect();
+    let best = crate::provider_catalog::ranked_flagship_for_provider("copilot", &ids);
+    if let Some(best) = best.as_deref().or_else(|| ids.first().copied())
         && let Some(original) = candidates.iter().find(|id| canonical_of(id) == best)
     {
         return (*original).to_string();

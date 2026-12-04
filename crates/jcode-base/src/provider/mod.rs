@@ -16,7 +16,6 @@ pub use catalog_memo::bump_catalog_generation;
 use catalog_memo::{RoutesMemoEntry, catalog_generation, next_catalog_scope};
 pub mod catalog_scheduler;
 pub mod copilot;
-pub mod cursor;
 mod dispatch;
 pub mod external;
 mod failover;
@@ -1463,7 +1462,7 @@ impl MultiProvider {
                 .map(|pin| format!("{model}@{pin}"))
                 .unwrap_or(model)
         });
-        if openrouter::has_credentials() {
+        if crate::auth::openrouter::has_credentials() {
             match external::instantiate_openrouter_runtime(external::OpenRouterRuntimeSpec::Default)
             {
                 Ok(provider) => {
@@ -1825,7 +1824,7 @@ impl Provider for MultiProvider {
             (
                 "multiprovider-v1",
                 self.routes_memo_key(),
-                pricing::auth_pricing_generation(),
+                crate::auth::pricing_inputs::auth_pricing_generation(),
                 catalog_generation(),
                 self.display_name(),
             )

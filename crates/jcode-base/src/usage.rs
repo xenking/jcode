@@ -185,7 +185,7 @@ fn usage_request(
     query: &str,
     access_token: &str,
 ) -> reqwest::RequestBuilder {
-    crate::provider::anthropic::apply_claude_account_headers(
+    crate::auth::anthropic::apply_claude_account_headers(
         client.get(format!("{base}/usage?{query}")),
         access_token,
     )

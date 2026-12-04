@@ -5,7 +5,7 @@
 //! `jcode_base::provider::external` at startup.
 //!
 //! The pure model-catalog data (`AVAILABLE_MODELS`, `is_known_model`) stays in
-//! `jcode_base::provider::cursor` because base's model-routing logic needs it
+//! `jcode_base::provider_catalog::cursor` because base's model-routing logic needs it
 //! without a runtime.
 //!
 //! Response model attribution is currently unavailable: the decoded ChatService
@@ -19,7 +19,7 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use chrono::Utc;
 use jcode_base::auth::cursor as cursor_auth;
-use jcode_base::provider::cursor::{AVAILABLE_MODELS, DEFAULT_MODEL};
+use jcode_base::provider_catalog::cursor::{AVAILABLE_MODELS, DEFAULT_MODEL};
 use jcode_message_types::{ContentBlock, Message, Role, StreamEvent, ToolDefinition};
 use jcode_provider_core::{EventStream, NativeToolResult, NativeToolResultSender, Provider};
 use serde::Deserialize;

@@ -84,7 +84,7 @@ pub(super) fn current_anthropic_catalog_scope() -> String {
     // anthropic.env file. Checking only the env var made env-file-keyed
     // sessions read/write the OAuth scope while requests actually used the
     // API key, so the `api-key` catalog scope went permanently stale.
-    if super::super::anthropic::load_anthropic_api_key().is_ok() {
+    if crate::auth::anthropic::load_anthropic_api_key().is_ok() {
         anthropic_catalog_scope_for_route(false)
     } else {
         anthropic_catalog_scope_for_route(true)
@@ -99,7 +99,7 @@ pub fn anthropic_catalog_scope_for_route(oauth: bool) -> String {
         format!("oauth::{}", current_claude_account_scope())
     } else {
         use sha2::{Digest, Sha256};
-        let key = super::super::anthropic::load_anthropic_api_key().unwrap_or_default();
+        let key = crate::auth::anthropic::load_anthropic_api_key().unwrap_or_default();
         format!("api-key::{:x}", Sha256::digest(key.as_bytes()))
     }
 }

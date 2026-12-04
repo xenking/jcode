@@ -1,5 +1,5 @@
 use crate::auth;
-use crate::provider::cursor;
+use crate::provider_catalog::cursor;
 
 #[path = "models_catalog.rs"]
 mod catalog;
@@ -310,7 +310,7 @@ pub(crate) fn merge_anthropic_model_ids(dynamic_models: Vec<String>) -> Vec<Stri
 pub fn known_anthropic_model_ids() -> Vec<String> {
     let api = cached_anthropic_model_ids_for_scope(&anthropic_catalog_scope_for_route(false))
         .or_else(|| {
-            super::anthropic::load_anthropic_api_key()
+            crate::auth::anthropic::load_anthropic_api_key()
                 .is_ok()
                 .then(anthropic_static_model_ids)
         });

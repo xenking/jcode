@@ -532,7 +532,7 @@ async fn exchange_authorization_code(
     verifier: Option<&str>,
     redirect_uri: &str,
 ) -> Result<GeminiTokens> {
-    let client = crate::provider::shared_http_client();
+    let client = jcode_provider_core::shared_http_client();
     let resp = authorization_code_request(
         &client,
         gemini_client_id(),
@@ -571,7 +571,7 @@ async fn exchange_authorization_code(
 }
 
 pub async fn fetch_email(access_token: &str) -> Result<String> {
-    let client = crate::provider::shared_http_client();
+    let client = jcode_provider_core::shared_http_client();
     let resp = client
         .get(GOOGLE_USERINFO_URL)
         .bearer_auth(access_token)

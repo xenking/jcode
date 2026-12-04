@@ -104,7 +104,7 @@ pub(super) fn direct_openai_compatible_profile_routes(
 }
 
 pub(super) fn standard_openrouter_profile_configured() -> bool {
-    crate::provider::openrouter::standard_openrouter_api_key().is_some()
+    crate::auth::openrouter::standard_openrouter_api_key().is_some()
 }
 
 pub(super) fn configured_standard_openrouter_profile_routes() -> Vec<ModelRoute> {

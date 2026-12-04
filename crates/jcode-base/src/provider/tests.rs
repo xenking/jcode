@@ -804,7 +804,12 @@ impl StubExternalRuntime {
     }
 
     fn cursor() -> Self {
-        Self::new("cursor", "Cursor", "cursor", cursor::AVAILABLE_MODELS)
+        Self::new(
+            "cursor",
+            "Cursor",
+            "cursor",
+            crate::provider_catalog::cursor::AVAILABLE_MODELS,
+        )
     }
 
     fn antigravity() -> Self {

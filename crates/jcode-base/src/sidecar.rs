@@ -572,7 +572,7 @@ impl Sidecar {
         // pinned (or when no OAuth credentials exist but a key does), and fall
         // back to the API key if an OAuth request is rejected as forbidden.
         if anthropic_sidecar_prefers_api_key()
-            && let Ok(key) = crate::provider::anthropic::load_anthropic_api_key()
+            && let Ok(key) = crate::auth::anthropic::load_anthropic_api_key()
         {
             return self
                 .complete_claude_api_key(system, user_message, &key)
@@ -582,7 +582,7 @@ impl Sidecar {
         match self.complete_claude_oauth(system, user_message).await {
             Ok(text) => Ok(text),
             Err(err) if is_anthropic_oauth_forbidden(&err) => {
-                match crate::provider::anthropic::load_anthropic_api_key() {
+                match crate::auth::anthropic::load_anthropic_api_key() {
                     Ok(key) => {
                         crate::logging::info(
                             "Sidecar Claude: OAuth forbidden for organization; falling back to API key",
@@ -616,10 +616,7 @@ impl Sidecar {
             self.client
                 .post(CLAUDE_API_URL)
                 .header("Authorization", format!("Bearer {}", creds.access_token))
-                .header(
-                    "User-Agent",
-                    crate::provider::anthropic::CLAUDE_CLI_USER_AGENT,
-                )
+                .header("User-Agent", crate::auth::anthropic::CLAUDE_CLI_USER_AGENT)
                 .header("anthropic-version", "2023-06-01")
                 .header("anthropic-beta", OAUTH_BETA_HEADERS)
                 .header("content-type", "application/json")

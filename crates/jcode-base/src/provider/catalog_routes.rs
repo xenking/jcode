@@ -517,7 +517,7 @@ pub(super) fn multiprovider_model_routes(provider: &MultiProvider) -> Vec<ModelR
     let mut openrouter_stats = OpenRouterRouteStats::default();
 
     let has_oauth = crate::auth::claude::load_credentials().is_ok();
-    let has_api_key = crate::provider::anthropic::has_anthropic_api_key();
+    let has_api_key = crate::auth::anthropic::has_anthropic_api_key();
     let openai_auth = crate::auth::AuthStatus::check_fast();
 
     append_anthropic_routes(provider, &mut routes, has_oauth, has_api_key);

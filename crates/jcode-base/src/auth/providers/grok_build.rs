@@ -466,7 +466,7 @@ pub async fn bearer_token(force_refresh: bool) -> Result<String> {
     let refresh = credential.refresh_token.as_deref().with_context(|| {
         "Grok Build login expired and has no refresh token. Run `jcode login --provider grok-build`"
     })?;
-    refresh_tokens(&crate::provider::shared_http_client(), &path, refresh).await?;
+    refresh_tokens(&jcode_provider_core::shared_http_client(), &path, refresh).await?;
     load_credential()
         .map(|credential| credential.access_token)
         .context("Grok Build credential missing after refresh")

@@ -428,7 +428,7 @@ async fn exchange_code(
     services: &[GoogleService],
     tier: GmailAccessTier,
 ) -> Result<GoogleTokens> {
-    let client = crate::provider::shared_http_client();
+    let client = jcode_provider_core::shared_http_client();
     let resp = client
         .post(TOKEN_URL)
         .form(&[
@@ -592,7 +592,7 @@ async fn fetch_email(access_token: &str, services: &[GoogleService]) -> Result<S
 
 /// The primary calendar's id is the account's email address.
 async fn fetch_primary_calendar_id(access_token: &str) -> Result<String> {
-    let client = crate::provider::shared_http_client();
+    let client = jcode_provider_core::shared_http_client();
     let resp = client
         .get("https://www.googleapis.com/calendar/v3/users/me/calendarList/primary")
         .bearer_auth(access_token)
@@ -609,7 +609,7 @@ async fn fetch_primary_calendar_id(access_token: &str) -> Result<String> {
 }
 
 async fn fetch_gmail_email(access_token: &str) -> Result<String> {
-    let client = crate::provider::shared_http_client();
+    let client = jcode_provider_core::shared_http_client();
     let resp = client
         .get("https://gmail.googleapis.com/gmail/v1/users/me/profile")
         .bearer_auth(access_token)

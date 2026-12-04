@@ -1,8 +1,73 @@
-use crate::provider::activation::RuntimeProviderId;
 use crate::provider_catalog::{
     LoginProviderDescriptor, LoginProviderSurface, LoginProviderTarget, login_providers,
     resolve_login_provider,
 };
+
+/// Stable product/runtime identity selected by login or provider initialization.
+///
+/// This differs from the lower-level [`jcode_provider_core::ActiveProvider`] execution slot.
+/// For example Azure OpenAI currently reuses the OpenAI-compatible/OpenRouter HTTP
+/// transport, but its runtime identity is still Azure OpenAI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuntimeProviderId {
+    Jcode,
+    Claude,
+    ClaudeApiKey,
+    OpenAi,
+    OpenAiApiKey,
+    OpenRouter,
+    OpenAiCompatible,
+    AzureOpenAi,
+    Bedrock,
+    Cursor,
+    GrokBuild,
+    Copilot,
+    Gemini,
+    Antigravity,
+    AutoImport,
+}
+
+impl RuntimeProviderId {
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Jcode => "jcode",
+            Self::Claude => "claude",
+            Self::ClaudeApiKey => "claude-api",
+            Self::OpenAi => "openai",
+            Self::OpenAiApiKey => "openai-api",
+            Self::OpenRouter => "openrouter",
+            Self::OpenAiCompatible => "openai-compatible",
+            Self::AzureOpenAi => "azure-openai",
+            Self::Bedrock => "bedrock",
+            Self::Cursor => "cursor",
+            Self::GrokBuild => "grok-build",
+            Self::Copilot => "copilot",
+            Self::Gemini => "gemini",
+            Self::Antigravity => "antigravity",
+            Self::AutoImport => "auto-import",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Jcode => "Jcode Subscription",
+            Self::Claude => "Anthropic/Claude",
+            Self::ClaudeApiKey => "Anthropic API",
+            Self::OpenAi => "OpenAI",
+            Self::OpenAiApiKey => "OpenAI API",
+            Self::OpenRouter => "OpenRouter",
+            Self::OpenAiCompatible => "OpenAI-compatible",
+            Self::AzureOpenAi => "Azure OpenAI",
+            Self::Bedrock => "AWS Bedrock",
+            Self::Cursor => "Cursor",
+            Self::GrokBuild => "Grok Build",
+            Self::Copilot => "GitHub Copilot",
+            Self::Gemini => "Gemini",
+            Self::Antigravity => "Antigravity",
+            Self::AutoImport => "Auto Import",
+        }
+    }
+}
 
 /// Cross-surface auth metadata derived from the provider catalog.
 ///

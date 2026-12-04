@@ -105,8 +105,8 @@ impl MultiProvider {
         }
 
         let creds_start = std::time::Instant::now();
-        let has_claude_creds =
-            auth::claude::load_credentials().is_ok() || anthropic::has_anthropic_api_key();
+        let has_claude_creds = auth::claude::load_credentials().is_ok()
+            || crate::auth::anthropic::has_anthropic_api_key();
         let has_openai_creds = auth::codex::load_credentials().is_ok();
         let has_copilot_api = provider_state.auth_status().copilot_has_api_token;
         let has_antigravity_creds = auth::antigravity::transport_available();
@@ -116,7 +116,7 @@ impl MultiProvider {
             .assessment_for_provider(crate::provider_catalog::CURSOR_LOGIN_PROVIDER)
             .is_available();
         let has_bedrock_creds = bedrock::BedrockProvider::has_credentials();
-        let has_openrouter_creds = openrouter::has_credentials();
+        let has_openrouter_creds = crate::auth::openrouter::has_credentials();
         let creds_ms = creds_start.elapsed().as_millis();
         let runtimes_start = std::time::Instant::now();
 
@@ -487,7 +487,7 @@ impl MultiProvider {
         static FRESH_ROUTE_BUILD_LOCK: Mutex<()> = Mutex::new(());
         let key = (
             self.routes_memo_key_unscoped(),
-            pricing::auth_pricing_generation(),
+            crate::auth::pricing_inputs::auth_pricing_generation(),
             catalog_generation(),
             crate::auth::account_pool::AccountPool::load(),
         );
@@ -655,7 +655,7 @@ impl MultiProvider {
     }
 
     pub(super) fn spawn_anthropic_catalog_refresh_if_needed(&self) {
-        let api_stale = anthropic::load_anthropic_api_key().is_ok()
+        let api_stale = crate::auth::anthropic::load_anthropic_api_key().is_ok()
             && should_refresh_anthropic_model_catalog_for_scope(
                 &anthropic_catalog_scope_for_route(false),
             );

@@ -119,7 +119,7 @@ fn benchmark_route_memo_snapshot_hit_path() {
         *provider.routes_memo.lock().unwrap() = Some(Arc::new(RoutesMemoEntry {
             built_at: std::time::Instant::now(),
             scope_key: provider.routes_memo_key(),
-            auth_generation: pricing::auth_pricing_generation(),
+            auth_generation: crate::auth::pricing_inputs::auth_pricing_generation(),
             catalog_generation: catalog_generation(),
             listable_models: listable_model_names_from_routes(&routes),
             routes,
@@ -298,10 +298,10 @@ fn model_routes_memo_serves_repeats_and_invalidates_on_auth_and_model_changes() 
         // Auth invalidation bumps the pricing generation, which must make the
         // memo stale even within the TTL window (verified behaviorally by the
         // oauth/api state-space test above; here we check the memo mechanism).
-        let generation_before = crate::provider::pricing::auth_pricing_generation();
+        let generation_before = crate::auth::pricing_inputs::auth_pricing_generation();
         crate::auth::AuthStatus::invalidate_cache();
         assert!(
-            crate::provider::pricing::auth_pricing_generation() > generation_before,
+            crate::auth::pricing_inputs::auth_pricing_generation() > generation_before,
             "auth invalidation must advance the pricing generation"
         );
 

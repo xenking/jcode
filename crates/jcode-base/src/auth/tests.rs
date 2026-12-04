@@ -604,7 +604,7 @@ fn openrouter_status_excludes_shared_compatible_transport() {
     crate::env::set_var("JCODE_HOME", temp.path());
 
     crate::env::set_var("OPENAI_API_KEY", "openai-test-key");
-    assert!(!crate::provider::openrouter::has_openrouter_credentials());
+    assert!(!crate::auth::openrouter::has_openrouter_credentials());
     AuthStatus::invalidate_cache();
     assert_eq!(
         AuthStatus::check_fast().openrouter,
@@ -613,14 +613,14 @@ fn openrouter_status_excludes_shared_compatible_transport() {
 
     crate::env::set_var("JCODE_OPENROUTER_API_BASE", "https://example.test/v1");
     crate::env::set_var("JCODE_OPENROUTER_API_KEY_NAME", "OPENAI_API_KEY");
-    assert!(crate::provider::openrouter::has_credentials());
-    assert!(!crate::provider::openrouter::has_openrouter_credentials());
+    assert!(crate::auth::openrouter::has_credentials());
+    assert!(!crate::auth::openrouter::has_openrouter_credentials());
 
     crate::env::remove_var("JCODE_OPENROUTER_API_BASE");
     crate::env::remove_var("JCODE_OPENROUTER_API_KEY_NAME");
     crate::env::remove_var("OPENAI_API_KEY");
     crate::env::set_var("OPENROUTER_API_KEY", "openrouter-test-key");
-    assert!(crate::provider::openrouter::has_openrouter_credentials());
+    assert!(crate::auth::openrouter::has_openrouter_credentials());
     AuthStatus::invalidate_cache();
     assert_eq!(AuthStatus::check_fast().openrouter, AuthState::Available);
 
@@ -1205,13 +1205,10 @@ fn empty_or_borrowed_openrouter_key_is_not_configured() {
         }
         assert_eq!(openrouter_state(), AuthState::NotConfigured, "{case}");
         assert!(
-            !crate::provider::openrouter::has_openrouter_credentials(),
+            !crate::auth::openrouter::has_openrouter_credentials(),
             "{case}"
         );
-        assert!(
-            crate::provider::openrouter::get_api_key().is_none(),
-            "{case}"
-        );
+        assert!(crate::auth::openrouter::get_api_key().is_none(), "{case}");
     }
     std::fs::write(
         sandbox.env_file_path("openrouter.env"),
@@ -1234,11 +1231,11 @@ fn empty_or_borrowed_openrouter_key_is_not_configured() {
         .unwrap();
     crate::env::set_var("OPENROUTER_API_KEY", "test-opencode-go-key");
     assert_eq!(openrouter_state(), AuthState::NotConfigured, "borrowed key");
-    assert!(!crate::provider::openrouter::has_openrouter_credentials());
+    assert!(!crate::auth::openrouter::has_openrouter_credentials());
 
     // A real key of its own still counts.
     crate::env::set_var("OPENROUTER_API_KEY", "sk-or-test-own-key");
     assert_eq!(openrouter_state(), AuthState::Available, "own key");
-    assert!(crate::provider::openrouter::has_openrouter_credentials());
+    assert!(crate::auth::openrouter::has_openrouter_credentials());
     AuthStatus::invalidate_cache();
 }

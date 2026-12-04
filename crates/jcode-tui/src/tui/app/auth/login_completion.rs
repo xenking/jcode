@@ -57,7 +57,7 @@ impl App {
         let auto_selection_baseline = Arc::clone(&self.onboarding_auto_model_selection_baseline);
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
-                let activation = crate::auth::lifecycle::activate_auth_change(
+                let activation = crate::provider::activation::activate_auth_change(
                     &crate::auth::lifecycle::AuthActivationRequest::new(provider_hint, None),
                 );
                 provider.on_auth_changed();
@@ -150,7 +150,7 @@ impl App {
                 crate::bus::Bus::global().publish(crate::bus::BusEvent::AuthCatalogRefreshReady);
             });
         } else {
-            let activation = crate::auth::lifecycle::activate_auth_change(
+            let activation = crate::provider::activation::activate_auth_change(
                 &crate::auth::lifecycle::AuthActivationRequest::new(provider_hint, None),
             );
             provider.on_auth_changed();

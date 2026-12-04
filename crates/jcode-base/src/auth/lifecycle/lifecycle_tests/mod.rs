@@ -1,4 +1,5 @@
 use super::*;
+use crate::provider::activation::activate_auth_change;
 use std::sync::MutexGuard;
 
 mod ranking;
@@ -72,7 +73,7 @@ fn onboarding_default_selection_follows_global_preference() {
         onboarding_default_selection(&["cursor", "gemini"]),
         Some((
             "cursor".to_string(),
-            crate::provider::cursor::DEFAULT_MODEL.to_string()
+            crate::provider_catalog::cursor::DEFAULT_MODEL.to_string()
         ))
     );
 }

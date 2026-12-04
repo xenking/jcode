@@ -74,6 +74,7 @@ FORBIDDEN_MODULE_EDGES = {
 }
 
 FORBIDDEN_PRODUCTION_BASE_EDGES = {
+    ("auth", "provider"),
     ("config", "auth"),
     ("config", "prompt"),
     ("config", "provider"),

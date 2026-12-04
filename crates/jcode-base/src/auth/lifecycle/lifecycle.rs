@@ -1,11 +1,9 @@
 use crate::protocol::{AuthChanged, CatalogNamespace, RuntimeProviderKey};
-use crate::provider::activation::{ProviderActivation, RuntimeProviderId};
 use crate::provider_catalog::{
     globally_preferred_model_rank, newest_frontier_release, normalized_auth_provider_id,
-    normalized_login_provider_id, preferred_model_rank, provider_preferred_model_orders,
-    ranked_flagship_for_provider,
+    preferred_model_rank, provider_preferred_model_orders, ranked_flagship_for_provider,
 };
-use jcode_provider_core::{ActiveProvider, ModelRoute};
+use jcode_provider_core::ModelRoute;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AuthActivationRequest {
@@ -314,10 +312,10 @@ pub fn default_model_for_provider(provider_id: &str) -> Option<&'static str> {
             Some(jcode_provider_core::DEFAULT_CLAUDE_MODEL)
         }
         "openai" | "openai-api" | "codex" => Some(jcode_provider_core::DEFAULT_OPENAI_MODEL),
-        "copilot" => Some(crate::provider::copilot::DEFAULT_MODEL),
-        "gemini" => Some(crate::provider::gemini::DEFAULT_MODEL),
-        "antigravity" => Some(crate::provider::antigravity::DEFAULT_FALLBACK_MODEL),
-        "cursor" => Some(crate::provider::cursor::DEFAULT_MODEL),
+        "copilot" => Some(jcode_provider_copilot::DEFAULT_MODEL),
+        "gemini" => Some(jcode_provider_gemini::DEFAULT_MODEL),
+        "antigravity" => Some(jcode_provider_antigravity::DEFAULT_FALLBACK_MODEL),
+        "cursor" => Some(crate::provider_catalog::cursor::DEFAULT_MODEL),
         _ => None,
     }
 }
@@ -391,26 +389,26 @@ fn route_matches_activation(route: &ModelRoute, activation: &AuthActivationResul
         "claude" => {
             return matches!(
                 api_method,
-                crate::provider::ModelRouteApiMethod::ClaudeOAuth
+                jcode_provider_core::ModelRouteApiMethod::ClaudeOAuth
             );
         }
         "claude-api" => {
             return route.provider.eq_ignore_ascii_case("Anthropic")
                 && matches!(
                     api_method,
-                    crate::provider::ModelRouteApiMethod::AnthropicApiKey
+                    jcode_provider_core::ModelRouteApiMethod::AnthropicApiKey
                 );
         }
         "openai" => {
             return matches!(
                 api_method,
-                crate::provider::ModelRouteApiMethod::OpenAIOAuth
+                jcode_provider_core::ModelRouteApiMethod::OpenAIOAuth
             );
         }
         "openai-api" => {
             return matches!(
                 api_method,
-                crate::provider::ModelRouteApiMethod::OpenAIApiKey
+                jcode_provider_core::ModelRouteApiMethod::OpenAIApiKey
             );
         }
         "gemini" => {
@@ -419,7 +417,7 @@ fn route_matches_activation(route: &ModelRoute, activation: &AuthActivationResul
             // like the other native credential routes above.
             return matches!(
                 api_method,
-                crate::provider::ModelRouteApiMethod::CodeAssistOAuth
+                jcode_provider_core::ModelRouteApiMethod::CodeAssistOAuth
             );
         }
         "antigravity" => {
@@ -429,7 +427,7 @@ fn route_matches_activation(route: &ModelRoute, activation: &AuthActivationResul
             // native credential routes above.
             return matches!(
                 api_method,
-                crate::provider::ModelRouteApiMethod::AntigravityHttps
+                jcode_provider_core::ModelRouteApiMethod::AntigravityHttps
             ) || route.provider.eq_ignore_ascii_case("Antigravity");
         }
         "jcode" => {
@@ -437,17 +435,23 @@ fn route_matches_activation(route: &ModelRoute, activation: &AuthActivationResul
             // identity even though the runtime reuses OpenRouter transport code.
             return matches!(
                 api_method,
-                crate::provider::ModelRouteApiMethod::JcodeSubscription
+                jcode_provider_core::ModelRouteApiMethod::JcodeSubscription
             );
         }
         "grok-build" => {
-            return matches!(api_method, crate::provider::ModelRouteApiMethod::GrokBuild);
+            return matches!(
+                api_method,
+                jcode_provider_core::ModelRouteApiMethod::GrokBuild
+            );
         }
         "azure-openai" => {
             // Azure OpenAI reuses the OpenRouter transport (configured via Azure
             // env), so its routes carry the `openrouter` api_method while keeping
             // the `azure-openai` runtime identity.
-            return matches!(api_method, crate::provider::ModelRouteApiMethod::OpenRouter);
+            return matches!(
+                api_method,
+                jcode_provider_core::ModelRouteApiMethod::OpenRouter
+            );
         }
         _ => {}
     }
@@ -524,9 +528,6 @@ pub fn provider_display_label(provider_id: Option<&str>) -> Option<String> {
         .or_else(|| Some(provider.to_string()))
 }
 
-#[path = "lifecycle_activation.rs"]
-mod activation;
-pub use activation::*;
 pub fn model_switch_request_for_provider_id(
     provider_id: Option<&str>,
     _provider_name: &str,
@@ -547,7 +548,7 @@ pub fn model_switch_request_for_provider_id(
         Some("openai-api") => format!("openai-api:{}", model),
         Some("openrouter") => format!("openrouter:{}", model),
         Some("jcode") => model.to_string(),
-        Some("grok-build") => crate::provider::grok_build_model_spec(model),
+        Some("grok-build") => jcode_provider_core::grok_build_model_spec(model),
         Some("bedrock") => format!("bedrock:{}", model),
         Some("cursor") => format!("cursor:{}", model),
         Some("copilot") => format!("copilot:{}", model),

@@ -441,7 +441,7 @@ async fn exchange_authorization_code(
     verifier: &str,
     redirect_uri: &str,
 ) -> Result<AntigravityTokens> {
-    let client = crate::provider::shared_http_client();
+    let client = jcode_provider_core::shared_http_client();
     let client_id = antigravity_client_id();
     let client_secret = antigravity_client_secret();
     let resp = client
@@ -488,7 +488,7 @@ async fn exchange_authorization_code(
 }
 
 pub async fn fetch_email(access_token: &str) -> Result<String> {
-    let client = crate::provider::shared_http_client();
+    let client = jcode_provider_core::shared_http_client();
     let resp = client
         .get(GOOGLE_USERINFO_URL)
         .header(reqwest::header::USER_AGENT, GOOGLE_OAUTH_USER_AGENT)
@@ -582,7 +582,7 @@ async fn fetch_project_id_from_endpoints(
     access_token: &str,
     candidate_endpoints: &[String],
 ) -> Result<String> {
-    let client = crate::provider::shared_http_client();
+    let client = jcode_provider_core::shared_http_client();
     let headers = antigravity_headers(access_token)?;
     let body = project_lookup_request(metadata_platform());
     let mut errors = Vec::new();

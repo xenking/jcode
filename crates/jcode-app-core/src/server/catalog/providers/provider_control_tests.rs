@@ -863,7 +863,7 @@ fn cerebras_auth_hint_applies_openai_compatible_runtime_profile() {
         crate::auth::lifecycle::AuthActivationRequest::new(Some("Cerebras".to_string()), None);
     assert_eq!(request.provider_id().as_deref(), Some("cerebras"));
 
-    let activation = crate::auth::lifecycle::activate_auth_change(&request);
+    let activation = crate::provider::activation::activate_auth_change(&request);
     let default_model = activation.activated_model.as_deref();
     assert_eq!(default_model, Some("gpt-oss-120b"));
     assert_eq!(

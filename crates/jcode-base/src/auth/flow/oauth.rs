@@ -591,10 +591,7 @@ async fn fetch_claude_profile_at_url(
     let resp = client
         .get(profile_url)
         .header("Accept", "application/json")
-        .header(
-            "User-Agent",
-            crate::provider::anthropic::CLAUDE_CLI_USER_AGENT,
-        )
+        .header("User-Agent", crate::auth::anthropic::CLAUDE_CLI_USER_AGENT)
         .header("anthropic-beta", "oauth-2025-04-20")
         .bearer_auth(access_token)
         .send()

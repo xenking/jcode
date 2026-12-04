@@ -28,15 +28,14 @@ use crate::live_provider_probes::{
     run_live_native_provider_tool_smoke, run_live_openai_compatible_smoke,
     run_live_openai_compatible_stream_smoke, run_live_openai_compatible_tool_smoke,
 };
-use jcode_base::auth::lifecycle::{
-    AuthActivationRequest, activate_auth_change, validate_catalog_invariants,
-};
+use jcode_base::auth::lifecycle::{AuthActivationRequest, validate_catalog_invariants};
 use jcode_base::live_tests::{
     self, LiveVerificationAuth, LiveVerificationEvent, LiveVerificationResult,
     LiveVerificationStage, LiveVerificationStageStatus, checkpoints,
 };
 use jcode_base::protocol::{AuthChanged, CatalogNamespace, RuntimeProviderKey};
 use jcode_base::provider::ModelRoute;
+use jcode_base::provider::activation::activate_auth_change;
 use jcode_base::provider_catalog::OpenAiCompatibleProfile;
 
 /// How much of the strict pipeline to exercise.

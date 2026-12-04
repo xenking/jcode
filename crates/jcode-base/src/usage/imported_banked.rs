@@ -164,7 +164,7 @@ pub(super) async fn import_for_account(token: &str, key: &str, account_label: Op
     if !super::disk_cache::begin_import_probe(key, token) {
         return;
     }
-    let response = crate::provider::anthropic::apply_claude_account_headers(
+    let response = crate::auth::anthropic::apply_claude_account_headers(
         client.get(crate::auth::oauth::claude::PROFILE_URL),
         token,
     )

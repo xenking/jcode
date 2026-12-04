@@ -60,7 +60,7 @@ impl AuthStatus {
             }
             crate::provider_catalog::LoginProviderTarget::Bedrock => {
                 if self.state_for_provider(provider) == AuthState::Available {
-                    if crate::provider::bedrock::BedrockProvider::configured_bearer_token()
+                    if jcode_provider_bedrock::BedrockProvider::configured_bearer_token()
                         .is_some()
                     {
                         "Bedrock API key (`AWS_BEARER_TOKEN_BEDROCK`)".to_string()
