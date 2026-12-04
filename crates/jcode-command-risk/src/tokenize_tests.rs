@@ -168,14 +168,11 @@ fn tokenizing_is_total_and_never_panics() {
 }
 
 #[test]
-fn parentheses_split_subshell_and_command_substitution_bodies() {
+fn parentheses_split_subshells_but_keep_substitutions_in_their_word() {
     let segments = split_segments("x=$(rm -rf ~); (echo ok)");
     let texts: Vec<Vec<_>> = segments
         .into_iter()
         .map(|segment| segment.into_iter().map(|token| token.text).collect())
         .collect();
-    assert_eq!(
-        texts,
-        vec![vec!["x=$"], vec!["rm", "-rf", "~"], vec!["echo", "ok"]]
-    );
+    assert_eq!(texts, vec![vec!["x=$(rm -rf ~)"], vec!["echo", "ok"]]);
 }

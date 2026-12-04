@@ -20,6 +20,9 @@ pub(super) fn destructive_command_refusal(
     #[cfg(not(windows))]
     {
         risk_ctx.scratch_dir = super::tool_scratch_dir();
+        if let Some(scratch) = &risk_ctx.scratch_dir {
+            risk_ctx.temp_dir = Some(scratch.clone());
+        }
     }
     let assessment = jcode_command_risk::assess(command, &risk_ctx);
     if assessment.runs_immediately() {
