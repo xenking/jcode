@@ -176,7 +176,7 @@ pub fn record_estimated_spend(
     model: &str,
     input_tokens: u64,
 ) {
-    let key = crate::provider_catalog::spend_ledger_key(source_key);
+    let key = crate::auth::spend_ledger_key(source_key);
     let Some(account) = routed_account
         .and_then(AccountId::parse)
         .or_else(|| account_id_for_source_key(&key))

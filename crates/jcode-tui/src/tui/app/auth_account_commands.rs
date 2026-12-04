@@ -742,7 +742,7 @@ fn execute_account_add_local(app: &mut App, provider_id: &str, label: Option<&st
         other => {
             let labelled = label.map(str::trim).filter(|label| !label.is_empty());
             if let Some(label) = labelled
-                && crate::provider_catalog::api_key_provider_takes_labels(other)
+                && crate::auth::api_key_provider_takes_labels(other)
             {
                 // The key is pasted in a terminal so it never enters the chat
                 // transcript.
@@ -765,14 +765,14 @@ fn execute_account_add_local(app: &mut App, provider_id: &str, label: Option<&st
 /// `/account <provider> switch <label>` for API-key providers. `default`
 /// returns to the unlabelled key.
 fn switch_api_key_account_local(app: &mut App, provider_id: &str, label: &str) {
-    if !crate::provider_catalog::api_key_provider_takes_labels(provider_id) {
+    if !crate::auth::api_key_provider_takes_labels(provider_id) {
         app.push_display_message(DisplayMessage::error(format!(
             "Provider {provider_id} does not support account switching."
         )));
         return;
     }
     let wanted = (!label.eq_ignore_ascii_case("default")).then_some(label);
-    match crate::provider_catalog::set_active_api_key_account(provider_id, wanted) {
+    match crate::auth::set_active_api_key_account(provider_id, wanted) {
         Ok(account) => app.push_display_message(DisplayMessage::system(format!(
             "Requests to {provider_id} now use {account}."
         ))),
@@ -782,13 +782,13 @@ fn switch_api_key_account_local(app: &mut App, provider_id: &str, label: &str) {
 
 /// `/account <provider> remove <label>` for stored labelled API keys.
 fn remove_api_key_account_local(app: &mut App, provider_id: &str, label: &str) {
-    if !crate::provider_catalog::api_key_provider_takes_labels(provider_id) {
+    if !crate::auth::api_key_provider_takes_labels(provider_id) {
         app.push_display_message(DisplayMessage::error(format!(
             "Provider {provider_id} does not support account removal."
         )));
         return;
     }
-    match crate::provider_catalog::remove_labelled_api_key(provider_id, label) {
+    match crate::auth::remove_labelled_api_key(provider_id, label) {
         Ok(true) => app.push_display_message(DisplayMessage::system(format!(
             "Removed {provider_id}:{label}."
         ))),

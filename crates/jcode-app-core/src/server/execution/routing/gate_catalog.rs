@@ -55,7 +55,7 @@ fn accounts(
         "openai-api" => "openai",
         key => key,
     };
-    if crate::provider_catalog::api_key_provider_takes_labels(provider) {
+    if crate::auth::api_key_provider_takes_labels(provider) {
         return saved
             .iter()
             .filter(|account| account.api_key)

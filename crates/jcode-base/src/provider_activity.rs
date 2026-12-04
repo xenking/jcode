@@ -179,7 +179,7 @@ pub fn record_use(source_key: &str) {
 pub fn spend_snapshot_for_account(
     account: &jcode_routing_policy::AccountId,
 ) -> Option<ProviderSpend> {
-    spend_snapshot(&crate::provider_catalog::ledger_key_for_account(account))
+    spend_snapshot(&crate::auth::ledger_key_for_account(account))
 }
 
 /// Accumulate locally computed API-key spend (in USD) for a credential.
@@ -261,7 +261,7 @@ pub fn display_name_for_source_key(source_key: &str) -> String {
             .unwrap_or_else(|| profile_id.to_string());
         return format!("{} (API key)", name);
     }
-    if let Some(name) = crate::provider_catalog::labelled_account_display_name(source_key) {
+    if let Some(name) = crate::auth::labelled_account_display_name(source_key) {
         return name;
     }
     if let Some(label) = source_key.strip_prefix("claude:oauth:") {

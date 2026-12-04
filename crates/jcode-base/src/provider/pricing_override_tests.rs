@@ -5,10 +5,7 @@ const MTOK: u64 = 1_000_000;
 
 /// What the TUI does for each billed call: bill the account of the active key.
 fn record_for_active_key(source_key: &str, usd: f64) {
-    crate::provider_activity::record_spend(
-        &crate::provider_catalog::spend_ledger_key(source_key),
-        usd,
-    );
+    crate::provider_activity::record_spend(&crate::auth::spend_ledger_key(source_key), usd);
 }
 
 fn write_config(toml: &str) {
@@ -86,8 +83,8 @@ fn cost_override_changes_the_priced_estimate_and_the_recorded_spend() {
     assert!((first - 7.5).abs() < 1e-9, "{first}");
 
     // Spend is recorded under the exact account id of the active labelled key.
-    crate::provider_catalog::save_labelled_api_key("opencode-go", "second", "sk-second").unwrap();
-    crate::provider_catalog::set_active_api_key_account("opencode-go", Some("second")).unwrap();
+    crate::auth::save_labelled_api_key("opencode-go", "second", "sk-second").unwrap();
+    crate::auth::set_active_api_key_account("opencode-go", Some("second")).unwrap();
     record_for_active_key(source, first);
     let account = jcode_routing_policy::AccountId::parse("opencode-go:second").unwrap();
     let recorded = crate::provider_activity::spend_snapshot_for_account(&account)
@@ -112,9 +109,9 @@ fn cost_override_changes_the_priced_estimate_and_the_recorded_spend() {
     assert!((recorded.all_time_usd - 22.5).abs() < 1e-9, "{recorded:?}");
 
     // Back on the unlabelled key, spend lands under the original source key.
-    crate::provider_catalog::set_active_api_key_account("opencode-go", None).unwrap_or_else(|_| {
+    crate::auth::set_active_api_key_account("opencode-go", None).unwrap_or_else(|_| {
         // No unlabelled key exists in this sandbox: drop the label instead.
-        crate::provider_catalog::remove_labelled_api_key("opencode-go", "second").unwrap();
+        crate::auth::remove_labelled_api_key("opencode-go", "second").unwrap();
         jcode_routing_policy::AccountId::parse("opencode-go").unwrap()
     });
     record_for_active_key(source, 1.0);

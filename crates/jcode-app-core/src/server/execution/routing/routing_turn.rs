@@ -68,12 +68,13 @@ pub(super) fn current_account(agent: &Agent) -> Option<AccountId> {
         .and_then(|account| AccountId::parse(&account));
     // A persisted route can describe a previous model or just the transport
     // slot. Prefer the live profile and its serving credential when known.
-    if let Some(key) = runtime_key.as_deref().filter(|key| {
-        *key != "openrouter" && crate::provider_catalog::api_key_provider_takes_labels(key)
-    }) {
+    if let Some(key) = runtime_key
+        .as_deref()
+        .filter(|key| *key != "openrouter" && crate::auth::api_key_provider_takes_labels(key))
+    {
         return serving_key
             .filter(|account| account.provider() == key)
-            .or_else(|| crate::provider_catalog::active_api_key_account(key))
+            .or_else(|| crate::auth::active_api_key_account(key))
             .or_else(|| AccountId::parse(key));
     }
     if serving_key.is_some() {
@@ -93,15 +94,12 @@ pub(super) fn current_account(agent: &Agent) -> Option<AccountId> {
             let key = if key == "openrouter" {
                 profile
                     .as_deref()
-                    .filter(|profile| {
-                        crate::provider_catalog::api_key_provider_takes_labels(profile)
-                    })
+                    .filter(|profile| crate::auth::api_key_provider_takes_labels(profile))
                     .unwrap_or(key)
             } else {
                 key
             };
-            return crate::provider_catalog::active_api_key_account(key)
-                .or_else(|| AccountId::parse(key));
+            return crate::auth::active_api_key_account(key).or_else(|| AccountId::parse(key));
         }
         None => {}
     }
@@ -179,7 +177,7 @@ fn bind(
         }
         ("openai", None) => super::provider_control::bind_api_key_route(agent, "openai", event_tx),
         (provider, label) => {
-            if !crate::provider_catalog::api_key_provider_takes_labels(provider) {
+            if !crate::auth::api_key_provider_takes_labels(provider) {
                 anyhow::bail!(
                     "{provider} does not take account labels, cannot move onto {account}"
                 );
@@ -409,7 +407,7 @@ fn apply_gate_switch(
     agent.set_setting_cause(format!("routing: {}", outcome.reason));
     let switched = (|| {
         agent.set_route_selection(selection)?;
-        if crate::provider_catalog::api_key_provider_takes_labels(outcome.account.provider()) {
+        if crate::auth::api_key_provider_takes_labels(outcome.account.provider()) {
             agent
                 .provider_handle()
                 .set_api_key_account(outcome.account.label())?;

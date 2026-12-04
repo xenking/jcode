@@ -293,7 +293,7 @@ pub fn remote_current_openai_compatible_route_for_model(
     let profile_id =
         crate::provider_catalog::openai_compatible_profile_id_for_display_name(provider_name)?;
     let profile = crate::provider_catalog::openai_compatible_profile_by_id(profile_id)?;
-    if !crate::provider_catalog::openai_compatible_profile_is_configured(profile) {
+    if !crate::auth::openai_compatible_profile_is_configured(profile) {
         return None;
     }
     let resolved = crate::provider_catalog::resolve_openai_compatible_profile(profile);
@@ -331,7 +331,7 @@ pub fn remote_openai_compatible_route_for_model(model: &str) -> Option<ModelRout
         .iter()
         .copied()
     {
-        if !crate::provider_catalog::openai_compatible_profile_is_configured(profile) {
+        if !crate::auth::openai_compatible_profile_is_configured(profile) {
             continue;
         }
         let resolved = crate::provider_catalog::resolve_openai_compatible_profile(profile);

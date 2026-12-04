@@ -403,7 +403,7 @@ mod tests {
     fn is_native_routed_compat_profile(
         profile: &jcode_base::provider_catalog::OpenAiCompatibleProfile,
     ) -> bool {
-        jcode_base::auth::lifecycle::normalized_auth_provider_id(Some(profile.id))
+        jcode_base::provider_catalog::normalized_auth_provider_id(Some(profile.id))
             .is_some_and(|canonical| canonical != profile.id)
     }
 
@@ -1799,7 +1799,7 @@ mod tests {
             "fresh sandbox should not inherit credentials from the developer machine"
         );
         assert!(
-            !jcode_base::provider_catalog::openai_compatible_profile_is_configured(spec.profile),
+            !jcode_base::auth::openai_compatible_profile_is_configured(spec.profile),
             "fresh sandbox should report the provider as unconfigured before setup"
         );
         jcode_base::auth::AuthStatus::invalidate_cache();

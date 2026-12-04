@@ -330,7 +330,7 @@ impl App {
         // The routing spend ledger gets the same call with its model and tokens.
         std::thread::spawn(move || {
             // Spend bills the account whose key served the call.
-            let source_key = crate::provider_catalog::spend_ledger_key(&source_key);
+            let source_key = crate::auth::spend_ledger_key(&source_key);
             crate::routing_meters::record_priced_spend(&source_key, &model, cost, tokens);
         });
     }

@@ -1,5 +1,12 @@
 use super::*;
 use crate::auth::test_sandbox::AuthTestSandbox;
+use crate::auth::{
+    load_openai_compatible_profile_api_key, load_runtime_api_key,
+    openai_compatible_profile_is_configured,
+};
+use crate::provider_catalog::{
+    HUGGING_FACE_PROFILE, OPENCODE_GO_PROFILE, resolve_openai_compatible_profile,
+};
 
 fn config(toml: &str) -> Config {
     toml::from_str(toml).expect("fixture config parses")

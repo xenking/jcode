@@ -25,7 +25,7 @@ pub async fn run_provider_doctor_command(
     // Claude and Antigravity keep bespoke drivers (unusual credential/catalog
     // stories); everything else flows through the generic native driver.
     if native_doctor_supports_provider(provider) {
-        let normalized = crate::auth::lifecycle::normalized_auth_provider_id(Some(provider));
+        let normalized = crate::provider_catalog::normalized_auth_provider_id(Some(provider));
         let report = match normalized {
             Some("claude") => run_claude_native_e2e(provider, model, tier).await?,
             Some("antigravity") => run_antigravity_native_e2e(provider, model, tier).await?,

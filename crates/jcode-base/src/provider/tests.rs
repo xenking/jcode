@@ -586,11 +586,9 @@ fn openai_compatible_api_key_setup_makes_configured_model_route_available() {
     with_clean_provider_test_env(|| {
         save_test_openai_compatible_login_config("glm-test-login-flow");
 
-        assert!(
-            crate::provider_catalog::openai_compatible_profile_is_configured(
-                crate::provider_catalog::OPENAI_COMPAT_PROFILE,
-            )
-        );
+        assert!(crate::auth::openai_compatible_profile_is_configured(
+            crate::provider_catalog::OPENAI_COMPAT_PROFILE,
+        ));
 
         let provider = MultiProvider::new();
         assert_openai_compatible_route_available(&provider, "glm-test-login-flow");
@@ -626,11 +624,9 @@ fn openai_compatible_api_key_setup_survives_process_restart_without_relogin() {
             resolved.default_model.as_deref(),
             Some("restart-visible-model")
         );
-        assert!(
-            crate::provider_catalog::openai_compatible_profile_is_configured(
-                crate::provider_catalog::OPENAI_COMPAT_PROFILE,
-            )
-        );
+        assert!(crate::auth::openai_compatible_profile_is_configured(
+            crate::provider_catalog::OPENAI_COMPAT_PROFILE,
+        ));
 
         let provider = MultiProvider::new();
         assert_openai_compatible_route_available(&provider, "restart-visible-model");

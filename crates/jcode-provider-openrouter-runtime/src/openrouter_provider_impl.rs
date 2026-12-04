@@ -910,7 +910,7 @@ impl Provider for OpenRouterProvider {
             .profile_id
             .as_deref()
             .context("This provider does not support labelled API keys")?;
-        let binding = jcode_base::provider_catalog::validate_api_key_binding(provider, label)?;
+        let binding = jcode_base::auth::validate_api_key_binding(provider, label)?;
         *self
             .key_binding
             .lock()
@@ -920,7 +920,7 @@ impl Provider for OpenRouterProvider {
 
     fn serving_api_key_account(&self) -> Option<String> {
         let provider = self.profile_id.as_deref()?;
-        jcode_base::provider_catalog::bound_api_key_account(provider, &self.key_binding_snapshot())
+        jcode_base::auth::bound_api_key_account(provider, &self.key_binding_snapshot())
             .map(|account| account.to_string())
     }
 }

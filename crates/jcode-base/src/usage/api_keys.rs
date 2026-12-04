@@ -187,7 +187,7 @@ pub(super) fn enqueue_api_key_usage_tasks(
             crate::auth::muse::has_cached_auth()
         } else {
             configured_key(profile.api_key_env, profile.env_file).is_some()
-                || crate::provider_catalog::api_key_provider_has_labelled_accounts(profile.id)
+                || crate::auth::api_key_provider_has_labelled_accounts(profile.id)
         };
         if !configured {
             continue;
@@ -195,7 +195,7 @@ pub(super) fn enqueue_api_key_usage_tasks(
 
         let source_key = format!("openai-compatible:{}", profile.id);
         // Every labelled key is its own report with its own windows or balance.
-        let labelled: Vec<_> = crate::provider_catalog::api_key_accounts(profile.id)
+        let labelled: Vec<_> = crate::auth::api_key_accounts(profile.id)
             .into_iter()
             .filter(|account| account.label.is_some())
             .collect();
@@ -348,12 +348,11 @@ async fn fetch_labelled_profile_report(
 ) -> ProviderUsage {
     let label = account.label().unwrap_or_default().to_string();
     let lookup = account.clone();
-    let credential = tokio::task::spawn_blocking(move || {
-        crate::provider_catalog::api_key_credential_for_account(&lookup)
-    })
-    .await
-    .map_err(anyhow::Error::from)
-    .and_then(|result| result);
+    let credential =
+        tokio::task::spawn_blocking(move || crate::auth::api_key_credential_for_account(&lookup))
+            .await
+            .map_err(anyhow::Error::from)
+            .and_then(|result| result);
     match credential {
         Ok(Some(credential)) => {
             fetch_compatible_profile_report_for(profile, Some(credential)).await
@@ -367,10 +366,7 @@ async fn fetch_labelled_profile_report(
                 }),
                 ..Default::default()
             };
-            attach_activity(
-                &mut report,
-                &crate::provider_catalog::ledger_key_for_account(&account),
-            );
+            attach_activity(&mut report, &crate::auth::ledger_key_for_account(&account));
             report
         }
     }
@@ -378,7 +374,7 @@ async fn fetch_labelled_profile_report(
 
 async fn fetch_compatible_profile_report_for(
     profile: crate::provider_catalog::OpenAiCompatibleProfile,
-    credential: Option<crate::provider_catalog::ApiKeyCredential>,
+    credential: Option<crate::auth::ApiKeyCredential>,
 ) -> ProviderUsage {
     // A labelled key replaces the unlabelled one for every fetch below.
     let labelled_key = credential
@@ -408,7 +404,7 @@ async fn fetch_compatible_profile_report_for(
         }
     };
     let source_key = match labelled_key {
-        Some(credential) => crate::provider_catalog::ledger_key_for_account(&credential.account_id),
+        Some(credential) => crate::auth::ledger_key_for_account(&credential.account_id),
         None => format!("openai-compatible:{}", profile.id),
     };
     let mut extra_info = Vec::new();
@@ -539,13 +535,13 @@ async fn fetch_compatible_profile_report_for(
     // With several keys, say which account each report is and which one serves.
     let account_id = match labelled_key {
         Some(credential) => Some(credential.account_id.clone()),
-        None if crate::provider_catalog::api_key_provider_has_labelled_accounts(profile.id) => {
+        None if crate::auth::api_key_provider_has_labelled_accounts(profile.id) => {
             jcode_routing_policy::AccountId::parse(profile.id)
         }
         None => None,
     };
     if let Some(account_id) = account_id {
-        let active = crate::provider_catalog::active_api_key_account(profile.id)
+        let active = crate::auth::active_api_key_account(profile.id)
             .is_some_and(|active| active == account_id);
         extra_info.insert(
             0,
@@ -1184,11 +1180,9 @@ mod tests {
                 "key-default",
             )
             .unwrap();
-        crate::provider_catalog::save_labelled_api_key("opencode-go", "second", "key-second")
-            .unwrap();
-        crate::provider_catalog::save_labelled_api_key("opencode-go", "third", "key-third")
-            .unwrap();
-        crate::provider_catalog::set_active_api_key_account("opencode-go", Some("second")).unwrap();
+        crate::auth::save_labelled_api_key("opencode-go", "second", "key-second").unwrap();
+        crate::auth::save_labelled_api_key("opencode-go", "third", "key-third").unwrap();
+        crate::auth::set_active_api_key_account("opencode-go", Some("second")).unwrap();
 
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1284,10 +1278,8 @@ mod tests {
                 "key-default",
             )
             .unwrap();
-        crate::provider_catalog::save_labelled_api_key("opencode-go", "second", "key-second")
-            .unwrap();
-        crate::provider_catalog::save_labelled_api_key("opencode-go", "third", "key-third")
-            .unwrap();
+        crate::auth::save_labelled_api_key("opencode-go", "second", "key-second").unwrap();
+        crate::auth::save_labelled_api_key("opencode-go", "third", "key-third").unwrap();
 
         let mut reports = runtime.block_on(async {
             let mut tasks = tokio::task::JoinSet::new();

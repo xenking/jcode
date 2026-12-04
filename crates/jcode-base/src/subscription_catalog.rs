@@ -163,7 +163,7 @@ pub fn curated_models() -> &'static [CuratedModel] {
 /// Default subscription model, if the base serves any.
 pub fn default_model() -> Option<&'static CuratedModel> {
     let ids: Vec<&str> = CURATED_MODELS.iter().map(|model| model.id).collect();
-    crate::auth::lifecycle::ranked_flagship_for_provider("claude", &ids)
+    crate::provider_catalog::ranked_flagship_for_provider("claude", &ids)
         .and_then(|best| CURATED_MODELS.iter().find(|model| model.id == best))
         .or_else(|| CURATED_MODELS.iter().find(|model| model.default_enabled))
         .or_else(|| CURATED_MODELS.first())

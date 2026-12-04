@@ -414,7 +414,7 @@ impl App {
             // Every labelled API key is its own row, so several keys for one
             // provider can be told apart and switched between.
             if let LoginProviderTarget::OpenAiCompatible(profile) = provider.target {
-                for account in crate::provider_catalog::api_key_accounts(profile.id)
+                for account in crate::auth::api_key_accounts(profile.id)
                     .into_iter()
                     .filter(|account| account.label.is_some())
                 {
@@ -427,7 +427,7 @@ impl App {
                             "{} · {} · /usage shows its limits",
                             account.id,
                             match account.source {
-                                crate::provider_catalog::ApiKeySource::KeyCommand => "key_command",
+                                crate::auth::ApiKeySource::KeyCommand => "key_command",
                                 _ => "stored key",
                             }
                         ),

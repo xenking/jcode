@@ -77,6 +77,8 @@ FORBIDDEN_PRODUCTION_BASE_EDGES = {
     ("config", "auth"),
     ("config", "prompt"),
     ("config", "provider"),
+    ("provider_catalog", "auth"),
+    ("subscription_catalog", "auth"),
 }
 
 

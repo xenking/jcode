@@ -17,7 +17,7 @@ use jcode_session_types::routing::{
     RoutingWindowView,
 };
 
-use crate::provider_catalog::{ApiKeyAccount, ApiKeySource};
+use crate::auth::{ApiKeyAccount, ApiKeySource};
 
 /// Credential metadata of one API-key provider.
 pub struct ProviderKeys {
@@ -266,9 +266,9 @@ pub(crate) fn provider_keys() -> Vec<ProviderKeys> {
     builtin
         .chain(named)
         .filter(|provider| seen.insert(provider.clone()))
-        .filter(|provider| crate::provider_catalog::api_key_provider_takes_labels(provider))
+        .filter(|provider| crate::auth::api_key_provider_takes_labels(provider))
         .map(|provider| ProviderKeys {
-            accounts: crate::provider_catalog::api_key_accounts(&provider),
+            accounts: crate::auth::api_key_accounts(&provider),
             provider,
         })
         .collect()

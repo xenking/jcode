@@ -477,7 +477,7 @@ pub async fn required_proxy_unavailable(account: &AccountId) -> Option<RequiredP
 /// The transport of the API key that serves `provider` requests right now:
 /// the active labelled key, else the unlabelled one.
 pub async fn transport_for_active_key(provider: &str) -> Result<Transport> {
-    let account = crate::provider_catalog::active_api_key_account(provider);
+    let account = crate::auth::active_api_key_account(provider);
     let label = account.as_ref().and_then(AccountId::label);
     transport(provider, label).await
 }

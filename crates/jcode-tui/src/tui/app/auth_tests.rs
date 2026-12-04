@@ -90,11 +90,9 @@ fn tui_openai_compatible_key_save_persists_key_for_current_session() -> anyhow::
         )
         .map(|_| resolved)?;
 
-        assert!(
-            crate::provider_catalog::openai_compatible_profile_is_configured(
-                crate::provider_catalog::OPENAI_COMPAT_PROFILE,
-            )
-        );
+        assert!(crate::auth::openai_compatible_profile_is_configured(
+            crate::provider_catalog::OPENAI_COMPAT_PROFILE,
+        ));
         assert_eq!(
             crate::provider_catalog::load_api_key_from_env_or_config(
                 &resolved.api_key_env,
@@ -206,11 +204,9 @@ fn tui_openai_compatible_local_key_save_allows_empty_key() -> anyhow::Result<()>
     with_temp_jcode_home(|| {
         let resolved = save_tui_openai_compatible_key(crate::provider_catalog::OLLAMA_PROFILE, "")?;
         assert_eq!(resolved.api_base, "http://localhost:11434/v1");
-        assert!(
-            crate::provider_catalog::openai_compatible_profile_is_configured(
-                crate::provider_catalog::OLLAMA_PROFILE
-            )
-        );
+        assert!(crate::auth::openai_compatible_profile_is_configured(
+            crate::provider_catalog::OLLAMA_PROFILE
+        ));
         assert!(
             crate::provider_catalog::load_api_key_from_env_or_config(
                 &resolved.api_key_env,

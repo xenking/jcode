@@ -10,24 +10,6 @@ pub const OPENAI_COMPAT_LOCAL_ENABLED_ENV: &str = "JCODE_OPENAI_COMPAT_LOCAL_ENA
 pub const MINIMAX_CHINA_API_BASE: &str = "https://api.minimaxi.com/v1";
 pub const MINIMAX_CHINA_SETUP_URL: &str = "https://platform.minimaxi.com/docs/llms.txt";
 
-mod api_key_accounts;
-pub use api_key_accounts::{
-    ApiKeyAccount, ApiKeyCredential, ApiKeySource, active_api_key_account,
-    active_api_key_credential, active_named_provider_credential, api_key_accounts,
-    api_key_credential_for_account, api_key_profile_id_for_env,
-    api_key_provider_has_labelled_accounts, api_key_provider_headers,
-    api_key_provider_takes_labels, bound_api_key_account, bound_api_key_credential,
-    bound_named_provider_credential, clear_key_command_cache, labelled_account_display_name,
-    ledger_key_for_account, remove_labelled_api_key, save_labelled_api_key,
-    set_active_api_key_account, spend_ledger_key, validate_api_key_binding,
-};
-
-mod profile_credentials;
-pub use profile_credentials::{
-    load_openai_compatible_profile_api_key, load_runtime_api_key,
-    openai_compatible_profile_is_configured,
-};
-
 pub fn api_base_uses_localhost(raw: &str) -> bool {
     let Ok(parsed) = url::Url::parse(raw) else {
         return false;
@@ -77,7 +59,7 @@ pub fn resolve_openai_compatible_profile_with_api_key_hint(
 /// disk and ranks it, which costs milliseconds per profile. Credential checks
 /// (auth status, which runs on the TUI's first frame across every profile)
 /// never look at the model, so they use this cheaper path.
-fn resolve_openai_compatible_profile_endpoint(
+pub(crate) fn resolve_openai_compatible_profile_endpoint(
     profile: OpenAiCompatibleProfile,
     api_key_hint: Option<&str>,
 ) -> ResolvedOpenAiCompatibleProfile {
@@ -224,6 +206,46 @@ fn newest_released_model_for_resolved_openai_compatible_profile(
 
 mod model_ranking;
 pub use model_ranking::is_listable_model_name;
+pub(crate) use model_ranking::{
+    globally_preferred_model_rank, newest_frontier_release, preferred_model_rank,
+    provider_preferred_model_orders, ranked_flagship_for_provider,
+};
+
+pub fn normalized_auth_provider_id(provider_hint: Option<&str>) -> Option<&'static str> {
+    let provider = provider_hint?.trim();
+    if provider.eq_ignore_ascii_case("azure")
+        || provider.eq_ignore_ascii_case("azure-openai")
+        || provider.eq_ignore_ascii_case("azure openai")
+    {
+        Some("azure-openai")
+    } else if let Some(profile) = resolve_openai_compatible_profile_selection(provider) {
+        Some(profile.id)
+    } else if let Some(descriptor) = resolve_login_provider(provider) {
+        normalized_login_provider_id(descriptor.id)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn normalized_login_provider_id(provider_id: &str) -> Option<&'static str> {
+    match provider_id.trim().to_ascii_lowercase().as_str() {
+        "claude" | "anthropic" => Some("claude"),
+        "anthropic-api" | "claude-api" | "anthropic-key" | "claude-key" => Some("claude-api"),
+        "openai" => Some("openai"),
+        "openai-api" | "openai-key" | "openai-apikey" | "openai-platform" | "platform-openai" => {
+            Some("openai-api")
+        }
+        "openrouter" => Some("openrouter"),
+        "jcode" | "subscription" | "jcode-subscription" => Some("jcode"),
+        "grok-build" => Some("grok-build"),
+        "bedrock" | "aws-bedrock" | "aws_bedrock" => Some("bedrock"),
+        "cursor" => Some("cursor"),
+        "copilot" => Some("copilot"),
+        "gemini" => Some("gemini"),
+        "antigravity" => Some("antigravity"),
+        _ => None,
+    }
+}
 #[cfg(test)]
 use model_ranking::openai_compatible_model_quality_tier;
 use model_ranking::rank_newest_released_model;
@@ -1144,7 +1166,7 @@ pub fn openrouter_like_api_key_sources() -> Vec<(String, String)> {
     dedup_sources(sources)
 }
 
-fn parse_bool_like(value: &str) -> bool {
+pub(crate) fn parse_bool_like(value: &str) -> bool {
     matches!(
         value.trim().to_ascii_lowercase().as_str(),
         "1" | "true" | "yes" | "on"
@@ -1174,25 +1196,6 @@ pub fn active_named_provider_profile_credential_source() -> Option<(String, Stri
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| "openrouter.env".to_string());
     Some((key_env, env_file))
-}
-
-/// Whether the active named provider profile has credentials available.
-///
-/// Returns `None` when no named profile is active (so callers fall back to the
-/// built-in profile checks), `Some(true)` when the profile is no-auth or has a
-/// key, and `Some(false)` when a key is required but missing.
-fn active_named_provider_profile_is_configured() -> Option<bool> {
-    let (key_env, env_file) = active_named_provider_profile_credential_source()?;
-
-    // A no-auth profile (localhost or explicit allow-no-auth) is configured.
-    if std::env::var("JCODE_OPENROUTER_ALLOW_NO_AUTH")
-        .map(|v| parse_bool_like(&v))
-        .unwrap_or(false)
-    {
-        return Some(true);
-    }
-
-    Some(load_api_key_from_env_or_config(&key_env, &env_file).is_some())
 }
 
 pub fn configured_api_key_source(

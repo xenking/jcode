@@ -712,7 +712,7 @@ fn activity_source_has_dedicated_report(source_key: &str) -> bool {
             // own name while it exists.
             if let Some(account) = jcode_routing_policy::AccountId::parse(source_key)
                 && account.label().is_some()
-                && crate::provider_catalog::api_key_accounts(account.provider())
+                && crate::auth::api_key_accounts(account.provider())
                     .iter()
                     .any(|candidate| candidate.id == account)
             {

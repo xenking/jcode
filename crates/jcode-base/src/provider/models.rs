@@ -616,7 +616,7 @@ pub(super) fn is_agent_model_for_failover(model: &str, provider: &str) -> bool {
     {
         return false;
     }
-    if crate::auth::lifecycle::ranked_flagship_for_provider(provider, &[model]).is_some() {
+    if crate::provider_catalog::ranked_flagship_for_provider(provider, &[model]).is_some() {
         return true;
     }
     if let Some(profile) = crate::provider_catalog::openai_compatible_profile_by_id(provider)
