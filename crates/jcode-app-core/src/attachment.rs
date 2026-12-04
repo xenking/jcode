@@ -22,7 +22,7 @@ pub(crate) struct PreparedAttachments {
 
 impl PreparedAttachments {
     pub fn apply_to(&self, content: &mut String) {
-        let mut replacements = Vec::new();
+        let mut replacements: Vec<(usize, usize, &str)> = Vec::new();
         let mut unplaced = Vec::new();
         for (anchor, block) in &self.positioned {
             let marker = paste_marker(*anchor);
