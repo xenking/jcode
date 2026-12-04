@@ -7,8 +7,16 @@ use std::time::Duration;
 use tokio::process::Command;
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
-#[tokio::test]
-async fn harness_gateway_serves_versioned_frames_on_a_private_daemon() -> anyhow::Result<()> {
+#[test]
+fn harness_gateway_serves_versioned_frames_on_a_private_daemon() -> anyhow::Result<()> {
+    let _test_env = jcode::storage::lock_test_env();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(exercise_gateway())
+}
+
+async fn exercise_gateway() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let home = root.path().join("home");
     let data = root.path().join("data");
