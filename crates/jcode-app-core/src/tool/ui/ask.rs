@@ -237,7 +237,7 @@ impl Tool for AskTool {
         let request = super::interactive::AskRequest {
             requester: ctx.session_id.clone(),
             call: ctx.tool_call_id.clone(),
-            questions: input.questions.unwrap_or_else(Vec::new),
+            questions: input.questions.unwrap_or_default(),
             kind: AskKind::Question,
             chain: None,
             direct: ctx.stdin_request_tx.clone(),

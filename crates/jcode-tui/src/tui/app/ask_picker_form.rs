@@ -110,7 +110,14 @@ impl FormEntry {
         }
         let mut lines = Vec::new();
         context(&self.body, &mut lines);
-        for field in form::fields(&self.body).unwrap_or_else(|_| Vec::new()) {
+        let fields = match form::fields(&self.body) {
+            Ok(fields) => fields,
+            Err(error) => {
+                tracing::warn!(%error, "Could not render inline form fields");
+                Vec::new()
+            }
+        };
+        for field in fields {
             let kind = match field.kind {
                 FieldKind::Text { .. } => "text".into(),
                 FieldKind::Number => "number".into(),

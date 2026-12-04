@@ -339,11 +339,10 @@ impl AskRecord {
     /// native fields project into it, while notes and images stay annotations.
     pub fn values(&self) -> std::collections::BTreeMap<String, serde_json::Value> {
         use serde_json::json;
-        let mut values = self
-            .response
-            .fields
-            .clone()
-            .unwrap_or_else(std::collections::BTreeMap::new);
+        let mut values = std::collections::BTreeMap::new();
+        if let Some(fields) = &self.response.fields {
+            values.clone_from(fields);
+        }
         for (i, answer) in self.response.answers.iter().flatten().enumerate() {
             let Some(question) = self.questions.get(i) else {
                 break;
