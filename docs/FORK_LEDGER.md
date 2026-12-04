@@ -161,11 +161,11 @@
 
 ### CI форка
 
-Обычный push в `master` запускает Quality Guardrails, Linux Build & Test и TypeScript SDK. PR и ручной запуск того же `CI` дополнительно проверяют macOS, Windows, ARM64, PowerShell и установщик. Сборка release-профиля остаётся в полном CI. Отдельный tag/manual `release.yml` не меняется.
+PR запускает Quality Guardrails и Linux Build & Test. Push в `master` не занимает раннеры форка. Ручной `CI` дополнительно проверяет macOS, Windows, ARM64, PowerShell, установщик и TypeScript SDK. Отдельный tag/manual `release.yml` не меняется.
 
-Перед `quick-release` нужен зелёный push и зелёный ручной `CI` на одном SHA. Выберите ветку, указывающую на этот коммит, и запустите `gh workflow run ci.yml --repo xenking/jcode --ref <ветка>`. Этот запуск делает проверки и не публикует релиз. Новые push/PR не отменяют его.
+Перед `quick-release` нужен зелёный ручной `CI` на точном SHA из истории `master`. Выберите ветку, указывающую на этот коммит, и запустите `gh workflow run ci.yml --repo xenking/jcode --ref <ветка>`. Этот запуск делает проверки и не публикует релиз. Новые push/PR не отменяют его.
 
-`scripts/check_fork_removals.py` блокирует sync, если upstream возвращает дополнительные workflows или расширяет матрицу push. `python3 scripts/test_fork_ci.py` проверяет маршрутизацию, `python3 scripts/test_quick_release.py` проверяет запрет тега без обоих прогонов. Бюджеты размера, паник и проглоченных ошибок фиксируют накопленный долг форка на `52016d2ef` с учётом форматирования. Правила не менялись и отклоняют дальнейший рост.
+`scripts/check_fork_removals.py` блокирует sync, если upstream возвращает дополнительные workflows или расширяет обычный CI. `python3 scripts/test_fork_ci.py` проверяет маршрутизацию, `python3 scripts/test_quick_release.py` проверяет запрет тега без ручного CI на точном SHA из `master`. Бюджеты размера, паник и проглоченных ошибок фиксируют накопленный долг форка на `52016d2ef` с учётом форматирования. Правила не менялись и отклоняют дальнейший рост.
 
 ## Desktop
 

@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import unittest
 
-from check_fork_removals import PLATFORM_CONDITION, check_fork_ci
+from check_fork_removals import MANUAL_CONDITION, PR_CONDITION, check_fork_ci
 
 
 WORKFLOW = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
@@ -18,14 +18,14 @@ class ForkCiTests(unittest.TestCase):
     def test_tracked_workflow(self):
         self.assertEqual(check_fork_ci(WORKFLOW), [])
 
-    def test_rejects_optional_platform_running_on_push(self):
-        workflow = WORKFLOW.replace(f"if: {PLATFORM_CONDITION}", "if: true")
-        self.assertIn("ci-prune: CI job windows-build-test must stay off fork pushes",
+    def test_rejects_optional_job_running_on_pr_or_push(self):
+        workflow = WORKFLOW.replace(f"if: {MANUAL_CONDITION}", "if: true")
+        self.assertIn("ci-prune: CI job windows-build-test must run only on fork manual dispatch",
                       check_fork_ci(workflow))
 
-    def test_rejects_a_skipped_push_gate(self):
-        workflow = WORKFLOW.replace("  quality:\n", "  quality:\n    if: false\n")
-        self.assertIn("ci-prune: CI push job quality must run unconditionally",
+    def test_rejects_an_unconditional_or_disabled_pr_gate(self):
+        workflow = WORKFLOW.replace(f"if: {PR_CONDITION}", "if: false")
+        self.assertIn("ci-prune: CI job quality must stay off fork pushes and run on PR/manual",
                       check_fork_ci(workflow))
 
     def test_rejects_macos_target_on_linux_runner(self):
@@ -59,7 +59,7 @@ class ForkCiTests(unittest.TestCase):
 
     def test_native_arm64_release_check_is_mandatory_whenever_its_job_runs(self):
         job = WORKFLOW.split('  windows-arm64-check:\n', 1)[1].split('\n  windows-cross-check:', 1)[0]
-        self.assertIn(f'if: {PLATFORM_CONDITION}', job)
+        self.assertIn(f'if: {MANUAL_CONDITION}', job)
         self.assertIn('runs-on: windows-latest', job)
         self.assertIn('arch: amd64_arm64', job)
         self.assertIn('targets: aarch64-pc-windows-msvc', job)
@@ -105,7 +105,7 @@ class ForkCiTests(unittest.TestCase):
 
     def test_rejects_an_extra_job(self):
         workflow = WORKFLOW + "\n  expensive-build:\n    runs-on: ubuntu-latest\n"
-        self.assertIn("ci-prune: CI job set changed; reconcile the fork push policy",
+        self.assertIn("ci-prune: CI job set changed; reconcile the fork routing policy",
                       check_fork_ci(workflow))
 
 

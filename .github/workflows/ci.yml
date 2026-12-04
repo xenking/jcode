@@ -8,7 +8,7 @@ on:
   pull_request:
     branches: [main, master]
 
-# Release authorization needs exact-SHA CI. Cancel only superseded PR checks.
+# Keep exact-SHA release evidence; cancel only superseded PR checks.
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'latest' || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -30,6 +30,7 @@ env:
 jobs:
   quality:
     name: Quality Guardrails
+    if: github.repository != 'xenking/jcode' || github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -215,6 +216,7 @@ jobs:
 
   build:
     name: Build & Test (${{ matrix.os }})
+    if: github.repository != 'xenking/jcode' || github.event_name != 'push'
     # Keep platform tests on their native runner, including secretless runs.
     # Hosted compilation does not make later local Cargo tests cross-runnable.
     runs-on: ${{ matrix.os }}
@@ -243,9 +245,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Fork pushes keep Linux. PRs and manual CI also run macOS.
+        # Fork PRs use Linux. Manual CI also runs macOS for release evidence.
         include: >-
-          ${{ fromJSON(github.repository == 'xenking/jcode' && github.event_name == 'push'
+          ${{ fromJSON(github.repository == 'xenking/jcode' && github.event_name == 'pull_request'
           && '[{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu"}]'
           || '[{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu"},{"os":"macos-latest","target":"aarch64-apple-darwin"}]') }}
 
@@ -551,7 +553,7 @@ jobs:
 
   windows-build-test:
     name: Build & Test (windows-latest)
-    if: github.repository != 'xenking/jcode' || github.event_name != 'push'
+    if: github.repository != 'xenking/jcode' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     timeout-minutes: 150
     steps:
@@ -745,6 +747,7 @@ jobs:
 
   typescript-sdk:
     name: TypeScript SDK
+    if: github.repository != 'xenking/jcode' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -782,7 +785,7 @@ jobs:
 
   setup-friction:
     name: Setup Friction Eval (Linux installer)
-    if: github.repository != 'xenking/jcode' || github.event_name != 'push'
+    if: github.repository != 'xenking/jcode' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -798,7 +801,7 @@ jobs:
 
   powershell-syntax:
     name: PowerShell Syntax
-    if: github.repository != 'xenking/jcode' || github.event_name != 'push'
+    if: github.repository != 'xenking/jcode' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
@@ -818,7 +821,7 @@ jobs:
 
   windows-arm64-check:
     name: Windows ARM64 Release Configuration
-    if: github.repository != 'xenking/jcode' || github.event_name != 'push'
+    if: github.repository != 'xenking/jcode' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     timeout-minutes: 35
     env:
@@ -861,7 +864,7 @@ jobs:
 
   windows-cross-check:
     name: Windows Cross-Target Check (Linux)
-    if: github.repository != 'xenking/jcode' || github.event_name != 'push'
+    if: github.repository != 'xenking/jcode' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
