@@ -450,7 +450,7 @@ fn handle_server_event_inner(
                     .as_ref()
                     .is_some_and(|picker| picker.answers_tool_call(&id))
             {
-                app.dismiss_ask_picker();
+                app.advance_ask_picker();
             }
             super::server_event_handlers::handle_tool_done(
                 app,

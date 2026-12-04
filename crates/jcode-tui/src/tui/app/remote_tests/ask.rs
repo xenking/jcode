@@ -1,6 +1,36 @@
 use super::*;
 
 #[test]
+fn approval_snapshots_queue_and_peer_close_removes_only_the_matching_request() {
+    let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    for id in ["approval-a", "approval-b", "approval-c"] {
+        let event = ServerEvent::AskUserRequest {
+            request_id: id.into(), tool_call_id: id.into(),
+            questions: serde_json::from_value(serde_json::json!([{"question":"Allow?", "options":[{"label":"Deny"},{"label":"Allow once"}]}])).unwrap(),
+            kind: crate::protocol::AskKind::McpApproval, revision: Some(0), body: None, requester_label: None,
+        };
+        handle_server_event(&mut app, event, &mut remote);
+    }
+    assert_eq!(app.ask_picker.as_ref().unwrap().request_id, "approval-a");
+    for id in ["approval-b", "approval-a"] {
+        handle_server_event(
+            &mut app,
+            ServerEvent::AskClosed {
+                request_id: id.into(),
+                closure: crate::protocol::AskClosure::Answered {
+                    by: "Desktop".into(),
+                },
+            },
+            &mut remote,
+        );
+    }
+    assert_eq!(app.ask_picker.as_ref().unwrap().request_id, "approval-c");
+}
+
+#[test]
 fn live_ask_result_preserves_questions_without_tool_input_event() {
     let mut app = create_test_app();
     let rt = tokio::runtime::Runtime::new().unwrap();

@@ -1539,6 +1539,7 @@ pub struct App {
     pending_btw_turn: bool,
     // Pending `ask` tool questions; mirrored into inline_view_state for rendering.
     ask_picker: Option<ask_picker::AskPickerState>,
+    pending_ask_pickers: std::collections::VecDeque<ask_picker::AskPickerState>,
     /// Open routing spending-limit gate, mirrored into `inline_view_state`.
     routing_gate: Option<routing_gate::RoutingGateState>,
     /// The account this session runs on, from the daemon's latest decision.

@@ -290,10 +290,15 @@ impl super::App {
         revision: Option<u64>,
         body: Option<Box<View>>,
     ) {
+        let queued = self
+            .pending_ask_pickers
+            .iter()
+            .position(|picker| picker.request_id == request_id);
         let previous = self
             .ask_picker
             .as_ref()
-            .filter(|picker| picker.request_id == request_id);
+            .filter(|picker| picker.request_id == request_id)
+            .or_else(|| queued.and_then(|index| self.pending_ask_pickers.get(index)));
         if previous.is_some_and(|picker| revision <= picker.revision) {
             return;
         }
@@ -322,9 +327,17 @@ impl super::App {
         } else {
             self.set_status_notice("The agent is asking you a question");
         }
-        self.inline_interactive_state = None;
-        self.set_inline_view(picker.view());
-        self.ask_picker = Some(picker);
+        if let Some(position) = queued {
+            self.pending_ask_pickers[position] = picker;
+        } else if self
+            .ask_picker
+            .as_ref()
+            .is_some_and(|active| active.request_id != picker.request_id)
+        {
+            self.pending_ask_pickers.push_back(picker);
+        } else {
+            self.show_ask_picker(picker);
+        }
     }
 
     /// Route a key to the open ask picker. Returns the reply once finished.
@@ -340,7 +353,7 @@ impl super::App {
                 let request_id = picker.request_id.clone();
                 response.revision = picker.revision;
                 if picker.form.is_none() {
-                    self.dismiss_ask_picker();
+                    self.advance_ask_picker();
                 }
                 Some((request_id, response))
             }
@@ -391,9 +404,9 @@ impl super::App {
             return false;
         };
         match rejection {
-            None => self.dismiss_ask_picker(),
+            None => self.advance_ask_picker(),
             Some(AskAnswerRejection::NotPending) => {
-                self.dismiss_ask_picker();
+                self.advance_ask_picker();
                 self.set_status_notice("The form is no longer pending");
             }
             Some(reason) => {
@@ -422,12 +435,30 @@ impl super::App {
             .filter(|picker| picker.request_id == request_id)
         {
             let notice = closure.notice(picker.kind);
-            self.dismiss_ask_picker();
+            self.advance_ask_picker();
             self.set_status_notice(notice);
+        } else {
+            self.pending_ask_pickers
+                .retain(|picker| picker.request_id != request_id);
+        }
+    }
+
+    fn show_ask_picker(&mut self, picker: AskPickerState) {
+        self.inline_interactive_state = None;
+        self.set_inline_view(picker.view());
+        self.ask_picker = Some(picker);
+    }
+
+    pub(super) fn advance_ask_picker(&mut self) {
+        if let Some(picker) = self.pending_ask_pickers.pop_front() {
+            self.show_ask_picker(picker);
+        } else {
+            self.dismiss_ask_picker();
         }
     }
 
     pub(super) fn dismiss_ask_picker(&mut self) {
+        self.pending_ask_pickers.clear();
         if self.ask_picker.take().is_some() {
             self.clear_inline_view();
             self.sync_btw_card();
