@@ -11,6 +11,7 @@ use super::args::{
     ModelCommand, ProviderCommand, RestartCommand, ServerCommand, SessionCommand,
     TranscriptModeArg,
 };
+use crate::serverless_client::{exchange_grant, is_retryable_grant_exchange_error};
 use crate::{
     agent, auth, build, provider, provider_catalog, server, session, setup_hints, startup_profile,
     tui,
@@ -299,7 +300,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                         // Without an explicit grant, mint one from the signed-in
                         // Jcode account (same tenant as the session owner).
                         let grant_token = match &explicit_grant {
-                            Some(g) => g.clone(),
+                            Some(grant) => Ok(grant.clone()),
                             None => {
                                 let token = crate::subscription_catalog::configured_api_key()
                                     .ok_or_else(|| {
@@ -307,23 +308,26 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                                             "--grant (or JCODE_TENANT_GRANT) is required with --connect unless signed in (`jcode account login`)"
                                         )
                                     })?;
-                                crate::serverless_client::exchange_grant(
-                                    &addr,
-                                    &token,
-                                    "anthropic",
-                                    Default::default(),
-                                )
-                                .await?
-                                .grant
+                                exchange_grant(&addr, &token, "anthropic", Default::default())
+                                    .await
+                                    .map(|exchange| exchange.grant)
                             }
                         };
-                        let result = crate::tool::remote_exec::connect_worker_to_gateway(
-                            &addr,
-                            &session_id,
-                            &grant_token,
-                            workdir.as_deref(),
-                        )
-                        .await;
+                        let result = match grant_token {
+                            Ok(grant) => {
+                                crate::tool::remote_exec::connect_worker_to_gateway(
+                                    &addr,
+                                    &session_id,
+                                    &grant,
+                                    workdir.as_deref(),
+                                )
+                                .await
+                            }
+                            Err(error) if !is_retryable_grant_exchange_error(&error) => {
+                                return Err(error);
+                            }
+                            Err(error) => Err(error),
+                        };
                         if !persist {
                             result?;
                             break;
