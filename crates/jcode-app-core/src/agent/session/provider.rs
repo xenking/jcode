@@ -1,4 +1,5 @@
 use super::*;
+use crate::routing_availability as cooldown;
 
 pub(crate) fn legacy_speed_mode(
     provider: &dyn crate::provider::Provider,
@@ -528,31 +529,20 @@ impl Agent {
             _ => return,
         };
         let label = self.provider.oauth_account_label();
+        use jcode_provider_core::ResolvedCredential::{ApiKey, Oauth};
         let (key, label) = match (
             provider,
             self.provider.active_resolved_credential(),
             label.as_deref(),
         ) {
-            (
-                "openai" | "claude",
-                Some(jcode_provider_core::ResolvedCredential::Oauth),
-                Some(label),
-            ) => (provider, Some(label)),
-            ("openai", Some(jcode_provider_core::ResolvedCredential::ApiKey), _) => {
-                ("openai-api", None)
-            }
-            ("claude", Some(jcode_provider_core::ResolvedCredential::ApiKey), _) => {
-                ("anthropic-api", None)
-            }
+            ("openai" | "claude", Some(Oauth), Some(label)) => (provider, Some(label)),
+            ("openai", Some(ApiKey), _) => ("openai-api", None),
+            ("claude", Some(ApiKey), _) => ("anthropic-api", None),
             ("openai" | "claude", _, _) => return,
             (single, _, _) => (single, None),
         };
-        if crate::routing_availability::provider_unavailability_detail_for_account_label(key, label)
-            .is_none()
-        {
-            crate::routing_availability::record_provider_unavailable_for_account_label(
-                key, label, error,
-            );
+        if cooldown::provider_unavailability_detail_for_account_label(key, label).is_none() {
+            cooldown::record_provider_unavailable_for_account_label(key, label, error);
         }
     }
 

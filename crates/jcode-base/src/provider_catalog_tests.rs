@@ -1,5 +1,4 @@
 use super::*;
-use crate::auth::openai_compatible_profile_is_configured;
 
 struct EnvGuard {
     vars: Vec<(String, Option<String>)>,
@@ -969,7 +968,7 @@ fn matrix_openai_compatible_localhost_override_allows_no_auth() {
     let resolved = resolve_openai_compatible_profile(OPENAI_COMPAT_PROFILE);
     assert_eq!(resolved.api_base, "http://localhost:11434/v1");
     assert!(!resolved.requires_api_key);
-    assert!(openai_compatible_profile_is_configured(
+    assert!(crate::auth::openai_compatible_profile_is_configured(
         OPENAI_COMPAT_PROFILE
     ));
 }

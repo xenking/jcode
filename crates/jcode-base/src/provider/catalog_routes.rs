@@ -1,4 +1,5 @@
 use crate::auth::{AuthState, AuthStatus};
+use crate::routing_availability::provider_unavailability_detail_for_account_label as account_cooldown;
 use chrono::Datelike;
 
 use super::pricing::cheapness_for_route;
@@ -394,12 +395,7 @@ fn apply_saved_account_status(
     let status = if (!has_access || expired) && !has_refresh {
         route.available = false;
         Some("saved login expired or missing credentials; run /login".to_string())
-    } else if let Some(detail) =
-        crate::routing_availability::provider_unavailability_detail_for_account_label(
-            provider,
-            Some(label),
-        )
-    {
+    } else if let Some(detail) = account_cooldown(provider, Some(label)) {
         route.available = false;
         Some(detail)
     } else if expired {
