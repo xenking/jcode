@@ -1,6 +1,6 @@
 //! The request loop of one client connection.
 
-use super::*;
+use super::{connection::read_request_line, *};
 
 impl ClientConnection {
     /// Serve requests until the client goes away or the connection fails.
@@ -12,27 +12,25 @@ impl ClientConnection {
         ),
     ) -> Result<()> {
         let mut pending_request = Some(first);
+        let mut pending_line = Vec::new();
         loop {
             let mut resume_slot = None;
             let mut request = if let Some((request, slot)) = pending_request.take() {
                 resume_slot = slot;
                 request
             } else {
-                self.line.clear();
                 tokio::select! {
                 biased;
                 // Prioritize direct client I/O so subscribe/ping/message requests do not get
                 // starved behind noisy background bus traffic.
-                n = self.reader.read_line(&mut self.line) => {
-                    let n = match n {
-                        Ok(n) => n,
+                read = read_request_line(&mut self.reader, &mut pending_line, &mut self.line) => {
+                    match read {
+                        Ok(true) => {}
+                        Ok(false) => break, // Client disconnected
                         Err(e) => {
                             crate::logging::error(&format!("Client read error: {}", e));
                             break;
                         }
-                    };
-                    if n == 0 {
-                        break; // Client disconnected
                     }
                     let mut connections = self.env.client_connections.write().await;
                     if let Some(info) = connections.get_mut(&self.client_connection_id) {
