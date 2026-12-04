@@ -526,8 +526,8 @@ pub struct ReloadSignal {
     pub request_id: String,
 }
 
-mod rollout;
-pub(crate) use rollout::{RolloutCancellation, RolloutReload};
+pub(crate) mod rollout;
+use rollout::RolloutReload;
 
 #[derive(Clone, Debug)]
 pub struct ReloadAck {
