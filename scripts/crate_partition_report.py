@@ -20,12 +20,13 @@ from __future__ import annotations
 
 import argparse
 from bisect import bisect_right
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 from functools import lru_cache
 import json
 import os
 from pathlib import Path
+from random import Random
 import re
 import subprocess
 
@@ -234,13 +235,13 @@ def module_edges(name, pkg):
     return edges
 
 
-def module_cycles(name, pkg):
+def module_cycles(name, pkg, with_feedback=False):
     edges = module_edges(name, pkg)
     graph = {module: set() for module in pkg.modules}
     for source, target in edges:
         graph[source].add(target)
     cycles = cyclic_components({module: reachable(graph, module) for module in graph})
-    return [
+    report = [
         {"modules": component, "edges": {
             f"{source}:{target}": sorted(sites)
             for (source, target), sites in sorted(edges.items())
@@ -248,6 +249,122 @@ def module_cycles(name, pkg):
         }}
         for component in cycles
     ]
+    if with_feedback:
+        for component in report:
+            component["feedback"] = feedback_edges(component["modules"], component["edges"])
+    return report
+
+
+def exact_order(weights):
+    """At each subset, choose its last vertex and pay for its edges to the rest."""
+    last = [None] * (1 << len(weights))
+    cost = [0] * len(last)
+    for mask in range(1, len(last)):
+        best = None
+        remaining = mask
+        while remaining:
+            bit = remaining & -remaining
+            node = bit.bit_length() - 1
+            prefix = mask ^ bit
+            candidate = (cost[prefix] + sum(weight for target, weight in weights[node].items()
+                                             if prefix & (1 << target)), node)
+            if best is None or candidate < best:
+                best = candidate
+            remaining ^= bit
+        cost[mask], last[mask] = best
+
+    order = []
+    mask = len(last) - 1
+    while mask:
+        order.append(last[mask])
+        mask ^= 1 << last[mask]
+    return order[::-1]
+
+
+def greedy_order(weights):
+    """Try stable alternative starting orders, then move one vertex at a time."""
+    size = len(weights)
+    balance = [[weights[s].get(t, 0) - weights[t].get(s, 0) for t in range(size)] for s in range(size)]
+
+    def improve(order):
+        while True:
+            best = (0, 0, 0)
+            for i, node in enumerate(order):
+                delta = 0
+                for j in range(i - 1, -1, -1):
+                    delta -= balance[node][order[j]]
+                    best = min(best, (delta, i, j))
+                delta = 0
+                for j in range(i + 1, size):
+                    delta += balance[node][order[j]]
+                    best = min(best, (delta, i, j))
+            if best[0] == 0:
+                return order
+            _, i, j = best
+            order.insert(j, order.pop(i))
+
+    def cost(order):
+        position = {node: i for i, node in enumerate(order)}
+        return sum(weight for source, targets in enumerate(weights) for target, weight in targets.items()
+                   if position[source] > position[target])
+
+    seed = sorted(range(size), key=lambda node: (-sum(balance[node]), node))
+    random = Random(0)
+    best = improve(seed)
+    for _ in range(size * 2):
+        candidate = list(range(size))
+        random.shuffle(candidate)
+        best = min(best, improve(candidate), key=lambda order: (cost(order), order))
+    return best
+
+
+def disjoint_cycle_count(weights):
+    """Pack edge-disjoint shortest cycles for a lower bound on the number of cuts."""
+    graph = [dict.fromkeys(sorted(targets)) for targets in weights]
+    count = 0
+    while True:
+        shortest = None
+        for root in range(len(graph)):
+            paths = deque([(root,)])
+            seen = {root}
+            while paths:
+                path = paths.popleft()
+                if shortest is not None and len(path) >= len(shortest):
+                    break
+                for target in graph[path[-1]]:
+                    if target == root:
+                        shortest = path
+                        paths.clear()
+                        break
+                    if target not in seen:
+                        seen.add(target)
+                        paths.append((*path, target))
+        if shortest is None:
+            return count
+        for source, target in zip(shortest, (*shortest[1:], shortest[0])):
+            del graph[source][target]
+        count += 1
+
+
+def feedback_edges(modules, edges):
+    """Minimize edge count first and source-site count second for an acyclic order."""
+    index = {module: i for i, module in enumerate(modules)}
+    edge_weight = 1 + sum(map(len, edges.values()))
+    weights = [{} for _ in modules]
+    for edge, sites in edges.items():
+        source, target = edge.split(":")
+        weights[index[source]][index[target]] = edge_weight + len(sites)
+    exact = len(modules) <= 16
+    nodes = exact_order(weights) if exact else greedy_order(weights)
+    position = {modules[node]: i for i, node in enumerate(nodes)}
+    cuts = {}
+    for edge, sites in sorted(edges.items(), key=lambda item: (len(item[1]), item[0])):
+        source, target = edge.split(":")
+        if position[source] > position[target]:
+            cuts[edge] = len(sites)
+    bound = len(cuts) if exact else disjoint_cycle_count(weights)
+    return {"method": "exact" if exact else "greedy", "lower_bound": bound,
+            "edge_count": len(cuts), "site_count": sum(cuts.values()), "cuts": cuts}
 
 
 def metrics(loc, graph):
@@ -368,6 +485,8 @@ def main():
                         help="model one piece per top-level module, then report the cycles")
     parser.add_argument("--module-scc", action="append", default=[], metavar="CRATE",
                         help="report actual intra-crate source cycles, including cfg and test code")
+    parser.add_argument("--feedback-edges", action="store_true",
+                        help="with --module-scc, price cuts that make each component acyclic")
     parser.add_argument("--cut", action="append", metavar="FROM:TO", default=[])
     parser.add_argument("--keep-facades", action="store_true")
     parser.add_argument("--json", action="store_true")
@@ -379,7 +498,7 @@ def main():
         for name in args.module_scc:
             if name not in pkgs or not pkgs[name].modules:
                 parser.error(f"no top-level modules found for {name}")
-        report = {name: module_cycles(name, pkg) for name, pkg in pkgs.items()}
+        report = {name: module_cycles(name, pkg, args.feedback_edges) for name, pkg in pkgs.items()}
         if args.json:
             print(json.dumps(report, indent=2, sort_keys=True))
         else:
@@ -388,10 +507,18 @@ def main():
                 for component in cycles:
                     modules, edges = component["modules"], component["edges"]
                     print(f"  {len(modules)} modules, {len(edges)} cycle edges: {', '.join(modules)}")
+                    if args.feedback_edges:
+                        plan = component["feedback"]
+                        print(f"    Feedback set: {plan['edge_count']} edges, {plan['site_count']} sites "
+                              f"({plan['method']}, lower bound {plan['lower_bound']})")
+                        for edge, count in plan["cuts"].items():
+                            print(f"      {edge.replace(':', ' -> ')}: {count} sites")
                     for edge, sites in edges.items():
                         print(f"    {edge.replace(':', ' -> ')}:")
                         print("\n".join(f"      {site}" for site in sites))
         return
+    if args.feedback_edges:
+        parser.error("--feedback-edges requires --module-scc")
     if not args.split and not args.singletons:
         parser.error("specify --split, --singletons, or --module-scc")
     pkgs = packages()

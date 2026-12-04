@@ -4,7 +4,7 @@
 from pathlib import Path
 import unittest
 
-from crate_partition_report import ROOT, Package, estimate, module_cycles, module_owners, references
+from crate_partition_report import ROOT, Package, estimate, feedback_edges, module_cycles, module_owners, references
 
 
 def package(name, sources, modules, aliases=None, globs=()):
@@ -87,6 +87,31 @@ fn f() { let _ = crate::logging::init(); }
                 "b:a": ["demo/src/b.rs:1"],
             }},
         ])
+
+    def test_exact_feedback_set_prefers_one_expensive_cut_to_two_cheap_cuts(self):
+        edges = {"a:b": list(range(9)), "b:c": [1], "c:a": [1], "b:d": [1], "d:a": [1]}
+        plan = feedback_edges(list("abcd"), edges)
+        self.assertEqual(plan, {
+            "method": "exact", "lower_bound": 1, "edge_count": 1, "site_count": 9, "cuts": {"a:b": 9},
+        })
+
+    def test_exact_feedback_set_breaks_cardinality_ties_by_site_count(self):
+        plan = feedback_edges(list("abc"), {"a:b": [1, 2], "b:c": [1, 2, 3], "c:a": [1]})
+        self.assertEqual(plan["cuts"], {"c:a": 1})
+
+    def test_greedy_plan_packs_disjoint_cycles_and_leaves_a_dag(self):
+        modules = [f"m{i}" for i in range(17)]
+        edges = {f"{source}:{target}": [1] for source, target in zip(modules, modules[1:] + modules[:1])}
+        edges.update({"m1:m0": [2], "m3:m2": [2]})
+        plan = feedback_edges(modules, edges)
+        self.assertEqual(plan["method"], "greedy")
+        self.assertEqual(plan["lower_bound"], 2)
+        self.assertEqual(plan["edge_count"], 2)
+        sources = {f"src/{module}.rs": "\n".join(f"use crate::{edge.split(':')[1]};"
+                                                  for edge in edges.keys() - plan["cuts"].keys()
+                                                  if edge.startswith(f"{module}:"))
+                   for module in modules}
+        self.assertEqual(module_cycles("demo", package("demo", sources, modules)), [])
 
 
 if __name__ == "__main__":
