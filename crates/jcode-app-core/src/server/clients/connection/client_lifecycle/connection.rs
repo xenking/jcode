@@ -3,6 +3,24 @@
 
 use super::*;
 
+pub(super) async fn read_request_line(
+    reader: &mut BufReader<crate::transport::ReadHalf>,
+    pending: &mut Vec<u8>,
+    line: &mut String,
+) -> std::io::Result<bool> {
+    // read_until leaves partial bytes in pending if another select! branch wins.
+    reader.read_until(b'\n', pending).await?;
+    if pending.is_empty() {
+        return Ok(false);
+    }
+    let next = String::from_utf8(std::mem::take(pending)).map_err(|error| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, error.utf8_error())
+    })?;
+    *pending = std::mem::replace(line, next).into_bytes();
+    pending.clear();
+    Ok(true)
+}
+
 /// What `handle_client` has read and validated before the connection is
 /// registered anywhere.
 pub(super) struct Handshake {
