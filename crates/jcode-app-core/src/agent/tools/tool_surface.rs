@@ -12,11 +12,20 @@ pub(super) use super::tool_lock::LATE_MCP_ANNOUNCEMENT_MARKER;
 
 pub(super) use super::prompt_context::LATE_SKILL_ANNOUNCEMENT_MARKER;
 
-fn is_codex_code_mode_model(model: &str) -> bool {
-    model.contains("-codex")
-        || model.starts_with("gpt-5.6-")
-        || model.starts_with("gpt-6.")
-        || model.starts_with("gpt-6-")
+fn uses_codex_runner(provider: &str, model: &str) -> bool {
+    provider.eq_ignore_ascii_case("openai")
+        && (model.contains("-codex")
+            || model.starts_with("gpt-5.6-")
+            || model.starts_with("gpt-6.")
+            || model.starts_with("gpt-6-"))
+}
+
+#[test]
+fn codex_runner_accepts_openai_wrapper_and_direct_provider_names() {
+    assert!(uses_codex_runner("OpenAI", "gpt-5.3-codex"));
+    assert!(uses_codex_runner("openai", "gpt-6.2-sol"));
+    assert!(!uses_codex_runner("OpenAI", "gpt-4.1"));
+    assert!(!uses_codex_runner("OpenRouter", "gpt-5.3-codex"));
 }
 
 impl Agent {
@@ -338,15 +347,6 @@ impl Agent {
             loader_allowed,
             |name| crate::tool::sdk::custom(self.session.id(), name),
         );
-        if self.provider.name() == "openai"
-            && is_codex_code_mode_model(&self.provider.model())
-            && !tools.iter().any(|tool| tool.name == "exec")
-            && !crate::tool::sdk::custom(self.session.id(), "codemode")
-            && let Some(tool) = tools.iter_mut().find(|tool| tool.name == "codemode")
-        {
-            tool.name = "exec".into();
-            tool.description.insert_str(0, "Run JavaScript to orchestrate tool calls. Supply source in code. Use text(value) for output and ALL_TOOLS to discover nested tools. ");
-        }
         tools
     }
 
@@ -464,6 +464,23 @@ impl Agent {
     }
 
     pub(super) async fn tool_definitions(&mut self) -> Vec<ToolDefinition> {
+        let tools = self.canonical_tool_definitions().await;
+        self.adapt_codemode_tool(tools)
+    }
+
+    fn adapt_codemode_tool(&self, mut tools: Vec<ToolDefinition>) -> Vec<ToolDefinition> {
+        if uses_codex_runner(self.provider.name(), &self.provider.model())
+            && !tools.iter().any(|tool| tool.name == "exec")
+            && !crate::tool::sdk::custom(self.session.id(), "codemode")
+            && let Some(tool) = tools.iter_mut().find(|tool| tool.name == "codemode")
+        {
+            tool.name = "exec".into();
+            tool.description.insert_str(0, "Run JavaScript to orchestrate tool calls. Supply source in code. Use text(value) for output and ALL_TOOLS to discover nested tools. ");
+        }
+        tools
+    }
+
+    async fn canonical_tool_definitions(&mut self) -> Vec<ToolDefinition> {
         if self.session.is_canary() {
             self.registry.register_selfdev_tools().await;
         }
