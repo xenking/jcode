@@ -7,7 +7,7 @@ pub(crate) fn builtin_profile_auth(
     resolved: &jcode_base::provider_catalog::ResolvedOpenAiCompatibleProfile,
     binding: &ApiKeyBinding,
 ) -> Result<Option<ProviderAuth>> {
-    use jcode_base::provider_catalog::{api_key_provider_headers, bound_api_key_credential};
+    use jcode_base::auth::{api_key_provider_headers, bound_api_key_credential};
     if resolved.id == "muse-subscription" {
         return Ok(
             load_openai_compatible_profile_api_key(resolved).map(|token| {

@@ -22,8 +22,8 @@ impl MultiProvider {
         if !models::is_agent_model_for_failover(model, provider) {
             return false;
         }
-        let active_api_key = crate::provider_catalog::api_key_provider_takes_labels(provider)
-            .then(|| crate::provider_catalog::active_api_key_account(provider))
+        let active_api_key = crate::auth::api_key_provider_takes_labels(provider)
+            .then(|| crate::auth::active_api_key_account(provider))
             .flatten();
         let key = if let Some((method, label)) = method.split_once('@') {
             let provider = match method {

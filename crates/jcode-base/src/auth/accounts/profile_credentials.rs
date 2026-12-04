@@ -1,4 +1,13 @@
-use super::*;
+use super::{
+    active_api_key_account, active_api_key_credential, api_key_profile_id_for_env,
+    api_key_provider_has_labelled_accounts,
+};
+use crate::provider_catalog::{
+    OPENAI_COMPAT_LOCAL_ENABLED_ENV, OPENAI_COMPAT_PROFILE, OpenAiCompatibleProfile,
+    ResolvedOpenAiCompatibleProfile, active_named_provider_profile_credential_source,
+    api_base_uses_localhost, load_api_key_from_env_or_config, load_env_value_from_env_or_config,
+    parse_bool_like, resolve_openai_compatible_profile_endpoint,
+};
 
 /// Resolve built-in profile credentials without mixing Muse subscription login
 /// with user-created, pay-as-you-go Meta keys. Named profiles continue to use
@@ -97,4 +106,15 @@ pub fn openai_compatible_profile_is_configured(profile: OpenAiCompatibleProfile)
     load_env_value_from_env_or_config(OPENAI_COMPAT_LOCAL_ENABLED_ENV, &resolved.env_file)
         .map(|value| parse_bool_like(&value))
         .unwrap_or(false)
+}
+
+fn active_named_provider_profile_is_configured() -> Option<bool> {
+    let (key_env, env_file) = active_named_provider_profile_credential_source()?;
+    if std::env::var("JCODE_OPENROUTER_ALLOW_NO_AUTH")
+        .map(|v| parse_bool_like(&v))
+        .unwrap_or(false)
+    {
+        return Some(true);
+    }
+    Some(load_api_key_from_env_or_config(&key_env, &env_file).is_some())
 }

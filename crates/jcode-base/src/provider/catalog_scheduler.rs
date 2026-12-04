@@ -94,7 +94,7 @@ fn sweep_stale_profile_catalogs() -> usize {
         .iter()
         .copied()
     {
-        if !crate::provider_catalog::openai_compatible_profile_is_configured(profile) {
+        if !crate::auth::openai_compatible_profile_is_configured(profile) {
             continue;
         }
         if !profile_catalog_cache_needs_refresh(profile) {

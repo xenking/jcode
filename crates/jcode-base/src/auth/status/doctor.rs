@@ -17,7 +17,7 @@ pub const VALIDATION_STALE_AFTER_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 /// `NativeProviderKind` specs.
 pub fn native_doctor_supports_provider(provider_id: &str) -> bool {
     matches!(
-        crate::auth::lifecycle::normalized_auth_provider_id(Some(provider_id)),
+        crate::provider_catalog::normalized_auth_provider_id(Some(provider_id)),
         Some(
             "claude"
                 | "antigravity"

@@ -139,7 +139,7 @@ pub fn labelled_key_logins() -> Vec<OAuthLogin> {
     crate::provider_catalog::openai_compatible_profiles()
         .iter()
         .flat_map(|profile| {
-            crate::provider_catalog::api_key_accounts(profile.id)
+            crate::auth::api_key_accounts(profile.id)
                 .into_iter()
                 .filter_map(move |account| {
                     Some(OAuthLogin {

@@ -171,8 +171,8 @@ fn a_bare_api_route_of_another_provider_is_refused() {
 fn a_labelled_key_binds_to_the_session_and_leaves_the_global_key_alone() {
     let _home = Home::new();
     // The first labelled key of a provider becomes the global active one.
-    crate::provider_catalog::save_labelled_api_key("opencode-go", "first", "sk-first").unwrap();
-    crate::provider_catalog::save_labelled_api_key("opencode-go", "second", "sk-second").unwrap();
+    crate::auth::save_labelled_api_key("opencode-go", "first", "sk-first").unwrap();
+    crate::auth::save_labelled_api_key("opencode-go", "second", "sk-second").unwrap();
     let probe = Probe::new("OpenCode Go");
     let mut agent = Agent::new(probe.clone(), Registry::empty());
     let (tx, _events) = mpsc::unbounded_channel();
@@ -181,7 +181,7 @@ fn a_labelled_key_binds_to_the_session_and_leaves_the_global_key_alone() {
 
     assert_eq!(*probe.key.lock().unwrap(), Some(Some("second".into())));
     assert_eq!(
-        crate::provider_catalog::active_api_key_account("opencode-go")
+        crate::auth::active_api_key_account("opencode-go")
             .unwrap()
             .to_string(),
         "opencode-go:first",
@@ -192,8 +192,8 @@ fn a_labelled_key_binds_to_the_session_and_leaves_the_global_key_alone() {
 /// A session on `opencode-go:first` that routing moves to `second` after a
 /// compaction that cannot succeed. Returns the decision event routing sent.
 async fn forced_move_with_failing_compaction(context_chars: usize) -> (Arc<Probe>, ServerEvent) {
-    crate::provider_catalog::save_labelled_api_key("opencode-go", "first", "sk-first").unwrap();
-    crate::provider_catalog::save_labelled_api_key("opencode-go", "second", "sk-second").unwrap();
+    crate::auth::save_labelled_api_key("opencode-go", "first", "sk-first").unwrap();
+    crate::auth::save_labelled_api_key("opencode-go", "second", "sk-second").unwrap();
     let probe = Probe::with("OpenCode Go", true);
     let mut agent = Agent::new(probe.clone(), Registry::empty());
     for _ in 0..4 {
@@ -430,7 +430,7 @@ impl Provider for Keyed {
     fn serving_api_key_account(&self) -> Option<String> {
         match self.bound.lock().unwrap().clone() {
             Some(label) => Some(format!("opencode-go:{label}")),
-            None => crate::provider_catalog::active_api_key_account("opencode-go")
+            None => crate::auth::active_api_key_account("opencode-go")
                 .map(|account| account.to_string()),
         }
     }
@@ -467,7 +467,7 @@ fn keyed_agent(route: Option<&str>) -> Agent {
 #[test]
 fn current_account_uses_live_key_when_no_route_is_persisted() {
     let _home = Home::new();
-    crate::provider_catalog::save_labelled_api_key("opencode-go", "first", "sk-first").unwrap();
+    crate::auth::save_labelled_api_key("opencode-go", "first", "sk-first").unwrap();
     assert_eq!(
         current_account(&keyed_agent(None)),
         Some(account("opencode-go:first"))
@@ -477,7 +477,7 @@ fn current_account_uses_live_key_when_no_route_is_persisted() {
 #[test]
 fn current_account_uses_live_key_when_openrouter_is_persisted() {
     let _home = Home::new();
-    crate::provider_catalog::save_labelled_api_key("opencode-go", "first", "sk-first").unwrap();
+    crate::auth::save_labelled_api_key("opencode-go", "first", "sk-first").unwrap();
     assert_eq!(
         current_account(&keyed_agent(Some("openrouter"))),
         Some(account("opencode-go:first"))
@@ -487,7 +487,7 @@ fn current_account_uses_live_key_when_openrouter_is_persisted() {
 #[test]
 fn current_account_uses_live_key_when_a_profile_route_is_persisted() {
     let _home = Home::new();
-    crate::provider_catalog::save_labelled_api_key("opencode-go", "first", "sk-first").unwrap();
+    crate::auth::save_labelled_api_key("opencode-go", "first", "sk-first").unwrap();
     assert_eq!(
         current_account(&keyed_agent(Some("openai-compatible:opencode-go"))),
         Some(account("opencode-go:first"))
@@ -509,7 +509,7 @@ fn current_account_without_a_key_binding_uses_the_live_profile_not_the_slot() {
 #[test]
 fn legacy_failover_requires_the_exact_serving_api_key_to_be_in_the_pool() {
     let _home = Home::new();
-    crate::provider_catalog::save_labelled_api_key("opencode-go", "first", "sk-first").unwrap();
+    crate::auth::save_labelled_api_key("opencode-go", "first", "sk-first").unwrap();
     let agent = keyed_agent(Some("openrouter"));
     let mut pool = crate::auth::account_pool::AccountPool::load();
     pool.members = vec!["opencode-go:other".to_owned()];
@@ -523,8 +523,8 @@ fn legacy_failover_requires_the_exact_serving_api_key_to_be_in_the_pool() {
 #[tokio::test]
 async fn a_resumed_session_stays_on_the_labelled_key_that_served_it() {
     let _home = Home::new();
-    crate::provider_catalog::save_labelled_api_key("opencode-go", "first", "sk-first").unwrap();
-    crate::provider_catalog::save_labelled_api_key("opencode-go", "second", "sk-second").unwrap();
+    crate::auth::save_labelled_api_key("opencode-go", "first", "sk-first").unwrap();
+    crate::auth::save_labelled_api_key("opencode-go", "second", "sk-second").unwrap();
     route_auto(&[("opencode-go:first", 2), ("opencode-go:second", 1)]);
     let keyed = || {
         Arc::new(Keyed {
@@ -554,8 +554,8 @@ async fn a_resumed_session_stays_on_the_labelled_key_that_served_it() {
 #[tokio::test]
 async fn a_usage_limit_mid_turn_moves_the_turn_to_the_other_key() {
     let _home = Home::new();
-    crate::provider_catalog::save_labelled_api_key("opencode-go", "first", "sk-first").unwrap();
-    crate::provider_catalog::save_labelled_api_key("opencode-go", "second", "sk-second").unwrap();
+    crate::auth::save_labelled_api_key("opencode-go", "first", "sk-first").unwrap();
+    crate::auth::save_labelled_api_key("opencode-go", "second", "sk-second").unwrap();
     route_auto(&[("opencode-go:first", 2), ("opencode-go:second", 1)]);
     let mut agent = with_history(Agent::new(
         Arc::new(Keyed {
@@ -616,7 +616,7 @@ impl Provider for RoutedViaOpenRouter {
     fn serving_api_key_account(&self) -> Option<String> {
         match self.bound.lock().unwrap().clone() {
             Some(label) => Some(format!("opencode-go:{label}")),
-            None => crate::provider_catalog::active_api_key_account("opencode-go")
+            None => crate::auth::active_api_key_account("opencode-go")
                 .map(|account| account.to_string()),
         }
     }
@@ -631,8 +631,8 @@ impl Provider for RoutedViaOpenRouter {
 #[tokio::test]
 async fn a_usage_limit_on_an_openrouter_routed_opencode_session_moves_to_the_other_key() {
     let _home = Home::new();
-    crate::provider_catalog::save_labelled_api_key("opencode-go", "first", "sk-first").unwrap();
-    crate::provider_catalog::save_labelled_api_key("opencode-go", "second", "sk-second").unwrap();
+    crate::auth::save_labelled_api_key("opencode-go", "first", "sk-first").unwrap();
+    crate::auth::save_labelled_api_key("opencode-go", "second", "sk-second").unwrap();
     route_auto(&[("opencode-go:first", 2), ("opencode-go:second", 1)]);
     let mut agent = with_history(Agent::new(
         Arc::new(RoutedViaOpenRouter {

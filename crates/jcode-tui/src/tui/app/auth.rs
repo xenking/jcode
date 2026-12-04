@@ -277,7 +277,7 @@ impl App {
                     false
                 };
                 let require_model_confirmation = !prefer_strongest
-                    && crate::auth::lifecycle::normalized_auth_provider_id(Some(&login.provider))
+                    && crate::provider_catalog::normalized_auth_provider_id(Some(&login.provider))
                         == Some("claude");
                 if require_model_confirmation {
                     self.push_display_message(DisplayMessage::system(

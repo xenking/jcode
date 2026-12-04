@@ -1,4 +1,5 @@
 use super::*;
+use crate::auth::openai_compatible_profile_is_configured;
 
 struct EnvGuard {
     vars: Vec<(String, Option<String>)>,

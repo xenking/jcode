@@ -21,13 +21,13 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use futures::StreamExt;
+use jcode_base::auth::load_openai_compatible_profile_api_key;
 use jcode_base::provider_catalog::{
     OPENAI_COMPAT_PROFILE, is_safe_env_file_name, is_safe_env_key_name,
-    load_api_key_from_env_or_config, load_env_value_from_env_or_config,
-    load_openai_compatible_profile_api_key, normalize_api_base, openai_compatible_profile_by_id,
-    openai_compatible_profile_id_for_api_base, openai_compatible_profile_static_context_limits,
-    openai_compatible_profile_static_models, openai_compatible_profiles,
-    resolve_openai_compatible_profile,
+    load_api_key_from_env_or_config, load_env_value_from_env_or_config, normalize_api_base,
+    openai_compatible_profile_by_id, openai_compatible_profile_id_for_api_base,
+    openai_compatible_profile_static_context_limits, openai_compatible_profile_static_models,
+    openai_compatible_profiles, resolve_openai_compatible_profile,
 };
 use jcode_message_types::{CacheControl, ContentBlock, Message, Role, StreamEvent, ToolDefinition};
 use jcode_provider_core::{ApiKeyBinding, EventStream, Provider};
@@ -128,9 +128,7 @@ fn autodetected_openai_compatible_profile()
     let mut matches = openai_compatible_profiles()
         .iter()
         .filter(|profile| profile.id != OPENAI_COMPAT_PROFILE.id)
-        .filter(|profile| {
-            jcode_base::provider_catalog::openai_compatible_profile_is_configured(**profile)
-        })
+        .filter(|profile| jcode_base::auth::openai_compatible_profile_is_configured(**profile))
         .map(|profile| resolve_openai_compatible_profile(*profile))
         .collect::<Vec<_>>();
 
@@ -1378,7 +1376,7 @@ impl OpenRouterProvider {
             // The active labelled key (or `key_command`) wins over the single
             // configured key, and its headers join the provider's own. A
             // failing `key_command` is an error here, never a fallback.
-            let credential = jcode_base::provider_catalog::bound_named_provider_credential(
+            let credential = jcode_base::auth::bound_named_provider_credential(
                 &auth_name,
                 &auth_profile,
                 binding,
@@ -2539,12 +2537,12 @@ impl OpenRouterProvider {
         // A runtime bound to one key of its provider sends that key, whatever
         // the global active key is.
         if matches!(binding, ApiKeyBinding::Account(_))
-            && let Some(profile_id) = jcode_base::provider_catalog::api_key_profile_id_for_env(
+            && let Some(profile_id) = jcode_base::auth::api_key_profile_id_for_env(
                 &configured_api_key_name(),
                 &configured_env_file_name(),
             )
             && let Some(credential) =
-                jcode_base::provider_catalog::bound_api_key_credential(profile_id, binding)?
+                jcode_base::auth::bound_api_key_credential(profile_id, binding)?
         {
             let label = credential.account_id.to_string();
             auth = match auth {
@@ -2567,7 +2565,7 @@ impl OpenRouterProvider {
     /// Headers configured for the built-in profile this env binding belongs to:
     /// the provider's own, overlaid by the active labelled key's.
     fn env_profile_headers() -> std::collections::BTreeMap<String, String> {
-        use jcode_base::provider_catalog::{
+        use jcode_base::auth::{
             active_api_key_credential, api_key_profile_id_for_env, api_key_provider_headers,
         };
         let Some(profile_id) =
@@ -2648,7 +2646,7 @@ impl OpenRouterProvider {
     fn get_api_key() -> Option<String> {
         let key_name = configured_api_key_name();
         let env_file = configured_env_file_name();
-        jcode_base::provider_catalog::load_runtime_api_key(&key_name, &env_file)
+        jcode_base::auth::load_runtime_api_key(&key_name, &env_file)
     }
 
     /// Replace the stale built-in placeholder (`DEFAULT_MODEL`) with the newest

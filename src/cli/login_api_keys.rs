@@ -6,10 +6,11 @@
 //! Keys are stored with the other API keys (mode 0600) and never printed.
 
 use super::*;
-use crate::provider_catalog::{
-    ApiKeyAccount, ApiKeySource, api_key_accounts, openai_compatible_profiles,
-    remove_labelled_api_key, save_labelled_api_key, set_active_api_key_account,
+use crate::auth::{
+    ApiKeyAccount, ApiKeySource, api_key_accounts, remove_labelled_api_key, save_labelled_api_key,
+    set_active_api_key_account,
 };
+use crate::provider_catalog::openai_compatible_profiles;
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -132,9 +133,9 @@ pub(crate) fn run_keys_command(action: super::super::args::KeysCommand) -> Resul
 }
 
 fn print_active_hint(provider: &str) {
-    match crate::provider_catalog::active_api_key_account(provider) {
+    match crate::auth::active_api_key_account(provider) {
         Some(active) => println!("Active: {active}"),
-        None if crate::provider_catalog::api_key_provider_has_labelled_accounts(provider) => {
+        None if crate::auth::api_key_provider_has_labelled_accounts(provider) => {
             println!("No key is active. Choose one with `jcode auth keys use {provider} <label>`.")
         }
         None => {}
@@ -150,7 +151,7 @@ pub(super) fn save_login_labelled_key(
 ) -> Result<()> {
     let account = save_labelled_api_key(profile_id, label, key)?;
     eprintln!("\nSaved {display_name} API key as {account}.");
-    if crate::provider_catalog::active_api_key_account(profile_id).as_ref() == Some(&account) {
+    if crate::auth::active_api_key_account(profile_id).as_ref() == Some(&account) {
         eprintln!("Requests use it now.");
     } else {
         eprintln!("Switch to it with `jcode auth keys use {profile_id} {label}`.");

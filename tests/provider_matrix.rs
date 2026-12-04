@@ -1,4 +1,5 @@
 use anyhow::Result;
+use jcode::auth::openai_compatible_profile_is_configured;
 use jcode::auth::{AuthState, AuthStatus, muse};
 use jcode::cli::provider_init::{
     ProviderChoice, apply_login_provider_profile_env, choice_for_login_provider,
@@ -8,8 +9,7 @@ use jcode::provider::Provider;
 use jcode::provider_catalog::{
     LoginProviderDescriptor, LoginProviderTarget, OPENAI_COMPAT_PROFILE, OpenAiCompatibleProfile,
     apply_openai_compatible_profile_env, load_api_key_from_env_or_config, login_providers,
-    openai_compatible_profile_is_configured, openai_compatible_profiles,
-    resolve_openai_compatible_profile, save_env_value_to_env_file,
+    openai_compatible_profiles, resolve_openai_compatible_profile, save_env_value_to_env_file,
     server_bootstrap_login_providers,
 };
 use jcode_provider_openrouter_runtime::OpenRouterProvider;

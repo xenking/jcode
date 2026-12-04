@@ -3,9 +3,8 @@
 use super::OpenRouterProvider;
 use futures::StreamExt;
 use jcode_base::auth::test_sandbox::AuthTestSandbox;
-use jcode_base::provider_catalog::{
-    OPENCODE_GO_PROFILE, save_labelled_api_key, set_active_api_key_account,
-};
+use jcode_base::auth::{save_labelled_api_key, set_active_api_key_account};
+use jcode_base::provider_catalog::OPENCODE_GO_PROFILE;
 use jcode_message_types::Message;
 use jcode_provider_core::Provider;
 use std::io::{Read, Write};
@@ -204,7 +203,7 @@ fn runtimes_bound_to_different_keys_serve_concurrently_without_moving_the_global
 
     // Binding is per runtime: the global key and an unbound runtime are untouched.
     assert_eq!(
-        jcode_base::provider_catalog::active_api_key_account("opencode-go")
+        jcode_base::auth::active_api_key_account("opencode-go")
             .unwrap()
             .to_string(),
         "opencode-go"

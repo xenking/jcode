@@ -619,7 +619,7 @@ pub async fn run_claude_native_e2e(
     use jcode_base::provider::Provider;
     use jcode_provider_anthropic_runtime::AnthropicProvider;
 
-    let normalized = jcode_base::auth::lifecycle::normalized_auth_provider_id(Some(provider_id))
+    let normalized = jcode_base::provider_catalog::normalized_auth_provider_id(Some(provider_id))
         .unwrap_or("claude");
     let provider_label = jcode_base::auth::lifecycle::provider_display_label(Some(normalized))
         .unwrap_or_else(|| "Anthropic/Claude".to_string());
@@ -1021,7 +1021,7 @@ pub async fn run_antigravity_native_e2e(
 
     // The antigravity login provider has a single fixed id; accept any alias the
     // caller passed (e.g. "antigravity") and normalize to the canonical id.
-    let _ = jcode_base::auth::lifecycle::normalized_auth_provider_id(Some(provider_id));
+    let _ = jcode_base::provider_catalog::normalized_auth_provider_id(Some(provider_id));
     let provider_label = jcode_base::auth::lifecycle::provider_display_label(Some("antigravity"))
         .unwrap_or_else(|| "Antigravity".to_string());
     let provider_id = "antigravity".to_string();
@@ -1966,7 +1966,7 @@ struct WiringContract {
 }
 
 fn wiring_contract(profile: OpenAiCompatibleProfile) -> WiringContract {
-    match jcode_base::auth::lifecycle::normalized_auth_provider_id(Some(profile.id)) {
+    match jcode_base::provider_catalog::normalized_auth_provider_id(Some(profile.id)) {
         Some("claude-api") => WiringContract {
             api_method: "claude-api".to_string(),
             route_provider: "Anthropic".to_string(),

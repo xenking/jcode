@@ -107,7 +107,7 @@ pub fn get_api_key() -> Option<String> {
     if key_name == DEFAULT_API_KEY_NAME && env_file == DEFAULT_ENV_FILE {
         return standard_openrouter_api_key();
     }
-    crate::provider_catalog::load_runtime_api_key(&key_name, &env_file)
+    crate::auth::load_runtime_api_key(&key_name, &env_file)
 }
 
 /// OpenRouter API base URL
@@ -149,9 +149,7 @@ fn autodetected_openai_compatible_profile()
     let mut matches = openai_compatible_profiles()
         .iter()
         .filter(|profile| profile.id != OPENAI_COMPAT_PROFILE.id)
-        .filter(|profile| {
-            crate::provider_catalog::openai_compatible_profile_is_configured(**profile)
-        })
+        .filter(|profile| crate::auth::openai_compatible_profile_is_configured(**profile))
         .map(|profile| resolve_openai_compatible_profile(*profile))
         .collect::<Vec<_>>();
 

@@ -16,10 +16,15 @@
 //! The store also records which key requests use right now (`active`). With no
 //! active label the unlabelled key serves, so existing setups are unchanged.
 
-use super::*;
 use crate::config::{ApiKeyProfileConfig, Config, LabelledApiKeyConfig, NamedProviderConfig};
+use crate::provider_catalog::{
+    MUSE_SUBSCRIPTION_PROFILE, OPENAI_COMPAT_PROFILE, OpenAiCompatibleProfile,
+    load_api_key_from_env_or_config, openai_compatible_profile_by_id, openai_compatible_profiles,
+    resolve_openai_compatible_profile_endpoint,
+};
 use anyhow::{Context, Result};
 use jcode_provider_core::ApiKeyBinding;
+use jcode_provider_metadata::normalize_pasted_api_key;
 use jcode_routing_policy::AccountId;
 use std::collections::BTreeMap;
 use std::io::Read;

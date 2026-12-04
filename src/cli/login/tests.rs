@@ -76,11 +76,11 @@ fn account_label_saves_a_second_key_without_touching_the_first() {
     let saved = std::fs::read_to_string(env_file).unwrap();
     assert!(saved.contains("OPENCODE_GO_API_KEY=sk-first"), "{saved}");
     assert!(!saved.contains("sk-second"), "{saved}");
-    let accounts = crate::provider_catalog::api_key_accounts("opencode-go");
+    let accounts = crate::auth::api_key_accounts("opencode-go");
     let ids: Vec<_> = accounts.iter().map(|a| a.id.to_string()).collect();
     assert_eq!(ids, ["opencode-go", "opencode-go:second"]);
     assert!(accounts[0].active, "the unlabelled key keeps serving");
-    let credential = crate::provider_catalog::api_key_credential_for_account(&accounts[1].id)
+    let credential = crate::auth::api_key_credential_for_account(&accounts[1].id)
         .unwrap()
         .unwrap();
     assert_eq!(credential.api_key, "sk-second");

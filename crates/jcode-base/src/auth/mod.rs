@@ -6,6 +6,12 @@ pub mod account_names;
 pub mod account_pool;
 #[path = "accounts/account_store.rs"]
 pub mod account_store;
+#[path = "accounts/api_key_accounts.rs"]
+mod api_key_accounts;
+pub use api_key_accounts::*;
+#[path = "accounts/profile_credentials.rs"]
+mod profile_credentials;
+pub use profile_credentials::*;
 #[path = "status/active_method.rs"]
 pub mod active_method;
 #[path = "providers/antigravity.rs"]
@@ -580,7 +586,7 @@ impl AuthStatus {
             }
             crate::provider_catalog::LoginProviderTarget::GrokBuild => self.grok_build,
             crate::provider_catalog::LoginProviderTarget::OpenAiCompatible(profile) => {
-                if crate::provider_catalog::openai_compatible_profile_is_configured(profile) {
+                if crate::auth::openai_compatible_profile_is_configured(profile) {
                     AuthState::Available
                 } else {
                     AuthState::NotConfigured
@@ -932,7 +938,7 @@ fn build_auth_status_uncached(mode: AuthProbeMode) -> (AuthStatus, Vec<(&'static
         let configured = crate::provider_catalog::openai_compatible_profiles()
             .iter()
             .copied()
-            .any(crate::provider_catalog::openai_compatible_profile_is_configured);
+            .any(crate::auth::openai_compatible_profile_is_configured);
         status.openai_compatible_any = if configured {
             AuthState::Available
         } else {

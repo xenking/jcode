@@ -784,7 +784,7 @@ fn append_openai_compatible_profile_routes(
         .iter()
         .copied()
     {
-        if !crate::provider_catalog::openai_compatible_profile_is_configured(profile) {
+        if !crate::auth::openai_compatible_profile_is_configured(profile) {
             continue;
         }
         let resolved = crate::provider_catalog::resolve_openai_compatible_profile(profile);

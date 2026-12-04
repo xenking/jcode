@@ -1,6 +1,9 @@
 use super::*;
 use crate::auth::test_sandbox::AuthTestSandbox;
 use crate::auth::{AuthCredentialSource, AuthExpiryConfidence, AuthStatus, muse};
+use crate::auth::{
+    load_openai_compatible_profile_api_key, openai_compatible_profile_is_configured,
+};
 
 fn native_credentials() -> muse::MuseCredentials {
     muse::MuseCredentials {
