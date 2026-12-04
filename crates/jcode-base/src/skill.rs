@@ -1195,10 +1195,10 @@ impl Skill {
         Ok(std::fs::read_to_string(file_path)?)
     }
 
-    pub fn as_memory_entry(&self) -> crate::memory::MemoryEntry {
+    pub fn as_memory_entry(&self) -> jcode_memory_types::MemoryEntry {
         let now = Utc::now() - chrono::Duration::days(365);
-        let mut entry = crate::memory::MemoryEntry::new(
-            crate::memory::MemoryCategory::Custom("Skills".to_string()),
+        let mut entry = jcode_memory_types::MemoryEntry::new(
+            jcode_memory_types::MemoryCategory::Custom("Skills".to_string()),
             format!(
                 "Use skill `/{} ` when relevant.\n\n{}",
                 self.name,
@@ -1208,7 +1208,7 @@ impl Skill {
         .with_id(format!("skill:{}", self.name))
         .with_tags(vec!["skill".to_string(), self.name.clone()])
         .with_source("skill_registry")
-        .with_trust(crate::memory::TrustLevel::Medium)
+        .with_trust(jcode_memory_types::TrustLevel::Medium)
         .with_timestamps(now, now);
         // Use the precomputed skill search text rather than the tag-derived one.
         entry.search_text = self

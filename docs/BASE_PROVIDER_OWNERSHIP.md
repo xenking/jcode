@@ -18,8 +18,9 @@ Arrows below point from consumer to owner. This is the target, not the current g
   from the catalog. It reports availability changes through the owner of the
   availability state, not through the provider runtime.
 - `provider` owns execution and route selection. It consumes `config`, `auth`,
-  and `provider_catalog`. Routing decisions use observed quota, not the usage
-  probe machinery. Keep the existing probe/reset timing and credential scope.
+  and `provider_catalog`. It reads account quota from `usage` for selection and
+  asks it to probe or reset when needed. `usage` never calls provider execution.
+  Both consume `routing_availability` for scoped cooldowns and expiry.
 
 The 157 baseline sites fall into these seams:
 

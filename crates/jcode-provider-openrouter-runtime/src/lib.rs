@@ -668,7 +668,7 @@ pub fn maybe_schedule_openai_compatible_profile_catalog_refresh(
             .unwrap_or_default();
     handle.spawn(async move {
         let models_cache = Arc::new(RwLock::new(ModelsCache::default()));
-        let result = match jcode_base::egress::transport_for_active_key(&profile_id).await {
+        let result = match jcode_base::auth::transport_for_active_key(&profile_id).await {
             Ok(transport) => {
                 fetch_models_from_api(
                     transport.client(),
@@ -781,7 +781,7 @@ pub fn maybe_schedule_standard_openrouter_catalog_refresh(context: &'static str)
             .unwrap_or_default();
     handle.spawn(async move {
         let models_cache = Arc::new(RwLock::new(ModelsCache::default()));
-        let result = match jcode_base::egress::transport_for_active_key(namespace).await {
+        let result = match jcode_base::auth::transport_for_active_key(namespace).await {
             Ok(transport) => {
                 fetch_models_from_api(
                     transport.client(),
@@ -2149,7 +2149,7 @@ impl OpenRouterProvider {
             .unwrap_or_else(|| "openrouter".to_string());
         let key_binding = self.key_binding_snapshot();
         handle.spawn(async move {
-            let client = match jcode_base::egress::transport_for_binding(&egress_provider, &key_binding)
+            let client = match jcode_base::auth::transport_for_binding(&egress_provider, &key_binding)
                 .await
             {
                 Ok(transport) => transport.client_or(&client),

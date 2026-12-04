@@ -574,6 +574,7 @@ fn strip_trailing_bedrock_version(id: &str) -> Option<String> {
 /// specialized tier word (`mini`, `nano`, `haiku`, `flash`, `codex`, `pro`,
 /// `chat`, ...) are rejected so a new cheap/specialized model never auto-promotes
 /// over the flagship.
+#[cfg(test)]
 struct FrontierModel {
     family: String,
     version: Vec<u64>,
@@ -756,7 +757,7 @@ fn version_cmp(a: &[u64], b: &[u64]) -> std::cmp::Ordering {
     std::cmp::Ordering::Equal
 }
 
-/// Auto-detect a brand-new frontier flagship release among `routes` that is
+/// Auto-detect a new flagship among `models` that is
 /// strictly newer than the curated baseline flagship for the same family, and is
 /// not already the curated #1. Returns the chosen model id, or `None` when the
 /// curated default is still the newest known flagship.
@@ -790,71 +791,40 @@ pub(crate) fn newest_frontier_release(
     // model at that release may still promote over the next available fallback
     // (for example GPT 5.5). When no curated route is available at all, fall back
     // to the shipped catalog baseline so an old unknown id cannot self-promote.
-    let curated_baseline = |family: FrontierFamily| -> Option<Vec<u64>> {
-        let orders = provider_preferred_model_orders(provider_id);
-        let available_baseline = models
-            .iter()
-            .filter(|model| preferred_model_rank(orders, model) != usize::MAX)
-            .filter_map(|model| {
-                let normalized = normalize_model_for_preference(model);
-                parse_frontier_version_for_family(&normalized, family, true)
-            })
-            .max_by(|a, b| version_cmp(a, b));
-        available_baseline.or_else(|| {
+    let orders = provider_preferred_model_orders(provider_id);
+    let parse = |id: &str, allow_suffix| {
+        parse_frontier_version_for_family(
+            &normalize_model_for_preference(id),
+            active_family,
+            allow_suffix,
+        )
+    };
+    let baseline = models
+        .iter()
+        .filter(|model| preferred_model_rank(orders, model) != usize::MAX)
+        .filter_map(|model| parse(model, true))
+        .max_by(|a, b| version_cmp(a, b))
+        .or_else(|| {
             orders
                 .iter()
                 .flat_map(|order| order.iter())
-                .filter_map(|id| {
-                    let normalized = normalize_model_for_preference(id);
-                    parse_frontier_version_for_family(&normalized, family, true)
-                })
+                .filter_map(|id| parse(id, true))
                 .max_by(|a, b| version_cmp(a, b))
-        })
-    };
+        })?;
 
-    let mut best: Option<(FrontierModel, String)> = None;
-    for model in models {
-        let normalized = normalize_model_for_preference(model);
-        let Some(version) = parse_frontier_version_for_family(&normalized, active_family, false)
-        else {
-            continue;
-        };
-        let parsed = FrontierModel {
-            family: active_family.prefix.to_string(),
-            version,
-        };
-        // Must strictly beat the curated baseline for its family.
-        let Some(baseline) = curated_baseline(active_family) else {
-            continue;
-        };
-        if version_cmp(&parsed.version, &baseline) != std::cmp::Ordering::Greater {
-            continue;
-        }
-        // Among qualifying releases, keep the highest version (preferring the
-        // strongest family by the order in `families` on ties).
-        let is_better = match &best {
-            None => true,
-            Some((current, _)) => match version_cmp(&parsed.version, &current.version) {
-                std::cmp::Ordering::Greater => true,
-                std::cmp::Ordering::Equal => {
-                    // Tie on version: prefer the family listed earlier (stronger).
-                    let rank = |fam: &str| {
-                        families
-                            .iter()
-                            .position(|f| f.prefix == fam)
-                            .unwrap_or(usize::MAX)
-                    };
-                    rank(&parsed.family) < rank(&current.family)
-                }
-                std::cmp::Ordering::Less => false,
-            },
-        };
-        if is_better {
-            best = Some((parsed, (*model).to_string()));
+    // Compare within one family and retain catalog order at equal versions.
+    let mut best: Option<(&str, Vec<u64>)> = None;
+    for &model in models {
+        if let Some(version) = parse(model, false)
+            && version_cmp(&version, &baseline).is_gt()
+            && best
+                .as_ref()
+                .is_none_or(|(_, previous)| version_cmp(&version, previous).is_gt())
+        {
+            best = Some((model, version));
         }
     }
-
-    best.map(|(_, model)| model)
+    best.map(|(model, _)| model.to_string())
 }
 
 #[cfg(test)]
