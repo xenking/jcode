@@ -949,7 +949,10 @@ impl Registry {
 
         let prepared = match mcp_approval::PREPARED.try_with(|slot| slot.borrow_mut().take()) {
             Ok(prepared) => prepared,
-            Err(_) => None,
+            Err(error) => {
+                tracing::trace!(%error, "No prepared approval scope for this tool call");
+                None
+            }
         };
         let approval = if is_custom {
             Ok(None)
@@ -1131,7 +1134,10 @@ impl Registry {
         };
         let parsed = match serde_json::from_str::<Value>(text) {
             Ok(parsed) => Some(parsed),
-            Err(_) => None,
+            Err(error) => {
+                tracing::trace!(%error, "Storing tool output as a plain-text artifact");
+                None
+            }
         };
         let descriptor = match result_artifact::save(session, text, parsed.as_ref()) {
             Ok(descriptor) => descriptor,

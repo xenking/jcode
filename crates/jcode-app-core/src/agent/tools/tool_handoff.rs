@@ -127,7 +127,10 @@ pub(crate) async fn execute_with_background_budget(
     let prepared =
         match crate::tool::mcp_approval::PREPARED.try_with(|slot| slot.borrow_mut().take()) {
             Ok(prepared) => prepared,
-            Err(_) => None,
+            Err(error) => {
+                tracing::trace!(%error, "No approval scope to transfer to the background tool");
+                None
+            }
         };
     let handoff = if prepared.is_some() {
         None

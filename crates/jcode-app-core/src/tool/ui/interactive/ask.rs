@@ -291,11 +291,10 @@ pub(crate) fn update(
         for id in &pending.shown_on {
             if let Some(events) =
                 client_by_id(&state, *id).and_then(|client| client.events.as_ref())
+                && events.send(pending.snapshot(session)).is_err()
             {
-                if events.send(pending.snapshot(session)).is_err() {
-                    // The client went away; the ask stays pending for the next one.
-                    continue;
-                }
+                // The client went away; the ask stays pending for the next one.
+                continue;
             }
         }
     }
