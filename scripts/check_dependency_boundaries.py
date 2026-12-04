@@ -56,7 +56,7 @@ FORBIDDEN_RUNTIME_EDGES = {
 }
 
 FORBIDDEN_MODULE_EDGES = {
-    "jcode-app-core": {("session_launch", "server")},
+    "jcode-app-core": {("session_launch", "server"), ("tool", "session_http")},
     "jcode-base": {
         ("companion_client", "terminal_launch"),
         ("runtime_memory_log", "embedding"),

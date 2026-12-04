@@ -33,7 +33,7 @@ struct EditInput {
     new_string: Option<String>,
     #[serde(
         default,
-        deserialize_with = "super::serde_coerce::bool_from_string_or_bool"
+        deserialize_with = "crate::serde_coerce::bool_from_string_or_bool"
     )]
     replace_all: bool,
 }
@@ -44,7 +44,7 @@ struct EditOperation {
     new_string: String,
     #[serde(
         default,
-        deserialize_with = "super::serde_coerce::bool_from_string_or_bool"
+        deserialize_with = "crate::serde_coerce::bool_from_string_or_bool"
     )]
     replace_all: bool,
 }

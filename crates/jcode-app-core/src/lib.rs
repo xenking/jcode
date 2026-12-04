@@ -75,7 +75,6 @@ pub mod server;
 pub mod server_spawn;
 pub mod session_effort;
 pub mod session_env;
-pub(crate) mod session_http;
 pub mod session_launch;
 pub mod session_rebuild;
 pub mod session_window;
