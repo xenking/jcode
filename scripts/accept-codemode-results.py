@@ -149,7 +149,8 @@ try {
         else:
             assert '"total": 100' in owner[0] and len(owner[0].encode()) < 1400, owner[0]
             assert len(direct) == 2 and "Result stored" in direct[0], direct[0][:400]
-            assert json.loads(direct[1])["items"] == [{"id": 98, "title": "🚀"}, {"id": 99, "title": "🚀"}], direct[1]
+            page = re.sub(r"^\[tool timing: [^\]]*\]\s*", "", direct[1])
+            assert json.loads(page)["items"] == [{"id": 98, "title": "🚀"}, {"id": 99, "title": "🚀"}], direct[1]
             assert '"kind": "mcp_tool_error"' in rejected[0] and '"count": 100' in rejected[0], rejected[0]
 
 
