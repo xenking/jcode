@@ -5,7 +5,7 @@
 - `Input` covers text, multiline and number. `Select` renders single or multiple choice pills, or a dropdown for long lists. `Toggle` returns a boolean.
 - Compile native Express or typed View into the same node tree. Derive fields from that tree, not a second model-facing schema. Reject duplicate IDs, invalid defaults and executable actions.
 - Plain questions remain valid. Their positional choices, Other text and attachments are adapted at the compatibility boundary and commit under the same revision check.
-- Ordinary asks use either questions or a form body. Presentation-only bodies can accompany questions. Approval context fields are optional and never supply, change, or gate permission choices.
+- Ordinary asks use either questions or a form body. Presentation-only bodies can accompany questions. Approval context fields are optional and never supply, change, or gate permission choices. The requester can observe their receipt through `wait` without changing the approval's lifetime.
 - The daemon validates against the current snapshot before closing. Invalid submit returns a field-specific error and leaves the card open. Revisions and closes still use the existing ordered stream.
 - A layout update retains drafts for unchanged field definitions. Changed or removed fields reset with an explicit notice. Never submit the previous revision or silently retry it.
 - Desktop binds the existing applet renderer to request-local draft values and owns Submit and Discard. No arbitrary applet actions or nested card chrome.

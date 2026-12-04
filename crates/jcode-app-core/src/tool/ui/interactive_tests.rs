@@ -399,6 +399,46 @@ async fn live_ask_approval_keeps_authority_and_withdraws_on_every_connection() {
 }
 
 #[tokio::test]
+async fn approval_context_wait_returns_committed_fields_to_its_owner() {
+    let session = "approval-context-owner";
+    let (legacy_tx, _legacy_rx) = mpsc::unbounded_channel();
+    let (event_tx, mut events) = mpsc::unbounded_channel();
+    let client = attach_connection(session, legacy_tx, false, "Desktop".into(), Some(event_tx));
+    let approval = spawn_ask(AskRequest {
+        kind: AskKind::McpApproval,
+        ..request(session, "observe-context")
+    });
+    let ServerEvent::AskUserRequest { request_id, .. } =
+        tokio::time::timeout(Duration::from_secs(2), events.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    else {
+        panic!("initial approval")
+    };
+    let form = jcode_applet_types::compile_express(
+        r#"root = Form([{"type":"input","bind":"note","field":{"label":"Optional note"}}])"#,
+    )
+    .unwrap();
+    assert_eq!(
+        update(session, &request_id, None, Some(Some(Box::new(form)))).unwrap(),
+        1
+    );
+    assert!(matches!(
+        wait("other-session", "wait", request_id.clone()).await,
+        Err(AskFailure::Invalid(_))
+    ));
+    let response: AskResponse = serde_json::from_value(serde_json::json!({
+        "revision":1, "answers":[{"selected":["Deny"]}], "fields":{"note":"Needs a smaller scope"}
+    }))
+    .unwrap();
+    client.answer(&request_id, response.clone()).unwrap();
+    assert_eq!(approval.await.unwrap().unwrap(), response);
+    let result = wait(session, "wait", request_id).await.unwrap();
+    assert_eq!(result.response, response);
+}
+
+#[tokio::test]
 async fn a_late_client_gets_an_approval_with_its_typed_payload() {
     let session = "approval-replay-session";
     let (_first, mut first_rx) = client(session, false);

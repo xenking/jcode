@@ -134,10 +134,22 @@ struct Pending {
     /// The registered clients the card was sent to, told when it closes.
     shown_on: Vec<u64>,
     answer: oneshot::Sender<Result<AnsweredAsk, AskFailure>>,
+    context_reply: Option<oneshot::Sender<Result<AnsweredAsk, AskFailure>>>,
     closed: CancellationToken,
 }
 
 impl Pending {
+    fn complete(self, response: Result<AskResponse, AskFailure>) {
+        let result = response.map(|response| AnsweredAsk {
+            questions: self.questions,
+            response,
+        });
+        if let Some(context_reply) = self.context_reply {
+            let _ = context_reply.send(result.clone());
+        }
+        let _ = self.answer.send(result);
+    }
+
     fn validate_reply(&self, mut response: AskResponse) -> Result<AskResponse, AskAnswerRejection> {
         if self.revision != response.revision.unwrap_or(0) {
             return Err(AskAnswerRejection::RevisionChanged);
@@ -242,7 +254,7 @@ fn validate_card(
     kind: AskKind,
     questions: &[AskQuestion],
     body: Option<&View>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     let fields = body_fields(body)?;
     if kind.is_question() {
         anyhow::ensure!(
@@ -257,7 +269,7 @@ fn validate_card(
             "approval context fields must be optional and cannot use a question_ field ID"
         );
     }
-    Ok(())
+    Ok(!fields.is_empty())
 }
 
 /// One place a card can be shown: a registered client (by id) or the asker's
@@ -484,10 +496,7 @@ fn finish_answer(
     };
     announce_closed(state, &pending, &AskClosure::Answered { by }, except);
     pending.closed.cancel();
-    let _ = pending.answer.send(response.map(|response| AnsweredAsk {
-        questions: pending.questions,
-        response,
-    }));
+    pending.complete(response);
 }
 
 /// Removes the entry when the waiting call is dropped (cancelled turn, reload).
@@ -511,6 +520,9 @@ impl Drop for Entry {
         {
             announce_closed(&state, &pending, &pending.withdrawal("turn"), None);
             pending.closed.cancel();
+            if pending.context_reply.is_some() {
+                state.deferred.remove(&self.request_id);
+            }
         }
     }
 }
@@ -535,7 +547,7 @@ pub(crate) struct AskRequest {
 }
 
 /// Why an ask ended without an answer from a person.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum AskFailure {
     /// No client was reachable within the caller's bound.
     NoClient,
@@ -564,6 +576,7 @@ pub(crate) async fn ask(request: AskRequest) -> Result<AskResponse, AskFailure> 
     Ok(ask_with_body(request, None).await?.response)
 }
 
+#[derive(Clone)]
 pub(super) struct AnsweredAsk {
     pub questions: Vec<AskQuestion>,
     pub response: AskResponse,
@@ -575,6 +588,16 @@ struct Deferred {
     requester: String,
     generation: u64,
     answer: AnswerRx,
+    observes_approval: bool,
+}
+
+fn deferred_capacity(state: &State, requester: &str) -> bool {
+    state
+        .deferred
+        .values()
+        .filter(|ask| ask.requester == requester)
+        .count()
+        < 8
 }
 
 pub(super) async fn ask_with_body(
@@ -636,13 +659,7 @@ async fn register(
     {
         let mut state = state();
         if deferred {
-            if state
-                .deferred
-                .values()
-                .filter(|ask| ask.requester == requester)
-                .count()
-                >= 8
-            {
+            if !deferred_capacity(&state, &requester) {
                 return Err(AskFailure::Invalid(
                     "wait on or withdraw an open ask before opening another (limit: 8)".into(),
                 ));
@@ -653,6 +670,7 @@ async fn register(
                     requester: requester.clone(),
                     generation,
                     answer: answer_rx.take().expect("ask receiver"),
+                    observes_approval: false,
                 },
             );
         }
@@ -673,6 +691,7 @@ async fn register(
                 presented_to: None,
                 shown_on: Vec::new(),
                 answer: answer_tx,
+                context_reply: None,
                 closed: CancellationToken::new(),
             },
         );
@@ -747,9 +766,17 @@ pub(super) async fn wait(
     let entry = Entry {
         request_id,
         generation: deferred.generation,
-        withdraw_on_drop: true,
+        withdraw_on_drop: !deferred.observes_approval,
     };
-    wait_for_answer(entry, deferred.answer, requester, call, None, true).await
+    wait_for_answer(
+        entry,
+        deferred.answer,
+        requester,
+        call,
+        None,
+        !deferred.observes_approval,
+    )
+    .await
 }
 
 pub(super) fn owned_pending(requester: &str) -> Vec<(String, AskKind, u64)> {
@@ -772,19 +799,44 @@ pub(super) fn update(
     let mut state = state();
     let pending = state
         .pending
-        .get_mut(request_id)
+        .get(request_id)
         .filter(|pending| pending.requester == requester)
         .ok_or_else(|| anyhow::anyhow!("no pending ask with that ID in this session"))?;
     anyhow::ensure!(
         questions.is_none() || pending.kind.is_question(),
         "approval questions and choices cannot be changed"
     );
-    validate_card(
+    let has_fields = validate_card(
         pending.kind,
         questions.as_deref().unwrap_or(&pending.questions),
         body.as_ref()
             .map_or(pending.body.as_deref(), |body| body.as_deref()),
     )?;
+    let observe_approval =
+        has_fields && pending.kind.is_human_approval() && pending.context_reply.is_none();
+    if observe_approval {
+        anyhow::ensure!(
+            deferred_capacity(&state, requester),
+            "wait on an open ask before adding approval fields (limit: 8)"
+        );
+        let generation = pending.generation;
+        let (send, answer) = oneshot::channel();
+        state.deferred.insert(
+            request_id.to_owned(),
+            Deferred {
+                requester: requester.to_owned(),
+                generation,
+                answer,
+                observes_approval: true,
+            },
+        );
+        state
+            .pending
+            .get_mut(request_id)
+            .expect("owned approval")
+            .context_reply = Some(send);
+    }
+    let pending = state.pending.get_mut(request_id).expect("owned ask");
     if let Some(questions) = questions {
         pending.questions = questions;
     }
@@ -828,9 +880,7 @@ pub(super) fn withdraw_ask(
         None,
     );
     pending.closed.cancel();
-    let _ = pending
-        .answer
-        .send(Err(AskFailure::WithdrawnWithReason(reason)));
+    pending.complete(Err(AskFailure::WithdrawnWithReason(reason)));
     state.deferred.remove(request_id);
     Ok(())
 }

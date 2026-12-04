@@ -114,7 +114,7 @@ impl Tool for AskTool {
          show the card and continue work; retain its request_id and use wait to read the answer. \
          Use update to replace questions or the native body, withdraw with a user-visible reason, \
          or list to find your pending cards. Form controls return a JSON object keyed by bind ID; omit questions when using form controls. \
-         Approval identity, arguments and choices cannot be edited."
+         Approval identity, arguments and choices cannot be edited. After adding optional approval context fields, use wait to read the submitted values."
     }
 
     fn parameters_schema(&self) -> Value {
