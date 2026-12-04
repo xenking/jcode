@@ -1,5 +1,23 @@
 # macOS computer-use acceptance
 
+## Consent and authority
+
+Computer use waits on the same live session approval path as the cold-wake
+request. The card names the session and the Mac that will execute the call.
+Any of the owner's interactive clients attached to that session, including a
+paired client, can answer. The daemon closes the card on the other clients.
+Desktop accepts the decision from its local daemon on the original connection.
+Allow and Deny are remembered only in that Desktop process for that session.
+Not now returns a tool result without remembering anything. Closing the
+request or timing out removes the pending card. None of these decisions grants
+macOS Accessibility or Screen Recording permissions.
+
+Run the Desktop repository's `scripts/accept-computer-consent.py` for an
+isolated test of the card and the tool results without any Mac access. The
+AppKit suite below is for deliberately testing native access on a test Mac.
+
+## Native AppKit suite
+
 Run from an unlocked macOS GUI login with Python 3 and the Xcode Command Line
 Tools. Supply the three executables from the revisions you want to verify:
 
@@ -14,22 +32,20 @@ The runner starts a private `jcode serve`, its regular harness API bridge and
 one Jcode Desktop process. The model fixture listens on loopback. No inference
 service, shared daemon, existing history or installation is used.
 
-When the runner prints `PENDING`, check the session ID in the **Computer use**
-sheet in the test Desktop. Choose **Deny** for the first session and **Allow for
-this session** for the second. By default the runner waits for your clicks.
-For automated acceptance, add `--fixture-clicks`. It invokes the AppKit
-buttons through Accessibility only in the runner's freshly spawned Desktop,
-checking its executable, PID and synthetic session ID. It also checks dismissal
-and attempts to reuse approval on a different window and new session. Neither
-mode answers a macOS permission prompt, invokes interactive `setup` or changes
-TCC.
+When the runner prints `PENDING`, check the **Computer use approval** card in
+the test Desktop. Choose **Deny** for the first session and **Allow for this
+session** for the second. By default the runner waits for your clicks. With
+`--fixture-clicks`, the runner answers through the private daemon after checking
+that the same card is visible in Desktop. It also checks Not now and checks that
+a fresh session asks separately. Neither mode answers a macOS permission prompt,
+invokes interactive `setup` or changes TCC.
 
 The checks verify the following:
 
 - Without an open Desktop, a real daemon turn fails closed.
-- The first session's denied work does not execute. The next tool call and a
-  direct socket request stay denied without a prompt. The second session still
-  asks separately.
+- The first session's denied work does not execute. The next tool call stays
+  denied without a prompt. Desktop rejects direct calls from non-daemon
+  processes. The second session still asks separately.
 - The allowed session observes, edits, waits and reads back the fixture in the
   background without asking again. The decoy window stays unchanged. The
   receipts report the test Desktop's PID, not the daemon's.
@@ -48,9 +64,10 @@ or a macOS permission prevented execution and the refusal was verified. `1`
 means a check failed or the runner could not establish the isolated GUI session.
 
 `desktop_unavailable` means no compatible local Desktop window has the calling
-session open. `consent_required` and `consent_denied` come from the Desktop
-sheet, not macOS. After an approval, `check_permissions` reports Accessibility
-and Screen Recording independently. With no Accessibility grant the AX action
+session open, or that the caller is not the local daemon. `consent_deferred`
+and `consent_denied` come from the approval, not macOS. After an approval,
+`check_permissions` reports Accessibility and Screen Recording independently.
+With no Accessibility grant the AX action
 must return `delivery=not_sent`. With no Screen Recording grant the image
 observation must not return an image. Do not revoke any production permissions
 to exercise these cases. Use a disposable GUI login or ungranted launch context.

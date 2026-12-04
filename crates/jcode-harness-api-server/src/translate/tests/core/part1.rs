@@ -49,6 +49,21 @@ fn legacy_swarm_statuses_have_distinct_receive_order_stamps() {
 }
 
 #[test]
+fn swarm_snapshot_during_attach_names_the_attach_target() {
+    let mut state = BridgeState::default();
+    state.pending_attach_id = Some((1, 2, Some("coordinator".into())));
+    let frames = state.legacy_event_to_api(&json!({
+        "type": "swarm_status", "members": [{
+            "session_id": "worker", "status": "running",
+            "report_back_to_session_id": "coordinator"
+        }]
+    }));
+    assert!(matches!(&frames[..], [frame] if matches!(&frame.event,
+        ApiEvent::SwarmStatus { session_id, members, .. }
+            if session_id == "coordinator" && members[0].session_id == "worker")));
+}
+
+#[test]
 fn swarm_spawn_ready_then_running_is_forwarded_without_dropping_either_snapshot() {
     let mut state = state_with_session();
     for (status, timestamp) in [("ready", 1_000), ("running", 1_065)] {

@@ -1049,7 +1049,7 @@ export type ApiEvent =
       /** Read-only native applet node. */
       body?: { type: string; [key: string]: unknown };
       /** Who may answer; omitted means a plain question. */
-      kind?: "mcp_approval" | "worker_mcp_approval" | "premium_spawn" | "cold_wake";
+      kind?: "mcp_approval" | "worker_mcp_approval" | "premium_spawn" | "cold_wake" | "computer_use";
     }
   | { ev: "ask_closed"; session_id: string; request_id: string; closure: AskClosure }
   | {
@@ -1394,7 +1394,7 @@ export interface AskQuestion {
   approval?: ToolApproval;
 }
 
-export type ApprovalChoice = "deny" | "allow_once" | "always_allow_tool" | "always_allow_server";
+export type ApprovalChoice = "deny" | "allow_once" | "always_allow_tool" | "always_allow_server" | "allow_for_session" | "not_now";
 
 export interface ToolApproval {
   server: string;

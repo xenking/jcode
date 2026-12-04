@@ -63,7 +63,7 @@ fn decision(response: AskResponse) -> ApprovalChoice {
 
 fn decision_label(choice: ApprovalChoice) -> &'static str {
     match choice {
-        ApprovalChoice::Deny => "denied",
+        ApprovalChoice::Deny | ApprovalChoice::NotNow | ApprovalChoice::AllowForSession => "denied",
         ApprovalChoice::AllowOnce => "allowed_once",
         ApprovalChoice::AlwaysAllowTool => "allowed_always_tool",
         ApprovalChoice::AlwaysAllowServer => "allowed_always_server",
@@ -133,7 +133,9 @@ fn card_choices(every_time: bool) -> Vec<ApprovalChoice> {
 
 fn card_option(choice: ApprovalChoice) -> AskOption {
     let description = match choice {
-        ApprovalChoice::Deny => "Do not run this call",
+        ApprovalChoice::Deny | ApprovalChoice::NotNow | ApprovalChoice::AllowForSession => {
+            "Do not run this call"
+        }
         ApprovalChoice::AllowOnce => "Run this one call only",
         ApprovalChoice::AlwaysAllowTool | ApprovalChoice::AlwaysAllowServer => {
             "Run it now; never ask again"
@@ -266,7 +268,7 @@ async fn require_within(
     };
     let decision = decision(response);
     let grant = match decision {
-        ApprovalChoice::Deny => {
+        ApprovalChoice::Deny | ApprovalChoice::NotNow | ApprovalChoice::AllowForSession => {
             log(decision_label(decision), ctx, request, routed_to);
             return Err(Refusal::error(
                 "Denied by the user",

@@ -33,6 +33,8 @@ pub enum AskKind {
     PremiumSpawn,
     /// Whether a message may wake a cold session.
     ColdWake,
+    /// Permission for the session to read and control its local Desktop's Mac.
+    ComputerUse,
 }
 
 impl AskKind {
@@ -54,7 +56,10 @@ impl AskKind {
     /// A message typed in the session may answer it. A worker's approval is
     /// shown on its root's client and no message typed there is its answer.
     pub fn accepts_typed_text(self) -> bool {
-        !matches!(self, Self::PremiumSpawn | Self::WorkerMcpApproval)
+        !matches!(
+            self,
+            Self::PremiumSpawn | Self::WorkerMcpApproval | Self::ComputerUse
+        )
     }
 }
 
@@ -87,7 +92,7 @@ pub struct AskQuestion {
 /// never parses it back out of the question's prose.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolApproval {
-    /// MCP server the tool belongs to.
+    /// MCP server the tool belongs to, or the Mac name for Computer use.
     pub server: String,
     /// Tool name, as the server lists it.
     pub tool: String,
@@ -109,6 +114,8 @@ pub enum ApprovalChoice {
     AllowOnce,
     AlwaysAllowTool,
     AlwaysAllowServer,
+    AllowForSession,
+    NotNow,
 }
 
 impl ApprovalChoice {
@@ -118,6 +125,8 @@ impl ApprovalChoice {
             Self::AllowOnce => "Allow once",
             Self::AlwaysAllowTool => "Always allow this tool",
             Self::AlwaysAllowServer => "Always allow every tool on this server",
+            Self::AllowForSession => "Allow for this session",
+            Self::NotNow => "Not now",
         }
     }
 
@@ -127,6 +136,8 @@ impl ApprovalChoice {
             Self::AllowOnce,
             Self::AlwaysAllowTool,
             Self::AlwaysAllowServer,
+            Self::AllowForSession,
+            Self::NotNow,
         ]
         .into_iter()
         .find(|choice| choice.label() == label)

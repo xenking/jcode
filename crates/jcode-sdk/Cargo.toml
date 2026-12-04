@@ -14,6 +14,7 @@ jcode-applet-types = { path = "../jcode-applet-types" }
 jcode-todo-policy = { path = "../jcode-todo-policy" }
 jcode-provider-metadata = { path = "../jcode-provider-metadata" }
 jcode-transport = { path = "../jcode-transport" }
+jcode-gateway-types = { path = "../jcode-gateway-types", features = ["mux"] }
 jsonschema = { version = "0.49.3", default-features = false }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
