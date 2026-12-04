@@ -59,6 +59,7 @@ async fn swarm_mutation_replays_persisted_spawn_response() {
         PersistedSwarmMutationResponse::Spawn {
             new_session_id: "child-1".to_string(),
             worker_speed: None,
+            approval_notes: vec!["  Keep one worker.  ".into()],
         },
     )
     .await;
@@ -76,8 +77,12 @@ async fn swarm_mutation_replays_persisted_spawn_response() {
 
     match retry_rx.recv().await.expect("replayed response") {
         ServerEvent::CommSpawnResponse {
-            id, new_session_id, ..
+            id,
+            new_session_id,
+            approval_notes,
+            ..
         } => {
+            assert_eq!(approval_notes, ["  Keep one worker.  "]);
             assert_eq!(id, 2);
             assert_eq!(new_session_id, "child-1");
         }

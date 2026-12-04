@@ -172,7 +172,11 @@ pub(super) async fn assess(
     .flatten()
 }
 
-pub(super) async fn approved(sender: &str, operator_chain: &[String], risk: &Risk) -> bool {
+pub(super) async fn approved(
+    sender: &str,
+    operator_chain: &[String],
+    risk: &Risk,
+) -> (bool, Option<String>) {
     let lock = {
         let mut locks = APPROVALS.lock().unwrap_or_else(|error| error.into_inner());
         locks.retain(|_, lock| lock.strong_count() > 0);
@@ -186,10 +190,10 @@ pub(super) async fn approved(sender: &str, operator_chain: &[String], risk: &Ris
     };
     let _approval = lock.lock().await;
     if let Ok(Some(decision)) = edit(sender, |state| (state.allow_cold_wake, false)) {
-        return decision;
+        return (decision, None);
     }
     let Some((requester, chain)) = operator_chain.split_first() else {
-        return false;
+        return (false, None);
     };
     let response = tokio::time::timeout(
         APPROVAL_TIMEOUT,
@@ -207,18 +211,22 @@ pub(super) async fn approved(sender: &str, operator_chain: &[String], risk: &Ris
     .await
     .ok()
     .and_then(Result::ok);
+    let note = response
+        .as_ref()
+        .and_then(|response| response.approval_note())
+        .map(str::to_owned);
     let Some(answers) = response.and_then(|response| response.answers) else {
-        return false;
+        return (false, note);
     };
     let Some(choice) = answers.first().and_then(|answer| answer.selected.first()) else {
-        return false;
+        return (false, note);
     };
     let decision = match choice.as_str() {
         ALLOW => true,
         QUEUE => false,
-        _ => return false,
+        _ => return (false, note),
     };
-    match edit(sender, |state| {
+    let allowed = match edit(sender, |state| {
         state.allow_cold_wake = Some(decision);
         (decision, true)
     }) {
@@ -229,7 +237,8 @@ pub(super) async fn approved(sender: &str, operator_chain: &[String], risk: &Ris
             ));
             false
         }
-    }
+    };
+    (allowed, note)
 }
 
 pub(super) fn defer(
@@ -354,9 +363,9 @@ mod tests {
                 .unwrap();
                 request.response_tx.send(response).unwrap();
             });
-            assert_eq!(decision, allowed);
+            assert_eq!(decision, (allowed, None));
             drop(attachment);
-            assert_eq!(approved(&sender, &[], &risk).await, allowed);
+            assert_eq!(approved(&sender, &[], &risk).await, (allowed, None));
         }
     }
 }

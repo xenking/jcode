@@ -1215,6 +1215,8 @@ pub enum ServerEvent {
         new_session_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         worker_speed: Option<jcode_message_types::WorkerSpeedStatus>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        approval_notes: Vec<String>,
     },
 
     #[serde(rename = "comm_worker_control_response")]

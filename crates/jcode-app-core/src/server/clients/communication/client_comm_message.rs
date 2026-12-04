@@ -552,6 +552,7 @@ pub(super) async fn handle_comm_message(
 
         let mut delivered_targets = 0usize;
         let mut queued_cold = Vec::new();
+        let mut approval_notes = Vec::new();
         let operator_chain = {
             let members = swarm_members.read().await;
             let mut chain = vec![from_session.clone()];
@@ -596,32 +597,36 @@ pub(super) async fn handle_comm_message(
                         .and_then(|member| member.runtime.model.clone());
                     if let Some(risk) =
                         super::cold_agent_wake::assess(session_id, sessions, model).await
-                        && !super::cold_agent_wake::approved(&from_session, &operator_chain, &risk)
-                            .await
                     {
-                        match super::cold_agent_wake::defer(
-                            session_id,
-                            from_session.clone(),
-                            friendly_name.clone(),
-                            notification_msg,
-                        ) {
-                            Ok(()) => queued_cold.push(session_id.clone()),
-                            Err(error) => {
-                                send_client_event_best_effort(
-                                    client_event_tx,
-                                    ServerEvent::Error {
-                                        id,
-                                        message: format!(
-                                            "Could not queue cold message to {session_id}: {error}"
-                                        ),
-                                        retry_after_secs: None,
-                                    },
-                                    "client_comm_message: cold queue error",
-                                );
-                                return;
+                        let (allowed, note) =
+                            super::cold_agent_wake::approved(&from_session, &operator_chain, &risk)
+                                .await;
+                        approval_notes.extend(note);
+                        if !allowed {
+                            match super::cold_agent_wake::defer(
+                                session_id,
+                                from_session.clone(),
+                                friendly_name.clone(),
+                                notification_msg,
+                            ) {
+                                Ok(()) => queued_cold.push(session_id.clone()),
+                                Err(error) => {
+                                    send_client_event_best_effort(
+                                        client_event_tx,
+                                        ServerEvent::Error {
+                                            id,
+                                            message: format!(
+                                                "Could not queue cold message to {session_id}: {error}"
+                                            ),
+                                            retry_after_secs: None,
+                                        },
+                                        "client_comm_message: cold queue error",
+                                    );
+                                    return;
+                                }
                             }
+                            continue;
                         }
-                        continue;
                     }
                 }
                 let _ = fanout_session_event(
@@ -770,13 +775,21 @@ pub(super) async fn handle_comm_message(
             .await;
         }
 
+        let with_notes = |mut data: serde_json::Value| {
+            if !approval_notes.is_empty() {
+                data["approval_notes"] = serde_json::json!(approval_notes);
+            }
+            data
+        };
         if !queued_cold.is_empty() {
             send_client_event_best_effort(
                 client_event_tx,
                 ServerEvent::RuntimeCommandResult {
                     id,
                     command: "swarm_message".into(),
-                    data: serde_json::json!({"status":"queued_cold", "recipients": queued_cold, "delivered_immediately": delivered_targets, "external_target": external_target_name}),
+                    data: with_notes(
+                        serde_json::json!({"status":"queued_cold", "recipients": queued_cold, "delivered_immediately": delivered_targets, "external_target": external_target_name}),
+                    ),
                     message: format!(
                         "queued_cold: saved without waking {}; delivered on the next user-started turn",
                         queued_cold.join(", ")
@@ -790,7 +803,9 @@ pub(super) async fn handle_comm_message(
                 ServerEvent::RuntimeCommandResult {
                     id,
                     command: "swarm_message".into(),
-                    data: serde_json::json!({"status":"sent", "external_target": target}),
+                    data: with_notes(
+                        serde_json::json!({"status":"sent", "external_target": target}),
+                    ),
                     message: String::new(),
                 },
                 "client_comm_message: direct receipt",
@@ -801,10 +816,23 @@ pub(super) async fn handle_comm_message(
                 ServerEvent::RuntimeCommandResult {
                     id,
                     command: "swarm_message".into(),
-                    data: serde_json::json!({"status": "sent", "default_target": target}),
+                    data: with_notes(
+                        serde_json::json!({"status": "sent", "default_target": target}),
+                    ),
                     message: String::new(),
                 },
                 "client_comm_message: default DM receipt",
+            );
+        } else if !approval_notes.is_empty() {
+            send_client_event_best_effort(
+                client_event_tx,
+                ServerEvent::RuntimeCommandResult {
+                    id,
+                    command: "swarm_message".into(),
+                    data: with_notes(serde_json::json!({"status": "sent"})),
+                    message: String::new(),
+                },
+                "client_comm_message: approved wake receipt",
             );
         }
         send_client_event_best_effort(

@@ -1060,46 +1060,59 @@ pub(super) async fn handle_comm_spawn(
         return;
     };
 
-    let response = match spawn_swarm_agent(
-        &req_session_id,
-        &swarm_id,
-        lane_id,
-        working_dir,
-        initial_message,
-        spawn_mode,
-        model,
-        effort,
-        speed,
-        label,
-        profile,
-        grant,
-        &mutation_key,
-        sessions,
-        global_session_id,
-        provider_template,
-        swarm_members,
-        swarms_by_id,
-        swarm_coordinators,
-        swarm_plans,
-        event_history,
-        event_counter,
-        swarm_event_tx,
-        mcp_pool,
-        soft_interrupt_queues,
-        client_connections,
-    )
-    .await
-    {
+    use crate::tool::interactive::{SPAWN_REASONING, append_approval_note};
+    let (result, approval_notes) = SPAWN_REASONING
+        .scope(std::cell::RefCell::new(Vec::new()), async {
+            let result = spawn_swarm_agent(
+                &req_session_id,
+                &swarm_id,
+                lane_id,
+                working_dir,
+                initial_message,
+                spawn_mode,
+                model,
+                effort,
+                speed,
+                label,
+                profile,
+                grant,
+                &mutation_key,
+                sessions,
+                global_session_id,
+                provider_template,
+                swarm_members,
+                swarms_by_id,
+                swarm_coordinators,
+                swarm_plans,
+                event_history,
+                event_counter,
+                swarm_event_tx,
+                mcp_pool,
+                soft_interrupt_queues,
+                client_connections,
+            )
+            .await;
+            (result, SPAWN_REASONING.with(std::cell::RefCell::take))
+        })
+        .await;
+    let response = match result {
         Ok(new_session_id) => PersistedSwarmMutationResponse::Spawn {
             worker_speed: Session::load_startup_stub(&new_session_id)
                 .ok()
                 .and_then(|session| session.speed_state().worker),
             new_session_id,
+            approval_notes,
         },
-        Err(error) => PersistedSwarmMutationResponse::Error {
-            message: format!("Failed to spawn agent: {error}"),
-            retry_after_secs: None,
-        },
+        Err(error) => {
+            let mut message = format!("Failed to spawn agent: {error}");
+            for note in &approval_notes {
+                append_approval_note(&mut message, Some(note));
+            }
+            PersistedSwarmMutationResponse::Error {
+                message,
+                retry_after_secs: None,
+            }
+        }
     };
 
     // The new member is registered (or spawning failed), so the next admission
