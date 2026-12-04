@@ -1,4 +1,5 @@
 use super::*;
+use crate::tui::RemoteMachine;
 
 /// `cache 47m` on the pinned status line. Quiet while the provider's prompt
 /// cache is warm, warm itself when the retention window is nearly over, and
@@ -49,8 +50,15 @@ pub(in super::super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiS
         .clone()
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| app.provider_name());
+    let machine = app.remote_status_machine();
+    let remote = machine.is_some();
+    let (machine, serverless) = match machine {
+        Some(RemoteMachine::Host(label)) => (Some(label), None),
+        Some(RemoteMachine::Serverless(label)) => (None, Some(label)),
+        None => (None, None),
+    };
     let facts = OverscrollFacts {
-        machine: app.remote_machine(),
+        machine,
         dir: overscroll_directory_transition(
             data.original_working_dir.as_deref(),
             app.working_dir().as_deref(),
@@ -59,15 +67,11 @@ pub(in super::super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiS
         git: overscroll_git_info(&data).cloned(),
         context: overscroll_context_usage(&data),
         account_remaining: overscroll_account_remaining(&data),
-        account_windows: if app.remote_machine().is_some()
-            && !crate::usage::remote_account_usage_received()
-        {
+        account_windows: if remote && !crate::usage::remote_account_usage_received() {
             None
         } else {
-            overscroll_multi_usage_windows(&super::super::header::status_usage_accounts(
-                app.remote_machine().is_some(),
-            ))
-            .or_else(|| overscroll_usage_windows(&data))
+            overscroll_multi_usage_windows(&super::super::header::status_usage_accounts(remote))
+                .or_else(|| overscroll_usage_windows(&data))
         },
         cache: app.cache_ttl_status(),
         auth: overscroll_auth_label(data.auth_method),
@@ -88,12 +92,42 @@ pub(in super::super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiS
     } else {
         Alignment::Right
     };
-    let (spans, _) = overscroll_fit_facts(&facts, area.width as usize);
+    let area = if let Some(label) = serverless {
+        let badge = overscroll_serverless_badge(&label, usize::from(area.width / 3));
+        let width = badge.width() as u16;
+        if width == 0 {
+            area
+        } else {
+            frame.render_widget(Paragraph::new(badge), Rect { width, ..area });
+            let gap = (width + 2).min(area.width);
+            Rect {
+                x: area.x + gap,
+                width: area.width - gap,
+                ..area
+            }
+        }
+    } else {
+        area
+    };
+    let (spans, _) = overscroll_fit_facts(&facts, usize::from(area.width));
     if spans.is_empty() {
         return;
     }
     let line = Line::from(spans).alignment(alignment);
     frame.render_widget(Paragraph::new(line), area);
+}
+
+fn overscroll_serverless_badge(label: &str, max_width: usize) -> Line<'static> {
+    let icon = Style::default().fg(rgb(142, 134, 178));
+    let text = Style::default().fg(rgb(162, 154, 194));
+    match max_width {
+        0..=1 => Line::default(),
+        2..=11 => Line::from(Span::styled("☁", icon)),
+        _ => Line::from(vec![
+            Span::styled("☁ ", icon),
+            Span::styled(overscroll_truncate_label(label, max_width - 2), text),
+        ]),
+    }
 }
 
 /// Render only the supplied session facts. Unlike the live adapter this never

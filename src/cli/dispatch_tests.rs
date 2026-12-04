@@ -50,6 +50,66 @@ fn cli_invocation_ignores_inherited_runtime_target() {
 }
 
 #[test]
+fn bare_tui_uses_daemon_without_a_selected_gateway() {
+    let _lock = crate::storage::lock_test_env();
+    let _env = ServerlessTestEnv::new();
+    let parse = |argv: &[&str]| {
+        <Args as clap::Parser>::try_parse_from([&["jcode"], argv].concat()).unwrap()
+    };
+    let bare = parse(&[]);
+    let target = |args: &Args| args.serverless_target(serverless_default_enabled).is_some();
+    assert!(!target(&bare));
+    assert!(!target(&parse(&["--serverless-url", " "])));
+    assert!(target(&parse(&["--serverless-url", "http://localhost"])));
+    assert!(target(&parse(&["--serverless"])));
+
+    crate::env::set_var("JCODE_SERVERLESS", "1");
+    assert!(target(&bare));
+    crate::env::remove_var("JCODE_SERVERLESS");
+    crate::env::set_var(crate::serverless_client::SERVERLESS_URL_ENV, " ");
+    assert!(!target(&bare));
+    crate::env::set_var(
+        crate::serverless_client::SERVERLESS_URL_ENV,
+        "http://localhost",
+    );
+    assert!(target(&bare));
+    assert!(!target(&parse(&["--no-serverless"])));
+    crate::env::set_var("JCODE_SERVERLESS", "0");
+    assert!(!target(&bare));
+    assert!(!target(&parse(&["--serverless-url", "http://localhost"])));
+    assert!(target(&parse(&["--serverless"])));
+}
+
+struct ServerlessTestEnv([Option<std::ffi::OsString>; 2]);
+
+impl ServerlessTestEnv {
+    const KEYS: [&str; 2] = [
+        "JCODE_SERVERLESS",
+        crate::serverless_client::SERVERLESS_URL_ENV,
+    ];
+
+    fn new() -> Self {
+        Self(Self::KEYS.map(|key| {
+            let value = std::env::var_os(key);
+            crate::env::remove_var(key);
+            value
+        }))
+    }
+}
+
+impl Drop for ServerlessTestEnv {
+    fn drop(&mut self) {
+        for (key, value) in Self::KEYS.into_iter().zip(&self.0) {
+            if let Some(value) = value {
+                crate::env::set_var(key, value);
+            } else {
+                crate::env::remove_var(key);
+            }
+        }
+    }
+}
+
+#[test]
 fn optional_configuration_env_distinguishes_absence_and_values() {
     let _lock = crate::storage::lock_test_env();
     const KEY: &str = "JCODE_TEST_OPTIONAL_RELEASE_CONFIGURATION";
