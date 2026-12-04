@@ -83,17 +83,14 @@ fn codemode_prompt_module_follows_capability() {
 #[test]
 fn codemode_prompt_names_the_conditions_where_it_beats_other_tools() {
     for clause in [
-        "5 or more tool calls",
-        "each call needs the previous call's result",
-        "loop over a list another tool returned",
-        "far more output than you need",
+        "5+ calls, chains, loops over results",
+        "large output you only need summarized",
         "Call `swarm` directly for short coordination",
-        "`codemode` for dependent swarm reads or to return only needed fields",
-        "`batch` for a handful (1-10) independent calls",
+        "`batch` for 1-10 independent calls",
         "`bash` for shell work",
-        // Deferred MCP tools are invisible in the tool list; this is the only
-        // pointer to how a script finds and types them.
-        "MCP tools included (`listTools('mcp__')`, `types(name)`)",
+        "`listTools('mcp__')` and `types(name)`",
+        "use smaller pages and its `fields` option",
+        "`result:` handles with `read_result`",
     ] {
         assert!(
             CODEMODE_PROMPT.contains(clause),

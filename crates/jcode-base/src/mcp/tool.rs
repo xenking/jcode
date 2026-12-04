@@ -1,7 +1,7 @@
 //! MCP Tool - wraps MCP server tools for jcode's tool system
 
 use super::manager::McpManager;
-use super::protocol::{ContentBlock, McpToolDef};
+use super::protocol::{ContentBlock, McpToolDef, ToolCallResult};
 use anyhow::Result;
 use async_trait::async_trait;
 use jcode_tool_core::{McpApprovalRequest, Tool, ToolContext};
@@ -92,72 +92,78 @@ impl Tool for McpTool {
             input
         };
         // The escape hatch is jcode's, not the server's: read it, never forward it.
-        let accept_large_output = take_accept_large_output(&mut input);
+        take_accept_large_output(&mut input);
         let manager = self.manager.read().await;
         let result = manager
             .call_tool(&self.server_name, &self.tool_def.name, input)
             .await?;
 
-        // Convert MCP content blocks to output string
-        let mut output_parts = Vec::new();
-        for block in result.content {
-            match block {
-                ContentBlock::Text { text } => {
+        Ok(render_tool_result(
+            result,
+            &ctx,
+            format!("mcp:{}:{}", self.server_name, self.tool_def.name),
+            self.tool_def.output_schema.is_some(),
+        ))
+    }
+}
+
+pub fn render_tool_result(
+    result: ToolCallResult,
+    ctx: &ToolContext,
+    title: String,
+    typed: bool,
+) -> ToolOutput {
+    // Convert MCP content blocks to output string
+    let mut output_parts = Vec::new();
+    for block in result.content {
+        match block {
+            ContentBlock::Text { text } => {
+                output_parts.push(text);
+            }
+            ContentBlock::Image { data, mime_type } => {
+                output_parts.push(format!("[Image: {} ({} bytes)]", mime_type, data.len()));
+            }
+            ContentBlock::Resource { resource } => {
+                if let Some(rendered) = crate::applets::mount_mcp_resource(
+                    &ctx.session_id,
+                    &ctx.tool_call_id,
+                    &resource.uri,
+                    resource.mime_type.as_deref(),
+                    resource.text.as_deref(),
+                ) {
+                    output_parts.push(rendered);
+                } else if let Some(text) = resource.text {
                     output_parts.push(text);
-                }
-                ContentBlock::Image { data, mime_type } => {
-                    output_parts.push(format!("[Image: {} ({} bytes)]", mime_type, data.len()));
-                }
-                ContentBlock::Resource { resource } => {
-                    if let Some(rendered) = crate::applets::mount_mcp_resource(
-                        &ctx.session_id,
-                        &ctx.tool_call_id,
-                        &resource.uri,
-                        resource.mime_type.as_deref(),
-                        resource.text.as_deref(),
-                    ) {
-                        output_parts.push(rendered);
-                    } else if let Some(text) = resource.text {
-                        output_parts.push(text);
-                    } else if let Some(blob) = resource.blob {
-                        output_parts.push(format!(
-                            "[Resource: {} ({} bytes)]",
-                            resource.uri,
-                            blob.len()
-                        ));
-                    } else {
-                        output_parts.push(format!("[Resource: {}]", resource.uri));
-                    }
+                } else if let Some(blob) = resource.blob {
+                    output_parts.push(format!(
+                        "[Resource: {} ({} bytes)]",
+                        resource.uri,
+                        blob.len()
+                    ));
+                } else {
+                    output_parts.push(format!("[Resource: {}]", resource.uri));
                 }
             }
         }
+    }
 
-        let output = output_parts.join("\n");
-        // A tool may return only `structuredContent`; the model still needs text.
-        let output = match (&result.structured_content, output.is_empty()) {
-            (Some(structured), true) => structured.to_string(),
-            _ => output,
-        };
-        let output = if accept_large_output {
-            output
-        } else {
-            super::budget::fit_to_budget(&output, super::budget::MCP_RESULT_TOKEN_BUDGET)
-        };
-        let title = format!("mcp:{}:{}", self.server_name, self.tool_def.name);
-
-        if result.is_error {
-            Ok(ToolOutput::new(format!("Error: {}", output)).with_title(title))
-        } else {
-            let output = ToolOutput::new(output).with_title(title);
-            // Typed only when the tool declared a schema for it: the declared
-            // type is what scripts were told to expect.
-            Ok(match result.structured_content {
-                Some(structured) if self.tool_def.output_schema.is_some() => {
-                    output.with_structured(structured)
-                }
-                _ => output,
-            })
-        }
+    let output = output_parts.join("\n");
+    // A tool may return only `structuredContent`; the model still needs text.
+    let output = match (&result.structured_content, output.is_empty()) {
+        (Some(structured), true) => structured.to_string(),
+        _ => output,
+    };
+    if result.is_error {
+        let error = serde_json::json!({"kind":"mcp_tool_error", "message":output, "data":result.structured_content});
+        return ToolOutput::new(format!("Error: {output}"))
+            .with_title(title)
+            .with_structured(serde_json::json!({"isError":true, "error":error}))
+            .with_metadata(serde_json::json!({"mcp_is_error":true}));
+    }
+    let output = ToolOutput::new(output).with_title(title);
+    match result.structured_content {
+        Some(value) if typed => output.with_structured(value),
+        _ => output,
     }
 }
 

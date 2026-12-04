@@ -112,6 +112,8 @@ mod read;
 pub(crate) use read::set_test_read_gate;
 #[path = "jobs/remote_exec.rs"]
 pub mod remote_exec;
+#[path = "registry/result_artifact.rs"]
+mod result_artifact;
 #[path = "mcp/sdk.rs"]
 pub(crate) mod sdk;
 #[path = "devtools/selfdev/mod.rs"]
@@ -134,12 +136,8 @@ mod user_response;
 pub(crate) mod webfetch;
 #[path = "web/websearch.rs"]
 mod websearch;
-#[path = "registry/withheld_identity.rs"]
-mod withheld_identity;
 #[path = "fs/write.rs"]
 mod write;
-
-use withheld_identity::withheld_call_key;
 
 use crate::compaction::CompactionManager;
 use crate::provider::Provider;
@@ -226,68 +224,6 @@ fn accepts_large_output(input: &Value) -> bool {
         Some(Value::String(raw)) => raw.trim().eq_ignore_ascii_case("true"),
         _ => false,
     }
-}
-
-/// Leading text of the message that replaces a withheld result.
-const OUTPUT_WITHHELD_MARKER: &str = "⚠️ OUTPUT WITHHELD";
-
-/// The call each session most recently had withheld, so repeating it accepts
-/// the cost.
-///
-/// Strict-schema providers cannot send a key the schema does not declare, so
-/// the flag alone would leave them with no way to opt in. An immediate,
-/// identical repeat is an equally unambiguous yes and needs no schema.
-type WithheldCalls = HashMap<String, Vec<(u64, String)>>;
-static WITHHELD_CALLS: LazyLock<StdRwLock<WithheldCalls>> =
-    LazyLock::new(|| StdRwLock::new(HashMap::new()));
-
-/// Withheld calls remembered per session. A batch can have several sub-calls
-/// withheld at once, so one slot is not enough.
-const WITHHELD_CALLS_PER_SESSION: usize = 8;
-
-/// True when this call repeats one that was withheld for the session. The
-/// record is consumed, so each refusal buys exactly one accepted repeat.
-///
-/// A record only counts for a *later* invocation than the one that earned it.
-/// Sibling sub-calls of one `batch` or `codemode` call share a root invocation
-/// and an identical key (`intent` is not identifying), so without this check the
-/// second of two identical sub-calls would spend the first one's refusal and be
-/// accepted instead of withheld. Which of the two ran second is a race, which
-/// made the outcome of a batch depend on sub-call completion order.
-fn take_repeated_withheld_call(session_id: &str, key: u64, invocation: &str) -> bool {
-    let mut calls = WITHHELD_CALLS
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let Some(records) = calls.get_mut(session_id) else {
-        return false;
-    };
-    let Some(position) = records
-        .iter()
-        .position(|(seen, earned_by)| *seen == key && earned_by != invocation)
-    else {
-        return false;
-    };
-    records.remove(position);
-    if records.is_empty() {
-        calls.remove(session_id);
-    }
-    true
-}
-
-fn remember_withheld_call(session_id: &str, key: u64, invocation: &str) {
-    let mut calls = WITHHELD_CALLS
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    // Bound the map so abandoned sessions cannot grow it without limit.
-    if calls.len() >= 4096 && !calls.contains_key(session_id) {
-        calls.clear();
-    }
-    let records = calls.entry(session_id.to_string()).or_default();
-    records.retain(|(seen, _)| *seen != key);
-    if records.len() >= WITHHELD_CALLS_PER_SESSION {
-        records.remove(0);
-    }
-    records.push((key, invocation.to_string()));
 }
 
 /// Aliases are surface-dependent, but policy follows original identities for
@@ -749,53 +685,6 @@ impl Registry {
     /// Even if we have room, a single output shouldn't dominate the context.
     const SINGLE_OUTPUT_MAX_FRACTION: f32 = 0.30;
 
-    /// Hard ceiling on a single tool output, independent of context budget.
-    ///
-    /// A fraction alone is not enough. On a model reporting a 1M-token window,
-    /// 30% permits a 300k-token single result, so a repo-wide grep sailed
-    /// through the guard and cost 233k tokens in one call. No individual tool
-    /// result is worth that much of any window: past roughly 50k tokens the
-    /// caller is reading a haystack, not an answer, and should narrow the query.
-    /// The effective ceiling is the smaller of this and the budget fraction, so
-    /// small windows still get proportional protection.
-    const SINGLE_OUTPUT_MAX_TOKENS: usize = 50_000;
-
-    /// Message returned instead of an oversized tool result.
-    ///
-    /// It has one job: make the price legible and the retry obvious. The caller
-    /// gets the exact cost, what would survive truncation, the cheap fixes, and
-    /// the exact flag to pass if they really want the whole thing.
-    fn oversized_output_refusal(
-        output_tokens: usize,
-        affordable_tokens: usize,
-        current_tokens: usize,
-        budget: usize,
-    ) -> String {
-        let percent_of_budget = if budget > 0 {
-            (output_tokens as f32 / budget as f32) * 100.0
-        } else {
-            0.0
-        };
-        format!(
-            "{OUTPUT_WITHHELD_MARKER}: this result is ~{output}k tokens ({percent:.0}% of the \
-             {budget}k context budget, of which {used}k is already used), so it was not \
-             returned. Nothing was added to the context except this message.\n\n\
-             Narrow the request first: add or tighten `path`, `glob`, or `type`, set \
-             `max_files`/`max_regions`, use `paths_only` when you only need locations, or \
-             read a specific line range. A targeted query is almost always the better \
-             answer than a truncated dump.\n\n\
-             If you genuinely need this output and accept the token cost, repeat the same \
-             call unchanged as your next call (or add `\"accept_large_output\": true`). That \
-             returns the first ~{affordable}k tokens and permanently spends them from this \
-             session's context.",
-            output = output_tokens as f32 / 1000.0,
-            percent = percent_of_budget,
-            budget = budget / 1000,
-            used = current_tokens / 1000,
-            affordable = affordable_tokens as f32 / 1000.0,
-        )
-    }
-
     /// Resolve a model-supplied tool name for a session: strips a
     /// `functions.` namespace and maps aliases, but leaves SDK custom tool
     /// names untouched so they are never rewritten to a built-in.
@@ -1158,18 +1047,10 @@ impl Registry {
         }
         Self::apply_post_tool_feedback(resolved_name, &input, &ctx, latency_ms, &mut output).await;
 
-        // Context overflow guard: check if this output would push us over the limit
-        // Opt in with the flag, or by repeating a call that was just withheld.
-        let call_key = withheld_call_key(resolved_name, &input);
-        let invocation = ctx.root_invocation_id();
-        let accepted = accepts_large_output(&input)
-            | take_repeated_withheld_call(&ctx.session_id, call_key, invocation);
-        let already_marked = output.output.starts_with(OUTPUT_WITHHELD_MARKER);
-        output = self.guard_context_overflow(name, output, accepted).await;
+        output = self
+            .guard_context_overflow(&ctx.session_id, output, codemode.is_some())
+            .await?;
         interactive::append_approval_note(&mut output.output, approval_note.as_deref());
-        if !already_marked && output.output.starts_with(OUTPUT_WITHHELD_MARKER) {
-            remember_withheld_call(&ctx.session_id, call_key, invocation);
-        }
 
         crate::logging::event_info(
             "TOOL_LIFECYCLE",
@@ -1195,155 +1076,72 @@ impl Registry {
         Ok(output)
     }
 
-    /// Maximum fraction of context budget a single tool output may consume.
-    /// Outputs that would push total context beyond this are truncated.
     const CONTEXT_GUARD_THRESHOLD: f32 = 0.90;
 
-    /// Check if a tool output would overflow the context window and truncate if needed.
-    /// Returns the (possibly truncated) output.
-    ///
-    /// An oversized result is **refused** rather than truncated. Truncating by
-    /// default was the worse failure: the caller still paid the full remaining
-    /// context for a prefix that usually did not contain the answer, and the
-    /// damage was already done by the time they read the warning. Refusing costs
-    /// a few dozen tokens, states the price, and lets the caller either narrow
-    /// the query or knowingly pay by passing `accept_large_output`.
     async fn guard_context_overflow(
         &self,
-        tool_name: &str,
+        session: &str,
         mut output: ToolOutput,
-        accept_large_output: bool,
-    ) -> ToolOutput {
-        let compaction = self.compaction.read().await;
-        let budget = compaction.token_budget();
-        if budget == 0 {
-            return output;
+        nested: bool,
+    ) -> Result<ToolOutput> {
+        let max_bytes = if nested {
+            result_artifact::INLINE_BYTES
+        } else {
+            let compaction = self.compaction.read().await;
+            let budget = compaction.token_budget();
+            if budget == 0 {
+                result_artifact::INLINE_BYTES
+            } else {
+                let remaining = ((budget as f32 * Self::CONTEXT_GUARD_THRESHOLD) as usize)
+                    .saturating_sub(compaction.effective_token_count());
+                let max_tokens =
+                    remaining.min((budget as f32 * Self::SINGLE_OUTPUT_MAX_FRACTION) as usize);
+                compaction
+                    .token_family()
+                    .bytes_for_tokens(max_tokens)
+                    .min(result_artifact::INLINE_BYTES)
+            }
+        };
+        let structured = output.structured.as_ref().map(Value::to_string);
+        if output.output.len() <= max_bytes
+            && structured
+                .as_ref()
+                .is_none_or(|value| value.len() <= max_bytes)
+        {
+            return Ok(output);
         }
-        let family = compaction.token_family();
-
-        let current_tokens = compaction.effective_token_count();
-        let output_tokens = jcode_message_types::estimate_text(family, &output.output);
-
-        // Check 1: Would adding this output push us over the safety threshold?
-        let projected = current_tokens + output_tokens;
-        let threshold_tokens = (budget as f32 * Self::CONTEXT_GUARD_THRESHOLD) as usize;
-
-        // Check 2: Is this single output unreasonably large? Proportional to the
-        // budget, but also absolutely capped, because 30% of a 1M-token window is
-        // 300k tokens and no single tool result is worth that.
-        let single_max_tokens = ((budget as f32 * Self::SINGLE_OUTPUT_MAX_FRACTION) as usize)
-            .min(Self::SINGLE_OUTPUT_MAX_TOKENS);
-
-        let needs_truncation = projected > threshold_tokens || output_tokens > single_max_tokens;
-
-        if !needs_truncation {
-            return output;
-        }
-
-        // Past the safety threshold there is no room left to spend, so opting in
-        // cannot buy anything: returning a slice would push the conversation over
-        // the window instead of merely being expensive. Refuse outright, and say
-        // how to make room. This is checked before computing an affordable size
-        // so the outcome does not depend on budget arithmetic happening to land
-        // under a character floor.
-        if current_tokens >= threshold_tokens {
+        let text = if output.output.len() > max_bytes
+            && (!nested
+                || structured
+                    .as_ref()
+                    .is_none_or(|value| value.len() <= max_bytes))
+        {
+            output.output.as_str()
+        } else {
+            structured.as_deref().unwrap_or(&output.output)
+        };
+        let parsed = serde_json::from_str::<Value>(text).ok();
+        let descriptor = match result_artifact::save(session, text, parsed.as_ref()) {
+            Ok(descriptor) => descriptor,
+            Err(error) if nested => {
+                crate::logging::warn(&format!("Cannot store nested tool result: {error:#}"));
+                return Ok(output);
+            }
+            Err(error) => {
+                return Err(error.context("tool ran; do not retry just to recover the result"));
+            }
+        };
+        if nested {
+            let metadata = output.metadata.get_or_insert_with(|| serde_json::json!({}));
+            if let Some(fields) = metadata.as_object_mut() {
+                fields.insert("result_artifact".into(), descriptor);
+            }
+        } else {
+            output.output = result_artifact::render(&descriptor, max_bytes);
+            output.structured = Some(descriptor);
             codemode_ledger::clear_report_boundary(&mut output.metadata);
-            crate::logging::info(&format!(
-                "Context guard: refused {} output of ~{}k tokens, context exhausted \
-                 ({}k/{}k)",
-                tool_name,
-                output_tokens / 1000,
-                current_tokens / 1000,
-                budget / 1000,
-            ));
-            return ToolOutput {
-                output: format!(
-                    "⚠️ CONTEXT LIMIT REACHED: cannot return this tool output (~{:.0}k tokens) \
-                     because the context window is nearly full ({:.0}k/{}k tokens). \
-                     accept_large_output does not apply here: there is no room left to spend. \
-                     Use /compact to free space, then retry with a narrower query.",
-                    output_tokens as f32 / 1000.0,
-                    current_tokens as f32 / 1000.0,
-                    budget / 1000,
-                ),
-                title: output.title,
-                metadata: output.metadata,
-                images: output.images,
-                structured: None,
-            };
         }
-
-        // How much of this output the remaining context could absorb.
-        let max_tokens = (threshold_tokens - current_tokens).min(single_max_tokens);
-
-        if output_tokens <= max_tokens {
-            return output;
-        }
-
-        codemode_ledger::clear_report_boundary(&mut output.metadata);
-
-        if !accept_large_output {
-            crate::logging::info(&format!(
-                "Context guard: refused {} output of ~{}k tokens \
-                 (context: {}k/{}k, {:.0}% used); caller may retry with accept_large_output",
-                tool_name,
-                output_tokens / 1000,
-                current_tokens / 1000,
-                budget / 1000,
-                (current_tokens as f32 / budget as f32) * 100.0,
-            ));
-            return ToolOutput {
-                output: Self::oversized_output_refusal(
-                    output_tokens,
-                    max_tokens,
-                    current_tokens,
-                    budget,
-                ),
-                title: output.title,
-                metadata: output.metadata,
-                images: output.images,
-                structured: None,
-            };
-        }
-
-        crate::logging::info(&format!(
-            "Context guard: truncating {} output from ~{}k to ~{}k tokens \
-             (context: {}k/{}k, {:.0}% used)",
-            tool_name,
-            output_tokens / 1000,
-            max_tokens / 1000,
-            current_tokens / 1000,
-            budget / 1000,
-            (current_tokens as f32 / budget as f32) * 100.0,
-        ));
-
-        // Truncate the output, keeping the beginning (usually the most relevant
-        // part) and leaving headroom for the notice itself. The exhaustion check
-        // above already returned when no room is left, and the subtraction
-        // saturates.
-        const NOTICE_TOKENS: usize = 40;
-        let kept = &output.output
-            [..family.prefix_within(&output.output, max_tokens.saturating_sub(NOTICE_TOKENS))];
-        let truncated = format!(
-            "{}\n\n⚠️ OUTPUT TRUNCATED: you passed accept_large_output, so this ~{:.0}k \
-             token result was returned truncated instead of withheld \
-             ({:.0}k/{}k tokens were already used). Only the first ~{:.0}k tokens are \
-             above, and they are now spent from this session's context. If the answer \
-             is not in them, narrow the query rather than repeating this call.",
-            kept,
-            output_tokens as f32 / 1000.0,
-            current_tokens as f32 / 1000.0,
-            budget / 1000,
-            max_tokens as f32 / 1000.0,
-        );
-
-        ToolOutput {
-            output: truncated,
-            title: output.title,
-            metadata: output.metadata,
-            images: output.images,
-            structured: None,
-        }
+        Ok(output)
     }
 
     /// Register a tool dynamically (for MCP tools, etc.)

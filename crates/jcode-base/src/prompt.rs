@@ -46,17 +46,9 @@ pub const MERMAID_PROMPT: &str = "# Mermaid\n\nRender fenced `mermaid` blocks in
 /// `batch` instead (codemode was 0.14% of 7,884 tool calls).
 pub const CODEMODE_PROMPT: &str = "# Tool calls
 
-`codemode` runs one JavaScript or TypeScript program that calls tools itself, MCP tools included (`listTools('mcp__')`, `types(name)`). Use it when:
-- the task needs 5 or more tool calls,
-- each call needs the previous call's result,
-- you would loop over a list another tool returned,
-- a tool returns far more output than you need.
+`codemode` runs one JavaScript or TypeScript program. Use it for 5+ calls, chains, loops over results, or large output you only need summarized. Find MCP tools with `listTools('mcp__')` and `types(name)`. Project only needed fields and return a small summary. If a server refuses a large page, use smaller pages and its `fields` option. Page `result:` handles with `read_result`. Where the runner is named `exec`, use `{code}` and `text(...)` or `return`.
 
-Only the result, logs, and call receipts reach the conversation. Use `Promise.allSettled` for independent calls when partial results are useful.
-For example, pass `agentgrep` hits to `read` and return only needed `path:line` entries.
-
-Call `swarm` directly for short coordination. Use `codemode` for dependent swarm reads or to return only needed fields from large results.
-Use `batch` for a handful (1-10) independent calls whose results you want verbatim. Use `bash` for shell work, not to fan out tool calls. Call a tool directly when one call is enough.";
+Call `swarm` directly for short coordination. Use `batch` for 1-10 independent calls whose results you want verbatim. Use `bash` for shell work, not to fan out tools.";
 
 /// Harness capabilities that conditionally contribute prompt modules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -8,21 +8,25 @@ struct EchoHost {
 }
 
 impl Host for EchoHost {
-    fn call_tool(&self, name: String, args: Value) -> BoxFuture<'static, Result<Value, String>> {
+    fn call_tool(
+        &self,
+        name: String,
+        args: Value,
+    ) -> BoxFuture<'static, Result<ToolResult, ToolError>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
             match name.as_str() {
-                "echo" => Ok(json!({ "echo": args })),
-                "fail" => Err("boom".to_string()),
+                "echo" => Ok(json!({ "echo": args }).into()),
+                "fail" => Err("boom".into()),
                 "slow" => {
                     tokio::time::sleep(Duration::from_millis(50)).await;
-                    Ok(json!("slow-done"))
+                    Ok(json!("slow-done").into())
                 }
                 "hang" => {
                     tokio::time::sleep(Duration::from_secs(3600)).await;
-                    Ok(Value::Null)
+                    Ok(Value::Null.into())
                 }
-                _ => Err(format!("unexpected {name}")),
+                _ => Err(format!("unexpected {name}").into()),
             }
         })
     }
@@ -653,14 +657,18 @@ impl Host for HumanHost {
         Some(self.clock.clone())
     }
 
-    fn call_tool(&self, _name: String, _args: Value) -> BoxFuture<'static, Result<Value, String>> {
+    fn call_tool(
+        &self,
+        _name: String,
+        _args: Value,
+    ) -> BoxFuture<'static, Result<ToolResult, ToolError>> {
         let clock = self.clock.clone();
         let wait = self.wait;
         Box::pin(async move {
             let started = std::time::Instant::now();
             tokio::time::sleep(wait).await;
             clock.add(started.elapsed());
-            Ok(json!("approved"))
+            Ok(json!("approved").into())
         })
     }
 }

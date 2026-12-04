@@ -5,7 +5,9 @@
 mod remote_management_tests;
 
 use super::WeakHost;
-use crate::mcp::{ContentBlock, McpManager, McpServerConfig, dispatch_name};
+#[cfg(test)]
+use crate::mcp::ContentBlock;
+use crate::mcp::{McpManager, McpServerConfig, dispatch_name};
 use crate::tool::{Tool, ToolContext, ToolOutput};
 use anyhow::Result;
 use async_trait::async_trait;
@@ -398,7 +400,6 @@ impl Tool for McpCallTool {
     }
 
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
-        let input_flags = input.clone();
         let mut params: McpCallInput = serde_json::from_value(input)?;
         let dispatched_name = dispatch_name(&params.server, &params.tool);
         // Check the current alias too: a per-alias deny must not be bypassed
@@ -441,8 +442,7 @@ impl Tool for McpCallTool {
             params.arguments = Value::Object(serde_json::Map::new());
         }
         // The escape hatch may arrive at either level; never forward it.
-        let accept_large_output = super::accepts_large_output(&input_flags)
-            | crate::mcp::take_accept_large_output(&mut params.arguments);
+        crate::mcp::take_accept_large_output(&mut params.arguments);
 
         // Deferred dispatch must honor the same session-local replacement as
         // eager and batched dispatch. Never fall through to the real MCP server
@@ -469,48 +469,12 @@ impl Tool for McpCallTool {
             .await?;
         drop(manager);
 
-        let mut output_parts = Vec::new();
-        for block in result.content {
-            match block {
-                ContentBlock::Text { text } => output_parts.push(text),
-                ContentBlock::Image { data, mime_type } => {
-                    output_parts.push(format!("[Image: {} ({} bytes)]", mime_type, data.len()));
-                }
-                ContentBlock::Resource { resource } => {
-                    if let Some(rendered) = crate::applets::mount_mcp_resource(
-                        &ctx.session_id,
-                        &ctx.tool_call_id,
-                        &resource.uri,
-                        resource.mime_type.as_deref(),
-                        resource.text.as_deref(),
-                    ) {
-                        output_parts.push(rendered);
-                    } else if let Some(text) = resource.text {
-                        output_parts.push(text);
-                    } else if let Some(blob) = resource.blob {
-                        output_parts.push(format!(
-                            "[Resource: {} ({} bytes)]",
-                            resource.uri,
-                            blob.len()
-                        ));
-                    } else {
-                        output_parts.push(format!("[Resource: {}]", resource.uri));
-                    }
-                }
-            }
-        }
-        let output = output_parts.join("\n");
-        let output = if accept_large_output {
-            output
-        } else {
-            crate::mcp::budget::fit_to_budget(&output, crate::mcp::budget::MCP_RESULT_TOKEN_BUDGET)
-        };
-        let title = format!("mcp:{}:{}", params.server, params.tool);
-        if result.is_error {
-            Ok(ToolOutput::new(format!("Error: {}", output)).with_title(title))
-        } else {
-            Ok(ToolOutput::new(output).with_title(title))
-        }
+        Ok(crate::mcp::render_tool_result(
+            result,
+            &ctx,
+            format!("mcp:{}:{}", params.server, params.tool),
+            true,
+        ))
     }
 }
 

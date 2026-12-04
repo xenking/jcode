@@ -7,6 +7,19 @@ pub(crate) fn session_path_in_dir(base: &std::path::Path, session_id: &str) -> P
     base.join("sessions").join(format!("{}.json", session_id))
 }
 
+pub fn tool_result_dir(session_id: &str) -> Result<PathBuf> {
+    anyhow::ensure!(
+        !session_id.is_empty()
+            && session_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')),
+        "invalid tool result session id"
+    );
+    Ok(storage::jcode_dir()?
+        .join("session-tool-results")
+        .join(session_id))
+}
+
 pub(super) use crate::process_memory::estimate_json_bytes;
 
 pub(super) fn file_len_or_zero(path: &Path) -> u64 {

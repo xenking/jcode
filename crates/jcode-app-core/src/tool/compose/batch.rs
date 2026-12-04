@@ -253,13 +253,7 @@ impl Tool for BatchTool {
                     // The agent emits them against the visible parent batch call
                     // and persists them with its aggregate tool result.
                     images.extend(out.images);
-                    let max_per_tool = 50_000 / num_tools.max(1);
-                    if out.output.len() > max_per_tool {
-                        output.push_str(crate::util::truncate_str(&out.output, max_per_tool));
-                        output.push_str("...\n(truncated)");
-                    } else {
-                        output.push_str(&out.output);
-                    }
+                    output.push_str(&out.output);
                 }
                 Err(e) => {
                     error_count += 1;

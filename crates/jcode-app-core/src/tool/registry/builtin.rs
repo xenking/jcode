@@ -196,6 +196,11 @@ impl Registry {
 
         let base_start = std::time::Instant::now();
         let mut tools_map = Self::base_tools(&skills);
+        Self::insert_tool(
+            &mut tools_map,
+            "read_result",
+            result_artifact::ReadResultTool,
+        );
         let base_ms = base_start.elapsed().as_millis();
 
         // Per-session tools that need provider/registry references

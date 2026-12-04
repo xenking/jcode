@@ -9,17 +9,18 @@
 //! script `store()` per session between runs.
 
 use super::codemode_ledger::{self, CallLedger, StoreError};
-use super::{Tool, ToolContext, ToolHost, ToolOutput, WeakHost};
+use super::{Tool, ToolContext, ToolHost, ToolOutput, WeakHost, result_artifact};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use futures::future::BoxFuture;
-use jcode_codemode::{Host, Limits, ToolInfo};
+use jcode_codemode::{Host, Limits, ToolError, ToolInfo, ToolResult};
 use jcode_session_types::CodemodeStatus;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use std::io::Write;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Tools never reachable from inside a script: itself (no recursion) and
@@ -29,14 +30,12 @@ const EXCLUDED: &[&str] = &["codemode", "batch"];
 /// Longest a script waits for never-listed MCP servers to finish connecting.
 const COLD_MCP_SERVER_WAIT: Duration = Duration::from_secs(15);
 
-/// Maximum characters of the final report returned to the model.
-const MAX_REPORT_CHARS: usize = 60_000;
 const MIN_OUTPUT_TOKENS: usize = 512;
 const MAX_OUTPUT_TOKENS: usize = 15_000;
 
 const DESCRIPTION: &str = "Run one JavaScript or TypeScript program that calls tools itself. Reach for it when work needs several calls: dependent chains, loops over a previous result, 5+ calls, or big outputs you only want summarized. Only your return value and console.log output reach the conversation, so intermediate data costs no context. Prefer it over repeated single calls or `batch`; use `batch` for 1-10 independent calls whose results you want verbatim, and `bash` for shell work.\n\
 Supply an async function body using await/return; tools.<name>(args) or callTool(name, args) takes normal tool arguments, JSON output becomes objects, and failures throw. Use Promise.all for independent calls. Write JS or TS: types are erased, so `types()` output is safe to copy. MCP tools are tools.mcp__<server>__<tool>, typed when the server declares a result schema.\n\
-listTools(filter?) lists names; types(filter?) and describeTool(name) give TypeScript declarations and schemas. store(key, value), load(key), storedKeys() persist JSON for the session.\n\
+listTools(filter?) and ALL_TOOLS list names; types(filter?) and describeTool(name) give schemas. Project fields, paginate server-limited results, and return small summaries. Use read_result for result: handles or callToolWithResult for a nested value plus handle. store(key, value), load(key), storedKeys() persist JSON.\n\
 No direct filesystem, network, timers, or modules. Limits: 64 MB heap, 300 s, 2000 tool calls.";
 
 pub struct CodemodeTool {
@@ -64,6 +63,7 @@ struct RegistryHost {
     group: Arc<tokio::sync::RwLock<()>>,
     /// Time spent waiting on a person, excluded from the script's deadline.
     human_wait: Arc<jcode_codemode::PauseClock>,
+    console: Arc<Mutex<Option<Result<tempfile::NamedTempFile>>>>,
 }
 
 impl Host for RegistryHost {
@@ -71,7 +71,27 @@ impl Host for RegistryHost {
         Some(self.human_wait.clone())
     }
 
-    fn call_tool(&self, name: String, args: Value) -> BoxFuture<'static, Result<Value, String>> {
+    fn spill_console(&self, retained: &[String], line: &str) {
+        let mut state = self.console.lock().unwrap_or_else(|e| e.into_inner());
+        let file = state.get_or_insert_with(|| {
+            let mut file = result_artifact::spool(&self.ctx.session_id)?;
+            for previous in retained {
+                writeln!(file, "{previous}")?;
+            }
+            Ok(file)
+        });
+        if let Ok(file) = file
+            && let Err(error) = writeln!(file, "{line}")
+        {
+            *state = Some(Err(error.into()));
+        }
+    }
+
+    fn call_tool(
+        &self,
+        name: String,
+        args: Value,
+    ) -> BoxFuture<'static, Result<ToolResult, ToolError>> {
         let n = self.counter.fetch_add(1, Ordering::SeqCst) + 1;
         let registry = self.registry.clone();
         let ledger = self.ledger.clone();
@@ -81,15 +101,13 @@ impl Host for RegistryHost {
         Box::pin(async move {
             let args = match args {
                 Value::Object(mut map) => {
-                    // Intermediate data stays in the VM and the final report is
-                    // bounded separately, so nested results skip the per-call
-                    // model-context budget (MCP fit_to_budget, context guard).
-                    // Output size only: no extra authority is granted.
+                    // Keep the existing opt-in for tools with their own query defaults.
+                    // The registry independently leaves nested data intact.
                     map.entry(jcode_tool_core::ACCEPT_LARGE_OUTPUT_KEY)
                         .or_insert(Value::Bool(true));
                     Value::Object(map)
                 }
-                other => return Err(format!("arguments must be an object, got {other}")),
+                other => return Err(format!("arguments must be an object, got {other}").into()),
             };
             match super::mcp_approval::HUMAN_WAIT
                 .scope(
@@ -98,10 +116,36 @@ impl Host for RegistryHost {
                 )
                 .await
             {
-                Ok(output) => Ok(output
-                    .structured
-                    .unwrap_or_else(|| jcode_codemode::decode_tool_output(&output.output))),
-                Err(err) => Err(crate::util::format_error_chain(&err)),
+                Ok(output)
+                    if output
+                        .metadata
+                        .as_ref()
+                        .is_some_and(|meta| meta["mcp_is_error"] == true) =>
+                {
+                    let error = output.structured.as_ref().map(|value| &value["error"]);
+                    Err(ToolError {
+                        message: error
+                            .and_then(|e| e["message"].as_str())
+                            .unwrap_or(&output.output)
+                            .to_owned(),
+                        kind: "mcp_tool_error",
+                        data: error
+                            .and_then(|e| e.get("data"))
+                            .filter(|v| !v.is_null())
+                            .cloned(),
+                    })
+                }
+                Ok(output) => Ok(ToolResult {
+                    value: output
+                        .structured
+                        .unwrap_or_else(|| jcode_codemode::decode_tool_output(&output.output)),
+                    artifact: output
+                        .metadata
+                        .as_ref()
+                        .and_then(|meta| meta.get("result_artifact"))
+                        .cloned(),
+                }),
+                Err(err) => Err(crate::util::format_error_chain(&err).into()),
             }
         })
     }
@@ -162,131 +206,54 @@ fn truncate_chars(text: &str, max: usize) -> String {
     format!("{cut}…")
 }
 
-fn spill_report(text: &str, spill: Option<PathBuf>) -> Option<PathBuf> {
-    spill.and_then(|path| {
-        crate::storage::write_text_secret(&path, text)
-            .inspect_err(|error| {
-                crate::logging::warn(&format!("Codemode report spill failed: {error}"))
-            })
-            .ok()?;
-        Some(path)
-    })
-}
-
 struct RenderedReport {
     text: String,
     body_bytes: usize,
 }
 
-fn bound_report(mut report: RenderedReport, max: usize, spill: Option<PathBuf>) -> RenderedReport {
-    if report.text.chars().count() <= max {
-        return report;
-    }
-    let total = report.text.len();
-    let saved = spill_report(&report.text, spill);
-    let cut: String = report.text.chars().take(max).collect();
-    report.text = match saved {
-        Some(path) => format!(
-            "{cut}\n...(truncated {total} bytes; full report at {}. Return a smaller value or store() the rest)",
-            path.display()
-        ),
-        None => format!("{cut}\n...(truncated; return a smaller value or store() the rest)"),
-    };
-    if cut.len() <= report.body_bytes {
-        // No receipt/footer survived. Keep the truncation notice visible.
-        report.body_bytes = report.text.len();
-    }
-    report
-}
-
 fn budget_report(
-    out: &jcode_codemode::RunOutput,
-    max_tokens: usize,
-    spill: Option<PathBuf>,
-    store_saved: bool,
-) -> RenderedReport {
-    let (report, body_end) = render_report_with_body(out);
-    let max_bytes = jcode_message_types::TokenFamily::default().bytes_for_tokens(max_tokens);
-    if report.text.len() <= max_bytes {
-        return report;
+    out: &mut jcode_codemode::RunOutput,
+    session: &str,
+    max_bytes: usize,
+    console: Option<Result<tempfile::NamedTempFile>>,
+) -> Result<RenderedReport> {
+    let body_bytes = max_bytes / 3;
+    if let Some(console) = console {
+        let descriptor = result_artifact::save_spool(session, console?)?;
+        out.logs = vec![result_artifact::render(&descriptor, body_bytes)];
+        out.logs_truncated = false;
+    } else if out.logs.iter().map(|line| line.len() + 1).sum::<usize>() > body_bytes {
+        let text = out.logs.join("\n") + "\n";
+        let descriptor = result_artifact::save(session, &text, None)?;
+        out.logs = vec![result_artifact::render(&descriptor, body_bytes)];
     }
-
-    let mut notice = format!("\n...(truncated to ~{max_tokens} tokens)");
-    if let Some(path) = spill_report(&report.text, spill) {
-        let path = path.to_string_lossy();
-        if path.len() <= 512 {
-            notice.push_str(&format!("\nFull report: {path}"));
+    if let Some(value) = &out.result {
+        let text = value
+            .as_str()
+            .map_or_else(|| value.to_string(), str::to_owned);
+        if text.len() > body_bytes {
+            let descriptor = result_artifact::save(session, &text, Some(value))?;
+            out.result = Some(Value::String(result_artifact::render(
+                &descriptor,
+                body_bytes,
+            )));
         }
     }
-    if store_saved {
-        if let Some(key) = out.store.keys().find(|key| key.len() <= 64)
-            && let Ok(key) = serde_json::to_string(key)
-            && key.len() <= 80
-        {
-            notice.push_str(&format!(
-                "\nFor stored data, use storedKeys() and load({key}) in a new script."
-            ));
-        } else {
-            notice.push_str("\nTo page script data, save it with store(key, value) before returning, then slice load(key) in another run.");
-        }
+    let mut report = render_report_with_body(out).0;
+    if report.text.len() > max_bytes {
+        let descriptor = result_artifact::save(session, &report.text, None)?;
+        let notice = result_artifact::render(&descriptor, max_bytes / 2);
+        let diagnostics = out.error.as_deref().map_or(String::new(), |error| {
+            format!(
+                "error: {}\n",
+                crate::util::truncate_str(error, max_bytes / 4)
+            )
+        });
+        let body = format!("{diagnostics}{notice}\n");
+        report.body_bytes = body.len();
+        report.text = body + &call_count_footer(out, "");
     }
-
-    let mut diagnostics = String::new();
-    if let Some(error) = &out.error {
-        diagnostics.push_str("error: ");
-        diagnostics.push_str(crate::util::truncate_str(error, 850));
-        if error.len() > 850 {
-            diagnostics.push('…');
-        }
-        diagnostics.push('\n');
-    }
-    let mut counts = std::collections::BTreeMap::<&str, usize>::new();
-    for receipt in &out.receipts {
-        *counts.entry(receipt.status.as_str()).or_default() += 1;
-    }
-    let status = counts
-        .iter()
-        .map(|(status, count)| format!("{count} {status}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut footer = String::new();
-    if !status.is_empty() {
-        footer.push_str(&format!(
-            "\ncalls:\n  ...{} more ({status})\n",
-            out.receipts.len()
-        ));
-    }
-    footer.push_str(&call_count_footer(out, ""));
-    let remaining = max_bytes.saturating_sub(diagnostics.len() + notice.len() + footer.len());
-    let body = crate::util::truncate_str(&report.text[..body_end], remaining);
-    RenderedReport {
-        text: format!("{diagnostics}{body}{notice}{footer}"),
-        body_bytes: diagnostics.len() + body.len() + notice.len(),
-    }
-}
-
-fn spill_path(session_id: &str, call_id: &str) -> Option<PathBuf> {
-    let clean = |s: &str| -> String {
-        s.chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect()
-    };
-    Some(
-        crate::storage::jcode_dir()
-            .inspect_err(|error| {
-                crate::logging::warn(&format!("Codemode spill path unavailable: {error}"))
-            })
-            .ok()?
-            .join("codemode")
-            .join("spill")
-            .join(format!("{}-{}.txt", clean(session_id), clean(call_id))),
-    )
+    Ok(report)
 }
 
 fn render_report_with_body(out: &jcode_codemode::RunOutput) -> (RenderedReport, usize) {
@@ -419,7 +386,7 @@ impl Tool for CodemodeTool {
                     "type": "integer",
                     "minimum": MIN_OUTPUT_TOKENS,
                     "maximum": MAX_OUTPUT_TOKENS,
-                    "description": "Report budget, not tool output. Use 4000 for previews and store/load for full data."
+                    "description": "Model-visible report budget, not a limit on data read inside the script."
                 }
             }
         })
@@ -464,6 +431,7 @@ impl Tool for CodemodeTool {
             .collect();
 
         let ledger = Arc::new(CallLedger::default());
+        let console = Arc::new(Mutex::new(None));
         let host = Arc::new(RegistryHost {
             registry,
             ctx: ctx.clone(),
@@ -471,13 +439,14 @@ impl Tool for CodemodeTool {
             ledger: ledger.clone(),
             group: Arc::default(),
             human_wait: Arc::default(),
+            console: console.clone(),
         });
         let store = load_store(&ctx.session_id)?;
         let limits = Limits {
             timeout: Duration::from_secs(300),
             ..Limits::default()
         };
-        let out = jcode_codemode::run(params.code, host, tools, store, limits).await;
+        let mut out = jcode_codemode::run(params.code, host, tools, store, limits).await;
         let store_result = save_store(&ctx.session_id, &out.store);
 
         crate::logging::info(&format!(
@@ -488,14 +457,16 @@ impl Tool for CodemodeTool {
             out.error.as_deref().unwrap_or("none")
         ));
 
-        let spill = spill_path(&ctx.session_id, &ctx.tool_call_id);
-        let RenderedReport {
-            text: report,
-            body_bytes,
-        } = match params.max_output_tokens {
-            Some(tokens) => budget_report(&out, tokens, spill, store_result.is_ok()),
-            None => bound_report(render_report_with_body(&out).0, MAX_REPORT_CHARS, spill),
-        };
+        let max_bytes = params
+            .max_output_tokens
+            .map_or(result_artifact::INLINE_BYTES, |tokens| {
+                jcode_message_types::TokenFamily::default()
+                    .bytes_for_tokens(tokens)
+                    .min(result_artifact::INLINE_BYTES)
+            });
+        let console = console.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let RenderedReport { text: report, body_bytes } = budget_report(&mut out, &ctx.session_id, max_bytes, console)
+            .context("script ran but its oversized output could not be stored; do not replay solely to recover it")?;
         let store_result = store_result.with_context(|| {
             format!("codemode executed but its store was NOT persisted:\n{report}")
         });

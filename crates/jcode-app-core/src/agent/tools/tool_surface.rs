@@ -12,6 +12,13 @@ pub(super) use super::tool_lock::LATE_MCP_ANNOUNCEMENT_MARKER;
 
 pub(super) use super::prompt_context::LATE_SKILL_ANNOUNCEMENT_MARKER;
 
+fn is_codex_code_mode_model(model: &str) -> bool {
+    model.contains("-codex")
+        || model.starts_with("gpt-5.6-")
+        || model.starts_with("gpt-6.")
+        || model.starts_with("gpt-6-")
+}
+
 impl Agent {
     pub fn add_manual_tool_error(
         &mut self,
@@ -331,6 +338,15 @@ impl Agent {
             loader_allowed,
             |name| crate::tool::sdk::custom(self.session.id(), name),
         );
+        if self.provider.name() == "openai"
+            && is_codex_code_mode_model(&self.provider.model())
+            && !tools.iter().any(|tool| tool.name == "exec")
+            && !crate::tool::sdk::custom(self.session.id(), "codemode")
+            && let Some(tool) = tools.iter_mut().find(|tool| tool.name == "codemode")
+        {
+            tool.name = "exec".into();
+            tool.description.insert_str(0, "Run JavaScript to orchestrate tool calls. Supply source in code. Use text(value) for output and ALL_TOOLS to discover nested tools. ");
+        }
         tools
     }
 

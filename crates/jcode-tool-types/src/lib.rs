@@ -91,6 +91,7 @@ pub fn resolve_tool_name(name: &str) -> &str {
         "task" | "task_runner" => "subagent",
         "shell" => "bash",
         "shell_exec" => "bash",
+        "exec" => "codemode",
         "read_file" => "read",
         "file_read" => "read",
         "write_file" => "write",

@@ -94,11 +94,15 @@ codemode = true    # legacy alias, also default; either false disables
 | `types(filter?)` | TypeScript declarations (`type XInput = {...}; declare const tools: {...}`) for matching tools. A tool whose MCP server declares an `outputSchema` also gets `type XOutput` and returns `Promise<XOutput>`; every other tool stays `Promise<any>`. |
 | `describeTool(name)` | `{name, description, input_schema, output_schema, typescript}`. |
 | `store(k, v)` / `load(k)` / `storedKeys()` | JSON store persisted per session across runs. |
-| `console.log/info/warn/error/debug` | Captured output, 64 KiB cap. |
+| `console.log/info/warn/error/debug` / `text(value)` | Captured output; large console streams are stored. |
+| `callToolWithResult(name, args)` | `{value, artifact}`. The full value stays available. `artifact` is null or a stored-result descriptor. |
+| `ALL_TOOLS` | Discovery catalog, equivalent to `listTools()`. |
 
 MCP tools appear under their registry dispatch names (`mcp__<server>__<tool>`,
 which are always valid identifiers). The unified `mcp` tool is also callable.
 The legacy `mcp_search`/`mcp_call` names are hidden.
+
+An MCP failure throws an Error with `kind === "mcp_tool_error"`, `tool`, `message` and optional server `data`. That does not mean a body was received. If a server refuses an oversized page, request a smaller page and use its field projection if available.
 
 A tool that declares an `outputSchema` returns its `structuredContent` object,
 so `const {sum} = await tools.mcp__calc__add({a: 1, b: 2})` is typed and needs
@@ -163,42 +167,46 @@ The TUI lists every call a run dispatched under its row, one line each: status,
 tool, swarm action and target, duration, a safe failure category, and a count
 of calls past the first 40.
 
-One deliberate difference: nested calls set `accept_large_output: true`. A
-tool's output goes into the VM, not into the model context, so the per-call
-context guard and the MCP token budget would only corrupt data the script is
-about to filter. The final report is bounded on its own terms (below). This
-affects output size only, never permissions.
+Code Mode dispatch preserves the full nested result even when a direct call would
+only show a handle. This does not change approvals or other tool authority.
+
+## Large results
+
+Direct results above the 16 KiB inline budget (or remaining context, if smaller)
+show a short preview, size, shape and a `result:` handle. Code Mode calls keep
+full nested values in the script. Large script return values and console logs
+are stored too. The model sees only the bounded report. An optional
+`max_output_tokens` (512 to 15,000) can lower that report budget. It does not
+limit nested values. Handles are session-scoped, survive resume and archive, and
+are reclaimed by local session maintenance after the session files are removed.
+
+Read only the part you need with `read_result` or `tools.read_result()`:
+
+```js
+const {value, artifact} = await callToolWithResult('mcp__xdev__gitlab_api_get', {
+  path: '/api/v4/merge_requests?scope=all&per_page=25&page=1',
+  fields: ['id', 'project_id', 'title'],
+});
+return {count: value.data.length, nextPage: value.nextPage, handle: artifact?.handle};
+```
+
+- Exact bytes: `{kind: 'bytes', offset: 0, limit: 4096}` returns base64.
+- Lines: `{kind: 'lines', offset: 0, limit: 32}` preserves line endings.
+- JSON: `{kind: 'json', pointer: '/data', offset: 10, limit: 5, fields: ['id']}`
+  selects a subtree, slices arrays, and projects object keys.
+- Search: `{kind: 'search', query: 'example', offset: 0, limit: 10}` returns
+  matching line numbers and previews. Its offset counts matches.
+
+Pass these in `{handle, select}`; offsets are zero-based. Continue with
+`next_offset`. If one row is too large, narrow the selector or use byte pages.
 
 ## Limits
 
-- QuickJS heap: 64 MiB, stack: 1 MiB.
-- Per-program deadline: 300 s wall clock, including awaited tool calls but
-  excluding time spent waiting for a person to approve a call. It is
-  enforced by both an interrupt handler (busy loops) and a select on the
-  future (hung tools). When the deadline fires, in-flight host calls are
-  aborted.
-- Call cap: 2000 nested calls per run. Calls past the cap throw and are
-  receipted as `refused`.
-- Report: 60k chars. Past that, the full report is spilled to
-  `~/.jcode/codemode/spill/<session>-<call>.txt` and the path is included in
-  the report.
-- Optional `max_output_tokens` (512–15,000): use `4000` when a preview is
-  enough. This is a provider-independent estimate (about three UTF-8 bytes per token,
-  see `TOKEN_ESTIMATION.md`), not a billing count. The budget applies only to the final report,
-  not nested results or stored values. A truncated preview includes the error
-  (or its beginning), call counts by status, and the full report path when
-  available. Omit the parameter to keep the original report limit.
-
-To page data without repeating tool calls, save it before returning:
-
-```js
-const matches = await tools.agentgrep({mode: 'grep', query: 'TODO'});
-store('matches', matches);
-return matches; // Call codemode with max_output_tokens: 4000 for a preview.
-```
-
-Then run `return load('matches').slice(12000, 14000)` in the same session.
-For structured data, slice the array or return selected fields instead.
+The heap (64 MiB), stack (1 MiB), deadline (300 s excluding human approval), and
+call cap (2,000) are sandbox resource limits, not context limits. The MCP HTTP
+and SSE transports reject frames or bodies above 8 MiB. A server can also
+refuse to return a large body. The client cannot recover data it never received.
+See [design and source comparison](codemode/DESIGN.md) for the limit inventory.
 
 ## Engine choice: rquickjs
 

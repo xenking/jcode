@@ -102,6 +102,14 @@ impl CallLedger {
         };
         call.duration_ms = latency_ms;
         match result {
+            Ok(output)
+                if output
+                    .metadata
+                    .as_ref()
+                    .is_some_and(|meta| meta["mcp_is_error"] == true) =>
+            {
+                call.status = CodemodeCallStatus::Error;
+            }
             Ok(output) => {
                 call.status = CodemodeCallStatus::Success;
                 if call.action.as_deref() == Some("message") {

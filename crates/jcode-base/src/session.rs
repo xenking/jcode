@@ -113,7 +113,7 @@ pub use reload_handoff::{
 use storage_paths::estimate_json_bytes;
 #[cfg(test)]
 pub(crate) use storage_paths::session_path_in_dir;
-pub use storage_paths::{session_exists, session_journal_path, session_path};
+pub use storage_paths::{session_exists, session_journal_path, session_path, tool_result_dir};
 pub use {jcode_session_types::prompt_title, persistence::drain_saves_for_shutdown};
 
 #[path = "session/message_helpers.rs"]

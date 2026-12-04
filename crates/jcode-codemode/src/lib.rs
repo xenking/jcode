@@ -99,6 +99,44 @@ impl PauseClock {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct ToolError {
+    pub message: String,
+    pub kind: &'static str,
+    pub data: Option<Value>,
+}
+
+impl From<String> for ToolError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            kind: "tool_error",
+            data: None,
+        }
+    }
+}
+
+impl From<&str> for ToolError {
+    fn from(message: &str) -> Self {
+        message.to_string().into()
+    }
+}
+
+#[derive(Debug)]
+pub struct ToolResult {
+    pub value: Value,
+    pub artifact: Option<Value>,
+}
+
+impl From<Value> for ToolResult {
+    fn from(value: Value) -> Self {
+        Self {
+            value,
+            artifact: None,
+        }
+    }
+}
+
 /// Harness side of the sandbox.
 pub trait Host: Send + Sync + 'static {
     /// Clock the host adds human wait time to. `None` keeps a hard limit.
@@ -106,10 +144,18 @@ pub trait Host: Send + Sync + 'static {
         None
     }
 
+    /// Save a console line that did not fit in the in-memory capture. On the
+    /// first overflow, `retained` contains the preceding lines.
+    fn spill_console(&self, _retained: &[String], _line: &str) {}
+
     /// Execute a tool. `Ok` carries the tool result (already decoded to JSON
     /// when the output was JSON, otherwise a string). `Err` becomes a thrown
     /// `Error` inside the script.
-    fn call_tool(&self, name: String, args: Value) -> BoxFuture<'static, Result<Value, String>>;
+    fn call_tool(
+        &self,
+        name: String,
+        args: Value,
+    ) -> BoxFuture<'static, Result<ToolResult, ToolError>>;
 }
 
 /// Resource limits for one run.

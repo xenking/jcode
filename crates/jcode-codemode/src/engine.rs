@@ -1,7 +1,7 @@
 //! QuickJS engine behind [`crate::run`]. Not built on FreeBSD, where
 //! rquickjs-sys has no prebuilt bindings.
 
-use super::{CallReceipt, CallStatus, Host, Limits, RunOutput, ToolInfo};
+use super::{CallReceipt, CallStatus, Host, Limits, RunOutput, ToolError, ToolInfo, ToolResult};
 use crate::strip::Stripped;
 use rquickjs::{
     AsyncContext, AsyncRuntime, CatchResultExt, Function, Promise, Value as JsValue, prelude::Async,
@@ -24,14 +24,19 @@ const PRELUDE: &str = r#"
     try { const s = JSON.stringify(v); return s === undefined ? String(v) : s; } catch (_) { return String(v); }
   };
   const log = (level) => (...args) => __log(level, args.map(fmt).join(" "));
+  globalThis.text = log("log");
   globalThis.console = { log: log("log"), info: log("info"), warn: log("warn"), error: log("error"), debug: log("debug") };
 
-  const call = async (name, args) => {
+  const invoke = async (name, args) => {
     const raw = await __callTool(String(name), JSON.stringify(args === undefined ? {} : args));
     const r = JSON.parse(raw);
-    if (!r.ok) throw new Error(`${name}: ${r.error}`);
-    return r.value;
+    if (!r.ok) {
+      throw Object.assign(new Error(`${name}: ${r.error.message}`), {kind:r.error.kind, data:r.error.data, tool:name});
+    }
+    return { value: r.value, artifact: r.artifact };
   };
+  const call = async (name, args) => (await invoke(name, args)).value;
+  globalThis.callToolWithResult = invoke;
   globalThis.callTool = call;
   globalThis.tools = new Proxy({}, {
     get(_, name) {
@@ -44,12 +49,14 @@ const PRELUDE: &str = r#"
       return __hasTool(String(name)) ? { enumerable: true, configurable: true } : undefined;
     },
   });
+  globalThis.tool = globalThis.tools;
   globalThis.listTools = (filter) => {
     const all = JSON.parse(__listTools());
     if (!filter) return all;
     const f = String(filter).toLowerCase();
     return all.filter((t) => t.name.toLowerCase().includes(f) || t.description.toLowerCase().includes(f));
   };
+  Object.defineProperty(globalThis, "ALL_TOOLS", { get: () => listTools() });
   globalThis.types = (filter) => __types(filter === undefined || filter === null ? "" : String(filter));
   globalThis.describeTool = (name) => {
     const raw = __describeTool(String(name));
@@ -147,15 +154,14 @@ impl Shared {
     fn push_log(&self, level: &str, line: String) {
         let mut guard = self.logs.lock().unwrap_or_else(|e| e.into_inner());
         let (lines, bytes, truncated) = &mut *guard;
-        if *truncated {
-            return;
-        }
         let line = if level == "log" || level == "info" {
             line
         } else {
             format!("[{level}] {line}")
         };
-        if *bytes + line.len() > self.limits.max_log_bytes {
+        if *truncated || *bytes + line.len() + 1 > self.limits.max_log_bytes {
+            self.host
+                .spill_console(if *truncated { &[] } else { lines }, &line);
             *truncated = true;
             return;
         }
@@ -488,13 +494,15 @@ fn install_globals<'js>(ctx: &rquickjs::Ctx<'js>, shared: &Arc<Shared>) -> rquic
 }
 
 async fn call_tool(shared: &Arc<Shared>, name: String, raw_args: String) -> String {
-    let envelope = |result: Result<Value, String>| match result {
-        Ok(value) => json!({ "ok": true, "value": value }).to_string(),
-        Err(error) => json!({ "ok": false, "error": error }).to_string(),
+    let envelope = |result: Result<ToolResult, ToolError>| {
+        match result {
+        Ok(result) => json!({ "ok": true, "value": result.value, "artifact": result.artifact }).to_string(),
+        Err(error) => json!({ "ok": false, "error": {"message":error.message, "kind":error.kind, "data":error.data} }).to_string(),
+    }
     };
     let refuse = |name: &str, msg: String| {
         shared.record(name, CallStatus::Refused, 0, 0, Some(msg.clone()));
-        envelope(Err(msg))
+        envelope(Err(msg.into()))
     };
     if shared.cancelled.load(Ordering::Relaxed) {
         return refuse(&name, "cancelled".into());
@@ -542,7 +550,7 @@ async fn call_tool(shared: &Arc<Shared>, name: String, raw_args: String) -> Stri
     let fut = shared.host.call_tool(name, args);
     // Abort the host call if the script is torn down (timeout or cancel)
     // while this call is still in flight.
-    struct AbortOnDrop(tokio::task::JoinHandle<Result<Value, String>>);
+    struct AbortOnDrop(tokio::task::JoinHandle<Result<ToolResult, ToolError>>);
     impl Drop for AbortOnDrop {
         fn drop(&mut self) {
             self.0.abort();
@@ -551,18 +559,24 @@ async fn call_tool(shared: &Arc<Shared>, name: String, raw_args: String) -> Stri
     let mut handle = AbortOnDrop(shared.outer.spawn(fut));
     let result = match (&mut handle.0).await {
         Ok(result) => result,
-        Err(err) => Err(format!("tool task failed: {err}")),
+        Err(err) => Err(format!("tool task failed: {err}").into()),
     };
     let elapsed_ms = started.elapsed().as_millis() as u64;
     match &result {
-        Ok(value) => {
-            let bytes = match value {
+        Ok(result) => {
+            let bytes = match &result.value {
                 Value::String(s) => s.len(),
                 other => other.to_string().len(),
             };
             shared.finish(seq, CallStatus::Ok, elapsed_ms, bytes, None);
         }
-        Err(err) => shared.finish(seq, CallStatus::Failed, elapsed_ms, 0, Some(err.clone())),
+        Err(err) => shared.finish(
+            seq,
+            CallStatus::Failed,
+            elapsed_ms,
+            0,
+            Some(err.message.clone()),
+        ),
     }
     envelope(result)
 }

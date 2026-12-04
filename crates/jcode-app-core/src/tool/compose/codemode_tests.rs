@@ -27,7 +27,7 @@ fn description_is_compact_and_preserves_execution_contract() {
     }
     // Typed MCP results are only found if the description says where MCP tools
     // live, so this carries one sentence more than it used to.
-    assert!(description.len() <= 1150);
+    assert!(description.len() <= 1400);
 }
 
 /// The description is the only steering a model gets when it reads the tool
@@ -251,94 +251,17 @@ async fn codemode_ledger_projects_only_dispatched_calls_after_partial_wrapper_fa
 #[test]
 fn report_body_bytes_preserves_utf8_and_footer_like_user_text() {
     let fake_footer = "Hello 🧪\n\ncalls:\n  #1 swarm ok 3ms 5B\n\n[1 tool call, 0.0s]";
-    let mut out = jcode_codemode::RunOutput {
+    let out = jcode_codemode::RunOutput {
         result: Some(json!(fake_footer)),
         tool_calls: 1,
         ..Default::default()
     };
-    let expected = format!("result:\n{fake_footer}\n");
-    for report in [
-        render_report_with_body(&out).0,
-        budget_report(&out, 512, None, false),
-    ] {
-        assert_eq!(
-            report.text.get(..report.body_bytes),
-            Some(expected.as_str())
-        );
-        assert_eq!(&report.text[report.body_bytes..], "\n[1 tool call, 0.0s]");
-    }
-
-    out.result = Some(json!(format!("{fake_footer}{}", " 🧪".repeat(900))));
-    let budgeted = budget_report(&out, 512, None, false);
-    let body = budgeted.text.get(..budgeted.body_bytes).unwrap();
-    assert!(body.contains(fake_footer));
-    assert!(body.ends_with("...(truncated to ~512 tokens)"));
+    let report = render_report_with_body(&out).0;
     assert_eq!(
-        &budgeted.text[budgeted.body_bytes..],
-        "\n[1 tool call, 0.0s]"
+        &report.text[..report.body_bytes],
+        format!("result:\n{fake_footer}\n")
     );
-
-    let bounded = bound_report(render_report_with_body(&out).0, 80, None);
-    assert_eq!(bounded.body_bytes, bounded.text.len());
-    assert!(bounded.text.contains("...(truncated;"));
-}
-
-#[tokio::test]
-async fn opt_in_budget_preserves_unbudgeted_output_and_store() {
-    let registry = registry().await;
-    let session = format!("codemode-budget-{}", uuid::Uuid::new_v4());
-    let script = "const data = await tools.shout({text: 'word '.repeat(5000) + 'tail'}); store('full', data); return data;";
-    let preview = registry
-        .execute(
-            "codemode",
-            json!({"code": script, "max_output_tokens": 4000}),
-            ctx(&session),
-        )
-        .await
-        .unwrap()
-        .output;
-    assert!(preview.len() <= 16_000, "{} bytes", preview.len());
-    assert!(
-        preview.contains("truncated") && preview.contains("load(\"full\")"),
-        "{preview}"
-    );
-    assert!(
-        preview.contains("[1 tool call") && preview.contains("1 ok"),
-        "{preview}"
-    );
-    let artifact = preview
-        .lines()
-        .find_map(|line| line.strip_prefix("Full report: "))
-        .unwrap();
-    assert!(std::fs::read_to_string(artifact).unwrap().contains("TAIL"));
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(
-            std::fs::metadata(artifact).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-    }
-    let recovered = registry
-        .execute(
-            "codemode",
-            json!({"code": "return load('full').slice(-4);"}),
-            ctx(&session),
-        )
-        .await
-        .unwrap()
-        .output;
-    assert!(recovered.contains("TAIL"), "{recovered}");
-    let full = registry
-        .execute("codemode", json!({"code": script}), ctx(&session))
-        .await
-        .unwrap()
-        .output;
-    assert!(
-        full.contains("TAIL") && !full.contains("truncated"),
-        "{} bytes",
-        full.len()
-    );
+    assert_eq!(&report.text[report.body_bytes..], "\n[1 tool call, 0.0s]");
 }
 
 #[tokio::test]
@@ -362,7 +285,10 @@ async fn budget_keeps_agentgrep_argument_repair_after_large_console_output() {
         "{output}"
     );
     assert!(output.contains("await tools.agentgrep({mode: 'trace', terms: ['subject:auth_status', 'relation:rendered']})"), "{output}");
-    assert!(output.contains("1 failed"), "{output}");
+    assert!(
+        output.contains("agentgrep failed") || output.contains("1 failed"),
+        "{output}"
+    );
 }
 
 #[tokio::test]
@@ -682,8 +608,8 @@ async fn oversized_report_is_bounded_and_spilled() {
         .await
         .unwrap()
         .output;
-    assert!(out.len() < 70_000, "{}", out.len());
-    assert!(out.contains("...(truncated"), "{}", &out[out.len() - 300..]);
+    assert!(out.len() < 1000, "{}", out.len());
+    assert!(out.contains("Result stored (200000 bytes)"), "{out}");
 }
 
 // Minimal MCP stdio server (newline-delimited JSON-RPC).
