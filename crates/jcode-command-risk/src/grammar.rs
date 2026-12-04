@@ -377,7 +377,7 @@ fn program_ok(name: &str, args: &[Token]) -> bool {
         "cd" => cd(args),
         "export" | "typeset" | "declare" | "local" | "readonly" | "unset" => declaration(args),
         "set" => set(args),
-        "printf" => !args.iter().any(|arg| arg.text == "-v"),
+        "printf" => printf(args),
         "trap" => trap(args),
         "exit" => args.len() <= 1,
         // Builtins that write no variable the gate reads, enter no directory
@@ -388,6 +388,35 @@ fn program_ok(name: &str, args: &[Token]) -> bool {
         | "disown" | "bg" | "fg" => true,
         _ => false,
     }
+}
+
+fn printf(args: &[Token]) -> bool {
+    let args = if args.first().is_some_and(|arg| arg.text == "--") {
+        &args[1..]
+    } else {
+        args
+    };
+    let Some(format) = args.first().map(|arg| arg.text.as_str()) else {
+        return true;
+    };
+    // Only a fixed format, never a computed option or a conversion like `%n`
+    // that can write to the current shell.
+    if format.starts_with(['-', '~']) || format.contains(['$', '`', '*', '?', '[', '{']) {
+        return false;
+    }
+    let mut rest = format;
+    while let Some((_, conversion)) = rest.split_once('%') {
+        let conversion = if conversion.starts_with('%') {
+            conversion
+        } else {
+            conversion.trim_start_matches(|c: char| c.is_ascii_digit() || "-+ #.'*".contains(c))
+        };
+        if !conversion.starts_with(|c| "%bcdiouxXeEfFgGaAqs".contains(c)) {
+            return false;
+        }
+        rest = &conversion[1..];
+    }
+    true
 }
 
 fn cd(args: &[Token]) -> bool {

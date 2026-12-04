@@ -124,6 +124,33 @@ fn temporary_roots_rebound_to_a_project_protect_the_project() {
 }
 
 #[test]
+fn variable_writing_builtins_cannot_reuse_an_old_value() {
+    let fixture = Fixture::new();
+    fixture.check(
+        false,
+        &[
+            "V=$(mktemp -d) || exit 1; printf -vV %s \"$HOME\"; rm -rf \"$V/.ssh\"",
+            "V=$(mktemp -d) || exit 1; printf -v V %s \"$HOME\"; rm -rf \"$V/.ssh\"",
+            "V=$(mktemp -d) || exit 1; printf '%n' V; rm -rf \"$V/.ssh\"",
+            "V=$(mktemp -d) || exit 1; printf '%02n' V; rm -rf \"$V/.ssh\"",
+            "V=$(mktemp -d) || exit 1; printf \"$FORMAT\" V; rm -rf \"$V/.ssh\"",
+            "V=$(mktemp -d) || exit 1; read -r V; rm -rf \"$V/.ssh\"",
+            "V=$(mktemp -d) || exit 1; mapfile V; rm -rf \"$V/.ssh\"",
+            "V=$(mktemp -d) || exit 1; readarray V; rm -rf \"$V/.ssh\"",
+            "V=$(mktemp -d) || exit 1; getopts x V; rm -rf \"$V/.ssh\"",
+            "V=$(mktemp -d) || exit 1; declare -n W=V; rm -rf \"$V/.ssh\"",
+            "V=$(mktemp -d) || exit 1; typeset -n W=V; rm -rf \"$V/.ssh\"",
+            "V=$(mktemp -d) || exit 1; local -n W=V; rm -rf \"$V/.ssh\"",
+            "V=$(mktemp -d) || exit 1; export -n V; rm -rf \"$V/.ssh\"",
+        ],
+    );
+    fixture.check(
+        true,
+        &["V=$(mktemp -d) || exit 1; printf -- '%s %%n\\n' -v; rm -rf \"$V/.ssh\""],
+    );
+}
+
+#[test]
 fn unchecked_mktemp_refuses_only_a_recursive_delete_below_it() {
     let fixture = Fixture::new();
     let (verdict, explanation) = fixture.verdict("V=$(mktemp -d); rm -rf \"$V/home\"");
