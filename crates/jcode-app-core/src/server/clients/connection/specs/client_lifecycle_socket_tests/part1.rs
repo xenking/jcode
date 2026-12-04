@@ -1174,7 +1174,7 @@ async fn attachments_reach_the_provider_over_daemon_socket() {
             .chain((1..15).map(|n| format!("// JS line {n}")))
             .collect::<Vec<_>>()
             .join("\n");
-    let markdown = ["# Notes", "- Review this", "## Транскрипт"]
+    let markdown = ["# Notes", "- Review this", "## 文字起こし"]
         .into_iter()
         .map(str::to_owned)
         .chain((1..=147).map(|n| format!("{n:02}:00 transcript paragraph")))

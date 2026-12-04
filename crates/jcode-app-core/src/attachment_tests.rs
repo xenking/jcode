@@ -4,7 +4,7 @@ use jcode_session_types::Attachment;
 fn positioned_pastes_preserve_order_and_bytes_without_expanding_nested_anchors() {
     let dir = tempfile::tempdir().unwrap();
     let js = "const fn = async () => tools.mcp__xdev__gitlab_api_get();\r\n[#paste 2]\n";
-    let markdown = "# Заголовок\n\n```\nverbatim\n```\n";
+    let markdown = "# 見出し\n\n```\nverbatim\n```\n";
     let mut prompt = "before[#paste 1]between[#paste 2]after".to_owned();
     let prepared = prepare(
         dir.path(),
