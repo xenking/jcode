@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use super::rollout_fs::{preflight, same_commit, save_at};
 use super::{rollout_desktop, rollout_fs};
-use crate::reload_state::RolloutCancellation;
+use crate::reload_state::rollout::{RolloutCancellation, RolloutReload};
 use crate::rollout_journal::load_json;
 pub use crate::rollout_journal::{
     Intent, Journal, Mutation, Phase, inspect, journal_path, read_journal,
@@ -810,7 +810,7 @@ async fn execute(
                 journal.intent.cli.clone(),
                 target,
                 journal.intent.triggering_session.clone(),
-                super::reload_state::RolloutReload {
+                RolloutReload {
                     id: journal.id.clone(),
                     deadline,
                     force: journal.intent.now,
@@ -1065,7 +1065,7 @@ async fn rollback(store: &Store, journal: &mut Journal) -> Result<()> {
             journal.previous_shared.clone(),
             target,
             journal.intent.triggering_session.clone(),
-            super::reload_state::RolloutReload {
+            RolloutReload {
                 id: journal.id.clone(),
                 deadline: tokio::time::Instant::now()
                     + Duration::from_secs(journal.intent.drain_timeout_secs),

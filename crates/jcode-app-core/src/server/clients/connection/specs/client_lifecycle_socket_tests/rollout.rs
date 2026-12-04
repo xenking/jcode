@@ -10,10 +10,10 @@ pub(super) fn begin_hold(
     cancelling: bool,
 ) -> (
     crate::turn_activity::NewTurnHold,
-    crate::reload_state::RolloutCancellation,
+    crate::reload_state::rollout::RolloutCancellation,
     Option<crate::server::rollout::RegisteredRollout>,
 ) {
-    let cancellation = crate::reload_state::RolloutCancellation::new(true);
+    let cancellation = crate::reload_state::rollout::RolloutCancellation::new(true);
     let _registered = cancelling.then(|| {
         crate::server::rollout::RegisteredRollout::new(ROLLOUT_ID.into(), cancellation.clone())
     });
@@ -78,7 +78,7 @@ pub(super) async fn cancel_through_socket(
     client_writer: &mut crate::transport::WriteHalf,
     client_reader: &mut BufReader<crate::transport::ReadHalf>,
     hold: crate::turn_activity::NewTurnHold,
-    cancellation: crate::reload_state::RolloutCancellation,
+    cancellation: crate::reload_state::rollout::RolloutCancellation,
     terminal_provider: &TerminalSocketProvider,
 ) {
     let driver = tokio::spawn(async move {
