@@ -39,6 +39,23 @@ pub(super) async fn flush_deferred_persistence() {
     }
 }
 
+/// Persist queued deferred writes without ending write combining.
+///
+/// Reload preparation runs inside a future that a rollout cancel or hold
+/// deadline can drop, and the daemon keeps serving afterwards. Only the
+/// terminal [`flush_deferred_persistence`] may run once exec is committed.
+pub(super) async fn drain_deferred_persistence() {
+    let flush = tokio::task::spawn_blocking(crate::persistence_batch::flush_pending_daemon);
+    if tokio::time::timeout(Duration::from_secs(5), flush)
+        .await
+        .is_err()
+    {
+        crate::logging::warn(
+            "Reload: deferred persistence did not drain after 5s; continuing with it armed",
+        );
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct TemporaryServerPolicy {
     pub(crate) owner_pid: Option<u32>,

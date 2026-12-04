@@ -343,7 +343,10 @@ pub(super) async fn await_reload_signal(
             crate::background::global()
                 .drain_opaque_tasks_for_reload()
                 .await;
-            super::lifecycle::flush_deferred_persistence().await;
+            // Preparation can still be dropped by a rollout cancel or the hold
+            // deadline, and the daemon keeps serving when it is. Drain without
+            // ending write combining; the terminal flush runs at commit.
+            super::lifecycle::drain_deferred_persistence().await;
             super::reload_trace::record_value(
                 &signal.request_id,
                 "opaque_background_tasks_drained",
@@ -437,6 +440,10 @@ pub(super) async fn await_reload_signal(
                     reload_deferred(&signal, error);
                     continue;
                 }
+                // No check below can abort this reload. End write combining so
+                // updates submitted until the exec replaces this process cannot
+                // wait on a timer that will never fire.
+                super::lifecycle::flush_deferred_persistence().await;
                 if signal.rollout.is_some() {
                     mark_reload_starting(&signal);
                 }
