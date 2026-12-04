@@ -66,6 +66,7 @@ const REQUIRES_ATTACH: &[&str] = &[
     "set_queued_prompt_mode",
     "interrupt_queued_prompt",
     "interrupt_queued_prompts",
+    "cancel_rollout",
     "get_queued_prompts",
     "remove_queued_prompt",
     "reorder_queued_prompts",

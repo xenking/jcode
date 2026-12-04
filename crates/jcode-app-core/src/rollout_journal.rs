@@ -32,6 +32,7 @@ pub struct Intent {
 pub enum Phase {
     Submitted,
     Staging,
+    Waiting,
     Draining,
     ExecPending,
     Serving,

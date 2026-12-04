@@ -1696,6 +1696,18 @@ impl BridgeState {
                     },
                 )]
             }
+            "rollout_admission" => {
+                let Some(session_id) = self.session_id.clone() else {
+                    return vec![];
+                };
+                let Ok(hold) = serde_json::from_value(event["hold"].clone()) else {
+                    return vec![];
+                };
+                vec![ServerFrame::event(ApiEvent::RolloutAdmission {
+                    session_id,
+                    hold,
+                })]
+            }
             "queued_prompts" => {
                 let id = event["id"].as_u64().unwrap_or(0);
                 let prompts = match serde_json::from_value(event["prompts"].clone()) {

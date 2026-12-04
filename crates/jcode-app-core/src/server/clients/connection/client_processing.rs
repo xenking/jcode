@@ -173,9 +173,7 @@ pub(super) async fn start_next_queued_prompt(
     // the durable queue: the release re-triggers this dispatch, and a new daemon
     // finds them after the client reconnects.
     let activity = crate::turn_activity::global();
-    if activity.admissions_closed() {
-        return;
-    }
+    let _start_reservation = activity.admit_turn(session_id).ok();
     let queued = control
         .queued_user_prompts()
         .map_or(0, |queued| queued.len());
@@ -189,6 +187,9 @@ pub(super) async fn start_next_queued_prompt(
                 "client_processing: held for update",
             );
         }
+        return;
+    }
+    if activity.admissions_closed() {
         return;
     }
     if let Ok(guard) = agent.try_lock()
@@ -830,6 +831,9 @@ pub(super) fn confirm_detached_stop(
 
 /// Tells the client its message waits for a runtime update, not for nothing.
 pub(super) fn held_for_update_notice() -> ServerEvent {
+    if let Some(hold) = crate::turn_activity::global().rollout_hold() {
+        return ServerEvent::RolloutAdmission { hold: Some(hold) };
+    }
     ServerEvent::Notification {
         from_session: "jcode".into(),
         from_name: Some("Update".into()),

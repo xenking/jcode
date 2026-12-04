@@ -142,6 +142,16 @@ impl ClientConnection {
                                 dispatch_queued_prompt!(self, !super::super::state::turn_stop_log::last_turn_yielded(&self.client_session_id));
                             }
                         }
+                        Ok(BusEvent::RolloutAdmissionReleased(session_id)) => {
+                            if session_id == self.client_session_id {
+                                send_client_event_best_effort(&self.client_event_tx, ServerEvent::RolloutAdmission {
+                                    hold: crate::turn_activity::global().rollout_hold(),
+                                }, "client_lifecycle: rollout admission released");
+                                if !self.client_is_processing {
+                                    dispatch_queued_prompt!(self, !super::super::state::turn_stop_log::last_turn_yielded(&self.client_session_id));
+                                }
+                            }
+                        }
                         Ok(BusEvent::SettingChange { session_id, message }) => {
                             if session_id == self.client_session_id {
                                 send_client_event_best_effort(&self.client_event_tx, ServerEvent::Notification {
@@ -991,7 +1001,12 @@ impl ClientConnection {
                             )
                             .await;
                         }
-                        if interrupt {
+                        if interrupt
+                            && (self.client_is_processing
+                                || crate::turn_cancel_registry::has_active_turn(
+                                    &self.client_session_id,
+                                ))
+                        {
                             cancel_processing_message(
                                 &mut ProcessingState {
                                     client_is_processing: &mut self.client_is_processing,
@@ -1037,14 +1052,15 @@ impl ClientConnection {
                             )
                             .await;
                             dispatch_queued_prompt!(self, true);
-                        } else if dispatch_if_idle {
+                        } else if interrupt || dispatch_if_idle {
                             // After a Stop or failure the queue stays held: only
                             // prompts the user explicitly sends now may start.
                             dispatch_queued_prompt!(
                                 self,
-                                !super::super::state::turn_stop_log::last_turn_yielded(
-                                    &self.client_session_id
-                                )
+                                interrupt
+                                    || !super::super::state::turn_stop_log::last_turn_yielded(
+                                        &self.client_session_id
+                                    )
                             );
                         }
                     }

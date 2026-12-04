@@ -490,6 +490,7 @@ pub enum BusEvent {
     /// Queued after-yield prompts wait for exactly this, whichever owner
     /// (client, swarm wake, background completion) ran the turn.
     TurnReleased(String),
+    RolloutAdmissionReleased(String),
     /// External dictation command completed with transcript text
     DictationCompleted {
         dictation_id: String,

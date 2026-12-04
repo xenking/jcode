@@ -1254,6 +1254,14 @@ impl RemoteConnection {
         self.send_request(Request::FinishNow { id }).await
     }
 
+    pub(crate) async fn cancel_rollout(&mut self, rollout_id: String) -> Result<()> {
+        let id = self.next_request_id;
+        self.next_request_id += 1;
+        self.pending_runtime_commands.insert(id);
+        self.send_request(Request::CancelRollout { id, rollout_id })
+            .await
+    }
+
     /// Cancel the current generation on the server
     pub async fn cancel(&mut self) -> Result<()> {
         self.cancel_with_reason("remote.cancel").await

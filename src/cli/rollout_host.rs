@@ -17,6 +17,15 @@ const DESKTOP_FEATURES_ENV: &str = "DESKTOP_CARGO_FEATURES";
 
 /// Prepare a selected pair, submit its durable intent, or inspect its journal.
 pub(crate) fn run_cli(args: super::args::RolloutArgs) -> Result<()> {
+    if args.cancel {
+        let journal = crate::server::rollout::read_journal()?
+            .filter(|journal| !journal.phase.terminal())
+            .context("no active rollout to cancel")?;
+        let socket = control_socket(&journal.socket)?;
+        daemon_control(&socket, &format!("server:rollout_cancel:{}", journal.id))?;
+        println!("Cancellation requested for {}", journal.id);
+        return Ok(());
+    }
     if args.status {
         println!("{}", serde_json::to_string_pretty(&rollout_status()?)?);
         return Ok(());
@@ -84,7 +93,10 @@ fn rollout_status() -> Result<serde_json::Value> {
     if let Some(journal) = &journal
         && (matches!(
             journal.phase,
-            rollout::Phase::Draining | rollout::Phase::ExecPending | rollout::Phase::Serving
+            rollout::Phase::Waiting
+                | rollout::Phase::Draining
+                | rollout::Phase::ExecPending
+                | rollout::Phase::Serving
         ) || (journal.phase.terminal() && !journal.blockers.is_empty()))
         && let Ok(socket) = control_socket(&journal.socket)
         && let Ok(live) = daemon_control(&socket, "server:rollout_status")

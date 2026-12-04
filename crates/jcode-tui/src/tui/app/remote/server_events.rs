@@ -184,6 +184,12 @@ fn handle_server_event_inner(
         return false;
     }
 
+    if let ServerEvent::Done { id } = &event
+        && remote.finish_runtime_command(*id)
+    {
+        return false;
+    }
+
     // Control failures use the shared Error wire shape, but must not end an
     // unrelated active turn, trigger rate-limit retry, or discard draft input.
     if let ServerEvent::Error { id, message, .. } = &event
@@ -733,6 +739,22 @@ fn handle_server_event_inner(
             });
             true
         }
+        ServerEvent::RolloutAdmission { hold } => {
+            if let Some(hold) = &hold {
+                let help = if hold.cancellable {
+                    " Use /cancel-rollout to cancel."
+                } else {
+                    ""
+                };
+                app.push_display_message(DisplayMessage::system(format!(
+                    "{}{}",
+                    hold.message(),
+                    help
+                )));
+            }
+            app.rollout_hold = hold;
+            true
+        }
         ServerEvent::QueuedPrompts { id, prompts } => {
             if app.queue_snapshot_request_id == Some(id) {
                 app.queue_snapshot_request_id = None;
@@ -1025,6 +1047,7 @@ fn handle_server_event_inner(
             }
         }
         ServerEvent::Reloading { .. } => {
+            app.rollout_hold = None;
             app.scheduled_reload_recoveries.clear();
             app.append_reload_message("🔄 Server reload initiated...");
             // In-process server reloads (self-dev build-reload) keep the same

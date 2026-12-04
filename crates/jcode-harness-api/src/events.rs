@@ -158,6 +158,10 @@ pub enum ApiEvent {
         session_id: String,
         prompts: Vec<crate::QueuedPrompt>,
     },
+    RolloutAdmission {
+        session_id: String,
+        hold: Option<crate::RolloutAdmissionHold>,
+    },
 
     QueuedPromptRemoved {
         session_id: String,

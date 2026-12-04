@@ -1224,6 +1224,14 @@ impl JcodeClient {
         .map(drop)
     }
 
+    pub fn cancel_rollout(&self, session_id: &str, rollout_id: &str) -> Result<()> {
+        self.request_ok(ApiRequest::CancelRollout {
+            session_id: session_id.to_owned(),
+            rollout_id: rollout_id.to_owned(),
+        })
+        .map(drop)
+    }
+
     pub fn interrupt_queued_prompts(&self, session_id: &str, ids: Vec<String>) -> Result<()> {
         self.request_ok(ApiRequest::InterruptQueuedPrompts {
             session_id: session_id.into(),

@@ -59,14 +59,22 @@ impl ClientConnection {
                 self.client_session_id
             ));
         }
-        send_client_event_best_effort(
-            &self.client_event_tx,
-            held_for_update_notice(),
-            "client_lifecycle: held for update",
-        );
         if let Ok(prompts) = self.session_control.queued_user_prompts() {
-            // Remember the session for the release, and that it was told.
-            crate::turn_activity::global().defer_if_held(&self.client_session_id, prompts.len());
+            if crate::turn_activity::global()
+                .defer_if_held(&self.client_session_id, prompts.len())
+                .is_some()
+            {
+                send_client_event_best_effort(
+                    &self.client_event_tx,
+                    held_for_update_notice(),
+                    "client_lifecycle: held for update",
+                );
+            } else {
+                // The update finished between accepting the prompt and saving it.
+                crate::bus::Bus::global().publish(crate::bus::BusEvent::TurnReleased(
+                    self.client_session_id.clone(),
+                ));
+            }
             send_client_event_best_effort(
                 &self.client_event_tx,
                 ServerEvent::QueuedPrompts {
@@ -188,7 +196,15 @@ impl ClientConnection {
                     );
                     return Ok(Outcome::SkipEpilogue);
                 }
-                if !self.client_is_processing
+                let start_reservation = (!self.client_is_processing)
+                    .then(|| {
+                        crate::turn_activity::global()
+                            .admit_turn(&self.client_session_id)
+                            .ok()
+                    })
+                    .flatten();
+                if start_reservation.is_none()
+                    && !self.client_is_processing
                     && self
                         .park_behind_update(id, &content, &images, system_reminder.clone(), None)
                         .await
@@ -263,6 +279,7 @@ impl ClientConnection {
                     },
                 )
                 .await;
+                drop(start_reservation);
                 // Other windows attached to this session only see the turn's
                 // stream events, never the message that started it. Tell them
                 // so the prompt (or auto-poke notice) shows up everywhere.
@@ -287,6 +304,21 @@ impl ClientConnection {
                     )
                     .await;
                 }
+            }
+            Request::CancelRollout { id, rollout_id } => {
+                let event = match crate::server::rollout::cancel(&rollout_id) {
+                    Ok(()) => ServerEvent::Done { id },
+                    Err(error) => ServerEvent::Error {
+                        id,
+                        message: error.to_string(),
+                        retry_after_secs: None,
+                    },
+                };
+                send_client_event_best_effort(
+                    &self.client_event_tx,
+                    event,
+                    "client_lifecycle: cancel rollout",
+                );
             }
             Request::Cancel { id } => {
                 cancel_processing_message(
