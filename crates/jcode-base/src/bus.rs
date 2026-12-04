@@ -1,12 +1,12 @@
 use crate::message::ToolCall;
 use crate::side_panel::SidePanelSnapshot;
-use crate::todo::TodoItem;
 pub use jcode_background_types::{
     BackgroundTaskCompleted, BackgroundTaskProgress, BackgroundTaskProgressEvent,
     BackgroundTaskProgressKind, BackgroundTaskProgressSource, BackgroundTaskStalled,
     BackgroundTaskStatus,
 };
 pub use jcode_batch_types::{BatchProgress, BatchSubcallProgress, BatchSubcallState};
+use jcode_task_types::TodoItem;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
