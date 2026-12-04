@@ -153,23 +153,7 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
         }
         let trimmed = prepared.expanded.trim();
 
-        if trimmed == "/cancel-rollout" {
-            if let Some(hold) = app.rollout_hold.as_ref().filter(|hold| hold.cancellable) {
-                remote.cancel_rollout(hold.rollout_id.clone()).await?;
-                app.set_status_notice("Rollout cancellation requested");
-            } else {
-                app.set_status_notice("No cancellable rollout is holding this session");
-            }
-            return Ok(());
-        }
-
-        if trimmed == "/finish-now" {
-            if app.is_processing {
-                remote.finish_now().await?;
-                app.set_status_notice("Finishing the turn with a summary");
-            } else {
-                app.set_status_notice("No active turn to finish");
-            }
+        if update::handle_lifecycle_control(app, remote, trimmed).await? {
             return Ok(());
         }
 
