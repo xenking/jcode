@@ -773,6 +773,24 @@ mod tests {
     }
 
     #[test]
+    fn positioned_paste_chips_follow_transcript_order() {
+        let attachments = [
+            jcode_session_types::StoredAttachment::PastedText {
+                text: "# Example\nsecond\nthird".into(),
+                anchor: Some(2),
+            },
+            jcode_session_types::StoredAttachment::PastedText {
+                text: "one\ntwo".into(),
+                anchor: Some(1),
+            },
+        ];
+        assert_eq!(
+            format_attachment_chips("before [#paste 1] middle [#paste 2] after".into(), &attachments),
+            "before [Paste #1, 2 lines] middle [Paste #2, 3 lines] after"
+        );
+    }
+
+    #[test]
     fn rendered_messages_convert_to_display_messages() {
         let rendered = RenderedMessage {
             codemode: None,
