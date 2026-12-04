@@ -703,5 +703,5 @@ fn provider_keys_for_env(env_key: &str) -> &'static [&'static str] {
 }
 
 #[cfg(test)]
-#[path = "tests/external_tests.rs"]
+#[path = "external/tests.rs"]
 mod external_tests;

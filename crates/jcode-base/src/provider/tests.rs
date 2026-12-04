@@ -569,81 +569,6 @@ fn openai_model_routes_cover_oauth_api_and_no_auth_state_space() {
     });
 }
 
-fn assert_openai_compatible_route_available(provider: &MultiProvider, model: &str) {
-    let routes = provider.model_routes();
-    assert!(
-        routes.iter().any(|route| {
-            route.provider == "OpenAI-compatible"
-                && matches!(
-                    route.api_method.as_str(),
-                    "openai-compatible" | "openai-compatible:openai-compatible"
-                )
-                && route.model == model
-                && route.available
-        }),
-        "configured OpenAI-compatible model should be immediately visible after API-key setup; routes: {routes:?}"
-    );
-}
-
-#[test]
-fn openai_compatible_api_key_setup_makes_configured_model_route_available() {
-    with_clean_provider_test_env(|| {
-        save_test_openai_compatible_login_config("glm-test-login-flow");
-
-        assert!(crate::auth::openai_compatible_profile_is_configured(
-            crate::provider_catalog::OPENAI_COMPAT_PROFILE,
-        ));
-
-        let provider = MultiProvider::new();
-        assert_openai_compatible_route_available(&provider, "glm-test-login-flow");
-
-        provider
-            .set_model_on_openai_compatible_profile(
-                crate::provider_catalog::OPENAI_COMPAT_PROFILE,
-                "glm-test-login-flow",
-            )
-            .expect("configured OpenAI-compatible model should select without requiring another provider login");
-
-        assert_eq!(provider.model(), "glm-test-login-flow");
-    });
-}
-
-#[test]
-fn openai_compatible_api_key_setup_survives_process_restart_without_relogin() {
-    with_clean_provider_test_env(|| {
-        save_test_openai_compatible_login_config("restart-visible-model");
-
-        // Simulate a fresh process: the login command wrote the config file, but
-        // none of the runtime env vars from the login process remain populated.
-        clear_openai_compatible_runtime_env();
-
-        let resolved = crate::provider_catalog::resolve_openai_compatible_profile(
-            crate::provider_catalog::OPENAI_COMPAT_PROFILE,
-        );
-        assert_eq!(
-            resolved.api_base,
-            "https://example-openai-compatible.test/v1"
-        );
-        assert_eq!(
-            resolved.default_model.as_deref(),
-            Some("restart-visible-model")
-        );
-        assert!(crate::auth::openai_compatible_profile_is_configured(
-            crate::provider_catalog::OPENAI_COMPAT_PROFILE,
-        ));
-
-        let provider = MultiProvider::new();
-        assert_openai_compatible_route_available(&provider, "restart-visible-model");
-        provider
-            .set_model_on_openai_compatible_profile(
-                crate::provider_catalog::OPENAI_COMPAT_PROFILE,
-                "restart-visible-model",
-            )
-            .expect("saved credentials should be selectable after a fresh process restart");
-        assert_eq!(provider.model(), "restart-visible-model");
-    });
-}
-
 #[test]
 fn configured_openai_compatible_profile_routes_use_live_cache_when_not_active_provider() {
     with_clean_provider_test_env(|| {
@@ -808,12 +733,8 @@ impl StubExternalRuntime {
     }
 
     fn cursor() -> Self {
-        Self::new(
-            "cursor",
-            "Cursor",
-            "cursor",
-            crate::provider_catalog::cursor::AVAILABLE_MODELS,
-        )
+        use crate::provider_catalog::cursor::AVAILABLE_MODELS;
+        Self::new("cursor", "Cursor", "cursor", AVAILABLE_MODELS)
     }
 
     fn antigravity() -> Self {

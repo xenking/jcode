@@ -8,8 +8,7 @@ use jcode_base::auth::test_sandbox::AuthTestSandbox;
 use jcode_base::protocol::{
     AuthChanged, AuthCredentialSource, AuthMethod, CatalogNamespace, RuntimeProviderKey,
 };
-use jcode_base::provider::ModelRoute;
-use jcode_base::provider::activation::activate_auth_change;
+use jcode_base::provider::{ModelRoute, activation::activate_auth_change};
 use jcode_base::provider_catalog::OpenAiCompatibleProfile;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

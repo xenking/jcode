@@ -259,7 +259,9 @@ pub use self::selection::DefaultModelSelection;
 use self::selection::{ActiveProvider, ProviderAvailability};
 use self::state::ProviderState;
 pub use self::state::{ProviderModelSelectionSource, ProviderRuntimeState, ProviderStateEvent};
-use crate::routing_availability::clear_all_provider_unavailability_for_account;
+use crate::routing_availability::{
+    self as cooldown, clear_all_provider_unavailability_for_account,
+};
 pub use session_restore::*;
 
 pub(crate) const GROK_BUILD_PROFILE_ID: &str = "grok-build";
@@ -376,7 +378,7 @@ impl MultiProvider {
         {
             // Preserve the router's exact-route approval/countdown boundary.
             // A reset must not spend a grant while a permitted route is ready.
-            crate::routing_availability::record_provider_unavailable_for_account_label(
+            cooldown::record_provider_unavailable_for_account_label(
                 Self::provider_key(provider),
                 account.as_deref(),
                 reason,
@@ -611,14 +613,11 @@ impl MultiProvider {
                 );
             }
             if let Some(reason) =
-                crate::routing_availability::bound_account_quota_cooldown(key, &bound_label)
-                    .or_else(|| {
-                        account_failover::multi_account_provider_kind(active)
-                            .filter(|kind| {
-                                crate::usage::account_known_exhausted(*kind, &bound_label)
-                            })
-                            .map(|_| "OAuth usage exhausted".to_string())
-                    })
+                cooldown::bound_account_quota_cooldown(key, &bound_label).or_else(|| {
+                    account_failover::multi_account_provider_kind(active)
+                        .filter(|kind| crate::usage::account_known_exhausted(*kind, &bound_label))
+                        .map(|_| "OAuth usage exhausted".to_string())
+                })
                 && !self
                     .try_auto_banked_reset(active, &reason, messages, tools, mode)
                     .await?
@@ -645,7 +644,7 @@ impl MultiProvider {
                 .await;
             match attempt {
                 Ok(stream) => {
-                    crate::routing_availability::clear_provider_unavailability_after_request(
+                    cooldown::clear_provider_unavailability_after_request(
                         key,
                         Some(&bound_label),
                         attempt_started,
@@ -660,7 +659,7 @@ impl MultiProvider {
                     if decision.should_failover() {
                         let reason = Self::summarize_error(&err);
                         if decision.should_mark_provider_unavailable() {
-                            crate::routing_availability::record_provider_unavailable_for_account_label(
+                            cooldown::record_provider_unavailable_for_account_label(
                                 key,
                                 Some(&bound_label),
                                 &reason,
@@ -733,8 +732,7 @@ impl MultiProvider {
                 continue;
             }
 
-            let cached_unavailability =
-                crate::routing_availability::slot_unavailability_detail(key, scope);
+            let cached_unavailability = cooldown::slot_unavailability_detail(key, scope);
             if let Some(reason) = cached_unavailability
                 .clone()
                 .or_else(|| self.provider_precheck_unavailable_reason(candidate))
@@ -754,7 +752,7 @@ impl MultiProvider {
                 }
                 notes.push(note);
                 if cached_unavailability.is_none() {
-                    crate::routing_availability::record_slot_unavailable(key, scope, &reason);
+                    cooldown::record_slot_unavailable(key, scope, &reason);
                 }
                 if candidate == active
                     && let Some(stream) = self
@@ -775,7 +773,7 @@ impl MultiProvider {
 
             match attempt {
                 Ok(stream) => {
-                    crate::routing_availability::clear_provider_unavailability_after_request(
+                    cooldown::clear_provider_unavailability_after_request(
                         key,
                         scope,
                         attempt_started,
@@ -823,9 +821,7 @@ impl MultiProvider {
                     notes.push(format!("{}: {}", label, display_summary));
                     if decision.should_failover() {
                         if decision.should_mark_provider_unavailable() {
-                            crate::routing_availability::record_slot_unavailable(
-                                key, scope, &summary,
-                            );
+                            cooldown::record_slot_unavailable(key, scope, &summary);
                         }
                         if candidate == active
                             && decision.should_mark_provider_unavailable()

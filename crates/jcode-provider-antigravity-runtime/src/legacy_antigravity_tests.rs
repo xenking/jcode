@@ -1,5 +1,6 @@
 use super::*;
 use chrono::Utc;
+use jcode_base::provider_catalog::antigravity as antigravity_catalog;
 use jcode_provider_antigravity::{
     FetchAvailableModelsResponse, parse_fetch_available_models_response,
 };
@@ -232,9 +233,7 @@ fn available_models_display_seeds_from_persisted_catalog() {
     let temp = tempfile::TempDir::new().expect("temp dir");
     let previous = std::env::var_os("JCODE_HOME");
     jcode_base::env::set_var("JCODE_HOME", temp.path());
-
-    let path =
-        jcode_base::provider_catalog::antigravity::persisted_catalog_path().expect("catalog path");
+    let path = antigravity_catalog::persisted_catalog_path().expect("catalog path");
     jcode_base::storage::write_json(
         &path,
         &PersistedCatalog {
