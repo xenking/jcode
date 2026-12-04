@@ -20,6 +20,9 @@ if [ -n "$duration" ]; then
     timer=$!
 fi
 
+# The destructive-command gate resolves `cd name` against the working
+# directory, so an inherited CDPATH must not send it elsewhere.
+unset CDPATH
 bash -c "$command" &
 job=$!
 wait "$job"

@@ -902,11 +902,25 @@ fn redirect_into_scratch_through_a_same_command_variable_runs_immediately() {
 }
 
 #[test]
-fn worktree_cleanup_loops_over_known_names_run_immediately() {
+fn worktree_cleanup_loops_over_literal_names_run_immediately() {
+    // A loop variable over literal words is known in its own body.
     let ctx = ctx_with_scratch();
     for command in [
         "for w in gro sar wcm; do rm -rf ~/.jcode/wt/$w/target; done",
         "for w in /home/u/.jcode/wt/gro/target /home/u/.jcode/wt/sar/target; do rm -rf \"$w\"; done",
+    ] {
+        let level = level_in(&ctx, command);
+        assert!(
+            level.runs_immediately(),
+            "{command:?} should run, got {level:?}"
+        );
+    }
+}
+
+#[test]
+fn worktree_cleanup_with_known_names_runs_immediately() {
+    let ctx = ctx_with_scratch();
+    for command in [
         "w=/home/u/.jcode/wt/gro; rm -rf $w/target",
         "for w in gro sar; do echo $w; done",
     ] {
@@ -1060,7 +1074,7 @@ fn every_refusal_names_the_offending_token_and_a_way_forward() {
         ("echo x > $UNKNOWN", "$UNKNOWN"),
         ("find ~ -delete", "~"),
         ("git reset --hard", "--hard"),
-        ("HOME=/etc; rm -rf $HOME/cache", "HOME=/etc"),
+        ("HOME=/etc; rm -rf $HOME/cache", "/etc/cache"),
         ("rm -rf", "rm"),
         ("cat paths.txt | xargs rm -rf", "rm"),
         ("find / -exec mystery {} \\;", "mystery"),
