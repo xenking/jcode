@@ -10,7 +10,7 @@ The model can call `applet` with `{"express":"root = ReviewChange(\"Review patch
 
 ## Measured cost
 
-Using `js-tiktoken` 1.0.21 (`cl100k_base`), the complete applet definition returned by `tools:full` on two isolated daemons took **829 tokens before, 414 after** (compact `JSON.stringify` of the `name`, `description` and `input_schema` object). Its description alone went from 459 to 68. This is a one-definition comparison, not a per-turn billing or latency claim. Fetching `catalog` costs a tool round trip and its output tokens, so only fetch it when the concise signatures are insufficient. See the [offline argument benchmark](examples/token-comparison/README.md) for separate English/Russian measurements against serialized native views.
+Using `js-tiktoken` 1.0.21 (`cl100k_base`), the complete applet definition returned by `tools:full` on two isolated daemons took **829 tokens before, 414 after** (compact `JSON.stringify` of the `name`, `description` and `input_schema` object). Its description alone went from 459 to 68. This is a one-definition comparison, not a per-turn billing or latency claim. Fetching `catalog` costs a tool round trip and its output tokens, so only fetch it when the concise signatures are insufficient. See the [offline argument benchmark](examples/token-comparison/README.md) for separate English/Japanese measurements against serialized native views.
 
 ## Order of work
 
