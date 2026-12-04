@@ -673,7 +673,7 @@ tokio::task_local! {
 pub(super) fn approval_note_body() -> Box<View> {
     static BODY: LazyLock<View> = LazyLock::new(|| {
         jcode_applet_types::compile_express(
-            r#"root = Form([{"type":"input","bind":"approval_note","field":{"label":"Note to the agent (optional)","max_length":4096}}])"#,
+            r#"root = Form([{"type":"input","bind":"approval_note","multiline":true,"field":{"label":"Note to the agent (optional)","max_length":4096}}])"#,
         )
         .expect("built-in approval note field")
     });
