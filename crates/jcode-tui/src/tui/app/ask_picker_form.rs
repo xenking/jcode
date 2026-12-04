@@ -113,7 +113,7 @@ impl FormEntry {
         let fields = match form::fields(&self.body) {
             Ok(fields) => fields,
             Err(error) => {
-                jcode_base::logging::warn(&format!("Could not render inline form fields: {error}"));
+                crate::logging::warn(&format!("Could not render inline form fields: {error}"));
                 Vec::new()
             }
         };
