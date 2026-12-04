@@ -4,8 +4,8 @@
 //! operations return errors or no-ops.
 
 use crate::logging;
-pub use crate::runtime_memory_log::EmbedderStats;
 use anyhow::Result;
+pub use jcode_memory_types::EmbedderStats;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::time::Duration;
