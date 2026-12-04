@@ -603,7 +603,11 @@ mod unified_rank_tests {
     fn discovered_future_frontier_wins_in_both_fallback_paths() {
         // These models need not exist in the bundled arrays. Routes represent
         // the live discovery output consumed by the TUI and server.
-        for future in ["gpt-6.2-astra", "gpt-42.7-aurora", "openai/gpt-42.7-aurora"] {
+        for future in [
+            "gpt-42.7-aurora",
+            "gpt-42.10-aurora",
+            "openai/gpt-42.7-aurora",
+        ] {
             let routes = vec![
                 route("gpt-6.1-sol", "openai-oauth@fox"),
                 route(future, "openai-oauth@fox"),
