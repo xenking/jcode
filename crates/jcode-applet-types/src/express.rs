@@ -1,7 +1,7 @@
 //! A deliberately small, non-evaluating subset of A2UI Express.
 //!
 //! The entire program is one assignment, `root = Macro("arg", ...)`, with
-//! JSON string literals and whitespace. No variables, expressions, nested calls,
+//! JSON literals and whitespace. No variables, expressions, nested calls,
 //! URLs, host actions, or general A2UI Express conformance are provided.
 //! Input is limited to 64 KiB. Supported calls are:
 //!
@@ -12,8 +12,9 @@
 //!   cannot start with `host.`.
 //! - `TaskTable(title)`: read-only native table bound to this session's tasks.
 //! - `Markdown(text)`: read-only formatted text.
+//! - `Form(nodes)`: a native vertical stack of typed View nodes in a JSON array.
 //!
-//! All arguments above are JSON strings. Input state is sent by the host along
+//! Other than `Form`, all arguments above are JSON strings. Input state is sent by the host along
 //! with actions; the note is not copied into action arguments.
 
 use crate::view::{Action, ButtonVariant, Node, NodeKind, TextStyle, Tone, View};
@@ -28,11 +29,12 @@ macro_rules! catalog {
             "Use plain text for explanations. Use native Desktop UI when a choice or editable input helps. ",
             "Prefer express: root = Macro(\"...\", ...). ",
             $(stringify!($name), "(", stringify!($($arg),+), "). ",)+
-            "Set wait=true for the action and state. For custom layouts use view; action=catalog gives node shapes."
+            "Form accepts a JSON array of native View nodes. Set wait=true for the action and state. For custom layouts use view; action=catalog gives node shapes."
         );
 
         fn expand(name: &str, parser: &mut Parser<'_>) -> Result<View, String> {
             match name {
+                "Form" => form(parser),
                 $(stringify!($name) => {
                     $(let $arg = parser.string()?;)+
                     $expand([$($arg),+])
@@ -41,6 +43,23 @@ macro_rules! catalog {
             }
         }
     }
+}
+
+fn form(parser: &mut Parser<'_>) -> Result<View, String> {
+    let mut json = serde_json::Deserializer::from_str(parser.rest).into_iter::<Vec<Node>>();
+    let children = json
+        .next()
+        .ok_or("Form needs an array of native nodes")?
+        .map_err(|error| error.to_string())?;
+    parser.rest = &parser.rest[json.byte_offset()..];
+    Ok(Node::new(NodeKind::Stack {
+        direction: Default::default(),
+        gap: crate::view::Space::Md,
+        padding: crate::view::Space::None,
+        align: crate::view::Align::Stretch,
+        children,
+    })
+    .keyed("root"))
 }
 
 catalog! {

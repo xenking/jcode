@@ -2,6 +2,30 @@ use jcode_applet_types::{NodeKind, compile_express, view::ButtonVariant};
 use serde_json::json;
 
 #[test]
+fn express_form_preserves_number_defaults_and_rejects_bad_submissions() {
+    use jcode_applet_types::form::{fields, validate_values};
+    let node = compile_express(r#"root = Form([
+        {"type":"input","bind":"count","field":{"label":"Count","mode":"number","required":true,"default":3,"max":5}},
+        {"type":"toggle","bind":"notify","field":{"label":"Notify"}}
+    ])"#).unwrap();
+    let wire = serde_json::to_value(node).unwrap();
+    let node = serde_json::from_value(wire).unwrap();
+    let fields = fields(&node).unwrap();
+    assert_eq!(fields[0].initial(), Some(json!(3)));
+    assert_eq!(fields[1].initial(), Some(json!(false)));
+    for bad in [json!(6), json!("3"), json!([3])] {
+        assert_eq!(
+            validate_values(&fields, [("count".into(), bad)].into())
+                .unwrap_err()
+                .field_id,
+            "count"
+        );
+    }
+    let valid = [("count".into(), json!(3)), ("notify".into(), json!(false))].into();
+    assert_eq!(validate_values(&fields, valid).unwrap()["notify"], false);
+}
+
+#[test]
 fn review_change_produces_keyed_native_controls() {
     let view =
         compile_express(r#"root = ReviewChange("Review patch", "src/ui.rs", "change42")"#).unwrap();

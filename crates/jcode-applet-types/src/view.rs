@@ -5,6 +5,7 @@
 //! Layout uses spacing tokens, never raw pixel values, except for explicit
 //! image and panel size hints, which the host clamps.
 use crate::asset::{ImageFit, ImageSource};
+use crate::form::FieldProps;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
@@ -18,6 +19,7 @@ pub type View = Node;
 pub struct Node {
     pub key: Option<String>,
     pub fallback: Option<String>,
+    pub field: Option<Box<FieldProps>>,
     pub kind: NodeKind,
 }
 
@@ -26,6 +28,7 @@ impl Node {
         Self {
             key: None,
             fallback: None,
+            field: None,
             kind,
         }
     }
@@ -217,6 +220,7 @@ pub enum NodeKind {
         on_press: Option<Action>,
     },
     Toggle {
+        #[serde(default)]
         label: String,
         /// State key holding a bool.
         bind: String,
@@ -471,6 +475,12 @@ impl Serialize for Node {
             if let Some(fallback) = &self.fallback {
                 map.insert("fallback".into(), Value::String(fallback.clone()));
             }
+            if let Some(field) = &self.field {
+                map.insert(
+                    "field".into(),
+                    serde_json::to_value(field).map_err(serde::ser::Error::custom)?,
+                );
+            }
         }
         value.serialize(serializer)
     }
@@ -485,6 +495,11 @@ impl<'de> Deserialize<'de> for Node {
             .ok_or_else(|| D::Error::custom("applet node must be an object"))?;
         let key = take_string(map, "key").map_err(D::Error::custom)?;
         let fallback = take_string(map, "fallback").map_err(D::Error::custom)?;
+        let field = map
+            .remove("field")
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(D::Error::custom)?;
         let type_name = map
             .get("type")
             .and_then(Value::as_str)
@@ -503,6 +518,7 @@ impl<'de> Deserialize<'de> for Node {
         Ok(Node {
             key,
             fallback,
+            field,
             kind,
         })
     }

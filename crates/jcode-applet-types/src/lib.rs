@@ -18,6 +18,7 @@
 pub mod agent;
 pub mod asset;
 pub mod express;
+pub mod form;
 pub mod manifest;
 pub mod message;
 pub mod patch;
