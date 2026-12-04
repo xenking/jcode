@@ -43,11 +43,11 @@ make_fork() {
     cp "$here/xk-fork-checks.py" "$checkout/scripts/xk-fork-checks.py"
     cp "$jcode/.github/workflows/ci.yml" "$checkout/.github/workflows/ci.yml"
     cat > "$checkout/docs/FORK_LEDGER.md" <<'LEDGER'
-| ID | Изменение | Вид | Пути | Guard | Коммиты |
+| ID | Change | Kind | Paths | Guard | Commits |
 | --- | --- | --- | --- | --- | --- |
 | fixture | Check before push | own | scripts | `justrust test -p jcode --lib wait_for_reloading_server_returns_true_for_confirmed_generation` | `c7614da09` |
 
-| Репозиторий | Изменение | Коммиты | Основные места | Проверка | Статус |
+| Repository | Change | Commits | Main locations | Check | Status |
 | --- | --- | --- | --- | --- | --- |
 | jcode | CLI fixture | `c7614da09` | scripts | test | origin |
 | jcode-desktop | Desktop fixture | `c256d495` | scripts | test | origin |

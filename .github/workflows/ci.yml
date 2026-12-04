@@ -195,6 +195,12 @@ jobs:
           (cd scripts && python3 test_check_private_refs.py)
           python3 scripts/check_private_refs.py
 
+      - name: Check tracked public text
+        if: ${{ !cancelled() }}
+        run: |
+          python3 scripts/test_check_english_only.py
+          python3 scripts/check_english_only.py
+
       - name: Enforce no hosted jcode default and no telemetry sender
         if: ${{ !cancelled() }}
         shell: bash
