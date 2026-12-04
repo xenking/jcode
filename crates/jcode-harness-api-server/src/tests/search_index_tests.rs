@@ -705,9 +705,9 @@ fn timestamps_parse_rfc3339_with_fractions_and_offsets() {
 
 #[test]
 fn snippet_highlights_are_char_offsets_not_bytes() {
-    let raw = format!("{SNIPPET_START}δοκιμή{SNIPPET_END} έτοιμη");
+    let raw = format!("{SNIPPET_START}πόρος{SNIPPET_END} έτοιμος");
     let (text, highlights) = split_highlights(&raw);
-    assert_eq!(text, "δοκιμή έτοιμη");
+    assert_eq!(text, "πόρος έτοιμος");
     assert_eq!(
         highlights,
         vec![SessionSearchHighlight { start: 0, end: 5 }]
@@ -717,7 +717,7 @@ fn snippet_highlights_are_char_offsets_not_bytes() {
         .skip(highlights[0].start as usize)
         .take((highlights[0].end - highlights[0].start) as usize)
         .collect();
-    assert_eq!(marked, "δοκιμή");
+    assert_eq!(marked, "πόρος");
 }
 
 #[test]
