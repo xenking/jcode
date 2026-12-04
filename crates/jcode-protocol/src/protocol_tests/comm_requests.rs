@@ -664,7 +664,9 @@ fn test_reload_force_roundtrip() -> Result<()> {
 fn ask_closed_wire_shape_is_stable() -> Result<()> {
     let event = ServerEvent::AskClosed {
         request_id: "ask-c1".to_string(),
-        closure: crate::AskClosure::Answered { by: "Jcode Desktop on a remote machine".to_string() },
+        closure: crate::AskClosure::Answered {
+            by: "Jcode Desktop on a remote machine".to_string(),
+        },
     };
     // The harness bridge parses exactly this shape.
     assert_eq!(
@@ -677,7 +679,13 @@ fn ask_closed_wire_shape_is_stable() -> Result<()> {
     let withdrawn: ServerEvent = serde_json::from_str(
         r#"{"type":"ask_closed","request_id":"ask-c2","closure":{"outcome":"withdrawn","reason":"The turn stopped."}}"#,
     )?;
-    assert!(matches!(withdrawn, ServerEvent::AskClosed { closure: crate::AskClosure::Withdrawn { .. }, .. }));
+    assert!(matches!(
+        withdrawn,
+        ServerEvent::AskClosed {
+            closure: crate::AskClosure::Withdrawn { .. },
+            ..
+        }
+    ));
     Ok(())
 }
 
@@ -745,6 +753,7 @@ fn test_ask_user_request_and_response_roundtrip() -> Result<()> {
     assert_eq!(rendered.as_deref(), Some(&body));
 
     let response = AskResponse {
+        fields: None,
         revision: Some(4),
         answers: Some(vec![AskAnswer {
             selected: vec!["SQLite".to_string()],
@@ -773,7 +782,7 @@ fn test_ask_user_request_and_response_roundtrip() -> Result<()> {
     assert_eq!(r, response);
     assert_eq!(
         AskRecord::new(questions.clone(), r.clone()).model_text(),
-        "User answers:\n1. Which DB? -> SQLite; Other: libsql\n"
+        "User answers:\n{\n  \"question_1\": [\n    \"SQLite\",\n    \"libsql\"\n  ]\n}\n\nQuestions and notes:\n1. Which DB? -> SQLite; Other: libsql\n"
     );
     let legacy: Request = parse_request_json(
         r#"{"type":"ask_user_response","id":9,"request_id":"ask-1","response":{"answers":[{"selected":["SQLite"]}]}}"#,

@@ -64,22 +64,20 @@ impl Body {
         let mut manifest = jcode_applet_types::agent::manifest();
         manifest.capabilities.clear();
         jcode_applet_types::validate_document(&document, &manifest, &Limits::default())?;
-        fn presentation_only(node: &View) -> bool {
+        fn valid_body(node: &View) -> bool {
             node.actions().is_empty()
-                && !matches!(
+                && !matches!(node.kind, NodeKind::Tabs { .. } | NodeKind::Html { .. })
+                && (!matches!(
                     node.kind,
-                    NodeKind::Input { .. }
-                        | NodeKind::Toggle { .. }
-                        | NodeKind::Select { .. }
-                        | NodeKind::Tabs { .. }
-                        | NodeKind::Html { .. }
-                )
-                && node.children().into_iter().all(presentation_only)
+                    NodeKind::Input { .. } | NodeKind::Toggle { .. } | NodeKind::Select { .. }
+                ) || node.field.is_some())
+                && node.children().into_iter().all(valid_body)
         }
         anyhow::ensure!(
-            presentation_only(&document.view),
-            "ask body is read-only; put choices in questions"
+            valid_body(&document.view),
+            "ask body may contain presentation and labeled form widgets, but no actions, tabs, or HTML"
         );
+        jcode_applet_types::form::fields(&document.view)?;
         Ok(Box::new(document.view))
     }
 }
@@ -107,7 +105,7 @@ impl Tool for AskTool {
     }
 
     fn description(&self) -> &str {
-        "Ask the user 1-4 multiple-choice questions, blocking until they submit or decline. For a genuine \
+        "Ask the user to fill a native form or answer 1-4 multiple-choice questions, blocking until they submit or decline. For a genuine \
          owner decision you cannot research, instead of a free-text question; never for facts you \
          can look up. Batch pending decisions into one call and label your recommended option \
          \"(Recommended)\". The user may skip questions; do not treat a skip as a selection. \
@@ -115,7 +113,8 @@ impl Tool for AskTool {
          it waits, however long that takes, and is never answered for the user. Use action=open to \
          show the card and continue work; retain its request_id and use wait to read the answer. \
          Use update to replace questions or the native body, withdraw with a user-visible reason, \
-         or list to find your pending cards. Approval identity and choices cannot be edited."
+         or list to find your pending cards. Form controls return a JSON object keyed by bind ID; omit questions when using form controls. \
+         Approval identity, arguments and choices cannot be edited."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -129,10 +128,10 @@ impl Tool for AskTool {
                 "clear_body": {"type": "boolean", "description": "Remove the native layout on update."},
                 "body": {
                     "type": "object", "additionalProperties": false,
-                    "description": "Optional read-only native layout. Put answers in questions, not body controls.",
+                    "description": "Native layout. Supply view or express, not both. Use it alone for a form, or beside questions for context.",
                     "properties": {
-                        "express": {"type": "string", "description": "Native Express, e.g. root = Markdown(\"## Context\")"},
-                        "view": {"type": "object", "description": "Applet node tree: text, markdown, code, stack, grid, table, progress and other read-only nodes. Same shape as applet view."}
+                        "express": {"type": "string", "description": "Example: root = Form([{\"type\":\"input\",\"bind\":\"name\",\"field\":{\"label\":\"Name\",\"required\":true}}]). Form takes a JSON array of native View nodes; Markdown(text) is context only."},
+                        "view": {"type": "object", "description": "Applet View tree (stack, grid, markdown, table, etc). For fields use type=input (multiline:true for a textarea), toggle, or select (options:[{label,value}]). Set bind to a unique ID and field:{label,required?,default?,mode?,min?,max?,min_length?,max_length?}. Input mode:number gives a number. Select defaults to single choice; mode:multiple gives a list and mode:dropdown gives one choice. Toggle gives a boolean. No actions in the body."}
                     }
                 },
                 "questions": {
@@ -238,9 +237,7 @@ impl Tool for AskTool {
         let request = super::interactive::AskRequest {
             requester: ctx.session_id.clone(),
             call: ctx.tool_call_id.clone(),
-            questions: input
-                .questions
-                .ok_or_else(|| anyhow!("questions are required"))?,
+            questions: input.questions.unwrap_or_default(),
             kind: AskKind::Question,
             chain: None,
             direct: ctx.stdin_request_tx.clone(),

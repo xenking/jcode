@@ -145,6 +145,7 @@ impl ErrorKind {
                 jcode_harness_api::ErrorCode::Internal => "internal",
                 jcode_harness_api::ErrorCode::AskNotPending => "ask_not_pending",
                 jcode_harness_api::ErrorCode::AskRevisionChanged => "ask_revision_changed",
+                jcode_harness_api::ErrorCode::AskFieldInvalid => "ask_field_invalid",
                 jcode_harness_api::ErrorCode::TranscriptionNotConfigured => {
                     "transcription_not_configured"
                 }

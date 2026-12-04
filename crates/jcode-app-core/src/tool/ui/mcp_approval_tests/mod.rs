@@ -293,6 +293,7 @@ fn attach_ui(session: &str, answer: &'static str) -> Ui {
                 .to_string();
             seen.lock().unwrap().push((request.request_id, question));
             let reply = AskResponse {
+                fields: None,
                 revision: None,
                 answers: Some(vec![AskAnswer {
                     selected: vec![answer.into()],
@@ -819,6 +820,7 @@ fn the_card_offers_four_one_line_options_and_nothing_else_counts() {
     let labels = [DENY, ALLOW, ALWAYS_TOOL, ALWAYS_SERVER];
     assert!(labels.iter().all(|label| !label.contains('\n')));
     let answer = |selected: &[&str], other: Option<&str>| AskResponse {
+        fields: None,
         revision: None,
         answers: Some(vec![AskAnswer {
             selected: selected.iter().map(|s| s.to_string()).collect(),
@@ -841,6 +843,7 @@ fn the_card_offers_four_one_line_options_and_nothing_else_counts() {
         answer(&[ALWAYS_TOOL], Some("and also rm -rf")),
         answer(&["always allow this tool"], None),
         AskResponse {
+            fields: None,
             revision: None,
             answers: None,
         },

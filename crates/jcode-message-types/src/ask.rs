@@ -169,6 +169,10 @@ pub struct AskAnswer {
 pub struct AskResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answers: Option<Vec<AskAnswer>>,
+    /// Native form values keyed by the View's bind IDs. An empty map is a
+    /// submission, not a decline. Legacy clients send positional answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fields: Option<std::collections::BTreeMap<String, serde_json::Value>>,
     /// Revision of the card the person answered. Older clients omit revision zero.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<u64>,
@@ -178,13 +182,18 @@ impl AskResponse {
     pub fn declined() -> Self {
         Self::default()
     }
+
+    pub fn is_declined(&self) -> bool {
+        self.answers.is_none() && self.fields.is_none()
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AskAnswerRejection {
     NotPending,
     RevisionChanged,
+    FieldInvalid { field_id: String, message: String },
 }
 
 /// Why an ask shown on a client stopped waiting for that client's answer. Sent to
@@ -317,16 +326,49 @@ impl AskRecord {
     }
 
     pub fn declined(&self) -> bool {
-        self.response.answers.is_none()
+        self.response.is_declined()
+    }
+
+    /// The one field-keyed answer model. Both the original question UI and
+    /// native fields project into it, while notes and images stay annotations.
+    pub fn values(&self) -> std::collections::BTreeMap<String, serde_json::Value> {
+        use serde_json::json;
+        let mut values = self.response.fields.clone().unwrap_or_default();
+        for (i, answer) in self.response.answers.iter().flatten().enumerate() {
+            let Some(question) = self.questions.get(i) else {
+                break;
+            };
+            let value = if question.multi_select || answer.selected.len() > 1 {
+                let choices: Vec<_> = answer.selected.iter().chain(answer.other.iter()).collect();
+                (!choices.is_empty()).then(|| json!(choices))
+            } else {
+                answer
+                    .other
+                    .as_ref()
+                    .or_else(|| answer.selected.first())
+                    .map(|choice| json!(choice))
+            };
+            if let Some(value) = value {
+                values.insert(format!("question_{}", i + 1), value);
+            }
+        }
+        values
     }
 
     /// The tool result text the model reads.
     pub fn model_text(&self) -> String {
-        let Some(answers) = &self.response.answers else {
+        if self.declined() {
             return ASK_DECLINED_MESSAGE.to_string();
+        }
+        let mut out = format!(
+            "User answers:\n{}",
+            serde_json::to_string_pretty(&self.values()).expect("answer JSON")
+        );
+        let Some(answers) = &self.response.answers else {
+            return out;
         };
         let empty = AskAnswer::default();
-        let mut out = String::from("User answers:\n");
+        out.push_str("\n\nQuestions and notes:\n");
         for (i, question) in self.questions.iter().enumerate() {
             let answer = answers.get(i).unwrap_or(&empty);
             out.push_str(&format!(
@@ -342,6 +384,9 @@ impl AskRecord {
     /// A compact human turn for search and history. `None` when no question
     /// has an answer line to show.
     pub fn human_turn(&self) -> Option<String> {
+        if self.response.fields.is_some() && self.response.answers.is_none() {
+            return Some(self.model_text());
+        }
         let answers = match &self.response.answers {
             None => return Some(ASK_DECLINED_MESSAGE.to_string()),
             Some(answers) => answers,
@@ -385,6 +430,21 @@ impl AskRecord {
         let body = content
             .strip_prefix("User answers:\n")
             .or_else(|| content.strip_prefix("Assumed answers:\n"))?;
+        let body = if body.starts_with('{') {
+            if let Some((_, notes)) = body.split_once("\n\nQuestions and notes:\n") {
+                notes
+            } else {
+                return Some(Self {
+                    questions: Vec::new(),
+                    response: AskResponse {
+                        fields: Some(serde_json::from_str(body).ok()?),
+                        ..AskResponse::default()
+                    },
+                });
+            }
+        } else {
+            body
+        };
         let mut questions: Vec<AskQuestion> = Vec::new();
         let mut answers: Vec<String> = Vec::new();
         for line in body.lines() {
@@ -421,6 +481,7 @@ impl AskRecord {
             response: AskResponse {
                 revision: None,
                 answers: Some(answers),
+                fields: None,
             },
         })
     }
@@ -498,7 +559,7 @@ mod tests {
         let record = record(r#"{"answers":[{},{"selected":["B"]}]}"#);
         assert_eq!(
             record.model_text(),
-            "User answers:\n1. First? -> unanswered (user skipped)\n2. Second? -> B\n"
+            "User answers:\n{\n  \"question_2\": [\n    \"B\"\n  ]\n}\n\nQuestions and notes:\n1. First? -> unanswered (user skipped)\n2. Second? -> B\n"
         );
         assert_eq!(
             record.human_turn().as_deref(),
@@ -526,9 +587,10 @@ mod tests {
         assert_eq!(answers[0].selected, ["A", "B"]);
         assert_eq!(answers[0].comments["A"], "because; really");
         assert_eq!(
-            restored.model_text(),
-            "User answers:\n1. First? -> A (comment: because; really); B; Other: neither\n2. Second? -> Other: (image attached)\n"
+            serde_json::to_value(restored.values()).unwrap(),
+            serde_json::json!({"question_1":["A","B","neither"]}),
         );
+        assert!(restored.model_text().ends_with("1. First? -> A (comment: because; really); B; Other: neither\n2. Second? -> Other: (image attached)\n"));
         // Image bytes live in the message's image blocks, not in the record.
         assert_eq!(
             answers[1].other_images,
@@ -544,7 +606,11 @@ mod tests {
             "User answers:\n1. First? -> Other: line one\nline two\n",
         ] {
             let record = AskRecord::from_legacy(prose).expect(prose);
-            assert_eq!(record.model_text(), prose);
+            assert!(
+                record
+                    .model_text()
+                    .ends_with(prose.strip_prefix("User answers:\n").unwrap())
+            );
         }
         assert!(
             AskRecord::from_legacy(ASK_DECLINED_MESSAGE)

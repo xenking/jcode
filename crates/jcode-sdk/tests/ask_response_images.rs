@@ -74,6 +74,7 @@ fn ask_images_require_server_capability_before_any_socket_write() {
         )
         .unwrap();
         let image_answer = AskResponse {
+            fields: None,
             revision: None,
             answers: Some(vec![AskAnswer {
                 selected: vec!["B".into()],
@@ -92,6 +93,7 @@ fn ask_images_require_server_capability_before_any_socket_write() {
                 .unwrap_err();
             assert_eq!(error.kind, ErrorKind::UnsupportedCapability);
             let comment_only = AskResponse {
+                fields: None,
                 revision: None,
                 answers: Some(vec![AskAnswer {
                     comment_images: [("B".into(), vec![("image/jpeg".into(), "ZGVm".into())])]
@@ -120,6 +122,7 @@ fn ask_images_require_server_capability_before_any_socket_write() {
                     "s",
                     "r",
                     AskResponse {
+                        fields: None,
                         revision: None,
                         answers: Some(vec![AskAnswer {
                             other: Some("text only".into()),

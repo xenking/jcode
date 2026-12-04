@@ -12,6 +12,9 @@ Each scenario prints PASS or FAIL with the frames that decided it:
 3. late-attach: a client that attaches while the ask is pending is shown it, its
    attach snapshot lists it, and its answer closes the card on the other two.
 4. cancelled: cancelling the turn tells every client the question is gone.
+5. live cards: revise, answer and withdraw a card in both possible orders.
+6. forms: confirm typed answers reach the model, errors do not close cards,
+   old revisions cannot answer, and withdrawal closes both copies.
 
 Usage: accept_ask_multi_client.py <built jcode binary>
 """
@@ -422,12 +425,90 @@ def run(binary):
             turn_done(primary)
             return "revision 1 and then withdrawal on both clients; both late replies typed ask_not_pending"
 
+        def form(mode):
+            primary = unix_client(f"form-local-{mode}", Path("run/a.sock"))
+            hello(primary, "jcode-desktop-panel/acceptance")
+            attached = primary.request("create_session", "attached", working_dir=str(root))
+            sid = attached["session"]["session_id"]
+            peer = paired(f"form-laptop-{mode}")
+            peer.request("attach_session", "attached", session_id=sid)
+            prefix = f"call_form_{mode}_"
+            primary.send("send_message", session_id=sid, content=f"[e2e:ask-form:{mode}]")
+
+            def initial(client):
+                frame = client.wait(lambda frame: is_ask(frame) or (frame.get("ev") == "tool_done"
+                    and frame.get("call_id") == prefix + "open" and frame.get("error")), "form snapshot")
+                assert is_ask(frame), frame
+                assert frame["revision"] == 0 and not frame["questions"], frame
+                assert {node.get("bind") for node in frame["body"]["children"] if "field" in node} == {
+                    "name", "notes", "replicas", "notify", "strategy", "checks", "region"}, frame
+                return frame["request_id"]
+
+            request_id = initial(primary)
+            assert initial(peer) == request_id
+            values = {"name": "Preview build", "notes": "Line one\nLine two", "replicas": 3,
+                      "notify": True, "strategy": "replace", "checks": ["lint", "test"], "region": "eu"}
+
+            def submit(client, expected, revision=0, fields=values):
+                return client.request("ask_response", expected, session_id=sid, request_id=request_id,
+                                      response={"revision": revision, "fields": fields})
+
+            if mode == "invalid":
+                bad = submit(peer, "error", fields={**values, "replicas": 9})
+                assert bad["code"] == "ask_field_invalid" and "replicas" in bad["message"], bad
+                assert not any(closed(request_id)(frame) for frame in primary.seen)
+                bad = submit(primary, "error", fields={k: v for k, v in values.items() if k != "name"})
+                assert bad["code"] == "ask_field_invalid" and "name" in bad["message"], bad
+
+            if mode in ("update", "withdraw"):
+                gate = "form_" + mode
+                wait_for(lambda: (control / (gate + ".held")).exists(), f"provider gate {gate}")
+                (control / (gate + ".release")).touch()
+
+            if mode == "withdraw":
+                for client in (primary, peer):
+                    frame = client.wait(closed(request_id), "withdrawn form")
+                    assert frame["closure"] == {"outcome": "withdrawn", "reason": "Preview no longer needed."}, frame
+                    late = submit(client, "error")
+                    assert late["code"] == "ask_not_pending", late
+                turn_done(primary)
+                return "both clients closed on withdrawal; both late answers rejected"
+
+            revision = 0
+            if mode == "update":
+                revision = 1
+                for client in (primary, peer):
+                    card = client.wait(lambda f: is_ask(f) and f.get("request_id") == request_id
+                        and f.get("revision") == 1, "form revision 1")
+                    assert "Updated preview" in card["body"]["children"][0]["text"], card
+                stale = submit(peer, "error", revision=0, fields={})
+                assert stale["code"] == "ask_revision_changed", stale
+
+            submit(peer, "ok", revision)
+            notice = primary.wait(closed(request_id), "answered form closes on other client")
+            assert notice["closure"]["outcome"] == "answered", notice
+            suffix = "finish" if mode == "update" else "open"
+            call_id = prefix + suffix
+            result = primary.wait(lambda f: f.get("ev") == "tool_done" and f.get("call_id") == call_id,
+                                  "form tool result")
+            result_text = "User answers:\n"
+            assert json.loads(result["output"].split(result_text, 1)[1]) == values, result
+            turn_done(primary)
+            messages = [m for line in (root / "provider.jsonl").read_text().splitlines()
+                        for m in json.loads(line)["messages"] if m.get("tool_call_id") == call_id]
+            assert any(json.loads(m["content"].split(result_text, 1)[1]) == values for m in messages), messages
+            check_detail = {"invalid": "type/range and missing required field rejected; ",
+                            "update": "revision 0 rejected before validation; "}.get(mode, "")
+            return check_detail + f"revision {revision} accepted, cross-client close, exact 7-field JSON reached model"
+
         check("remote-answers", remote_answers)
         check("local-answers", local_answers)
         check("late-attach", late_attach)
         check("cancelled", cancelled)
         for mode in ("withdraw", "update_wins", "answer_wins"):
             check(f"live-{mode}", lambda: live(mode))
+        for mode in ("answer", "invalid", "update", "withdraw"):
+            check(f"form-{mode}", lambda: form(mode))
     finally:
         os.chdir(original_cwd)
         for process in reversed(processes):

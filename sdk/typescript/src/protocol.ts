@@ -224,6 +224,7 @@ export type ErrorCode =
   | "internal"
   | "ask_not_pending"
   | "ask_revision_changed"
+  | "ask_field_invalid"
   | "transcription_not_configured"
   | "transcription_unavailable"
   | "transcription_timeout"
@@ -1417,11 +1418,15 @@ export interface AskAnswer {
   comment_images?: Record<string, [string, string][]>;
 }
 
-/** `answers` absent means the user declined. */
+export type AskFieldValue = string | string[] | number | boolean;
+
+/** Both answer properties absent means the user declined. */
 export interface AskResponse {
   /** Revision shown on the card, if supplied by the daemon. */
   revision?: number;
   answers?: AskAnswer[];
+  /** One value per native widget, keyed by its bind ID. An empty object submits. */
+  fields?: Record<string, AskFieldValue>;
 }
 
 /** One answered `ask` call: the questions as asked and the reply. Image payloads are not kept. */

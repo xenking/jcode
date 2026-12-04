@@ -676,7 +676,7 @@ pub enum ApiEvent {
     },
 
     /// Current snapshot of the ask. A higher revision replaces the prior card.
-    /// Reply with `AskResponse`: omitted `answers` declines; an empty entry
+    /// Reply with `AskResponse`: omitting both `answers` and `fields` declines; an empty legacy entry
     /// in the positional answer list skips that question.
     AskRequest {
         session_id: String,
@@ -977,6 +977,8 @@ pub enum ErrorCode {
     AskNotPending,
     /// The submitted answer was for an older revision. The ask remains pending.
     AskRevisionChanged,
+    /// The submission has an invalid field. The ask remains pending.
+    AskFieldInvalid,
     /// `TranscribeAudio`: the selected dictation backend has no key or account
     /// on this machine, or cannot take uploaded audio at all.
     TranscriptionNotConfigured,

@@ -74,6 +74,7 @@ async fn quiet(rx: &mut mpsc::UnboundedReceiver<StdinInputRequest>) {
 
 fn pick(label: &str) -> String {
     serde_json::to_string(&AskResponse {
+        fields: None,
         revision: None,
         answers: Some(vec![AskAnswer {
             selected: vec![label.into()],
@@ -333,8 +334,13 @@ async fn live_ask_approval_keeps_authority_and_withdraws_on_every_connection() {
         )
         .is_err()
     );
-    let body =
-        jcode_applet_types::compile_express(r#"root = Markdown("Additional context")"#).unwrap();
+    let required = jcode_applet_types::compile_express(
+        r#"root = Form([{"type":"input","bind":"reason","field":{"label":"Reason","required":true}}])"#,
+    ).unwrap();
+    assert!(update(session, &request_id, None, Some(Some(Box::new(required)))).is_err());
+    let body = jcode_applet_types::compile_express(
+        r#"root = Form([{"type":"markdown","text":"Additional context"},{"type":"toggle","bind":"grant","field":{"label":"Flag"}}])"#,
+    ).unwrap();
     assert_eq!(
         update(
             session,
@@ -359,6 +365,17 @@ async fn live_ask_approval_keeps_authority_and_withdraws_on_every_connection() {
         first.answer(&request_id, AskResponse::default()),
         Err(AskAnswerRejection::RevisionChanged)
     );
+    assert!(matches!(
+        late.answer(
+            &request_id,
+            AskResponse {
+                revision: Some(1),
+                fields: Some([("grant".into(), serde_json::json!(true))].into()),
+                ..Default::default()
+            }
+        ),
+        Err(AskAnswerRejection::FieldInvalid { .. })
+    ));
     let reason = "The write is no longer needed.";
     withdraw_ask(session, &request_id, reason.into()).unwrap();
     for queue in [&mut events, &mut late_events] {

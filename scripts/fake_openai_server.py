@@ -222,6 +222,37 @@ class H(BaseHTTPRequestHandler):
             if args is not None:
                 tool_calls = [{"id": call_id, "type": "function", "function": {"name": "ask",
                                "arguments": json.dumps({"intent": "Test a live decision card", **args})}}]
+        elif CONTROL and (form := re.search(r"\[e2e:ask-form:(answer|invalid|update|withdraw)\]", prompt)):
+            mode = form.group(1)
+            results = [m for m in msgs[last_user + 1:] if m.get("role") == "tool"]
+            nodes = json.loads((Path(__file__).parent / "fixtures" / "ask_form.json").read_text())
+            prefix = f"call_form_{mode}_"
+            args = None
+            step = "open"
+            if not results:
+                args = {"body": {"express": f"root = Form({json.dumps(nodes)})"}}
+                if mode in ("update", "withdraw"):
+                    args["action"] = "open"
+            elif mode in ("update", "withdraw") and (opened := re.search(
+                    r'"request_id"\s*:\s*"([^"]+)"', text_of(results[0]))):
+                request_id = opened.group(1)
+                if len(results) == 1:
+                    if not self.hold("form_" + mode):
+                        return
+                    if mode == "withdraw":
+                        step, args = "finish", {"action": "withdraw", "request_id": request_id,
+                            "reason": "Preview no longer needed."}
+                    else:
+                        nodes[0]["text"] = "## Updated preview\nReview the new context."
+                        step, args = "update", {"action": "update", "request_id": request_id,
+                            "body": {"view": {"type": "stack", "gap": "md", "align": "stretch", "children": nodes}}}
+                elif mode == "update" and len(results) == 2:
+                    step, args = "finish", {"action": "wait", "request_id": request_id}
+            if args is None:
+                text = "ASKED: " + text_of(results[-1])
+            else:
+                tool_calls = [{"id": prefix + step, "type": "function", "function": {"name": "ask",
+                               "arguments": json.dumps({"intent": "Configure a preview", **args})}}]
         elif "[e2e:ask-user]" in prompt and not has_tool_result:
             # Block the turn on a real `ask`, for multi-client ask lifecycle checks.
             tool_calls = [{"id": f"call_ask_user_{len(msgs)}", "type": "function", "function": {

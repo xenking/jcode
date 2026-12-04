@@ -24,6 +24,7 @@ use crate::protocol::{
     AskAnswerRejection, AskClosure, AskKind, AskQuestion, AskResponse, ServerEvent,
 };
 use jcode_applet_types::View;
+use jcode_applet_types::form::{self, Field, FieldError};
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -137,6 +138,55 @@ struct Pending {
 }
 
 impl Pending {
+    fn validate_reply(&self, mut response: AskResponse) -> Result<AskResponse, AskAnswerRejection> {
+        if self.revision != response.revision.unwrap_or(0) {
+            return Err(AskAnswerRejection::RevisionChanged);
+        }
+        if response.is_declined() {
+            return Ok(response);
+        }
+        let fields = body_fields(self.body.as_deref()).map_err(field_rejection)?;
+        let malformed = |message: &str| AskAnswerRejection::FieldInvalid {
+            field_id: "form".into(),
+            message: message.into(),
+        };
+        if self.questions.is_empty() {
+            if response.answers.is_some() || response.fields.is_none() {
+                return Err(malformed("Submit the form as named fields"));
+            }
+        } else if response.answers.is_none() {
+            return Err(malformed("Use the card's choice controls"));
+        }
+        if self.kind.is_question()
+            && let Some(answers) = &response.answers
+        {
+            for (index, answer) in answers.iter().enumerate() {
+                let reject = |message: &str| AskAnswerRejection::FieldInvalid {
+                    field_id: format!("question_{}", index + 1),
+                    message: message.into(),
+                };
+                let question = self
+                    .questions
+                    .get(index)
+                    .ok_or_else(|| reject("Unknown question"))?;
+                let mut seen = std::collections::HashSet::new();
+                if (!question.multi_select && answer.selected.len() > 1)
+                    || answer.selected.iter().any(|label| {
+                        !seen.insert(label)
+                            || !question.options.iter().any(|option| option.label == *label)
+                    })
+                {
+                    return Err(reject("Choose an offered option for this question"));
+                }
+            }
+        }
+        if let Some(values) = response.fields.take() {
+            response.fields =
+                Some(form::validate_values(&fields, values).map_err(field_rejection)?);
+        }
+        Ok(response)
+    }
+
     fn sessions(&self) -> impl Iterator<Item = &str> {
         presentation_sessions(&self.requester, &self.chain)
     }
@@ -173,6 +223,41 @@ impl Pending {
             body: self.body.clone(),
         }
     }
+}
+
+fn field_rejection(error: FieldError) -> AskAnswerRejection {
+    AskAnswerRejection::FieldInvalid {
+        field_id: error.field_id,
+        message: error.message,
+    }
+}
+
+fn body_fields(body: Option<&View>) -> Result<Vec<Field<'_>>, FieldError> {
+    body.map(form::fields)
+        .transpose()
+        .map(Option::unwrap_or_default)
+}
+
+fn validate_card(
+    kind: AskKind,
+    questions: &[AskQuestion],
+    body: Option<&View>,
+) -> anyhow::Result<()> {
+    let fields = body_fields(body)?;
+    if kind.is_question() {
+        anyhow::ensure!(
+            questions.is_empty() != fields.is_empty(),
+            "use either questions or a body with form fields"
+        );
+    } else {
+        anyhow::ensure!(
+            fields
+                .iter()
+                .all(|field| !field.props.required && !field.id.starts_with("question_")),
+            "approval context fields must be optional and cannot use a question_ field ID"
+        );
+    }
+    Ok(())
 }
 
 /// One place a card can be shown: a registered client (by id) or the asker's
@@ -358,14 +443,25 @@ fn by_generation(state: &State, filter: impl Fn(&Pending) -> bool) -> Vec<String
 /// card was shown on is told who answered it.
 fn resolve(request_id: &str, generation: u64, raw: String, answerer: Answerer) {
     let mut state = state();
-    if state.pending.get(request_id).is_none_or(|pending| {
-        pending.generation != generation
-            || (pending.revision != 0 && !matches!(answerer, Answerer::Text))
-    }) {
+    let Some(pending) = state
+        .pending
+        .get(request_id)
+        .filter(|pending| pending.generation == generation)
+    else {
         return;
-    }
-    let response =
-        serde_json::from_str(&raw).map_err(|error| AskFailure::Invalid(error.to_string()));
+    };
+    let response = match serde_json::from_str::<AskResponse>(&raw) {
+        Ok(response) => {
+            let Ok(response) = pending.validate_reply(response) else {
+                return;
+            };
+            Ok(response)
+        }
+        Err(error) if pending.revision == 0 && !pending.questions.is_empty() => {
+            Err(AskFailure::Invalid(error.to_string()))
+        }
+        Err(_) => return,
+    };
     finish_answer(&mut state, request_id, response, answerer);
 }
 
@@ -524,6 +620,8 @@ async fn register(
         direct,
         ..
     } = request;
+    validate_card(kind, &questions, body.as_deref())
+        .map_err(|error| AskFailure::Invalid(error.to_string()))?;
     let info = spawn_info(&requester).await;
     let worker = worker_name(&requester, info.label.as_deref());
     let chain = chain.unwrap_or(info.ancestors);
@@ -677,11 +775,17 @@ pub(super) fn update(
         .get_mut(request_id)
         .filter(|pending| pending.requester == requester)
         .ok_or_else(|| anyhow::anyhow!("no pending ask with that ID in this session"))?;
+    anyhow::ensure!(
+        questions.is_none() || pending.kind.is_question(),
+        "approval questions and choices cannot be changed"
+    );
+    validate_card(
+        pending.kind,
+        questions.as_deref().unwrap_or(&pending.questions),
+        body.as_ref()
+            .map_or(pending.body.as_deref(), |body| body.as_deref()),
+    )?;
     if let Some(questions) = questions {
-        anyhow::ensure!(
-            pending.kind.is_question(),
-            "approval questions and choices cannot be changed"
-        );
         pending.questions = questions;
     }
     if let Some(body) = body {
@@ -840,9 +944,7 @@ impl Attachment {
             .get(request_id)
             .filter(|pending| pending.shown_on.contains(&self.id))
             .ok_or(AskAnswerRejection::NotPending)?;
-        if pending.revision != response.revision.unwrap_or(0) {
-            return Err(AskAnswerRejection::RevisionChanged);
-        }
+        let response = pending.validate_reply(response)?;
         finish_answer(
             &mut state,
             request_id,
@@ -1049,11 +1151,13 @@ pub(crate) fn answer_with_text(
             ..Default::default()
         }]),
         revision: None,
+        fields: None,
     };
     let mut state = state();
     let Some(request_id) = by_generation(&state, |pending| {
         pending.presented_to.as_deref() == Some(session_id)
             && pending.kind.accepts_typed_text()
+            && !pending.questions.is_empty()
             && pending.revision == 0
             && !state.deferred.contains_key(&pending.request_id)
     })

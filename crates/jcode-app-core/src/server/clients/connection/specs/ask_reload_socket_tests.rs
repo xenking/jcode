@@ -338,7 +338,7 @@ async fn socket_recovery_shows_headless_ask_on_the_root_client_when_it_attaches(
             .flat_map(|m| &m.content)
             .any(|block| matches!(block,
                 ContentBlock::ToolResult { tool_use_id, content, is_error: None }
-                    if tool_use_id == "worker-ask" && content == "User answers:\n1. Which? -> B\n"
+                    if tool_use_id == "worker-ask" && content.contains("\"question_1\": \"B\"") && content.contains("1. Which? -> B")
             ))
     };
     writer.write_all(format!("{}\n", json!({"type":"subscribe","id":1,"target_session_id":root,"working_dir":home._home.path(),"continue_on_disconnect":true})).as_bytes()).await.unwrap();

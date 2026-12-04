@@ -131,7 +131,7 @@ async fn partial_reply_names_skipped_questions_without_assuming_recommendations(
     let result = task.await.unwrap().unwrap();
     assert_eq!(
         result.output,
-        "User answers:\n1. Which? -> B\n2. Where? -> unanswered (user skipped)\n"
+        "User answers:\n{\n  \"question_1\": \"B\"\n}\n\nQuestions and notes:\n1. Which? -> B\n2. Where? -> unanswered (user skipped)\n"
     );
 }
 
@@ -141,6 +141,7 @@ async fn answers_and_decline_round_trip_through_the_client() {
         (
             "ask-round-trip-answer",
             AskResponse {
+                fields: None,
                 revision: None,
                 answers: Some(vec![AskAnswer {
                     selected: vec!["B".into()],

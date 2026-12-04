@@ -456,26 +456,32 @@ impl BridgeState {
                 let Some(api_id) = self.take_simple(id, SimpleKind::OkOnDone) else {
                     return vec![];
                 };
-                let (code, message) = match event["reason"].as_str() {
+                let reason = &event["reason"];
+                let (code, message) = match reason.as_str() {
                     Some("not_pending") => (
                         ErrorCode::AskNotPending,
-                        "This card is no longer pending; your answer was not accepted",
+                        "This card is no longer pending; your answer was not accepted".into(),
                     ),
                     Some("revision_changed") => (
                         ErrorCode::AskRevisionChanged,
-                        "This card changed; review its new contents before answering",
+                        "This card changed; review its new contents before answering".into(),
+                    ),
+                    _ if let Some(field) = reason.get("field_invalid") => (
+                        ErrorCode::AskFieldInvalid,
+                        format!(
+                            "{}: {}",
+                            field["field_id"].as_str().unwrap_or("form"),
+                            field["message"].as_str().unwrap_or("Invalid answer")
+                        ),
                     ),
                     _ => (
                         ErrorCode::Internal,
-                        "The daemon returned an unknown ask rejection",
+                        "The daemon returned an unknown ask rejection".into(),
                     ),
                 };
                 vec![ServerFrame::reply(
                     api_id,
-                    ApiEvent::Error {
-                        code,
-                        message: message.to_owned(),
-                    },
+                    ApiEvent::Error { code, message },
                 )]
             }
             "tool_start" => vec![ServerFrame::event(ApiEvent::ToolStart {
