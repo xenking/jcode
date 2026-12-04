@@ -529,6 +529,21 @@ export interface MemoryActivitySnapshot {
 
 /** Delivery point of a daemon-owned prompt. */
 export type QueuedPromptMode = "steer" | "after_yield";
+
+export type RolloutHoldPhase = "checkpointing";
+
+export interface RolloutBlocker {
+  session_id: string;
+  turn_age_secs: number | null;
+}
+
+export interface RolloutAdmissionHold {
+  rollout_id: string;
+  phase: RolloutHoldPhase;
+  blockers: RolloutBlocker[];
+  deadline_unix_ms: number;
+  cancellable: boolean;
+}
 export type QueuedPromptRemovalOutcome = "removed" | "in_flight" | "already_delivered" | "not_found";
 export type QueuedPromptEditOutcome = "edited" | "in_flight" | "already_delivered" | "not_found";
 export interface QueuedPrompt {
@@ -897,6 +912,7 @@ export type ApiEvent =
   | { ev: "tool_input_delta"; session_id: string; call_id: string; delta: string }
   | { ev: "tool_exec"; session_id: string; call_id: string; name: string }
   | { ev: "queued_prompts"; session_id: string; prompts: QueuedPrompt[] }
+  | { ev: "rollout_admission"; session_id: string; hold: RolloutAdmissionHold | null }
   | { ev: "queued_prompt_removed"; session_id: string; prompt_id: string; outcome: QueuedPromptRemovalOutcome }
   | { ev: "queued_prompt_edited"; session_id: string; prompt_id: string; outcome: QueuedPromptEditOutcome }
   | { ev: "session_images"; session_id: string; images: unknown[] }
@@ -1204,6 +1220,7 @@ export const KNOWN_EVENT_KINDS = [
   "history_page",
   "history_image_chunk",
   "queued_prompts",
+  "rollout_admission",
   "queued_prompt_removed",
   "queued_prompt_edited",
   "session_images",
