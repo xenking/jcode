@@ -73,6 +73,12 @@ FORBIDDEN_MODULE_EDGES = {
     },
 }
 
+FORBIDDEN_PRODUCTION_BASE_EDGES = {
+    ("config", "auth"),
+    ("config", "prompt"),
+    ("config", "provider"),
+}
+
 
 def cargo_metadata() -> dict:
     result = subprocess.run(
@@ -129,6 +135,11 @@ def main() -> int:
         for source, target in sorted(forbidden):
             for site in sorted(graph.get((source, target), ())):
                 errors.append(f"{site}: {name}::{source} must not depend on {target}")
+
+    production = module_edges("jcode-base", module_packages["jcode-base"], production=True)
+    for source, target in sorted(FORBIDDEN_PRODUCTION_BASE_EDGES):
+        for site in sorted(production.get((source, target), ())):
+            errors.append(f"{site}: jcode-base::{source} must not depend on {target} in production")
 
     for warning in warnings:
         print(f"warning: {warning}", file=sys.stderr)
