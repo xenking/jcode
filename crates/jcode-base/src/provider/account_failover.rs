@@ -148,7 +148,7 @@ pub(super) fn same_provider_account_candidates(provider: ActiveProvider) -> Vec<
     same_provider_account_rotation(provider)
         .into_iter()
         .filter(|label| {
-            super::models::provider_unavailability_detail_for_account_label(
+            crate::routing_availability::provider_unavailability_detail_for_account_label(
                 super::MultiProvider::provider_key(provider),
                 Some(label),
             )

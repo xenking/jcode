@@ -67,11 +67,11 @@ impl Clone for LegacyAntigravityProvider {
 
 impl LegacyAntigravityProvider {
     fn load_persisted_catalog() -> Option<PersistedCatalog> {
-        jcode_base::provider::antigravity::load_persisted_catalog()
+        jcode_base::provider_catalog::antigravity::load_persisted_catalog()
     }
 
     fn persist_catalog(snapshot: &CatalogSnapshot) {
-        jcode_base::provider::antigravity::persist_catalog(snapshot);
+        jcode_base::provider_catalog::antigravity::persist_catalog(snapshot);
     }
 
     fn seed_cached_catalog(&self) {
@@ -322,7 +322,7 @@ impl LegacyAntigravityProvider {
     }
 
     async fn fetch_available_models(&self) -> Result<CatalogSnapshot> {
-        jcode_base::provider::antigravity::fetch_catalog_snapshot(&self.client).await
+        jcode_base::auth::antigravity::fetch_catalog_snapshot(&self.client).await
     }
 
     /// Recover from a tool-schema rejection by learning what the backend

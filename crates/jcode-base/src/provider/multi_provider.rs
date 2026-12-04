@@ -34,7 +34,7 @@ impl MultiProvider {
             let labels = saved_account_labels(provider);
             if !labels.iter().any(|saved| saved == label)
                 || !saved_account_can_serve_model(provider, label, model)
-                || models::provider_unavailability_detail_for_account_label(provider, Some(label))
+                || crate::routing_availability::provider_unavailability_detail_for_account_label(provider, Some(label))
                     .is_some()
                 // The runtime cooldown expires after minutes, but a quota
                 // window can stay spent for days. Skip straight past logins
@@ -52,7 +52,12 @@ impl MultiProvider {
             }
             crate::auth::account_pool::account_key(provider, Some(label))
         } else if let Some(account) = &active_api_key {
-            if models::slot_unavailability_detail("openrouter", Some(account.as_str())).is_some() {
+            if crate::routing_availability::slot_unavailability_detail(
+                "openrouter",
+                Some(account.as_str()),
+            )
+            .is_some()
+            {
                 return false;
             }
             account.to_string()
@@ -70,7 +75,10 @@ impl MultiProvider {
             }
         };
         if !key.contains(':')
-            && models::provider_unavailability_detail_for_account_label(&key, None).is_some()
+            && crate::routing_availability::provider_unavailability_detail_for_account_label(
+                &key, None,
+            )
+            .is_some()
         {
             return false;
         }

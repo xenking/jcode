@@ -89,14 +89,14 @@ pub(super) fn spawn_account_switch_refresh(
     // global active account can change while the asynchronous refresh waits.
     match provider_kind {
         "anthropic" => {
-            crate::provider::clear_claude_provider_unavailability_for_account_label(Some(
-                &account_label,
-            ));
+            crate::routing_availability::clear_claude_provider_unavailability_for_account_label(
+                Some(&account_label),
+            );
         }
         "openai" => {
-            crate::provider::clear_openai_provider_unavailability_for_account_label(Some(
-                &account_label,
-            ));
+            crate::routing_availability::clear_openai_provider_unavailability_for_account_label(
+                Some(&account_label),
+            );
             crate::provider::clear_all_model_unavailability_for_account();
         }
         _ => {}

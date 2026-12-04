@@ -102,7 +102,7 @@ fn automatic_reset_request_routes_first_for_live_and_cached_failures() {
                     let (provider, attempts, _cleanup) =
                         account_routing_fixture(&[("openai-otter", "usage exhausted")]);
                     if cached {
-                        models::record_provider_unavailable_for_account_label(
+                        crate::routing_availability::record_provider_unavailable_for_account_label(
                             "openai",
                             Some("openai-otter"),
                             "usage exhausted",
@@ -160,14 +160,16 @@ fn automatic_reset_defers_to_ready_pool_route_before_any_redemption() {
             .expect_err("ready alternate must route, not redeem");
         assert!(error.to_string().contains("openai-api:gpt-5.4"));
         assert!(
-            models::provider_unavailability_detail_for_account_label(
+            crate::routing_availability::provider_unavailability_detail_for_account_label(
                 "claude",
                 Some("claude-otter"),
             )
             .is_some(),
             "failed source must not immediately route back"
         );
-        models::clear_claude_provider_unavailability_for_account_label(Some("claude-otter"));
+        crate::routing_availability::clear_claude_provider_unavailability_for_account_label(Some(
+            "claude-otter",
+        ));
     });
 }
 

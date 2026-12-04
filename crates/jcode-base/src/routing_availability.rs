@@ -1,15 +1,102 @@
-use super::*;
+//! Process-local cooldowns for execution slots and individual accounts.
 
-pub(super) fn runtime_provider_unavailability(
-    provider: &str,
-) -> Option<RuntimeProviderUnavailability> {
+use crate::auth;
+use std::collections::HashMap;
+use std::sync::{LazyLock, RwLock};
+use std::time::{Duration, Instant, SystemTime};
+
+#[derive(Debug, Clone)]
+struct RuntimeProviderUnavailability {
+    reason: String,
+    recorded_at: Instant,
+    observed_at: SystemTime,
+}
+
+static ACCOUNT_RUNTIME_UNAVAILABLE_PROVIDERS: LazyLock<
+    RwLock<HashMap<String, RuntimeProviderUnavailability>>,
+> = LazyLock::new(|| RwLock::new(HashMap::new()));
+const PROVIDER_RUNTIME_UNAVAILABLE_TTL: Duration = Duration::from_secs(5 * 60);
+
+fn normalize_provider_id(provider: &str) -> String {
+    provider.trim().to_ascii_lowercase()
+}
+
+fn openai_account_scope_from_label(label: Option<String>) -> String {
+    label
+        .map(|label| label.trim().to_string())
+        .filter(|label| !label.is_empty())
+        .unwrap_or_else(|| "default".to_string())
+}
+
+/// Catalog scope for the ChatGPT/Codex OAuth route of the active account.
+/// Kept as the bare account label for compatibility with existing on-disk
+/// snapshots.
+pub(crate) fn current_openai_account_scope() -> String {
+    openai_account_scope_from_label(auth::codex::active_account_label())
+}
+
+pub(crate) fn current_claude_account_scope() -> String {
+    auth::claude::active_account_label()
+        .map(|label| label.trim().to_string())
+        .filter(|label| !label.is_empty())
+        .unwrap_or_else(|| "default".to_string())
+}
+
+fn provider_runtime_scope_key(provider: &str, account_label: Option<&str>) -> String {
+    let normalized = normalize_provider_id(provider);
+    match normalized.as_str() {
+        "openai" => format!(
+            "openai::{}",
+            openai_account_scope_from_label(account_label.map(|label| label.to_string()))
+        ),
+        "claude" | "anthropic" => format!(
+            "claude::{}",
+            account_label
+                .map(|label| label.trim().to_string())
+                .filter(|label| !label.is_empty())
+                .unwrap_or_else(current_claude_account_scope)
+        ),
+        // A labelled key or direct profile behind a shared slot cools down
+        // alone: one spent key must not take its siblings out with it.
+        _ => match account_label
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+        {
+            Some(label) => format!("{normalized}::{label}"),
+            None => format!("{normalized}::global"),
+        },
+    }
+}
+
+fn current_provider_runtime_scope_key(provider: &str) -> String {
+    let normalized = normalize_provider_id(provider);
+    match normalized.as_str() {
+        "openai" => provider_runtime_scope_key(provider, Some(&current_openai_account_scope())),
+        "claude" | "anthropic" => {
+            provider_runtime_scope_key(provider, Some(&current_claude_account_scope()))
+        }
+        _ => provider_runtime_scope_key(provider, None),
+    }
+}
+
+pub(crate) fn format_elapsed_duration_short(elapsed: Duration) -> String {
+    if elapsed.as_secs() < 60 {
+        format!("{}s", elapsed.as_secs())
+    } else if elapsed.as_secs() < 3600 {
+        format!("{}m", elapsed.as_secs() / 60)
+    } else if elapsed.as_secs() < 86_400 {
+        format!("{}h", elapsed.as_secs() / 3600)
+    } else {
+        format!("{}d", elapsed.as_secs() / 86_400)
+    }
+}
+
+fn runtime_provider_unavailability(provider: &str) -> Option<RuntimeProviderUnavailability> {
     let key = current_provider_runtime_scope_key(provider);
     runtime_provider_unavailability_for_key(&key)
 }
 
-pub(super) fn runtime_provider_unavailability_for_key(
-    key: &str,
-) -> Option<RuntimeProviderUnavailability> {
+fn runtime_provider_unavailability_for_key(key: &str) -> Option<RuntimeProviderUnavailability> {
     let mut unavailable = match ACCOUNT_RUNTIME_UNAVAILABLE_PROVIDERS.write() {
         Ok(unavailable) => unavailable,
         Err(error) => {
@@ -40,7 +127,7 @@ pub fn record_provider_unavailable_for_account_label(
     record_provider_unavailable_for_key(provider_runtime_scope_key(provider, label), reason);
 }
 
-pub(super) fn record_provider_unavailable_for_key(key: String, reason: &str) {
+fn record_provider_unavailable_for_key(key: String, reason: &str) {
     if key.trim().is_empty() {
         return;
     }
@@ -54,7 +141,7 @@ pub(super) fn record_provider_unavailable_for_key(key: String, reason: &str) {
                 observed_at: SystemTime::now(),
             },
         );
-        crate::provider::bump_catalog_generation();
+        crate::catalog_generation::bump();
     }
 }
 
@@ -67,7 +154,7 @@ pub fn clear_provider_unavailable_for_account(provider: &str) {
     if let Ok(mut unavailable) = ACCOUNT_RUNTIME_UNAVAILABLE_PROVIDERS.write()
         && unavailable.remove(&key).is_some()
     {
-        crate::provider::bump_catalog_generation();
+        crate::catalog_generation::bump();
     }
 }
 
@@ -103,7 +190,7 @@ pub(crate) fn clear_provider_unavailability_after_request(
             .is_some_and(|entry| entry.recorded_at <= started)
     {
         unavailable.remove(&key);
-        crate::provider::bump_catalog_generation();
+        crate::catalog_generation::bump();
     }
 }
 
@@ -123,7 +210,7 @@ pub(crate) fn clear_quota_unavailability_after_probe(
         })
     {
         unavailable.remove(&key);
-        crate::provider::bump_catalog_generation();
+        crate::catalog_generation::bump();
     }
 }
 
@@ -162,7 +249,7 @@ pub fn clear_openai_provider_unavailability_for_account_label(account_label: Opt
     if let Ok(mut unavailable) = ACCOUNT_RUNTIME_UNAVAILABLE_PROVIDERS.write()
         && unavailable.remove(&key).is_some()
     {
-        crate::provider::bump_catalog_generation();
+        crate::catalog_generation::bump();
     }
 }
 
@@ -173,15 +260,8 @@ pub fn clear_claude_provider_unavailability_for_account_label(account_label: Opt
     if let Ok(mut unavailable) = ACCOUNT_RUNTIME_UNAVAILABLE_PROVIDERS.write()
         && unavailable.remove(&key).is_some()
     {
-        crate::provider::bump_catalog_generation();
+        crate::catalog_generation::bump();
     }
-}
-
-/// Clear all runtime model unavailability markers.
-pub fn clear_all_model_unavailability_for_account() {
-    let scope = current_openai_account_scope();
-    OPENAI_MODEL_CATALOG_SERVICE.clear_runtime_model_unavailable_scope(&scope);
-    crate::provider::bump_catalog_generation();
 }
 
 /// Clear all runtime provider unavailability markers.
@@ -191,7 +271,7 @@ pub fn clear_all_provider_unavailability_for_account() {
         let before = unavailable.len();
         unavailable.retain(|key, _| !key.starts_with(&format!("openai::{}", scope)));
         if unavailable.len() != before {
-            crate::provider::bump_catalog_generation();
+            crate::catalog_generation::bump();
         }
     }
 }
@@ -213,19 +293,14 @@ pub fn provider_unavailability_detail_for_account_label(
 
 // A bound login can prove that auth or transport recovered only by retrying.
 // Other routes still consult all cooldowns when choosing an account.
-pub(in crate::provider) fn bound_account_quota_cooldown(
-    provider: &str,
-    account_label: &str,
-) -> Option<String> {
+pub(crate) fn bound_account_quota_cooldown(provider: &str, account_label: &str) -> Option<String> {
     let key = provider_runtime_scope_key(provider, Some(account_label));
     let entry = runtime_provider_unavailability_for_key(&key)?;
     jcode_provider_core::failover::usage_limit_details(&entry.reason)
         .map(|_| format_provider_unavailability_detail(entry))
 }
 
-pub(super) fn format_provider_unavailability_detail(
-    entry: RuntimeProviderUnavailability,
-) -> String {
+fn format_provider_unavailability_detail(entry: RuntimeProviderUnavailability) -> String {
     let mut detail = entry.reason;
     if let Ok(elapsed) = SystemTime::now().duration_since(entry.observed_at) {
         detail.push_str(&format!(

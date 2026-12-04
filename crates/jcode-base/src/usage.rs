@@ -306,7 +306,7 @@ async fn fetch_anthropic_usage_data_uncached(
             .chain(usage.model_scoped.iter().map(|window| window.utilization))
             .all(|ratio| ratio.is_finite() && (0.0..0.99).contains(&ratio))
     {
-        crate::provider::models::clear_quota_unavailability_after_probe(
+        crate::routing_availability::clear_quota_unavailability_after_probe(
             "claude",
             label,
             probe_started,
@@ -924,7 +924,7 @@ async fn sync_active_anthropic_usage_from_reports(results: &[ProviderUsage]) {
             }
             *cached = usage_data;
             if report.error.is_none() && cached.last_error.is_none() {
-                crate::provider::clear_provider_unavailable_for_account("claude");
+                crate::routing_availability::clear_provider_unavailable_for_account("claude");
             }
         }
         None => {
@@ -949,7 +949,7 @@ async fn sync_openai_usage_from_reports(results: &[ProviderUsage], generation: u
         Some(report) => {
             *cached = openai_usage_data_from_provider_report(report);
             if report.error.is_none() {
-                crate::provider::clear_provider_unavailable_for_account("openai");
+                crate::routing_availability::clear_provider_unavailable_for_account("openai");
             }
         }
         None => {

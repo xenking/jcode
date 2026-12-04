@@ -1,3 +1,8 @@
+use jcode_provider_antigravity::{
+    CatalogSnapshot, FetchAvailableModelsResponse, X_GOOG_API_CLIENT, antigravity_user_agent,
+    client_metadata_header as catalog_client_metadata_header, fetch_models_api_url,
+    parse_fetch_available_models_response,
+};
 /// Resolve the official Antigravity CLI without inspecting OAuth credentials.
 /// An explicit override is authoritative, including when it is invalid.
 pub fn official_cli_path() -> Option<std::path::PathBuf> {
@@ -969,5 +974,135 @@ mod tests {
             extract_project_id(Some(serde_json::json!({ "id": "   " }))),
             None
         );
+    }
+}
+
+#[derive(serde::Serialize)]
+struct FetchAvailableModelsRequest<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project: Option<&'a str>,
+}
+
+impl<'a> FetchAvailableModelsRequest<'a> {
+    fn new(project_id: Option<&'a str>) -> Self {
+        Self {
+            project: project_id.filter(|value| !value.trim().is_empty()),
+        }
+    }
+}
+
+async fn fetch_available_models_with_project(
+    client: &reqwest::Client,
+    access_token: &str,
+    project_id: Option<&str>,
+) -> Result<CatalogSnapshot> {
+    let request = FetchAvailableModelsRequest::new(project_id);
+
+    let response = client
+        .post(fetch_models_api_url())
+        .header(
+            reqwest::header::AUTHORIZATION,
+            format!("Bearer {}", access_token),
+        )
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .header(reqwest::header::USER_AGENT, antigravity_user_agent())
+        .header(
+            reqwest::header::HeaderName::from_static("x-goog-api-client"),
+            X_GOOG_API_CLIENT,
+        )
+        .header(
+            reqwest::header::HeaderName::from_static("client-metadata"),
+            catalog_client_metadata_header(),
+        )
+        .json(&request)
+        .send()
+        .await
+        .context("Failed to fetch Antigravity model catalog")?;
+
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = crate::util::http_error_body(response, "HTTP error").await;
+        anyhow::bail!(
+            "Antigravity model catalog request failed ({}): {}",
+            status,
+            body.trim()
+        );
+    }
+
+    let parsed: FetchAvailableModelsResponse = response
+        .json()
+        .await
+        .context("Failed to decode Antigravity model catalog response")?;
+    Ok(parse_fetch_available_models_response(&parsed))
+}
+
+/// Fetch the live Antigravity model catalog using the resolved Google OAuth
+/// credential, trying the stored project id, then a freshly-resolved project
+/// id, then no project.
+///
+/// Shared by the runtime crate's prefetch/doctor paths and base's `/usage`
+/// report (per-model `remaining_fraction` quota + reset times).
+pub async fn fetch_catalog_snapshot(client: &reqwest::Client) -> Result<CatalogSnapshot> {
+    let mut tokens = load_or_refresh_tokens().await?;
+
+    if let Some(project_id) = tokens
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        && let Ok(snapshot) =
+            fetch_available_models_with_project(client, &tokens.access_token, Some(project_id))
+                .await
+        && !snapshot.models.is_empty()
+    {
+        return Ok(snapshot);
+    }
+
+    if let Ok(project_id) = fetch_project_id(&tokens.access_token).await {
+        tokens.project_id = Some(project_id.clone());
+        let _ = save_tokens(&tokens);
+        if let Ok(snapshot) =
+            fetch_available_models_with_project(client, &tokens.access_token, Some(&project_id))
+                .await
+            && !snapshot.models.is_empty()
+        {
+            return Ok(snapshot);
+        }
+    }
+
+    fetch_available_models_with_project(client, &tokens.access_token, None).await
+}
+
+#[cfg(test)]
+mod catalog_request_tests {
+    use super::*;
+
+    #[test]
+    fn borrowed_project_matches_legacy_bytes_and_builder_owns_body() {
+        let client = reqwest::Client::new();
+        for project in [
+            None,
+            Some(""),
+            Some(" \t\n"),
+            Some("project"),
+            Some("  project  "),
+            Some(" 项目🦀 "),
+        ] {
+            let legacy = match project.filter(|value| !value.trim().is_empty()) {
+                Some(value) => serde_json::json!({ "project": value }),
+                None => serde_json::json!({}),
+            };
+            let expected = serde_json::to_vec(&legacy).unwrap();
+            let builder = {
+                let owned_project = project.map(str::to_owned);
+                let borrowed = FetchAvailableModelsRequest::new(owned_project.as_deref());
+                assert_eq!(serde_json::to_vec(&borrowed).unwrap(), expected);
+                client
+                    .post("https://example.invalid/catalog")
+                    .json(&borrowed)
+            };
+            let request = builder.build().unwrap();
+            assert_eq!(request.body().unwrap().as_bytes().unwrap(), expected);
+        }
     }
 }

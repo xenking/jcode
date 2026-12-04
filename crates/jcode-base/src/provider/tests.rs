@@ -1,5 +1,9 @@
 mod catalog_discovery;
 use super::*;
+use crate::routing_availability::{
+    clear_openai_provider_unavailability_for_account_label, clear_provider_unavailable_for_account,
+    provider_unavailability_detail_for_account, record_provider_unavailable_for_account,
+};
 mod catalog_memo;
 mod saved_account_selection;
 mod session_binding;
@@ -817,7 +821,7 @@ impl StubExternalRuntime {
             "antigravity",
             "Antigravity",
             "https",
-            antigravity::AVAILABLE_MODELS,
+            jcode_provider_antigravity::AVAILABLE_MODELS,
         )
     }
 

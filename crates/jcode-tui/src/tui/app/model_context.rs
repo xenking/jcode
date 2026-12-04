@@ -41,13 +41,13 @@ impl App {
             && let Some((key, _)) = source_identity.as_ref()
         {
             if let Some((provider, label)) = key.split_once(':') {
-                crate::provider::models::record_provider_unavailable_for_account_label(
+                crate::routing_availability::record_provider_unavailable_for_account_label(
                     provider,
                     Some(label),
                     error,
                 );
             } else {
-                crate::provider::models::record_provider_unavailable_for_account_label(
+                crate::routing_availability::record_provider_unavailable_for_account_label(
                     key, None, error,
                 );
             }

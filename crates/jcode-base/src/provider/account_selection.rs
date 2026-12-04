@@ -41,33 +41,34 @@ impl MultiProvider {
         // IO), start on the next ready pool member instead of failing the first
         // request. Use the same exact-account usage check as the request guard:
         // usage reports can establish exhaustion before a request records 429.
-        let label = match models::provider_unavailability_detail_for_account_label(
-            Self::provider_key(target),
-            Some(&label),
-        )
-        .or_else(|| {
-            account_failover::multi_account_provider_kind(target)
-                .filter(|kind| crate::usage::account_known_exhausted(*kind, &label))
-                .map(|_| "OAuth usage exhausted".to_string())
-        }) {
-            // With routing in auto the session keeps the account routing chose.
-            Some(reason)
-                if same_provider_account_failover_enabled()
-                    && !account_failover::routing_decides(target, &self.model()) =>
-            {
-                match account_failover::same_provider_account_candidates(target)
-                    .into_iter()
-                    .next()
+        let label =
+            match crate::routing_availability::provider_unavailability_detail_for_account_label(
+                Self::provider_key(target),
+                Some(&label),
+            )
+            .or_else(|| {
+                account_failover::multi_account_provider_kind(target)
+                    .filter(|kind| crate::usage::account_known_exhausted(*kind, &label))
+                    .map(|_| "OAuth usage exhausted".to_string())
+            }) {
+                // With routing in auto the session keeps the account routing chose.
+                Some(reason)
+                    if same_provider_account_failover_enabled()
+                        && !account_failover::routing_decides(target, &self.model()) =>
                 {
-                    Some(next) => {
-                        crate::logging::info(&format!(
-                            "{} account '{}' unavailable ({}), routing new request to '{}'",
-                            Self::provider_label(target),
-                            label,
-                            reason,
-                            next
-                        ));
-                        self.startup_notices
+                    match account_failover::same_provider_account_candidates(target)
+                        .into_iter()
+                        .next()
+                    {
+                        Some(next) => {
+                            crate::logging::info(&format!(
+                                "{} account '{}' unavailable ({}), routing new request to '{}'",
+                                Self::provider_label(target),
+                                label,
+                                reason,
+                                next
+                            ));
+                            self.startup_notices
                             .write()
                             .unwrap_or_else(|p| p.into_inner())
                             .push(format!(
@@ -76,13 +77,13 @@ impl MultiProvider {
                                 label,
                                 next
                             ));
-                        next
+                            next
+                        }
+                        None => label,
                     }
-                    None => label,
                 }
-            }
-            _ => label,
-        };
+                _ => label,
+            };
         let replacement = runtime.fork();
         replacement.set_oauth_account(Some(&label))?;
         replacement.set_credential_mode(CredentialMode::OAuth)?;

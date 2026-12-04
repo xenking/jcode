@@ -547,8 +547,12 @@ impl Agent {
             ("openai" | "claude", _, _) => return,
             (single, _, _) => (single, None),
         };
-        if crate::provider::provider_unavailability_detail_for_account_label(key, label).is_none() {
-            crate::provider::record_provider_unavailable_for_account_label(key, label, error);
+        if crate::routing_availability::provider_unavailability_detail_for_account_label(key, label)
+            .is_none()
+        {
+            crate::routing_availability::record_provider_unavailable_for_account_label(
+                key, label, error,
+            );
         }
     }
 

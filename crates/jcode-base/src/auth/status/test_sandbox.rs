@@ -95,7 +95,7 @@ impl Drop for AuthTestSandbox {
 
 fn reset_global_auth_state() {
     crate::auth::AuthStatus::invalidate_cache();
-    crate::provider::clear_all_provider_unavailability_for_account();
+    crate::routing_availability::clear_all_provider_unavailability_for_account();
     crate::provider::clear_all_model_unavailability_for_account();
 }
 

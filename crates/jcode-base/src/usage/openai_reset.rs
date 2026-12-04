@@ -541,7 +541,9 @@ pub async fn consume_openai_usage_reset(
 /// This only invalidates local state, never redeems or purchases anything.
 pub async fn invalidate_openai_usage_reset_state(account_label: Option<&str>) {
     invalidate_openai_usage_cache(account_label).await;
-    crate::provider::clear_openai_provider_unavailability_for_account_label(account_label);
+    crate::routing_availability::clear_openai_provider_unavailability_for_account_label(
+        account_label,
+    );
 }
 
 /// Force the next read-only quota check to fetch fresh data after a hard limit.

@@ -438,7 +438,9 @@ async fn consume_with_client(
 /// reset. Only local state changes, so this is safe to repeat.
 pub fn invalidate_anthropic_usage_reset_state(account_label: Option<&str>) {
     super::cache::invalidate_anthropic_usage_after_reset(account_label);
-    crate::provider::clear_claude_provider_unavailability_for_account_label(account_label);
+    crate::routing_availability::clear_claude_provider_unavailability_for_account_label(
+        account_label,
+    );
 }
 
 #[cfg(test)]

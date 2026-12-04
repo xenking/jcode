@@ -233,7 +233,8 @@ fn available_models_display_seeds_from_persisted_catalog() {
     let previous = std::env::var_os("JCODE_HOME");
     jcode_base::env::set_var("JCODE_HOME", temp.path());
 
-    let path = jcode_base::provider::antigravity::persisted_catalog_path().expect("catalog path");
+    let path =
+        jcode_base::provider_catalog::antigravity::persisted_catalog_path().expect("catalog path");
     jcode_base::storage::write_json(
         &path,
         &PersistedCatalog {

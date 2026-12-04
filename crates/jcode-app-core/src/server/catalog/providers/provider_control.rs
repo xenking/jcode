@@ -1020,7 +1020,7 @@ pub(super) async fn handle_notify_auth_changed(
         if let Some(provider_id) = activation.provider_id.as_deref() {
             // A renewed login must get a real request instead of inheriting the
             // previous credential's cached runtime failure.
-            crate::provider::clear_provider_unavailable_for_account(provider_id);
+            crate::routing_availability::clear_provider_unavailable_for_account(provider_id);
         }
         // Snapshot which providers jcode now believes are configured right after
         // an auth change activates. This is the cornerstone for diagnosing
@@ -1274,7 +1274,7 @@ pub(super) async fn handle_unbound_notify_auth_changed(
     );
     super::account_usage::request_after_auth_change(id, client_event_tx.clone());
     if let Some(provider_id) = activation.provider_id.as_deref() {
-        crate::provider::clear_provider_unavailable_for_account(provider_id);
+        crate::routing_availability::clear_provider_unavailable_for_account(provider_id);
     }
     provider_template.on_auth_changed();
     let agents: Vec<Arc<Mutex<Agent>>> = sessions.handles().await;
@@ -1478,14 +1478,14 @@ fn spawn_account_switch_refresh(
     // global active account can change while the asynchronous refresh waits.
     match provider_kind {
         "anthropic" => {
-            crate::provider::clear_claude_provider_unavailability_for_account_label(Some(
-                &account_label,
-            ));
+            crate::routing_availability::clear_claude_provider_unavailability_for_account_label(
+                Some(&account_label),
+            );
         }
         "openai" => {
-            crate::provider::clear_openai_provider_unavailability_for_account_label(Some(
-                &account_label,
-            ));
+            crate::routing_availability::clear_openai_provider_unavailability_for_account_label(
+                Some(&account_label),
+            );
             crate::provider::clear_all_model_unavailability_for_account();
         }
         _ => {}
@@ -1576,14 +1576,14 @@ pub(super) fn bind_oauth_account(
 ) -> anyhow::Result<()> {
     match provider_kind {
         "anthropic" => {
-            crate::provider::clear_claude_provider_unavailability_for_account_label(Some(
-                account_label,
-            ));
+            crate::routing_availability::clear_claude_provider_unavailability_for_account_label(
+                Some(account_label),
+            );
         }
         "openai" => {
-            crate::provider::clear_openai_provider_unavailability_for_account_label(Some(
-                account_label,
-            ));
+            crate::routing_availability::clear_openai_provider_unavailability_for_account_label(
+                Some(account_label),
+            );
             crate::provider::clear_all_model_unavailability_for_account();
         }
         _ => {}

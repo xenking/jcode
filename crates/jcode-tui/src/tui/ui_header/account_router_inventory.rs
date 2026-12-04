@@ -447,7 +447,7 @@ fn load_antigravity_quota() -> Option<AntigravityQuota> {
         return None;
     }
     let email = crate::auth::antigravity::load_tokens().ok()?.email;
-    let models = match crate::provider::antigravity::load_persisted_catalog() {
+    let models = match crate::provider_catalog::antigravity::load_persisted_catalog() {
         Some(catalog) => catalog.models,
         None => Vec::new(),
     };
@@ -458,11 +458,11 @@ fn load_antigravity_quota() -> Option<AntigravityQuota> {
 }
 
 pub(super) fn antigravity_quota_pools(
-    models: &[crate::provider::antigravity::CatalogModel],
+    models: &[crate::provider_catalog::antigravity::CatalogModel],
 ) -> Vec<(String, u16, Option<String>)> {
     type QuotaPoolGroup<'a> = (
         (u16, Option<String>),
-        Vec<&'a crate::provider::antigravity::CatalogModel>,
+        Vec<&'a crate::provider_catalog::antigravity::CatalogModel>,
     );
     let mut groups: Vec<QuotaPoolGroup<'_>> = Vec::new();
     for model in models {

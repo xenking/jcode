@@ -395,7 +395,10 @@ fn apply_saved_account_status(
         route.available = false;
         Some("saved login expired or missing credentials; run /login".to_string())
     } else if let Some(detail) =
-        super::models::provider_unavailability_detail_for_account_label(provider, Some(label))
+        crate::routing_availability::provider_unavailability_detail_for_account_label(
+            provider,
+            Some(label),
+        )
     {
         route.available = false;
         Some(detail)
