@@ -1,5 +1,5 @@
 {
-  "total": 250,
+  "total": 255,
   "tracked_files": {
     "crates/jcode-app-core/examples/tool_projection_probe.rs": 1,
     "crates/jcode-app-core/src/agent/context/prompting.rs": 1,
@@ -39,6 +39,7 @@
     "crates/jcode-base/src/auth/flow/refresh_state.rs": 1,
     "crates/jcode-base/src/background/index.rs": 1,
     "crates/jcode-base/src/egress/fixture.rs": 12,
+    "crates/jcode-base/src/gateway.rs": 1,
     "crates/jcode-base/src/hooks.rs": 2,
     "crates/jcode-base/src/mcp/manager.rs": 2,
     "crates/jcode-base/src/memory_jev.rs": 1,
@@ -73,6 +74,8 @@
     "crates/jcode-render-core/src/reasoning.rs": 1,
     "crates/jcode-sdk/src/auth.rs": 15,
     "crates/jcode-sdk/src/auth/callback.rs": 2,
+    "crates/jcode-sdk/src/paired_harness.rs": 1,
+    "crates/jcode-sdk/src/paired_harness/pool.rs": 3,
     "crates/jcode-sdk/src/ssh.rs": 8,
     "crates/jcode-sdk/src/structured.rs": 1,
     "crates/jcode-sdk/src/worktrees.rs": 1,

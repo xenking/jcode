@@ -1,8 +1,8 @@
 {
-  "total": 4204,
+  "total": 4206,
   "totals_by_pattern": {
-    "dot_ok": 1720,
-    "let_underscore": 1441,
+    "dot_ok": 1721,
+    "let_underscore": 1442,
     "unwrap_or_default": 1043
   },
   "tracked_files": {
@@ -905,6 +905,11 @@
       "dot_ok": 1,
       "let_underscore": 0,
       "unwrap_or_default": 1
+    },
+    "crates/jcode-app-core/src/tool/ui/computer/broker.rs": {
+      "dot_ok": 1,
+      "let_underscore": 0,
+      "unwrap_or_default": 0
     },
     "crates/jcode-app-core/src/tool/ui/computer/mod.rs": {
       "dot_ok": 0,
@@ -2060,6 +2065,11 @@
       "dot_ok": 0,
       "let_underscore": 0,
       "unwrap_or_default": 2
+    },
+    "crates/jcode-gateway-types/src/mux.rs": {
+      "dot_ok": 0,
+      "let_underscore": 1,
+      "unwrap_or_default": 0
     },
     "crates/jcode-harness-api-server/src/background_progress.rs": {
       "dot_ok": 1,
