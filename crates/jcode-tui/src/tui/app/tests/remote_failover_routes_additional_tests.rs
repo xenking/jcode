@@ -81,6 +81,7 @@ fn open_approval_prompt(app: &mut App) {
             approval: None,
         }],
         None,
+        None,
     );
 }
 

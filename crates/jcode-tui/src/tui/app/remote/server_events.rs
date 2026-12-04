@@ -948,6 +948,7 @@ fn handle_server_event_inner(
         ServerEvent::TurnState { .. }
         | ServerEvent::TurnStarted { .. }
         | ServerEvent::TurnEvent { .. } => false,
+        ServerEvent::Done { id } if app.settle_ask_answer(id, None) => true,
         event @ ServerEvent::Done { .. } => {
             handle_done_event(app, event, remote, had_remote_resume_activity)
         }
@@ -1770,6 +1771,7 @@ fn handle_server_event_inner(
             tool_call_id,
             kind,
             revision,
+            body,
             ..
         } => super::server_event_handlers::handle_ask_request(
             app,
@@ -1778,7 +1780,9 @@ fn handle_server_event_inner(
             kind,
             questions,
             revision,
+            body,
         ),
+        ServerEvent::AskAnswerRejected { id, reason } => app.settle_ask_answer(id, Some(reason)),
         ServerEvent::AskClosed {
             request_id,
             closure,

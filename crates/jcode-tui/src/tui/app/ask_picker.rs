@@ -4,6 +4,10 @@
 //! inline view above the composer, so it reuses the passive inline renderer.
 use crate::protocol::{AskAnswer, AskClosure, AskKind, AskQuestion, AskResponse};
 use crossterm::event::KeyCode;
+use jcode_applet_types::View;
+
+#[path = "ask_picker_form.rs"]
+mod form;
 
 #[derive(Debug, Clone)]
 pub(crate) struct AskPickerState {
@@ -11,6 +15,8 @@ pub(crate) struct AskPickerState {
     tool_call_id: String,
     kind: AskKind,
     revision: Option<u64>,
+    form: Option<form::FormEntry>,
+    pending_reply: Option<u64>,
     pub questions: Vec<AskQuestion>,
     /// Index of the question currently shown.
     pub current: usize,
@@ -45,6 +51,8 @@ impl AskPickerState {
             tool_call_id,
             kind,
             revision: None,
+            form: None,
+            pending_reply: None,
             questions,
             current: 0,
             cursor: 0,
@@ -118,12 +126,29 @@ impl AskPickerState {
             })
             .collect();
         AskResponse {
+            fields: None,
             revision: None,
             answers: Some(answers),
         }
     }
 
     pub fn handle_key(&mut self, code: KeyCode) -> AskKeyOutcome {
+        if self.pending_reply.is_some() {
+            return AskKeyOutcome::Pending;
+        }
+        if let Some(form) = &mut self.form {
+            if code == KeyCode::Esc {
+                return AskKeyOutcome::Done(AskResponse::declined());
+            }
+            return form
+                .handle_key(code)
+                .map_or(AskKeyOutcome::Pending, |fields| {
+                    AskKeyOutcome::Done(AskResponse {
+                        fields: Some(fields),
+                        ..Default::default()
+                    })
+                });
+        }
         let multi = self.question().multi_select;
         match code {
             KeyCode::Esc => return AskKeyOutcome::Done(AskResponse::declined()),
@@ -176,6 +201,9 @@ impl AskPickerState {
 
     /// Lines for the inline view: (title, status, rows).
     pub fn view(&self) -> crate::tui::InlineViewState {
+        if let Some(form) = &self.form {
+            return form.view(self.pending_reply.is_some());
+        }
         let q = self.question();
         let multi = q.multi_select;
         let mut lines = vec![q.question.clone()];
@@ -236,16 +264,41 @@ impl super::App {
         kind: AskKind,
         questions: Vec<AskQuestion>,
         revision: Option<u64>,
+        body: Option<Box<View>>,
     ) {
-        if questions.is_empty() {
+        let previous = self
+            .ask_picker
+            .as_ref()
+            .filter(|picker| picker.request_id == request_id);
+        if previous.is_some_and(|picker| revision <= picker.revision) {
+            return;
+        }
+        let form = if questions.is_empty() {
+            body.and_then(|body| {
+                form::FormEntry::new(body, previous.and_then(|picker| picker.form.as_ref()))
+            })
+        } else {
+            None
+        };
+        if questions.is_empty() && form.is_none() {
             return;
         }
         let mut picker = AskPickerState::for_tool_call(request_id, tool_call_id, kind, questions);
         picker.revision = revision;
+        picker.form = form;
+        if let Some(previous) = previous.filter(|previous| previous.questions == picker.questions) {
+            picker.current = previous.current;
+            picker.cursor = previous.cursor;
+            picker.chosen.clone_from(&previous.chosen);
+            picker.other.clone_from(&previous.other);
+        } else if previous.is_some_and(|picker| picker.other.iter().any(|text| !text.is_empty())) {
+            self.set_status_notice("The questions changed. Review your cleared answers.");
+        } else {
+            self.set_status_notice("The agent is asking you a question");
+        }
         self.inline_interactive_state = None;
         self.set_inline_view(picker.view());
         self.ask_picker = Some(picker);
-        self.set_status_notice("The agent is asking you a question");
     }
 
     /// Route a key to the open ask picker. Returns the reply once finished.
@@ -260,10 +313,75 @@ impl super::App {
             AskKeyOutcome::Done(mut response) => {
                 let request_id = picker.request_id.clone();
                 response.revision = picker.revision;
-                self.dismiss_ask_picker();
+                if picker.form.is_none() {
+                    self.dismiss_ask_picker();
+                }
                 Some((request_id, response))
             }
         }
+    }
+
+    pub(super) fn paste_ask_form(&mut self, text: &str) -> bool {
+        let Some(picker) = &mut self.ask_picker else {
+            return false;
+        };
+        let Some(form) = &mut picker.form else {
+            return false;
+        };
+        if picker.pending_reply.is_none() {
+            form.paste(text);
+            let view = picker.view();
+            self.set_inline_view(view);
+        }
+        true
+    }
+
+    pub(super) fn sent_ask_answer(&mut self, request_id: &str, id: u64) {
+        if let Some(picker) = self
+            .ask_picker
+            .as_mut()
+            .filter(|picker| picker.request_id == request_id && picker.form.is_some())
+        {
+            picker.pending_reply = Some(id);
+            let view = picker.view();
+            self.set_inline_view(view);
+        }
+    }
+
+    pub(super) fn settle_ask_answer(
+        &mut self,
+        id: u64,
+        rejection: Option<crate::protocol::AskAnswerRejection>,
+    ) -> bool {
+        use crate::protocol::AskAnswerRejection;
+        let Some(picker) = self
+            .ask_picker
+            .as_mut()
+            .filter(|picker| picker.pending_reply == Some(id))
+        else {
+            return false;
+        };
+        match rejection {
+            None => self.dismiss_ask_picker(),
+            Some(AskAnswerRejection::NotPending) => {
+                self.dismiss_ask_picker();
+                self.set_status_notice("The form is no longer pending");
+            }
+            Some(reason) => {
+                picker.pending_reply = None;
+                if let Some(form) = &mut picker.form {
+                    form.reject(match reason {
+                        AskAnswerRejection::FieldInvalid { field_id, message } => {
+                            format!("{field_id}: {message}")
+                        }
+                        _ => "The form changed. Review the new card before submitting.".into(),
+                    });
+                }
+                let view = picker.view();
+                self.set_inline_view(view);
+            }
+        }
+        true
     }
 
     /// The ask closed elsewhere: drop its picker and say why, so no keypress
@@ -292,6 +410,38 @@ impl super::App {
 mod tests {
     use super::*;
     use crate::protocol::AskOption;
+
+    #[test]
+    fn terminal_form_rejects_bad_json_and_retains_text_on_revision() {
+        let body = || {
+            Box::new(jcode_applet_types::compile_express(
+                r#"root = Form([{"type":"input","bind":"count","field":{"label":"Count","mode":"number","required":true,"min":1}}])"#,
+            ).unwrap())
+        };
+        let mut picker = AskPickerState::new("ask-form".into(), vec![]);
+        picker.form = form::FormEntry::new(body(), None);
+        assert!(matches!(
+            picker.handle_key(KeyCode::Enter),
+            AskKeyOutcome::Pending
+        ));
+        assert!(
+            picker
+                .view()
+                .lines
+                .iter()
+                .any(|line| line == "count: Required")
+        );
+        picker.form.as_mut().unwrap().paste(r#"{"count":3}"#);
+        picker.form = form::FormEntry::new(body(), picker.form.as_ref());
+        picker.pending_reply = Some(5);
+        assert!(matches!(
+            picker.handle_key(KeyCode::Enter),
+            AskKeyOutcome::Pending
+        ));
+        picker.pending_reply = None;
+        let response = done(picker.handle_key(KeyCode::Enter));
+        assert_eq!(response.fields.unwrap()["count"], 3);
+    }
 
     fn q(multi: bool, other: bool) -> AskQuestion {
         AskQuestion {

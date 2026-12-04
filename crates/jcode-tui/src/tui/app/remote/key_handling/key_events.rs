@@ -30,7 +30,8 @@ pub(super) async fn handle_remote_key_internal(
 
     if app.ask_picker.is_some() {
         if let Some((request_id, response)) = app.handle_ask_picker_key(code) {
-            remote.send_ask_response(&request_id, response).await?;
+            let id = remote.send_ask_response(&request_id, response).await?;
+            app.sent_ask_answer(&request_id, id);
         }
         return Ok(());
     }

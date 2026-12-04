@@ -1642,7 +1642,9 @@ impl App {
     /// Handle bracketed paste: store text content (image URLs are still detected inline)
     pub(super) fn handle_paste(&mut self, text: String) {
         self.wake_idle_hibernation();
-        handle_paste(self, text);
+        if !self.paste_ask_form(&text) {
+            handle_paste(self, text);
+        }
     }
 
     /// Expand paste placeholders in input with actual content

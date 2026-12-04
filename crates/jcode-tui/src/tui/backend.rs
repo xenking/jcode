@@ -1207,14 +1207,16 @@ impl RemoteConnection {
         &mut self,
         request_id: &str,
         response: crate::protocol::AskResponse,
-    ) -> Result<()> {
+    ) -> Result<u64> {
+        let id = self.next_request_id;
         let request = Request::AskUserResponse {
-            id: self.next_request_id,
+            id,
             request_id: request_id.to_string(),
             response,
         };
         self.next_request_id += 1;
-        self.send_request(request).await
+        self.send_request(request).await?;
+        Ok(id)
     }
 
     /// Answer a routing spending-limit gate.

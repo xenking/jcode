@@ -4947,6 +4947,7 @@ dependencies = [
  "hex",
  "image",
  "jcode-app-core",
+ "jcode-applet-types",
  "jcode-build-meta",
  "jcode-companion",
  "jcode-config-types",

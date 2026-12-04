@@ -7,6 +7,7 @@ pub(super) fn handle_ask_request(
     kind: jcode_session_types::AskKind,
     questions: Vec<crate::protocol::AskQuestion>,
     revision: Option<u64>,
+    body: Option<Box<jcode_applet_types::View>>,
 ) -> bool {
     if !tool_call_id.is_empty() {
         let input = serde_json::json!({"questions": questions});
@@ -28,7 +29,7 @@ pub(super) fn handle_ask_request(
             });
         }
     }
-    app.open_ask_picker(request_id, tool_call_id, kind, questions, revision);
+    app.open_ask_picker(request_id, tool_call_id, kind, questions, revision, body);
     true
 }
 
