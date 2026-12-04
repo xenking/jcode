@@ -1,5 +1,32 @@
 use super::*;
 
+pub(super) async fn handle_lifecycle_control(
+    app: &mut App,
+    remote: &mut RemoteConnection,
+    input: &str,
+) -> Result<bool> {
+    match input {
+        "/cancel-rollout" => {
+            if let Some(hold) = app.rollout_hold.as_ref().filter(|hold| hold.cancellable) {
+                remote.cancel_rollout(hold.rollout_id.clone()).await?;
+                app.set_status_notice("Rollout cancellation requested");
+            } else {
+                app.set_status_notice("No cancellable rollout is holding this session");
+            }
+        }
+        "/finish-now" => {
+            if app.is_processing {
+                remote.finish_now().await?;
+                app.set_status_notice("Finishing the turn with a summary");
+            } else {
+                app.set_status_notice("No active turn to finish");
+            }
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
 pub(in crate::tui::app) fn handle_remote_char_input(app: &mut App, c: char) {
     input::handle_text_input(app, &c.to_string());
 }
