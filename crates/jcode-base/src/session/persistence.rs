@@ -1053,7 +1053,7 @@ impl Session {
         }
         if result_ok {
             super::reload_handoff::remove_reload_handoff(&self.id);
-            crate::mobile_sync::notify_session_persisted(&self.id);
+            crate::session_persisted::notify_session_persisted(&self.id);
             if let Err(error) = crate::recent_session_index::upsert_session(self) {
                 crate::logging::warn(&format!(
                     "Failed to update recent-session metadata for {}: {error}",

@@ -159,17 +159,15 @@ fn snapshot_selected_memories(
     ids: &[String],
 ) -> anyhow::Result<(HashMap<String, MemorySnapshot>, Vec<super::MemoryEntry>)> {
     anyhow::ensure!(!ids.is_empty(), "scoped pending memory requires IDs");
-    let manager = match project_dir {
-        Some(project) => super::MemoryManager::new().with_project_dir(project),
-        None => super::MemoryManager::new(),
-    };
-    let project = match manager.project_memory_path()? {
-        Some(path) => read_validation_graph(&path)?,
+    let project = match project_dir {
+        Some(project) => {
+            read_validation_graph(&super::project_memory_file(std::path::Path::new(project))?)?
+        }
         None => crate::memory_graph::MemoryGraph::new(),
     };
     // Do not swallow a corrupt/unreadable store, even if the other store has
     // matching IDs. Ambiguous duplicate IDs are likewise rejected below.
-    let global = read_validation_graph(&manager.global_memory_path()?)?;
+    let global = read_validation_graph(&super::global_memory_file()?)?;
     let mut snapshots = HashMap::new();
     let mut entries = Vec::with_capacity(ids.len());
     for id in ids {

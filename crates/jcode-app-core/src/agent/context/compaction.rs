@@ -1,7 +1,8 @@
 use super::*;
 
 use crate::compaction::{CompactionManager, message_token_estimate};
-use crate::kv_cache_monitor::{MissReason, RequestCacheDomain};
+use crate::kv_cache_monitor::{MissReason, cache_domain_miss};
+use crate::session::RequestCacheDomain;
 
 /// The outcome of the compaction routing runs before a forced account move.
 #[derive(Debug, PartialEq, Eq)]
@@ -64,6 +65,38 @@ fn switch_compaction_detail(
 }
 
 impl Agent {
+    pub(super) fn reset_compaction_manager_from_session(
+        &self,
+        manager: &mut crate::compaction::CompactionManager,
+    ) {
+        manager.reset();
+        manager.set_context_cap_override(self.session.context_cap());
+        manager.set_active_model(Some(self.provider.name()), Some(&self.provider.model()));
+        manager.set_budget(self.provider.context_window());
+        // The cold-cache clock must survive the reload that created this
+        // manager; otherwise every restored session looks like it never made a
+        // request and the cache-expiry shake is skipped on a fully cold prompt.
+        manager.seed_last_provider_request_at(self.persisted_last_provider_request_at());
+        if (self.provider.name().eq_ignore_ascii_case("anthropic")
+            || self.provider.name().eq_ignore_ascii_case("claude"))
+            && let Some(previous) = self.session.cache_clock().last_domain.as_ref()
+            && cache_domain_miss(&self.request_cache_domain(), previous).is_none()
+            && let Some(hit) = crate::cache_keepalive::load_usage(self.session.id())
+                .and_then(|usage| usage.last_hit)
+            && let Some(at) = chrono::DateTime::from_timestamp_millis(hit.at_ms)
+        {
+            let model = self.provider.model();
+            if model.strip_suffix("[1m]").unwrap_or(&model) == hit.model {
+                manager.note_cache_keepalive(at.into());
+            }
+        }
+        if let Some(state) = self.session.compaction() {
+            manager.restore_persisted_stored_state_with(&state, &self.session);
+        } else {
+            manager.seed_restored_stored_messages_with(&self.session);
+        }
+    }
+
     pub(super) fn request_cache_domain(&self) -> RequestCacheDomain {
         RequestCacheDomain {
             provider: self.provider.name().into(),
@@ -83,7 +116,7 @@ impl Agent {
             &legacy
         };
         // We have no proof a different domain still has this transcript cached.
-        self.request_cache_domain().switch_from(previous)
+        cache_domain_miss(&self.request_cache_domain(), previous)
     }
 
     pub(super) fn route_switch_compaction_notice(&self, event: &CompactionEvent) -> Option<String> {

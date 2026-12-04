@@ -643,7 +643,7 @@ fn oauth_cost_uses_fast_only_when_the_response_confirms_it() {
     for request in server.join().unwrap() {
         assert_eq!(request.body["speed"], "fast");
     }
-    let rows = jcode_base::provider_activity::anthropic_oauth_usage_summary(&account);
+    let rows = jcode_base::provider_activity_oauth::anthropic_oauth_usage_summary(&account);
     assert!(
         rows.iter()
             .any(|(_, value)| value.contains("$12.00 est. + unknown cost")),

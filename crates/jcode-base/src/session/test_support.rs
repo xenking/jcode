@@ -68,7 +68,7 @@ impl Session {
 
     pub fn set_last_provider_cache_domain_for_tests(
         &mut self,
-        domain: Option<crate::kv_cache_monitor::RequestCacheDomain>,
+        domain: Option<crate::session::RequestCacheDomain>,
     ) {
         self.last_provider_cache_domain = domain;
     }

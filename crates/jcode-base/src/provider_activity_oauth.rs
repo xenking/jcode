@@ -884,7 +884,7 @@ mod tests {
                 std::process::Command::new(&executable)
                     .args([
                         "--exact",
-                        "provider_activity::oauth_usage::tests::process_writer_child",
+                        "provider_activity_oauth::tests::process_writer_child",
                     ])
                     .env("JCODE_OAUTH_TEST_LEDGER", &path)
                     .stdout(std::process::Stdio::null())

@@ -746,7 +746,7 @@ async fn structured_wire_version_replays_unchanged_snapshots_once() {
         }],
     )]);
     session.save().unwrap();
-    DIRTY_SESSIONS.lock().unwrap().clear();
+    drop(take_dirty());
     let path = home.path().join("sessions/schema-replay.json");
     let revision = session_revision(&path);
     // Even an identical fingerprint must not suppress a schema upgrade replay.
@@ -824,7 +824,7 @@ async fn structured_wire_version_replays_unchanged_snapshots_once() {
             .await
             .is_err()
     );
-    DIRTY_SESSIONS.lock().unwrap().clear();
+    drop(take_dirty());
 }
 
 #[test]

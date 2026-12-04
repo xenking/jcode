@@ -170,6 +170,10 @@ impl MemoryEntryEmbeddingExt for MemoryEntry {
     }
 }
 
+fn global_memory_file() -> Result<PathBuf> {
+    Ok(storage::jcode_dir()?.join("memory").join("global.json"))
+}
+
 /// Per-project memory file for `project_dir`. Keyed by the absolute path, so a
 /// migrated session that keeps the same repo path keeps the same memories.
 pub fn project_memory_file(project_dir: &std::path::Path) -> Result<PathBuf> {
@@ -353,7 +357,7 @@ impl MemoryManager {
             std::fs::create_dir_all(&test_dir)?;
             Ok(test_dir.join("test_global.json"))
         } else {
-            Ok(storage::jcode_dir()?.join("memory").join("global.json"))
+            global_memory_file()
         }
     }
 

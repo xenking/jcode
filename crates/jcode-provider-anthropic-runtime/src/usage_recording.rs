@@ -121,7 +121,7 @@ pub(super) async fn record(label: Option<&str>, requested_model: &str, state: &S
     // Complete the durable write before forwarding terminal usage, independently
     // of the TUI consumer. Never charge incremental message_start/delta twice.
     if let Err(error) = tokio::task::spawn_blocking(move || {
-        jcode_base::provider_activity::record_anthropic_oauth_usage(
+        jcode_base::provider_activity_oauth::record_anthropic_oauth_usage(
             &label, &model, input, output, read, created, speed, cache_5m, cache_1h,
         );
     })
@@ -306,7 +306,7 @@ mod tests {
             });
             server.join().unwrap();
         }
-        let rows = jcode_base::provider_activity::anthropic_oauth_usage_summary("captured");
+        let rows = jcode_base::provider_activity_oauth::anthropic_oauth_usage_summary("captured");
         let today = &rows.iter().find(|(key, _)| key == "Today").unwrap().1;
         assert!(
             today.contains("170 in · 20 out · 40 cached · 30 cache creation"),
@@ -317,7 +317,7 @@ mod tests {
             "served model should determine price: {today}"
         );
         assert!(
-            jcode_base::provider_activity::anthropic_oauth_usage_summary("incomplete")[0]
+            jcode_base::provider_activity_oauth::anthropic_oauth_usage_summary("incomplete")[0]
                 .1
                 .contains("No recorded usage")
         );

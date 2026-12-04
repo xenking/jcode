@@ -17,7 +17,7 @@ fn test_openai_account_usage_details_are_discoverable_and_keep_switching() {
                 .unwrap()
             })
             .collect();
-        crate::provider_activity::record_openai_oauth_usage(
+        crate::provider_activity_oauth::record_openai_oauth_usage(
             &labels[0],
             "gpt-5.4",
             None,
@@ -36,7 +36,7 @@ fn test_openai_account_usage_details_are_discoverable_and_keep_switching() {
         assert!(settings.contains("not your subscription bill"));
         for label in &labels {
             assert!(settings.contains(&format!("(`{label}`)")));
-            for (key, value) in crate::provider_activity::openai_oauth_usage_summary(label) {
+            for (key, value) in crate::provider_activity_oauth::openai_oauth_usage_summary(label) {
                 assert!(settings.contains(&format!("- **{key}:** {value}")));
             }
         }
@@ -90,7 +90,7 @@ fn test_openai_account_usage_details_are_discoverable_and_keep_switching() {
                     .iter()
                     .any(|(_, value)| value == "/account openai settings")
             );
-            for row in crate::provider_activity::openai_oauth_usage_summary(label) {
+            for row in crate::provider_activity_oauth::openai_oauth_usage_summary(label) {
                 assert!(item.details.contains(&row));
             }
             assert!(

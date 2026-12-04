@@ -15,12 +15,17 @@
 //! blobs are never sent.
 
 use crate::session::Session;
+#[cfg(test)]
+use crate::session_persisted::notify_session_persisted;
+use crate::session_persisted::{
+    MAX_DIRTY_SESSIONS, has_pending, mark_dirty, take_dirty, valid_session_id,
+};
 use crate::storage;
 use crate::subscription_api;
 use anyhow::{Context, Result};
 use jcode_message_types::{ContentBlock, Role};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -81,11 +86,6 @@ const WIRE_VERSION: u32 = 3;
 /// Only sessions touched within this window are synced on enable.
 const BACKFILL_WINDOW: Duration = Duration::from_secs(14 * 24 * 3600);
 const SYNC_DEBOUNCE: Duration = Duration::from_millis(150);
-// Also bounded when no background worker runs or mobile sync is disabled.
-// Evicted hints are recovered by the periodic snapshot/journal reconciliation.
-const MAX_DIRTY_SESSIONS: usize = 1024;
-static PERSISTED: tokio::sync::Notify = tokio::sync::Notify::const_new();
-static DIRTY_SESSIONS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 static SYNC_PASS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static FAILURE_BACKOFF: Mutex<Option<FailureBackoff>> = Mutex::new(None);
 
@@ -138,25 +138,6 @@ impl FailureBackoff {
             },
         );
     }
-}
-
-/// Called only after a durable session write, never after sync-state writes.
-/// Notify retains a permit while an upload is running. The set also retains
-/// same-millisecond writes which the reconciliation mtime cannot distinguish.
-pub(crate) fn notify_session_persisted(id: &str) {
-    mark_dirty(id);
-    PERSISTED.notify_one();
-}
-
-fn mark_dirty(id: &str) {
-    if !valid_session_id(id) {
-        return;
-    }
-    let mut dirty = DIRTY_SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
-    if dirty.len() == MAX_DIRTY_SESSIONS && !dirty.contains(id) {
-        dirty.pop_first();
-    }
-    dirty.insert(id.to_owned());
 }
 
 fn state_lock() -> Result<std::fs::File> {
@@ -889,14 +870,6 @@ async fn drain_upload_response(mut response: reqwest::Response) -> &'static str 
     timing.outcome
 }
 
-pub(crate) fn valid_session_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 128
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-'))
-}
-
 /// One incremental sync pass. Safe to call repeatedly.
 pub async fn sync_once(client: &reqwest::Client) -> Result<SyncReport> {
     sync_pass(client, true).await
@@ -955,7 +928,7 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
     } else {
         Vec::new()
     };
-    let dirty = std::mem::take(&mut *DIRTY_SESSIONS.lock().unwrap_or_else(|e| e.into_inner()));
+    let dirty = take_dirty();
     let mut pending = dirty.clone();
     if reconcile {
         pending.extend(failures.sessions.keys().cloned());
@@ -1084,12 +1057,7 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
             // A generation fence is not an upload failure. Preserve fresh work.
             mark_dirty(&id);
         }
-        if reconcile
-            && !DIRTY_SESSIONS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .is_empty()
-        {
+        if reconcile && has_pending() {
             // Finish this session, commit its progress, then let the event pass
             // handle fresh saves. Unvisited backlog remains discoverable on the
             // next periodic reconciliation. Preserve any consumed dirty hints.

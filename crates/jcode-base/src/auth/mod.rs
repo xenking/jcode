@@ -551,7 +551,7 @@ impl AuthStatus {
         Self::invalidate_cached_status();
         crate::auth::copilot::invalidate_github_token_cache();
         pricing_inputs::invalidate_auth_pricing_memos();
-        crate::memory_rerank::clear_failure_backoff();
+        crate::memory_rerank_backoff::clear_failure_backoff();
         crate::logging::auth_event("auth_status_cache_invalidated", "all", &[]);
     }
 

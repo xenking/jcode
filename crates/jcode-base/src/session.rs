@@ -52,8 +52,8 @@ mod inherit;
 pub use inherit::Inherit;
 mod settings;
 pub use settings::{
-    Autonomy, CacheClock, ImportedStamps, Limits, Lineage, Route, SpeedState, SwarmWorkerSetup,
-    Titles, WorkerRouting, Workspace,
+    Autonomy, CacheClock, ImportedStamps, Limits, Lineage, RequestCacheDomain, Route, SpeedState,
+    SwarmWorkerSetup, Titles, WorkerRouting, Workspace,
 };
 mod catalog_activity;
 mod crash;
@@ -260,7 +260,7 @@ pub struct Session {
     last_provider_request_at: Option<DateTime<Utc>>,
     /// Route at dispatch, not the latest selection (which can change between turns).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    last_provider_cache_domain: Option<crate::kv_cache_monitor::RequestCacheDomain>,
+    last_provider_cache_domain: Option<RequestCacheDomain>,
     /// Cache touch already handled by a completed cold-cache compaction.
     /// Unfinished work can be retried after reload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1984,7 +1984,7 @@ impl Session {
     /// transient event a single connection happened to witness.
     pub fn record_compaction_event(
         &mut self,
-        event: &crate::compaction::CompactionEvent,
+        event: &jcode_compaction_core::CompactionEvent,
         method: Option<&str>,
         summary: Option<&str>,
     ) {
@@ -2002,7 +2002,7 @@ impl Session {
             messages_dropped: event.messages_dropped,
             active_messages: event.active_messages,
             summary,
-            idle: event.trigger == crate::compaction::IDLE_PRECOMPACTION_TRIGGER,
+            idle: event.trigger == jcode_compaction_core::IDLE_PRECOMPACTION_TRIGGER,
         };
         let event = StoredReplayEvent {
             timestamp: Utc::now(),

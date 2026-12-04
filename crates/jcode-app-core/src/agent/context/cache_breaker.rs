@@ -1,5 +1,5 @@
 use super::Agent;
-use crate::kv_cache_monitor::RequestCacheDomain;
+use crate::session::RequestCacheDomain;
 use serde::{Deserialize, Serialize};
 use std::{
     io,

@@ -18,7 +18,9 @@
 
 use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::memory_rerank_backoff::{failure_backoff_active, record_failure_backoff};
 
 use crate::memory_types::MemoryEntry;
 use crate::sidecar::{Sidecar, SidecarErrorKind};
@@ -29,36 +31,8 @@ Order them best-first: a memory ranks high if a competent engineer would say kno
 Off-topic, generic, or keyword-only matches rank low. \
 Reply with ONLY a JSON array of candidate numbers, best first, e.g. [3,1,7]. Include only clearly useful candidates; omit ones that are not relevant. No prose.";
 
-const TRANSIENT_FAILURE_BACKOFF: Duration = Duration::from_secs(30);
-static FAILURE_BACKOFF_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
 static REPORTED_PERMANENT_FAILURES: LazyLock<Mutex<HashSet<String>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
-
-fn failure_backoff_active() -> bool {
-    let Ok(mut guard) = FAILURE_BACKOFF_UNTIL.lock() else {
-        return false;
-    };
-    match *guard {
-        Some(until) if until > Instant::now() => true,
-        Some(_) => {
-            *guard = None;
-            false
-        }
-        None => false,
-    }
-}
-
-fn record_failure_backoff() {
-    if let Ok(mut guard) = FAILURE_BACKOFF_UNTIL.lock() {
-        let candidate = Instant::now() + TRANSIENT_FAILURE_BACKOFF;
-        if match *guard {
-            Some(existing) => existing < candidate,
-            None => true,
-        } {
-            *guard = Some(candidate);
-        }
-    }
-}
 
 fn report_permanent_failure_once(error: &anyhow::Error) {
     let message = error.to_string();
@@ -71,13 +45,6 @@ fn report_permanent_failure_once(error: &anyhow::Error) {
             "Memory consensus judge permanently misconfigured; fix credentials or the configured memory model",
             [("error", message)],
         );
-    }
-}
-
-/// Clear the process-wide judge circuit breaker after real auth state changes.
-pub(crate) fn clear_failure_backoff() {
-    if let Ok(mut guard) = FAILURE_BACKOFF_UNTIL.lock() {
-        *guard = None;
     }
 }
 
@@ -697,17 +664,19 @@ mod tests {
 
     #[test]
     fn transient_judge_failure_backoff_arms_and_auth_invalidation_clears_it() {
-        clear_failure_backoff();
+        crate::memory_rerank_backoff::clear_failure_backoff();
         assert!(!failure_backoff_active());
         record_failure_backoff();
         assert!(failure_backoff_active());
-        clear_failure_backoff();
+        crate::auth::AuthStatus::invalidate_cached_status();
+        assert!(failure_backoff_active());
+        crate::auth::AuthStatus::invalidate_cache();
         assert!(!failure_backoff_active());
     }
 
     #[test]
     fn permanent_judge_failure_does_not_arm_backoff() {
-        clear_failure_backoff();
+        crate::memory_rerank_backoff::clear_failure_backoff();
         let error = anyhow::anyhow!("Claude API error (404 Not Found): not_found_error");
         assert_eq!(
             crate::sidecar::classify_error(&error),

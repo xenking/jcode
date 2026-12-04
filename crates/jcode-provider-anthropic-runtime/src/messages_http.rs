@@ -2,6 +2,15 @@
 
 use super::*;
 
+#[derive(Debug)]
+pub(super) struct AnthropicSendFailure;
+
+impl std::fmt::Display for AnthropicSendFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Failed to send request to Anthropic API")
+    }
+}
+
 /// Stream the response from Anthropic API
 #[expect(
     clippy::too_many_arguments,
@@ -153,7 +162,7 @@ pub(super) async fn stream_response(
         stream_idle_timeout,
     )
     .await
-    .context(stream_retries::AnthropicSendFailure)?;
+    .context(AnthropicSendFailure)?;
 
     let connect_ms = connect_start.elapsed().as_millis();
     jcode_base::logging::info(&format!(

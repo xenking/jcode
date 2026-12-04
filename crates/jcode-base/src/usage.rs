@@ -101,9 +101,11 @@ pub use remote_accounts::{
     clear_remote_account_usage, remote_account_banked_resets, remote_account_list,
     remote_account_usage_received, set_remote_account_usage,
 };
+#[cfg(test)]
+pub(crate) use routing_readings::publish_opencode_limits;
 pub(crate) use routing_readings::{
-    account_grants, anthropic_account_readings, cursor_readings, openai_account_balances,
-    openai_account_readings, opencode_readings,
+    account_grants, anthropic_account_readings, openai_account_balances, openai_account_readings,
+    published_account_readings,
 };
 pub use startup_snapshot::{
     AccountUsageStartupPublisher, hydrate_remote_account_usage,
@@ -562,14 +564,14 @@ fn attach_activity(report: &mut ProviderUsage, source_key: &str) {
         .map(|label| {
             (
                 label,
-                crate::provider_activity::openai_oauth_usage_summary(label),
+                crate::provider_activity_oauth::openai_oauth_usage_summary(label),
             )
         })
         .or_else(|| {
             source_key.strip_prefix("claude:oauth:").map(|label| {
                 (
                     label,
-                    crate::provider_activity::anthropic_oauth_usage_summary(label),
+                    crate::provider_activity_oauth::anthropic_oauth_usage_summary(label),
                 )
             })
         });

@@ -559,7 +559,7 @@ async fn fetch_compatible_profile_report_for(
         // Routing reads this meter by account id, so every labelled key keeps
         // its own windows. A failed fetch has no limits, which forgets the last
         // numbers instead of keeping them as current.
-        crate::routing_meters::publish_opencode_limits(&account, &limits);
+        super::routing_readings::publish_opencode_limits(&account, &limits);
     }
     let provider_name = match &label {
         Some(label) => format!("{} (API key) [{label}]", profile.display_name),

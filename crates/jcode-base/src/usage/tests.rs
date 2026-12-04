@@ -932,7 +932,7 @@ fn attach_activity_refreshes_openai_oauth_totals_even_on_error() {
         extra_info: vec![("Plan".into(), "Plus".into())],
         ..Default::default()
     };
-    let expected = crate::provider_activity::openai_oauth_usage_summary(label);
+    let expected = crate::provider_activity_oauth::openai_oauth_usage_summary(label);
     assert!(!expected.is_empty());
     for (key, _) in &expected {
         report
@@ -973,7 +973,7 @@ fn attach_activity_refreshes_openai_oauth_totals_even_on_error() {
 #[test]
 fn attach_activity_refreshes_anthropic_oauth_totals_even_on_error() {
     let label = "test-anthropic-summary-no-account";
-    let expected = crate::provider_activity::anthropic_oauth_usage_summary(label);
+    let expected = crate::provider_activity_oauth::anthropic_oauth_usage_summary(label);
     let mut report = ProviderUsage {
         error: Some("quota unavailable".into()),
         extra_info: vec![

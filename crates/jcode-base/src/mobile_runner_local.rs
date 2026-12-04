@@ -71,7 +71,7 @@ pub fn enabled() -> bool {
 fn report(sessions: Vec<LiveSession>) -> Vec<LiveSession> {
     let mut unique = std::collections::BTreeMap::<String, bool>::new();
     for session in sessions {
-        if mobile_sync::valid_session_id(&session.session_id) {
+        if crate::session_persisted::valid_session_id(&session.session_id) {
             unique
                 .entry(session.session_id)
                 .and_modify(|busy| *busy |= session.busy)

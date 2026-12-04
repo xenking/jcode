@@ -65,10 +65,10 @@ pub use jcode_compaction_core::shake::{ShakeConfig, ShakeOutcome, shake_savings}
 pub use jcode_compaction_core::{
     COMPACTION_THRESHOLD, CRITICAL_THRESHOLD, CompactionAction, CompactionEvent, CompactionStats,
     DEFAULT_TOKEN_BUDGET, EMBED_MAX_CHARS_PER_MSG, EMBEDDING_HISTORY_WINDOW,
-    EMERGENCY_IMAGE_MAX_CHARS, EMERGENCY_TOOL_RESULT_MAX_CHARS, MANUAL_COMPACT_MIN_THRESHOLD,
-    MIN_TURNS_TO_KEEP, OUTBOUND_IMAGE_TRIM_STEP_CHARS, PAYLOAD_IMAGE_CHAR_BUDGET,
-    RECENT_TURNS_TO_KEEP, SEMANTIC_EMBED_CACHE_CAPACITY, SUMMARY_PROMPT, Summary,
-    TOKEN_HISTORY_WINDOW, TOOL_IMAGE_DECAY_KEEP_CHARS, build_compaction_prompt,
+    EMERGENCY_IMAGE_MAX_CHARS, EMERGENCY_TOOL_RESULT_MAX_CHARS, IDLE_PRECOMPACTION_TRIGGER,
+    MANUAL_COMPACT_MIN_THRESHOLD, MIN_TURNS_TO_KEEP, OUTBOUND_IMAGE_TRIM_STEP_CHARS,
+    PAYLOAD_IMAGE_CHAR_BUDGET, RECENT_TURNS_TO_KEEP, SEMANTIC_EMBED_CACHE_CAPACITY, SUMMARY_PROMPT,
+    Summary, TOKEN_HISTORY_WINDOW, TOOL_IMAGE_DECAY_KEEP_CHARS, build_compaction_prompt,
     build_emergency_summary_text, compacted_summary_text_block, content_token_estimate,
     conversation_block_tokens, effective_context_tokens_from_usage, emergency_strip_large_images,
     emergency_truncate_large_payloads, estimate_compaction_tokens, is_context_limit_error,
@@ -414,10 +414,6 @@ enum AutomaticCompaction {
     PreferLocal,
     RouteSwitch { target: usize },
 }
-
-/// Trigger label for compaction started while the session was idle but still
-/// waiting (swarm members, `bg` wait, `await_members` dependency).
-pub const IDLE_PRECOMPACTION_TRIGGER: &str = "idle_precompact";
 
 /// Protocol event for a completed compaction.
 ///

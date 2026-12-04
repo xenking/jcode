@@ -7,17 +7,18 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use jcode_base::auth::antigravity as antigravity_auth;
+use jcode_base::provider_catalog::antigravity::{load_persisted_catalog, persist_catalog};
 use jcode_message_types::{ConnectionPhase, Message, StreamEvent, ToolDefinition};
 use jcode_provider_antigravity::{
-    AVAILABLE_MODELS, CatalogModel, CatalogSnapshot, DEFAULT_FALLBACK_MODEL, PersistedCatalog,
-    X_GOOG_API_CLIENT, antigravity_compatible_schema, antigravity_user_agent, catalog_is_stale,
-    catalog_model_detail, client_metadata_header, merge_antigravity_model_ids,
-    remap_unsupported_model, stream_generate_content_api_url,
+    AVAILABLE_MODELS, CatalogModel, CatalogSnapshot, DEFAULT_FALLBACK_MODEL, X_GOOG_API_CLIENT,
+    antigravity_compatible_schema, antigravity_user_agent, catalog_is_stale, catalog_model_detail,
+    client_metadata_header, merge_antigravity_model_ids, remap_unsupported_model,
+    stream_generate_content_api_url,
 };
 #[cfg(test)]
 use jcode_provider_antigravity::{
-    flatten_schema_combiners, is_retryable_empty_turn, metadata_platform, model_is_claude,
-    model_is_gemini, strip_numeric_schema_bounds,
+    PersistedCatalog, flatten_schema_combiners, is_retryable_empty_turn, metadata_platform,
+    model_is_claude, model_is_gemini, strip_numeric_schema_bounds,
 };
 use jcode_provider_core::{EventStream, Provider};
 #[cfg(test)]
@@ -66,16 +67,38 @@ impl Clone for LegacyAntigravityProvider {
 }
 
 impl LegacyAntigravityProvider {
-    fn load_persisted_catalog() -> Option<PersistedCatalog> {
-        jcode_base::provider_catalog::antigravity::load_persisted_catalog()
-    }
-
-    fn persist_catalog(snapshot: &CatalogSnapshot) {
-        jcode_base::provider_catalog::antigravity::persist_catalog(snapshot);
+    fn publish_live_catalog(&self, snapshot: CatalogSnapshot) {
+        if !snapshot.models.is_empty() {
+            jcode_base::logging::info(&format!(
+                "Discovered Antigravity models: {}{}",
+                snapshot
+                    .models
+                    .iter()
+                    .map(|model| model.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                snapshot
+                    .default_model_id
+                    .as_deref()
+                    .map(|id| format!(" (default: {id})"))
+                    .unwrap_or_default()
+            ));
+            persist_catalog(&snapshot);
+            if let Some(default_model_id) = snapshot.default_model_id.clone() {
+                *self
+                    .backend_default_model
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(default_model_id);
+            }
+            *self
+                .fetched_catalog
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = snapshot.models;
+        }
     }
 
     fn seed_cached_catalog(&self) {
-        if let Some(catalog) = Self::load_persisted_catalog() {
+        if let Some(catalog) = load_persisted_catalog() {
             if catalog_is_stale(&catalog.fetched_at_rfc3339) {
                 jcode_base::logging::info(
                     "Loaded stale persisted Antigravity model catalog; a refresh will update it on next prefetch",
@@ -213,7 +236,7 @@ impl LegacyAntigravityProvider {
         if snapshot.models.is_empty() {
             anyhow::bail!("Antigravity model catalog returned no models");
         }
-        Self::persist_catalog(&snapshot);
+        persist_catalog(&snapshot);
         if let Some(default_model_id) = snapshot.default_model_id.clone() {
             *self
                 .backend_default_model
@@ -244,7 +267,7 @@ impl LegacyAntigravityProvider {
         if snapshot.models.is_empty() {
             anyhow::bail!("Antigravity model catalog returned no models");
         }
-        Self::persist_catalog(&snapshot);
+        persist_catalog(&snapshot);
         Ok(snapshot)
     }
 
@@ -727,11 +750,7 @@ impl Provider for LegacyAntigravityProvider {
         system: &str,
         _resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
-        let model = self
-            .model
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
+        let model = self.model();
         let messages = messages.to_vec();
         // A saved session or manual route can name a model from another
         // provider. Confirm cache misses against this account before sending
@@ -1165,34 +1184,7 @@ impl Provider for LegacyAntigravityProvider {
     async fn prefetch_models(&self) -> Result<()> {
         match self.fetch_available_models().await {
             Ok(snapshot) => {
-                if !snapshot.models.is_empty() {
-                    jcode_base::logging::info(&format!(
-                        "Discovered Antigravity models: {}{}",
-                        snapshot
-                            .models
-                            .iter()
-                            .map(|model| model.id.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                        snapshot
-                            .default_model_id
-                            .as_deref()
-                            .map(|id| format!(" (default: {id})"))
-                            .unwrap_or_default()
-                    ));
-                    Self::persist_catalog(&snapshot);
-                    if let Some(default_model_id) = snapshot.default_model_id.clone() {
-                        *self
-                            .backend_default_model
-                            .write()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                            Some(default_model_id);
-                    }
-                    *self
-                        .fetched_catalog
-                        .write()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = snapshot.models;
-                }
+                self.publish_live_catalog(snapshot);
             }
             Err(err) => {
                 jcode_base::logging::warn(&format!(

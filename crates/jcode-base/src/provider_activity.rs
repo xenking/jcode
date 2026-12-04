@@ -13,8 +13,8 @@
 //!
 //! ChatGPT and Anthropic OAuth token counts and API-equivalent estimates use
 //! separate `openai_oauth_usage.json` and `anthropic_oauth_usage.json` ledgers,
-//! written only by provider completion hooks. See [`openai_oauth_usage_summary`]
-//! and [`anthropic_oauth_usage_summary`]. These never enter API-key spend.
+//! written only by provider completion hooks. See [`crate::provider_activity_oauth`].
+//! These never enter API-key spend.
 //!
 //! Source key conventions:
 //!   - `claude:oauth:<label>` / `claude:api-key`
@@ -22,14 +22,6 @@
 //!   - `openai-compatible:<profile-id>` (DeepSeek, Moonshot, NVIDIA NIM, ...)
 //!   - `openrouter`, `jcode`, `copilot`, `gemini`, `cursor`, `bedrock`,
 //!     `antigravity`, `azure-openai`
-
-#[path = "provider_activity_oauth.rs"]
-mod oauth_usage;
-pub(crate) use oauth_usage::flush_oauth_usage;
-pub use oauth_usage::{
-    anthropic_oauth_usage_summary, openai_oauth_usage_summary, record_anthropic_oauth_usage,
-    record_openai_oauth_usage,
-};
 
 use chrono::{Datelike, Utc};
 use serde::{Deserialize, Serialize};

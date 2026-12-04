@@ -40,7 +40,7 @@ fn write_amp_unchanged_saves_leave_journal_and_recency_alone() -> anyhow::Result
     assert_eq!(session.updated_at, updated_at);
     assert_eq!(std::fs::metadata(&wal)?.len(), wal_before);
     session.last_provider_request_at = Some(Utc::now());
-    session.last_provider_cache_domain = Some(crate::kv_cache_monitor::RequestCacheDomain {
+    session.last_provider_cache_domain = Some(crate::session::RequestCacheDomain {
         provider: "Claude".into(),
         model: "claude-opus-5-5".into(),
         credential: Some(jcode_provider_core::ResolvedCredential::Oauth),

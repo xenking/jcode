@@ -72,7 +72,7 @@ async fn failed_uploads_skip_unchanged_reloads_but_retry_changes_deadlines_and_g
         ("JCODE_API_KEY", OsStr::new("backoff-test")),
         ("JCODE_API_BASE", OsStr::new(&base)),
     ]);
-    DIRTY_SESSIONS.lock().unwrap().clear();
+    drop(take_dirty());
     save_state(&MobileSyncState {
         enabled: true,
         ..Default::default()
@@ -101,10 +101,7 @@ async fn failed_uploads_skip_unchanged_reloads_but_retry_changes_deadlines_and_g
     let client = reqwest::Client::new();
     assert_eq!(sync_once(&client).await.unwrap().errors, 1);
     assert!(load_state().sessions.is_empty());
-    assert!(
-        DIRTY_SESSIONS.lock().unwrap().is_empty(),
-        "failure is not a fresh save"
-    );
+    assert!(!has_pending(), "failure is not a fresh save");
     let deadline = FAILURE_BACKOFF.lock().unwrap().as_ref().unwrap().sessions["failing"].retry_at;
     for reconcile in [true, false, true] {
         assert_eq!(
@@ -125,7 +122,7 @@ async fn failed_uploads_skip_unchanged_reloads_but_retry_changes_deadlines_and_g
     // Cross-process changes have no dirty hint and must also bypass backoff.
     session.set_custom_title_for_tests(Some("changed revision".into()));
     session.save().unwrap();
-    DIRTY_SESSIONS.lock().unwrap().clear();
+    drop(take_dirty());
     assert_eq!(sync_once(&client).await.unwrap().errors, 1);
     FAILURE_BACKOFF
         .lock()
@@ -165,5 +162,5 @@ async fn failed_uploads_skip_unchanged_reloads_but_retry_changes_deadlines_and_g
         FAILURE_BACKOFF.lock().unwrap().as_ref().unwrap().sessions["failing"].attempts,
         1
     );
-    DIRTY_SESSIONS.lock().unwrap().clear();
+    drop(take_dirty());
 }

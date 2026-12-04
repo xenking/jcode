@@ -13,7 +13,7 @@
 
 use jcode_routing_meters::{model_class, parse_rfc3339_unix, percent_reading, window_from_label};
 use jcode_routing_policy::config::Unit;
-use jcode_routing_policy::{Balance, Reading, Window};
+use jcode_routing_policy::{AccountId, Balance, Reading, Window};
 use jcode_usage_types::{CreditUnit, CreditsState};
 
 use super::cache::anthropic_window_ratio_at;
@@ -21,6 +21,29 @@ use super::{
     ANTHROPIC_CACHE_DURATION, CACHE_DURATION, OpenAIUsageData, OpenAIUsageWindow, UsageData,
     UsageLimit,
 };
+
+// Pushed samples older than this cannot speak for current quota.
+static PUBLISHED: jcode_routing_meters::Published = jcode_routing_meters::Published::new(15 * 60);
+
+pub(crate) fn published_account_readings(account: &AccountId, now: i64) -> Option<Vec<Reading>> {
+    PUBLISHED.get(account, now)
+}
+
+/// Publishes the OpenCode (Zen or Go) quota windows of one credential, keyed by
+/// its exact routing account id. Empty `limits` mean the fetch failed and
+/// forget the account's old numbers.
+pub(crate) fn publish_opencode_limits(account: &AccountId, limits: &[UsageLimit]) {
+    let now = chrono::Utc::now().timestamp();
+    PUBLISHED.publish(account.clone(), now, opencode_readings(limits, now));
+}
+
+/// Publishes the Cursor plan usage for the cycle.
+pub(super) fn publish_cursor_limits(limits: &[UsageLimit]) {
+    if let Some(account) = AccountId::parse("cursor") {
+        let now = chrono::Utc::now().timestamp();
+        PUBLISHED.publish(account, now, cursor_readings(limits, now));
+    }
+}
 
 /// A percent reading for a window that has not reset yet. Provider percentages
 /// travel as `f32`, so they are rounded to a thousandth of a percent.

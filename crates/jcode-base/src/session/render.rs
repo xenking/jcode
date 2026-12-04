@@ -165,7 +165,7 @@ fn is_auto_poke_user_message(msg: &super::StoredMessage) -> bool {
                 ContentBlock::Text { text, .. } => Some(text.as_str()),
                 _ => None,
             })
-            .is_some_and(crate::todo::is_auto_poke_message)
+            .is_some_and(jcode_todo_policy::is_auto_poke_message)
 }
 
 /// Short user-facing stand-in for a synthetic gate continuation, when one
@@ -180,7 +180,7 @@ fn auto_poke_user_message_display_summary(msg: &super::StoredMessage) -> Option<
             ContentBlock::Text { text, .. } => Some(text.as_str()),
             _ => None,
         })
-        .and_then(crate::todo::auto_poke_display_summary)
+        .and_then(jcode_todo_policy::auto_poke_display_summary)
 }
 
 fn stored_message_renders_visible_message(msg: &super::StoredMessage) -> bool {

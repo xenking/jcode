@@ -159,6 +159,10 @@ pub struct CompactionEvent {
     pub active_messages: Option<usize>,
 }
 
+/// Trigger label for compaction started while the session was idle but still
+/// waiting (swarm members, `bg` wait, `await_members` dependency).
+pub const IDLE_PRECOMPACTION_TRIGGER: &str = "idle_precompact";
+
 /// What happened when ensure_context_fits was called
 #[derive(Debug, Clone, PartialEq)]
 pub enum CompactionAction {

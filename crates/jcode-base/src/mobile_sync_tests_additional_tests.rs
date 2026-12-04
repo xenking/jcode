@@ -13,7 +13,7 @@ async fn benchmark_unchanged_reconciliation() {
         ),
         ("JCODE_API_BASE", std::ffi::OsStr::new("http://127.0.0.1:1")),
     ]);
-    DIRTY_SESSIONS.lock().unwrap().clear();
+    drop(take_dirty());
     let dir = home.path().join("sessions");
     std::fs::create_dir_all(&dir).unwrap();
     let mut state = MobileSyncState {
@@ -106,7 +106,7 @@ async fn unchanged_pass_and_identical_commit_do_not_rewrite_state() {
         ("JCODE_API_KEY", std::ffi::OsStr::new("no-network")),
         ("JCODE_API_BASE", std::ffi::OsStr::new("http://127.0.0.1:1")),
     ]);
-    DIRTY_SESSIONS.lock().unwrap().clear();
+    drop(take_dirty());
     let path = home.path().join("sessions/unchanged.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, b"not a transcript").unwrap();
@@ -167,7 +167,7 @@ async fn disable_reenable_during_upload_fences_remaining_chunks_and_progress() {
         ("JCODE_API_KEY", std::ffi::OsStr::new("test-key")),
         ("JCODE_API_BASE", std::ffi::OsStr::new(&base)),
     ]);
-    DIRTY_SESSIONS.lock().unwrap().clear();
+    drop(take_dirty());
     save_state(&MobileSyncState {
         enabled: true,
         ..Default::default()
@@ -236,7 +236,7 @@ async fn disable_reenable_during_upload_fences_remaining_chunks_and_progress() {
     server.await.unwrap();
     assert!(load_state().enabled);
     assert!(load_state().sessions.is_empty());
-    DIRTY_SESSIONS.lock().unwrap().clear();
+    drop(take_dirty());
 }
 
 #[test]
@@ -244,16 +244,15 @@ fn disabled_dirty_hints_are_bounded_without_reading_sync_state() {
     let _lock = storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
     let _env = TestEnv::set(&[("JCODE_HOME", home.path().as_os_str())]);
-    DIRTY_SESSIONS.lock().unwrap().clear();
+    drop(take_dirty());
     for index in 0..MAX_DIRTY_SESSIONS * 2 {
         notify_session_persisted(&format!("disabled-{index}"));
     }
     notify_session_persisted("../invalid");
-    let mut dirty = DIRTY_SESSIONS.lock().unwrap();
+    let dirty = take_dirty();
     assert_eq!(dirty.len(), MAX_DIRTY_SESSIONS);
     assert!(dirty.contains(&format!("disabled-{}", MAX_DIRTY_SESSIONS * 2 - 1)));
     assert!(!home.path().join("mobile_sync.json").exists());
-    dirty.clear();
 }
 
 #[test]
