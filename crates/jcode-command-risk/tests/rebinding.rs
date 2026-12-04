@@ -146,7 +146,10 @@ fn variable_writing_builtins_cannot_reuse_an_old_value() {
     );
     fixture.check(
         true,
-        &["V=$(mktemp -d) || exit 1; printf -- '%s %%n\\n' -v; rm -rf \"$V/.ssh\""],
+        &[
+            "V=$(mktemp -d) || exit 1; printf -- '%s %%n\\n' -v; rm -rf \"$V/.ssh\"",
+            "V=$(mktemp -d) || exit 1; printf '{}\\n' > \"$V/data.json\"",
+        ],
     );
 }
 

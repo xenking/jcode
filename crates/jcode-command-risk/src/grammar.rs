@@ -438,7 +438,10 @@ fn printf(args: &[Token]) -> bool {
     };
     // Only a fixed format, never a computed option or a conversion like `%n`
     // that can write to the current shell.
-    if format.starts_with(['-', '~']) || format.contains(['$', '`', '*', '?', '[', '{']) {
+    if format.starts_with(['-', '~'])
+        || format.contains(['$', '`', '*', '?', '['])
+        || (format.contains('{') && (format.contains(',') || format.contains("..")))
+    {
         return false;
     }
     let mut rest = format;
