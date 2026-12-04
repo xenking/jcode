@@ -3,7 +3,6 @@
 
 import argparse
 import base64
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -120,7 +119,7 @@ class Session:
                 return
             yield event
 
-    def tool(self, action, *, timeout=35, **arguments):
+    def tool(self, action, *, timeout=35, on_ask=None, **arguments):
         self.sequence += 2
         request_id = self.sequence
         call_id = f"call_fixture_{self.session_id[-8:]}_{request_id}"
@@ -130,7 +129,8 @@ class Session:
         for event in self.events(request_id, timeout):
             kind = event["type"]
             if kind == "ask_user_request":
-                raise RuntimeError("daemon asked for consent instead of deferring to the local Desktop")
+                require(on_ask is not None, f"unexpected consent for {action}")
+                on_ask(event)
             elif kind == "tool_done" and event["id"] == call_id:
                 require(result is None and event["name"] == TOOL, f"unexpected {action} tool result")
                 require(not event.get("error"), f"{action} failed: {event.get('output')}")
@@ -147,7 +147,7 @@ class Session:
         require(not images, f"unexpected image from {action}")
         receipt = json.loads(output)
         if self.executor_pid is not None and receipt.get("reason") not in {
-            "consent_denied", "consent_required", "desktop_unavailable",
+            "consent_denied", "consent_deferred", "desktop_unavailable",
         }:
             self.check_executor(receipt, action)
         return receipt
@@ -337,38 +337,36 @@ def desktop_target(control, session_id, pid):
     return targets[0] if targets else None
 
 
-def decide(active, fixture, binary, desktop, route, button, action, *, automate=False, **arguments):
+def decide(active, fixture, desktop, route, button, action, *, automate=False, **arguments):
     endpoint, target = route
     focus = {"action": "focus", "target": target, "allow_user_window": True}
     reply = desktop_request(endpoint, **focus)
     require(reply.get("status") == "ok", f"could not focus test window: {reply}")
     before = state(fixture)[:2]
-    with ThreadPoolExecutor(max_workers=1) as worker:
-        result = worker.submit(active.receipt, action, timeout=25 if automate else 170, **arguments)
-        try:
-            def inspect():
-                if result.done():
-                    raise RuntimeError(f"request completed before Desktop consent: {result.result()}")
-                reply = subprocess.run([binary, "sheet", str(desktop.pid), active.session_id],
-                                       capture_output=True, text=True, timeout=3)
-                if reply.returncode == BLOCKED:
-                    raise RuntimeError("fixture cannot inspect the consent sheet without Accessibility")
-                return reply.stdout.strip() if reply.returncode == 0 else None
+    asked = False
 
-            visible = until(inspect, "native Computer use sheet", desktop)
-            require(state(fixture)[:2] == before, "fixture changed before consent")
-            print(visible, flush=True)
-            if automate:
-                choice = subprocess.check_output([binary, "sheet", str(desktop.pid), active.session_id,
-                                                  button, desktop.args[0]], text=True, timeout=5)
-                print(choice.splitlines()[-1], flush=True)
-            else:
-                print(f"PENDING session {active.session_id}, Desktop PID {desktop.pid}; fixture unchanged. "
-                      f"Choose '{button}' only on the 'Computer use' sheet with that session ID.", flush=True)
-            return result.result()
-        except BaseException:
-            active.sock.shutdown(socket.SHUT_RDWR)
-            raise
+    def on_ask(event):
+        nonlocal asked
+        asked = True
+        require(event["kind"] == "computer_use", f"expected Computer use consent, got {event}")
+        request = event["request_id"]
+
+        def shown():
+            reply = desktop_request(endpoint, action="state", target=target)
+            card = reply.get("result", {}).get("panel", {}).get("ask") or {}
+            return card.get("request_id") == request
+
+        until(shown, "in-session Computer use approval", desktop)
+        require(state(fixture)[:2] == before, "fixture changed before consent")
+        if automate:
+            active.send(type="ask_user_response", id=1000 + active.sequence, request_id=request,
+                        response={"answers": [{"selected": [button]}], "revision": event["revision"]})
+        else:
+            print(f"PENDING {event['questions'][0]['question']} Choose '{button}' in the isolated Desktop (PID {desktop.pid}).", flush=True)
+
+    receipt = active.receipt(action, timeout=25 if automate else 170, on_ask=on_ask, **arguments)
+    require(asked, f"request finished before showing its consent card: {receipt}")
+    return receipt
 
 
 def run(args, root, log):
@@ -416,7 +414,7 @@ def run(args, root, log):
                 swift = Path(__file__).resolve().parent / "fixtures/macos-computer-acceptance.swift"
                 subprocess.run(["/usr/bin/swiftc", swift, "-o", binary], check=True, timeout=90)
                 if subprocess.run([binary, "--check-aqua"], timeout=5).returncode == BLOCKED:
-                    print("BLOCKED: unlock the macOS Aqua session before showing the consent sheets.", flush=True)
+                    print("BLOCKED: unlock the macOS Aqua session before showing the consent cards.", flush=True)
                     return BLOCKED
                 allowed = stack.enter_context(session(socket_path, provider, root, daemon))
                 fresh = stack.enter_context(session(socket_path, provider, root, daemon)) if args.fixture_clicks else None
@@ -442,21 +440,21 @@ def run(args, root, log):
                 scope = {"app": f"pid:{fixture.pid}", "window_id": window}
 
                 if args.fixture_clicks:
-                    closed = decide(denied, fixture, binary, desktop, denied_route, "Not now",
+                    closed = decide(denied, fixture, desktop, denied_route, "Not now",
                                     "observe", automate=True, view="ax", **scope)
-                    require(closed.get("reason") == "consent_required" and "executor_pid" not in closed,
-                            f"dismissing the AppKit sheet was not fail-closed: {closed}")
-                    print("PASS Not now (AppKit cancel): no execution and no cached approval.", flush=True)
-                receipt = decide(denied, fixture, binary, desktop, denied_route,
+                    require(closed.get("reason") == "consent_deferred" and "executor_pid" not in closed,
+                            f"dismissing the consent card was not fail-closed: {closed}")
+                    print("PASS Not now: no execution and no cached approval.", flush=True)
+                receipt = decide(denied, fixture, desktop, denied_route,
                                  "Deny", "act", automate=args.fixture_clicks, verb="set_value",
                                  snapshot_id="none", element_ref="none", value="DO NOT WRITE")
                 require(receipt.get("reason") == "consent_denied" and "executor_pid" not in receipt,
                         f"Desktop denied but executed the operation: {receipt}")
                 require(denied.receipt("observe", view="ax", **scope).get("reason") == "consent_denied",
                         "the second session did not remember its denial")
-                direct = desktop_request(denied_endpoint, action="computer_use", target=denied_target,
+                direct = desktop_request(denied_endpoint, action="computer_use_with_consent", target=denied_target,
                                          input={"action": "observe", "view": "ax", **scope})
-                require(direct.get("code") == "consent_denied", f"direct socket bypassed the denial: {direct}")
+                require(direct.get("code") == "desktop_unavailable", f"non-daemon client was accepted: {direct}")
                 require(state(fixture)[:2] == [ORIGINAL, DECOY], "denial changed the fixture")
                 print("PASS denied before dispatch, no second prompt, direct UDS denied.", flush=True)
 
@@ -467,7 +465,7 @@ def run(args, root, log):
                 allowed_route = until(lambda: desktop_target(control, allowed.session_id, desktop.pid),
                                       "second session attached to the same Desktop", desktop)
                 require(allowed_route[1] != denied_target, "both session targets were identical")
-                snapshot = decide(allowed, fixture, binary, desktop, allowed_route,
+                snapshot = decide(allowed, fixture, desktop, allowed_route,
                                   "Allow for this session", "observe", automate=args.fixture_clicks,
                                   view="ax", **scope)
                 allowed.check_executor(snapshot, "approved observe")
@@ -481,11 +479,11 @@ def run(args, root, log):
                     fresh_route = until(lambda: desktop_target(control, fresh.session_id, desktop.pid),
                                         "fresh session on the previously approved Desktop", desktop)
                     crosswired = {**fresh_route[1], "session_id": allowed.session_id}
-                    wrong_target = desktop_request(fresh_route[0], action="computer_use", target=crosswired,
+                    wrong_target = desktop_request(fresh_route[0], action="computer_use_with_consent", target=crosswired,
                                                    input={"action": "observe", "view": "ax", **scope})
-                    require(wrong_target.get("code") == "session_not_found",
+                    require(wrong_target.get("code") == "desktop_unavailable",
                             f"old approval accepted on a mismatched window: {wrong_target}")
-                    closed = decide(fresh, fixture, binary, desktop, fresh_route, "Deny", "observe",
+                    closed = decide(fresh, fixture, desktop, fresh_route, "Deny", "observe",
                                     automate=True, view="ax", **scope)
                     require(closed.get("reason") == "consent_denied" and "executor_pid" not in closed,
                             f"a new session inherited prior Allow: {closed}")
@@ -504,7 +502,7 @@ def main():
     parser.add_argument("--bridge", help="pinned jcode-harness-api-bridge executable")
     parser.add_argument("--no-desktop", action="store_true", help="only assert the missing broker fails closed")
     parser.add_argument("--fixture-clicks", action="store_true",
-                        help="invoke native choices only in the isolated Desktop process spawned by this test")
+                        help="answer consent cards from the test client on the isolated daemon")
     args = parser.parse_args()
     if not args.no_desktop and not (args.desktop and args.bridge):
         parser.error("--desktop and --bridge are required for the interactive test")
