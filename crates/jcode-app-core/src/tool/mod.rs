@@ -97,7 +97,7 @@ pub mod env;
 #[path = "mcp/mcp.rs"]
 pub mod mcp;
 #[path = "ui/mcp_approval.rs"]
-mod mcp_approval;
+pub(crate) mod mcp_approval;
 #[path = "assist/memory.rs"]
 mod memory;
 #[path = "assist/name_suggestions.rs"]
@@ -604,9 +604,20 @@ impl Registry {
     /// the foreground: a person's decision is not work to move to the
     /// background after a few seconds.
     pub(crate) async fn awaits_human(&self, name: &str, input: &Value, session_id: &str) -> bool {
+        self.approval_request(name, input, session_id)
+            .await
+            .is_some()
+    }
+
+    async fn approval_request(
+        &self,
+        name: &str,
+        input: &Value,
+        session_id: &str,
+    ) -> Option<jcode_tool_core::McpApprovalRequest> {
         let resolved = Self::resolve_tool_name_for_session(session_id, name);
         if sdk::custom(session_id, resolved) {
-            return false;
+            return None;
         }
         let tool = self.tools.read().await.get(resolved).cloned();
         match tool {
@@ -615,10 +626,51 @@ impl Registry {
                     .check_registered_input(tool.as_ref(), resolved, input)
                     .is_ok() =>
             {
-                tool.mcp_approval(input).await.is_some()
+                tool.mcp_approval(input).await
             }
-            _ => false,
+            _ => None,
         }
+    }
+
+    pub(crate) async fn prepare_mcp_approval(
+        &self,
+        name: &str,
+        input: &Value,
+        ctx: ToolContext,
+    ) -> Option<mcp_approval::PreparedApproval> {
+        // Hooks can depend on previous tools and rewrite the actual arguments.
+        if crate::hooks::hook_configured("pre_tool")
+            || crate::config::config().hooks.pre_tool_transform.is_some()
+        {
+            return None;
+        }
+        let resolved = Self::resolve_tool_name_for_session(&ctx.session_id, name);
+        if let Some(policy) = session_tool_policy(&ctx.session_id)
+            && (policy
+                .allowed_tools
+                .as_ref()
+                .is_some_and(|tools| !self.tool_is_allowed(tools, resolved))
+                || self.tool_is_disabled(&policy.disabled_tools, resolved))
+        {
+            return None;
+        }
+        if resolved == "mcp" && ensure_mcp_action_allowed(&ctx.session_id, "mcp_call").is_err() {
+            return None;
+        }
+        let request = self.approval_request(name, input, &ctx.session_id).await?;
+        let alias = self
+            .mcp_alias(&request.server, &request.tool)
+            .unwrap_or_else(|| resolved.to_owned());
+        if !self.mcp_dispatch_is_allowed(
+            &ctx.session_id,
+            &request.server,
+            &request.tool,
+            &alias,
+            "mcp_call",
+        ) {
+            return None;
+        }
+        Some(mcp_approval::PreparedApproval::new(ctx, input.clone(), request).await)
     }
 
     /// Whether a `codemode` or `batch` call may ask the user from inside,
@@ -1006,28 +1058,34 @@ impl Registry {
             );
         }
 
-        // Human approval for tools whose server opted in. After every hook so
-        // the user sees the final arguments, and before dispatch so a refusal
-        // never half-runs. Nested `batch`/`codemode` calls land here too.
-        if !is_custom
-            && let Some(request) = tool.mcp_approval(&input).await
-            && let Err(error) = mcp_approval::require(&ctx, &request).await
-        {
-            let mut fields =
-                Self::tool_lifecycle_fields("blocked", name, resolved_name, &input, &ctx);
-            fields.push(("block_reason".to_string(), format!("{error:#}")));
-            crate::logging::event_warn("TOOL_LIFECYCLE", fields);
-            // A refusal at the human gate is the outcome of this call, so a
-            // codemode run lists it (as failed) next to the calls that ran.
-            if let Some((ledger, seq)) = codemode {
-                let refused: Result<ToolOutput> = Err(error);
-                let now = std::time::Instant::now();
-                ledger.dispatched(seq, resolved_name, &input, &ctx.session_id, now, !is_custom);
-                ledger.finished(seq, 0, &input, &refused);
-                return refused;
+        let prepared = mcp_approval::PREPARED
+            .try_with(|slot| slot.borrow_mut().take())
+            .ok()
+            .flatten();
+        let approval = if is_custom {
+            Ok(None)
+        } else {
+            mcp_approval::authorize(&ctx, &input, tool.mcp_approval(&input).await, prepared).await
+        };
+        let mut approval_note = match approval {
+            Ok(note) => note,
+            Err(error) => {
+                let mut fields =
+                    Self::tool_lifecycle_fields("blocked", name, resolved_name, &input, &ctx);
+                fields.push(("block_reason".to_string(), format!("{error:#}")));
+                crate::logging::event_warn("TOOL_LIFECYCLE", fields);
+                // A refusal at the human gate is the outcome of this call, so a
+                // codemode run lists it (as failed) next to the calls that ran.
+                if let Some((ledger, seq)) = codemode {
+                    let refused: Result<ToolOutput> = Err(error);
+                    let now = std::time::Instant::now();
+                    ledger.dispatched(seq, resolved_name, &input, &ctx.session_id, now, !is_custom);
+                    ledger.finished(seq, 0, &input, &refused);
+                    return refused;
+                }
+                return Err(error);
             }
-            return Err(error);
-        }
+        };
 
         let started_at = std::time::Instant::now();
         if let Some((ledger, seq)) = codemode {
@@ -1044,6 +1102,18 @@ impl Registry {
         // Only the workspace side effect moves to the execution environment.
         let result = if !is_custom && remote_exec::routes(resolved_name, &ctx.session_id) {
             remote_exec::execute(resolved_name, input.clone(), &ctx).await
+        } else if resolved_name == "macos_computer_use" && !is_custom {
+            let (result, note) = interactive::COMPUTER_REASONING
+                .scope(std::cell::Cell::new(None), async {
+                    let result = tool.execute(input.clone(), ctx.clone()).await;
+                    (
+                        result,
+                        interactive::COMPUTER_REASONING.with(std::cell::Cell::take),
+                    )
+                })
+                .await;
+            approval_note = note;
+            result
         } else {
             tool.execute(input.clone(), ctx.clone()).await
         };
@@ -1063,13 +1133,16 @@ impl Registry {
                 fields.push(("elapsed_ms".to_string(), latency_ms.to_string()));
                 fields.push(("error".to_string(), crate::util::format_error_chain(&error)));
                 crate::logging::event_warn("TOOL_LIFECYCLE", fields);
-                if gate_context.is_empty() {
+                if gate_context.is_empty() && approval_note.is_none() {
                     return Err(error);
                 }
-                return Err(anyhow::anyhow!(
-                    "{error:#}\n\n[pre_tool context]\n{}",
-                    gate_context.join("\n")
-                ));
+                let mut message = format!("{error:#}");
+                if !gate_context.is_empty() {
+                    message.push_str("\n\n[pre_tool context]\n");
+                    message.push_str(&gate_context.join("\n"));
+                }
+                interactive::append_approval_note(&mut message, approval_note.as_deref());
+                return Err(anyhow::anyhow!(message));
             }
         };
 
@@ -1093,6 +1166,7 @@ impl Registry {
             | take_repeated_withheld_call(&ctx.session_id, call_key, invocation);
         let already_marked = output.output.starts_with(OUTPUT_WITHHELD_MARKER);
         output = self.guard_context_overflow(name, output, accepted).await;
+        interactive::append_approval_note(&mut output.output, approval_note.as_deref());
         if !already_marked && output.output.starts_with(OUTPUT_WITHHELD_MARKER) {
             remember_withheld_call(&ctx.session_id, call_key, invocation);
         }

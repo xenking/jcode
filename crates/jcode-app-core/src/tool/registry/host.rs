@@ -8,6 +8,7 @@
 //! `ToolHost` < composing tools (`batch`, `codemode`, `mcp`) < `Registry`.
 
 use super::codemode_ledger::CallLedger;
+use super::mcp_approval::PreparedApproval;
 use super::{Registry, Tool, ToolContext, ToolOutput};
 use anyhow::Result;
 use async_trait::async_trait;
@@ -20,6 +21,13 @@ use tokio::sync::RwLock;
 #[async_trait]
 pub(super) trait ToolHost: Send + Sync {
     async fn execute(&self, name: &str, input: Value, ctx: ToolContext) -> Result<ToolOutput>;
+
+    async fn prepare_mcp_approval(
+        &self,
+        name: &str,
+        input: &Value,
+        ctx: ToolContext,
+    ) -> Option<PreparedApproval>;
 
     async fn execute_batch_subcall(
         &self,
@@ -112,6 +120,15 @@ impl ToolHost for Registry {
         group: &RwLock<()>,
     ) -> Result<ToolOutput> {
         Registry::execute_batch_subcall(self, name, input, ctx, group).await
+    }
+
+    async fn prepare_mcp_approval(
+        &self,
+        name: &str,
+        input: &Value,
+        ctx: ToolContext,
+    ) -> Option<PreparedApproval> {
+        Registry::prepare_mcp_approval(self, name, input, ctx).await
     }
 
     async fn execute_codemode_subcall(

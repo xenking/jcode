@@ -1399,6 +1399,15 @@ impl Agent {
             let mut tool_results_dirty = false;
             let mut ambient_cycle_ended = false;
             let mut parallel_reads = super::parallel_reads::ParallelReads::default();
+            let mut approvals = self
+                .prepare_round_approvals(
+                    &tool_calls,
+                    &sdk_tool_results,
+                    assistant_message_id
+                        .as_deref()
+                        .unwrap_or_else(|| self.session.id()),
+                )
+                .await;
             for (tool_index, tc) in tool_calls.iter().cloned().enumerate() {
                 if matches!(
                     _turn_cancel_guard.stop_intent(),
@@ -1563,13 +1572,17 @@ impl Agent {
                     )
                     .await
                 } else {
-                    super::tool_handoff::execute_with_background(
-                        self.registry.clone(),
-                        tc.name.clone(),
-                        tc.input.clone(),
-                        ctx,
-                    )
-                    .await
+                    crate::tool::mcp_approval::PREPARED
+                        .scope(
+                            std::cell::RefCell::new(approvals.remove(&tc.id)),
+                            super::tool_handoff::execute_with_background(
+                                self.registry.clone(),
+                                tc.name.clone(),
+                                tc.input.clone(),
+                                ctx,
+                            ),
+                        )
+                        .await
                 };
                 crate::telemetry::record_tool_call();
                 self.unlock_tools_if_needed(&tc.name);

@@ -11,6 +11,7 @@
 
 | Key on the approval card | Action |
 | --- | --- |
+| `Ctrl+Shift+K` | Focus the pending approval card |
 | `↑` / `↓` | Move between approval rows |
 | `1` | Deny, or Not now |
 | `2` | Allow once |
@@ -18,6 +19,8 @@
 | `4` | Always allow this tool |
 | `5` | Always allow this server |
 | `Shift+1` / `Shift+2` | Deny all / Allow all |
+| `Shift+3` / `Shift+4` / `Shift+5` | Apply an offered shared grant |
+| `Esc` | Return to the composer |
 | `Space` | Expand or collapse the selected row |
 
 An unavailable option has no key action. The note and composer handle their own keystrokes, including numbers and Enter. Sending a normal message while approval is pending submits or queues an ordinary message. It does not answer or dismiss the approval.

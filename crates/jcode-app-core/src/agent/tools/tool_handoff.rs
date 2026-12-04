@@ -117,10 +117,23 @@ pub(crate) async fn execute_with_background_budget(
     let bash_handoff = BashHandoff::for_tool(&name);
     let bash_handoff_for_tool = bash_handoff.clone();
     let shutdown = ctx.graceful_shutdown_signal.clone();
-    let handoff = foreground_limit(&registry, &name, &input, &session_id, budget).await;
+    let prepared = crate::tool::mcp_approval::PREPARED
+        .try_with(|slot| slot.borrow_mut().take())
+        .ok()
+        .flatten();
+    let handoff = if prepared.is_some() {
+        None
+    } else {
+        foreground_limit(&registry, &name, &input, &session_id, budget).await
+    };
     let display_name = handoff_display_name(&input);
     let work = crate::runtime_activity::spawn_session(&session_id, async move {
-        run_tool(registry, tool_name, input, ctx, bash_handoff_for_tool).await
+        crate::tool::mcp_approval::PREPARED
+            .scope(
+                std::cell::RefCell::new(prepared),
+                run_tool(registry, tool_name, input, ctx, bash_handoff_for_tool),
+            )
+            .await
     })
     .ok_or_else(|| anyhow::anyhow!("Session transfer in progress; tool not accepted"))?;
     wait_for_started_tool(

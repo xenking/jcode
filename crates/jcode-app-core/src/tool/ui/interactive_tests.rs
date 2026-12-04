@@ -112,6 +112,36 @@ async fn a_typed_message_answers_the_oldest_question_once() {
 }
 
 #[tokio::test]
+async fn normal_composer_messages_do_not_answer_any_approval_kind() {
+    let session = "approval-with-normal-message";
+    let (attachment, mut rx) = client(session, true);
+    for (index, kind) in [
+        AskKind::McpApproval,
+        AskKind::WorkerMcpApproval,
+        AskKind::ComputerUse,
+        AskKind::ColdWake,
+        AskKind::PremiumSpawn,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let call = format!("approval-chat-{index}");
+        let waiter = spawn_ask(AskRequest {
+            kind,
+            ..request(session, &call)
+        });
+        let pending = next(&mut rx).await;
+        assert!(!answer_with_text(session, "Allow once", vec![]));
+        assert_eq!(attachment.pending_ask_ids(), [pending.request_id.clone()]);
+        pending.response_tx.send(pick("B")).unwrap();
+        assert_eq!(
+            waiter.await.unwrap().unwrap().answers.unwrap()[0].selected,
+            ["B"]
+        );
+    }
+}
+
+#[tokio::test]
 async fn every_attached_client_sees_the_ask_and_the_first_answer_wins() {
     let (_first, mut first_rx) = client("fanout-session", false);
     let (_second, mut second_rx) = client("fanout-session", false);

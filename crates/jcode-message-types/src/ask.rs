@@ -53,13 +53,9 @@ impl AskKind {
         self == Self::PremiumSpawn
     }
 
-    /// A message typed in the session may answer it. A worker's approval is
-    /// shown on its root's client and no message typed there is its answer.
+    /// Chat sends never decide a human approval.
     pub fn accepts_typed_text(self) -> bool {
-        !matches!(
-            self,
-            Self::PremiumSpawn | Self::WorkerMcpApproval | Self::ComputerUse
-        )
+        self.is_question()
     }
 }
 
@@ -178,7 +174,17 @@ pub struct AskResponse {
     pub revision: Option<u64>,
 }
 
+pub const APPROVAL_NOTE_FIELD: &str = "approval_note";
+
 impl AskResponse {
+    pub fn approval_note(&self) -> Option<&str> {
+        self.fields
+            .as_ref()?
+            .get(APPROVAL_NOTE_FIELD)?
+            .as_str()
+            .filter(|note| !note.is_empty())
+    }
+
     pub fn declined() -> Self {
         Self::default()
     }

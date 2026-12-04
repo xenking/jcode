@@ -40,6 +40,46 @@ impl Drop for ForegroundToolAbortGuard {
 }
 
 impl Agent {
+    pub(in crate::agent) async fn prepare_round_approvals(
+        &self,
+        calls: &[ToolCall],
+        results: &HashMap<String, (String, bool)>,
+        message_id: &str,
+    ) -> HashMap<String, crate::tool::mcp_approval::PreparedApproval> {
+        if calls.len() < 2 {
+            return HashMap::new();
+        }
+        let mut pending = HashMap::new();
+        for call in calls {
+            if self.has_urgent_interrupt() {
+                break;
+            }
+            if results.contains_key(&call.id)
+                || call.validation_error().is_some()
+                || self.validate_tool_allowed(&call.name).is_err()
+            {
+                continue;
+            }
+            let ctx = ToolContext {
+                session_id: self.session.id().to_owned(),
+                message_id: message_id.to_owned(),
+                tool_call_id: call.id.clone(),
+                working_dir: self.working_dir().map(PathBuf::from),
+                stdin_request_tx: self.stdin_request_tx.clone(),
+                graceful_shutdown_signal: Some(self.graceful_shutdown.clone()),
+                execution_mode: ToolExecutionMode::AgentTurn,
+            };
+            if let Some(approval) = self
+                .registry
+                .prepare_mcp_approval(&call.name, &call.input, ctx)
+                .await
+            {
+                pending.insert(call.id.clone(), approval);
+            }
+        }
+        pending
+    }
+
     pub(super) async fn run_streamed_tool_round(
         &mut self,
         round: StreamedToolRound<'_>,
@@ -62,6 +102,15 @@ impl Agent {
         let mut executed_valid_call = false;
         let mut tool_results_dirty = false;
         let mut parallel_reads = super::parallel_reads::ParallelReads::default();
+        let mut approvals = self
+            .prepare_round_approvals(
+                tool_calls,
+                sdk_tool_results,
+                assistant_message_id
+                    .as_deref()
+                    .unwrap_or_else(|| self.session.id()),
+            )
+            .await;
         for tool_index in 0..tool_count {
             // === INJECTION POINT C (before): Check for urgent abort before each tool (except first) ===
             if tool_index > 0 && self.has_urgent_interrupt() {
@@ -212,6 +261,7 @@ impl Agent {
 
             // Spawn independently so automatic and Alt+B handoffs keep it running.
             let registry_clone = self.registry.clone();
+            let prepared = approvals.remove(&tc.id);
             let tool_name_for_spawn = tc.name.clone();
             let tool_input_for_spawn = tc.input.clone();
             let bash_handoff = crate::tool::BashHandoff::for_tool(&tc.name);
@@ -226,12 +276,15 @@ impl Agent {
                 } else {
                     (
                         crate::runtime_activity::spawn_session(self.session.id(), async move {
-                            let execution = tool_handoff::run_tool(
-                                registry_clone,
-                                tool_name_for_spawn,
-                                tool_input_for_spawn,
-                                ctx,
-                                bash_handoff_for_tool,
+                            let execution = crate::tool::mcp_approval::PREPARED.scope(
+                                std::cell::RefCell::new(prepared),
+                                tool_handoff::run_tool(
+                                    registry_clone,
+                                    tool_name_for_spawn,
+                                    tool_input_for_spawn,
+                                    ctx,
+                                    bash_handoff_for_tool,
+                                ),
                             );
                             if sole_rollout_wait {
                                 crate::tool::rollout_wait::SOLE_CALL

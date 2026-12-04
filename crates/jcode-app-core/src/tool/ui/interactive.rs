@@ -21,7 +21,8 @@
 
 use super::StdinInputRequest;
 use crate::protocol::{
-    AskAnswerRejection, AskClosure, AskKind, AskQuestion, AskResponse, ServerEvent,
+    ApprovalChoice, AskAnswer, AskAnswerRejection, AskClosure, AskKind, AskQuestion, AskResponse,
+    ServerEvent,
 };
 use jcode_applet_types::View;
 use jcode_applet_types::form::{self, Field, FieldError};
@@ -135,6 +136,7 @@ struct Pending {
     shown_on: Vec<u64>,
     answer: oneshot::Sender<Result<AnsweredAsk, AskFailure>>,
     context_reply: Option<oneshot::Sender<Result<AnsweredAsk, AskFailure>>>,
+    mcp_scope: Option<super::mcp_approval::Scope>,
     closed: CancellationToken,
 }
 
@@ -494,9 +496,80 @@ fn finish_answer(
         ),
         Answerer::Text => ("a message typed in the chat".to_owned(), None),
     };
-    announce_closed(state, &pending, &AskClosure::Answered { by }, except);
+    let closure = AskClosure::Answered { by };
+    let mut response = response;
+    if let Some(scope) = &pending.mcp_scope
+        && let Ok(answer) = &response
+    {
+        let choice = super::mcp_approval::decision(answer);
+        if matches!(
+            choice,
+            ApprovalChoice::AllowForSession
+                | ApprovalChoice::AlwaysAllowTool
+                | ApprovalChoice::AlwaysAllowServer
+        ) {
+            match scope.save(&pending.requester, choice) {
+                Ok(()) => {
+                    let ids = by_generation(state, |other| {
+                        other.mcp_scope.as_ref().is_some_and(|candidate| {
+                            candidate.project_dir == scope.project_dir
+                                && candidate.server == scope.server
+                                && (choice == ApprovalChoice::AlwaysAllowServer
+                                    || candidate.tool == scope.tool)
+                                && (choice != ApprovalChoice::AllowForSession
+                                    || other.requester == pending.requester)
+                        })
+                    });
+                    for id in ids {
+                        let other = state
+                            .pending
+                            .remove(&id)
+                            .expect("matching pending approval");
+                        let resolved = covered_reply(other.revision, answer.approval_note());
+                        close_answer(state, other, Ok(resolved), &closure, None);
+                    }
+                }
+                Err(error) => {
+                    let mut message = format!(
+                        "MCP tool '{}' on server '{}' was not run: the grant could not be saved ({error:#}). Answer \"Allow once\" to run it once.",
+                        scope.tool, scope.server
+                    );
+                    append_approval_note(&mut message, answer.approval_note());
+                    response = Err(AskFailure::ApprovalNotSaved(message));
+                }
+            }
+        }
+    }
+    close_answer(state, pending, response, &closure, except);
+}
+
+fn close_answer(
+    state: &State,
+    pending: Pending,
+    response: Result<AskResponse, AskFailure>,
+    closure: &AskClosure,
+    except: Option<u64>,
+) {
+    announce_closed(state, &pending, closure, except);
     pending.closed.cancel();
     pending.complete(response);
+}
+
+fn covered_reply(revision: u64, note: Option<&str>) -> AskResponse {
+    AskResponse {
+        revision: Some(revision),
+        answers: Some(vec![AskAnswer {
+            selected: vec![ApprovalChoice::AllowOnce.label().into()],
+            ..AskAnswer::default()
+        }]),
+        fields: note.map(|note| {
+            [(
+                "approval_note".into(),
+                serde_json::Value::String(note.into()),
+            )]
+            .into()
+        }),
+    }
 }
 
 /// Removes the entry when the waiting call is dropped (cancelled turn, reload).
@@ -556,6 +629,7 @@ pub(crate) enum AskFailure {
     WithdrawnWithReason(String),
     /// A client replied with something that is not an `AskResponse`.
     Invalid(String),
+    ApprovalNotSaved(String),
 }
 
 impl std::fmt::Display for AskFailure {
@@ -565,6 +639,7 @@ impl std::fmt::Display for AskFailure {
             Self::Withdrawn => f.write_str("ask was withdrawn before it was answered"),
             Self::WithdrawnWithReason(reason) => write!(f, "ask was withdrawn: {reason}"),
             Self::Invalid(error) => write!(f, "invalid interactive ask response: {error}"),
+            Self::ApprovalNotSaved(error) => f.write_str(error),
         }
     }
 }
@@ -573,7 +648,43 @@ impl std::error::Error for AskFailure {}
 
 /// Ask a person and wait for their answer.
 pub(crate) async fn ask(request: AskRequest) -> Result<AskResponse, AskFailure> {
-    Ok(ask_with_body(request, None).await?.response)
+    let kind = request.kind;
+    let body = kind.is_human_approval().then(approval_note_body);
+    let response = ask_with_body(request, body).await?.response;
+    if let Some(note) = response.approval_note() {
+        match kind {
+            AskKind::ComputerUse => {
+                let _ = COMPUTER_REASONING.try_with(|slot| slot.set(Some(note.to_owned())));
+            }
+            AskKind::PremiumSpawn => {
+                let _ = SPAWN_REASONING.try_with(|slot| slot.borrow_mut().push(note.to_owned()));
+            }
+            _ => {}
+        }
+    }
+    Ok(response)
+}
+
+tokio::task_local! {
+    pub(super) static COMPUTER_REASONING: std::cell::Cell<Option<String>>;
+    pub(crate) static SPAWN_REASONING: std::cell::RefCell<Vec<String>>;
+}
+
+pub(super) fn approval_note_body() -> Box<View> {
+    static BODY: LazyLock<View> = LazyLock::new(|| {
+        jcode_applet_types::compile_express(
+            r#"root = Form([{"type":"input","bind":"approval_note","field":{"label":"Note to the agent (optional)","max_length":4096}}])"#,
+        )
+        .expect("built-in approval note field")
+    });
+    Box::new(BODY.clone())
+}
+
+pub(crate) fn append_approval_note(output: &mut String, note: Option<&str>) {
+    if let Some(note) = note {
+        output.push_str("\n\n[User reasoning for this approval]\n");
+        output.push_str(note);
+    }
 }
 
 #[derive(Clone)]
@@ -604,35 +715,50 @@ pub(super) async fn ask_with_body(
     request: AskRequest,
     body: Option<Box<View>>,
 ) -> Result<AnsweredAsk, AskFailure> {
+    prepare_ask(request, body, None).await?.await
+}
+
+pub(super) async fn prepare_ask(
+    request: AskRequest,
+    body: Option<Box<View>>,
+    mcp_scope: Option<super::mcp_approval::Scope>,
+) -> Result<impl Future<Output = Result<AnsweredAsk, AskFailure>> + use<>, AskFailure> {
     let (requester, call, attach_wait, parks_turn) = (
         request.requester.clone(),
         request.call.clone(),
         request.attach_wait,
         request.parks_turn,
     );
-    let (entry, answer_rx) = register(request, body, false).await?;
-    wait_for_answer(
-        entry,
-        answer_rx.expect("blocking ask has a receiver"),
-        &requester,
-        &call,
-        attach_wait,
-        parks_turn,
-    )
-    .await
+    let (entry, answer_rx) = register(request, body, false, mcp_scope).await?;
+    Ok(async move {
+        wait_for_answer(
+            entry,
+            answer_rx.expect("blocking ask has a receiver"),
+            &requester,
+            &call,
+            attach_wait,
+            parks_turn,
+        )
+        .await
+    })
 }
 
 pub(super) async fn open(
     request: AskRequest,
     body: Option<Box<View>>,
 ) -> Result<String, AskFailure> {
-    Ok(register(request, body, true).await?.0.request_id.clone())
+    Ok(register(request, body, true, None)
+        .await?
+        .0
+        .request_id
+        .clone())
 }
 
 async fn register(
     request: AskRequest,
     body: Option<Box<View>>,
     deferred: bool,
+    mcp_scope: Option<super::mcp_approval::Scope>,
 ) -> Result<(Entry, Option<AnswerRx>), AskFailure> {
     let AskRequest {
         requester,
@@ -692,13 +818,24 @@ async fn register(
                 shown_on: Vec::new(),
                 answer: answer_tx,
                 context_reply: None,
+                mcp_scope,
                 closed: CancellationToken::new(),
             },
         );
         if let Some(previous) = previous {
             previous.closed.cancel();
         }
-        present(&mut state, &request_id);
+        if state.pending[&request_id]
+            .mcp_scope
+            .as_ref()
+            .is_some_and(|scope| scope.already_granted(&state.pending[&request_id].requester))
+        {
+            if let Some(pending) = state.pending.remove(&request_id) {
+                pending.complete(Ok(covered_reply(0, None)));
+            }
+        } else {
+            present(&mut state, &request_id);
+        }
     }
     let entry = Entry {
         request_id: request_id.clone(),

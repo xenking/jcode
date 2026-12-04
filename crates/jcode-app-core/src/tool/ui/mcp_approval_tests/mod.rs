@@ -447,6 +447,7 @@ async fn the_prompt_carries_the_call_as_data_with_long_text_whole() {
         [
             ApprovalChoice::Deny,
             ApprovalChoice::AllowOnce,
+            ApprovalChoice::AllowForSession,
             ApprovalChoice::AlwaysAllowTool,
             ApprovalChoice::AlwaysAllowServer,
         ]
@@ -525,9 +526,15 @@ async fn server_approval_asks_the_server_per_call_and_no_grant_skips_it() {
         .unwrap();
     assert_eq!(f.writes().len(), 2);
 
-    // With a person attached it asks on every call, and an "always" answer
-    // sent anyway runs once and is not remembered.
-    let ui = attach_ui("rule-attached", ALWAYS_SERVER);
+    // A forged wider answer is denied. An explicit one-time answer still works.
+    let forged = attach_ui("rule-forged", ALWAYS_SERVER);
+    assert!(
+        f.call("rule-forged", "write-item", json!({"to": "#channel"}))
+            .await
+            .is_err()
+    );
+    assert_eq!(forged.prompts.lock().unwrap().len(), 1);
+    let ui = attach_ui("rule-attached", ALLOW);
     f.call("rule-attached", "write-item", json!({"to": "#channel"}))
         .await
         .unwrap();
@@ -816,8 +823,21 @@ fn on_disk_config(f: &Fixture) -> serde_json::Value {
 }
 
 #[test]
-fn the_card_offers_four_one_line_options_and_nothing_else_counts() {
-    let labels = [DENY, ALLOW, ALWAYS_TOOL, ALWAYS_SERVER];
+fn the_card_offers_five_one_line_options_and_nothing_else_counts() {
+    let labels = [
+        DENY,
+        ALLOW,
+        ApprovalChoice::AllowForSession.label(),
+        ALWAYS_TOOL,
+        ALWAYS_SERVER,
+    ];
+    assert_eq!(
+        card_choices(false)
+            .iter()
+            .map(|choice| choice.label())
+            .collect::<Vec<_>>(),
+        labels
+    );
     assert!(labels.iter().all(|label| !label.contains('\n')));
     let answer = |selected: &[&str], other: Option<&str>| AskResponse {
         fields: None,
@@ -828,13 +848,13 @@ fn the_card_offers_four_one_line_options_and_nothing_else_counts() {
             ..AskAnswer::default()
         }]),
     };
-    assert_eq!(decision(answer(&[ALLOW], None)), ApprovalChoice::AllowOnce);
+    assert_eq!(decision(&answer(&[ALLOW], None)), ApprovalChoice::AllowOnce);
     assert_eq!(
-        decision(answer(&[ALWAYS_TOOL], None)),
+        decision(&answer(&[ALWAYS_TOOL], None)),
         ApprovalChoice::AlwaysAllowTool
     );
     assert_eq!(
-        decision(answer(&[ALWAYS_SERVER], None)),
+        decision(&answer(&[ALWAYS_SERVER], None)),
         ApprovalChoice::AlwaysAllowServer
     );
     for refused in [
@@ -848,7 +868,7 @@ fn the_card_offers_four_one_line_options_and_nothing_else_counts() {
             answers: None,
         },
     ] {
-        assert_eq!(decision(refused), ApprovalChoice::Deny);
+        assert_eq!(decision(&refused), ApprovalChoice::Deny);
     }
 }
 

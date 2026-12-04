@@ -179,6 +179,15 @@ impl Tool for BatchTool {
             },
         ));
 
+        let mut approvals = HashMap::new();
+        if subcalls.len() > 1 {
+            for (index, name, input) in &subcalls {
+                let sub_ctx = ctx.for_subcall(format!("batch-{}-{}", index + 1, name));
+                if let Some(approval) = registry.prepare_mcp_approval(name, input, sub_ctx).await {
+                    approvals.insert(*index, approval);
+                }
+            }
+        }
         let group = &tokio::sync::RwLock::new(());
         let mut stream: futures::stream::FuturesUnordered<_> = subcalls
             .iter()
@@ -188,12 +197,16 @@ impl Tool for BatchTool {
                 // default manager.
                 let registry = registry.for_tool_subcall();
                 let i = *i;
+                let prepared = approvals.remove(&i);
                 let tool_name = tool_name.clone();
                 let parameters = parameters.clone();
                 let sub_ctx = ctx.for_subcall(format!("batch-{}-{}", i + 1, tool_name.clone()));
                 async move {
-                    let result = registry
-                        .execute_batch_subcall(&tool_name, parameters, sub_ctx, group)
+                    let result = super::mcp_approval::PREPARED
+                        .scope(
+                            std::cell::RefCell::new(prepared),
+                            registry.execute_batch_subcall(&tool_name, parameters, sub_ctx, group),
+                        )
                         .await;
                     (i, tool_name, result)
                 }
