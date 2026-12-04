@@ -21,7 +21,7 @@ fn description_is_compact_and_preserves_execution_contract() {
         "storedKeys()",
         "console.log",
         "No direct filesystem, network, timers, or modules",
-        "64 MB heap, 300 s, 2000 tool calls",
+        "64 MB heap, 30 min, 2000 tool calls",
     ] {
         assert!(description.contains(clause), "Missing contract: {clause}");
     }

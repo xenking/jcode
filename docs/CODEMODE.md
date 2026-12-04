@@ -10,8 +10,8 @@ Cloudflare's Code Mode: a typed TypeScript API generated from tool schemas.
 
 Native OpenAI Codex routes advertise the same runtime as `exec` and send raw
 JavaScript source, not a JSON wrapper. `text(...)`, `ALL_TOOLS`, and `store/load`
-work there. Jcode executes each call to completion rather than yielding to a
-separate `wait` tool.
+work there. Jcode hands off long calls to `bg` rather than yielding to a separate
+Codex `wait` tool. The script runs once. Use `bg` to collect the result or cancel.
 
 ## When the model is told to use it
 

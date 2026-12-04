@@ -6,6 +6,8 @@ A stored result is immutable UTF-8 bytes, indexed by `result:<sha256>` within a 
 
 A read request is `{handle, select}`. `select` is tagged by `kind`: `bytes {offset,limit}`, `lines {offset,limit}`, `json {pointer,offset?,limit?,fields?}`, or `search {query,offset,limit}`. Offsets start at zero. JSON `pointer` uses RFC 6901. JSON pagination is by array elements and projection is by object fields. Byte pages use base64 so arbitrary UTF-8 boundaries round trip exactly. A page reports its continuation or points to byte reads when an individual logical item cannot fit. One tool, `read_result`, serves the model and scripts.
 
+Byte pages seek directly. Line pages scan buffered bytes and retain at most one page-sized line; oversized lines still have an exact byte fallback. Search streams physical lines and retains at most one physical line plus the page. JSON selectors deserialize the JSON tree and bound only the returned projection.
+
 ## Boundaries
 
 - Save at the registry boundary, after dispatch and policy, before the result can enter model/tool-card history. Direct calls and batch do not receive raw oversized results. Code Mode nested calls still receive the original typed data; use the same store for oversized results and final returns. Keep result metadata small and preserve tool status and receipts. Text-only tools keep their intentional query/window limits.
@@ -31,7 +33,7 @@ There was also a distinct jcode problem. `3df61ee49` delivered typed MCP results
 | Composition | Batch dropped text past `50000 / N` bytes per child. Code Mode kept 64 KiB of logs; final report capped at 60,000 chars or opt-in estimated tokens, writing a raw spill path after rendering. | Batch and Code Mode use the same artifact store. Oversized console capture streams to a spool; returns are stored before report rendering. |
 | Shell | 30,000 bytes in `format_command_output` after ordinary foreground capture. | Remove that discard. The registry decides whether to inline. |
 | Producers with their own contracts | `read` defaults to 5000 lines, 2000 bytes of a long line, 256 KiB text, and 20 MiB image guard; `agentgrep` defaults to 200 match regions; `webfetch` limits fetched input to 5 MiB and normally clips rendered text at 40,000 chars. Other tool-specific query and transport limits also apply. | Distinct from the registry boundary. The artifact contains the complete result a tool actually produced, not unrequested file lines or upstream data that never reached it. Existing image/attachment handling is separate. |
-| QuickJS | 64 MiB heap, 1 MiB stack, 300 s deadline (approval waits excluded), 2,000 host calls. | Unchanged. Artifacts decouple context cost from a successful result, not VM memory or transport resource limits. |
+| QuickJS | 64 MiB heap, 1 MiB stack, 300 s deadline, 2,000 host calls. | Jcode's hard execution deadline is 30 min. It is separate from foreground handoff. Memory, stack, call count, and transport resource limits remain. |
 
 ## Upstream comparison
 
@@ -45,4 +47,8 @@ The provider wire pair is `{type: "custom_tool_call", call_id, name: "exec", inp
 
 Two shapes are possible. A new transcript call variant would make provenance explicit but require every provider, stream consumer, and protocol translator to understand it. Keep the existing tool call type and translate at the Responses boundary instead. Mark only the native `exec` definition as text input. Accumulate raw source by call ID, encode it as regular arguments at the boundary, and persist the provenance so replay can distinguish raw calls from pre-existing function-backed `exec` calls. Keep the matching output kind when replaying. Test raw input containing quotes, newlines and non-ASCII text over a private Responses peer, alongside existing function calls.
 
-`wait` requires a separate lifecycle change: a session-owned live cell with cancellation, deadlines, and in-flight approval handling across turns. Do not advertise `wait` until that lifecycle exists. The native adapter remains synchronous with respect to the model.
+`wait` requires a separate lifecycle change: a session-owned live cell with cancellation, deadlines, and in-flight approval handling across turns. Do not advertise `wait` until that lifecycle exists. Use Jcode's `bg` handles for foreground handoff instead.
+
+## Foreground handoff
+
+The agent gives its live tool task to the existing background manager and returns its task ID when the foreground budget expires. A script is neither replayed nor serialized. Use `bg` to wait for its report or cancel it. Jcode retains a 30-minute hard execution budget. Scripts that may request interactive MCP approval get a five-minute foreground grace rather than the normal configured timeout. This changes their old five-minute teardown point to a handoff, not the ownership rules for an interactive approval.

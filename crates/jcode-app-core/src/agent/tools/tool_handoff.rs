@@ -15,6 +15,7 @@ pub(super) fn automatic_handoff_reason(budget: Duration) -> String {
 /// it waits for the person, not for work.
 pub(crate) const MAX_BLOCKING_TOOL_WAIT: Duration =
     Duration::from_secs(crate::tool::MAX_BLOCKING_TOOL_WAIT_SECS);
+const CODEMODE_APPROVAL_FOREGROUND_GRACE: Duration = Duration::from_secs(5 * 60);
 
 fn is_human_decision(name: &str) -> bool {
     jcode_session_types::is_ask_tool(name)
@@ -40,8 +41,8 @@ pub(super) fn handoff_budget(
 /// How long a call may run in the foreground. A call that stops to ask the
 /// user (a gated MCP tool) waits for a person, not for work, so it is never
 /// moved to the background. A `codemode` or `batch` call that may ask from
-/// inside keeps its foreground up to the blocking ceiling instead of a few
-/// seconds: the prompt belongs to the live turn, which a handoff ends.
+/// inside gets a foreground grace instead of a few seconds. A handoff ends
+/// the live turn which owns the prompt.
 pub(crate) async fn foreground_limit(
     registry: &Registry,
     name: &str,
@@ -56,7 +57,13 @@ pub(crate) async fn foreground_limit(
         .may_await_human_inside(name, input, session_id)
         .await
     {
-        return Some(MAX_BLOCKING_TOOL_WAIT);
+        return Some(
+            if Registry::resolve_tool_name_for_session(session_id, name) == "codemode" {
+                CODEMODE_APPROVAL_FOREGROUND_GRACE
+            } else {
+                MAX_BLOCKING_TOOL_WAIT
+            },
+        );
     }
     handoff_budget(name, input, foreground)
 }

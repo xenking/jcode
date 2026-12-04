@@ -309,15 +309,15 @@ impl Agent {
             let bg_signal = self.background_tool_signal.clone();
             let shutdown_signal = self.graceful_shutdown.clone();
             let foreground_budget = tool_handoff::foreground_budget();
-            let handoff = tool_handoff::foreground_limit(
+            let foreground_limit = tool_handoff::foreground_limit(
                 &self.registry,
                 &tc.name,
                 &tc.input,
                 self.session.id(),
                 foreground_budget,
             )
-            .await
-            .map(|budget| {
+            .await;
+            let handoff = foreground_limit.map(|budget| {
                 started.map_or(budget, |started| budget.saturating_sub(started.elapsed()))
             });
             let allow_reload_handoff = tc.name == "bash";
@@ -601,7 +601,7 @@ impl Agent {
                 abort_tool_on_drop.0 = None;
 
                 let reason = if automatic_background {
-                    tool_handoff::automatic_handoff_reason(foreground_budget)
+                    tool_handoff::automatic_handoff_reason(foreground_limit.unwrap_or_default())
                 } else {
                     "by the user".to_string()
                 };

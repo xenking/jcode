@@ -1,4 +1,4 @@
-import json, sys
+import json, sys, time
 from urllib.parse import urlsplit, parse_qs
 rows = [{'id': i, 'project_id': i % 3, 'title': '🚀', 'body': 'abcd ' * 1200} for i in range(100)]
 for line in sys.stdin:
@@ -10,11 +10,13 @@ for line in sys.stdin:
         case 'initialize':
             value = {'protocolVersion': '2024-11-05', 'capabilities': {'tools': {}}, 'serverInfo': {'name':'fixture', 'version':'1'}}
         case 'tools/list':
-            value = {'tools': [{'name':'gitlab_api_get','inputSchema':{'type':'object','properties':{'path':{'type':'string'},'fields':{'type':'array','items':{'type':'string'}}}}}]}
+            value = {'tools': [{'name':'gitlab_api_get','annotations':{'readOnlyHint':True},'inputSchema':{'type':'object','properties':{'path':{'type':'string'},'fields':{'type':'array','items':{'type':'string'}}}}}, {'name':'gated_unused','inputSchema':{'type':'object'}}]}
         case 'tools/call':
             args = req['params']['arguments']
             path = urlsplit(args['path'])
             query = parse_qs(path.query)
+            if query.get('delay') == ['315']:
+                time.sleep(315)
             if path.path.endswith('/user'):
                 rows_out = {'username':'fixture'}
             elif path.path.endswith('/notes'):
