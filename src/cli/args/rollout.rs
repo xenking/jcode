@@ -6,6 +6,9 @@ pub(crate) struct RolloutArgs {
     /// Read durable daemon-owned rollout progress without starting a rollout
     #[arg(long, conflicts_with = "dry_run")]
     pub status: bool,
+    /// Cancel the active daemon-owned rollout before the runtime commits
+    #[arg(long, conflicts_with_all = ["status", "dry_run", "check_update", "apply_reviewed", "now", "no_desktop", "skip_acceptance_smoke"])]
+    pub cancel: bool,
     /// Print the plan for this machine and change nothing
     #[arg(long)]
     pub dry_run: bool,
@@ -84,5 +87,14 @@ mod tests {
         assert!(rollout.now && rollout.no_desktop);
         assert_eq!(rollout.drain_timeout, 60);
         assert_eq!(rollout.jcode_ref, "abc");
+    }
+
+    #[test]
+    fn cancel_is_a_control_operation_not_an_install() {
+        let args = Args::try_parse_from(["jcode", "rollout", "--cancel"]).unwrap();
+        assert!(matches!(args.command, Some(Command::Rollout(rollout)) if rollout.cancel));
+        for flag in ["--status", "--dry-run", "--apply-reviewed", "--now"] {
+            assert!(Args::try_parse_from(["jcode", "rollout", "--cancel", flag]).is_err());
+        }
     }
 }

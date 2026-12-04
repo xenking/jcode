@@ -429,6 +429,10 @@ pub enum ServerEvent {
     /// Snapshot of user-authored prompts still owned by the session queue.
     #[serde(rename = "queued_prompts")]
     QueuedPrompts { id: u64, prompts: Vec<QueuedPrompt> },
+    #[serde(rename = "rollout_admission")]
+    RolloutAdmission {
+        hold: Option<crate::RolloutAdmissionHold>,
+    },
 
     #[serde(rename = "queued_prompt_removed")]
     QueuedPromptRemoved {

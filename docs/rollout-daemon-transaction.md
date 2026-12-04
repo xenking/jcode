@@ -91,21 +91,28 @@ resumes the same journal, rather than submitting another rollout.
 1. Probe the candidate using `version --json`, checking the reported `git_hash`.
 2. Install the immutable version and probe the installed binary again.
 3. Journal and update the shared-server and current channels.
-4. Drain the canonical turn-activity snapshot by default. Exclude the initiating
-   session and eligible typed waiters for this transaction. The canonical
+4. Wait with turn admission open. The turn-activity snapshot excludes the
+   initiating session and eligible typed waiters for this transaction. The canonical
    projection excludes checkpointable pending asks, which reload captures durably
    without waiting for an answer. They remain busy for idle-upgrade policy. No
    streaming-marker/roster union decides quiescence. `server:turn_activity` exposes
    the snapshot and both derived busy/drain session lists to CLI planning.
-   Reviewed rollouts atomically fence admissions once only checkpointable turns
-   remain and require durable checkpoint acknowledgement before replacing the
-   daemon. A pending `ask` is re-presented on reconnect before the provider
-   continues. If only Desktop changes, the daemon retains the pending question
+   The daemon atomically fences admission only once the remaining turns are
+   checkpointable. It allows at most 30 seconds to prepare replacement, or less
+   if the wait deadline is closer. Failure or cancellation releases queued
+   sends before rollback completes. After exec, a pending `ask` reappears on
+   reconnect before the provider continues. If only Desktop changes, the daemon retains the pending question
    in memory while Desktop reconnects. The explicit `--now` option skips the
    drain and uses interruption and normal reload recovery instead.
 5. Probe again, persist `exec_pending`, and request a pinned reload.
 6. Once the replacement accept loops are live, startup records `serving` and
    resumes Desktop swap and verification.
+
+`jcode rollout --status` reports blockers while waiting and the admission hold
+while checkpointing. `jcode rollout --cancel`, Desktop's **Cancel rollout**
+button, and the TUI's `/cancel-rollout` cancel before exec commits. Unlike
+**Stop turn**, they target the rollout ID. The Desktop bundle swap does not
+hold daemon admission.
 
 The previous daemon is identified from its compiled serving image, not from a
 mutable channel marker. Before any shared-daemon spawn chooses a channel, it

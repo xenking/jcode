@@ -421,3 +421,55 @@ async fn replacement_fence_releases_the_hold_early() {
         "a stale guard cannot clear a new hold"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn rollout_wait_admits_other_turns_then_bounds_its_hold() {
+    use crate::reload_state::RolloutReload;
+    use tokio::time::{Instant, advance};
+
+    let activity = ActivityRegistry::default();
+    let running = activity.admit_turn("running").unwrap();
+    let rollout = RolloutReload {
+        id: "rollout_fixture".into(),
+        deadline: Instant::now() + Duration::from_secs(900),
+        force: false,
+        cancellation: None,
+    };
+    let gate = activity.wait_for_rollout_window(&rollout.id, None, false, false, rollout.deadline);
+    tokio::pin!(gate);
+    assert!(futures::poll!(&mut gate).is_pending());
+    advance(Duration::from_secs(120)).await;
+    let second = activity
+        .admit_turn("second")
+        .expect("waiting must admit even after two minutes");
+    drop(running);
+    assert!(
+        futures::poll!(&mut gate).is_pending(),
+        "a turn admitted while waiting still owns its lease"
+    );
+    drop(second);
+    let window = gate.await.unwrap();
+    assert!(activity.admit_turn("held").is_err());
+    let hold = activity
+        .rollout_hold()
+        .expect("held sends have a typed reason");
+    assert_eq!(hold.rollout_id, rollout.id);
+    assert_eq!(window.deadline - Instant::now(), Duration::from_secs(30));
+
+    let blocked = async {
+        let result = rollout
+            .until(window.deadline, std::future::pending::<Result<()>>())
+            .await;
+        drop(window);
+        result
+    };
+    tokio::pin!(blocked);
+    assert!(futures::poll!(&mut blocked).is_pending());
+    advance(Duration::from_secs(30)).await;
+    assert!(blocked.await.is_err());
+    assert!(
+        activity.admit_turn("held").is_ok(),
+        "the expired rollout must release held input"
+    );
+    assert!(activity.rollout_hold().is_none());
+}

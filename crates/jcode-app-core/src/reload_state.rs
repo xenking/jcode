@@ -522,10 +522,95 @@ pub struct ReloadSignal {
     pub hash: String,
     pub triggering_session: Option<String>,
     pub prefer_selfdev_binary: bool,
-    pub idle_timeout: Option<std::time::Duration>,
-    /// The rollout this replacement belongs to; sessions parked on it never block it.
-    pub rollout: Option<String>,
+    pub(crate) rollout: Option<RolloutReload>,
     pub request_id: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CommitState {
+    Pending,
+    Cancelled,
+    Committed,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct RolloutCancellation(tokio::sync::watch::Sender<CommitState>);
+
+impl RolloutCancellation {
+    pub(crate) fn new(cancellable: bool) -> Self {
+        Self(
+            tokio::sync::watch::channel(if cancellable {
+                CommitState::Pending
+            } else {
+                CommitState::Committed
+            })
+            .0,
+        )
+    }
+
+    pub(crate) async fn cancelled(&self) {
+        let _ = self
+            .0
+            .subscribe()
+            .wait_for(|state| *state == CommitState::Cancelled)
+            .await;
+    }
+
+    pub(crate) fn cancel(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.0.send_if_modified(|state| {
+                if *state == CommitState::Committed {
+                    return false;
+                }
+                *state = CommitState::Cancelled;
+                true
+            }),
+            "rollout has already committed and cannot be cancelled"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn commit(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.0.send_if_modified(|state| {
+                if *state != CommitState::Pending {
+                    return false;
+                }
+                *state = CommitState::Committed;
+                true
+            }),
+            "rollout cancelled before commit"
+        );
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct RolloutReload {
+    pub id: String,
+    pub deadline: tokio::time::Instant,
+    pub force: bool,
+    pub cancellation: Option<RolloutCancellation>,
+}
+
+impl RolloutReload {
+    pub(crate) async fn until<T>(
+        &self,
+        deadline: tokio::time::Instant,
+        work: impl std::future::Future<Output = anyhow::Result<T>>,
+    ) -> anyhow::Result<T> {
+        tokio::select! {
+            biased;
+            () = async {
+                match &self.cancellation {
+                    Some(cancel) => cancel.cancelled().await,
+                    None => std::future::pending().await,
+                }
+            } => anyhow::bail!("rollout cancelled"),
+            () = tokio::time::sleep_until(deadline) => anyhow::bail!("rollout admission deadline elapsed"),
+            result = work => result,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -659,7 +744,6 @@ pub fn send_reload_signal(
         target,
         request_id,
         None,
-        None,
     )
 }
 
@@ -677,16 +761,14 @@ pub fn send_reload_signal_target(
         target,
         crate::id::new_id("reload"),
         None,
-        None,
     ))
 }
 
-pub(super) fn send_checkpointable_reload_signal_target(
+pub(super) fn send_rollout_reload_signal(
     hash: String,
     target: jcode_selfdev_types::ImmutableTarget,
-    timeout: std::time::Duration,
     triggering_session: Option<String>,
-    rollout: String,
+    rollout: RolloutReload,
 ) -> anyhow::Result<String> {
     jcode_build_support::runtime_generation::validate_target(&target)?;
     Ok(publish_reload_signal(
@@ -695,7 +777,6 @@ pub(super) fn send_checkpointable_reload_signal_target(
         false,
         target,
         crate::id::new_id("reload"),
-        Some(timeout),
         Some(rollout),
     ))
 }
@@ -706,8 +787,7 @@ fn publish_reload_signal(
     prefer_selfdev_binary: bool,
     target: jcode_selfdev_types::ImmutableTarget,
     request_id: String,
-    idle_timeout: Option<std::time::Duration>,
-    rollout: Option<String>,
+    rollout: Option<RolloutReload>,
 ) -> String {
     let (tx, _) = reload_signal();
     let _ = tx.send(Some(ReloadSignal {
@@ -715,7 +795,6 @@ fn publish_reload_signal(
         hash,
         triggering_session,
         prefer_selfdev_binary,
-        idle_timeout,
         rollout,
         request_id: request_id.clone(),
     }));

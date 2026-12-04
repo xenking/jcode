@@ -510,12 +510,27 @@ async fn sdk_socket_cancel_workflow(
         .await;
         if matches!(
             queued_test,
-            Some("hold_complete" | "hold_rollback" | "hold_reattach")
+            Some("hold_complete" | "hold_rollback" | "hold_reattach" | "hold_cancel")
         ) {
             // A runtime update is draining: new turns for this session wait.
             let activity = crate::turn_activity::global();
-            let mut hold = Some(activity.hold_new_turns_for(&[&session_id]).unwrap());
+            let rollout = "rollout_socket_fixture";
+            let cancellation = crate::reload_state::RolloutCancellation::new(true);
+            let cancelling = queued_test == Some("hold_cancel");
+            let _registered = cancelling.then(|| {
+                crate::server::rollout::RegisteredRollout::new(rollout.into(), cancellation.clone())
+            });
+            let mut hold = Some(if cancelling {
+                activity.scoped_rollout_hold(&session_id, rollout).unwrap()
+            } else {
+                activity.hold_new_turns_for(&[&session_id]).unwrap()
+            });
             let is_held_notice = |event: &ServerEvent| {
+                if cancelling {
+                    return matches!(event, ServerEvent::RolloutAdmission { hold: Some(reason) }
+                        if reason.rollout_id == rollout && reason.blockers[0].session_id == "session_calf"
+                            && reason.blockers[0].turn_age_secs == Some(2280) && reason.deadline_unix_ms == 2_000_000_000_000);
+                }
                 matches!(event, ServerEvent::Notification { notification_type, .. }
                     if matches!(notification_type, crate::protocol::NotificationType::Message { scope: Some(scope), .. } if scope == "update"))
             };
@@ -608,7 +623,48 @@ async fn sdk_socket_cancel_workflow(
                 if queued_test == Some("hold_complete") {
                     activity.release_new_turn_hold();
                 }
-                drop(hold.take());
+                if cancelling {
+                    let hold = hold.take().unwrap();
+                    let driver = tokio::spawn(async move {
+                        cancellation.cancelled().await;
+                        drop(hold);
+                    });
+                    send(
+                        &mut client_writer,
+                        json!({"type":"cancel_rollout","id":81,"rollout_id":"rollout_stale"}),
+                    )
+                    .await;
+                    until(&mut client_reader, |event| {
+                        matches!(event, ServerEvent::Error { id: 81, .. })
+                    })
+                    .await;
+                    assert_eq!(terminal_provider.calls.load(Ordering::SeqCst), 0);
+                    send(
+                        &mut client_writer,
+                        json!({"type":"cancel_rollout","id":82,"rollout_id":rollout}),
+                    )
+                    .await;
+                    let first = until(&mut client_reader, |event| {
+                        matches!(
+                            event,
+                            ServerEvent::Done { id: 82 }
+                                | ServerEvent::RolloutAdmission { hold: None }
+                        )
+                    })
+                    .await;
+                    let done = matches!(first, ServerEvent::Done { id: 82 });
+                    until(&mut client_reader, |event| {
+                        if done {
+                            matches!(event, ServerEvent::RolloutAdmission { hold: None })
+                        } else {
+                            matches!(event, ServerEvent::Done { id: 82 })
+                        }
+                    })
+                    .await;
+                    driver.await.unwrap();
+                } else {
+                    drop(hold.take());
+                }
                 (client_writer, client_reader, server_task)
             };
             tokio::time::timeout(

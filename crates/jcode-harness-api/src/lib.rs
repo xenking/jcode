@@ -158,4 +158,5 @@ impl ServerFrame {
     }
 }
 pub use jcode_protocol::{AccountUsageSnapshot, AccountUsageWindow, is_waiting_for_egress_phase};
+pub use jcode_protocol::{RolloutAdmissionHold, RolloutBlocker, RolloutHoldPhase};
 pub use jcode_usage_types::{RemoteProviderUsage, RemoteUsageLimit};
