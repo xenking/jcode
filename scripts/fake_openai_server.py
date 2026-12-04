@@ -222,8 +222,9 @@ class H(BaseHTTPRequestHandler):
             if args is not None:
                 tool_calls = [{"id": call_id, "type": "function", "function": {"name": "ask",
                                "arguments": json.dumps({"intent": "Test a live decision card", **args})}}]
-        elif CONTROL and (form := re.search(r"\[e2e:ask-form:(answer|invalid|update|withdraw)\]", prompt)):
+        elif CONTROL and (form := re.search(r"\[e2e:ask-form:(answer|invalid|update|withdraw|native)\]", prompt)):
             mode = form.group(1)
+            live_form = mode in ("update", "withdraw", "native")
             results = [m for m in msgs[last_user + 1:] if m.get("role") == "tool"]
             nodes = json.loads((Path(__file__).parent / "fixtures" / "ask_form.json").read_text())
             prefix = f"call_form_{mode}_"
@@ -231,9 +232,9 @@ class H(BaseHTTPRequestHandler):
             step = "open"
             if not results:
                 args = {"body": {"express": f"root = Form({json.dumps(nodes)})"}}
-                if mode in ("update", "withdraw"):
+                if live_form:
                     args["action"] = "open"
-            elif mode in ("update", "withdraw") and (opened := re.search(
+            elif live_form and (opened := re.search(
                     r'"request_id"\s*:\s*"([^"]+)"', text_of(results[0]))):
                 request_id = opened.group(1)
                 if len(results) == 1:
@@ -246,7 +247,7 @@ class H(BaseHTTPRequestHandler):
                         nodes[0]["text"] = "## Updated preview\nReview the new context."
                         step, args = "update", {"action": "update", "request_id": request_id,
                             "body": {"view": {"type": "stack", "gap": "md", "align": "stretch", "children": nodes}}}
-                elif mode == "update" and len(results) == 2:
+                elif mode != "withdraw" and len(results) == 2:
                     step, args = "finish", {"action": "wait", "request_id": request_id}
             if args is None:
                 text = "ASKED: " + text_of(results[-1])

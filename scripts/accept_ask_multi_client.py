@@ -16,7 +16,7 @@ Each scenario prints PASS or FAIL with the frames that decided it:
 6. forms: confirm typed answers reach the model, errors do not close cards,
    old revisions cannot answer, and withdrawal closes both copies.
 
-Usage: accept_ask_multi_client.py <built jcode binary>
+Usage: accept_ask_multi_client.py <built jcode binary> [<Desktop UI test binary>]
 """
 import base64
 import json
@@ -203,7 +203,7 @@ def answer(label, revision=None):
     return response
 
 
-def run(binary):
+def run(binary, desktop_ui_test=None):
     results = []
     root = Path(tempfile.mkdtemp(prefix="jc-ask-"))
     home, run_dir = root / "home", root / "run"
@@ -247,8 +247,9 @@ def run(binary):
         base = [str(binary), "--no-update", "--no-selfdev", "--socket", "run/d.sock"]
         daemon = spawn([*base, "serve"], "daemon.log")
         wait_for(lambda: (run_dir / "d.sock").is_socket(), "daemon socket", daemon)
-        bridge = spawn([*base, "api-bridge", "--api-socket", "run/a.sock"], "bridge.log")
-        wait_for(lambda: (run_dir / "a.sock").is_socket(), "bridge socket", bridge)
+        api_socket = Path("home/a.sock")
+        bridge = spawn([*base, "api-bridge", "--api-socket", str(api_socket)], "bridge.log")
+        wait_for(api_socket.is_socket, "bridge socket", bridge)
 
         def gateway_up():
             try:
@@ -276,7 +277,7 @@ def run(binary):
             hello(client, "jcode-desktop-paired/acceptance")
             return client
 
-        local = unix_client("local", Path("run/a.sock"))
+        local = unix_client("local", api_socket)
         hello(local, "jcode-desktop-panel/acceptance")
         created = local.request("create_session", "attached", working_dir=str(root))
         session = created["session"]["session_id"]
@@ -352,7 +353,7 @@ def run(binary):
             return f"local {on_local['closure']}; remote {on_remote['closure']}"
 
         def live(mode):
-            primary = unix_client(f"local-{mode}", Path("run/a.sock"))
+            primary = unix_client(f"local-{mode}", api_socket)
             hello(primary, "jcode-desktop-panel/acceptance")
             attached = primary.request("create_session", "attached", working_dir=str(root))
             sid = attached["session"]["session_id"]
@@ -426,13 +427,20 @@ def run(binary):
             return "revision 1 and then withdrawal on both clients; both late replies typed ask_not_pending"
 
         def form(mode):
-            primary = unix_client(f"form-local-{mode}", Path("run/a.sock"))
+            primary = unix_client(f"form-local-{mode}", api_socket)
             hello(primary, "jcode-desktop-panel/acceptance")
             attached = primary.request("create_session", "attached", working_dir=str(root))
             sid = attached["session"]["session_id"]
             peer = paired(f"form-laptop-{mode}")
             peer.request("attach_session", "attached", session_id=sid)
             prefix = f"call_form_{mode}_"
+            native = None
+            if mode == "native":
+                (home / "native-session").write_text(sid)
+                native = spawn([str(desktop_ui_test), "--ignored", "--nocapture", "native_form_live_daemon"],
+                               "desktop-native.log", {"JCODE_DESKTOP_SCREENSHOT": "1",
+                                "JCODE_DESKTOP_CONTROL_TEST": "1",
+                                "JCODE_DESKTOP_CONTROL_RUNTIME_SOCKET": str(root / api_socket)})
             primary.send("send_message", session_id=sid, content=f"[e2e:ask-form:{mode}]")
 
             def initial(client):
@@ -460,7 +468,9 @@ def run(binary):
                 bad = submit(primary, "error", fields={k: v for k, v in values.items() if k != "name"})
                 assert bad["code"] == "ask_field_invalid" and "name" in bad["message"], bad
 
-            if mode in ("update", "withdraw"):
+            if native:
+                wait_for((home / "native-draft").is_file, "Desktop typed into revision 0", native)
+            if mode in ("update", "withdraw", "native"):
                 gate = "form_" + mode
                 wait_for(lambda: (control / (gate + ".held")).exists(), f"provider gate {gate}")
                 (control / (gate + ".release")).touch()
@@ -475,19 +485,27 @@ def run(binary):
                 return "both clients closed on withdrawal; both late answers rejected"
 
             revision = 0
-            if mode == "update":
+            if mode in ("update", "native"):
                 revision = 1
                 for client in (primary, peer):
                     card = client.wait(lambda f: is_ask(f) and f.get("request_id") == request_id
                         and f.get("revision") == 1, "form revision 1")
                     assert "Updated preview" in card["body"]["children"][0]["text"], card
-                stale = submit(peer, "error", revision=0, fields={})
-                assert stale["code"] == "ask_revision_changed", stale
+                if not native:
+                    stale = submit(peer, "error", revision=0, fields={})
+                    assert stale["code"] == "ask_revision_changed", stale
 
-            submit(peer, "ok", revision)
+            if native:
+                assert native.wait(timeout=TIMEOUT) == 0, (root / "desktop-native.log").read_text()
+                # libtest exits zero if the filter matched no tests.
+                assert "1 passed" in (root / "desktop-native.log").read_text()
+                notice = peer.wait(closed(request_id), "paired client closes after Desktop submit")
+                assert notice["closure"]["outcome"] == "answered", notice
+            else:
+                submit(peer, "ok", revision)
             notice = primary.wait(closed(request_id), "answered form closes on other client")
             assert notice["closure"]["outcome"] == "answered", notice
-            suffix = "finish" if mode == "update" else "open"
+            suffix = "finish" if mode in ("update", "native") else "open"
             call_id = prefix + suffix
             result = primary.wait(lambda f: f.get("ev") == "tool_done" and f.get("call_id") == call_id,
                                   "form tool result")
@@ -498,7 +516,9 @@ def run(binary):
                         for m in json.loads(line)["messages"] if m.get("tool_call_id") == call_id]
             assert any(json.loads(m["content"].split(result_text, 1)[1]) == values for m in messages), messages
             check_detail = {"invalid": "type/range and missing required field rejected; ",
-                            "update": "revision 0 rejected before validation; "}.get(mode, "")
+                            "update": "revision 0 rejected before validation; ",
+                            "native": "GPUI typed and clicked 7 widgets, draft survived a live update, "
+                                      "Desktop got an acknowledgement and both observers closed; "}.get(mode, "")
             return check_detail + f"revision {revision} accepted, cross-client close, exact 7-field JSON reached model"
 
         check("remote-answers", remote_answers)
@@ -509,6 +529,8 @@ def run(binary):
             check(f"live-{mode}", lambda: live(mode))
         for mode in ("answer", "invalid", "update", "withdraw"):
             check(f"form-{mode}", lambda: form(mode))
+        if desktop_ui_test:
+            check("form-native", lambda: form("native"))
     finally:
         os.chdir(original_cwd)
         for process in reversed(processes):
@@ -525,6 +547,6 @@ def run(binary):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 3):
         sys.exit(__doc__)
-    sys.exit(run(Path(sys.argv[1]).resolve(strict=True)))
+    sys.exit(run(*(Path(arg).resolve(strict=True) for arg in sys.argv[1:])))
