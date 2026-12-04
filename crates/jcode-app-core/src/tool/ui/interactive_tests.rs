@@ -132,7 +132,10 @@ async fn normal_composer_messages_do_not_answer_any_approval_kind() {
         });
         let pending = next(&mut rx).await;
         assert!(!answer_with_text(session, "Allow once", vec![]));
-        assert_eq!(attachment.pending_ask_ids(), [pending.request_id.clone()]);
+        assert_eq!(
+            attachment.pending_ask_ids(),
+            std::slice::from_ref(&pending.request_id)
+        );
         pending.response_tx.send(pick("B")).unwrap();
         assert_eq!(
             waiter.await.unwrap().unwrap().answers.unwrap()[0].selected,
