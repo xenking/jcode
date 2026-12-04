@@ -2,6 +2,8 @@ use super::*;
 
 #[test]
 fn approval_snapshots_queue_and_peer_close_removes_only_the_matching_request() {
+    use crossterm::event::KeyCode;
+
     let mut app = create_test_app();
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();
@@ -14,30 +16,23 @@ fn approval_snapshots_queue_and_peer_close_removes_only_the_matching_request() {
         };
         handle_server_event(&mut app, event, &mut remote);
     }
-    assert!(
-        app.ask_picker
-            .as_ref()
-            .unwrap()
-            .answers_tool_call("approval-a")
-    );
-    for id in ["approval-b", "approval-a"] {
-        handle_server_event(
-            &mut app,
-            ServerEvent::AskClosed {
-                request_id: id.into(),
-                closure: crate::protocol::AskClosure::Answered {
-                    by: "Desktop".into(),
-                },
+    handle_server_event(
+        &mut app,
+        ServerEvent::AskClosed {
+            request_id: "approval-b".into(),
+            closure: crate::protocol::AskClosure::Answered {
+                by: "Desktop".into(),
             },
-            &mut remote,
-        );
-    }
-    assert!(
-        app.ask_picker
-            .as_ref()
-            .unwrap()
-            .answers_tool_call("approval-c")
+        },
+        &mut remote,
     );
+    for id in ["approval-a", "approval-c"] {
+        let (request_id, answer) = app.handle_ask_picker_key(KeyCode::Char('2')).unwrap();
+        assert_eq!(request_id, id);
+        assert_eq!(answer.revision, Some(0));
+        assert_eq!(answer.answers.unwrap()[0].selected, ["Allow once"]);
+    }
+    assert!(app.ask_picker.is_none());
 }
 
 #[test]
