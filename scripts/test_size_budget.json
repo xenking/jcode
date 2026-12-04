@@ -20,7 +20,7 @@
     "crates/jcode-base/src/auth/tests.rs": 1244,
     "crates/jcode-base/src/background/tests.rs": 1320,
     "crates/jcode-base/src/compaction_tests.rs": 2922,
-    "crates/jcode-base/src/config_tests.rs": 1971,
+    "crates/jcode-base/src/config_tests.rs": 1955,
     "crates/jcode-base/src/live_tests.rs": 3087,
     "crates/jcode-base/src/mobile_sync_tests.rs": 1202,
     "crates/jcode-base/src/provider/tests.rs": 1214,
