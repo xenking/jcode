@@ -197,14 +197,8 @@ impl ClientConnection {
                     return Ok(Outcome::SkipEpilogue);
                 }
                 let start_reservation = (!self.client_is_processing)
-                    .then(|| {
-                        crate::turn_activity::global()
-                            .admit_turn(&self.client_session_id)
-                            .ok()
-                    })
-                    .flatten();
-                if start_reservation.is_none()
-                    && !self.client_is_processing
+                    .then(|| crate::turn_activity::global().admit_turn(&self.client_session_id));
+                if matches!(start_reservation, Some(Err(_)))
                     && self
                         .park_behind_update(id, &content, &images, system_reminder.clone(), None)
                         .await
