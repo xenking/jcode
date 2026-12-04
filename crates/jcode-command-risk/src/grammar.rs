@@ -16,11 +16,8 @@
 //! word is not finite in practice, so this module inverts the burden: the
 //! model states what it implements, and everything else falls back.
 //!
-//! The grammar can therefore be wrong only by being too small. A word or form
-//! it misses loses the loosening; it can never grant one. Adding an entry means
-//! the model implements that form completely, including every option the
-//! command accepts, because an option the model does not parse is exactly how
-//! `command -p export HOME=/root` and `builtin source` broke the old design.
+//! Admit a form only when the model accounts for its effects. An unmodeled
+//! option takes the conservative path, just like an unmodeled command.
 
 use crate::tokenize::{self, Token};
 use crate::{assign, command_words};

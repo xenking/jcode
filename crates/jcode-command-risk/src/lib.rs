@@ -33,13 +33,17 @@
 //! wholly inside it may use the model. Everything else is judged
 //! conservatively, where a destructive target has to be a literal path.
 //!
-//! # Honest limitations
+//! # Threat model
 //!
-//! This is defense in depth, not a sandbox. A determined or unlucky
-//! `sh -c "$(printf ...)"` can defeat any static parser, which is exactly why
-//! [`RiskLevel::Confirm`] is a reflection prompt rather than a hard block, and
-//! why the catastrophic tier is a small, absolute, path-based deny that does
-//! not depend on parsing the command correctly.
+//! The gate catches accidental destruction by a cooperative agent. It is not
+//! a sandbox and does not stop deliberate bypasses. Commands outside the closed
+//! grammar get the existing strict checks, without same-command proofs that
+//! could clear a destructive target. Unknown destructive targets require
+//! reflection. The hard deny applies only to recognized protected targets.
+//! The gate does not inspect arbitrary programs or external scripts. It does
+//! not fully model shell startup state, command lookup, or filesystem aliases
+//! such as hard links. Filesystem checks are snapshots, not protection against
+//! changes between classification and execution.
 //!
 //! # Same-command variables
 //!
