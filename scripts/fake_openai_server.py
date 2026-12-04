@@ -187,6 +187,18 @@ class H(BaseHTTPRequestHandler):
                     "intent": "Prove a real tool side effect in the isolated workspace",
                     "file_path": "verify-tool.txt", "content": "verification tool side effect\n",
                 })}}]
+        elif CONTROL and "[e2e:file-references]" in flat:
+            data = json.loads((CONTROL / "file-references.json").read_text())
+            if any(m.get("role") == "tool" for m in msgs):
+                text = " ".join(f"`{reference}`" for reference in data["references"])
+            else:
+                text = ""
+                calls = [("write", {"file_path": data["written"], "content": "one\ntwo\n"}),
+                         ("read", {"file_path": data["image"]}),
+                         ("read", {"file_path": data["other"]})]
+                tool_calls = [{"id": f"call_reference_{index}", "type": "function", "function": {
+                    "name": name, "arguments": json.dumps(dict(args, intent="Exercise a transcript file reference"))}}
+                    for index, (name, args) in enumerate(calls)]
         elif CONTROL and (live := re.search(r"\[e2e:ask-live:(withdraw|update_wins|answer_wins)\]", prompt)):
             mode = live.group(1)
             results = [m for m in msgs[last_user + 1:] if m.get("role") == "tool"]

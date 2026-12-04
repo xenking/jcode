@@ -16,6 +16,9 @@ use std::time::{Duration, Instant};
 
 const WAIT: Duration = Duration::from_secs(20);
 
+#[path = "desktop_state_sdk/file_references.rs"]
+mod file_references;
+
 struct Machine {
     // Held for its drop: removes the private home.
     root: tempfile::TempDir,
@@ -24,6 +27,7 @@ struct Machine {
     env: Vec<(&'static str, String)>,
     port: u16,
     bridge: Option<Child>,
+    binary: PathBuf,
 }
 
 impl Machine {
@@ -76,11 +80,12 @@ impl Machine {
             env,
             port,
             bridge: None,
+            binary: PathBuf::from(env!("CARGO_BIN_EXE_jcode")),
         }
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_jcode"));
+        let mut command = Command::new(&self.binary);
         command
             .args(["--no-update", "--no-selfdev"])
             .args(args)
