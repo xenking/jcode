@@ -8,9 +8,9 @@ pub fn list_apps() -> Result<ToolOutput> {
     use objc2_app_kit::{NSApplicationActivationPolicy, NSWorkspace};
 
     let apps: Vec<String> = objc2::rc::autoreleasepool(|_| {
-        NSWorkspace::sharedWorkspace()
-            .runningApplications()
-            .iter()
+        let apps = NSWorkspace::sharedWorkspace().runningApplications();
+        (0..apps.count())
+            .map(|index| apps.objectAtIndex(index))
             .filter(|app| app.activationPolicy() == NSApplicationActivationPolicy::Regular)
             .filter_map(|app| app.localizedName().map(|name| name.to_string()))
             .collect()
