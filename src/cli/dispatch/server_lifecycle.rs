@@ -1,4 +1,27 @@
 use super::*;
+use crate::gateway::HarnessStream;
+use futures::future::BoxFuture;
+use std::path::PathBuf;
+
+pub(super) fn harness_bridge(
+    stream: HarnessStream,
+    socket: PathBuf,
+) -> BoxFuture<'static, Result<()>> {
+    match stream {
+        HarnessStream::Ipc(stream) => {
+            let (read, write) = stream.into_split();
+            Box::pin(jcode_harness_api_server::run_bridge_stream(
+                read, write, socket,
+            ))
+        }
+        HarnessStream::Mux(stream) => {
+            let (read, write) = tokio::io::split(stream);
+            Box::pin(jcode_harness_api_server::run_bridge_stream(
+                read, write, socket,
+            ))
+        }
+    }
+}
 
 pub(crate) async fn server_is_running() -> bool {
     server_is_running_at(&server::socket_path()).await

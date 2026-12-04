@@ -832,12 +832,12 @@ pub(super) struct ServerHandles {
     pub(in crate::server) swarm_mutation_runtime: SwarmMutationRuntime,
 }
 
-/// Server state
 pub struct Server {
     handles: ServerHandles,
     socket_path: PathBuf,
     debug_socket_path: PathBuf,
     gateway_config_override: Option<crate::gateway::GatewayConfig>,
+    harness_bridge: Option<crate::gateway::HarnessBridge>,
     live_before_restart: HashSet<String>,
     running_before_restart: HashSet<String>,
     swarm_restore_completed_at: Instant,
@@ -854,19 +854,13 @@ impl Server {
     pub fn new_with_name(provider: Arc<dyn Provider>, server_name: Option<String>) -> Self {
         use crate::id::{new_id, new_memorable_server_id, server_icon};
 
-        // Register the live provider so background helpers (the memory sidecar)
-        // can make cheap model calls on whatever provider the user is running.
-        // Without this, the sidecar only works on OpenAI/Claude OAuth and
-        // silently degrades (rerank -> hybrid order, no relevance/extraction) on
-        // Copilot, Antigravity, Gemini, Cursor, Bedrock, and OpenRouter.
+        // Background helpers use the live provider for cheap model calls.
         crate::provider::set_active_provider(Arc::clone(&provider));
         // The routing service decides accounts for providers in this daemon.
         routing_turn::install_routing_decider();
 
         let (client_debug_response_tx, _) = broadcast::channel(64);
 
-        // Generate a memorable server name unless the operator configured a
-        // stable one for long-lived remote runtimes.
         let (id, name) = match configured_server_name(server_name) {
             Some(name) => (new_id(&format!("server_{name}")), name),
             None => new_memorable_server_id(),
@@ -940,6 +934,7 @@ impl Server {
             socket_path: socket_path(),
             debug_socket_path: debug_socket_path(),
             gateway_config_override: None,
+            harness_bridge: None,
             live_before_restart,
             running_before_restart,
             swarm_restore_completed_at,
@@ -959,6 +954,11 @@ impl Server {
 
     pub fn with_gateway_config(mut self, gateway_config: crate::gateway::GatewayConfig) -> Self {
         self.gateway_config_override = Some(gateway_config);
+        self
+    }
+
+    pub fn with_harness_bridge(mut self, bridge: crate::gateway::HarnessBridge) -> Self {
+        self.harness_bridge = Some(bridge);
         self
     }
 
@@ -1366,9 +1366,7 @@ impl Server {
         Ok(())
     }
 
-    /// Spawn the WebSocket gateway if enabled in config.
-    /// The runtime task scope owns both the listener and client accept loop so
-    /// server shutdown can cancel and join them with the other connection work.
+    /// The runtime owns the gateway listener and client accept loop.
     async fn spawn_gateway(&self, runtime: ServerRuntime) {
         let config = self
             .gateway_config_override
@@ -1392,10 +1390,12 @@ impl Server {
 
         let listener_runtime = runtime.clone();
         let daemon_socket = self.socket_path.clone();
+        let bridge = self.harness_bridge;
         let (gateway_bind_addr, gateway_port) = (config.bind_addr.clone(), config.port);
         let listener_spawned = runtime
             .spawn_background_task(async move {
-                if let Err(e) = crate::gateway::run_gateway(config, client_tx, daemon_socket).await
+                if let Err(e) =
+                    crate::gateway::run_gateway(config, client_tx, daemon_socket, bridge).await
                 {
                     crate::logging::error(&format!(
                         "Gateway failed to listen on {}:{}: {}",

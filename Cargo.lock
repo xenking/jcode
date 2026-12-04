@@ -3921,7 +3921,6 @@ dependencies = [
  "jcode-core",
  "jcode-embedding",
  "jcode-gateway-types",
- "jcode-harness-api-server",
  "jcode-import-core",
  "jcode-logging",
  "jcode-memory-types",
