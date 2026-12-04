@@ -7,6 +7,7 @@ mod control_replies;
 mod credentials;
 mod desktop_state;
 mod event;
+mod prompt_queue;
 mod request;
 mod search_hooks;
 mod session_list_swarm;
@@ -45,65 +46,6 @@ pub(crate) fn jcode_home_test_lock() -> std::sync::MutexGuard<'static, ()> {
 /// so this is a tail rather than a transcript: enough to recognise which
 /// conversation it is, few enough that peeking a dozen sessions stays cheap.
 const PEEK_LIMIT: u64 = 12;
-
-/// Requests the daemon only accepts on an attached (subscribed) connection.
-///
-/// `peek_session` and `list_sessions` are deliberately absent: they are served
-/// from stored records precisely so a client can look around before attaching.
-const REQUIRES_ATTACH: &[&str] = &[
-    "runtime_command",
-    "detach_session",
-    "configure_tools",
-    "list_tools",
-    "tool_result",
-    "send_message",
-    "send_skill_message",
-    "cancel",
-    "retry_egress",
-    "force_stop_turn",
-    "soft_interrupt",
-    "queue_prompt",
-    "set_queued_prompt_mode",
-    "interrupt_queued_prompt",
-    "interrupt_queued_prompts",
-    "cancel_rollout",
-    "get_queued_prompts",
-    "remove_queued_prompt",
-    "reorder_queued_prompts",
-    "cancel_soft_interrupts",
-    "background_tool",
-    "clear",
-    "rewind",
-    "rewind_transcript",
-    "rewind_undo",
-    "get_history",
-    "get_history_page",
-    "get_history_image_chunk",
-    "list_session_images",
-    "get_session_image",
-    "get_compacted_history",
-    "list_models",
-    "set_model",
-    "cancel_pending_model",
-    "set_context_cap",
-    "routing_gate_answer",
-    "routing_intent",
-    "set_reasoning_effort",
-    "set_speed_mode",
-    "compact",
-    "rename_session",
-    "set_session_env",
-    "set_session_saved",
-    "get_runtime_info",
-    "fork_session",
-    "fork_side_question",
-    "transfer_session",
-    "read_file",
-    "list_directory",
-    "find_files",
-    "search_text",
-    "file_status",
-];
 
 const DEFAULT_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;

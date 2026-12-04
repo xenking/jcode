@@ -13,13 +13,6 @@ pub use account_usage::{AccountUsageSnapshot, AccountUsageWindow};
 #[path = "account_usage_tests.rs"]
 mod account_usage_tests;
 
-/// Identity of a turn within one runtime incarnation. Request IDs are not turn IDs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TurnIdentity {
-    pub runtime_generation: String,
-    pub turn_id: u64,
-}
-
 /// Server event sent to client
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
