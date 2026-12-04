@@ -116,8 +116,8 @@ pub mod remote_exec;
 pub(crate) mod sdk;
 #[path = "devtools/selfdev/mod.rs"]
 pub mod selfdev;
-pub(crate) use crate::serde_coerce;
-pub(crate) use crate::session_http;
+#[path = "web/session_http.rs"]
+mod session_http;
 #[path = "search/session_search.rs"]
 mod session_search;
 #[path = "search/session_search_index.rs"]

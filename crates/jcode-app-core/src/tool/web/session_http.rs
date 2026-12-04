@@ -1,4 +1,4 @@
-//! Session tool HTTP only. Never use these clients for provider or daemon work.
+//! Session-local HTTP clients for web tools.
 use anyhow::{Result, anyhow};
 use std::{
     collections::{HashMap, VecDeque},
