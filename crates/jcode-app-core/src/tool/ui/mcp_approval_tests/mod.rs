@@ -266,6 +266,11 @@ struct Ui {
 }
 
 fn attach_ui(session: &str, answer: &'static str) -> Ui {
+    attach_ui_noting(session, answer, None)
+}
+
+/// Like [`attach_ui`], also filling the card's optional note to the agent.
+fn attach_ui_noting(session: &str, answer: &'static str, note: Option<&'static str>) -> Ui {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<StdinInputRequest>();
     let attachment = crate::tool::interactive::attach(session, tx);
     let prompts = Arc::new(Mutex::new(Vec::new()));
@@ -293,7 +298,7 @@ fn attach_ui(session: &str, answer: &'static str) -> Ui {
                 .to_string();
             seen.lock().unwrap().push((request.request_id, question));
             let reply = AskResponse {
-                fields: None,
+                fields: note.map(|note| [("approval_note".to_owned(), json!(note))].into()),
                 revision: None,
                 answers: Some(vec![AskAnswer {
                     selected: vec![answer.into()],
@@ -631,6 +636,34 @@ async fn codemode_calls_meet_the_same_gate() {
     assert!(out.contains("done"), "{out}");
     assert_eq!(ui.prompts.lock().unwrap().len(), 2);
     assert_eq!(f.writes().len(), 2);
+}
+
+/// The note typed on an approval card must reach the agent when the approved
+/// call ran inside a script, without changing the value the script receives.
+#[tokio::test(flavor = "multi_thread")]
+async fn codemode_report_carries_the_approval_note_and_the_script_value_stays_typed() {
+    let Some(f) = Fixture::new(json!("annotations"), &[]).await else {
+        return;
+    };
+    let _ui = attach_ui_noting("script-note", "Allow once", Some("only this ticket"));
+    let out = f
+        .script(
+            "script-note",
+            r#"
+            const wrote = await tools.mcp__fake__write_item({ n: 10 });
+            return { kind: typeof wrote, text: JSON.stringify(wrote) };
+            "#,
+        )
+        .await;
+    assert_eq!(f.writes().len(), 1, "{out}");
+    let (report, note) = out
+        .split_once("\n\n[User reasoning for this approval]\n")
+        .unwrap_or_else(|| panic!("no note in the report: {out}"));
+    assert_eq!(note, "only this ticket");
+    assert!(!report.contains("only this ticket"), "{report}");
+
+    let direct = f.call("script-note", "write-item", json!({ "n": 11 })).await.unwrap();
+    assert!(direct.ends_with("[User reasoning for this approval]\nonly this ticket"), "{direct}");
 }
 
 /// A call the gate refuses never reaches the server, but the run's receipt must

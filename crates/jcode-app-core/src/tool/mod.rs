@@ -1050,7 +1050,16 @@ impl Registry {
         output = self
             .guard_context_overflow(&ctx.session_id, output, codemode.is_some())
             .await?;
-        interactive::append_approval_note(&mut output.output, approval_note.as_deref());
+        match approval_note.as_deref() {
+            // A script reads the typed value, never this text, so the note travels beside it.
+            Some(note) if codemode.is_some() => {
+                let metadata = output.metadata.get_or_insert_with(|| serde_json::json!({}));
+                if let Some(metadata) = metadata.as_object_mut() {
+                    metadata.insert(interactive::APPROVAL_NOTE_KEY.into(), note.into());
+                }
+            }
+            note => interactive::append_approval_note(&mut output.output, note),
+        }
 
         crate::logging::event_info(
             "TOOL_LIFECYCLE",

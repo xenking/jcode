@@ -703,6 +703,9 @@ pub(super) fn approval_note_body() -> Box<View> {
     Box::new(BODY.clone())
 }
 
+/// Result metadata key carrying the note for a call made from a codemode script.
+pub(crate) const APPROVAL_NOTE_KEY: &str = "approval_note";
+
 pub(crate) fn append_approval_note(output: &mut String, note: Option<&str>) {
     if let Some(note) = note {
         output.push_str("\n\n[User reasoning for this approval]\n");

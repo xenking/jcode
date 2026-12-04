@@ -65,6 +65,8 @@ struct RegistryHost {
     /// Time spent waiting on a person, excluded from the script's deadline.
     human_wait: Arc<jcode_codemode::PauseClock>,
     console: Arc<Mutex<Option<Result<tempfile::NamedTempFile>>>>,
+    /// Notes the user attached while approving this script's calls.
+    approval_notes: Arc<Mutex<Vec<String>>>,
 }
 
 impl Host for RegistryHost {
@@ -98,6 +100,7 @@ impl Host for RegistryHost {
         let ledger = self.ledger.clone();
         let group = self.group.clone();
         let human_wait = self.human_wait.clone();
+        let approval_notes = self.approval_notes.clone();
         let sub_ctx = self.ctx.for_subcall(format!("codemode-{n}-{name}"));
         Box::pin(async move {
             let args = match args {
@@ -136,16 +139,28 @@ impl Host for RegistryHost {
                             .cloned(),
                     })
                 }
-                Ok(output) => Ok(ToolResult {
-                    value: output
-                        .structured
-                        .unwrap_or_else(|| jcode_codemode::decode_tool_output(&output.output)),
-                    artifact: output
+                Ok(output) => {
+                    if let Some(note) = output
                         .metadata
                         .as_ref()
-                        .and_then(|meta| meta.get("result_artifact"))
-                        .cloned(),
-                }),
+                        .and_then(|meta| meta[super::interactive::APPROVAL_NOTE_KEY].as_str())
+                    {
+                        approval_notes
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push(note.to_owned());
+                    }
+                    Ok(ToolResult {
+                        value: output
+                            .structured
+                            .unwrap_or_else(|| jcode_codemode::decode_tool_output(&output.output)),
+                        artifact: output
+                            .metadata
+                            .as_ref()
+                            .and_then(|meta| meta.get("result_artifact"))
+                            .cloned(),
+                    })
+                }
                 Err(err) => Err(crate::util::format_error_chain(&err).into()),
             }
         })
@@ -433,6 +448,7 @@ impl Tool for CodemodeTool {
 
         let ledger = Arc::new(CallLedger::default());
         let console = Arc::new(Mutex::new(None));
+        let approval_notes = Arc::<Mutex<Vec<String>>>::default();
         let host = Arc::new(RegistryHost {
             registry,
             ctx: ctx.clone(),
@@ -441,6 +457,7 @@ impl Tool for CodemodeTool {
             group: Arc::default(),
             human_wait: Arc::default(),
             console: console.clone(),
+            approval_notes: approval_notes.clone(),
         });
         let store = load_store(&ctx.session_id)?;
         let limits = Limits {
@@ -466,8 +483,11 @@ impl Tool for CodemodeTool {
                     .min(result_artifact::INLINE_BYTES)
             });
         let console = console.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let RenderedReport { text: report, body_bytes } = budget_report(&mut out, &ctx.session_id, max_bytes, console)
+        let RenderedReport { text: mut report, body_bytes } = budget_report(&mut out, &ctx.session_id, max_bytes, console)
             .context("script ran but its oversized output could not be stored; do not replay solely to recover it")?;
+        for note in approval_notes.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            super::interactive::append_approval_note(&mut report, Some(note));
+        }
         let store_result = store_result.with_context(|| {
             format!("codemode executed but its store was NOT persisted:\n{report}")
         });
