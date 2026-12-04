@@ -55,8 +55,8 @@ fn fallback_at(
             }
             true
         }
-        "submitted" | "staging" | "draining" | "exec_pending" | "serving" | "desktop_swap"
-        | "verifying" | "completed" | "rolling_back" | "failed" => false,
+        "submitted" | "staging" | "waiting" | "draining" | "exec_pending" | "serving"
+        | "desktop_swap" | "verifying" | "completed" | "rolling_back" | "failed" => false,
         phase => bail!("unknown rollout generation phase {phase:?}"),
     };
     if !needs_fallback {
@@ -139,6 +139,19 @@ mod tests {
         );
         std::fs::remove_file(&previous).unwrap();
         assert!(fallback_at(&socket, &path, |_| Ok(false)).is_err());
+    }
+
+    #[test]
+    fn a_waiting_rollout_has_not_replaced_the_daemon() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.json");
+        let socket = dir.path().join("daemon.sock");
+        journal(&path, &socket, &dir.path().join("previous"), "waiting");
+        assert!(
+            fallback_at(&socket, &path, |_| Ok(false))
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
