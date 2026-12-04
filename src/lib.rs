@@ -25,7 +25,7 @@ pub use jcode_tui::*;
 
 // Cli + entrypoint layer (kept in the root crate).
 pub mod cli;
-// Needs the harness bridge, a Unix-only dependency of this crate.
+// Voice uploads through the harness bridge are enabled on Unix.
 #[cfg(unix)]
 mod voice_upload;
 

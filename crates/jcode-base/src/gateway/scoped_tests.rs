@@ -1,5 +1,5 @@
 use super::*;
-use futures::{SinkExt, StreamExt};
+use futures::StreamExt;
 use sha2::Digest;
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
@@ -64,6 +64,7 @@ async fn scoped_pairing_loopback_and_revocation() {
                     HarnessConnectionState {
                         enabled: true,
                         daemon_socket: "/missing/test.sock".into(),
+                        bridge: Some(|_stream, _daemon_socket| Box::pin(std::future::pending())),
                         slots,
                         limit: 1,
                     },
@@ -163,101 +164,72 @@ async fn pairing_attempts_are_bounded_for_both_scopes() {
     assert!(response.starts_with(b"HTTP/1.1 429"));
 }
 
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread")]
-async fn harness_websocket_uses_versioned_bridge_and_selected_daemon_socket() {
+#[tokio::test]
+async fn harness_websocket_without_a_bridge_returns_service_unavailable() {
     let _guard = crate::storage::lock_test_env();
-    let temp = tempfile::tempdir().unwrap();
-    let daemon_path = temp.path().join("daemon.sock");
-    let daemon = tokio::net::UnixListener::bind(&daemon_path).unwrap();
-    let daemon_task = tokio::spawn(async move {
-        loop {
-            let (mut stream, _) = daemon.accept().await.unwrap();
-            tokio::spawn(async move {
-                // The bridge verifies capabilities with a ping before it greets the client.
-                let (read, mut write) = stream.split();
-                let mut lines = tokio::io::BufReader::new(read).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    let request: serde_json::Value = serde_json::from_str(&line).unwrap();
-                    if request["type"] == "ping" {
-                        let pong = serde_json::json!({"type":"pong","id":request["id"]});
-                        write
-                            .write_all(format!("{pong}\n").as_bytes())
-                            .await
-                            .unwrap();
-                    }
-                }
-            });
-        }
-    });
     let mut stored = DeviceRegistry::default();
     let token = stored.pair_device_scoped(
-        "bridge-test".into(),
+        "no-bridge-test".into(),
         "Desktop".into(),
         None,
-        jcode_gateway_types::DeviceScope::Harness,
+        DeviceScope::Harness,
     );
-    let registry = Arc::new(tokio::sync::RwLock::new(stored));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let server = tokio::spawn(async move {
-        let (stream, peer) = listener.accept().await.unwrap();
-        handle_connection(
-            stream,
-            peer,
-            registry,
-            tx,
-            Arc::default(),
-            HarnessConnectionState {
-                enabled: true,
-                daemon_socket: daemon_path,
-                slots: Arc::new(tokio::sync::Semaphore::new(1)),
-                limit: 1,
-            },
+        let registry = Arc::new(tokio::sync::RwLock::new(stored));
+        for _ in 0..2 {
+            let (stream, peer) = listener.accept().await.unwrap();
+            assert!(
+                handle_connection(
+                    stream,
+                    peer,
+                    Arc::clone(&registry),
+                    tx.clone(),
+                    Arc::default(),
+                    HarnessConnectionState {
+                        enabled: true,
+                        daemon_socket: "/missing/test.sock".into(),
+                        bridge: None,
+                        slots: Arc::new(tokio::sync::Semaphore::new(1)),
+                        limit: 1,
+                    },
+                )
+                .await
+                .is_err()
+            );
+        }
+    });
+    for offer_mux in [false, true] {
+        let mut request = format!("ws://{address}/harness/v1")
+            .into_client_request()
+            .unwrap();
+        request
+            .headers_mut()
+            .insert("Authorization", format!("Bearer {token}").parse().unwrap());
+        if offer_mux {
+            request
+                .headers_mut()
+                .insert(mux::HEADER, mux::VERSION.parse().unwrap());
+        }
+        match tokio::time::timeout(
+            Duration::from_secs(3),
+            tokio_tungstenite::connect_async(request),
         )
         .await
-        .unwrap();
-    });
-    let mut request = format!("ws://{address}/harness/v1")
-        .into_client_request()
-        .unwrap();
-    request
-        .headers_mut()
-        .insert("Authorization", format!("Bearer {token}").parse().unwrap());
-    let (mut ws, _) = tokio_tungstenite::connect_async(request).await.unwrap();
-    ws.send(Message::Text(serde_json::json!({"v":1,"id":1,"req":"hello","min_version":1,"max_version":1,"client":"gateway-test"}).to_string())).await.unwrap();
-    async fn next_text(
-        ws: &mut tokio_tungstenite::WebSocketStream<
-            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-        >,
-    ) -> serde_json::Value {
-        loop {
-            match tokio::time::timeout(Duration::from_secs(10), ws.next())
-                .await
-                .unwrap()
-            {
-                Some(Ok(Message::Text(text))) => return serde_json::from_str(&text).unwrap(),
-                Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => continue,
-                other => panic!("WebSocket closed before reply: {other:?}"),
+        .unwrap()
+        {
+            Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
+                assert_eq!(response.status().as_u16(), 503);
+                assert!(!response.headers().contains_key(mux::HEADER));
+                assert_eq!(
+                    response.body().as_deref(),
+                    Some(b"Harness bridge handler is not configured".as_slice())
+                );
             }
+            other => panic!("expected a 503 refusal, got {:?}", other.map(|_| ())),
         }
     }
-    let hello = next_text(&mut ws).await;
-    assert_eq!(hello["ev"], "hello_ok");
-    assert_eq!(hello["version"], 1);
-    ws.send(Message::Text(
-        serde_json::json!({"v":1,"id":2,"req":"ping"}).to_string(),
-    ))
-    .await
-    .unwrap();
-    let pong = next_text(&mut ws).await;
-    assert_eq!(pong["ev"], "pong");
-    assert_eq!(pong["reply_to"], 2);
-    ws.close(None).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(3), server)
-        .await
-        .unwrap()
-        .unwrap();
-    daemon_task.abort();
+    server.await.unwrap();
 }
