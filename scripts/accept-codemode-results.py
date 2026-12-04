@@ -6,11 +6,13 @@ All provider and MCP traffic stays in this process or its local stdio peer.
 """
 import argparse
 import json
+import os
 import pathlib
 import re
 import runpy
 import tempfile
 import threading
+import time
 from http.server import ThreadingHTTPServer
 
 
@@ -80,9 +82,30 @@ def trial(binary, root, name, planner):
                           "model_requests": run.handler.model_requests,
                           "model_tool_calls": run.handler.model_calls,
                           "nested_calls": [int(n) for ns in nested for n in ns]}), flush=True)
+        if name == "direct" and len(outputs) == 2:
+            prove_cleanup(run)
         return outputs
     finally:
         run.stop()
+
+
+def prove_cleanup(run):
+    home = pathlib.Path(run.env["JCODE_HOME"])
+    store = home / "session-tool-results"
+    [session] = list(store.iterdir())
+    [blob] = [path for path in session.iterdir() if path.is_file()]
+    assert blob.stat().st_size > 600_000, blob.stat()
+    snapshot = home / "sessions" / f"{session.name}.json"
+    checkpoint = [snapshot, snapshot.with_suffix(".bak"), snapshot.with_suffix(".journal.jsonl")]
+    for path in checkpoint:
+        path.unlink(missing_ok=True)
+    (home / "sessions-bak-prune.stamp").unlink(missing_ok=True)
+    old = time.time() - 172800
+    os.utime(session, (old, old))
+    restart = run.cli("--socket", run.sock + "2", "run", "startup cleanup")
+    assert restart.returncode == 0, (restart.stdout, restart.stderr)
+    assert not session.exists(), list(store.iterdir())
+    print("startup cleanup removed the orphaned result directory", flush=True)
 
 
 def once(name, args):
@@ -120,6 +143,7 @@ try {
         direct = trial(args.binary, root, "direct", direct_page)
         rejected = trial(args.binary, root, "rejected", once("codemode", {"code": refusal}))
         if args.baseline:
+            assert '"total": 100' not in owner[0] and "[2 tool calls" in owner[0], owner[0]
             assert len(direct) == 1 and "result:" not in direct[0], direct[0][:400]
             assert '"oldType": "string"' in rejected[0], rejected[0]
         else:
