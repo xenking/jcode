@@ -49,6 +49,7 @@ const LEDGER: &[(&str, Disposition)] = &[
     ("BackgroundTool", Covered),
     ("Cancel", Covered),
     ("CancelPendingModelChange", Covered),
+    ("CancelRollout", Covered),
     ("CancelSoftInterrupts", Covered),
     ("Clear", Covered),
     ("ClientDebugResponse", ClientInternal),

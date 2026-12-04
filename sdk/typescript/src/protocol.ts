@@ -637,6 +637,7 @@ export type ApiRequest =
   | { req: "set_queued_prompt_mode"; session_id: string; client_id: string; mode: QueuedPromptMode }
   | { req: "interrupt_queued_prompt"; session_id: string; client_id: string }
   | { req: "interrupt_queued_prompts"; session_id: string; ids: string[] }
+  | { req: "cancel_rollout"; session_id: string; rollout_id: string }
   | { req: "get_queued_prompts"; session_id: string }
   | { req: "remove_queued_prompt"; session_id: string; client_id: string; prompt_id: string }
   | { req: "reorder_queued_prompts"; session_id: string; client_id: string; order: string[] }
@@ -1322,6 +1323,7 @@ export const KNOWN_REQUEST_KINDS = [
   "set_queued_prompt_mode",
   "interrupt_queued_prompt",
   "interrupt_queued_prompts",
+  "cancel_rollout",
   "get_queued_prompts",
   "remove_queued_prompt",
   "reorder_queued_prompts",
