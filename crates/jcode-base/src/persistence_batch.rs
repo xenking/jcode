@@ -47,6 +47,17 @@ pub fn finish_daemon() {
     }
 }
 
+/// Drain queued updates and keep write combining armed.
+///
+/// For work a live daemon performs while it may still abort, such as reload
+/// preparation. `finish_daemon` is terminal: calling it on a path the daemon
+/// can back out of leaves every later write synchronous until restart.
+pub fn flush_pending_daemon() {
+    if let Some(daemon) = lock(&DAEMON).as_ref() {
+        (daemon.flush)();
+    }
+}
+
 struct Pending<T> {
     generation: u64,
     values: HashMap<PathBuf, T>,

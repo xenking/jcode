@@ -335,3 +335,61 @@ fn shutdown_capture_records_running_turns_without_a_client() {
         );
     });
 }
+
+/// An aborted rollout leaves the daemon serving. Preparation must not end
+/// write combining on its way out, or every later telemetry, usage and
+/// KV-cache write goes to disk synchronously until the next restart.
+#[test]
+fn aborted_rollout_preparation_keeps_deferred_persistence_armed() {
+    isolated(async {
+        use crate::reload_state::rollout::{RolloutCancellation, RolloutReload};
+
+        let _writeback = crate::start_daemon_writeback();
+        let cancellation = RolloutCancellation::new(true);
+        let rollout = RolloutReload {
+            id: "rollout-abort-writeback".into(),
+            deadline: tokio::time::Instant::now() + Duration::from_secs(30),
+            force: false,
+            cancellation: Some(cancellation.clone()),
+        };
+        let session =
+            crate::session::Session::create_with_id("rollout-abort-writeback".into(), None, None);
+        let telemetry = crate::storage::durable_state_dir()
+            .join("session-telemetry")
+            .join(format!("{}.json", session.id()));
+        let (flushed, flushed_rx) = tokio::sync::oneshot::channel();
+        let preparation = async move {
+            // The same flush reload preparation performs.
+            crate::server::lifecycle::drain_deferred_persistence().await;
+            let _ = flushed.send(());
+            std::future::pending::<anyhow::Result<()>>().await
+        };
+        let abort = async {
+            flushed_rx
+                .await
+                .expect("preparation flushes before aborting");
+            cancellation.cancel().expect("rollout is still cancellable");
+        };
+        let (prepared, ()) = tokio::join!(rollout.until(rollout.deadline, preparation), abort);
+        assert!(
+            prepared.is_err(),
+            "cancellation must abort the preparation future"
+        );
+
+        crate::session_telemetry::save_context(
+            &session,
+            1234,
+            Some(200_000),
+            "OpenAI",
+            None,
+            None,
+            None,
+        );
+        assert!(
+            !telemetry.exists(),
+            "a submission after an aborted preparation must still be batched, \
+             not written through to {}",
+            telemetry.display()
+        );
+    });
+}
