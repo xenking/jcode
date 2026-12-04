@@ -64,7 +64,12 @@ async fn scoped_pairing_loopback_and_revocation() {
                     HarnessConnectionState {
                         enabled: true,
                         daemon_socket: "/missing/test.sock".into(),
-                        bridge: Some(|_stream, _daemon_socket| Box::pin(std::future::pending())),
+                        bridge: Some(|stream, _daemon_socket| {
+                            Box::pin(async move {
+                                let _stream = stream;
+                                std::future::pending().await
+                            })
+                        }),
                         slots,
                         limit: 1,
                     },
@@ -225,7 +230,7 @@ async fn harness_websocket_without_a_bridge_returns_service_unavailable() {
                 assert!(!response.headers().contains_key(mux::HEADER));
                 assert_eq!(
                     response.body().as_deref(),
-                    Some(b"Harness bridge handler is not configured".as_slice())
+                    Some(b"Harness bridge handler is not configured\n".as_slice())
                 );
             }
             other => panic!("expected a 503 refusal, got {:?}", other.map(|_| ())),
