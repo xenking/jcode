@@ -21,11 +21,16 @@ impl RolloutCancellation {
     }
 
     pub(crate) async fn cancelled(&self) {
-        let _ = self
-            .0
-            .subscribe()
+        let mut state = self.0.subscribe();
+        if state
             .wait_for(|state| *state == CommitState::Cancelled)
-            .await;
+            .await
+            .is_err()
+        {
+            // A closed channel is not a cancellation. The sender is kept alive
+            // by self, but never act on a missing sender as if it said Cancel.
+            std::future::pending::<()>().await;
+        }
     }
 
     pub(crate) fn cancel(&self) -> anyhow::Result<()> {

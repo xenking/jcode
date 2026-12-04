@@ -819,13 +819,8 @@ impl ActivityRegistry {
         // Invariant: the reload task must abort preparation (and drop this
         // fence and hold) or start exec by this deadline, never the drain deadline.
         let deadline = deadline.min(now + ROLLOUT_HOLD_LIMIT);
-        let deadline_unix_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .saturating_add(deadline - now)
-            .as_millis()
-            .try_into()
-            .unwrap_or(u64::MAX);
+        let deadline_unix_ms = crate::durable_state::now_unix_ms()
+            .saturating_add(u64::try_from((deadline - now).as_millis()).unwrap_or(u64::MAX));
         let blockers = snapshot
             .sessions
             .into_iter()
