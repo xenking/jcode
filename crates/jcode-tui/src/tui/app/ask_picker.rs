@@ -16,6 +16,7 @@ pub(crate) struct AskPickerState {
     kind: AskKind,
     revision: Option<u64>,
     form: Option<form::FormEntry>,
+    context_open: bool,
     pending_reply: Option<u64>,
     pub questions: Vec<AskQuestion>,
     /// Index of the question currently shown.
@@ -52,6 +53,7 @@ impl AskPickerState {
             kind,
             revision: None,
             form: None,
+            context_open: false,
             pending_reply: None,
             questions,
             current: 0,
@@ -126,7 +128,7 @@ impl AskPickerState {
             })
             .collect();
         AskResponse {
-            fields: None,
+            fields: self.form.as_ref().and_then(form::FormEntry::context_values),
             revision: None,
             answers: Some(answers),
         }
@@ -136,18 +138,33 @@ impl AskPickerState {
         if self.pending_reply.is_some() {
             return AskKeyOutcome::Pending;
         }
-        if let Some(form) = &mut self.form {
+        if self.questions.is_empty() || self.context_open {
+            let Some(form) = &mut self.form else {
+                return AskKeyOutcome::Pending;
+            };
             if code == KeyCode::Esc {
+                if self.context_open {
+                    self.context_open = false;
+                    return AskKeyOutcome::Pending;
+                }
                 return AskKeyOutcome::Done(AskResponse::declined());
             }
-            return form
-                .handle_key(code)
-                .map_or(AskKeyOutcome::Pending, |fields| {
-                    AskKeyOutcome::Done(AskResponse {
-                        fields: Some(fields),
-                        ..Default::default()
-                    })
-                });
+            let Some(fields) = form.handle_key(code) else {
+                return AskKeyOutcome::Pending;
+            };
+            if self.context_open {
+                form.accept_context(fields);
+                self.context_open = false;
+                return AskKeyOutcome::Pending;
+            }
+            return AskKeyOutcome::Done(AskResponse {
+                fields: Some(fields),
+                ..Default::default()
+            });
+        }
+        if self.form.is_some() && code == KeyCode::Char('f') {
+            self.context_open = true;
+            return AskKeyOutcome::Pending;
         }
         let multi = self.question().multi_select;
         match code {
@@ -201,8 +218,10 @@ impl AskPickerState {
 
     /// Lines for the inline view: (title, status, rows).
     pub fn view(&self) -> crate::tui::InlineViewState {
-        if let Some(form) = &self.form {
-            return form.view(self.pending_reply.is_some());
+        if let Some(form) = &self.form
+            && (self.questions.is_empty() || self.context_open)
+        {
+            return form.view(self.pending_reply.is_some(), self.context_open);
         }
         let q = self.question();
         let multi = q.multi_select;
@@ -242,11 +261,16 @@ impl AskPickerState {
         } else {
             format!("Ask · {header}")
         };
-        let keys = if multi {
+        let keys = if self.pending_reply.is_some() {
+            "Sending…"
+        } else if multi {
             "↑↓ move · Space toggle · Enter confirm · Esc decline"
         } else {
             "↑↓ move · Enter choose · Esc decline"
         };
+        if self.form.is_some() {
+            lines.push("F · Edit optional context".into());
+        }
         crate::tui::InlineViewState {
             title,
             status: Some(keys.to_string()),
@@ -273,7 +297,7 @@ impl super::App {
         if previous.is_some_and(|picker| revision <= picker.revision) {
             return;
         }
-        let form = if questions.is_empty() {
+        let form = if questions.is_empty() || kind.is_human_approval() {
             body.and_then(|body| {
                 form::FormEntry::new(body, previous.and_then(|picker| picker.form.as_ref()))
             })
@@ -286,6 +310,8 @@ impl super::App {
         let mut picker = AskPickerState::for_tool_call(request_id, tool_call_id, kind, questions);
         picker.revision = revision;
         picker.form = form;
+        picker.context_open =
+            picker.form.is_some() && previous.is_some_and(|picker| picker.context_open);
         if let Some(previous) = previous.filter(|previous| previous.questions == picker.questions) {
             picker.current = previous.current;
             picker.cursor = previous.cursor;
@@ -325,6 +351,9 @@ impl super::App {
         let Some(picker) = &mut self.ask_picker else {
             return false;
         };
+        if !picker.context_open && !picker.questions.is_empty() {
+            return false;
+        }
         let Some(form) = &mut picker.form else {
             return false;
         };
@@ -441,6 +470,37 @@ mod tests {
         picker.pending_reply = None;
         let response = done(picker.handle_key(KeyCode::Enter));
         assert_eq!(response.fields.unwrap()["count"], 3);
+    }
+
+    #[test]
+    fn terminal_approval_context_saves_without_answering_the_permission() {
+        let body = jcode_applet_types::compile_express(
+            r#"root = Form([{"type":"input","bind":"note","field":{"label":"Optional note"}}])"#,
+        )
+        .unwrap();
+        let mut picker = AskPickerState::for_tool_call(
+            "approval".into(),
+            "call".into(),
+            AskKind::McpApproval,
+            vec![q(false, false)],
+        );
+        picker.form = form::FormEntry::new(Box::new(body), None);
+        assert!(matches!(
+            picker.handle_key(KeyCode::Char('f')),
+            AskKeyOutcome::Pending
+        ));
+        picker
+            .form
+            .as_mut()
+            .unwrap()
+            .paste(r#"{"note":"Narrow the scope"}"#);
+        assert!(matches!(
+            picker.handle_key(KeyCode::Enter),
+            AskKeyOutcome::Pending
+        ));
+        let response = done(picker.handle_key(KeyCode::Char('2')));
+        assert_eq!(response.answers.unwrap()[0].selected, ["B"]);
+        assert_eq!(response.fields.unwrap()["note"], "Narrow the scope");
     }
 
     fn q(multi: bool, other: bool) -> AskQuestion {

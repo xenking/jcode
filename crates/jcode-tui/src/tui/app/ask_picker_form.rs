@@ -7,6 +7,7 @@ pub(super) struct FormEntry {
     body: Box<View>,
     text: String,
     notice: Option<String>,
+    accepted_context: Option<FieldValues>,
 }
 
 impl FormEntry {
@@ -19,20 +20,38 @@ impl FormEntry {
             .iter()
             .filter_map(|field| Some((field.id.to_owned(), field.initial()?)))
             .collect();
-        let (text, notice) = if let Some(previous) = previous {
-            let notice = (form::fields(&previous.body).ok().as_deref() != Some(&fields))
-                .then(|| "The form changed. Review your draft before submitting.".into());
+        let (text, notice, accepted_context) = if let Some(previous) = previous {
+            let changed = form::fields(&previous.body).ok().as_deref() != Some(&fields);
+            let notice =
+                changed.then(|| "The form changed. Review your draft before submitting.".into());
             (
                 previous.text.clone(),
                 notice.or_else(|| previous.notice.clone()),
+                (!changed)
+                    .then(|| previous.accepted_context.clone())
+                    .flatten(),
             )
         } else {
             (
                 serde_json::to_string(&defaults).expect("form defaults"),
                 None,
+                None,
             )
         };
-        Some(Self { body, text, notice })
+        Some(Self {
+            body,
+            text,
+            notice,
+            accepted_context,
+        })
+    }
+
+    pub(super) fn accept_context(&mut self, values: FieldValues) {
+        self.accepted_context = Some(values);
+    }
+
+    pub(super) fn context_values(&self) -> Option<FieldValues> {
+        self.accepted_context.clone()
     }
 
     pub(super) fn paste(&mut self, text: &str) {
@@ -75,7 +94,7 @@ impl FormEntry {
         self.notice = Some(error);
     }
 
-    pub(super) fn view(&self, submitting: bool) -> crate::tui::InlineViewState {
+    pub(super) fn view(&self, submitting: bool, context_only: bool) -> crate::tui::InlineViewState {
         fn context(node: &View, lines: &mut Vec<String>) {
             if let NodeKind::Text { text, .. } | NodeKind::Markdown { text } = &node.kind {
                 lines.extend(text.lines().map(str::to_owned));
@@ -117,10 +136,17 @@ impl FormEntry {
         lines.extend(self.notice.iter().cloned());
         lines.push(format!("JSON: {}▏", self.text.replace('\n', " ")));
         crate::tui::InlineViewState {
-            title: "Ask · Form".into(),
+            title: if context_only {
+                "Approval · Optional context"
+            } else {
+                "Ask · Form"
+            }
+            .into(),
             status: Some(
                 if submitting {
                     "Sending…"
+                } else if context_only {
+                    "Edit or paste JSON · Enter saves context · Esc returns to approval"
                 } else {
                     "Edit or paste JSON · Delete clears · Enter submits · Esc declines"
                 }
