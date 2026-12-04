@@ -2,6 +2,71 @@ use super::*;
 
 #[cfg(unix)]
 #[tokio::test]
+async fn fragmented_request_survives_a_bus_event_over_socket() {
+    let _lock = crate::storage::lock_test_env();
+    let home = IsolatedReloadRecoveryEnv::new();
+    let socket = home._runtime.path().join("fragmented-request.sock");
+    let server = crate::server::Server::new_with_paths(
+        Arc::new(TerminalSocketProvider::default()),
+        socket.clone(),
+        home._runtime.path().join("fragmented-debug.sock"),
+    );
+    let handle = server
+        .runtime()
+        .spawn_main_accept_loop(crate::transport::Listener::bind(&socket).unwrap());
+    let (reader, mut writer) = crate::transport::Stream::connect(&socket)
+        .await
+        .unwrap()
+        .into_split();
+    let mut events = BufReader::new(reader).lines();
+
+    // The first read can already buffer the Ping prefix along with Subscribe.
+    let subscribe = serde_json::json!({"type":"subscribe","id":1,"working_dir":home._home.path()});
+    writer
+        .write_all(format!("{subscribe}\n{{\"type\":\"ping\",").as_bytes())
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut session_id = None;
+        loop {
+            let line = events.next_line().await.unwrap().unwrap();
+            match serde_json::from_str::<ServerEvent>(&line).unwrap() {
+                ServerEvent::SessionId { session_id: id } => session_id = Some(id),
+                ServerEvent::Done { id: 1 } => break,
+                _ => {}
+            }
+        }
+        let session_id = session_id.expect("Subscribe returned a session ID");
+        let message = "event between request fragments";
+        crate::bus::Bus::global().publish(crate::bus::BusEvent::SettingChange {
+            session_id,
+            message: message.into(),
+        });
+        loop {
+            let line = events.next_line().await.unwrap().unwrap();
+            if matches!(serde_json::from_str::<ServerEvent>(&line).unwrap(),
+                ServerEvent::Notification { message: text, .. } if text == message)
+            {
+                break;
+            }
+        }
+        writer.write_all(b"\"id\":2}\n").await.unwrap();
+        loop {
+            let line = events.next_line().await.unwrap().unwrap();
+            match serde_json::from_str::<ServerEvent>(&line).unwrap() {
+                ServerEvent::Pong { id: 2, .. } => break,
+                ServerEvent::Error { message, .. } => panic!("fragmented Ping rejected: {message}"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("expected Subscribe, bus notification and Pong");
+    handle.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn interrupt_queued_batch_delivers_one_turn_promptly() {
     interrupt_batch("after_yield", false).await;
 }
