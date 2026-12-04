@@ -2199,7 +2199,7 @@ fn named_profile_context_window_survives_provider_qualified_model() {
     let _lock = ENV_LOCK.lock();
     let _namespace = EnvVarGuard::remove("JCODE_OPENROUTER_CACHE_NAMESPACE");
     let mut config = jcode_base::config::NamedProviderConfig {
-        base_url: "http://10.15.15.53:8080/v1".to_string(),
+        base_url: "http://10.0.0.42:8080/v1".to_string(),
         auth: jcode_base::config::NamedProviderAuth::None,
         default_model: Some("qwen3.6-35b-a2000-128k".to_string()),
         models: vec![jcode_base::config::NamedProviderModelConfig {
@@ -2777,7 +2777,7 @@ fn self_hosted_api_base_is_the_subscription_runtime() {
     // Configure the subscription endpoint itself, not the generic
     // OpenAI-compatible transport variables. A private address keeps the
     // plain-http form a containerized client uses.
-    let base = "http://10.99.0.7:8787/v1";
+    let base = "http://192.0.2.43:8787/v1";
     let _api_base = EnvVarGuard::set("JCODE_API_BASE", base);
     let _key = EnvVarGuard::set(
         jcode_base::subscription_catalog::JCODE_API_KEY_ENV,

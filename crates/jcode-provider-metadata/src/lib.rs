@@ -313,7 +313,7 @@ fn allows_insecure_http_host(host: &str) -> bool {
 
     // Any IPv4/IPv6 literal is accepted for plaintext http. A bare address
     // already names one machine, which is how self-hosted inference servers
-    // are reached: on the LAN (`10.15.15.53`), in a container network, or on a
+    // are reached: on the LAN (`10.0.0.42`), in a container network, or on a
     // cloud host with a public address. Restricting the answer to RFC 1918
     // ranges only forced those servers behind an extra https proxy.
     ip_addr_from_host(&host_lower).is_some()

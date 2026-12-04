@@ -304,7 +304,7 @@ fn auth_issue_lan_openai_compatible_bases_are_valid_for_local_model_servers() {
     // A bare IP is a direct endpoint on one machine, so it needs no key by
     // default, like loopback.
     assert!(api_base_uses_localhost("http://127.0.0.1:11434/v1"));
-    assert!(api_base_uses_localhost("http://10.15.15.53:8080/v1"));
+    assert!(api_base_uses_localhost("http://10.0.0.42:8080/v1"));
     assert!(api_base_uses_localhost("http://203.0.113.10:8080/v1"));
     assert!(!api_base_uses_localhost("https://api.openai.com/v1"));
 }

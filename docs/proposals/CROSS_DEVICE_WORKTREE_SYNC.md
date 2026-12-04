@@ -112,7 +112,7 @@ Config sketch:
 [sync]
 enabled = true
 repo_id = "jcode"                  # portable repo identity
-peers = ["macbook.tail-net.ts.net:7643"]
+peers = ["workstation.example.ts.net:7643"]
 auto_apply = "clean-ff-only"       # off | clean-ff-only | always-notify
 ```
 

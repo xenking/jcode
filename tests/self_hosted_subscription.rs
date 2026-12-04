@@ -14,7 +14,7 @@ fn env_lock() -> MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-const SELF_HOSTED_BASE: &str = "http://10.99.0.7:8787/v1";
+const SELF_HOSTED_BASE: &str = "http://192.0.2.43:8787/v1";
 
 struct EnvGuard {
     saved: Vec<(&'static str, Option<String>)>,
@@ -107,7 +107,7 @@ fn no_configured_base_reports_not_configured_and_offers_no_models() -> anyhow::R
 
     let providers = MultiProvider::with_preference_fast(true);
     let error = providers
-        .set_route_selection(&subscription_selection("http://10.99.0.7:8787/v1"))
+        .set_route_selection(&subscription_selection("http://192.0.2.43:8787/v1"))
         .expect_err("no base means nothing to select");
     assert!(
         error

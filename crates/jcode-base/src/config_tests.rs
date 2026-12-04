@@ -1328,7 +1328,7 @@ fn populate_context_limits_from_config_seeds_qualified_runtime_model_shapes() {
     cfg.providers.insert(
         "issue421-gateway".to_string(),
         NamedProviderConfig {
-            base_url: "http://10.15.15.53:8080/v1".to_string(),
+            base_url: "http://10.0.0.42:8080/v1".to_string(),
             models: vec![
                 NamedProviderModelConfig {
                     id: "issue421-qwen-128k".to_string(),
