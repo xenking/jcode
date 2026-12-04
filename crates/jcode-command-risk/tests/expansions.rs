@@ -57,7 +57,7 @@ fn process_ids_timestamps_and_trims_stay_in_their_directory() {
         true,
         &[
             "curl -o /tmp/o.$$ https://example.test; rm -f /tmp/o.$$",
-            "cmd > \"<HOME>/notes/log-$(date -u +%Y%m%dT%H%M%SZ).txt\"",
+            "cmd > \"<REPO>/src/log-$(date -u +%Y%m%dT%H%M%SZ).txt\"",
             "mv data \".build/data-before-$(date +%s)\"",
             "entry='a|b'; id=${entry%%|*}; cmd > \"/tmp/trim-x/$id.log\"",
         ],
@@ -70,6 +70,28 @@ fn process_ids_timestamps_and_trims_stay_in_their_directory() {
             "E=$(cat f); n=${E##*/}; rm -rf \"<HOME>/$n\"",
             "E=$(cat f); n=${E%%_*}; rm -rf \"<HOME>/$n\"",
             "rm -rf \"$(basename <REPO>)\"",
+        ],
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn runtime_path_components_are_not_checked_through_stand_ins() {
+    let fixture = Fixture::new();
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let root = temp.path().display();
+    fixture.check(true, &[&format!("rm -f \"{root}/file-$$\"")]);
+    std::os::unix::fs::symlink(fixture.home(), temp.path().join("1700000000")).unwrap();
+    fixture.check(
+        false,
+        &[
+            &format!("rm -rf \"{root}/$(date +%s)/.ssh\""),
+            &format!("rm -rf \"{root}/$$/.ssh\""),
+            &format!("stamp=$(date +%s); rm -rf \"{root}/$stamp/.ssh\""),
+            &format!("find \"{root}/$(date +%s)/.ssh\" -delete"),
+            &format!("mv file \"{root}/$(date +%s)/.ssh\""),
+            &format!("rm -rf \"{root}/$(date +%s)\""),
+            &format!("cmd > \"{root}/log-$(date +%s)\""),
         ],
     );
 }

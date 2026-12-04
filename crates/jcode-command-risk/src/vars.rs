@@ -668,8 +668,8 @@ impl VarEnv {
             .path_program_known("date")
             .then(|| word_ops::date_substitution(tail))
             .flatten();
-        if let Some((value, end)) = word_ops::special_parameter(tail).or(date) {
-            return Some((vec![value], end));
+        if let Some(end) = tail.starts_with("$$").then_some(2).or(date) {
+            return Some((vec![word_ops::RUNTIME_LEAF.to_owned()], end));
         }
         if let Some((name, end)) = parse_var(tail) {
             return Some((self.values.get(name)?.clone(), end));

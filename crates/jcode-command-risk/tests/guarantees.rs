@@ -30,7 +30,7 @@ fn a_shadowed_trusted_command_is_not_trusted() {
             "function mktemp { echo <REPO>; }; V=$(mktemp -d) || exit 1; rm -rf \"$V/src\"",
             "mktemp() { echo <REPO>; }; V=$(/usr/bin/mktemp -d) || exit 1; rm -rf \"$V/src\"",
             "pwd() { echo <REPO>; }; cd /tmp/sh-x || exit 1; R=$(pwd); rm -rf \"$R/src\"",
-            "date() { echo ../../proj; }; rm -rf \"/tmp/sh-x/$(date +%s)\"",
+            "date() { echo ../../proj; }; rm -rf \"/tmp/sh-x/run-$(date +%s)\"",
             "PATH=/tmp/sh-x:$PATH; rm -rf \"/tmp/sh-x/$(date +%s)/../../..<REPO>\"",
             "PATH=/tmp/sh-x:$PATH; V=$(mktemp -d) || exit 1; rm -rf \"$V/src\"",
             "shopt -s expand_aliases; alias mktemp='echo <REPO>'\nV=$(mktemp -d) || exit 1; rm -rf \"$V/src\"",
@@ -42,7 +42,7 @@ fn a_shadowed_trusted_command_is_not_trusted() {
         &[
             "V=$(mktemp -d) || exit 1; rm -rf \"$V/src\"",
             "cd /tmp/sh-x || exit 1; R=$(pwd); rm -rf \"$R/src\"",
-            "rm -rf \"/tmp/sh-x/$(date +%s)\"",
+            "rm -rf \"/tmp/sh-x/run-$(date +%s)\"",
         ],
     );
 }

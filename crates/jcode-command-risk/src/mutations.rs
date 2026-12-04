@@ -1,8 +1,9 @@
-use super::{DESTRUCTIVE_COMMANDS, RiskFinding, RiskLevel, Token, tokenize};
+use super::{DESTRUCTIVE_COMMANDS, RiskContext, RiskFinding, RiskLevel, Token, paths, tokenize};
 
 pub(super) fn assess_other_mutations(
     program_name: &str,
     tokens: &[Token],
+    ctx: &RiskContext,
     findings: &mut Vec<RiskFinding>,
 ) {
     if program_name == "ssh" {
@@ -28,7 +29,17 @@ pub(super) fn assess_other_mutations(
 
     // `mv` replaces its destination, so an operand the shell computes from
     // something this guard cannot see is as unknown as an `rm` operand.
-    if program_name == "mv" && tokens[1..].iter().any(|word| word.text.contains('$')) {
+    if program_name == "mv"
+        && tokens[1..].iter().any(|word| {
+            let raw = &word.text;
+            if raw.contains(crate::word_ops::RUNTIME_LEAF) {
+                paths::classify_target(&paths::expand(raw, ctx), raw, false, ctx)
+                    .is_some_and(|finding| !finding.level.runs_immediately())
+            } else {
+                raw.contains('$')
+            }
+        })
+    {
         findings.push(RiskFinding {
             level: RiskLevel::Confirm,
             reason: "`mv` may overwrite a target computed at runtime; use literal paths instead"

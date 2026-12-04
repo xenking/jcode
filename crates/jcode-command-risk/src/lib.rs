@@ -453,7 +453,7 @@ fn assess_segment(
     };
     let program_name = program.basename();
 
-    mutations::assess_other_mutations(&program_name, tokens, findings);
+    mutations::assess_other_mutations(&program_name, tokens, ctx, findings);
 
     if program_name == "find" {
         assess_find(tokens, ctx, simple, findings);

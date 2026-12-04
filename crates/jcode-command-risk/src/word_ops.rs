@@ -1,31 +1,15 @@
-//! Shell word expansions whose result is known without running anything.
+//! Shell word expansions whose value or shape is known without execution.
 //!
-//! These cover the forms agents write around paths: the shell's process ID
-//! (`/tmp/out.$$`), a timestamp (`log-$(date +%s)`), and parameter operators
-//! that trim a known value (`${repo##*/}`, `${case//\//-}`). Each returns a
-//! stand-in value with the same shape as the real one. A timestamp or PID never
-//! contains `/`, so it cannot move a path out of its directory.
+//! PIDs and selected timestamp formats supply only a slash-free part of a name.
+//! They do not supply a concrete path for filesystem checks.
 
-/// `$$`, `$PPID`, `$BASHPID` and `$RANDOM` expand to a run of digits.
-pub(crate) fn special_parameter(tail: &str) -> Option<(String, usize)> {
-    if tail.starts_with("$$") {
-        return Some(("12345".into(), 2));
-    }
-    ["PPID", "BASHPID", "RANDOM"].iter().find_map(|name| {
-        let rest = tail.strip_prefix('$')?;
-        let braced = format!("{{{name}}}");
-        if rest.starts_with(&braced) {
-            return Some(("12345".into(), braced.len() + 1));
-        }
-        let after = rest.strip_prefix(name)?;
-        (!after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
-            .then(|| ("12345".into(), name.len() + 1))
-    })
-}
+// The dollar keeps literal-only consumers conservative. NUL cannot occur in
+// executable shell source, so a user variable cannot be mistaken for a marker.
+pub(crate) const RUNTIME_LEAF: &str = "$\0runtime_leaf";
 
 /// `$(date [-u] +FORMAT)` where FORMAT prints only digits, letters, `-`, `_`,
-/// `.`, `:` and `T`. Returns a stand-in timestamp of the same shape.
-pub(crate) fn date_substitution(tail: &str) -> Option<(String, usize)> {
+/// `.`, `:`, `+` and `%`. Return the length of the substitution.
+pub(crate) fn date_substitution(tail: &str) -> Option<usize> {
     let body_end = tail.find(')')?;
     let body = tail.strip_prefix("$(")?.get(..body_end - 2)?;
     let mut words = body.split_whitespace();
@@ -42,33 +26,18 @@ pub(crate) fn date_substitution(tail: &str) -> Option<(String, usize)> {
             _ => return None,
         }
     }
-    let format = format?;
-    let mut out = String::new();
+    let format = format.filter(|format| !format.is_empty())?;
     let mut chars = format.chars();
     while let Some(c) = chars.next() {
         if c == '%' {
-            match chars.next()? {
-                'Y' | 'G' => out.push_str("2026"),
-                'm' | 'd' | 'H' | 'M' | 'S' | 'y' | 'g' | 'I' | 'U' | 'V' | 'W' | 'u' | 'w' => {
-                    out.push_str("01")
-                }
-                'j' => out.push_str("001"),
-                's' => out.push_str("1796312585"),
-                'N' => out.push_str("000000000"),
-                'F' => out.push_str("2026-01-01"),
-                'T' => out.push_str("01:01:01"),
-                'Z' => out.push_str("UTC"),
-                'z' => out.push_str("+0000"),
-                '%' => out.push('%'),
-                _ => return None,
+            if !"YGmdHMSygIUVWuwjsNFTz%".contains(chars.next()?) {
+                return None;
             }
-        } else if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':') {
-            out.push(c);
-        } else {
+        } else if !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_' | '.' | ':') {
             return None;
         }
     }
-    (!out.is_empty()).then_some((out, body_end + 1))
+    Some(body_end + 1)
 }
 
 /// Apply a trimming or replacing parameter operator to every known value.
@@ -170,15 +139,11 @@ mod tests {
     }
 
     #[test]
-    fn timestamps_and_process_ids_are_slash_free() {
-        assert_eq!(
-            date_substitution("$(date -u +%Y%m%dT%H%M%SZ)/x"),
-            Some(("20260101T010101Z".into(), 26))
-        );
+    fn date_accepts_only_slash_free_formats() {
+        let timestamp = "$(date -u +%Y%m%dT%H%M%SZ)";
+        assert_eq!(date_substitution(timestamp), Some(timestamp.len()));
         assert!(date_substitution("$(date +%D)").is_none());
         assert!(date_substitution("$(date -d yesterday +%s)").is_none());
-        assert_eq!(special_parameter("$$.json"), Some(("12345".into(), 2)));
-        assert_eq!(special_parameter("$RANDOM/x"), Some(("12345".into(), 7)));
-        assert!(special_parameter("$RANDOMX").is_none());
+        assert!(date_substitution("$(date +%Z)").is_none());
     }
 }

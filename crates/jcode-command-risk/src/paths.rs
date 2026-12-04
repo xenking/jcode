@@ -205,6 +205,27 @@ pub fn classify_target(
     recursive: bool,
     ctx: &RiskContext,
 ) -> Option<RiskFinding> {
+    let runtime = crate::word_ops::RUNTIME_LEAF;
+    if raw.contains(runtime) {
+        let pattern = raw.replace(runtime, "*");
+        if let Some((parent, leaf)) = raw.rsplit_once('/')
+            && !parent.contains(['$', '`', '*', '?', '[', '{'])
+            && leaf.contains(runtime)
+            && !matches!(leaf.replace(runtime, "").as_str(), "" | "." | "..")
+            && unnormalized(&pattern, ctx)
+                .parent()
+                .is_some_and(|parent| is_physical_root(parent, ctx))
+        {
+            return classify_target(&expand(&pattern, ctx), &pattern, recursive, ctx);
+        }
+        return Some(RiskFinding {
+            level: RiskLevel::Confirm,
+            reason: format!(
+                "`{pattern}` contains a path component computed at runtime; name a literal target instead"
+            ),
+            target: Some(pattern),
+        });
+    }
     // `~name` is another user's home; `~+`/`~-` are the directory stack.
     // This gate expands only `~` and `~/`, so treating the word as a path
     // under the working directory would name a harmless path while the shell

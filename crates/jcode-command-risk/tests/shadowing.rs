@@ -60,7 +60,7 @@ fn word_lookup_controls_are_each_decided() {
         &[
             "enable -n cd; cd /tmp && rm -rf .ssh",
             "hash -p /bin/true date; rm -rf \"/tmp/$(date +%s)/.ssh\"",
-            "PATH=/tmp/def-x:$PATH; rm -rf \"/tmp/$(date +%s)/.ssh\"",
+            "PATH=/tmp/def-x:$PATH; rm -rf \"/tmp/def-x/log-$(date +%s)\"",
             "BASH_ENV=/tmp/def-x/env bash -c true",
             "ENV=/tmp/def-x/env sh -c true",
         ],
@@ -123,19 +123,19 @@ fn path_changes_are_read_in_the_order_they_run() {
         false,
         &[
             // A path lookup after PATH changed.
-            "PATH=/tmp/def-x:$PATH; rm -rf \"/tmp/$(date +%s)/.ssh\"",
+            "PATH=/tmp/def-x:$PATH; rm -rf \"/tmp/def-x/log-$(date +%s)\"",
             // A body is written before the change but may run after it.
-            "f() { rm -rf \"/tmp/$(date +%s)/.ssh\"; }; PATH=/tmp/def-x:$PATH; f",
-            "trap 'rm -rf \"/tmp/$(date +%s)/.ssh\"' EXIT; PATH=/tmp/def-x:$PATH",
+            "f() { rm -rf \"/tmp/def-x/log-$(date +%s)\"; }; PATH=/tmp/def-x:$PATH; f",
+            "trap 'rm -rf \"/tmp/def-x/log-$(date +%s)\"' EXIT; PATH=/tmp/def-x:$PATH",
         ],
     );
     Fixture::new().check(
         true,
         &[
             // The substitution ran before PATH changed.
-            "rm -rf \"/tmp/$(date +%s)/.ssh\"; PATH=/tmp/def-x:$PATH",
+            "rm -rf \"/tmp/def-x/log-$(date +%s)\"; PATH=/tmp/def-x:$PATH",
             // A word that merely spells PATH is not an assignment.
-            "echo PATH; rm -rf \"/tmp/$(date +%s)/.ssh\"",
+            "echo PATH; rm -rf \"/tmp/def-x/log-$(date +%s)\"",
         ],
     );
 }
