@@ -11,7 +11,7 @@
 //! Wire format: one JSON [`CompanionRequest`] per line, answered by one JSON
 //! [`CompanionResponse`] line.
 
-use jcode_terminal_launch::RUNTIME_ENV_VARS;
+use jcode_terminal_launch::{RUNTIME_ENV_VARS, TerminalCommand};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -79,10 +79,7 @@ pub enum CompanionRequest {
 impl CompanionRequest {
     /// Build the wire-compatible terminal request, retaining the original
     /// operation for callers without explicit runtime context.
-    pub fn spawn_terminal(
-        command: &crate::terminal_launch::TerminalCommand,
-        cwd: &std::path::Path,
-    ) -> Self {
+    pub fn spawn_terminal(command: &TerminalCommand, cwd: &std::path::Path) -> Self {
         let runtime_env = command
             .runtime_env
             .iter()
@@ -333,7 +330,7 @@ mod tests {
 
     #[test]
     fn contextual_terminal_requests_use_a_distinct_filtered_wire_variant() {
-        let command = crate::terminal_launch::TerminalCommand::new(
+        let command = TerminalCommand::new(
             "/usr/bin/jcode",
             vec!["--resume".into(), "ses_context".into()],
         )
@@ -403,7 +400,7 @@ mod tests {
             serde_json::json!([["JCODE_SOCKET", "/tmp/connected.sock"]])
         );
         let old_spawn = serde_json::to_value(CompanionRequest::spawn_terminal(
-            &crate::terminal_launch::TerminalCommand::new("jcode", vec!["--resume".into()]),
+            &TerminalCommand::new("jcode", vec!["--resume".into()]),
             std::path::Path::new("/work"),
         ))
         .unwrap();
