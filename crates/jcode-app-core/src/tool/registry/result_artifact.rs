@@ -423,7 +423,7 @@ mod tests {
 
     #[test]
     fn oversized_line_keeps_a_continuation_and_search_uses_match_offsets() {
-        let blob = format!("first\n{}needle a\r\n\nёжneedle b", "🚀".repeat(PAGE_BYTES));
+        let blob = format!("first\n{}needle a\r\n\néñneedle b", "🚀".repeat(PAGE_BYTES));
         let first = line_page(blob.as_bytes(), 0, None).unwrap();
         assert_eq!(first, json!({"items":["first\n"], "next_offset":1}));
         let oversized = line_page(blob.as_bytes(), 1, None).unwrap();
@@ -432,7 +432,7 @@ mod tests {
         let rest = line_page(blob.as_bytes(), 2, None).unwrap();
         assert_eq!(
             rest,
-            json!({"items":["\n", "ёжneedle b"], "next_offset":null})
+            json!({"items":["\n", "éñneedle b"], "next_offset":null})
         );
 
         let search = search_page(blob.as_bytes(), "needle", 1, Some(1)).unwrap();

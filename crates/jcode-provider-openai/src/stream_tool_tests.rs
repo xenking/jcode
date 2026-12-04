@@ -293,7 +293,7 @@ fn exec_stream_decodes_raw_source_as_code_without_treating_it_as_json() {
         }}),
     );
     assert_start(&mut stream, "a", "exec");
-    let head = "const s = \"ёж\";\n";
+    let head = "const s = \"éñ\";\n";
     let source = format!("{head}return s;");
     send(
         &tx,

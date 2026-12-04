@@ -849,7 +849,7 @@ mod tests {
             timestamp: None,
             tool_duration_ms: None,
         };
-        let source = "const s = \"ёж\";\nreturn s;";
+        let source = "const s = \"éñ\";\nreturn s;";
         let raw = serde_json::from_str(&raw_exec_arguments(source)).unwrap();
         let wire = build_responses_input(&[
             exec("old", json!({"code": source})),

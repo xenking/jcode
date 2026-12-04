@@ -12,7 +12,7 @@ import threading
 
 RUN = runpy.run_path(str(Path(__file__).with_name("accept-mcp-typed.py")))["Run"]
 MODEL = "gpt-5.3-codex"
-SOURCE = 'text(ALL_TOOLS.some(x => x.name === "read_result"));\nreturn {ok: true, example: "ёж\\n\\\"x"};'
+SOURCE = 'text(ALL_TOOLS.some(x => x.name === "read_result"));\nreturn {ok: true, example: "éñ\\n\\\"x"};'
 CALL = {"type": "custom_tool_call", "id": "ctc_run", "call_id": "call_run", "name": "exec", "input": SOURCE}
 
 
