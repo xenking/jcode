@@ -333,7 +333,7 @@ fn walk(
             branch = Some(state.clone());
             branch_depth = compound;
         }
-        if let Some(finding) = super::unchecked_mktemp::finding(&words, &state.env) {
+        if let Some(finding) = super::unchecked_mktemp::finding(segment, &words, &state.env) {
             push_finding(findings, finding);
         }
         let home = state.env.home();

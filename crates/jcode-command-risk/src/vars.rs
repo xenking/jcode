@@ -365,15 +365,15 @@ impl VarEnv {
                     .strip_prefix("${")
                     .and_then(|body| body.split_once('}'))
                 {
-                    Some((body, _)) if body.contains('?') => {
-                        rest = &tail[body.len() + 3..];
-                        continue;
-                    }
                     Some((body, _)) => {
                         let name = body
                             .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
                             .next()
                             .unwrap_or_default();
+                        if body[name.len()..].starts_with(":?") {
+                            rest = &tail[body.len() + 3..];
+                            continue;
+                        }
                         (name, body.len() + 3)
                     }
                     None => ("", 1),

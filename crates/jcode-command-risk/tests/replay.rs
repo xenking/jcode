@@ -29,8 +29,7 @@ const RULES: &[(&str, &str, &[&str])] = &[
     ("isolated-test-shim", "safe", &[]),
     // Principle 1: rebinding HOME or a temporary root destroys nothing.
     ("rebinding-only", "safe", &[]),
-    // Principle 2: an unchecked mktemp matters only below a recursive delete.
-    ("unchecked-mktemp-without-recursive-delete", "safe", &[]),
+    ("unchecked-mktemp-without-mutation", "safe", &[]),
     // Principle 3: a variable bound to a literal gets the literal's verdict.
     ("literal-variable", "safe", &[]),
     // Principle 4: tightenings from the first round that closed no bypass.
@@ -39,6 +38,11 @@ const RULES: &[(&str, &str, &[&str])] = &[
     ("cloned-repository-script", "safe", &[]),
     ("exec-redirect-only", "safe", &[]),
     // Principle 5: refused.
+    (
+        "unchecked-mktemp-mutation",
+        "undecidable",
+        &["unchecked `mktemp`"],
+    ),
     (
         "repo-mutation",
         "dangerous",

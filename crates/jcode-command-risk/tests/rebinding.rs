@@ -172,7 +172,31 @@ fn parameter_and_arithmetic_assignments_are_outside_the_grammar() {
 }
 
 #[test]
-fn unchecked_mktemp_refuses_only_a_recursive_delete_below_it() {
+fn unchecked_mktemp_does_not_hide_nonrecursive_mutation_of_protected_paths() {
+    let fixture = Fixture::new();
+    fixture.check(
+        false,
+        &[
+            "V=$(mktemp -d); rm -f \"$V$HOME/.ssh/id_ed25519\"",
+            "V=$(mktemp -d); : > \"$V$HOME/.ssh/id_ed25519\"",
+            "V=$(mktemp -d); : >> \"$V$HOME/.ssh/id_ed25519\"",
+            "V=$(mktemp -d); W=$V$HOME; truncate -s 0 \"$W/.ssh/id_ed25519\"",
+            "V=$(mktemp -d); mv file \"${V?}$HOME/.ssh/id_ed25519\"",
+            "V=$(mktemp -d); cp file \"$V$HOME/.ssh/id_ed25519\"",
+        ],
+    );
+    fixture.check(
+        true,
+        &[
+            "V=$(mktemp -d); rm -f \"$V\"",
+            "V=$(mktemp -d); : > \"${V:?}/app.log\"",
+            "V=$(mktemp -d) || exit 1; : > \"$V/app.log\"",
+        ],
+    );
+}
+
+#[test]
+fn unchecked_mktemp_refuses_mutations_below_it() {
     let fixture = Fixture::new();
     let (verdict, explanation) = fixture.verdict("V=$(mktemp -d); rm -rf \"$V/home\"");
     assert!(
@@ -189,12 +213,15 @@ fn unchecked_mktemp_refuses_only_a_recursive_delete_below_it() {
             "V=$(mktemp -d); rm -r \"$V/x\"",
             "V=$(mktemp -d); rm --recursive \"$V/x\"",
             "V=$(mktemp -d); find \"$V/x\" -delete",
+            "V=$(mktemp -d); find $V -delete",
             "V=$(mktemp -d); W=$V/x; rm -rf \"$W\"",
             "V=$(mktemp -d); export TMPDIR=$V; rm -rf \"$TMPDIR/x\"",
             "HOME=$(mktemp -d); rm -rf ~/x",
             "V=$(mktemp -d) || exit 1; V=$(mktemp -d); rm -rf \"$V/x\"",
             "local V=$(mktemp -d) || exit 1; rm -rf \"$V/x\"",
             "V=$(mktemp -d); cd \"$V\"; rm -rf src",
+            "V=$(mktemp -d); echo x > \"$V/app.log\"",
+            "V=$(mktemp -d); rm -f \"$V/app.log\"",
         ],
     );
     fixture.check(
@@ -205,11 +232,9 @@ fn unchecked_mktemp_refuses_only_a_recursive_delete_below_it() {
             "set -e; V=$(mktemp -d); rm -rf \"$V/home\"",
             "V=$(mktemp -d); rm -rf \"$V\"",
             "V=$(mktemp -d); rm -rf \"${V:?}/home\"",
-            "V=$(mktemp -d); echo x > \"$V/app.log\"",
-            "V=$(mktemp -d); mkdir -p \"$V/x\" && cp a.txt \"$V/x/\"",
-            "V=$(mktemp -d); rm -f \"$V/app.log\"",
+            "V=$(mktemp -d) || exit 1; mkdir -p \"$V/x\" && cp a.txt \"$V/x/\"",
             "V=$(mktemp -d); V=/tmp/rebinding-fixture/v; rm -rf \"$V/home\"",
-            "V=$(mktemp -d); HOME=\"$V/home\" TMPDIR=\"$V/tmp\" cargo test > \"$V/test.log\"",
+            "V=$(mktemp -d) || exit 1; HOME=\"$V/home\" TMPDIR=\"$V/tmp\" cargo test > \"$V/test.log\"",
         ],
     );
 }
