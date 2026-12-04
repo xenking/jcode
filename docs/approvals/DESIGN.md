@@ -13,7 +13,8 @@
 | --- | --- |
 | `Ctrl+Shift+K` | Focus the pending approval card |
 | `↑` / `↓` | Move between approval rows |
-| `1` | Deny, or Not now |
+| `1` | Deny, or queue without waking |
+| `0` | Not now, when distinct from Deny |
 | `2` | Allow once |
 | `3` | Allow for this session |
 | `4` | Always allow this tool |
@@ -31,4 +32,4 @@ The turn loops wait for the first mutating tool before dispatching its successor
 
 Keep one wire request per approval. A second design would add a group event and group request. That would make old clients unable to show it, add a second authority path, and require a second queue on reconnect. With per-ID requests an older client shows its usual single card and queue, and still receives a close for each resolved request. A newer client can group old requests and uses context only when the daemon advertises the field. For group decisions, short labels only combine actions that mean the same thing on every row.
 
-The MCP `server` policy explicitly requires a fresh yes when `approval_check` returns `ask: true` or cannot confirm otherwise. This accounts for a two-option card without a Desktop-specific exclusion. There is no checked-in special case for the named server. Do not treat an unrecognized or missing server policy response as permission. A computer-use grant applies only to the same Mac and session. A cold-wake decision applies only to whether the sending session wakes a recipient. A premium or nested spawn decision approves one request and does not authorize future spend.
+The MCP `server` policy explicitly requires a fresh yes when `approval_check` returns `ask: true` or cannot confirm otherwise. This accounts for a two-option card without a Desktop-specific exclusion. There is no checked-in special case for the named server. Do not treat an unrecognized or missing server policy response as permission. Computer use offers Deny, Not now, and This session. Its permission applies only to the same Mac and session. Cold wake offers Queue or This session. It remembers whether that sending session can wake cold recipients. A premium spawn approval accepts one worker at the shown model, speed, and effort. A nesting approval preserves the existing session scope for the chosen depth. The terminal keeps one visible picker and queues the other pending approvals in arrival order.
