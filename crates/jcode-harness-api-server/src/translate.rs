@@ -1722,6 +1722,8 @@ mod session_image_bridge_tests;
 #[path = "translate/tests/user_response_capability.rs"]
 mod user_response_capability_tests;
 
+#[path = "translate/file_references.rs"]
+mod file_references;
 #[path = "translate/session_files.rs"]
 mod session_files;
 mod session_forks;

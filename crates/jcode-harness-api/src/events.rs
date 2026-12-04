@@ -10,6 +10,46 @@ pub struct DirectoryEntry {
     pub is_dir: bool,
 }
 
+pub const FILE_REFERENCES_CAPABILITY: &str = "file_references";
+pub const MAX_FILE_REFERENCES: usize = 128;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum FileReferenceResolution {
+    Found {
+        path: String,
+        kind: FileReferenceKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line: Option<usize>,
+    },
+    Missing,
+    Ambiguous,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileReferenceKind {
+    Text,
+    Image,
+    Directory,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FileReferencePreview {
+    Text {
+        content: String,
+    },
+    Image {
+        media_type: String,
+        data: String,
+    },
+    Directory {
+        entries: Vec<DirectoryEntry>,
+        truncated: bool,
+    },
+}
+
 /// Curated event surface. Internally-tagged on `"ev"`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "ev", rename_all = "snake_case")]
@@ -864,6 +904,17 @@ pub enum ApiEvent {
     CredentialUpdated {
         provider: String,
         configured: bool,
+    },
+
+    /// Ordered replies to `ResolveFileReferences`, one for each input.
+    FileReferences {
+        session_id: String,
+        resolutions: Vec<FileReferenceResolution>,
+    },
+    /// Reply to `OpenFileReference`.
+    FileReferenceOpened {
+        session_id: String,
+        preview: FileReferencePreview,
     },
 
     /// Reply to `ReadFile`.

@@ -90,7 +90,13 @@ impl BridgeState {
         // A pending subscription cannot authorize a session's filesystem.
         if matches!(
             req,
-            "list_directory" | "read_file" | "find_files" | "search_text" | "file_status"
+            "list_directory"
+                | "read_file"
+                | "find_files"
+                | "search_text"
+                | "file_status"
+                | "resolve_file_references"
+                | "open_file_reference"
         ) && !matches!((self.session_id.as_deref(), request["session_id"].as_str()),
                 (Some(attached), Some(requested)) if !attached.is_empty() && attached == requested)
         {
@@ -998,6 +1004,50 @@ impl BridgeState {
                         "auth_method": "remote_tui_paste_api_key"
                     }
                 }))]
+            }
+            "resolve_file_references" => {
+                let session_id = request["session_id"].as_str().unwrap_or("");
+                let Some(batch) = request["references"].as_array().filter(|batch| {
+                    batch.len() <= jcode_harness_api::MAX_FILE_REFERENCES
+                        && batch
+                            .iter()
+                            .all(|value| value.as_str().is_some_and(|s| s.len() <= 4096))
+                }) else {
+                    return Self::error_reply(
+                        api_id,
+                        ErrorCode::InvalidRequest,
+                        "invalid file reference batch",
+                    );
+                };
+                match file_references::SessionFiles::load(session_id) {
+                    Ok(files) => vec![Outbound::Reply(ServerFrame::reply(
+                        api_id,
+                        ApiEvent::FileReferences {
+                            session_id: session_id.to_owned(),
+                            resolutions: batch
+                                .iter()
+                                .map(|value| files.resolve(value.as_str().unwrap_or("")))
+                                .collect(),
+                        },
+                    ))],
+                    Err((code, message)) => Self::error_reply(api_id, code, &message),
+                }
+            }
+            "open_file_reference" => {
+                let session_id = request["session_id"].as_str().unwrap_or("");
+                let path = request["path"].as_str().unwrap_or("");
+                match file_references::SessionFiles::load(session_id)
+                    .and_then(|files| files.open(path))
+                {
+                    Ok(preview) => vec![Outbound::Reply(ServerFrame::reply(
+                        api_id,
+                        ApiEvent::FileReferenceOpened {
+                            session_id: session_id.to_owned(),
+                            preview,
+                        },
+                    ))],
+                    Err((code, message)) => Self::error_reply(api_id, code, &message),
+                }
             }
             "read_file" => {
                 let session_id = request["session_id"].as_str().unwrap_or("");

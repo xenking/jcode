@@ -547,6 +547,18 @@ pub enum ApiRequest {
         max_bytes: Option<u64>,
     },
 
+    /// Resolve file mentions on the attached session's host before making links.
+    ResolveFileReferences {
+        session_id: String,
+        references: Vec<String>,
+    },
+
+    /// Read a previously resolved reference, rechecking existence and access.
+    OpenFileReference {
+        session_id: String,
+        path: String,
+    },
+
     /// List immediate entries of a directory under the session root.
     ListDirectory {
         session_id: String,

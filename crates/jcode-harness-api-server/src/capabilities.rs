@@ -210,7 +210,7 @@ impl DaemonCapabilities {
     }
 }
 
-const BRIDGE_CAPABILITIES: [&str; 21] = [
+const BRIDGE_CAPABILITIES: [&str; 22] = [
     "sessions",
     "draft_model_catalog",
     "bridge_lifecycle_v1",
@@ -227,6 +227,7 @@ const BRIDGE_CAPABILITIES: [&str; 21] = [
     "session_archive",
     "session_retention",
     "session_files",
+    jcode_harness_api::FILE_REFERENCES_CAPABILITY,
     "session_fork",
     "session_search",
     "todo_state",
