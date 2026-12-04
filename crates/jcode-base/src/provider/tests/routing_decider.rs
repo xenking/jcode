@@ -107,7 +107,9 @@ fn routing_in_auto_is_the_only_banked_reset_redeemer() {
                 route_by_service(&["claude:claude-otter"]);
             }
             let provider = agent_failover_fixture(&["gpt-5.4"]);
-            models::clear_claude_provider_unavailability_for_account_label(Some("claude-otter"));
+            crate::routing_availability::clear_claude_provider_unavailability_for_account_label(
+                Some("claude-otter"),
+            );
 
             let spent = rt.block_on(provider.try_auto_banked_reset(
                 ActiveProvider::Claude,
@@ -123,7 +125,7 @@ fn routing_in_auto_is_the_only_banked_reset_redeemer() {
                     "the provider leaves every claim to routing"
                 );
                 assert!(
-                    models::provider_unavailability_detail_for_account_label(
+                    crate::routing_availability::provider_unavailability_detail_for_account_label(
                         "claude",
                         Some("claude-otter")
                     )

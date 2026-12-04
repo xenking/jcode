@@ -78,9 +78,9 @@ fn server_router_rejects_excluded_prompt_and_ranked_route() {
             let prev = std::env::var_os("JCODE_HOME");
             crate::env::set_var("JCODE_HOME", home.path());
             crate::config::Config::invalidate_cache();
-            crate::provider::clear_all_provider_unavailability_for_account();
-            crate::provider::clear_provider_unavailable_for_account("anthropic-api");
-            crate::provider::clear_provider_unavailable_for_account("openai-api");
+            crate::routing_availability::clear_all_provider_unavailability_for_account();
+            crate::routing_availability::clear_provider_unavailable_for_account("anthropic-api");
+            crate::routing_availability::clear_provider_unavailable_for_account("openai-api");
             crate::auth::account_pool::AccountPool {
                 members: vec!["openai-api".into(), "anthropic-api".into()],
                 ..Default::default()
@@ -129,7 +129,7 @@ fn server_router_rejects_excluded_prompt_and_ranked_route() {
             );
             assert!(pick_failover_target(&agent, &prompt.to_error_message()).is_some());
             assert!(pick_failover_target(&agent, "HTTP 429 usage_limit_reached").is_some());
-            crate::provider::clear_all_provider_unavailability_for_account();
+            crate::routing_availability::clear_all_provider_unavailability_for_account();
             match prev {
                 Some(value) => crate::env::set_var("JCODE_HOME", value),
                 None => crate::env::remove_var("JCODE_HOME"),

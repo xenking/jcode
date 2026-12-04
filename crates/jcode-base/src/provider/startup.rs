@@ -550,7 +550,7 @@ impl MultiProvider {
                     } else {
                         crate::usage::MultiAccountProviderKind::OpenAI
                     };
-                    exhausted = models::provider_unavailability_detail_for_account_label(
+                    exhausted = crate::routing_availability::provider_unavailability_detail_for_account_label(
                         provider,
                         Some(label),
                     )

@@ -98,6 +98,7 @@ pub mod recent_session_index;
 pub mod registry;
 pub mod request_usage;
 pub mod routing_accounts;
+pub mod routing_availability;
 pub mod routing_meters;
 pub mod routing_service;
 pub mod routing_state;

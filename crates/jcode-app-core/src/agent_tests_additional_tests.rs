@@ -66,21 +66,30 @@ async fn saved_account_observed_binding_is_persisted() {
     assert_eq!(saved.provider_key(), Some("openai-oauth"));
     agent.sync_bound_account_route();
     assert_eq!(agent.session.route_api_method(), saved.route_api_method());
-    crate::provider::clear_openai_provider_unavailability_for_account_label(Some("work"));
-    crate::provider::clear_openai_provider_unavailability_for_account_label(Some("personal"));
+    crate::routing_availability::clear_openai_provider_unavailability_for_account_label(Some(
+        "work",
+    ));
+    crate::routing_availability::clear_openai_provider_unavailability_for_account_label(Some(
+        "personal",
+    ));
     agent.record_failed_account_route("429 rate limit reached");
     assert!(
-        crate::provider::provider_unavailability_detail_for_account_label("openai", Some("work"))
-            .is_some()
+        crate::routing_availability::provider_unavailability_detail_for_account_label(
+            "openai",
+            Some("work")
+        )
+        .is_some()
     );
     assert!(
-        crate::provider::provider_unavailability_detail_for_account_label(
+        crate::routing_availability::provider_unavailability_detail_for_account_label(
             "openai",
             Some("personal")
         )
         .is_none()
     );
-    crate::provider::clear_openai_provider_unavailability_for_account_label(Some("work"));
+    crate::routing_availability::clear_openai_provider_unavailability_for_account_label(Some(
+        "work",
+    ));
     agent.session.apply_route(crate::session::Route {
         route_api_method: Some("openai-oauth@personal".to_string()),
         ..agent.session.route()

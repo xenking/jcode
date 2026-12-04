@@ -1103,7 +1103,7 @@ mod tests {
             .unwrap();
         let limits = runtime
             .block_on(fetch_opencode_usage_limits(
-                &crate::provider::shared_http_client(),
+                &jcode_provider_core::shared_http_client(),
                 &base,
                 "test-key",
             ))
@@ -1338,7 +1338,7 @@ mod tests {
         assert!(
             runtime
                 .block_on(fetch_opencode_usage_limits(
-                    &crate::provider::shared_http_client(),
+                    &jcode_provider_core::shared_http_client(),
                     &base,
                     "test-key",
                 ))

@@ -174,9 +174,9 @@ fn http_retry_decision_with_policy(
                 scopes: vec![],
             })
             .unwrap();
-        jcode_base::provider::clear_claude_provider_unavailability_for_account_label(Some(
-            &stored_label,
-        ));
+        jcode_base::routing_availability::clear_claude_provider_unavailability_for_account_label(
+            Some(&stored_label),
+        );
         account_labels.push(stored_label);
     }
     let mut _exhaustion_target_guard = None;
@@ -238,7 +238,7 @@ fn http_retry_decision_with_policy(
     if alternate_cooling_down {
         assert!(account_labels.len() > 1);
         jcode_base::auth::claude::set_active_account_override(Some(account_labels[1].clone()));
-        jcode_base::provider::record_provider_unavailable_for_account(
+        jcode_base::routing_availability::record_provider_unavailable_for_account(
             "claude",
             "rate limit reached",
         );
@@ -445,14 +445,14 @@ fn http_retry_decision_with_policy(
                     "prompt must not mutate global account preference"
                 );
                 assert!(
-                    jcode_base::provider::provider_unavailability_detail_for_account_label(
+                    jcode_base::routing_availability::provider_unavailability_detail_for_account_label(
                         "claude",
                         Some(&account_labels[0])
                     )
                     .is_some()
                 );
                 assert!(
-                    jcode_base::provider::provider_unavailability_detail_for_account_label(
+                    jcode_base::routing_availability::provider_unavailability_detail_for_account_label(
                         "claude",
                         Some(&account_labels[1])
                     )
@@ -513,7 +513,7 @@ fn http_retry_decision_with_policy(
                     );
                     for label in &account_labels {
                         assert!(
-                            jcode_base::provider::provider_unavailability_detail_for_account_label(
+                            jcode_base::routing_availability::provider_unavailability_detail_for_account_label(
                                 "claude",
                                 Some(label)
                             )

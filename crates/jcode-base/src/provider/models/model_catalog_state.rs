@@ -4,24 +4,6 @@ pub(crate) fn normalize_model_id(model: &str) -> String {
     jcode_provider_core::model_id::canonical(model)
 }
 
-pub(super) fn normalize_provider_id(provider: &str) -> String {
-    provider.trim().to_ascii_lowercase()
-}
-
-pub(super) fn openai_account_scope_from_label(label: Option<String>) -> String {
-    label
-        .map(|label| label.trim().to_string())
-        .filter(|label| !label.is_empty())
-        .unwrap_or_else(|| "default".to_string())
-}
-
-/// Catalog scope for the ChatGPT/Codex OAuth route of the active account.
-/// Kept as the bare account label for compatibility with existing on-disk
-/// snapshots.
-pub(super) fn current_openai_account_scope() -> String {
-    openai_account_scope_from_label(auth::codex::active_account_label())
-}
-
 const OPENAI_API_KEY_SCOPE_PREFIX: &str = "api-key::";
 
 /// Catalog scope for an OpenAI credential.
@@ -71,13 +53,6 @@ pub(super) fn openai_api_profile_cached_model_ids() -> Option<Vec<String>> {
         .map(|(models, _)| models)
 }
 
-pub(super) fn current_claude_account_scope() -> String {
-    auth::claude::active_account_label()
-        .map(|label| label.trim().to_string())
-        .filter(|label| !label.is_empty())
-        .unwrap_or_else(|| "default".to_string())
-}
-
 pub(super) fn current_anthropic_catalog_scope() -> String {
     // Match the credential-resolution order used by the Anthropic provider:
     // the API key can come from the process env *or* the persisted
@@ -101,43 +76,6 @@ pub fn anthropic_catalog_scope_for_route(oauth: bool) -> String {
         use sha2::{Digest, Sha256};
         let key = crate::auth::anthropic::load_anthropic_api_key().unwrap_or_default();
         format!("api-key::{:x}", Sha256::digest(key.as_bytes()))
-    }
-}
-
-pub(super) fn provider_runtime_scope_key(provider: &str, account_label: Option<&str>) -> String {
-    let normalized = normalize_provider_id(provider);
-    match normalized.as_str() {
-        "openai" => format!(
-            "openai::{}",
-            openai_account_scope_from_label(account_label.map(|label| label.to_string()))
-        ),
-        "claude" | "anthropic" => format!(
-            "claude::{}",
-            account_label
-                .map(|label| label.trim().to_string())
-                .filter(|label| !label.is_empty())
-                .unwrap_or_else(current_claude_account_scope)
-        ),
-        // A labelled key or direct profile behind a shared slot cools down
-        // alone: one spent key must not take its siblings out with it.
-        _ => match account_label
-            .map(str::trim)
-            .filter(|label| !label.is_empty())
-        {
-            Some(label) => format!("{normalized}::{label}"),
-            None => format!("{normalized}::global"),
-        },
-    }
-}
-
-pub(super) fn current_provider_runtime_scope_key(provider: &str) -> String {
-    let normalized = normalize_provider_id(provider);
-    match normalized.as_str() {
-        "openai" => provider_runtime_scope_key(provider, Some(&current_openai_account_scope())),
-        "claude" | "anthropic" => {
-            provider_runtime_scope_key(provider, Some(&current_claude_account_scope()))
-        }
-        _ => provider_runtime_scope_key(provider, None),
     }
 }
 

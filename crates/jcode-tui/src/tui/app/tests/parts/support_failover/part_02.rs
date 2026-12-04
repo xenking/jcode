@@ -212,7 +212,7 @@ fn test_provider_failure_extracts_json_message_and_retains_full_diagnostics() {
 fn test_local_quota_failure_records_only_exhausted_account_cooldown() {
     with_temp_jcode_home(|| {
         seed_failover_openai_fox();
-        crate::provider::clear_openai_provider_unavailability_for_account_label(Some(
+        crate::routing_availability::clear_openai_provider_unavailability_for_account_label(Some(
             "openai-otter",
         ));
         let mut app = create_test_app();
@@ -221,15 +221,16 @@ fn test_local_quota_failure_records_only_exhausted_account_cooldown() {
             ..app.session.route()
         });
         app.offer_fallback_after_error("429 usage limit reached; quota exhausted");
-        let exhausted = crate::provider::models::provider_unavailability_detail_for_account_label(
-            "openai",
-            Some("openai-otter"),
-        );
-        let sibling = crate::provider::models::provider_unavailability_detail_for_account_label(
+        let exhausted =
+            crate::routing_availability::provider_unavailability_detail_for_account_label(
+                "openai",
+                Some("openai-otter"),
+            );
+        let sibling = crate::routing_availability::provider_unavailability_detail_for_account_label(
             "openai",
             Some("openai-fox"),
         );
-        crate::provider::clear_openai_provider_unavailability_for_account_label(Some(
+        crate::routing_availability::clear_openai_provider_unavailability_for_account_label(Some(
             "openai-otter",
         ));
         assert!(exhausted.is_some());
@@ -384,9 +385,13 @@ fn seed_failover_openai_fox() {
             label,
             vec!["gpt-5.4".into(), "gpt-5.2".into()],
         );
-        crate::provider::clear_openai_provider_unavailability_for_account_label(Some(label));
+        crate::routing_availability::clear_openai_provider_unavailability_for_account_label(Some(
+            label,
+        ));
     }
-    crate::provider::clear_openai_provider_unavailability_for_account_label(Some("openai-fox"));
+    crate::routing_availability::clear_openai_provider_unavailability_for_account_label(Some(
+        "openai-fox",
+    ));
 }
 
 fn create_switchable_test_app(initial_provider: &str) -> (App, StdArc<StdMutex<String>>) {

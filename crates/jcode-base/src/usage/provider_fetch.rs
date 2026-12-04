@@ -396,7 +396,7 @@ pub(super) async fn fetch_openai_usage_at(
             limit.usage_percent.is_finite() && (0.0..99.0).contains(&limit.usage_percent)
         })
     {
-        crate::provider::models::clear_quota_unavailability_after_probe(
+        crate::routing_availability::clear_quota_unavailability_after_probe(
             "openai",
             label,
             probe_started,
@@ -595,10 +595,10 @@ pub(super) async fn fetch_antigravity_usage_report() -> Option<ProviderUsage> {
         return None;
     }
 
-    let client = crate::provider::shared_http_client();
-    let snapshot = match crate::provider::antigravity::fetch_catalog_snapshot(&client).await {
+    let client = jcode_provider_core::shared_http_client();
+    let snapshot = match crate::auth::antigravity::fetch_catalog_snapshot(&client).await {
         Ok(snapshot) if !snapshot.models.is_empty() => {
-            crate::provider::antigravity::persist_catalog(&snapshot);
+            crate::provider_catalog::antigravity::persist_catalog(&snapshot);
             snapshot
         }
         Ok(_) => {
@@ -679,7 +679,7 @@ pub(super) async fn fetch_antigravity_usage_report() -> Option<ProviderUsage> {
 pub(super) async fn fetch_gemini_usage_report() -> Option<ProviderUsage> {
     let api_key = auth::gemini::api_key()?;
 
-    let client = crate::provider::shared_http_client();
+    let client = jcode_provider_core::shared_http_client();
     let response = client
         .get("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1")
         .header("x-goog-api-key", api_key)
@@ -728,7 +728,7 @@ pub(super) async fn fetch_cursor_usage_report() -> Option<ProviderUsage> {
         return None;
     }
 
-    let client = crate::provider::shared_http_client();
+    let client = jcode_provider_core::shared_http_client();
     let tokens = match auth::cursor::resolve_direct_tokens(&client).await {
         Ok(tokens) => tokens,
         // A valid API key whose exchange is temporarily down should still
@@ -874,7 +874,7 @@ pub(super) async fn cursor_key_status_report() -> ProviderUsage {
         }
     };
 
-    let client = crate::provider::shared_http_client();
+    let client = jcode_provider_core::shared_http_client();
     let response = client
         .get("https://api.cursor.com/v0/me")
         .basic_auth(&api_key, Option::<&str>::None)
@@ -947,7 +947,7 @@ pub(super) async fn fetch_copilot_usage_report() -> Option<ProviderUsage> {
     let mut extra_info = Vec::new();
 
     // Fetch plan/quota info from the token endpoint
-    let client = crate::provider::shared_http_client();
+    let client = jcode_provider_core::shared_http_client();
     let api_result = client
         .get(auth::copilot::COPILOT_TOKEN_URL)
         .header("Authorization", format!("token {}", github_token))

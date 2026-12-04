@@ -80,6 +80,7 @@ FORBIDDEN_PRODUCTION_BASE_EDGES = {
     ("config", "provider"),
     ("provider_catalog", "auth"),
     ("subscription_catalog", "auth"),
+    ("usage", "provider"),
 }
 
 

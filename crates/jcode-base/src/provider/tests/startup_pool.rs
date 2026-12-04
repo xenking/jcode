@@ -114,7 +114,7 @@ fn startup_pool_tiers_override_last_account_then_fall_back_when_exhausted() {
             Some("openai-otter")
         );
         assert_eq!(router.model(), "gpt-5.5");
-        models::record_provider_unavailable_for_account_label(
+        crate::routing_availability::record_provider_unavailable_for_account_label(
             "openai",
             Some("openai-otter"),
             "quota exhausted",
@@ -126,7 +126,9 @@ fn startup_pool_tiers_override_last_account_then_fall_back_when_exhausted() {
                 .as_deref(),
             Some("openai-fox")
         );
-        models::clear_openai_provider_unavailability_for_account_label(Some("openai-otter"));
+        crate::routing_availability::clear_openai_provider_unavailability_for_account_label(Some(
+            "openai-otter",
+        ));
         assert_eq!(
             router
                 .fork_for_new_session()
@@ -166,7 +168,7 @@ fn startup_pool_ready_priority_head_wins_over_saved_provider_default() {
         )
         .unwrap();
         pool.save().unwrap();
-        models::clear_provider_unavailable_for_account("claude");
+        crate::routing_availability::clear_provider_unavailable_for_account("claude");
         let router = MultiProvider::new_fast();
         assert_eq!(router.active_provider(), ActiveProvider::Claude);
         assert!(router.model().starts_with("claude"));
@@ -235,7 +237,7 @@ fn startup_pool_head_binds_when_no_config_default_exists() {
         .unwrap();
         pool.members.insert(0, format!("claude:{label}"));
         pool.save().unwrap();
-        models::clear_provider_unavailable_for_account("claude");
+        crate::routing_availability::clear_provider_unavailable_for_account("claude");
         let router = MultiProvider::new_fast();
         assert_eq!(router.active_provider(), ActiveProvider::Claude);
         assert_eq!(
@@ -243,7 +245,7 @@ fn startup_pool_head_binds_when_no_config_default_exists() {
             Some(label.as_str())
         );
         assert!(router.model().starts_with("claude"));
-        models::record_provider_unavailable_for_account_label(
+        crate::routing_availability::record_provider_unavailable_for_account_label(
             "claude",
             Some(&label),
             "quota exhausted",
@@ -251,7 +253,7 @@ fn startup_pool_head_binds_when_no_config_default_exists() {
         let fresh = router.fork_for_new_session();
         assert_eq!(fresh.oauth_account_label().as_deref(), Some("openai-otter"));
         auth::claude::set_active_account_override(Some(label.clone()));
-        models::clear_provider_unavailable_for_account("claude");
+        crate::routing_availability::clear_provider_unavailable_for_account("claude");
         let reset = router.fork_for_new_session();
         assert_eq!(reset.oauth_account_label().as_deref(), Some(label.as_str()));
         assert!(reset.model().starts_with("claude"));
@@ -284,7 +286,9 @@ fn startup_pool_fixture() -> crate::auth::account_pool::AccountPool {
     crate::env::set_var("OPENAI_API_KEY", "sk-openai-panda");
     for label in ["openai-otter", "openai-fox", "openai-panda"] {
         auth::codex::upsert_account_from_tokens(label, "access", "refresh", None, None).unwrap();
-        models::clear_openai_provider_unavailability_for_account_label(Some(label));
+        crate::routing_availability::clear_openai_provider_unavailability_for_account_label(Some(
+            label,
+        ));
     }
     auth::codex::set_active_account("openai-fox").unwrap();
     crate::config::Config::set_default_model(Some("gpt-5.5"), Some("openai-api")).unwrap();
@@ -305,7 +309,7 @@ fn startup_pool_all_exhausted_never_falls_through_to_manual_api_default() {
         let pool = startup_pool_fixture();
         crate::config::Config::set_default_model(None, None).unwrap();
         for label in ["openai-otter", "openai-fox"] {
-            models::record_provider_unavailable_for_account_label(
+            crate::routing_availability::record_provider_unavailable_for_account_label(
                 "openai",
                 Some(label),
                 "quota exhausted",
@@ -319,7 +323,9 @@ fn startup_pool_all_exhausted_never_falls_through_to_manual_api_default() {
         );
         assert_eq!(crate::auth::account_pool::AccountPool::load(), pool);
         for label in ["openai-otter", "openai-fox"] {
-            models::clear_openai_provider_unavailability_for_account_label(Some(label));
+            crate::routing_availability::clear_openai_provider_unavailability_for_account_label(
+                Some(label),
+            );
         }
     });
 }
@@ -338,7 +344,7 @@ fn startup_pool_priority_skips_cooldown_and_returns_after_reset_without_saving_f
             Some("openai-otter")
         );
         router.set_session_id("existing-session");
-        models::record_provider_unavailable_for_account_label(
+        crate::routing_availability::record_provider_unavailable_for_account_label(
             "openai",
             Some("openai-otter"),
             "quota exhausted",
@@ -349,7 +355,9 @@ fn startup_pool_priority_skips_cooldown_and_returns_after_reset_without_saving_f
             router.fork().oauth_account_label().as_deref(),
             Some("openai-otter")
         );
-        models::clear_openai_provider_unavailability_for_account_label(Some("openai-otter"));
+        crate::routing_availability::clear_openai_provider_unavailability_for_account_label(Some(
+            "openai-otter",
+        ));
         assert_eq!(
             router
                 .fork_for_new_session()
@@ -529,7 +537,7 @@ fn startup_pool_bare_default_rotates_ready_accounts_without_changing_saved_login
                 router.oauth_account_label().as_deref(),
                 Some("openai-otter")
             );
-            models::record_provider_unavailable_for_account_label(
+            crate::routing_availability::record_provider_unavailable_for_account_label(
                 "openai",
                 Some("openai-otter"),
                 "quota exhausted",
@@ -541,7 +549,9 @@ fn startup_pool_bare_default_rotates_ready_accounts_without_changing_saved_login
                     .as_deref(),
                 Some("openai-fox")
             );
-            models::clear_openai_provider_unavailability_for_account_label(Some("openai-otter"));
+            crate::routing_availability::clear_openai_provider_unavailability_for_account_label(
+                Some("openai-otter"),
+            );
             assert_eq!(
                 router
                     .fork_for_new_session()

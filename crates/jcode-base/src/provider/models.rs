@@ -1,5 +1,8 @@
 use crate::auth;
 use crate::provider_catalog::cursor;
+use crate::routing_availability::{
+    current_claude_account_scope, current_openai_account_scope, format_elapsed_duration_short,
+};
 
 #[path = "models_catalog.rs"]
 mod catalog;
@@ -35,8 +38,7 @@ use jcode_provider_core::{
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::RwLock;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const OPENAI_MODEL_CATALOG_CACHE_FILE: &str = "openai_model_catalog_cache.json";
 const ANTHROPIC_MODEL_CATALOG_CACHE_FILE: &str = "anthropic_model_catalog_cache.json";
@@ -122,13 +124,6 @@ fn borrowed_catalog_store<'a>(
     }
 }
 
-#[derive(Debug, Clone)]
-struct RuntimeProviderUnavailability {
-    reason: String,
-    recorded_at: Instant,
-    observed_at: SystemTime,
-}
-
 /// Dynamic cache of models actually available for this account (populated from provider APIs).
 /// When populated, only models in this set should be offered/accepted for that account/provider.
 static OPENAI_MODEL_CATALOG_SERVICE: std::sync::LazyLock<ModelCatalogService> =
@@ -147,12 +142,8 @@ static ANTHROPIC_MODEL_CATALOG_SERVICE: std::sync::LazyLock<ModelCatalogService>
             RUNTIME_UNAVAILABLE_TTL,
         )
     });
-static ACCOUNT_RUNTIME_UNAVAILABLE_PROVIDERS: std::sync::LazyLock<
-    RwLock<HashMap<String, RuntimeProviderUnavailability>>,
-> = std::sync::LazyLock::new(|| RwLock::new(HashMap::new()));
 const ACCOUNT_MODEL_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
 const RUNTIME_UNAVAILABLE_TTL: Duration = Duration::from_secs(10 * 60);
-const PROVIDER_RUNTIME_UNAVAILABLE_TTL: Duration = Duration::from_secs(5 * 60);
 const ACCOUNT_MODEL_REFRESH_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,18 +159,6 @@ pub struct AccountModelAvailability {
     pub reason: Option<String>,
     pub source: &'static str,
     pub observed_at: Option<SystemTime>,
-}
-
-fn format_elapsed_duration_short(elapsed: Duration) -> String {
-    if elapsed.as_secs() < 60 {
-        format!("{}s", elapsed.as_secs())
-    } else if elapsed.as_secs() < 3600 {
-        format!("{}m", elapsed.as_secs() / 60)
-    } else if elapsed.as_secs() < 86_400 {
-        format!("{}h", elapsed.as_secs() / 3600)
-    } else {
-        format!("{}d", elapsed.as_secs() / 86_400)
-    }
 }
 
 pub fn format_account_model_availability_detail(
@@ -232,8 +211,7 @@ pub use model_catalog_state::{
 };
 use model_catalog_state::{
     anthropic_static_model_ids, configured_openai_api_key_catalog_scope,
-    current_anthropic_catalog_scope, current_openai_account_scope,
-    current_provider_runtime_scope_key, openai_static_model_ids, provider_runtime_scope_key,
+    current_anthropic_catalog_scope, openai_static_model_ids,
 };
 #[cfg(test)]
 use model_catalog_state::{
@@ -417,9 +395,13 @@ fn account_models_observed_at(scope: &str) -> Option<SystemTime> {
     OPENAI_MODEL_CATALOG_SERVICE.observed_at(scope)
 }
 
-#[path = "model_provider_availability.rs"]
-mod provider_availability;
-pub use provider_availability::*;
+/// Clear all runtime model unavailability markers.
+pub fn clear_all_model_unavailability_for_account() {
+    let scope = current_openai_account_scope();
+    OPENAI_MODEL_CATALOG_SERVICE.clear_runtime_model_unavailable_scope(&scope);
+    crate::catalog_generation::bump();
+}
+
 pub fn model_unavailability_detail_for_account(model: &str) -> Option<String> {
     let availability = model_availability_for_account(model);
     format_account_model_availability_detail(&availability)
@@ -661,7 +643,7 @@ pub fn provider_for_model_with_hint(
         Some("gemini")
     } else if let Some(provider) = core_provider_for_model_with_hint(model, None) {
         Some(provider)
-    } else if crate::provider::antigravity::is_known_model(model) {
+    } else if jcode_provider_antigravity::is_known_model(model) {
         Some("antigravity")
     } else if cursor::is_known_model(model) {
         Some("cursor")

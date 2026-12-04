@@ -3,7 +3,6 @@ mod account_failover;
 mod account_selection;
 pub mod activation;
 pub mod anthropic;
-pub mod antigravity;
 pub mod auto_reset_trigger;
 mod background_routes;
 pub mod bedrock;
@@ -228,9 +227,7 @@ pub use self::models::{
     begin_anthropic_model_catalog_refresh, begin_anthropic_model_catalog_refresh_for_scope,
     begin_openai_model_catalog_refresh, cached_anthropic_model_ids,
     cached_anthropic_model_ids_for_scope, cached_openai_model_ids, cached_openai_reasoning_efforts,
-    clear_all_model_unavailability_for_account, clear_all_provider_unavailability_for_account,
-    clear_claude_provider_unavailability_for_account_label, clear_model_unavailable_for_account,
-    clear_openai_provider_unavailability_for_account_label, clear_provider_unavailable_for_account,
+    clear_all_model_unavailability_for_account, clear_model_unavailable_for_account,
     context_limit_for_model, context_limit_for_model_with_provider, fetch_anthropic_model_catalog,
     fetch_anthropic_model_catalog_oauth, fetch_openai_api_key_model_catalog,
     fetch_openai_context_limits, fetch_openai_model_catalog,
@@ -242,9 +239,7 @@ pub use self::models::{
     openai_platform_api_key_configured, persist_anthropic_model_catalog,
     persist_anthropic_model_catalog_for_scope, persist_openai_model_catalog,
     populate_account_models, populate_anthropic_models, populate_anthropic_models_for_scope,
-    provider_for_model, provider_for_model_with_hint, provider_unavailability_detail_for_account,
-    provider_unavailability_detail_for_account_label, record_model_unavailable_for_account,
-    record_provider_unavailable_for_account, record_provider_unavailable_for_account_label,
+    provider_for_model, provider_for_model_with_hint, record_model_unavailable_for_account,
     refresh_openai_model_catalog_in_background, resolve_model_capabilities,
     should_refresh_anthropic_model_catalog, should_refresh_anthropic_model_catalog_for_scope,
     should_refresh_openai_model_catalog,
@@ -264,6 +259,7 @@ pub use self::selection::DefaultModelSelection;
 use self::selection::{ActiveProvider, ProviderAvailability};
 use self::state::ProviderState;
 pub use self::state::{ProviderModelSelectionSource, ProviderRuntimeState, ProviderStateEvent};
+use crate::routing_availability::clear_all_provider_unavailability_for_account;
 pub use session_restore::*;
 
 pub(crate) const GROK_BUILD_PROFILE_ID: &str = "grok-build";
@@ -380,7 +376,7 @@ impl MultiProvider {
         {
             // Preserve the router's exact-route approval/countdown boundary.
             // A reset must not spend a grant while a permitted route is ready.
-            models::record_provider_unavailable_for_account_label(
+            crate::routing_availability::record_provider_unavailable_for_account_label(
                 Self::provider_key(provider),
                 account.as_deref(),
                 reason,
@@ -615,11 +611,14 @@ impl MultiProvider {
                 );
             }
             if let Some(reason) =
-                models::bound_account_quota_cooldown(key, &bound_label).or_else(|| {
-                    account_failover::multi_account_provider_kind(active)
-                        .filter(|kind| crate::usage::account_known_exhausted(*kind, &bound_label))
-                        .map(|_| "OAuth usage exhausted".to_string())
-                })
+                crate::routing_availability::bound_account_quota_cooldown(key, &bound_label)
+                    .or_else(|| {
+                        account_failover::multi_account_provider_kind(active)
+                            .filter(|kind| {
+                                crate::usage::account_known_exhausted(*kind, &bound_label)
+                            })
+                            .map(|_| "OAuth usage exhausted".to_string())
+                    })
                 && !self
                     .try_auto_banked_reset(active, &reason, messages, tools, mode)
                     .await?
@@ -646,7 +645,7 @@ impl MultiProvider {
                 .await;
             match attempt {
                 Ok(stream) => {
-                    models::clear_provider_unavailability_after_request(
+                    crate::routing_availability::clear_provider_unavailability_after_request(
                         key,
                         Some(&bound_label),
                         attempt_started,
@@ -661,7 +660,7 @@ impl MultiProvider {
                     if decision.should_failover() {
                         let reason = Self::summarize_error(&err);
                         if decision.should_mark_provider_unavailable() {
-                            models::record_provider_unavailable_for_account_label(
+                            crate::routing_availability::record_provider_unavailable_for_account_label(
                                 key,
                                 Some(&bound_label),
                                 &reason,
@@ -734,7 +733,8 @@ impl MultiProvider {
                 continue;
             }
 
-            let cached_unavailability = models::slot_unavailability_detail(key, scope);
+            let cached_unavailability =
+                crate::routing_availability::slot_unavailability_detail(key, scope);
             if let Some(reason) = cached_unavailability
                 .clone()
                 .or_else(|| self.provider_precheck_unavailable_reason(candidate))
@@ -754,7 +754,7 @@ impl MultiProvider {
                 }
                 notes.push(note);
                 if cached_unavailability.is_none() {
-                    models::record_slot_unavailable(key, scope, &reason);
+                    crate::routing_availability::record_slot_unavailable(key, scope, &reason);
                 }
                 if candidate == active
                     && let Some(stream) = self
@@ -775,7 +775,7 @@ impl MultiProvider {
 
             match attempt {
                 Ok(stream) => {
-                    models::clear_provider_unavailability_after_request(
+                    crate::routing_availability::clear_provider_unavailability_after_request(
                         key,
                         scope,
                         attempt_started,
@@ -823,7 +823,9 @@ impl MultiProvider {
                     notes.push(format!("{}: {}", label, display_summary));
                     if decision.should_failover() {
                         if decision.should_mark_provider_unavailable() {
-                            models::record_slot_unavailable(key, scope, &summary);
+                            crate::routing_availability::record_slot_unavailable(
+                                key, scope, &summary,
+                            );
                         }
                         if candidate == active
                             && decision.should_mark_provider_unavailable()

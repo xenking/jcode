@@ -229,7 +229,7 @@ mod tests {
             },
         );
         for provider in ["claude", "openai"] {
-            crate::provider::record_provider_unavailable_for_account_label(
+            crate::routing_availability::record_provider_unavailable_for_account_label(
                 provider,
                 Some(label),
                 "usage_limit_reached",
@@ -255,14 +255,18 @@ mod tests {
         assert!(report.error.is_none());
         for provider in ["claude", "openai"] {
             assert!(
-                crate::provider::provider_unavailability_detail_for_account_label(
+                crate::routing_availability::provider_unavailability_detail_for_account_label(
                     provider,
                     Some(label)
                 )
                 .is_some()
             );
         }
-        crate::provider::clear_claude_provider_unavailability_for_account_label(Some(label));
-        crate::provider::clear_openai_provider_unavailability_for_account_label(Some(label));
+        crate::routing_availability::clear_claude_provider_unavailability_for_account_label(Some(
+            label,
+        ));
+        crate::routing_availability::clear_openai_provider_unavailability_for_account_label(Some(
+            label,
+        ));
     }
 }

@@ -655,7 +655,7 @@ mod tests {
     #[test]
     fn antigravity_quota_groups_models_into_shared_pools() {
         let model = |id: &str, remaining: Option<u16>, reset: &str| {
-            crate::provider::antigravity::CatalogModel {
+            crate::provider_catalog::antigravity::CatalogModel {
                 id: id.into(),
                 display_name: None,
                 reset_time: Some(reset.into()),

@@ -6,6 +6,7 @@ pub use jcode_provider_env::{
 pub use jcode_provider_metadata::*;
 use std::collections::{HashMap, HashSet};
 
+pub mod antigravity;
 pub mod cursor;
 
 pub const OPENAI_COMPAT_LOCAL_ENABLED_ENV: &str = "JCODE_OPENAI_COMPAT_LOCAL_ENABLED";
