@@ -284,6 +284,36 @@ fn custom_tool_input_events_stream_before_completion() {
 }
 
 #[test]
+fn exec_stream_decodes_raw_source_as_code_without_treating_it_as_json() {
+    let (tx, mut stream) = stream();
+    send(
+        &tx,
+        json!({"type":"response.output_item.added", "item":{
+            "id":"a", "type":"custom_tool_call", "call_id":"call_a", "name":"exec", "input":""
+        }}),
+    );
+    assert_start(&mut stream, "a", "exec");
+    let head = "const s = \"ёж\";\n";
+    let source = format!("{head}return s;");
+    send(
+        &tx,
+        json!({"type":"response.custom_tool_call_input.delta", "item_id":"a", "delta":head}),
+    );
+    idle(&mut stream);
+    send(
+        &tx,
+        json!({"type":"response.custom_tool_call_input.done", "item_id":"a", "input":source}),
+    );
+    let StreamEvent::ToolInputDeltaFor { delta, .. } = next(&mut stream) else {
+        panic!("expected one complete tool argument object")
+    };
+    let arguments: serde_json::Value = serde_json::from_str(&delta).unwrap();
+    assert_eq!(arguments["code"], source);
+    assert_end(&mut stream, "a");
+    idle(&mut stream);
+}
+
+#[test]
 fn unnamed_first_call_does_not_block_a_named_call() {
     let (tx, mut stream) = stream();
     delta(&tx, "a", "{");

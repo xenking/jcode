@@ -46,7 +46,7 @@ pub const MERMAID_PROMPT: &str = "# Mermaid\n\nRender fenced `mermaid` blocks in
 /// `batch` instead (codemode was 0.14% of 7,884 tool calls).
 pub const CODEMODE_PROMPT: &str = "# Tool calls
 
-`codemode` runs one JavaScript or TypeScript program. Use it for 5+ calls, chains, loops over results, or large output you only need summarized. Find MCP tools with `listTools('mcp__')` and `types(name)`. Project only needed fields and return a small summary. If a server refuses a large page, use smaller pages and its `fields` option. Page `result:` handles with `read_result`. Where the runner is named `exec`, use `{code}` and `text(...)` or `return`.
+`codemode` runs one JavaScript or TypeScript program. Where the runner is named `exec`, send raw source and use `text(...)` or `return`. Use Code Mode for 5+ calls, chains, loops over results, or large output you only need summarized. Find MCP tools with `listTools('mcp__')` and `types(name)`. Project only needed fields and return a small summary. If a server refuses a large page, use smaller pages and its `fields` option. Page `result:` handles with `read_result`.
 
 Call `swarm` directly for short coordination. Use `batch` for 1-10 independent calls whose results you want verbatim. Use `bash` for shell work, not to fan out tools.";
 

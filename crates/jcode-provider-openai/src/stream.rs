@@ -112,7 +112,14 @@ pub struct StreamingToolCallState {
     started: bool,
     emitted_arguments: usize,
     complete: bool,
+    custom: bool,
     order: usize,
+}
+
+impl StreamingToolCallState {
+    fn raw_exec(&self) -> bool {
+        self.custom && self.name.as_deref() == Some("exec")
+    }
 }
 
 fn normalize_openai_tool_arguments(raw_arguments: String) -> String {
@@ -203,6 +210,7 @@ fn update_tool_call_from_item(
     if let Some(name) = item.get("name").and_then(Value::as_str) {
         state.name = Some(name.to_string());
     }
+    state.custom |= item["type"] == "custom_tool_call";
     let arguments = item
         .get("arguments")
         .or_else(|| item.get("input"))
@@ -265,8 +273,15 @@ fn stream_tool_calls(
             });
             state.started = true;
         }
+        if state.raw_exec() && !state.complete {
+            continue;
+        }
         if state.complete {
-            state.arguments = normalize_openai_tool_arguments(std::mem::take(&mut state.arguments));
+            state.arguments = if state.raw_exec() {
+                crate::request::raw_exec_arguments(&state.arguments)
+            } else {
+                normalize_openai_tool_arguments(std::mem::take(&mut state.arguments))
+            };
         }
         // Hold only a possible empty/null value until it can be normalized.
         // Ordinary JSON fragments flow through without waiting for valid JSON.
@@ -294,7 +309,12 @@ fn complete_tool_arguments(state: &mut StreamingToolCallState, arguments: Option
     if let Some(arguments) = arguments {
         // A done snapshot normally repeats the deltas. Only its unseen suffix
         // may be appended, otherwise the consumer would parse duplicated JSON.
-        if !arguments.starts_with(&state.arguments[..state.emitted_arguments]) {
+        let expected_prefix = if state.raw_exec() {
+            state.arguments.as_str()
+        } else {
+            &state.arguments[..state.emitted_arguments]
+        };
+        if !arguments.starts_with(expected_prefix) {
             return false;
         }
         state.arguments = arguments;
@@ -454,6 +474,7 @@ fn parse_openai_response_event_inner(
                 event.item_id.as_deref(),
                 event.call_id.as_deref(),
             )?;
+            state.custom |= event.kind == "response.custom_tool_call_input.delta";
             if let Some(call_id) = event.call_id.filter(|id| !id.trim().is_empty()) {
                 state.call_id = Some(call_id);
             }
@@ -473,6 +494,7 @@ fn parse_openai_response_event_inner(
                 event.item_id.as_deref(),
                 event.call_id.as_deref(),
             )?;
+            state.custom |= event.kind == "response.custom_tool_call_input.done";
             if let Some(call_id) = event.call_id.filter(|id| !id.trim().is_empty()) {
                 state.call_id = Some(call_id);
             }
@@ -702,7 +724,11 @@ pub fn handle_openai_output_item(
                     })
                 })
                 .unwrap_or_else(|| "{}".to_string());
-            let arguments = normalize_openai_tool_arguments(raw_arguments);
+            let arguments = if item_type == "custom_tool_call" && name == "exec" {
+                crate::request::raw_exec_arguments(&raw_arguments)
+            } else {
+                normalize_openai_tool_arguments(raw_arguments)
+            };
 
             pending.push_back(StreamEvent::ToolUseStart {
                 id: call_id.clone(),

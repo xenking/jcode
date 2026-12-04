@@ -8,6 +8,11 @@ the bounded return value, captured `console.*` output, and a host-recorded
 receipt of the nested calls reach the model. The model sees the same idea as
 Cloudflare's Code Mode: a typed TypeScript API generated from tool schemas.
 
+Native OpenAI Codex routes advertise the same runtime as `exec` and send raw
+JavaScript source, not a JSON wrapper. `text(...)`, `ALL_TOOLS`, and `store/load`
+work there. Jcode executes each call to completion rather than yielding to a
+separate `wait` tool.
+
 ## When the model is told to use it
 
 Tool descriptions alone were not enough: measured over three days (2026-11-13

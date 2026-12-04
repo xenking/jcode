@@ -475,7 +475,8 @@ impl Agent {
             && let Some(tool) = tools.iter_mut().find(|tool| tool.name == "codemode")
         {
             tool.name = "exec".into();
-            tool.description.insert_str(0, "Run JavaScript to orchestrate tool calls. Supply source in code. Use text(value) for output and ALL_TOOLS to discover nested tools. ");
+            crate::provider::openai_request::use_raw_exec_input(tool);
+            tool.description.insert_str(0, "Send raw JavaScript source, not a JSON wrapper. Use text(value) for output and ALL_TOOLS to discover nested tools. ");
         }
         tools
     }

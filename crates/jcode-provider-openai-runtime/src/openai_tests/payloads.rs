@@ -281,6 +281,32 @@ fn websocket_delta_does_not_replay_custom_tool_calls_as_functions() {
 }
 
 #[test]
+fn websocket_delta_only_sends_native_exec_callback_and_keeps_raw_source_identity() {
+    let call = serde_json::json!({
+        "type":"custom_tool_call", "id":"ctc_1", "status":"completed",
+        "call_id":"call_1", "name":"exec", "input":"text(\"ёж\");\n",
+    });
+    let mut replay = call.clone();
+    replay.as_object_mut().unwrap().remove("id");
+    replay.as_object_mut().unwrap().remove("status");
+    let callback = serde_json::json!({
+        "type":"custom_tool_call_output", "call_id":"call_1", "output":"done",
+    });
+    let next = serde_json::json!({
+        "type":"function_call", "call_id":"call_2", "name":"read", "arguments":"{}",
+    });
+    let mut input = [replay, callback.clone(), next.clone()];
+    let output = [call, next];
+    let positions = persistent_ws_replay_positions(&input, 0, &output).unwrap();
+    let (delta, skipped) = persistent_ws_incremental_items(&input, 0, positions);
+    assert_eq!(delta, vec![callback]);
+    assert_eq!(skipped, 2);
+
+    input[0]["input"] = serde_json::json!("text(\"ёж\");");
+    assert!(persistent_ws_replay_positions(&input, 0, &output).is_err());
+}
+
+#[test]
 fn websocket_delta_matches_normalized_empty_tool_arguments() {
     for arguments in ["", " ", "null", " null "] {
         let output = serde_json::json!({

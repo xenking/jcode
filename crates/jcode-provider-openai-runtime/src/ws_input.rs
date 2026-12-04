@@ -35,7 +35,9 @@ pub(super) fn summarize_ws_input(items: &[Value]) -> WsInputStats {
         match item.get("type").and_then(|value| value.as_str()) {
             Some("message") => stats.message_items += 1,
             Some("function_call") => stats.function_call_items += 1,
-            Some("function_call_output") => stats.function_call_output_items += 1,
+            Some("function_call_output" | "custom_tool_call_output") => {
+                stats.function_call_output_items += 1;
+            }
             _ => stats.other_items += 1,
         }
     }
@@ -93,6 +95,12 @@ fn replay_identity(item: &Value) -> Value {
                 .collect::<Vec<_>>(),
             "encrypted_content": item.get("encrypted_content").and_then(Value::as_str),
         }),
+        Some("custom_tool_call") if item["name"] == "exec" => serde_json::json!({
+            "type": "custom_tool_call",
+            "call_id": item["call_id"],
+            "name": "exec",
+            "input": item["input"],
+        }),
         Some("function_call" | "custom_tool_call") => {
             let arguments = item
                 .get("arguments")
@@ -135,6 +143,7 @@ pub(super) fn replay_item_type(item: Option<&Value>) -> &'static str {
         Some("function_call") => "function_call",
         Some("custom_tool_call") => "custom_tool_call",
         Some("function_call_output") => "function_call_output",
+        Some("custom_tool_call_output") => "custom_tool_call_output",
         Some("additional_tools") => "additional_tools",
         Some("web_search_call") => "web_search_call",
         Some("image_generation_call") => "image_generation_call",
@@ -218,8 +227,10 @@ fn match_replay_order<'a>(
             replay_item_type(Some(previous)),
             "function_call" | "custom_tool_call"
         ) && input.get(index).is_some_and(|item| {
-            replay_item_type(Some(item)) == "function_call_output"
-                && item.get("call_id") == current.and_then(|call| call.get("call_id"))
+            matches!(
+                replay_item_type(Some(item)),
+                "function_call_output" | "custom_tool_call_output"
+            ) && item.get("call_id") == current.and_then(|call| call.get("call_id"))
         }) {
             index += 1;
             if replay_item_type(input.get(index)) == "additional_tools" {
