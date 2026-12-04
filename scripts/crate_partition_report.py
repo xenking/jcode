@@ -4,6 +4,11 @@
 Example: python3 scripts/crate_partition_report.py \
     --split jcode-base jcode-base-gateway=gateway --json
 
+Use --module-scc CRATE (repeatable) to report cyclic top-level module
+components and each internal edge's source sites. This view counts explicit
+crate-root paths in owned module files, including conditional and test code.
+It does not resolve names through aliases, relative paths, or macros.
+
 By default, route module references to their proposed owners and replace
 workspace root glob re-exports with direct imports. --keep-facades instead
 keeps those edges and makes each original crate re-export its pieces. --cut
@@ -143,7 +148,7 @@ def module_owners(files, modules):
     return owners
 
 
-def packages():
+def packages(only=None):
     meta = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--format-version", "1", "--no-deps", "--offline"],
         cwd=ROOT, stderr=subprocess.DEVNULL,
@@ -165,11 +170,13 @@ def packages():
     for parent, files in paths.items():
         parent = Path(parent)
         owner = next((p for p in (parent, *parent.parents) if p in by_root), None)
-        if owner is not None:
+        if owner is not None and (only is None or by_root[owner] in only):
             rust[by_root[owner]].update({p.relative_to(owner): p.read_text(errors="replace") for p in files})
     lib = Path("src/lib.rs")
     output = {}
     for name, p in entries.items():
+        if only is not None and name not in only:
+            continue
         aliases = {
             (d["rename"] or d["name"]).replace("-", "_"): d["name"]
             for d in p["dependencies"] if d["name"] in entries and d["kind"] in (None, "build")
@@ -203,21 +210,52 @@ def reachable(graph, start):
     return seen
 
 
+def cyclic_components(closure):
+    cycles = []
+    pending = set(closure)
+    for name in sorted(closure):
+        if name not in pending:
+            continue
+        component = sorted(other for other in closure[name] if name in closure[other])
+        pending.difference_update(component)
+        if len(component) > 1:
+            cycles.append(component)
+    return sorted(cycles, key=lambda component: (-len(component), component))
+
+
+def module_edges(name, pkg):
+    """Explicit source references between distinct top-level modules of one crate."""
+    edges = defaultdict(set)
+    local_roots = {"crate", name.replace("-", "_")}
+    for file, source in pkg.owners.items():
+        for root, target, line, _ in pkg.refs[file]:
+            if root in local_roots and target in pkg.modules and source != target:
+                edges[source, target].add(f"{(pkg.root / file).relative_to(ROOT)}:{line}")
+    return edges
+
+
+def module_cycles(name, pkg):
+    edges = module_edges(name, pkg)
+    graph = {module: set() for module in pkg.modules}
+    for source, target in edges:
+        graph[source].add(target)
+    cycles = cyclic_components({module: reachable(graph, module) for module in graph})
+    return [
+        {"modules": component, "edges": {
+            f"{source}:{target}": sorted(sites)
+            for (source, target), sites in sorted(edges.items())
+            if source in component and target in component
+        }}
+        for component in cycles
+    ]
+
+
 def metrics(loc, graph):
     closure = {n: reachable(graph, n) for n in graph}
     total = sum(loc.values())
     shares = {n: round(100 * sum(loc[p] for p in graph if n in closure[p]) / total, 1) for n in graph}
     mean = sum(loc[n] * shares[n] for n in graph) / total
-    cycles = []
-    pending = set(graph)
-    for n in sorted(graph):
-        if n not in pending:
-            continue
-        component = sorted(p for p in closure[n] if n in closure[p])
-        pending.difference_update(component)
-        if len(component) > 1:
-            cycles.append(component)
-    return round(mean, 3), shares, cycles
+    return round(mean, 3), shares, cyclic_components(closure)
 
 
 def estimate(pkgs, partitions, cuts, keep_facades):
@@ -328,12 +366,34 @@ def main():
     parser.add_argument("--split", action="append", nargs=2, default=[], metavar=("CRATE", "PIECE=MODULE,..."))
     parser.add_argument("--singletons", action="append", default=[], metavar="CRATE",
                         help="model one piece per top-level module, then report the cycles")
+    parser.add_argument("--module-scc", action="append", default=[], metavar="CRATE",
+                        help="report actual intra-crate source cycles, including cfg and test code")
     parser.add_argument("--cut", action="append", metavar="FROM:TO", default=[])
     parser.add_argument("--keep-facades", action="store_true")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
+    if args.module_scc:
+        if args.split or args.singletons or args.cut or args.keep_facades:
+            parser.error("--module-scc cannot be combined with partition options")
+        pkgs = packages(set(args.module_scc))
+        for name in args.module_scc:
+            if name not in pkgs or not pkgs[name].modules:
+                parser.error(f"no top-level modules found for {name}")
+        report = {name: module_cycles(name, pkg) for name, pkg in pkgs.items()}
+        if args.json:
+            print(json.dumps(report, indent=2, sort_keys=True))
+        else:
+            for name, cycles in sorted(report.items()):
+                print(f"{name}: {len(cycles)} cyclic SCCs")
+                for component in cycles:
+                    modules, edges = component["modules"], component["edges"]
+                    print(f"  {len(modules)} modules, {len(edges)} cycle edges: {', '.join(modules)}")
+                    for edge, sites in edges.items():
+                        print(f"    {edge.replace(':', ' -> ')}:")
+                        print("\n".join(f"      {site}" for site in sites))
+        return
     if not args.split and not args.singletons:
-        parser.error("specify --split or --singletons")
+        parser.error("specify --split, --singletons, or --module-scc")
     pkgs = packages()
     partitions = defaultdict(dict)
     names = set(pkgs)

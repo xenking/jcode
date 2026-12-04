@@ -4,7 +4,14 @@
 from pathlib import Path
 import unittest
 
-from crate_partition_report import ROOT, Package, estimate, module_owners, references
+from crate_partition_report import ROOT, Package, estimate, module_cycles, module_owners, references
+
+
+def package(name, sources, modules, aliases=None, globs=()):
+    files = {Path(path): text for path, text in sources.items()}
+    refs = {p: list(references(text, p.name == "lib.rs")) for p, text in files.items()}
+    return Package(ROOT / name, aliases or {}, files, set(modules),
+                   module_owners(files, set(modules)), refs, set(globs))
 
 
 class PartitionReportTests(unittest.TestCase):
@@ -36,12 +43,6 @@ fn f() { let _ = crate::logging::init(); }
         })
 
     def test_reexport_can_cause_a_cycle_and_direct_routing_can_break_it(self):
-        def package(name, sources, modules, aliases=None, globs=()):
-            files = {Path(path): text for path, text in sources.items()}
-            refs = {p: list(references(text, p.name == "lib.rs")) for p, text in files.items()}
-            return Package(ROOT / name, aliases or {}, files, set(modules),
-                           module_owners(files, set(modules)), refs, set(globs))
-
         packages = {
             "jcode-base": package("base", {
                 "src/lib.rs": "pub mod leaf;\npub mod store;\n",
@@ -63,6 +64,29 @@ fn f() { let _ = crate::logging::init(); }
         cut = estimate(packages, split, ["jcode-base:leaf"], True)
         self.assertTrue(cut["acyclic"])
         self.assertIn("jcode-base:leaf", cut["hypothetical_cuts"])
+
+    def test_module_cycles_report_largest_first_and_exclude_noncyclic_edges(self):
+        pkg = package("demo", {
+            "src/a.rs": "use crate::b;",
+            "src/b.rs": "use demo::a;",
+            "src/c.rs": '#[path = "extra.rs"]\nmod extra;\nuse crate::{a, d};',
+            "src/extra.rs": "use crate::d;",
+            "src/d/child.rs": "fn run() { crate::e::run(); }",
+            "src/e.rs": "use crate::c;",
+            "src/lib.rs": "pub use crate::c::*;",
+            "tests/example.rs": "use crate::e;",
+        }, {"a", "b", "c", "d", "e"})
+        self.assertEqual(module_cycles("demo", pkg), [
+            {"modules": ["c", "d", "e"], "edges": {
+                "c:d": ["demo/src/c.rs:3", "demo/src/extra.rs:1"],
+                "d:e": ["demo/src/d/child.rs:1"],
+                "e:c": ["demo/src/e.rs:1"],
+            }},
+            {"modules": ["a", "b"], "edges": {
+                "a:b": ["demo/src/a.rs:1"],
+                "b:a": ["demo/src/b.rs:1"],
+            }},
+        ])
 
 
 if __name__ == "__main__":
