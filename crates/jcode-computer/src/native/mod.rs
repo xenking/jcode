@@ -260,12 +260,13 @@ fn failure(error: Failure) -> ToolOutput {
 }
 
 fn observe(request: Observe, slots: &mut Snapshots) -> NativeResult<ToolOutput> {
-    let target = request.scope.resolve()?;
     let view = request.view.unwrap_or(View::Ax);
-    let image = if matches!(view, View::Image | View::AxImage) {
-        if !capture_trusted() {
-            return Err(Failure::new("screen_recording_permission_required"));
-        }
+    let wants_image = matches!(view, View::Image | View::AxImage);
+    if wants_image && !capture_trusted() {
+        return Err(Failure::new("screen_recording_permission_required"));
+    }
+    let target = request.scope.resolve()?;
+    let image = if wants_image {
         let id = target.image_id()?;
         let image =
             screen::window_screenshot(i64::from(id)).map_err(|_| Failure::new("capture_failed"))?;
