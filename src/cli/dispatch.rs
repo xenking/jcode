@@ -111,6 +111,20 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         crate::env::set_var("JCODE_MCP_TOOLS", mcp_tools);
     }
 
+    // Plain interactive sessions are serverless by default. Opt out with
+    // --no-serverless or JCODE_SERVERLESS=0.
+    if !args.serverless
+        && !args.no_serverless
+        && args.command.is_none()
+        && args.socket.is_none()
+        && serverless_default_enabled()
+    {
+        args.serverless = true;
+    }
+    if args.serverless && optional_env("JCODE_SERVERLESS_RUNTIME").is_none() {
+        // Lets the TUI label the session as serverless in the overscroll line.
+        crate::env::set_var("JCODE_SERVERLESS_RUNTIME", "serverless");
+    }
     if args.serverless && args.socket.is_none() {
         let ssh_host = args
             .serverless_host
@@ -171,6 +185,9 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             {
                 server::configure_private_server(owner_pid, temp_idle_timeout_secs);
             }
+            // Desktop can start the daemon without launching a TUI. The helper
+            // checks the sandbox and temporary scope set above.
+            commands::ensure_menubar_helper_running();
             let provider_start = Instant::now();
             let provider =
                 provider_init::init_provider_for_serve(&args.provider, args.model.as_deref())
@@ -1148,3 +1165,13 @@ use server_lifecycle::{spawn_lock_path, try_acquire_spawn_lock};
 #[cfg(test)]
 #[path = "dispatch_tests.rs"]
 mod dispatch_tests;
+
+fn serverless_default_enabled() -> bool {
+    match optional_env("JCODE_SERVERLESS") {
+        Some(v) => !matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "no" | "off"
+        ),
+        None => true,
+    }
+}

@@ -131,6 +131,11 @@ pub(crate) struct Args {
     #[arg(long, global = true)]
     pub(crate) serverless: bool,
 
+    /// Run plain interactive sessions against the local daemon instead of the
+    /// serverless runtime (also: JCODE_SERVERLESS=0)
+    #[arg(long, global = true, conflicts_with = "serverless")]
+    pub(crate) no_serverless: bool,
+
     /// Serverless gateway URL (defaults to JCODE_SERVERLESS_URL if set)
     #[arg(long, global = true)]
     pub(crate) serverless_url: Option<String>,
