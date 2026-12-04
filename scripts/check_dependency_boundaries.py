@@ -65,6 +65,7 @@ FORBIDDEN_MODULE_EDGES = {
         ("bus", "message"),
         ("bus", "todo"),
         ("companion_client", "terminal_launch"),
+        ("memory_jev", "memory"),
         ("model_pricing", "provider"),
         ("provider_catalog", "provider"),
         ("runtime_memory_log", "embedding"),

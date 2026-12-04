@@ -12,6 +12,70 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[tokio::test]
+async fn recall_skips_empty_queries_and_zero_limits() {
+    let manager = MemoryManager::new();
+    for (query, limit) in [("", 1), ("q", 0)] {
+        assert!(
+            manager
+                .recall(query, limit, MemoryScope::All)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn manager_scope_active_filter_and_storage_failures() {
+    let _guard = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let old = std::env::var_os("JCODE_HOME");
+    crate::env::set_var("JCODE_HOME", home.path());
+    let result = std::panic::catch_unwind(|| {
+        let manager = MemoryManager::new_test().with_skills(false);
+        let entry = |id: &str, content: &str| {
+            let mut entry = MemoryEntry::new(MemoryCategory::Fact, content);
+            entry.id = id.into();
+            entry
+        };
+        let mut project = MemoryGraph::new();
+        project.add_memory(entry("project", "project memory without embedding"));
+        let mut inactive = entry("inactive", "superseded memory");
+        inactive.active = false;
+        project.add_memory(inactive);
+        let mut global = MemoryGraph::new();
+        global.add_memory(entry("global", "global memory without embedding"));
+        manager.save_project_graph(&project).unwrap();
+        manager.save_global_graph(&global).unwrap();
+        let collect = |scope| manager.collect_active_for_recall(scope);
+        for (scope, ids) in [
+            (MemoryScope::Project, &["project"][..]),
+            (MemoryScope::Global, &["global"]),
+            (MemoryScope::All, &["project", "global"]),
+        ] {
+            let entries = collect(scope).unwrap();
+            assert!(
+                entries
+                    .iter()
+                    .map(|entry| entry.id.as_str())
+                    .eq(ids.iter().copied())
+            );
+        }
+        std::fs::write(home.path().join("memory/test/test_global.json"), "not json").unwrap();
+        assert!(collect(MemoryScope::Global).is_err());
+        assert!(collect(MemoryScope::All).is_err());
+        assert!(collect(MemoryScope::Project).is_ok());
+    });
+    match old {
+        Some(value) => crate::env::set_var("JCODE_HOME", value),
+        None => crate::env::remove_var("JCODE_HOME"),
+    }
+    if let Err(error) = result {
+        std::panic::resume_unwind(error);
+    }
+}
+
+#[tokio::test]
 async fn extracted_memory_uses_decisions_and_falls_back_when_offline() {
     use crate::memory_jev::RelevanceTransport;
     use async_trait::async_trait;

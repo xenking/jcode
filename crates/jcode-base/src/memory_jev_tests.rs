@@ -1,6 +1,5 @@
 use super::*;
-use crate::memory::MemoryCategory;
-use crate::memory_graph::MemoryGraph;
+use jcode_memory_types::MemoryCategory;
 use std::sync::Mutex;
 
 #[tokio::test]
@@ -211,18 +210,6 @@ async fn empty_and_zero_limit_never_call_transport() {
                 .is_empty()
         );
     }
-    assert!(
-        recall(&MemoryManager::new(), "", 1, MemoryScope::All)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        recall(&MemoryManager::new(), "q", 0, MemoryScope::All)
-            .await
-            .unwrap()
-            .is_empty()
-    );
     assert!(mock.calls.lock().unwrap().is_empty());
 }
 
@@ -350,54 +337,6 @@ async fn invalid_threshold_or_large_query_is_fail_closed() {
         .is_err()
     );
     assert!(mock.calls.lock().unwrap().is_empty());
-}
-
-#[test]
-fn manager_scope_active_filter_and_storage_failures() {
-    let _guard = crate::storage::lock_test_env();
-    let home = tempfile::tempdir().unwrap();
-    let old = std::env::var_os("JCODE_HOME");
-    crate::env::set_var("JCODE_HOME", home.path());
-    let result = std::panic::catch_unwind(|| {
-        let manager = MemoryManager::new_test().with_skills(false);
-        let mut project = MemoryGraph::new();
-        project.add_memory(entry("project", "project memory without embedding"));
-        let mut inactive = entry("inactive", "superseded memory");
-        inactive.active = false;
-        project.add_memory(inactive);
-        let mut global = MemoryGraph::new();
-        global.add_memory(entry("global", "global memory without embedding"));
-        manager.save_project_graph(&project).unwrap();
-        manager.save_global_graph(&global).unwrap();
-        assert_eq!(
-            collect_scoped(&manager, MemoryScope::Project)
-                .unwrap()
-                .iter()
-                .map(|e| e.id.as_str())
-                .collect::<Vec<_>>(),
-            ["project"]
-        );
-        assert_eq!(
-            collect_scoped(&manager, MemoryScope::Global)
-                .unwrap()
-                .iter()
-                .map(|e| e.id.as_str())
-                .collect::<Vec<_>>(),
-            ["global"]
-        );
-        assert_eq!(collect_scoped(&manager, MemoryScope::All).unwrap().len(), 2);
-        std::fs::write(home.path().join("memory/test/test_global.json"), "not json").unwrap();
-        assert!(collect_scoped(&manager, MemoryScope::Global).is_err());
-        assert!(collect_scoped(&manager, MemoryScope::All).is_err());
-        assert!(collect_scoped(&manager, MemoryScope::Project).is_ok());
-    });
-    match old {
-        Some(value) => crate::env::set_var("JCODE_HOME", value),
-        None => crate::env::remove_var("JCODE_HOME"),
-    }
-    if let Err(error) = result {
-        std::panic::resume_unwind(error);
-    }
 }
 
 struct NumericScores;
