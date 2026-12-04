@@ -326,15 +326,27 @@ impl State {
         self.next_token
     }
 
-    fn start_hold(&mut self, sessions: Option<BTreeSet<String>>) -> Result<u64> {
+    fn start_hold(
+        &mut self,
+        sessions: Option<BTreeSet<String>>,
+        rollout: Option<RolloutAdmissionHold>,
+    ) -> Result<u64> {
         ensure!(self.hold.is_none(), "new turns are already on hold");
         let token = self.next();
         self.hold = Some(Hold {
             token,
             sessions,
-            rollout: None,
+            rollout,
         });
         Ok(token)
+    }
+
+    fn rollout_hold(&self) -> Option<RolloutAdmissionHold> {
+        self.hold.as_ref()?.rollout.clone()
+    }
+
+    fn admission_closed_or_held(&self) -> bool {
+        self.fence.is_some() || self.hold.is_some()
     }
 
     fn is_held_for(&self, session_id: &str) -> bool {
@@ -415,18 +427,20 @@ impl ActivityRegistry {
     /// prompts and stops are unaffected. Fails if a hold is already active.
     #[cfg(test)]
     pub fn hold_new_turns(&self) -> Result<NewTurnHold> {
-        self.hold(None)
+        self.hold(None, None)
     }
 
     #[cfg(test)]
     pub(crate) fn hold_new_turns_for(&self, sessions: &[&str]) -> Result<NewTurnHold> {
-        self.hold(Some(sessions.iter().map(|id| (*id).to_owned()).collect()))
+        self.hold(
+            Some(sessions.iter().map(|id| (*id).to_owned()).collect()),
+            None,
+        )
     }
 
     #[cfg(test)]
     pub(crate) fn scoped_rollout_hold(&self, session_id: &str, id: &str) -> Result<NewTurnHold> {
-        let hold = self.hold_new_turns_for(&[session_id])?;
-        self.lock().hold.as_mut().unwrap().rollout = Some(RolloutAdmissionHold {
+        let reason = RolloutAdmissionHold {
             rollout_id: id.into(),
             phase: RolloutHoldPhase::Checkpointing,
             blockers: vec![RolloutBlocker {
@@ -435,13 +449,17 @@ impl ActivityRegistry {
             }],
             deadline_unix_ms: 2_000_000_000_000,
             cancellable: true,
-        });
-        Ok(hold)
+        };
+        self.hold(Some(BTreeSet::from([session_id.to_owned()])), Some(reason))
     }
 
     #[cfg(test)]
-    fn hold(&self, sessions: Option<BTreeSet<String>>) -> Result<NewTurnHold> {
-        let token = self.lock().start_hold(sessions)?;
+    fn hold(
+        &self,
+        sessions: Option<BTreeSet<String>>,
+        rollout: Option<RolloutAdmissionHold>,
+    ) -> Result<NewTurnHold> {
+        let token = self.lock().start_hold(sessions, rollout)?;
         Ok(NewTurnHold {
             registry: self.clone(),
             token,
@@ -453,7 +471,7 @@ impl ActivityRegistry {
     }
 
     pub(crate) fn rollout_hold(&self) -> Option<RolloutAdmissionHold> {
-        self.lock().hold.as_ref()?.rollout.clone()
+        self.lock().rollout_hold()
     }
 
     /// Whether a start for `session_id` must wait. A waiting session is
@@ -805,7 +823,7 @@ impl ActivityRegistry {
             now < deadline,
             "no checkpointable rollout window before deadline"
         );
-        if state.fence.is_some() || state.hold.is_some() {
+        if state.admission_closed_or_held() {
             return Ok(None);
         }
         let snapshot = state.snapshot();
@@ -830,16 +848,16 @@ impl ActivityRegistry {
                 turn_age_secs: session.turn_age_secs,
             })
             .collect();
-        let token = state.start_hold(None)?;
-        if let Some(hold) = &mut state.hold {
-            hold.rollout = Some(RolloutAdmissionHold {
+        let token = state.start_hold(
+            None,
+            Some(RolloutAdmissionHold {
                 rollout_id: rollout.into(),
                 phase: RolloutHoldPhase::Checkpointing,
                 blockers,
                 deadline_unix_ms,
                 cancellable,
-            });
-        }
+            }),
+        )?;
         state.fence = Some(token);
         state.parked_asks_fenced = !force;
         Ok(Some(RolloutWindow {
