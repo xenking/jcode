@@ -1,0 +1,374 @@
+#!/usr/bin/env python3
+"""Price top-level Rust module splits against the workspace rebuild graph.
+
+Example: python3 scripts/crate_partition_report.py \
+    --split jcode-base jcode-base-gateway=gateway --json
+
+By default, route module references to their proposed owners and replace
+workspace root glob re-exports with direct imports. --keep-facades instead
+keeps those edges and makes each original crate re-export its pieces. --cut
+FROM:TO prices the graph after a proposed dependency inversion. Neither mode
+resolves Rust names or proves the projected Cargo graph will compile.
+"""
+
+from __future__ import annotations
+
+import argparse
+from bisect import bisect_right
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from functools import lru_cache
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[1]
+MODULE = re.compile(r"^(?:pub(?:\([^\n)]*\))?\s+)?mod\s+(\w+)\s*[;{]", re.M)
+PATH_ATTR = re.compile(r'^\s*#\[path\s*=\s*"([^"]+)"\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*;', re.M)
+LITERAL = re.compile(
+    r'//[^\n]*|/\*|\b(?:br|cr|r)(?P<fence>\#*)".*?"(?P=fence)'
+    r'|(?:[bc])?"(?:\\.|[^"\\])*"|b?\'(?:\\(?:u\{[\da-fA-F_]+\}|x[\da-fA-F]{2}|.)|[^\'\\\n])\'',
+    re.S,
+)
+COMMENT_MARK = re.compile(r"/\*|\*/")
+USE = re.compile(r"\b(pub\s+)?use\s+([^;]+);")
+USE_TOKEN = re.compile(r"\w+|::|[{},*]")
+INLINE = re.compile(r"(?<![\w:])(crate|jcode_\w+)\s*::\s*(\w+)")
+
+
+def whitespace(text):
+    return re.sub(r"[^\n]", " ", text)
+
+
+def mask_literals(source):
+    parts = []
+    offset = 0
+    while match := LITERAL.search(source, offset):
+        parts.append(source[offset:match.start()])
+        end = match.end()
+        if match[0] == "/*":
+            depth = 1
+            while depth and (mark := COMMENT_MARK.search(source, end)):
+                depth += 1 if mark[0] == "/*" else -1
+                end = mark.end()
+            if depth:
+                end = len(source)
+        parts.append(whitespace(source[match.start():end]))
+        offset = end
+    return "".join(parts) + source[offset:]
+
+
+def use_paths(tree):
+    """Return flattened import leaves, including grouped and aliased paths."""
+    tokens = iter(USE_TOKEN.findall(tree))
+    token = next(tokens, None)
+
+    def paths(prefix):
+        nonlocal token
+        while token == "::":
+            token = next(tokens, None)
+        if token == "{":
+            token = next(tokens, None)
+            while token not in (None, "}"):
+                yield from paths(prefix)
+                if token != ",":
+                    break
+                token = next(tokens, None)
+            if token == "}":
+                token = next(tokens, None)
+        elif token is not None:
+            path = prefix + [token]
+            token = next(tokens, None)
+            if token == "::":
+                yield from paths(path)
+            else:
+                if token == "as":
+                    next(tokens, None)
+                    token = next(tokens, None)
+                yield path
+
+    return list(paths([]))
+
+
+def references(source, is_lib):
+    code = mask_literals(source)
+    newlines = [m.start() for m in re.finditer("\n", code)]
+    parts = []
+    offset = 0
+    for match in USE.finditer(code):
+        line = bisect_right(newlines, match.start()) + 1
+        column_zero = match.start() == 0 or code[match.start() - 1] == "\n"
+        for path in use_paths(match[2]):
+            head = path[1] if len(path) > 1 else None
+            glob = is_lib and column_zero and bool(match[1]) and len(path) == 2 and head == "*"
+            yield path[0], head, line, glob
+        parts.extend((code[offset:match.start()], whitespace(match[0])))
+        offset = match.end()
+    for match in INLINE.finditer("".join(parts) + code[offset:]):
+        yield match[1], match[2], bisect_right(newlines, match.start()) + 1, False
+
+
+@dataclass
+class Package:
+    root: Path
+    aliases: dict[str, str]
+    files: dict[Path, str]
+    modules: set[str]
+    owners: dict[Path, str]
+    refs: dict[Path, list[tuple]]
+    globs: set[str]
+
+    @property
+    def deps(self):
+        return set(self.aliases.values())
+
+
+def module_owners(files, modules):
+    owners = {}
+    for path in files:
+        if len(path.parts) >= 2 and path.parts[0] == "src":
+            name = path.parts[1].removesuffix(".rs")
+            if name in modules:
+                owners[path] = name
+    pending = list(owners)
+    while pending:
+        path = pending.pop()
+        for relative in PATH_ATTR.findall(files[path]):
+            target = path.parent / relative
+            if target in files and target not in owners:
+                owners[target] = owners[path]
+                pending.append(target)
+    return owners
+
+
+def packages():
+    meta = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--format-version", "1", "--no-deps", "--offline"],
+        cwd=ROOT, stderr=subprocess.DEVNULL,
+    ))
+    members = set(meta["workspace_members"])
+    entries = {p["name"]: p for p in meta["packages"] if p["id"] in members}
+    roots = {name: Path(p["manifest_path"]).parent for name, p in entries.items()}
+    paths = defaultdict(list)
+    # Follow crate_graph_report's LOC convention, including tests and build.rs.
+    for parent, dirs, files in os.walk(ROOT):
+        dirs.sort()
+        dirs[:] = [d for d in dirs if d not in {"target", ".git", "node_modules"}]
+        for basename in sorted(files):
+            if basename.endswith(".rs"):
+                path = Path(parent) / basename
+                paths[parent].append(path)
+    by_root = {p: n for n, p in roots.items()}
+    rust = defaultdict(dict)
+    for parent, files in paths.items():
+        parent = Path(parent)
+        owner = next((p for p in (parent, *parent.parents) if p in by_root), None)
+        if owner is not None:
+            rust[by_root[owner]].update({p.relative_to(owner): p.read_text(errors="replace") for p in files})
+    lib = Path("src/lib.rs")
+    output = {}
+    for name, p in entries.items():
+        aliases = {
+            (d["rename"] or d["name"]).replace("-", "_"): d["name"]
+            for d in p["dependencies"] if d["name"] in entries and d["kind"] in (None, "build")
+        }
+        files = rust[name]
+        modules = set(MODULE.findall(mask_literals(files.get(lib, ""))))
+        refs = {path: list(references(text, path == lib)) for path, text in files.items()}
+        globs = {aliases[root] for root, _, _, glob in refs.get(lib, []) if glob and root in aliases}
+        output[name] = Package(roots[name], aliases, files, modules, module_owners(files, modules), refs, globs)
+    return output
+
+
+@dataclass
+class Edge:
+    count: int = 0
+    examples: list[str] = field(default_factory=list)
+
+    def add(self, site):
+        self.count += 1
+        if len(self.examples) < 3 and site not in self.examples:
+            self.examples.append(site)
+
+
+def reachable(graph, start):
+    seen = {start}
+    pending = [start]
+    while pending:
+        for name in sorted(graph[pending.pop()] - seen):
+            seen.add(name)
+            pending.append(name)
+    return seen
+
+
+def metrics(loc, graph):
+    closure = {n: reachable(graph, n) for n in graph}
+    total = sum(loc.values())
+    shares = {n: round(100 * sum(loc[p] for p in graph if n in closure[p]) / total, 1) for n in graph}
+    mean = sum(loc[n] * shares[n] for n in graph) / total
+    cycles = []
+    pending = set(graph)
+    for n in sorted(graph):
+        if n not in pending:
+            continue
+        component = sorted(p for p in closure[n] if n in closure[p])
+        pending.difference_update(component)
+        if len(component) > 1:
+            cycles.append(component)
+    return round(mean, 3), shares, cycles
+
+
+def estimate(pkgs, partitions, cuts, keep_facades):
+    affected = set(partitions)
+    while extra := {n for n, p in pkgs.items() if p.globs & affected} - affected:
+        affected.update(extra)
+
+    @lru_cache(maxsize=None)
+    def resolve(name, module, visited=frozenset()):
+        if module in pkgs[name].modules:
+            return [(name, module)]
+        if module in (None, "*", "self") or name in visited:
+            return []
+        return [pair for p in sorted(pkgs[name].globs) for pair in resolve(p, module, visited | {name})]
+
+    def owner(name, module):
+        return partitions.get(name, {}).get(module, name)
+
+    baseline_loc = {n: sum(len(text.splitlines()) for text in p.files.values()) for n, p in pkgs.items()}
+    baseline_mean, _, _ = metrics(baseline_loc, {n: p.deps for n, p in pkgs.items()})
+    loc = dict.fromkeys(set(pkgs) | {s for mapping in partitions.values() for s in mapping.values()}, 0)
+    edges = defaultdict(Edge)
+
+    def edge(source, target, reason):
+        if source != target:
+            edges[source, target].add(reason)
+
+    moved = Counter()
+    edit_files = defaultdict(set)
+    edit_sites = Counter()
+    inventory = defaultdict(Counter)
+    module_edges = defaultdict(Counter)
+    unknown = []
+    for name, pkg in sorted(pkgs.items()):
+        seen_deps = set()
+        for file, text in pkg.files.items():
+            module = pkg.owners.get(file)
+            source = owner(name, module)
+            lines = len(text.splitlines())
+            loc[source] += lines
+            if name in partitions:
+                inventory[name][module or "(crate root, tests, build)"] += lines
+            if source != name:
+                moved[source] += 1
+            for root, head, line, glob in pkg.refs[file]:
+                local = root in ("crate", name.replace("-", "_"))
+                dep = name if local else pkg.aliases.get(root)
+                if dep is None:
+                    continue
+                seen_deps.add(dep)
+                if glob and dep in affected and not keep_facades:
+                    continue
+                found = resolve(dep, head)
+                if name in partitions and module:
+                    for p, m in found:
+                        if local and (name, module) != (p, m):
+                            module_edges[name][f"{module} -> {p}::{m}"] += 1
+                    if not local:
+                        module_edges[name][f"{module} -> {dep}"] += 1
+                targets = {owner(p, m) for p, m in found} or {dep}
+                if keep_facades and dep != name:
+                    targets = {dep}
+                site = f"{(pkg.root / file).relative_to(ROOT)}:{line} ({root}::{head})"
+                for target in sorted(targets):
+                    edge(source, target, site)
+                if targets != ({source} if local else {dep}):
+                    for piece in {source, *targets} - pkgs.keys():
+                        edit_files[piece].add((name, file))
+                        edit_sites[piece] += 1
+        for dep in sorted(pkg.deps):
+            if name not in partitions and (keep_facades or dep not in affected):
+                edge(name, dep, "Cargo.toml (unchanged)")
+            elif dep not in seen_deps:
+                edge(name, dep, "Cargo.toml (no mapped source reference)")
+                unknown.append(f"{name}:{dep}")
+    if keep_facades:
+        for name, mapping in partitions.items():
+            for piece in sorted(set(mapping.values())):
+                edge(name, piece, "proposed compatibility re-export")
+    removed = {}
+    for cut in cuts:
+        if len(pair := tuple(cut.split(":"))) != 2 or pair not in edges:
+            raise ValueError(f"no projected edge {cut!r} to cut (expected FROM:TO)")
+        removed[cut] = vars(edges.pop(pair))
+    graph = {n: set() for n in loc}
+    for source, target in edges:
+        graph[source].add(target)
+    mean, shares, cycles = metrics(loc, graph)
+    return {
+        "baseline_mean_pct": baseline_mean,
+        "projected_mean_pct": mean,
+        "acyclic": not cycles,
+        "facades": "retained" if keep_facades else "direct module imports",
+        "pieces": {n: {"loc": loc[n], "rebuild_pct": shares[n], "moved_files": moved[n],
+                       "path_files": len(edit_files[n]), "path_sites": edit_sites[n]}
+                   for n in sorted(set(partitions) | {s for m in partitions.values() for s in m.values()})},
+        "cycles": [{f"{s}:{t}": vars(e) for (s, t), e in sorted(edges.items()) if s in c and t in c}
+                   for c in cycles],
+        "hypothetical_cuts": removed,
+        "unattributed_manifest_edges": unknown,
+        "modules": {n: dict(inventory[n]) for n in sorted(inventory)},
+        "module_edges": {n: dict(module_edges[n]) for n in sorted(module_edges)},
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--split", action="append", nargs=2, default=[], metavar=("CRATE", "PIECE=MODULE,..."))
+    parser.add_argument("--singletons", action="append", default=[], metavar="CRATE",
+                        help="model one piece per top-level module, then report the cycles")
+    parser.add_argument("--cut", action="append", metavar="FROM:TO", default=[])
+    parser.add_argument("--keep-facades", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+    if not args.split and not args.singletons:
+        parser.error("specify --split or --singletons")
+    pkgs = packages()
+    partitions = defaultdict(dict)
+    names = set(pkgs)
+    groups = list(args.split)
+    for name in args.singletons:
+        if name not in pkgs or not pkgs[name].modules:
+            parser.error(f"no top-level modules found for {name}")
+        groups += [(name, f"{name}-{m.replace('_', '-')}={m}") for m in sorted(pkgs[name].modules)]
+    for name, group in groups:
+        piece, _, modules = group.partition("=")
+        modules = modules.split(",")
+        if name not in pkgs or not re.fullmatch(r"[a-z][a-z0-9-]*", piece) or piece in names:
+            parser.error(f"invalid crate or duplicate piece: {name} {group}")
+        for module in modules:
+            if module not in pkgs[name].modules or module in partitions[name]:
+                parser.error(f"unknown or previously assigned module: {name}::{module}")
+            partitions[name][module] = piece
+        names.add(piece)
+    try:
+        report = estimate(pkgs, partitions, args.cut, args.keep_facades)
+    except ValueError as error:
+        parser.error(str(error))
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        note = "" if report["acyclic"] else " (cycles coalesced, not buildable as proposed)"
+        print(f"Mean {report['baseline_mean_pct']:.3f}% -> {report['projected_mean_pct']:.3f}%{note}")
+        for name, row in report["pieces"].items():
+            print(f"{name:32} {row['loc']:7d} LOC {row['rebuild_pct']:5.1f}% rebuild, "
+                  f"{row['moved_files']} moved files, {row['path_sites']} path sites in {row['path_files']} files")
+        for cycle in report["cycles"]:
+            print("Cycle edges:")
+            for edge, detail in cycle.items():
+                print(f"  {edge} ({detail['count']})  {', '.join(detail['examples'])}")
+
+
+if __name__ == "__main__":
+    main()
