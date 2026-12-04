@@ -10,12 +10,13 @@ import sys
 
 WORKFLOWS = ".github/workflows/"
 JCODE_WORKFLOWS = {"ci.yml", "release.yml", "selfdev-linux.yml"}
-PUSH_JOBS = {"quality", "build", "typescript-sdk"}
-PLATFORM_JOBS = {
+PR_JOBS = {"quality", "build"}
+MANUAL_JOBS = {
     "windows-build-test", "windows-arm64-check", "windows-cross-check",
-    "powershell-syntax", "setup-friction",
+    "powershell-syntax", "setup-friction", "typescript-sdk",
 }
-PLATFORM_CONDITION = "github.repository != 'xenking/jcode' || github.event_name != 'push'"
+PR_CONDITION = "github.repository != 'xenking/jcode' || github.event_name != 'push'"
+MANUAL_CONDITION = "github.repository != 'xenking/jcode' || github.event_name == 'workflow_dispatch'"
 # Evidence commits supply the exact deleted paths, including renames out of an
 # old owner. Exceptions are present at the audit baseline, not blanket waivers.
 DELETIONS = {
@@ -64,21 +65,21 @@ def check_fork_ci(workflow):
     sections = re.split(r"(?m)^  ([a-z0-9-]+):[ \t]*$", jobs_text)
     jobs = dict(zip(sections[1::2], sections[2::2]))
     problems = []
-    if set(jobs) != PUSH_JOBS | PLATFORM_JOBS:
-        problems.append("ci-prune: CI job set changed; reconcile the fork push policy")
-    for job in sorted(PUSH_JOBS & jobs.keys()):
-        if re.search(r"(?m)^    if:", jobs[job]):
-            problems.append(f"ci-prune: CI push job {job} must run unconditionally")
-    for job in sorted(PLATFORM_JOBS & jobs.keys()):
-        if f"\n    if: {PLATFORM_CONDITION}\n" not in jobs[job]:
-            problems.append(f"ci-prune: CI job {job} must stay off fork pushes")
+    if set(jobs) != PR_JOBS | MANUAL_JOBS:
+        problems.append("ci-prune: CI job set changed; reconcile the fork routing policy")
+    for job in sorted(PR_JOBS & jobs.keys()):
+        if f"\n    if: {PR_CONDITION}\n" not in jobs[job]:
+            problems.append(f"ci-prune: CI job {job} must stay off fork pushes and run on PR/manual")
+    for job in sorted(MANUAL_JOBS & jobs.keys()):
+        if f"\n    if: {MANUAL_CONDITION}\n" not in jobs[job]:
+            problems.append(f"ci-prune: CI job {job} must run only on fork manual dispatch")
     matrix = jobs.get("build", "")
     if "\n    runs-on: ${{ matrix.os }}\n" not in matrix:
         problems.append("ci-prune: native CI matrix must run on the matching host OS")
-    if ("fromJSON(github.repository == 'xenking/jcode' && github.event_name == 'push'" not in matrix
+    if ("fromJSON(github.repository == 'xenking/jcode' && github.event_name == 'pull_request'" not in matrix
             or "&& '[{\"os\":\"ubuntu-latest\",\"target\":\"x86_64-unknown-linux-gnu\"}]'" not in matrix
             or '"os":"macos-latest"' not in matrix):
-        problems.append("ci-prune: native macOS CI must remain on PR/manual only in the fork")
+        problems.append("ci-prune: fork PR CI must use the Linux-only matrix")
     for trigger in ("push", "pull_request", "workflow_dispatch"):
         if not re.search(rf"(?m)^  {trigger}:\s*$", header):
             problems.append(f"ci-prune: fork CI lost its {trigger} trigger")

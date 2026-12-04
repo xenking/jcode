@@ -47,6 +47,10 @@ if args[0] != "api":
 if scenario == "api_error":
     sys.exit(1)
 endpoint = args[1]
+if "/compare/" in endpoint:
+    merge_base = "b" * 40 if scenario == "manual_not_on_master" else config["sha"]
+    print(json.dumps({"merge_base_commit": {"sha": merge_base}}))
+    sys.exit(0)
 run = dict(id=100, run_number=10, run_attempt=1, head_sha=config["sha"],
            event="push", head_branch="master", path=".github/workflows/ci.yml",
            status="completed", conclusion="success")
@@ -200,9 +204,10 @@ class QuickReleaseTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assert_no_tag()
 
-    def test_fork_requires_green_push_and_exact_green_manual_native_ci(self):
+    def test_fork_requires_exact_green_manual_ci_and_commit_on_master(self):
         for scenario in ("missing", "failure", "manual_missing", "manual_wrong_sha",
-                         "manual_wrong_event", "manual_skipped_native", "manual_missing_native"):
+                         "manual_wrong_event", "manual_skipped_native", "manual_missing_native",
+                         "failed_job", "missing_job", "manual_not_on_master"):
             with self.subTest(scenario=scenario):
                 result = self.release(scenario, repository="xenking/jcode")
                 self.assertNotEqual(result.returncode, 0, result.stdout)
@@ -211,6 +216,11 @@ class QuickReleaseTests(unittest.TestCase):
         result = self.release(repository="xenking/jcode")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.git("rev-parse", f"{TAG}^{{commit}}").stdout.strip(), self.sha)
+        calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+        endpoints = [call[1] for call in calls if call[0] == "api"]
+        self.assertFalse(any("event=push" in part for part in endpoints))
+        self.assertTrue(any(f"head_sha={self.sha}&event=workflow_dispatch" in part for part in endpoints))
+        self.assertIn(f"repos/xenking/jcode/compare/{self.sha}...master", endpoints)
 
     def test_failed_ci_does_not_push_existing_local_tag(self):
         self.git("tag", "-a", TAG, "-m", TAG)

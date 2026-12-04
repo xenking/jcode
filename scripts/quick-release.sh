@@ -227,16 +227,16 @@ tag_and_push() {
     fi
 
     # The workflow's publication gate is too late to prevent premature tags.
-    # Check the latest exact-commit main/master push CI run and every mandatory
-    # job before either creating a local tag or touching the remote. Fail fast:
-    # push the release commit first, wait for CI, then rerun this command.
+    # Check the latest exact-commit CI run and every mandatory job before
+    # either creating a local tag or touching the remote.
     echo "▸ Requiring successful exact-SHA CI for $head_commit..."
     origin_url="$(git remote get-url origin)"
     repository="$(gh repo view "$origin_url" --json nameWithOwner --jq .nameWithOwner)"
     if ! python3 scripts/check_release_ci.py "$head_commit" --repo "$repository" --timeout 0; then
-        echo "Error: release blocked. Push this commit to main/master and wait for CI to succeed." >&2
         if [[ "$repository" == xenking/jcode ]]; then
-            echo "For the fork, also dispatch CI (ci.yml) on a branch at $head_commit and wait for the platform matrix." >&2
+            echo "Error: release blocked. Land this commit on master, dispatch CI (ci.yml) on a ref at $head_commit, and wait for the full matrix." >&2
+        else
+            echo "Error: release blocked. Push this commit to main/master and wait for CI to succeed." >&2
         fi
         exit 1
     fi

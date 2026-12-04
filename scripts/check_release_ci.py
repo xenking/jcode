@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Authorize releases using exact-commit push CI.
+"""Authorize releases using exact-commit CI.
 
 Stable releases require successful CI. Explicit --preview mode tolerates only
 named formatting, warning-budget, size and dependency-hygiene step failures.
 It still requires all other steps and jobs to succeed, including Clippy, tests,
 safety ratchets and lockfile checks. Missing evidence is never a waiver.
 
-The xenking fork runs Linux on pushes and the native matrix on manual CI.
-Both runs must be green on the exact release commit.
+The xenking fork requires full manual CI on the exact release commit and
+verifies that the commit is already on master. Upstream still uses push CI.
 
 Requires gh on PATH and an inherited GH_TOKEN with Actions read permission.
 Exit 0: authorized, 1: rejected/API error, 2: wait expired or invalid CLI input.
@@ -32,7 +32,7 @@ PLATFORM_JOBS = (
     "Windows ARM64 Release Configuration",
 )
 MANDATORY_JOBS = PUSH_JOBS + PLATFORM_JOBS
-FORK_PUSH_JOBS = PUSH_JOBS + ("TypeScript SDK",)
+FORK_RELEASE_JOBS = MANDATORY_JOBS + ("TypeScript SDK",)
 PENDING = {"queued", "in_progress", "waiting", "pending", "requested"}
 
 # Preview-only maintenance debt. Compilation, Clippy, lockfile consistency,
@@ -254,10 +254,14 @@ def check_once(repository, sha, api, preview=False):
     base = f"repos/{repository}/actions"
     if repository.casefold() != FORK or preview:
         return check_event(base, sha, "push", MANDATORY_JOBS, api, preview)
-    reason = check_event(base, sha, "push", FORK_PUSH_JOBS, api)
+    reason = check_event(base, sha, "workflow_dispatch", FORK_RELEASE_JOBS, api)
     if reason:
         return reason
-    return check_event(base, sha, "workflow_dispatch", FORK_PUSH_JOBS + PLATFORM_JOBS, api)
+    comparison = api(f"repos/{repository}/compare/{sha}...master")
+    merge_base = comparison.get("merge_base_commit") if isinstance(comparison, dict) else None
+    if not isinstance(merge_base, dict) or merge_base.get("sha") != sha:
+        raise Rejected("Release commit is not on fork master")
+    return None
 
 
 def authorize(repository, sha, timeout=7200, poll_interval=30, api=gh_api,
@@ -269,7 +273,8 @@ def authorize(repository, sha, timeout=7200, poll_interval=30, api=gh_api,
         reason = check_once(repository, sha, api, preview=preview)
         if reason is None:
             policy = "preview policy satisfied" if preview else "mandatory jobs succeeded"
-            emit(f"AUTHORIZED: exact-SHA main push CI and {policy} for {sha}")
+            source = "manual CI on fork master ancestry" if repository.casefold() == FORK and not preview else "main push CI"
+            emit(f"AUTHORIZED: exact-SHA {source} and {policy} for {sha}")
             return
         remaining = deadline - clock()
         if remaining <= 0:
