@@ -103,7 +103,10 @@ where
                 message_id,
                 tool_call_id,
                 working_dir,
+                #[cfg(unix)]
                 supervised_bash,
+                #[cfg(not(unix))]
+                    supervised_bash: _,
             }) => {
                 let results = results.clone();
                 let registry = registry.clone();
@@ -126,10 +129,7 @@ where
                             work.await
                         }
                         #[cfg(not(unix))]
-                        {
-                            let _ = supervised_bash;
-                            work.await
-                        }
+                        work.await
                     } else {
                         Err(anyhow::anyhow!(
                             "tool `{name}` does not run in the execution environment"

@@ -816,4 +816,19 @@ mod tests {
         assert!(!external_transcripts_present(&dir, "json"));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn onboarding_serverless_is_off_until_the_user_toggles_it() {
+        let mut review = ImportReview::new(vec![
+            crate::external_auth::ExternalAuthReviewCandidate::fixture("Codex", "auth.json"),
+        ])
+        .unwrap();
+        assert!(!review.welcome_prompt().serverless);
+        review.handle_key(KeyCode::Left);
+        assert_eq!(review.summary_pill, SummaryPill::Serverless);
+        review.handle_key(KeyCode::Char(' '));
+        assert!(review.welcome_prompt().serverless);
+        review.handle_key(KeyCode::Enter);
+        assert!(!review.welcome_prompt().serverless);
+    }
 }

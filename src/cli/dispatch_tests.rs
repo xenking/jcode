@@ -53,6 +53,8 @@ fn cli_invocation_ignores_inherited_runtime_target() {
 fn bare_tui_uses_daemon_without_a_selected_gateway() {
     let _lock = crate::storage::lock_test_env();
     let _env = ServerlessTestEnv::new();
+    let home = tempfile::tempdir().unwrap();
+    crate::env::set_var("JCODE_HOME", home.path());
     let parse = |argv: &[&str]| {
         <Args as clap::Parser>::try_parse_from([&["jcode"], argv].concat()).unwrap()
     };
@@ -62,6 +64,15 @@ fn bare_tui_uses_daemon_without_a_selected_gateway() {
     assert!(!target(&parse(&["--serverless-url", " "])));
     assert!(target(&parse(&["--serverless-url", "http://localhost"])));
     assert!(target(&parse(&["--serverless"])));
+
+    crate::config::Config::set_serverless_preference(true).unwrap();
+    assert!(target(&bare));
+    assert!(!target(&parse(&["--no-serverless"])));
+    crate::env::set_var("JCODE_SERVERLESS", "0");
+    assert!(!target(&bare));
+    crate::env::remove_var("JCODE_SERVERLESS");
+    crate::config::Config::set_serverless_preference(false).unwrap();
+    assert!(!target(&bare));
 
     crate::env::set_var("JCODE_SERVERLESS", "1");
     assert!(target(&bare));
@@ -80,10 +91,11 @@ fn bare_tui_uses_daemon_without_a_selected_gateway() {
     assert!(target(&parse(&["--serverless"])));
 }
 
-struct ServerlessTestEnv([Option<std::ffi::OsString>; 2]);
+struct ServerlessTestEnv([Option<std::ffi::OsString>; 3]);
 
 impl ServerlessTestEnv {
-    const KEYS: [&str; 2] = [
+    const KEYS: [&str; 3] = [
+        "JCODE_HOME",
         "JCODE_SERVERLESS",
         crate::serverless_client::SERVERLESS_URL_ENV,
     ];
