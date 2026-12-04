@@ -4,7 +4,6 @@
 import hashlib
 import json
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -20,7 +19,13 @@ class EnglishOnlyTest(unittest.TestCase):
             root = Path(directory)
             scripts = root / "scripts"
             scripts.mkdir()
-            shutil.copy(SCRIPTS / "english_only_words.txt", scripts)
+            blocked = "forbidden" + "sample"
+            compound = "second-example"
+            dictionary = (hashlib.sha256(term.encode()).hexdigest()
+                          for term in (blocked, compound))
+            (scripts / "english_only_words.txt").write_text(
+                "\n".join(dictionary) + "\n", encoding="utf-8",
+            )
             allowlist = scripts / "english_only_allow.json"
             allowlist.write_text("[]", encoding="utf-8")
             tracked = root / "tracked.txt"
@@ -36,16 +41,28 @@ class EnglishOnlyTest(unittest.TestCase):
 
             cyrillic = "\u041f\u0440\u0438\u043c\u0435\u0440"
             (root / "untracked.txt").write_text(cyrillic, encoding="utf-8")
+            tracked.write_text(f"Not a whole word: {blocked}extra.\n", encoding="utf-8")
             self.assertEqual(check().returncode, 0)
 
-            profanity = bytes.fromhex("6675636b").decode("ascii")
-            tracked.write_text(f"English text.\n{cyrillic}\n{profanity}!\n", encoding="utf-8")
+            tracked.write_text(
+                f"English text.\n{cyrillic}\nfirst_{blocked.upper()}!\n{compound}\n",
+                encoding="utf-8",
+            )
             result = check()
             self.assertEqual(result.returncode, 1)
             self.assertIn("tracked.txt:2: Cyrillic", result.stdout)
             self.assertIn("tracked.txt:3: profanity", result.stdout)
             self.assertNotIn(cyrillic, result.stdout)
-            self.assertNotIn(profanity, result.stdout)
+            self.assertIn("tracked.txt:4: profanity", result.stdout)
+            self.assertNotIn(blocked.upper(), result.stdout)
+
+            owner = "xen" + "king"
+            private_path = f"/Users/{owner}/project"
+            tracked.write_text(private_path + "\n", encoding="utf-8")
+            result = check()
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("tracked.txt:1: private home path", result.stdout)
+            self.assertNotIn(private_path, result.stdout)
 
             allowlist.write_text(json.dumps([{
                 "path": "tracked.txt",
