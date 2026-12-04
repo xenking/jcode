@@ -28,6 +28,9 @@ use std::sync::{Arc, Mutex as StdMutex};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
+#[path = "remote_exec/hostname.rs"]
+mod hostname;
+
 /// Shell command that starts the execution worker.
 pub const WORKER_ENV: &str = "JCODE_EXEC_WORKER";
 /// Working directory inside the execution environment. Replaces the runtime's
@@ -942,20 +945,7 @@ async fn collect_worker_env(working_dir: Option<PathBuf>) -> WorkerEnvInfo {
             None
         }
     });
-    let hostname = match std::env::var("HOSTNAME") {
-        Ok(name) if !name.trim().is_empty() => Some(name),
-        Err(error) if !matches!(error, std::env::VarError::NotPresent) => {
-            crate::logging::warn(&format!("Invalid worker HOSTNAME: {error}"));
-            None
-        }
-        _ => match std::fs::read_to_string("/etc/hostname") {
-            Ok(name) => Some(name.trim().to_string()).filter(|name| !name.is_empty()),
-            Err(error) => {
-                crate::logging::debug(&format!("Worker hostname file unavailable: {error}"));
-                None
-            }
-        },
-    };
+    let hostname = hostname::read();
     let git_branch = if let Some(ref dir) = dir {
         match tokio::process::Command::new("git")
             .args(["rev-parse", "--abbrev-ref", "HEAD"])

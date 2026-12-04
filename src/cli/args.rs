@@ -4,6 +4,7 @@ use super::provider_init::ProviderChoice;
 
 mod cloud_env;
 pub(crate) use cloud_env::CloudEnvCommand;
+pub(super) mod client_transport;
 mod cloud_ephemeral;
 mod cloud_runtime;
 mod google;
@@ -120,24 +121,26 @@ pub(crate) struct Args {
     /// Custom socket path for server/client communication.
     ///
     /// Clients dial this path instead of the shared daemon socket. A headless
-    /// `run` hosts its agent in-process, so nothing binds the path until a
-    /// tool needs a server (today: `swarm`); the first such tool starts a
-    /// temporary server here that exits with the run, leaving no daemon
-    /// behind on a one-off socket.
+    /// `run` starts an in-process agent. The first tool that needs a server
+    /// (today: `swarm`) can start a temporary one here that exits with the run.
     #[arg(long, global = true)]
-    pub(crate) socket: Option<String>,
+    socket: Option<String>,
 
     /// Connect to the shared multi-tenant serverless runtime over HTTPS using your Jcode account (no SSH key required)
     #[arg(long, global = true)]
-    pub(crate) serverless: bool,
+    serverless: bool,
+
+    /// Use the local daemon for plain interactive sessions (also: JCODE_SERVERLESS=0).
+    #[arg(long, global = true, conflicts_with = "serverless")]
+    no_serverless: bool,
 
     /// Serverless gateway URL (defaults to JCODE_SERVERLESS_URL if set)
     #[arg(long, global = true)]
-    pub(crate) serverless_url: Option<String>,
+    serverless_url: Option<String>,
 
     /// Operator/dev mode: tunnel to a serverless runtime over SSH instead of HTTPS auth exchange
     #[arg(long, global = true)]
-    pub(crate) serverless_host: Option<String>,
+    serverless_host: Option<String>,
 
     /// Enable debug socket (broadcasts all TUI state changes)
     #[arg(long, global = true)]
@@ -1250,12 +1253,9 @@ mod restart;
 pub(crate) use restart::RestartCommand;
 #[path = "args_management.rs"]
 mod management;
-pub(crate) use management::AmbientCommand;
-pub(crate) use management::AuthCommand;
-pub(crate) use management::KeysCommand;
-pub(crate) use management::MemoryCommand;
-pub(crate) use management::ModelCommand;
-pub(crate) use management::ProviderCommand;
-pub(crate) use management::SessionCommand;
+pub(crate) use management::{
+    AmbientCommand, AuthCommand, KeysCommand, MemoryCommand, ModelCommand, ProviderCommand,
+    SessionCommand,
+};
 #[cfg(test)]
 mod tests;

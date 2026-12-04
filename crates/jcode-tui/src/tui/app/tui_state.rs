@@ -67,27 +67,14 @@ struct WidgetRouteInfo {
     is_remote: bool,
 }
 
-impl App {
-    pub(in self::super) fn openai_widget_account_email(&self) -> Option<String> {
-        if crate::tui::is_ssh_remote() {
-            return None;
-        }
-        if self.is_remote {
-            self.remote_provider_oauth_email
-                .as_ref()
-                .map(|email| email.as_str().to_string())
-        } else {
-            self.provider.active_oauth_account_email()
-        }
-    }
-}
-
 #[path = "tui_state/remote_widget_info.rs"]
 mod remote_widget_info;
 
-impl App {}
-
 impl crate::tui::TuiState for App {
+    fn remote_status_machine(&self) -> Option<crate::tui::RemoteMachine> {
+        crate::tui::RemoteMachine::detect()
+    }
+
     fn hibernation_frame(&self) -> Option<&ratatui::buffer::Buffer> {
         self.idle_hibernation.frame.as_ref()
     }

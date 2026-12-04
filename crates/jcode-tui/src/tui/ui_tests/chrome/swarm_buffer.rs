@@ -380,6 +380,60 @@ fn overscroll_line_row(state: &TestState, width: u16) -> String {
 }
 
 #[test]
+fn overscroll_badge_uses_runtime_kind_not_ssh_hostname() {
+    const CHILD: &str = "JCODE_TEST_OVERSCROLL_REMOTE_KIND";
+    const HOST: &str = "serverless-build";
+    if let Ok(scenario) = std::env::var(CHILD) {
+        let app = crate::tui::app::App::new_for_remote_with_options(None, true);
+        let mut terminal = Terminal::new(TestBackend::new(200, 1)).expect("test terminal");
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                crate::tui::ui::input_ui::draw_overscroll_status(frame, &app, area);
+            })
+            .expect("overscroll frame");
+        let rows = buffer_rows(&terminal);
+        let row = &rows[0];
+        if scenario == "ssh" {
+            assert!(
+                !row.starts_with('☁'),
+                "SSH must not use the pinned serverless badge: {row}"
+            );
+            assert!(row.contains(HOST), "SSH hostname must stay visible: {row}");
+        } else {
+            assert!(row.starts_with("☁ serverless"), "serverless badge: {row}");
+        }
+        return;
+    }
+
+    let home = tempfile::tempdir().expect("isolated render test home");
+    let thread = std::thread::current();
+    let test_name = thread.name().expect("named render test thread");
+    for scenario in ["ssh", "serverless"] {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", test_name])
+            .env_clear()
+            .env("HOME", home.path())
+            .env("JCODE_HOME", home.path())
+            .env("TMPDIR", home.path())
+            .env("JCODE_TEST_SESSION", "1")
+            .env(CHILD, scenario)
+            .env("JCODE_SERVERLESS_RUNTIME", "serverless fixture");
+        if scenario == "ssh" {
+            command.env("JCODE_SSH_REMOTE", HOST);
+        }
+        let output = command.output().expect("run isolated render test child");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{scenario} render test failed:\n{stdout}\n{stderr}"
+        );
+    }
+}
+
+#[test]
 fn overscroll_line_compact_percentages_at_120_and_200_columns() {
     let mut state = overscroll_line_state();
     state.info_widget_data.auth_method = info_widget::AuthMethod::OpenAIOAuth;

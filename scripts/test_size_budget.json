@@ -28,7 +28,7 @@
     "crates/jcode-base/src/provider_catalog_tests.rs": 1350,
     "crates/jcode-base/src/session_tests/cases.rs": 3555,
     "crates/jcode-base/src/usage/tests.rs": 1598,
-    "crates/jcode-harness-api-server/src/translate/tests/core/part1.rs": 1816,
+    "crates/jcode-harness-api-server/src/translate/tests/core/part1.rs": 1831,
     "crates/jcode-harness-api-server/src/translate/tests/core/part2.rs": 1818,
     "crates/jcode-harness-api-server/src/translate/tests/core/part3.rs": 1944,
     "crates/jcode-harness-api/src/harness_api_tests/schema_snapshot.rs": 1301,

@@ -2,9 +2,7 @@ use anyhow::Result;
 use clap::Parser;
 use std::process::Command as ProcessCommand;
 
-use crate::{
-    build, logging, perf, server, setup_hints, startup_profile, storage, telemetry, update,
-};
+use crate::{build, logging, perf, setup_hints, startup_profile, storage, telemetry, update};
 
 use super::{
     args::{Args, Command},
@@ -338,9 +336,7 @@ fn parse_and_prepare_args(args: Args) -> Result<Args> {
         crate::env::set_var("JCODE_TRACE", "1");
     }
 
-    if let Some(ref socket) = args.socket {
-        server::set_socket_path(socket);
-    }
+    args.apply_socket_override();
 
     crate::cli::proctitle::set_initial_title(&args);
 

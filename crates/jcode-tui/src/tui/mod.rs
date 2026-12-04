@@ -88,6 +88,9 @@ pub(crate) use redraw_schedule::{
     redraw_interval_with_policy,
 };
 mod remote_diff;
+mod remote_machine;
+pub use remote_machine::RemoteMachine;
+pub(crate) use remote_machine::ssh_remote_host;
 pub mod screenshot;
 pub(crate) mod session_facts;
 pub mod session_picker;
@@ -730,7 +733,11 @@ pub trait TuiState {
     /// runtime), shown on the status line. Embedded views override it with
     /// their own host.
     fn remote_machine(&self) -> Option<String> {
-        ssh_remote_host().or_else(serverless_runtime_label)
+        RemoteMachine::detect().map(RemoteMachine::into_label)
+    }
+    /// Distinguish display labels from the transport that produced them.
+    fn remote_status_machine(&self) -> Option<RemoteMachine> {
+        self.remote_machine().map(RemoteMachine::Host)
     }
     /// Monotonic clock for viewport animations
     fn now_millis(&self) -> u64;
@@ -1565,59 +1572,6 @@ pub struct PickerOption {
     pub estimated_reference_cost_micros: Option<u64>,
     /// The account's resolved icon when the route names one.
     pub icon: Option<String>,
-}
-
-/// An SSH-backed socket is not a shared-filesystem local daemon. Keep this
-/// distinct from `App::is_remote`, which also describes ordinary local clients.
-pub(crate) fn ssh_remote_host() -> Option<String> {
-    std::env::var("JCODE_SSH_REMOTE")
-        .ok()
-        .filter(|host| !host.trim().is_empty())
-}
-
-/// Label shown in the overscroll status line when this session is backed by
-/// a serverless runtime (e.g. `jcode --serverless`, `JCODE_SERVERLESS_RUNTIME`,
-/// or a `jcode-runtime-*` socket).
-pub(crate) fn serverless_runtime_label() -> Option<String> {
-    if let Ok(val) = std::env::var("JCODE_SERVERLESS_RUNTIME") {
-        let trimmed = val.trim();
-        if !trimmed.is_empty() {
-            return Some(if trimmed.to_ascii_lowercase().contains("serverless") {
-                trimmed.to_string()
-            } else {
-                format!("serverless · {trimmed}")
-            });
-        }
-    }
-
-    let args: Vec<String> = std::env::args().collect();
-    let has_serverless_flag = args.iter().any(|a| a == "--serverless");
-    let socket_arg = args
-        .iter()
-        .position(|a| a == "--socket")
-        .and_then(|i| args.get(i + 1))
-        .cloned()
-        .or_else(|| std::env::var("JCODE_SOCKET").ok());
-
-    if let Some(sock) = socket_arg.as_deref() {
-        let lower = sock.to_ascii_lowercase();
-        if let Some(rest) = lower.split("jcode-runtime-").nth(1) {
-            let name = rest.trim_end_matches(".sock").trim();
-            if !name.is_empty() {
-                return Some(format!("serverless · runtime-{name}"));
-            }
-            return Some("serverless".to_string());
-        }
-        if lower.contains("serverless") {
-            return Some("serverless".to_string());
-        }
-    }
-
-    if has_serverless_flag {
-        return Some("serverless".to_string());
-    }
-
-    None
 }
 
 // A submitted prompt is an explicit retry request, not an automatic retry.
