@@ -9,7 +9,80 @@ use jcode_harness_api::{
 };
 use serde::Deserialize;
 
-use super::BridgeState;
+use super::{
+    ApiEvent, BridgeState, DEFAULT_FILE_BYTES, MAX_FILE_BYTES, Outbound, ServerFrame, Value,
+};
+
+impl BridgeState {
+    pub(super) fn file_preview_request(api_id: u64, req: &str, request: &Value) -> Vec<Outbound> {
+        match req {
+            "resolve_file_references" => {
+                let session_id = request["session_id"].as_str().unwrap_or("");
+                let Some(batch) = request["references"].as_array().filter(|batch| {
+                    batch.len() <= jcode_harness_api::MAX_FILE_REFERENCES
+                        && batch
+                            .iter()
+                            .all(|value| value.as_str().is_some_and(|s| s.len() <= 4096))
+                }) else {
+                    return Self::error_reply(
+                        api_id,
+                        ErrorCode::InvalidRequest,
+                        "invalid file reference batch",
+                    );
+                };
+                match SessionFiles::load(session_id) {
+                    Ok(files) => vec![Outbound::Reply(ServerFrame::reply(
+                        api_id,
+                        ApiEvent::FileReferences {
+                            session_id: session_id.to_owned(),
+                            resolutions: batch
+                                .iter()
+                                .map(|value| files.resolve(value.as_str().unwrap_or("")))
+                                .collect(),
+                        },
+                    ))],
+                    Err((code, message)) => Self::error_reply(api_id, code, &message),
+                }
+            }
+            "open_file_reference" => {
+                let session_id = request["session_id"].as_str().unwrap_or("");
+                let path = request["path"].as_str().unwrap_or("");
+                match SessionFiles::load(session_id).and_then(|files| files.open(path)) {
+                    Ok(preview) => vec![Outbound::Reply(ServerFrame::reply(
+                        api_id,
+                        ApiEvent::FileReferenceOpened {
+                            session_id: session_id.to_owned(),
+                            preview,
+                        },
+                    ))],
+                    Err((code, message)) => Self::error_reply(api_id, code, &message),
+                }
+            }
+            "read_file" => {
+                let session_id = request["session_id"].as_str().unwrap_or("");
+                let relative = request["path"].as_str().unwrap_or("");
+                let max = request["max_bytes"]
+                    .as_u64()
+                    .unwrap_or(DEFAULT_FILE_BYTES)
+                    .min(MAX_FILE_BYTES);
+                match Self::read_session_file(session_id, relative, max) {
+                    Ok((content, size, truncated)) => vec![Outbound::Reply(ServerFrame::reply(
+                        api_id,
+                        ApiEvent::FileContent {
+                            session_id: session_id.to_string(),
+                            path: relative.to_string(),
+                            content,
+                            size,
+                            truncated,
+                        },
+                    ))],
+                    Err((code, message)) => Self::error_reply(api_id, code, &message),
+                }
+            }
+            _ => unreachable!("not a file preview request"),
+        }
+    }
+}
 
 const MAX_RECORD_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
@@ -56,16 +129,7 @@ struct TouchedPaths {
 
 impl TouchedPaths {
     fn load(record: &Path, home: Option<&Path>) -> Self {
-        let snapshot = std::fs::File::open(record)
-            .ok()
-            .filter(|file| {
-                file.metadata()
-                    .is_ok_and(|meta| meta.len() <= MAX_RECORD_BYTES)
-            })
-            .and_then(|file| {
-                serde_json::from_reader::<_, Record>(BufReader::new(file.take(MAX_RECORD_BYTES)))
-                    .ok()
-            });
+        let snapshot = snapshot_record(record);
         let journal = journal_tail(&record.with_extension("journal.jsonl"));
         let records = snapshot
             .into_iter()
@@ -73,7 +137,7 @@ impl TouchedPaths {
                 journal
                     .lines()
                     .map_while(Result::ok)
-                    .filter_map(|line| serde_json::from_str::<Record>(&line).ok())
+                    .flat_map(|line| serde_json::from_str::<Record>(&line))
             }));
         Self::from_records(records, home)
     }
@@ -126,16 +190,27 @@ impl TouchedPaths {
     }
 }
 
-fn journal_tail(path: &Path) -> Option<std::io::Take<BufReader<std::fs::File>>> {
-    let mut journal = BufReader::new(std::fs::File::open(path).ok()?);
-    let length = journal.get_ref().metadata().ok()?.len();
+fn snapshot_record(path: &Path) -> std::io::Result<Record> {
+    let file = std::fs::File::open(path)?;
+    if file.metadata()?.len() > MAX_RECORD_BYTES {
+        return Err(std::io::Error::other(
+            "transcript exceeds file reference budget",
+        ));
+    }
+    serde_json::from_reader(BufReader::new(file.take(MAX_RECORD_BYTES)))
+        .map_err(std::io::Error::other)
+}
+
+fn journal_tail(path: &Path) -> std::io::Result<std::io::Take<BufReader<std::fs::File>>> {
+    let mut journal = BufReader::new(std::fs::File::open(path)?);
+    let length = journal.get_ref().metadata()?.len();
     let offset = length.saturating_sub(MAX_RECORD_BYTES);
-    journal.seek(SeekFrom::Start(offset)).ok()?;
+    journal.seek(SeekFrom::Start(offset))?;
     let mut tail = journal.take(length - offset);
     if offset > 0 {
-        tail.skip_until(b'\n').ok()?;
+        tail.skip_until(b'\n')?;
     }
-    Some(tail)
+    Ok(tail)
 }
 
 pub(super) struct SessionFiles {
@@ -176,9 +251,11 @@ impl SessionFiles {
         })?;
         let home =
             std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
-        let touched = BridgeState::session_record_path(session_id)
-            .map(|record| TouchedPaths::load(&record, home.as_deref()))
-            .unwrap_or_default();
+        let touched = if let Some(record) = BridgeState::session_record_path(session_id) {
+            TouchedPaths::load(&record, home.as_deref())
+        } else {
+            TouchedPaths::default()
+        };
         Ok(Self {
             root,
             home,
@@ -187,7 +264,9 @@ impl SessionFiles {
     }
 
     fn authorized(&self, path: &Path) -> Option<PathBuf> {
-        let canonical = path.canonicalize().ok()?;
+        let Ok(canonical) = path.canonicalize() else {
+            return None;
+        };
         (canonical.starts_with(&self.root) || self.touched.contains(&canonical))
             .then_some(canonical)
     }
@@ -199,7 +278,9 @@ impl SessionFiles {
         let (raw, line) = raw
             .rsplit_once(':')
             .and_then(|(path, line)| {
-                let line = line.parse::<usize>().ok()?;
+                let Ok(line) = line.parse::<usize>() else {
+                    return None;
+                };
                 (line > 0 && !path.is_empty()).then_some((path, Some(line)))
             })
             .unwrap_or((raw, None));
@@ -228,7 +309,9 @@ impl SessionFiles {
             candidates
         };
         let mut matches = candidates.into_iter().filter_map(|path| {
-            let metadata = path.metadata().ok()?;
+            let Ok(metadata) = path.metadata() else {
+                return None;
+            };
             let kind = if metadata.is_dir() && line.is_none() {
                 Kind::Directory
             } else if metadata.is_file() && !wants_directory {
@@ -243,11 +326,10 @@ impl SessionFiles {
             } else {
                 return None;
             };
-            Some(Resolution::Found {
-                path: path.into_os_string().into_string().ok()?,
-                kind,
-                line,
-            })
+            let Ok(path) = path.into_os_string().into_string() else {
+                return None;
+            };
+            Some(Resolution::Found { path, kind, line })
         });
         match (matches.next(), matches.next()) {
             (Some(_), Some(_)) => Resolution::Ambiguous,

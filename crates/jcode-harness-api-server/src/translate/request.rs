@@ -54,11 +54,6 @@ const REQUIRES_ATTACH: &[&str] = &[
     "fork_session",
     "fork_side_question",
     "transfer_session",
-    "read_file",
-    "list_directory",
-    "find_files",
-    "search_text",
-    "file_status",
 ];
 
 impl BridgeState {
@@ -1005,70 +1000,8 @@ impl BridgeState {
                     }
                 }))]
             }
-            "resolve_file_references" => {
-                let session_id = request["session_id"].as_str().unwrap_or("");
-                let Some(batch) = request["references"].as_array().filter(|batch| {
-                    batch.len() <= jcode_harness_api::MAX_FILE_REFERENCES
-                        && batch
-                            .iter()
-                            .all(|value| value.as_str().is_some_and(|s| s.len() <= 4096))
-                }) else {
-                    return Self::error_reply(
-                        api_id,
-                        ErrorCode::InvalidRequest,
-                        "invalid file reference batch",
-                    );
-                };
-                match file_references::SessionFiles::load(session_id) {
-                    Ok(files) => vec![Outbound::Reply(ServerFrame::reply(
-                        api_id,
-                        ApiEvent::FileReferences {
-                            session_id: session_id.to_owned(),
-                            resolutions: batch
-                                .iter()
-                                .map(|value| files.resolve(value.as_str().unwrap_or("")))
-                                .collect(),
-                        },
-                    ))],
-                    Err((code, message)) => Self::error_reply(api_id, code, &message),
-                }
-            }
-            "open_file_reference" => {
-                let session_id = request["session_id"].as_str().unwrap_or("");
-                let path = request["path"].as_str().unwrap_or("");
-                match file_references::SessionFiles::load(session_id)
-                    .and_then(|files| files.open(path))
-                {
-                    Ok(preview) => vec![Outbound::Reply(ServerFrame::reply(
-                        api_id,
-                        ApiEvent::FileReferenceOpened {
-                            session_id: session_id.to_owned(),
-                            preview,
-                        },
-                    ))],
-                    Err((code, message)) => Self::error_reply(api_id, code, &message),
-                }
-            }
-            "read_file" => {
-                let session_id = request["session_id"].as_str().unwrap_or("");
-                let relative = request["path"].as_str().unwrap_or("");
-                let max = request["max_bytes"]
-                    .as_u64()
-                    .unwrap_or(DEFAULT_FILE_BYTES)
-                    .min(MAX_FILE_BYTES);
-                match Self::read_session_file(session_id, relative, max) {
-                    Ok((content, size, truncated)) => vec![Outbound::Reply(ServerFrame::reply(
-                        api_id,
-                        ApiEvent::FileContent {
-                            session_id: session_id.to_string(),
-                            path: relative.to_string(),
-                            content,
-                            size,
-                            truncated,
-                        },
-                    ))],
-                    Err((code, message)) => Self::error_reply(api_id, code, &message),
-                }
+            "resolve_file_references" | "open_file_reference" | "read_file" => {
+                Self::file_preview_request(api_id, req, request)
             }
             "list_directory" => {
                 let session_id = request["session_id"].as_str().unwrap_or("");

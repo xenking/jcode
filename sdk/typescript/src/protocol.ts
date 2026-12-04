@@ -167,6 +167,18 @@ export interface DirectoryEntry {
   is_dir: boolean;
 }
 
+export type FileReferenceKind = "text" | "image" | "directory";
+
+export type FileReferenceResolution =
+  | { status: "found"; path: string; kind: FileReferenceKind; line?: number }
+  | { status: "missing" }
+  | { status: "ambiguous" };
+
+export type FileReferencePreview =
+  | { kind: "text"; content: string }
+  | { kind: "image"; media_type: string; data: string }
+  | { kind: "directory"; entries: DirectoryEntry[]; truncated: boolean };
+
 export interface RemoteProviderUsage {
   provider_name: string;
   limits: { name: string; usage_percent: number; resets_at: string | null }[];
@@ -689,6 +701,8 @@ export type ApiRequest =
   | { req: "invalidate_usage"; provider: string; account_label?: string }
   | { req: "clear_api_key"; provider: string }
   | { req: "read_file"; session_id: string; path: string; max_bytes?: number }
+  | { req: "resolve_file_references"; session_id: string; references: string[] }
+  | { req: "open_file_reference"; session_id: string; path: string }
   | { req: "list_directory"; session_id: string; path: string }
   | { req: "find_files"; session_id: string; query: string; limit?: number }
   | { req: "search_text"; session_id: string; query: string; path?: string; limit?: number }
@@ -988,6 +1002,8 @@ export type ApiEvent =
   | { ev: "routing_view"; view: RoutingView }
   | { ev: "account_usage"; anthropic: AccountUsageSnapshot[]; openai: AccountUsageSnapshot[]; providers?: RemoteProviderUsage[] }
   | { ev: "directory_entries"; session_id: string; entries: DirectoryEntry[]; truncated: boolean }
+  | { ev: "file_references"; session_id: string; resolutions: FileReferenceResolution[] }
+  | { ev: "file_reference_opened"; session_id: string; preview: FileReferencePreview }
   | { ev: "audio_transcript"; text: string }
   | { ev: "desktop_state"; space: string; rev: number; entries: DesktopStateEntry[] }
   | { ev: "desktop_state_applied"; space: string; rev: number; entries: DesktopStateEntry[] }
@@ -1294,6 +1310,8 @@ export const KNOWN_EVENT_KINDS = [
   "provider_status_detail",
   "credential_updated",
   "file_content",
+  "file_references",
+  "file_reference_opened",
   "files",
   "text_matches",
   "file_status",
@@ -1365,6 +1383,8 @@ export const KNOWN_REQUEST_KINDS = [
   "notify_auth_changed",
   "invalidate_usage",
   "read_file",
+  "resolve_file_references",
+  "open_file_reference",
   "find_files",
   "list_directory",
   "search_text",
