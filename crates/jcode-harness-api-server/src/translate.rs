@@ -7,6 +7,7 @@ mod control_replies;
 mod credentials;
 mod desktop_state;
 mod event;
+#[path = "prompt_queue_translate.rs"]
 mod prompt_queue;
 mod request;
 mod search_hooks;
