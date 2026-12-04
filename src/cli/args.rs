@@ -4,6 +4,7 @@ use super::provider_init::ProviderChoice;
 
 mod cloud_env;
 pub(crate) use cloud_env::CloudEnvCommand;
+pub(super) mod client_transport;
 mod cloud_ephemeral;
 mod cloud_runtime;
 mod google;
@@ -123,23 +124,23 @@ pub(crate) struct Args {
     /// `run` starts an in-process agent. The first tool that needs a server
     /// (today: `swarm`) can start a temporary one here that exits with the run.
     #[arg(long, global = true)]
-    pub(crate) socket: Option<String>,
+    socket: Option<String>,
 
     /// Connect to the shared multi-tenant serverless runtime over HTTPS using your Jcode account (no SSH key required)
     #[arg(long, global = true)]
-    pub(crate) serverless: bool,
+    serverless: bool,
 
     /// Use the local daemon for plain interactive sessions (also: JCODE_SERVERLESS=0).
     #[arg(long, global = true, conflicts_with = "serverless")]
-    pub(crate) no_serverless: bool,
+    no_serverless: bool,
 
     /// Serverless gateway URL (defaults to JCODE_SERVERLESS_URL if set)
     #[arg(long, global = true)]
-    pub(crate) serverless_url: Option<String>,
+    serverless_url: Option<String>,
 
     /// Operator/dev mode: tunnel to a serverless runtime over SSH instead of HTTPS auth exchange
     #[arg(long, global = true)]
-    pub(crate) serverless_host: Option<String>,
+    serverless_host: Option<String>,
 
     /// Enable debug socket (broadcasts all TUI state changes)
     #[arg(long, global = true)]

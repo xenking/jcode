@@ -5,6 +5,7 @@ use std::io::IsTerminal;
 use std::process::{Command as ProcessCommand, Stdio};
 use std::time::Instant;
 
+use super::args::client_transport::ServerlessTarget;
 use super::args::{
     AmbientCommand, Args, AuthCommand, CloudCommand, CloudSessionsCommand, Command, MemoryCommand,
     ModelCommand, ProviderCommand, RestartCommand, ServerCommand, SessionCommand,
@@ -111,43 +112,11 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         crate::env::set_var("JCODE_MCP_TOOLS", mcp_tools);
     }
 
-    // Plain interactive sessions are serverless by default. Opt out with
-    // --no-serverless or JCODE_SERVERLESS=0.
-    if !args.serverless
-        && !args.no_serverless
-        && args.command.is_none()
-        && args.socket.is_none()
-        && serverless_default_enabled()
-    {
-        args.serverless = true;
-    }
-    if args.serverless && optional_env("JCODE_SERVERLESS_RUNTIME").is_none() {
-        // Lets the TUI label the session as serverless in the overscroll line.
-        crate::env::set_var("JCODE_SERVERLESS_RUNTIME", "serverless");
-    }
-    if args.serverless && args.socket.is_none() {
-        let ssh_host = args
-            .serverless_host
-            .as_deref()
-            .map(str::trim)
-            .filter(|host| !host.is_empty());
-        if let Some(ssh_host) = ssh_host {
-            let sock = ensure_serverless_runtime_tunnel(ssh_host)?;
-            args.socket = Some(sock);
-        } else {
-            let gateway_url = args
-                .serverless_url
-                .clone()
-                .or_else(|| optional_env(crate::serverless_client::SERVERLESS_URL_ENV))
-                .filter(|s| !s.trim().is_empty())
-                .context("--serverless requires --serverless-url or JCODE_SERVERLESS_URL")?;
-            let _ex = crate::serverless_client::bootstrap_serverless_tui_env(
-                &gateway_url,
-                args.provider.as_arg_value(),
-            )
-            .await?;
-            args.socket = Some(format!("/tmp/jcode-serverless-{}.sock", std::process::id()));
-        }
+    let serverless = args.serverless_target(serverless_default_enabled);
+    let gateway = matches!(serverless, Some(ServerlessTarget::Gateway(_)));
+    let use_serverless = serverless.is_some();
+    if let Some(target) = serverless {
+        prepare_serverless_transport(target, &args.provider).await?;
     }
     if let Some(threshold) = args.mcp_tools_token_threshold {
         crate::env::set_var("JCODE_MCP_TOOLS_TOKEN_THRESHOLD", threshold.to_string());
@@ -820,7 +789,17 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         Some(Command::Menubar { once, json }) => {
             commands::run_menubar_command(once, json)?;
         }
-        None => run_default_command(args).await?,
+        None => {
+            if gateway {
+                spawn_owned_server(
+                    &args.provider,
+                    args.model.as_deref(),
+                    args.provider_profile.as_deref(),
+                )
+                .await?;
+            }
+            run_default_command(args, use_serverless).await?;
+        }
     }
 
     Ok(())
@@ -944,7 +923,7 @@ use resume::{ResumeResolutionFailureAction, resolve_resume_id, resume_resolution
 mod subcommand_mapping;
 use subcommand_mapping::*;
 
-async fn run_default_command(args: Args) -> Result<()> {
+async fn run_default_command(args: Args, use_serverless: bool) -> Result<()> {
     startup_profile::mark("run_main_none_branch");
     // The TUI's first frame reads the auth snapshot (welcome/onboarding gate).
     // Probe it now on a side thread so it overlaps the setup work below.
@@ -957,7 +936,8 @@ async fn run_default_command(args: Args) -> Result<()> {
         || args.tools.is_some()
         || args.disabled_tools.is_some()
         || args.disable_base_tools;
-    if args.resume.is_none()
+    if !use_serverless
+        && args.resume.is_none()
         && args.worktree.is_none()
         && !explicit_provider_or_model
         && !explicit_tool_options
@@ -1174,4 +1154,35 @@ fn serverless_default_enabled() -> bool {
         ),
         None => true,
     }
+}
+
+async fn prepare_serverless_transport(
+    target: ServerlessTarget<'_>,
+    provider: &ProviderChoice,
+) -> Result<()> {
+    if optional_env("JCODE_SERVERLESS_RUNTIME").is_none() {
+        crate::env::set_var("JCODE_SERVERLESS_RUNTIME", "serverless");
+    }
+    match target {
+        ServerlessTarget::ExistingSocket => {}
+        ServerlessTarget::Ssh(host) => {
+            server::set_socket_path(&ensure_serverless_runtime_tunnel(host)?);
+        }
+        ServerlessTarget::Gateway(url) => {
+            let configured = optional_env(crate::serverless_client::SERVERLESS_URL_ENV);
+            let url = url
+                .or(configured.as_deref())
+                .filter(|url| !url.trim().is_empty())
+                .context("--serverless requires --serverless-url or JCODE_SERVERLESS_URL")?;
+            let socket =
+                std::env::temp_dir().join(format!("jcode-serverless-{}.sock", std::process::id()));
+            let socket = socket
+                .to_str()
+                .context("Serverless socket path is not UTF-8")?;
+            crate::serverless_client::bootstrap_serverless_tui_env(url, provider.as_arg_value())
+                .await?;
+            server::set_socket_path(socket);
+        }
+    }
+    Ok(())
 }
