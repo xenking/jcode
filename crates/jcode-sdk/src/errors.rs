@@ -81,7 +81,7 @@ pub enum PairedFailure {
     /// The gateway answered the websocket upgrade with something unusable.
     UpgradeRejected,
     /// The gateway has every paired Harness socket in use (HTTP 503 with its
-    /// connection-limit reason). Each open remote session holds one.
+    /// connection-limit reason). Only legacy clients need a socket per session.
     AtCapacity,
     /// The gateway is reachable but too old to serve Harness (`harness_v1` missing).
     TooOld,

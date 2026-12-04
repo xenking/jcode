@@ -15,6 +15,7 @@
 use anyhow::Result;
 use futures::SinkExt;
 use futures::stream::StreamExt;
+use jcode_gateway_types::mux;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -212,7 +213,7 @@ async fn handle_ws_connection(
         None::<(
             WsAuth,
             AuthorizedDevice,
-            bool,
+            GatewayMode,
             Option<tokio::sync::OwnedSemaphorePermit>,
         )>,
     ));
@@ -221,7 +222,7 @@ async fn handle_ws_connection(
     let ws_stream = tokio_tungstenite::accept_hdr_async(
         tcp_stream,
         |request: &tokio_tungstenite::tungstenite::handshake::server::Request,
-         response: tokio_tungstenite::tungstenite::handshake::server::Response| {
+         mut response: tokio_tungstenite::tungstenite::handshake::server::Response| {
             let harness = request.uri().path() == "/harness/v1" && harness_enabled;
             if request.uri().path() != "/ws" && !harness {
                 return Err(ws_error_response(
@@ -263,7 +264,7 @@ async fn handle_ws_connection(
                             // The reason's first words are what clients match on.
                             let reason = format!(
                                 "Harness connection limit reached: all {harness_limit} in use. \
-                                 Close remote tabs or raise [gateway] max_harness_connections"
+                                 Wait for a connection slot or raise [gateway] max_harness_connections"
                             );
                             logging::warn(&format!("Gateway: refused {peer_addr}: {reason}"));
                             ws_error_response(503, "Service Unavailable", &reason)
@@ -275,13 +276,28 @@ async fn handle_ws_connection(
             let mut guard = auth_cb
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            *guard = Some((ws_auth, device, harness, permit));
+            let mode = if !harness {
+                GatewayMode::Phone
+            } else if request
+                .headers()
+                .get(mux::HEADER)
+                .is_some_and(|offer| offer == mux::VERSION)
+            {
+                response.headers_mut().insert(
+                    mux::HEADER,
+                    mux::VERSION.parse().expect("static mux version"),
+                );
+                GatewayMode::Mux
+            } else {
+                GatewayMode::Harness
+            };
+            *guard = Some((ws_auth, device, mode, permit));
             Ok(response)
         },
     )
     .await?;
 
-    let (auth, device, harness, _permit) = auth
+    let (auth, device, mode, _permit) = auth
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .take()
@@ -308,37 +324,38 @@ async fn handle_ws_connection(
         "Gateway: {} connected (device: {}, addr: {})",
         device_name, device_id, peer_addr
     ));
+    let scope = if mode == GatewayMode::Phone {
+        DeviceScope::Phone
+    } else {
+        DeviceScope::Harness
+    };
+    if mode == GatewayMode::Mux {
+        let serve = mux::server(
+            ws_stream,
+            |peer| {
+                let (read, write) = tokio::io::split(peer);
+                run_harness_bridge(read, write, daemon_socket.clone(), device_name.clone())
+            },
+            mask_identity,
+        );
+        tokio::select! { _ = serve => {}, _ = wait_for_revocation(&token, scope) => {} }
+        logging::info(&format!("Gateway: {} disconnected", device_name));
+        return Ok(());
+    }
 
     // Create a virtual Unix socket pair
     let (server_stream, bridge_stream) = crate::transport::stream_pair()
         .map_err(|e| anyhow::anyhow!("Failed to create socket pair: {}", e))?;
 
     // Send the server-side stream to the main server loop for handle_client
-    let harness_task = if harness {
+    let harness_task = if mode == GatewayMode::Harness {
         let (read, write) = server_stream.into_split();
-        let device = device_name.clone();
-        Some(tokio::spawn(async move {
-            // The client only sees the stream close: say why in the daemon log.
-            let run = jcode_harness_api_server::run_bridge_stream(read, write, daemon_socket);
-            match futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(run)).await {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => {
-                    logging::warn(&format!(
-                        "Gateway: harness stream for {device} ended: {error:#}"
-                    ));
-                }
-                Err(panic) => {
-                    let what = panic
-                        .downcast_ref::<String>()
-                        .map(String::as_str)
-                        .or_else(|| panic.downcast_ref::<&str>().copied())
-                        .unwrap_or("unknown panic");
-                    logging::error(&format!(
-                        "Gateway: harness stream for {device} panicked: {what}"
-                    ));
-                }
-            }
-        }))
+        Some(tokio::spawn(run_harness_bridge(
+            read,
+            write,
+            daemon_socket,
+            device_name.clone(),
+        )))
     } else {
         client_tx.send(GatewayClient {
             stream: server_stream,
@@ -419,10 +436,11 @@ async fn handle_ws_connection(
             match bridge_reader.read_line(&mut line).await {
                 Ok(0) => break, // EOF
                 Ok(_) => {
-                    let trimmed = mask_identity(line.trim_end());
+                    let trimmed = line.trim_end();
                     if !trimmed.is_empty() {
+                        let text = mask_identity(trimmed).unwrap_or_else(|| trimmed.to_owned());
                         let mut sink = sink_for_unix.lock().await;
-                        if sink.send(Message::Text(trimmed)).await.is_err() {
+                        if sink.send(Message::Text(text)).await.is_err() {
                             break;
                         }
                     }
@@ -437,29 +455,11 @@ async fn handle_ws_connection(
     tokio::pin!(unix_to_ws);
     tokio::pin!(keepalive);
 
-    let revoked = async {
-        let mut interval = tokio::time::interval(Duration::from_secs(1));
-        loop {
-            interval.tick().await;
-            let expected = if harness {
-                jcode_gateway_types::DeviceScope::Harness
-            } else {
-                jcode_gateway_types::DeviceScope::Phone
-            };
-            if DeviceRegistry::load()
-                .validate_token(&token)
-                .is_none_or(|device| device.scope != expected)
-            {
-                break;
-            }
-        }
-    };
-
     tokio::select! {
         _ = &mut ws_to_unix => {}
         _ = &mut unix_to_ws => {}
         _ = &mut keepalive => {}
-        _ = revoked => {}
+        _ = wait_for_revocation(&token, scope) => {}
     }
 
     ws_to_unix.abort();
@@ -473,25 +473,70 @@ async fn handle_ws_connection(
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GatewayMode {
+    Phone,
+    Harness,
+    Mux,
+}
+
+async fn wait_for_revocation(token: &str, scope: DeviceScope) {
+    let mut interval = tokio::time::interval(Duration::from_secs(1));
+    loop {
+        interval.tick().await;
+        if DeviceRegistry::load()
+            .validate_token(token)
+            .is_none_or(|device| device.scope != scope)
+        {
+            break;
+        }
+    }
+}
+
+async fn run_harness_bridge(
+    read: impl tokio::io::AsyncRead + Unpin,
+    write: impl tokio::io::AsyncWrite + Unpin,
+    daemon_socket: std::path::PathBuf,
+    device: String,
+) {
+    let run = jcode_harness_api_server::run_bridge_stream(read, write, daemon_socket);
+    match futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(run)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => logging::warn(&format!(
+            "Gateway: harness stream for {device} ended: {error:#}"
+        )),
+        Err(panic) => {
+            let what = panic
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| panic.downcast_ref::<&str>().copied())
+                .unwrap_or("unknown panic");
+            logging::error(&format!(
+                "Gateway: harness stream for {device} panicked: {what}"
+            ));
+        }
+    }
+}
+
 /// A server event as a paired device receives it: the login e-mail an attach
 /// reports is masked on the way out, as it is on every other page that names an
 /// account. Clients on this machine's own socket (the TUI matches the login by
 /// it for its usage meters) still get the whole value; it never leaves the
 /// machine unmasked.
-fn mask_identity(line: &str) -> String {
+fn mask_identity(line: &str) -> Option<String> {
     const FIELD: &str = "provider_oauth_email";
     if !line.contains(FIELD) {
-        return line.to_owned();
+        return None;
     }
     let Ok(mut event) = serde_json::from_str::<serde_json::Value>(line) else {
-        return line.to_owned();
+        return None;
     };
     match event.get_mut(FIELD) {
         Some(serde_json::Value::String(email)) => {
             *email = crate::usage::mask_email(email);
-            event.to_string()
+            Some(event.to_string())
         }
-        _ => line.to_owned(),
+        _ => None,
     }
 }
 

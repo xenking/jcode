@@ -20,6 +20,8 @@ pub enum DesktopAction {
     ComputerTarget {
         session_id: String,
     },
+    // Older daemons and Desktops must fail closed instead of using the modal.
+    #[serde(rename = "computer_use_with_consent")]
     ComputerUse {
         target: DesktopTarget,
         input: serde_json::Value,
@@ -136,6 +138,29 @@ pub enum WaitCondition {
 pub enum DesktopResponse {
     Ok { result: serde_json::Value },
     Error { code: String, message: String },
+}
+
+/// A ComputerUse connection may ask for consent before its final response.
+/// Only the daemon may reply, on that same connection, with a ComputerConsentDecision.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ComputerUseFrame {
+    Consent { consent: ComputerConsent },
+    Response(DesktopResponse),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ComputerConsent {
+    pub mac: String,
+    pub session_name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComputerConsentDecision {
+    AllowForSession,
+    Deny,
+    NotNow,
 }
 
 #[cfg(test)]

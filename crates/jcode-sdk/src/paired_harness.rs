@@ -1,13 +1,17 @@
 use crate::client::{ConnectOptions, JcodeClient, Transport};
+use jcode_gateway_types::mux;
+
+mod pool;
 
 impl JcodeClient {
-    /// Connect to a separately paired Harness gateway.
+    /// Connect to a paired Harness gateway, sharing its WebSocket with other
+    /// clients for these credentials when the gateway negotiates multiplexing.
     pub fn connect_paired_harness(
         base_url: &str,
         token: &str,
         options: ConnectOptions,
     ) -> Result<Self> {
-        let transport = connect(base_url, token)?;
+        let transport = pool::connect(base_url, token)?;
         Self::connect_with(transport, options)
     }
 }
@@ -32,7 +36,7 @@ use tokio_tungstenite::tungstenite::{
 /// message (long sessions with big tool outputs reach tens of MB); tungstenite's default
 /// 16 MiB frame limit made the connection drop silently on exactly those sessions, and the
 /// app reconnected forever. Matches the outgoing line cap below.
-const MAX_INCOMING_MESSAGE_BYTES: usize = 256 * 1024 * 1024;
+const MAX_INCOMING_MESSAGE_BYTES: usize = mux::MAX_LINE_BYTES;
 
 fn websocket_config() -> WebSocketConfig {
     WebSocketConfig {
@@ -202,7 +206,8 @@ async fn dial(
     request: tokio_tungstenite::tungstenite::handshake::client::Request,
     origin: &str,
     deadline: Duration,
-) -> Result<Socket> {
+) -> Result<(Socket, bool)> {
+    let offered_mux = request.headers().contains_key(mux::HEADER);
     let uri = request.uri();
     let host = uri
         .host()
@@ -229,7 +234,14 @@ async fn dial(
     .await
     {
         Err(_) => Err(paired_error(PairedFailure::TimedOut)),
-        Ok(Ok((ws, _))) => Ok(ws),
+        Ok(Ok((ws, response))) => Ok((
+            ws,
+            offered_mux
+                && response
+                    .headers()
+                    .get(mux::HEADER)
+                    .is_some_and(|version| version == mux::VERSION),
+        )),
         Ok(Err(error)) => Err(classify_handshake(error, origin, secure).await),
     }
 }
@@ -342,11 +354,17 @@ fn ensure_crypto_provider() {
     }
 }
 
-pub(crate) fn connect(base: &str, token: &str) -> Result<Box<dyn Transport>> {
-    connect_within(base, token, CONNECT_DEADLINE)
+#[cfg(test)]
+fn connect_within(base: &str, token: &str, deadline: Duration) -> Result<Box<dyn Transport>> {
+    dial_transport(base, token, deadline, false).map(|(transport, _)| transport)
 }
 
-fn connect_within(base: &str, token: &str, deadline: Duration) -> Result<Box<dyn Transport>> {
+fn dial_transport(
+    base: &str,
+    token: &str,
+    deadline: Duration,
+    offer_mux: bool,
+) -> Result<(Box<dyn Transport>, Option<pool::Multiplex>)> {
     if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(Error::new(
             ErrorKind::InvalidOption,
@@ -368,11 +386,14 @@ fn connect_within(base: &str, token: &str, deadline: Duration) -> Result<Box<dyn
             .map_err(|_| Error::new(ErrorKind::InvalidOption, "Invalid pairing token"))?;
     authorization.set_sensitive(true);
     request.headers_mut().insert("Authorization", authorization);
-    let (client, peer) = local_pair()
-        .map_err(|_| Error::new(ErrorKind::Transport, "Could not create local transport"))?;
-    peer.set_nonblocking(true)
-        .map_err(|_| Error::new(ErrorKind::Transport, "Could not configure local transport"))?;
-    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<()>>(1);
+    if offer_mux {
+        request.headers_mut().insert(
+            mux::HEADER,
+            mux::VERSION.parse().expect("static mux version"),
+        );
+    }
+    let (client, peer) = transport_pair()?;
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<Option<pool::Multiplex>>>(1);
     let origin = base.to_owned();
     std::thread::spawn(move || {
         let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -389,13 +410,20 @@ fn connect_within(base: &str, token: &str, deadline: Duration) -> Result<Box<dyn
             }
         };
         runtime.block_on(async move {
-            let ws = match dial(request, &origin, deadline).await {
+            let (ws, multiplex) = match dial(request, &origin, deadline).await {
                 Ok(ws) => ws,
                 Err(error) => {
                     let _ = ready_tx.send(Err(error));
                     return;
                 }
             };
+            if multiplex {
+                let (opens, peers) = tokio::sync::mpsc::channel(mux::MAX_CHANNELS);
+                if opens.try_send(peer).is_ok() && ready_tx.send(Ok(Some(opens))).is_ok() {
+                    pool::run(ws, peers).await;
+                }
+                return;
+            }
             #[cfg(unix)]
             let stream = tokio::net::UnixStream::from_std(peer);
             #[cfg(not(unix))]
@@ -407,7 +435,7 @@ fn connect_within(base: &str, token: &str, deadline: Duration) -> Result<Box<dyn
                 )));
                 return;
             };
-            if ready_tx.send(Ok(())).is_err() { return; }
+            if ready_tx.send(Ok(None)).is_err() { return; }
             let (read, mut write) = tokio::io::split(stream);
             let mut lines = tokio::io::BufReader::new(read).lines();
             let (mut sink, mut source) = ws.split();
@@ -427,12 +455,18 @@ fn connect_within(base: &str, token: &str, deadline: Duration) -> Result<Box<dyn
             }
         });
     });
-    match ready_rx.recv_timeout(deadline + Duration::from_secs(10)) {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => return Err(error),
-        Err(_) => return Err(paired_error(PairedFailure::TimedOut)),
-    }
-    Ok(Box::new(PairedTransport(client)))
+    let multiplex = ready_rx
+        .recv_timeout(deadline + Duration::from_secs(10))
+        .map_err(|_| paired_error(PairedFailure::TimedOut))??;
+    Ok((client, multiplex))
+}
+
+fn transport_pair() -> Result<(Box<dyn Transport>, LocalStream)> {
+    let (client, peer) = local_pair()
+        .map_err(|_| Error::new(ErrorKind::Transport, "Could not create local transport"))?;
+    peer.set_nonblocking(true)
+        .map_err(|_| Error::new(ErrorKind::Transport, "Could not configure local transport"))?;
+    Ok((Box::new(PairedTransport(client)), peer))
 }
 
 #[cfg(test)]
@@ -490,7 +524,7 @@ mod tests {
             let _ = stream.read(&mut buffer).unwrap();
             write!(stream, "HTTP/1.1 307 Temporary Redirect\r\nLocation: ws://{target}/harness/v1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
         });
-        assert!(connect(&format!("http://{address}"), &"a".repeat(64)).is_err());
+        assert!(pool::connect(&format!("http://{address}"), &"a".repeat(64)).is_err());
         server.join().unwrap();
         assert!(destination.accept().is_err());
     }
