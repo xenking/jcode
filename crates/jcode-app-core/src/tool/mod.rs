@@ -950,7 +950,9 @@ impl Registry {
         let prepared = match mcp_approval::PREPARED.try_with(|slot| slot.borrow_mut().take()) {
             Ok(prepared) => prepared,
             Err(error) => {
-                tracing::trace!(%error, "No prepared approval scope for this tool call");
+                crate::logging::debug(&format!(
+                    "No prepared approval scope for this tool call: {error}"
+                ));
                 None
             }
         };
@@ -1135,7 +1137,9 @@ impl Registry {
         let parsed = match serde_json::from_str::<Value>(text) {
             Ok(parsed) => Some(parsed),
             Err(error) => {
-                tracing::trace!(%error, "Storing tool output as a plain-text artifact");
+                crate::logging::debug(&format!(
+                    "Storing tool output as a plain-text artifact: {error}"
+                ));
                 None
             }
         };
