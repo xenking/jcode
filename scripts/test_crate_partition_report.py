@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""Contracts for the crate partition estimator, without a Cargo build."""
+
+from pathlib import Path
+import unittest
+
+from crate_partition_report import ROOT, Package, estimate, module_owners, references
+
+
+class PartitionReportTests(unittest.TestCase):
+    def test_grouped_imports_and_inline_paths_ignore_comments_and_literals(self):
+        source = '''pub use jcode_base::*;
+use {crate::{session::{self, Id}, storage}, jcode_app_core::server as daemon};
+/* outer /* crate::discard */ jcode_base::discard */
+const SAMPLE: &str = r#"use crate::discard; //"#;
+fn f() { let _ = crate::logging::init(); }
+'''
+        self.assertEqual(list(references(source, is_lib=True)), [
+            ("jcode_base", "*", 1, True),
+            ("crate", "session", 2, False),
+            ("crate", "session", 2, False),
+            ("crate", "storage", 2, False),
+            ("jcode_app_core", "server", 2, False),
+            ("crate", "logging", 5, False),
+        ])
+
+    def test_path_attribute_keeps_sibling_file_with_its_owner(self):
+        files = {
+            Path("src/server.rs"): '#[path = "recovery.rs"]\nmod recovery;',
+            Path("src/recovery.rs"): "",
+            Path("src/server/transport.rs"): "",
+            Path("src/lib.rs"): "pub mod server;",
+        }
+        self.assertEqual(module_owners(files, {"server"}), {
+            path: "server" for path in files if path.name != "lib.rs"
+        })
+
+    def test_reexport_can_cause_a_cycle_and_direct_routing_can_break_it(self):
+        def package(name, sources, modules, aliases=None, globs=()):
+            files = {Path(path): text for path, text in sources.items()}
+            refs = {p: list(references(text, p.name == "lib.rs")) for p, text in files.items()}
+            return Package(ROOT / name, aliases or {}, files, set(modules),
+                           module_owners(files, set(modules)), refs, set(globs))
+
+        packages = {
+            "jcode-base": package("base", {
+                "src/lib.rs": "pub mod leaf;\npub mod store;\n",
+                "src/leaf.rs": "pub use crate::store::State;\n",
+                "src/store.rs": "pub struct State;\n",
+            }, {"leaf", "store"}),
+            "app": package("app", {"src/lib.rs": "pub use jcode_base::*;\n"}, set(),
+                           {"jcode_base": "jcode-base"}, {"jcode-base"}),
+            "cli": package("cli", {"src/lib.rs": "use app::leaf::State;\n"}, set(), {"app": "app"}),
+        }
+        split = {"jcode-base": {"leaf": "leaf"}}
+        direct = estimate(packages, split, (), False)
+        self.assertTrue(direct["acyclic"])
+        self.assertEqual(direct["pieces"]["leaf"]["rebuild_pct"], 33.3)
+        facade = estimate(packages, split, (), True)
+        self.assertFalse(facade["acyclic"])
+        self.assertIn("jcode-base:leaf", facade["cycles"][0])
+        self.assertIn("leaf:jcode-base", facade["cycles"][0])
+        cut = estimate(packages, split, ["jcode-base:leaf"], True)
+        self.assertTrue(cut["acyclic"])
+        self.assertIn("jcode-base:leaf", cut["hypothetical_cuts"])
+
+
+if __name__ == "__main__":
+    unittest.main()
