@@ -66,13 +66,10 @@ fn bare_tui_uses_daemon_without_a_selected_gateway() {
     assert!(target(&parse(&["--serverless"])));
 
     crate::config::Config::set_serverless_preference(true).unwrap();
-    assert!(target(&bare));
-    assert!(!target(&parse(&["--no-serverless"])));
-    crate::env::set_var("JCODE_SERVERLESS", "0");
-    assert!(!target(&bare));
-    crate::env::remove_var("JCODE_SERVERLESS");
-    crate::config::Config::set_serverless_preference(false).unwrap();
-    assert!(!target(&bare));
+    assert!(
+        !target(&bare),
+        "a saved opt-in with no gateway URL must not break a bare launch"
+    );
 
     crate::env::set_var("JCODE_SERVERLESS", "1");
     assert!(target(&bare));

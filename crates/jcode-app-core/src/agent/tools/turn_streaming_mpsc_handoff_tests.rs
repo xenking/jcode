@@ -288,6 +288,10 @@ async fn background_wait_is_not_automatically_backgrounded() {
         &serde_json::json!({"action": "status"})
     ));
     assert!(auto_background_allowed("bash", &input));
+    assert!(!auto_background_allowed(
+        "env",
+        &serde_json::json!({"action": "wait"})
+    ));
     let bg = InterruptSignal::new();
     let shutdown = InterruptSignal::new();
     tokio::select! {

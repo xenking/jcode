@@ -11,15 +11,12 @@ pub(super) fn serverless_default_enabled(has_cli_url: bool) -> bool {
     {
         Some("0" | "false" | "no" | "off") => false,
         Some("1" | "true" | "yes" | "on") => true,
-        // The fork ships no default gateway, so a bare TUI must keep using the daemon.
+        // The fork ships no default gateway: only a configured URL selects one.
+        // A saved `features.serverless` alone would make every bare launch fail.
         _ => {
             has_cli_url
                 || optional_env(crate::serverless_client::SERVERLESS_URL_ENV)
                     .is_some_and(|url| !url.trim().is_empty())
-                || crate::config::Config::load()
-                    .features
-                    .serverless
-                    .unwrap_or(false)
         }
     }
 }

@@ -67,7 +67,7 @@ pub(super) fn auto_background_allowed(name: &str, input: &serde_json::Value) -> 
         || name == "macos_computer_use"
         || matches!(
             (name, input.get("action").and_then(|value| value.as_str())),
-            ("bg", Some("wait")) | ("swarm", Some("await_members"))
+            ("bg", Some("wait")) | ("swarm", Some("await_members")) | ("env", Some("wait"))
         ))
 }
 
