@@ -11,7 +11,7 @@ fn main() {
         ),
         (
             "GreetingButton",
-            "Russian",
+            "Japanese",
             "Ada に挨拶するボタンを表示",
             ["挨拶する", "greet", "エイダ"],
         ),
@@ -23,7 +23,7 @@ fn main() {
         ),
         (
             "ReviewChange",
-            "Russian",
+            "Japanese",
             "レビュー用の変更を表示",
             ["修正を確認", "ログイン画面を更新", "change42"],
         ),
