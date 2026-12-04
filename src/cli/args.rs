@@ -120,10 +120,8 @@ pub(crate) struct Args {
     /// Custom socket path for server/client communication.
     ///
     /// Clients dial this path instead of the shared daemon socket. A headless
-    /// `run` hosts its agent in-process, so nothing binds the path until a
-    /// tool needs a server (today: `swarm`); the first such tool starts a
-    /// temporary server here that exits with the run, leaving no daemon
-    /// behind on a one-off socket.
+    /// `run` starts an in-process agent. The first tool that needs a server
+    /// (today: `swarm`) can start a temporary one here that exits with the run.
     #[arg(long, global = true)]
     pub(crate) socket: Option<String>,
 
@@ -131,8 +129,7 @@ pub(crate) struct Args {
     #[arg(long, global = true)]
     pub(crate) serverless: bool,
 
-    /// Run plain interactive sessions against the local daemon instead of the
-    /// serverless runtime (also: JCODE_SERVERLESS=0)
+    /// Use the local daemon for plain interactive sessions (also: JCODE_SERVERLESS=0).
     #[arg(long, global = true, conflicts_with = "serverless")]
     pub(crate) no_serverless: bool,
 
@@ -1255,12 +1252,9 @@ mod restart;
 pub(crate) use restart::RestartCommand;
 #[path = "args_management.rs"]
 mod management;
-pub(crate) use management::AmbientCommand;
-pub(crate) use management::AuthCommand;
-pub(crate) use management::KeysCommand;
-pub(crate) use management::MemoryCommand;
-pub(crate) use management::ModelCommand;
-pub(crate) use management::ProviderCommand;
-pub(crate) use management::SessionCommand;
+pub(crate) use management::{
+    AmbientCommand, AuthCommand, KeysCommand, MemoryCommand, ModelCommand, ProviderCommand,
+    SessionCommand,
+};
 #[cfg(test)]
 mod tests;
