@@ -1,4 +1,5 @@
 use super::*;
+use crate::tui::RemoteMachine;
 
 /// `cache 47m` on the pinned status line. Quiet while the provider's prompt
 /// cache is warm, warm itself when the retention window is nearly over, and
@@ -49,15 +50,12 @@ pub(in super::super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiS
         .clone()
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| app.provider_name());
-    let mut machine = app.remote_machine();
+    let machine = app.remote_status_machine();
     let remote = machine.is_some();
-    let serverless = if machine
-        .as_deref()
-        .is_some_and(|label| label.to_ascii_lowercase().starts_with("serverless"))
-    {
-        machine.take()
-    } else {
-        None
+    let (machine, serverless) = match machine {
+        Some(RemoteMachine::Host(label)) => (Some(label), None),
+        Some(RemoteMachine::Serverless(label)) => (None, Some(label)),
+        None => (None, None),
     };
     let facts = OverscrollFacts {
         machine,

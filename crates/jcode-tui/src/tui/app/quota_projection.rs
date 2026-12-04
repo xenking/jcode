@@ -1,5 +1,22 @@
 //! Derive sidebar quota facts from account binding and server usage snapshots.
 
+use super::App;
+
+impl App {
+    pub(super) fn openai_widget_account_email(&self) -> Option<String> {
+        if crate::tui::is_ssh_remote() {
+            return None;
+        }
+        if self.is_remote {
+            self.remote_provider_oauth_email
+                .as_ref()
+                .map(|email| email.as_str().to_string())
+        } else {
+            self.provider.active_oauth_account_email()
+        }
+    }
+}
+
 pub(super) fn startup_usage_slot_pending(
     is_remote: bool,
     runtime_pending: bool,
