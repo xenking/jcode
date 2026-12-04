@@ -17,9 +17,8 @@ use tokio::net::UnixStream;
 
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(2);
 const START_TIMEOUT: Duration = Duration::from_secs(4);
-const CONSENT_TIMEOUT: Duration = Duration::from_secs(90);
+const CONSENT_TIMEOUT: Duration = Duration::from_secs(60);
 
-#[derive(Clone)]
 struct Trace {
     session: String,
     call: String,
@@ -123,6 +122,15 @@ async fn execute_for(trace: &Trace, input: Value) -> ToolOutput {
             );
         }
     };
+    let frame = match frame {
+        ComputerUseFrame::Consent { consent } => {
+            match wait_for_consent(trace, &mut socket, consent).await {
+                Ok(frame) => frame,
+                Err(response) => return output(response),
+            }
+        }
+        frame => frame,
+    };
     match frame {
         ComputerUseFrame::Response(response) => output(response),
         ComputerUseFrame::Executing { .. } => {
@@ -147,7 +155,10 @@ async fn execute_for(trace: &Trace, input: Value) -> ToolOutput {
                 ),
             }
         }
-        ComputerUseFrame::Consent { consent } => pending(trace, socket, consent).await,
+        ComputerUseFrame::Consent { .. } => failure(
+            "desktop_protocol",
+            "Desktop requested computer-use approval twice. Reopen the session or update Jcode and Jcode Desktop.",
+        ),
     }
 }
 
@@ -155,7 +166,7 @@ fn output(response: DesktopResponse) -> ToolOutput {
     match response {
         DesktopResponse::Ok { result } => serde_json::from_value(result)
             .unwrap_or_else(|_| failure("desktop_protocol", "Desktop returned an invalid computer-use result. Update both Jcode and Jcode Desktop.")),
-        DesktopResponse::Error { code, message } if code == "transport" && message.contains("defer_consent") => {
+        DesktopResponse::Error { code, message } if code == "transport" && message.contains("report_progress") => {
             failure("desktop_incompatible", "This Jcode Desktop is too old for the computer-use protocol. Update both Jcode and Jcode Desktop on the Mac running the daemon.")
         }
         DesktopResponse::Error { code, message } => failure(&code, &message),
@@ -211,7 +222,7 @@ async fn connect(
             action: DesktopAction::ComputerUse {
                 target,
                 input,
-                defer_consent: true,
+                report_progress: true,
             },
         },
     )
@@ -252,11 +263,15 @@ async fn read_frame(
     Ok(frame)
 }
 
-async fn pending(
+async fn wait_for_consent(
     trace: &Trace,
-    mut socket: BufReader<UnixStream>,
+    socket: &mut BufReader<UnixStream>,
     consent: ComputerConsent,
-) -> ToolOutput {
+) -> Result<ComputerUseFrame, DesktopResponse> {
+    let error = |code: &str, message: String| DesktopResponse::Error {
+        code: code.into(),
+        message,
+    };
     let mac = consent.mac.clone();
     let call = format!("computer-use-{}", trace.call);
     let request_id = format!("ask-{call}");
@@ -276,57 +291,82 @@ async fn pending(
     .await;
     let waiter = match response {
         Ok(Ok(waiter)) => waiter,
-        Ok(Err(error)) => {
-            return failure(
+        Ok(Err(cause)) => {
+            return Err(error(
                 "consent_unavailable",
-                &format!(
-                    "Could not show the Computer use approval for {mac}: {error}. Open the session in Jcode Desktop and retry."
+                format!(
+                    "Could not show the Computer use approval for {mac}: {cause}. Open the session in Jcode Desktop and retry."
                 ),
-            );
+            ));
         }
         Err(_) => {
-            return failure(
+            return Err(error(
                 "consent_unavailable",
-                "Jcode could not open the Computer use approval. Reopen the session and retry.",
-            );
+                format!(
+                    "Jcode could not open the Computer use approval for {mac}. Reopen the session and retry."
+                ),
+            ));
         }
     };
     trace.stage(
         "consent_asked",
-        format_args!("request_id={request_id} mac={mac:?}"),
+        format_args!(
+            "request_id={request_id} mac={mac:?} wait_secs={}",
+            CONSENT_TIMEOUT.as_secs()
+        ),
     );
-    let trace = trace.clone();
-    tokio::spawn(async move {
-        let result = tokio::time::timeout(CONSENT_TIMEOUT, async {
-            let mut buffer = Vec::new();
-            let decision = tokio::select! {
-                biased;
-                frame = read_frame(&mut socket, &mut buffer) => {
-                    anyhow::bail!("Desktop closed the consent exchange before approval: {frame:?}");
+    let mut buffer = Vec::new();
+    let activity = crate::turn_activity::global();
+    let parked = activity.wait_for_ask(&trace.session, &trace.call, waiter);
+    let answer = tokio::select! {
+        biased;
+        frame = read_frame(socket, &mut buffer) => {
+            return match frame {
+                Ok(ComputerUseFrame::Response(response @ DesktopResponse::Error { .. })) => {
+                    Err(response)
                 }
-                answer = waiter => consent_decision(answer?),
+                _ => Err(error("desktop_unavailable", format!(
+                    "Jcode Desktop on {mac} stopped waiting for approval. Reopen the session there and retry. No action was taken."
+                ))),
             };
-            trace.stage("consent_answered", format_args!("decision={decision:?}"));
-            tokio::time::timeout(START_TIMEOUT, async {
-                write_line(&mut socket, &decision).await?;
-                final_response(&mut socket).await
-            })
-            .await?
-        })
-        .await;
-        let outcome = match result {
-            Ok(Ok(DesktopResponse::Ok { .. })) => "consent_saved".into(),
-            Ok(Ok(DesktopResponse::Error { code, .. })) => code,
-            Ok(Err(error)) => format!("consent_closed ({error})"),
-            Err(_) => "consent_expired".into(),
-        };
-        trace.stage("consent_result", format_args!("outcome={outcome}"));
-    });
-    let message = format!(
-        "Computer use approval is pending for {mac}. Answer the card in this session on any connected Jcode Desktop. No action was taken. Retry only after approval."
-    );
-    let data = json!({"reason": "consent_pending", "message": message, "mac": mac, "request_id": request_id});
-    ToolOutput::new(data.to_string()).with_metadata(data)
+        }
+        answer = tokio::time::timeout(CONSENT_TIMEOUT, parked) => answer,
+    };
+    let decision = match answer {
+        Ok(Ok(answer)) => consent_decision(answer),
+        Ok(Err(failure)) => {
+            return Err(error(
+                "consent_withdrawn",
+                format!(
+                    "Computer use approval for {mac} ended before a decision: {failure}. No action was taken."
+                ),
+            ));
+        }
+        Err(_) => {
+            return Err(error(
+                "consent_timeout",
+                format!(
+                    "Computer use approval for {mac} did not complete within {} seconds. The card closed and no action was taken. Retry to ask again.",
+                    CONSENT_TIMEOUT.as_secs()
+                ),
+            ));
+        }
+    };
+    trace.stage("consent_answered", format_args!("decision={decision:?}"));
+    match tokio::time::timeout(START_TIMEOUT, async {
+        write_line(socket, &decision).await?;
+        read_frame(socket, &mut buffer).await
+    })
+    .await
+    {
+        Ok(Ok(frame)) => Ok(frame),
+        _ => Err(error(
+            "desktop_unavailable",
+            format!(
+                "Jcode Desktop on {mac} did not acknowledge the approval. If you approved an action, check its state before retrying."
+            ),
+        )),
+    }
 }
 
 fn consent_decision(response: AskResponse) -> ComputerConsentDecision {
@@ -387,7 +427,7 @@ mod tests {
     use tokio::{net::UnixListener, sync::mpsc};
 
     #[tokio::test]
-    async fn computer_use_returns_pending_and_withdraws_if_desktop_disconnects() {
+    async fn computer_use_withdraws_if_desktop_disconnects_while_waiting() {
         tokio::time::timeout(Duration::from_secs(5), async {
             let dir = tempfile::tempdir_in("/tmp").unwrap();
             let socket = dir.path().join("desktop.sock");
@@ -404,10 +444,10 @@ mod tests {
                 (attachment, requests, rx)
             });
             let operation = tokio::spawn(async move {
-                let (socket, frame) = connect(&socket, target, json!({"action": "observe"})).await.unwrap();
+                let (mut socket, frame) = connect(&socket, target, json!({"action": "observe"})).await.unwrap();
                 let ComputerUseFrame::Consent { consent } = frame else { panic!("expected challenge") };
                 let trace = Trace { session: session_id.into(), call: "timeout".into(), action: "observe".into() };
-                pending(&trace, socket, consent).await
+                wait_for_consent(&trace, &mut socket, consent).await
             });
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut request = String::new();
@@ -425,17 +465,14 @@ mod tests {
                 assert_eq!(request_id, "ask-computer-use-timeout");
             }
             assert!(!interactive::answer_with_text(session_id, "Allow for this session", vec![]));
-            let result = operation.await.unwrap();
-            let metadata = result.metadata.unwrap();
-            assert_eq!(metadata["reason"], "consent_pending");
-            assert_eq!(metadata["request_id"], "ask-computer-use-timeout");
-            assert_eq!(metadata["mac"], "Fixture Mac");
+            assert!(!operation.is_finished());
             drop(stream);
             for (_, _, events) in &mut clients {
                 assert!(matches!(events.recv().await,
                     Some(ServerEvent::AskClosed { request_id, closure: AskClosure::Withdrawn { .. }, .. })
                     if request_id == "ask-computer-use-timeout"));
             }
+            assert!(matches!(operation.await.unwrap(), Err(DesktopResponse::Error { code, .. }) if code == "desktop_unavailable"));
         }).await.expect("isolated timeout exchange must finish");
     }
 }

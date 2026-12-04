@@ -8,23 +8,20 @@ Any of the owner's interactive clients attached to that session, including a
 paired client, can answer. The daemon closes the card on the other clients.
 Desktop accepts the decision from its local daemon on the original connection.
 Allow and Deny are remembered only in that Desktop process for that session.
-The first protected call returns `consent_pending` without executing. After
-Allow, retry the tool call. Not now remembers nothing. If the executor goes
-away or no one answers within 90 seconds, the daemon removes the card. The
-read-only `check_permissions` and `setup` actions do not need session consent.
-The authorization card cannot grant macOS permissions.
+The first protected call waits up to 60 seconds with the approval card visible.
+Allow runs the original call without a retry. Not now remembers nothing.
+Cancellation, executor loss, or expiry closes the card without starting the
+action. `check_permissions` and `setup` do not need session consent. The card
+cannot grant macOS permissions.
 
 Run the Desktop repository's `scripts/accept-computer-use.py` with `--desktop`,
 `--jcode`, and `--evidence` to check the private native permissions and routing
 matrix. Pass `--baseline` with an older pair to reproduce the unanswered
 permission check's 180-second timeout. The matrix never reads the system
-clipboard or types, clicks coordinates, or changes TCC. The older AppKit suite
-below exercises input and is intended only for a dedicated test Mac.
+clipboard or types, clicks coordinates, or changes TCC. The AppKit suite below
+exercises input and is intended only for a dedicated test Mac.
 
-## Historical native AppKit suite
-
-This older runner expects an approval to finish the original tool call. Use it
-with the old pair, not with builds that return `consent_pending` for a retry.
+## Native AppKit suite
 
 Run from an unlocked macOS GUI login with Python 3 and the Xcode Command Line
 Tools. Supply the three executables from the revisions you want to verify:

@@ -25,9 +25,9 @@ pub enum DesktopAction {
     ComputerUse {
         target: DesktopTarget,
         input: serde_json::Value,
-        /// On a new grant, remember it but do not execute the original request.
+        /// New brokers distinguish the execution acknowledgement from the result.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        defer_consent: bool,
+        report_progress: bool,
     },
     OpenSession {
         session_id: String,
@@ -170,6 +170,26 @@ pub enum ComputerConsentDecision {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn computer_execution_progress_requires_opt_in() {
+        let legacy = serde_json::json!({
+            "v": DESKTOP_CONTROL_VERSION,
+            "action": "computer_use_with_consent",
+            "target": {"window_id": "w", "session_id": "s"},
+            "input": {"action": "check_permissions"}
+        });
+        let request: DesktopRequest = serde_json::from_value(legacy.clone()).unwrap();
+        assert!(matches!(
+            request.action,
+            DesktopAction::ComputerUse {
+                report_progress: false,
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_value(request).unwrap(), legacy);
+    }
+
     #[test]
     fn focus_and_reveal_have_explicit_targets() {
         for action in [
