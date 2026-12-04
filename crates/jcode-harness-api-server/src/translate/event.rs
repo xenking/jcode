@@ -1683,98 +1683,11 @@ impl BridgeState {
                 }
                 frames
             }
-            "queued_prompt_rejected" => {
-                let id = event["id"].as_u64().unwrap_or(0);
-                let Some(api_id) = self.take_simple(id, SimpleKind::QueueControl) else {
-                    return vec![];
-                };
-                let skill = event["skill"].as_str().unwrap_or("");
-                let code = if event["reason"] == "unknown_skill" {
-                    ErrorCode::UnknownSkill
-                } else {
-                    ErrorCode::InvalidRequest
-                };
-                vec![ServerFrame::reply(
-                    api_id,
-                    ApiEvent::Error {
-                        code,
-                        message: format!("Skill '{skill}' is not installed on the server"),
-                    },
-                )]
-            }
-            "rollout_admission" => {
-                let Some(session_id) = self.session_id.clone() else {
-                    return vec![];
-                };
-                let Ok(hold) = serde_json::from_value(event["hold"].clone()) else {
-                    return vec![];
-                };
-                vec![ServerFrame::event(ApiEvent::RolloutAdmission {
-                    session_id,
-                    hold,
-                })]
-            }
-            "queued_prompts" => {
-                let id = event["id"].as_u64().unwrap_or(0);
-                let prompts = match serde_json::from_value(event["prompts"].clone()) {
-                    Ok(prompts) => prompts,
-                    Err(_) => return vec![],
-                };
-                let payload = ApiEvent::QueuedPrompts {
-                    session_id: session(self),
-                    prompts,
-                };
-                match self.take_simple(id, SimpleKind::QueueSnapshot) {
-                    Some(api_id) => vec![ServerFrame::reply(api_id, payload)],
-                    None => vec![ServerFrame::event(payload)],
-                }
-            }
-            "queued_prompt_removed" => {
-                let id = event["id"].as_u64().unwrap_or(0);
-                let Some(api_id) = self.take_simple(id, SimpleKind::QueueRemoval) else {
-                    return vec![];
-                };
-                let Ok(outcome) = serde_json::from_value(event["outcome"].clone()) else {
-                    return vec![ServerFrame::reply(
-                        api_id,
-                        ApiEvent::Error {
-                            code: ErrorCode::Internal,
-                            message: "invalid queued prompt removal outcome".into(),
-                        },
-                    )];
-                };
-                vec![ServerFrame::reply(
-                    api_id,
-                    ApiEvent::QueuedPromptRemoved {
-                        session_id: session(self),
-                        prompt_id: event["prompt_id"].as_str().unwrap_or("").to_string(),
-                        outcome,
-                    },
-                )]
-            }
-            "queued_prompt_edited" => {
-                let id = event["id"].as_u64().unwrap_or(0);
-                let Some(api_id) = self.take_simple(id, SimpleKind::QueueEdit) else {
-                    return vec![];
-                };
-                let Ok(outcome) = serde_json::from_value(event["outcome"].clone()) else {
-                    return vec![ServerFrame::reply(
-                        api_id,
-                        ApiEvent::Error {
-                            code: ErrorCode::Internal,
-                            message: "invalid queued prompt edit outcome".into(),
-                        },
-                    )];
-                };
-                vec![ServerFrame::reply(
-                    api_id,
-                    ApiEvent::QueuedPromptEdited {
-                        session_id: session(self),
-                        prompt_id: event["prompt_id"].as_str().unwrap_or("").to_string(),
-                        outcome,
-                    },
-                )]
-            }
+            "queued_prompt_rejected"
+            | "rollout_admission"
+            | "queued_prompts"
+            | "queued_prompt_removed"
+            | "queued_prompt_edited" => self.translate_prompt_queue_event(kind, event),
             "soft_interrupt_injected" => {
                 // Daemon-originated injections (background task results,
                 // system notes) are also turn boundaries an embedder may care

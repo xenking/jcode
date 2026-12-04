@@ -1,5 +1,80 @@
 use super::*;
 
+pub(super) fn handle_runtime_command_response(
+    app: &mut App,
+    remote: &mut impl RemoteEventState,
+    event: &ServerEvent,
+) -> Option<bool> {
+    if let ServerEvent::Done { id } = event
+        && remote.finish_runtime_command(*id)
+    {
+        return Some(false);
+    }
+
+    // Control failures use the shared Error wire shape, but must not end an
+    // unrelated active turn, trigger rate-limit retry, or discard draft input.
+    if let ServerEvent::Error { id, message, .. } = event
+        && remote.finish_runtime_command(*id)
+    {
+        app.push_display_message(DisplayMessage::error(message.clone()));
+        return Some(true);
+    }
+
+    // Control responses are transcript notices, never conversation-turn activity.
+    if let ServerEvent::RuntimeCommandResult {
+        id,
+        command,
+        data,
+        message,
+    } = event
+    {
+        remote.finish_runtime_command(*id);
+        if command == "mode" {
+            let names = serde_json::from_value::<Vec<String>>(data["pinned_skills"].clone())
+                .unwrap_or_else(|_| {
+                    data["pinned_skill"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .into_iter()
+                        .collect()
+                });
+            app.session.set_pinned_skill_names(names);
+            app.active_skill = app.session.pinned_skill().map(str::to_owned);
+        }
+        if command == "poke"
+            && let Some(enabled) = data["poke_enabled"].as_bool()
+        {
+            app.auto_poke_incomplete_todos = enabled;
+            app.auto_poke_default_on = enabled;
+        }
+        if !message.is_empty() {
+            app.push_display_message(DisplayMessage::system(message.clone()));
+        }
+        return Some(true);
+    }
+    None
+}
+
+pub(super) fn handle_rollout_admission(
+    app: &mut App,
+    hold: Option<crate::protocol::RolloutAdmissionHold>,
+) -> bool {
+    if let Some(hold) = &hold {
+        let help = if hold.cancellable {
+            " Use /cancel-rollout to cancel."
+        } else {
+            ""
+        };
+        app.push_display_message(DisplayMessage::system(format!(
+            "{}{}",
+            hold.message(),
+            help
+        )));
+    }
+    app.rollout_hold = hold;
+    true
+}
+
 pub(super) fn handle_ask_request(
     app: &mut App,
     request_id: String,

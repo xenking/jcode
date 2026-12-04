@@ -2,6 +2,65 @@
 
 use super::*;
 
+/// Requests the daemon only accepts on an attached (subscribed) connection.
+///
+/// `peek_session` and `list_sessions` are deliberately absent: they are served
+/// from stored records precisely so a client can look around before attaching.
+const REQUIRES_ATTACH: &[&str] = &[
+    "runtime_command",
+    "detach_session",
+    "configure_tools",
+    "list_tools",
+    "tool_result",
+    "send_message",
+    "send_skill_message",
+    "cancel",
+    "retry_egress",
+    "force_stop_turn",
+    "soft_interrupt",
+    "queue_prompt",
+    "set_queued_prompt_mode",
+    "interrupt_queued_prompt",
+    "interrupt_queued_prompts",
+    "cancel_rollout",
+    "get_queued_prompts",
+    "remove_queued_prompt",
+    "reorder_queued_prompts",
+    "cancel_soft_interrupts",
+    "background_tool",
+    "clear",
+    "rewind",
+    "rewind_transcript",
+    "rewind_undo",
+    "get_history",
+    "get_history_page",
+    "get_history_image_chunk",
+    "list_session_images",
+    "get_session_image",
+    "get_compacted_history",
+    "list_models",
+    "set_model",
+    "cancel_pending_model",
+    "set_context_cap",
+    "routing_gate_answer",
+    "routing_intent",
+    "set_reasoning_effort",
+    "set_speed_mode",
+    "compact",
+    "rename_session",
+    "set_session_env",
+    "set_session_saved",
+    "get_runtime_info",
+    "fork_session",
+    "fork_side_question",
+    "transfer_session",
+    "read_file",
+    "list_directory",
+    "find_files",
+    "search_text",
+    "file_status",
+];
+
 impl BridgeState {
     pub(super) fn translate_request(&mut self, request: &Value) -> Vec<Outbound> {
         let api_id = request["id"].as_u64().unwrap_or(0);
@@ -463,14 +522,8 @@ impl BridgeState {
                 }
                 vec![Outbound::Legacy(interrupt)]
             }
-            "cancel_rollout" => {
-                let id = self.legacy_id();
-                self.pending_simple.push((id, api_id, SimpleKind::OkOnDone));
-                vec![Outbound::Legacy(json!({
-                    "type": "cancel_rollout", "id": id, "rollout_id": request["rollout_id"],
-                }))]
-            }
-            "queue_prompt"
+            "cancel_rollout"
+            | "queue_prompt"
             | "set_queued_prompt_mode"
             | "interrupt_queued_prompt"
             | "interrupt_queued_prompts"
@@ -478,102 +531,7 @@ impl BridgeState {
             | "remove_queued_prompt"
             | "reorder_queued_prompts"
             | "set_queued_prompt_editing"
-            | "edit_queued_prompt" => {
-                if !self.queued_prompts_supported {
-                    return vec![Outbound::Reply(ServerFrame::reply(
-                        api_id,
-                        ApiEvent::Error {
-                            code: ErrorCode::Internal,
-                            message: "daemon does not advertise queued_prompts".into(),
-                        },
-                    ))];
-                }
-                if matches!(req, "queue_prompt" | "set_queued_prompt_mode")
-                    && request["mode"] == "queue"
-                    && !self.queued_prompt_fifo_supported
-                {
-                    return Self::error_reply(
-                        api_id,
-                        ErrorCode::InvalidRequest,
-                        "daemon does not advertise queued_prompt_fifo_v1",
-                    );
-                }
-                if req == "queue_prompt"
-                    && request["active_skill"].is_string()
-                    && !self.queued_prompt_active_skill_supported
-                {
-                    return Self::error_reply(
-                        api_id,
-                        ErrorCode::InvalidRequest,
-                        "daemon does not advertise queued_prompt_active_skill",
-                    );
-                }
-                if matches!(req, "queue_prompt" | "edit_queued_prompt")
-                    && request["attachments"]
-                        .as_array()
-                        .is_some_and(|items| !items.is_empty())
-                    && !self.file_attachments_supported
-                {
-                    return Self::error_reply(
-                        api_id,
-                        ErrorCode::InvalidRequest,
-                        "daemon does not advertise file_attachments_v1",
-                    );
-                }
-                if req == "interrupt_queued_prompts"
-                    && !self.queued_prompt_batch_interrupt_supported
-                {
-                    return vec![Outbound::Reply(ServerFrame::reply(
-                        api_id,
-                        ApiEvent::Error {
-                            code: ErrorCode::Internal,
-                            message: "daemon does not advertise queued_prompt_batch_interrupt_v1"
-                                .into(),
-                        },
-                    ))];
-                }
-                if matches!(req, "remove_queued_prompt" | "reorder_queued_prompts")
-                    && !self.queued_prompt_mutations_supported
-                {
-                    return vec![Outbound::Reply(ServerFrame::reply(
-                        api_id,
-                        ApiEvent::Error {
-                            code: ErrorCode::Internal,
-                            message: "daemon does not advertise queued_prompt_mutations_v1".into(),
-                        },
-                    ))];
-                }
-                if matches!(req, "set_queued_prompt_editing" | "edit_queued_prompt")
-                    && !self.queued_prompt_editing_supported
-                {
-                    return vec![Outbound::Reply(ServerFrame::reply(
-                        api_id,
-                        ApiEvent::Error {
-                            code: ErrorCode::Internal,
-                            message: "daemon does not advertise queued_prompt_editing".into(),
-                        },
-                    ))];
-                }
-                let id = self.legacy_id();
-                let kind = if req == "get_queued_prompts" {
-                    SimpleKind::QueueSnapshot
-                } else if req == "remove_queued_prompt" {
-                    SimpleKind::QueueRemoval
-                } else if req == "edit_queued_prompt" {
-                    SimpleKind::QueueEdit
-                } else {
-                    SimpleKind::QueueControl
-                };
-                self.pending_simple.push((id, api_id, kind));
-                let mut forwarded = request.clone();
-                forwarded["type"] = json!(req);
-                forwarded["id"] = json!(id);
-                if let Some(object) = forwarded.as_object_mut() {
-                    object.remove("req");
-                    object.remove("session_id");
-                }
-                vec![Outbound::Legacy(forwarded)]
-            }
+            | "edit_queued_prompt" => self.translate_prompt_queue_request(req, api_id, request),
             "clear" => {
                 let id = self.legacy_id();
                 self.pending_simple.push((id, api_id, SimpleKind::OkOnDone));

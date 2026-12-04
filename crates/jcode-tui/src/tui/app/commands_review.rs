@@ -1,4 +1,12 @@
 use super::commands::{REVIEW_PREFERRED_MODEL, active_session_id, active_working_dir};
+
+impl App {
+    /// Whether a split child launch is staged and still owes its startup message.
+    #[cfg(test)]
+    fn split_startup_staged(&self) -> bool {
+        self.pending_split_startup_message.is_some()
+    }
+}
 use super::{App, DisplayMessage};
 use crate::id;
 use crate::message::{ContentBlock, Role, ToolCall};

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+mod operator;
 mod reviewed;
 mod toolchain;
 
@@ -18,16 +19,13 @@ const DESKTOP_FEATURES_ENV: &str = "DESKTOP_CARGO_FEATURES";
 /// Prepare a selected pair, submit its durable intent, or inspect its journal.
 pub(crate) fn run_cli(args: super::args::RolloutArgs) -> Result<()> {
     if args.cancel {
-        let journal = crate::server::rollout::read_journal()?
-            .filter(|journal| !journal.phase.terminal())
-            .context("no active rollout to cancel")?;
-        let socket = control_socket(&journal.socket)?;
-        daemon_control(&socket, &format!("server:rollout_cancel:{}", journal.id))?;
-        println!("Cancellation requested for {}", journal.id);
-        return Ok(());
+        return operator::cancel_rollout();
     }
     if args.status {
-        println!("{}", serde_json::to_string_pretty(&rollout_status()?)?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&operator::rollout_status()?)?
+        );
         return Ok(());
     }
     if args.check_update {
@@ -72,39 +70,6 @@ pub(crate) fn run_cli(args: super::args::RolloutArgs) -> Result<()> {
         Ok::<_, anyhow::Error>(())
     })?;
     Ok(())
-}
-
-fn rollout_status() -> Result<serde_json::Value> {
-    use crate::server::rollout;
-    let gate = rollout::try_handoff_gate()?;
-    let journal = rollout::status()?;
-    if journal
-        .as_ref()
-        .is_none_or(|journal| journal.phase.terminal())
-        && gate.is_some()
-        && rollout::try_preparation_lock()?.is_none()
-        && let Some(preparation) = rollout::read_preparation()?
-    {
-        let mut value = serde_json::to_value(preparation)?;
-        value["phase"] = serde_json::json!("preparing");
-        return Ok(value);
-    }
-    drop(gate);
-    if let Some(journal) = &journal
-        && (matches!(
-            journal.phase,
-            rollout::Phase::Waiting
-                | rollout::Phase::Draining
-                | rollout::Phase::ExecPending
-                | rollout::Phase::Serving
-        ) || (journal.phase.terminal() && !journal.blockers.is_empty()))
-        && let Ok(socket) = control_socket(&journal.socket)
-        && let Ok(live) = daemon_control(&socket, "server:rollout_status")
-        && live["id"] == journal.id
-    {
-        return Ok(live);
-    }
-    Ok(serde_json::to_value(journal)?)
 }
 
 fn control_socket(socket: &Path) -> Result<PathBuf> {

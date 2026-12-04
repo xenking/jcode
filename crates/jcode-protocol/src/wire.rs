@@ -1,6 +1,7 @@
 use super::*;
 
 mod mcp;
+mod request_debug;
 pub use mcp::{SessionMcpServer, SessionMcpSetting, SessionMcpTransport};
 
 /// Serde default for boolean fields that should default to `true` when absent,
@@ -1351,28 +1352,7 @@ pub enum Request {
 }
 
 mod events;
-pub use events::{
-    AccountUsageSnapshot, AccountUsageWindow, DaemonIdentity, ServerEvent, TurnIdentity,
-};
-
-impl std::fmt::Debug for Request {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let Self::SetSessionEnv { id, .. } = self {
-            return f
-                .debug_struct("SetSessionEnv")
-                .field("id", id)
-                .field("env", &"[REDACTED]")
-                .finish();
-        }
-        if let Self::SetSessionMcp { id, .. } = self {
-            return f.debug_struct("SetSessionMcp").field("id", id).finish();
-        }
-        match serde_json::to_value(self) {
-            Ok(value) => std::fmt::Debug::fmt(&value, f),
-            Err(_) => f.write_str("Request([unavailable])"),
-        }
-    }
-}
+pub use events::{AccountUsageSnapshot, AccountUsageWindow, DaemonIdentity, ServerEvent};
 
 #[cfg(test)]
 mod session_env_tests;

@@ -448,9 +448,14 @@ impl AuthChanged {
 pub type ReloadRecoverySnapshot = jcode_selfdev_types::ReloadRecoveryDirective;
 
 mod wire;
-pub use wire::{
-    AccountUsageSnapshot, AccountUsageWindow, DaemonIdentity, Request, ServerEvent, TurnIdentity,
-};
+pub use wire::{AccountUsageSnapshot, AccountUsageWindow, DaemonIdentity, Request, ServerEvent};
+
+/// Identity of a turn within one runtime incarnation. Request IDs are not turn IDs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnIdentity {
+    pub runtime_generation: String,
+    pub turn_id: u64,
+}
 pub use wire::{
     QueuedPrompt, QueuedPromptEditOutcome, QueuedPromptMode, QueuedPromptRejection,
     QueuedPromptRemovalOutcome, SessionMcpServer, SessionMcpSetting, SessionMcpTransport,
