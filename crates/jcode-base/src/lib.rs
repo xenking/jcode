@@ -75,6 +75,7 @@ pub mod memory_jev;
 pub mod memory_judge_metrics;
 pub mod memory_log;
 pub mod memory_rerank;
+mod memory_rerank_backoff;
 pub mod memory_types;
 pub mod message;
 pub mod mobile_runner;
@@ -84,6 +85,15 @@ pub mod model_prompt;
 pub mod model_usage;
 pub mod output_style;
 pub mod persistence_batch;
+
+/// Enable write batching for the daemon-owned stores.
+pub fn start_daemon_writeback() -> persistence_batch::DaemonWrites {
+    persistence_batch::start_daemon(|| {
+        provider_activity_oauth::flush_oauth_usage();
+        session_telemetry::flush_pending();
+        kv_cache_monitor::flush_checkpoints();
+    })
+}
 pub mod plan;
 pub mod platform;
 pub mod power_inhibit;
@@ -93,6 +103,7 @@ pub mod prompt;
 pub mod protocol;
 pub mod provider;
 pub mod provider_activity;
+pub mod provider_activity_oauth;
 pub mod provider_catalog;
 pub mod recent_session_index;
 pub mod registry;
@@ -110,6 +121,7 @@ pub mod scratch_maintenance;
 pub mod session;
 pub mod session_list_cache;
 pub mod session_metrics;
+mod session_persisted;
 pub mod session_telemetry;
 pub mod session_title;
 pub mod side_panel;

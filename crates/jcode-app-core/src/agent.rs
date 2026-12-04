@@ -693,38 +693,6 @@ impl Agent {
         }
     }
 
-    fn reset_compaction_manager_from_session(
-        &self,
-        manager: &mut crate::compaction::CompactionManager,
-    ) {
-        manager.reset();
-        manager.set_context_cap_override(self.session.context_cap());
-        manager.set_active_model(Some(self.provider.name()), Some(&self.provider.model()));
-        manager.set_budget(self.provider.context_window());
-        // The cold-cache clock must survive the reload that created this
-        // manager; otherwise every restored session looks like it never made a
-        // request and the cache-expiry shake is skipped on a fully cold prompt.
-        manager.seed_last_provider_request_at(self.persisted_last_provider_request_at());
-        if (self.provider.name().eq_ignore_ascii_case("anthropic")
-            || self.provider.name().eq_ignore_ascii_case("claude"))
-            && let Some(previous) = self.session.cache_clock().last_domain.as_ref()
-            && self.request_cache_domain().switch_from(previous).is_none()
-            && let Some(hit) = crate::cache_keepalive::load_usage(self.session.id())
-                .and_then(|usage| usage.last_hit)
-            && let Some(at) = chrono::DateTime::from_timestamp_millis(hit.at_ms)
-        {
-            let model = self.provider.model();
-            if model.strip_suffix("[1m]").unwrap_or(&model) == hit.model {
-                manager.note_cache_keepalive(at.into());
-            }
-        }
-        if let Some(state) = self.session.compaction() {
-            manager.restore_persisted_stored_state_with(&state, &self.session);
-        } else {
-            manager.seed_restored_stored_messages_with(&self.session);
-        }
-    }
-
     fn sync_memory_dedup_state_from_session(&self) {
         crate::memory::sync_injected_memories(
             self.session.id(),

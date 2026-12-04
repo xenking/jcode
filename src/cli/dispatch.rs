@@ -172,7 +172,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 server_new_ms,
                 serve_start.elapsed().as_millis()
             ));
-            let _persistence = crate::persistence_batch::start_daemon();
+            let _persistence = crate::start_daemon_writeback();
             let replace = replace || std::env::var("JCODE_SERVE_REPLACE").as_deref() == Ok("1");
             server
                 .run_with_replace(replace && !temporary_server)

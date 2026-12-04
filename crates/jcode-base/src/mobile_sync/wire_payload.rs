@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeSet;
 
 #[path = "thumbnail_identity.rs"]
 mod thumbnail_identity;

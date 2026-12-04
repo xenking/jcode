@@ -10,13 +10,21 @@ use std::time::Duration;
 use anyhow::Result;
 use tokio::runtime::Handle;
 
-static DAEMON: Mutex<Option<Handle>> = Mutex::new(None);
+struct Daemon {
+    runtime: Handle,
+    flush: fn(),
+}
+
+static DAEMON: Mutex<Option<Daemon>> = Mutex::new(None);
 const WINDOW: Duration = Duration::from_secs(10);
 
 /// Enable write combining for the lifetime of this daemon, not for CLI commands
 /// or in-process servers used by unit tests.
-pub fn start_daemon() -> DaemonWrites {
-    *lock(&DAEMON) = Some(Handle::current());
+pub(crate) fn start_daemon(flush: fn()) -> DaemonWrites {
+    *lock(&DAEMON) = Some(Daemon {
+        runtime: Handle::current(),
+        flush,
+    });
     DaemonWrites { _private: () }
 }
 
@@ -34,10 +42,9 @@ impl Drop for DaemonWrites {
 /// to disk, rather than starting a new timer on a runtime about to disappear.
 pub fn finish_daemon() {
     let mut daemon = lock(&DAEMON);
-    *daemon = None;
-    crate::provider_activity::flush_oauth_usage();
-    crate::session_telemetry::flush_pending();
-    crate::kv_cache_monitor::flush_checkpoints();
+    if let Some(daemon) = daemon.take() {
+        (daemon.flush)();
+    }
 }
 
 struct Pending<T> {
@@ -65,8 +72,8 @@ impl<T: Send + 'static> Batch<T> {
     pub(crate) fn submit(&'static self, path: PathBuf, value: T) -> Result<()> {
         // Serialize arming an update with disabling and draining on exit.
         let daemon = lock(&DAEMON);
-        if let Some(handle) = daemon.as_ref() {
-            self.queue(handle, WINDOW, path, value);
+        if let Some(daemon) = daemon.as_ref() {
+            self.queue(&daemon.runtime, WINDOW, path, value);
             Ok(())
         } else {
             drop(daemon);
@@ -157,6 +164,27 @@ pub(crate) fn keep_latest<T: Clone>(pending: &mut T, value: &T) {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn daemon_shutdown_flushes_queued_updates_and_restores_write_through() -> Result<()> {
+        let _env = crate::storage::lock_test_env();
+        static LATEST: Batch<u32> = Batch::new(
+            |path, value| Ok(std::fs::write(path, value.to_string())?),
+            keep_latest,
+        );
+        let home = tempfile::tempdir()?;
+        let path = home.path().join("cache.json");
+        let daemon = start_daemon(|| LATEST.flush());
+        LATEST.submit(path.clone(), 1)?;
+        LATEST.submit(path.clone(), 2)?;
+        assert!(!path.exists());
+        finish_daemon();
+        assert_eq!(std::fs::read_to_string(&path)?, "2");
+        LATEST.submit(path.clone(), 3)?;
+        drop(daemon);
+        assert_eq!(std::fs::read_to_string(path)?, "3");
+        Ok(())
+    }
 
     #[tokio::test(start_paused = true)]
     async fn write_amp_twenty_updates_flush_once_at_the_first_deadline() -> Result<()> {

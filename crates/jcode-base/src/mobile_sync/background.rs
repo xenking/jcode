@@ -1,4 +1,5 @@
-use super::{PERSISTED, SYNC_DEBOUNCE, SYNC_INTERVAL, SyncTiming, daemon_http_client, sync_pass};
+use super::{SYNC_DEBOUNCE, SYNC_INTERVAL, SyncTiming, daemon_http_client, sync_pass};
+use crate::session_persisted::wait_for_save;
 
 pub(super) async fn background_sync() {
     let client = daemon_http_client();
@@ -7,7 +8,7 @@ pub(super) async fn background_sync() {
     loop {
         let reconcile = tokio::select! {
             _ = ticks.tick() => true,
-            _ = PERSISTED.notified() => {
+            _ = wait_for_save() => {
                 // A bounded coalescing window, not a trailing debounce:
                 // continuous token saves cannot postpone sync forever.
                 let mut debounce = SyncTiming::new("debounce_wait");

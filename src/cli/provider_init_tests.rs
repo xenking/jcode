@@ -978,12 +978,14 @@ async fn auto_provider_noninteractive_skips_untrusted_external_auth_instead_of_b
         "JCODE_RUNTIME_PROVIDER",
         "JCODE_ACTIVE_PROVIDER",
         "JCODE_INITIAL_PROVIDER_EXPLICIT",
+        "JCODE_ANTIGRAVITY_CLI",
     ]
     .iter()
     .map(|k| (k.to_string(), std::env::var(k).ok()))
     .collect();
 
     crate::env::set_var("JCODE_HOME", dir.path());
+    crate::env::set_var("JCODE_ANTIGRAVITY_CLI", dir.path().join("missing-agy"));
     crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
     for key in [
         "JCODE_DEFERRED_AUTH_BOOTSTRAP",

@@ -1,14 +1,7 @@
 use super::*;
 use jcode_provider_core::request_compression::CompressionMode;
 
-#[derive(Debug)]
-pub(super) struct AnthropicSendFailure;
-
-impl std::fmt::Display for AnthropicSendFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Failed to send request to Anthropic API")
-    }
-}
+use super::messages_http::AnthropicSendFailure;
 
 fn needs_http1_retry(error: &anyhow::Error) -> bool {
     error.is::<AnthropicSendFailure>()

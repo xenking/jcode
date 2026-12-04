@@ -9,13 +9,22 @@ use super::{
     AgentModelOverrides, AuthorizedWorkerModel, Session, SessionImproveMode, StoredCompactionState,
     StoredSpeedSelection, WorkerModelApproval,
 };
-use crate::kv_cache_monitor::RequestCacheDomain;
 use crate::message::Role;
 use chrono::{DateTime, Utc};
 use jcode_message_types::WorkerSpeedStatus;
 use std::sync::Arc;
 
 /// What the user has asked the session to do on its own.
+/// Cache domain known before dispatch. Unlike the usage baseline, this also
+/// records attempts that failed before reporting cache usage.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RequestCacheDomain {
+    pub provider: String,
+    pub model: String,
+    pub credential: Option<jcode_provider_core::ResolvedCredential>,
+    pub account: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Autonomy {
     pub improve_mode: Option<SessionImproveMode>,

@@ -253,46 +253,41 @@ pub struct RequestRoute {
     pub reasoning_effort: Option<String>,
 }
 
-/// Cache domain known before dispatch. Unlike the usage baseline, this also
-/// records attempts that failed before reporting cache usage.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct RequestCacheDomain {
-    pub provider: String,
-    pub model: String,
-    pub credential: Option<jcode_provider_core::ResolvedCredential>,
-    pub account: Option<String>,
+use crate::session::RequestCacheDomain;
+
+pub fn cache_domain_miss(
+    current: &RequestCacheDomain,
+    previous: &RequestCacheDomain,
+) -> Option<MissReason> {
+    if !current.provider.eq_ignore_ascii_case(&previous.provider)
+        || matches!((current.credential, previous.credential), (Some(a), Some(b)) if a != b)
+    {
+        Some(MissReason::ProviderSwitch)
+    } else if matches!((&current.account, &previous.account), (Some(a), Some(b)) if a != b) {
+        Some(MissReason::AccountSwitch)
+    } else if current.model != previous.model {
+        Some(MissReason::ModelSwitch)
+    } else {
+        None
+    }
 }
 
-impl RequestCacheDomain {
-    pub fn switch_from(&self, previous: &Self) -> Option<MissReason> {
-        if !self.provider.eq_ignore_ascii_case(&previous.provider)
-            || matches!((self.credential, previous.credential), (Some(a), Some(b)) if a != b)
-        {
-            Some(MissReason::ProviderSwitch)
-        } else if matches!((&self.account, &previous.account), (Some(a), Some(b)) if a != b) {
-            Some(MissReason::AccountSwitch)
-        } else if self.model != previous.model {
-            Some(MissReason::ModelSwitch)
-        } else {
-            None
-        }
-    }
-
-    fn from_legacy_route(route: &RequestRoute) -> Self {
+impl RequestRoute {
+    fn cache_domain(&self) -> RequestCacheDomain {
         use jcode_provider_core::ResolvedCredential;
-        let (provider, credential) = match route.provider.to_ascii_lowercase().as_str() {
+        let (provider, credential) = match self.provider.to_ascii_lowercase().as_str() {
             "openai-oauth" => ("openai", Some(ResolvedCredential::Oauth)),
             "openai-api" => ("openai", Some(ResolvedCredential::ApiKey)),
             _ => (
-                route.provider.as_str(),
-                route.account.as_ref().map(|_| ResolvedCredential::Oauth),
+                self.provider.as_str(),
+                self.account.as_ref().map(|_| ResolvedCredential::Oauth),
             ),
         };
-        Self {
+        RequestCacheDomain {
             provider: provider.into(),
-            model: route.model.clone(),
+            model: self.model.clone(),
             credential,
-            account: route.account.clone(),
+            account: self.account.clone(),
         }
     }
 }
@@ -720,7 +715,7 @@ impl KvCacheMonitor {
     pub fn checkpoint_cache_domain(&self) -> Option<RequestCacheDomain> {
         self.baseline
             .as_ref()
-            .map(|baseline| RequestCacheDomain::from_legacy_route(&baseline.route))
+            .map(|baseline| baseline.route.cache_domain())
     }
 
     pub fn reset(&mut self) {

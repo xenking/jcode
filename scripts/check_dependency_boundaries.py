@@ -74,16 +74,27 @@ FORBIDDEN_MODULE_EDGES = {
 }
 
 FORBIDDEN_PRODUCTION_BASE_EDGES = {
+    ("auth", "memory_rerank"),
     ("auth", "provider"),
     ("config", "auth"),
     ("config", "prompt"),
     ("config", "provider"),
     ("egress", "auth"),
+    ("persistence_batch", "kv_cache_monitor"),
+    ("persistence_batch", "provider_activity"),
+    ("persistence_batch", "session_telemetry"),
+    ("provider_activity", "persistence_batch"),
     ("provider_catalog", "auth"),
+    ("session", "compaction"),
+    ("session", "import"),
+    ("session", "kv_cache_monitor"),
+    ("session", "mobile_sync"),
+    ("session", "todo"),
     ("skill", "memory"),
     ("subscription_api", "provider"),
     ("subscription_catalog", "auth"),
     ("usage", "provider"),
+    ("usage", "routing_meters"),
 }
 
 

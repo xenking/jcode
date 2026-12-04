@@ -79,7 +79,7 @@ impl OAuthUsageRecorder {
         // Wait for durability before forwarding terminal usage. Blocking file IO
         // runs outside the async executor and survives a disconnected TUI.
         if let Err(error) = tokio::task::spawn_blocking(move || {
-            jcode_base::provider_activity::record_openai_oauth_usage(
+            jcode_base::provider_activity_oauth::record_openai_oauth_usage(
                 &label,
                 &model,
                 tier.as_deref(),
@@ -187,7 +187,7 @@ mod tests {
         for event in pending {
             recorder.observe(&event).await;
         }
-        let rows = jcode_base::provider_activity::openai_oauth_usage_summary("captured");
+        let rows = jcode_base::provider_activity_oauth::openai_oauth_usage_summary("captured");
         assert!(
             rows[1].1.contains("100 in · 20 out · 40 cached"),
             "{rows:?}"

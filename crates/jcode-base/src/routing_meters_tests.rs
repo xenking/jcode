@@ -1,6 +1,7 @@
 use super::*;
 use jcode_routing_policy::config::{EgressConfig, RoutingConfig};
 use jcode_routing_policy::{Decision, Intents, Request, Role, Window};
+use jcode_usage_types::UsageLimit;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 
@@ -137,7 +138,7 @@ fn snapshot_joins_published_meters_and_the_ledger_for_the_engine() {
             },
         ]
     };
-    publish_opencode_limits(&key, &limits(23.0));
+    crate::usage::publish_opencode_limits(&key, &limits(23.0));
 
     let now = now_unix();
     let snapshot = snapshot(&policy, now);
@@ -152,7 +153,7 @@ fn snapshot_joins_published_meters_and_the_ledger_for_the_engine() {
     assert_eq!(snapshot.ledger["hf-snapshot-test"], 0.0);
 
     // A failed fetch forgets the numbers rather than keeping them as current.
-    publish_opencode_limits(&key, &[]);
+    crate::usage::publish_opencode_limits(&key, &[]);
     SNAPSHOTS.invalidate();
     assert!(!super::snapshot(&policy, now).accounts.contains_key(&key));
 

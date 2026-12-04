@@ -258,7 +258,7 @@ impl App {
                 account.label
             ));
             for (label, value) in
-                crate::provider_activity::openai_oauth_usage_summary(&account.label)
+                crate::provider_activity_oauth::openai_oauth_usage_summary(&account.label)
             {
                 lines.push(format!("- **{label}:** {value}"));
             }
@@ -456,7 +456,9 @@ fn openai_account_usage_details(label: &str) -> Vec<(String, String)> {
         "Full usage details".to_string(),
         "/account openai settings".to_string(),
     )];
-    details.extend(crate::provider_activity::openai_oauth_usage_summary(label));
+    details.extend(crate::provider_activity_oauth::openai_oauth_usage_summary(
+        label,
+    ));
     details
 }
 

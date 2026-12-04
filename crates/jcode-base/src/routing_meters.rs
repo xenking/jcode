@@ -3,8 +3,7 @@
 //!
 //! [`snapshot`] never touches the network. Claude and OpenAI readings come from
 //! the per-account usage caches `/usage` and the account pickers already fill,
-//! OpenCode and Cursor readings from [`publish_opencode_limits`] and
-//! [`publish_cursor_limits`] calls made where those meters are fetched. Call
+//! OpenCode and Cursor readings from samples published by their usage fetchers. Call
 //! [`prefetch`] from a background task to keep the caches warm. Unknown, failed
 //! or rolled-over meters produce no reading.
 //!
@@ -16,18 +15,14 @@
 use std::time::Duration;
 
 use chrono::Local;
-use jcode_routing_meters::{Ledger, Meters, Published, SnapshotCache, SpendRow};
+use jcode_routing_meters::{Ledger, Meters, SnapshotCache, SpendRow};
 use jcode_routing_policy::{AccountId, Balance, Grant, Policy, Reading, Snapshot};
 
-use crate::usage::{self, MultiAccountProviderKind, UsageLimit};
+use crate::usage::{self, MultiAccountProviderKind};
 
 /// How long a built snapshot answers repeated decisions.
 const SNAPSHOT_TTL: Duration = Duration::from_secs(10);
 
-/// Pushed meters older than this are unknown. Usage fetches run every few minutes.
-const PUBLISHED_MAX_AGE_SECS: i64 = 15 * 60;
-
-static PUBLISHED: Published = Published::new(PUBLISHED_MAX_AGE_SECS);
 static SNAPSHOTS: SnapshotCache = SnapshotCache::new(SNAPSHOT_TTL);
 
 fn now_unix() -> i64 {
@@ -60,7 +55,7 @@ impl Meters for CachedMeters {
                     .or_else(crate::auth::codex::active_account_label)?;
                 usage::openai_account_readings(&label, now)
             }
-            _ => PUBLISHED.get(account, now),
+            _ => usage::published_account_readings(account, now),
         }
     }
 
@@ -124,22 +119,6 @@ pub async fn prefetch() {
     let _ = usage::fetch_oauth_account_usage(MultiAccountProviderKind::OpenAI).await;
     let _ = usage::fetch_all_provider_usage().await;
     SNAPSHOTS.invalidate();
-}
-
-/// Publishes the OpenCode (Zen or Go) quota windows of one credential, keyed by
-/// its exact routing account id. Empty `limits` mean the fetch failed and
-/// forget the account's old numbers.
-pub fn publish_opencode_limits(account: &AccountId, limits: &[UsageLimit]) {
-    let now = now_unix();
-    PUBLISHED.publish(account.clone(), now, usage::opencode_readings(limits, now));
-}
-
-/// Publishes the Cursor plan usage for the cycle. See [`usage`] for what is read.
-pub fn publish_cursor_limits(limits: &[UsageLimit]) {
-    if let Some(account) = AccountId::parse("cursor") {
-        let now = now_unix();
-        PUBLISHED.publish(account, now, usage::cursor_readings(limits, now));
-    }
 }
 
 /// The routing account a spend-ledger source key bills. Legacy keys map to the

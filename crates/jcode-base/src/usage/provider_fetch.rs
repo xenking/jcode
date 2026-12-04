@@ -766,7 +766,7 @@ pub(super) async fn fetch_cursor_usage_report() -> Option<ProviderUsage> {
                 report = cursor_plan_usage_report(&json);
             }
             report.account = auth::account_identity::cursor_identity(cursor_plan_id(&json));
-            crate::routing_meters::publish_cursor_limits(&report.limits);
+            super::routing_readings::publish_cursor_limits(&report.limits);
             // A 200 with neither usage fields nor membership info carries
             // nothing usable; fall back to the key-status probe. Membership
             // without usage still shows the plan label.
