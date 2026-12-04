@@ -1146,13 +1146,21 @@ use server_lifecycle::{spawn_lock_path, try_acquire_spawn_lock};
 #[path = "dispatch_tests.rs"]
 mod dispatch_tests;
 
-fn serverless_default_enabled() -> bool {
-    match optional_env("JCODE_SERVERLESS") {
-        Some(v) => !matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "0" | "false" | "no" | "off"
-        ),
-        None => true,
+fn serverless_default_enabled(has_cli_url: bool) -> bool {
+    match optional_env("JCODE_SERVERLESS")
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("0" | "false" | "no" | "off") => false,
+        Some("1" | "true" | "yes" | "on") => true,
+        // The fork ships no default gateway, so a bare TUI must keep using the daemon.
+        _ => {
+            has_cli_url
+                || optional_env(crate::serverless_client::SERVERLESS_URL_ENV)
+                    .is_some_and(|url| !url.trim().is_empty())
+        }
     }
 }
 
