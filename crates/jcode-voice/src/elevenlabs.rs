@@ -330,38 +330,43 @@ mod tests {
     fn committed_segments_remain_while_the_current_partial_is_replaced() {
         let mut transcript = Transcript::default();
         for (kind, text, changed, visible) in [
-            ("partial_transcript", "У синей", true, "У синей"),
-            ("partial_transcript", "У синего", true, "У синего"),
+            ("partial_transcript", "By the blue", true, "By the blue"),
+            ("partial_transcript", "By a blue", true, "By a blue"),
             (
                 "committed_transcript",
-                "У синей реки.",
+                "By the blue river.",
                 true,
-                "У синей реки.",
+                "By the blue river.",
             ),
-            ("partial_transcript", "Деревя", true, "У синей реки. Деревя"),
             (
                 "partial_transcript",
-                "Деревя",
+                "A wooden",
+                true,
+                "By the blue river. A wooden",
+            ),
+            (
+                "partial_transcript",
+                "A wooden",
                 false,
-                "У синей реки. Деревя",
+                "By the blue river. A wooden",
             ),
             (
                 "partial_transcript",
-                "Деревянный мост",
+                "A wooden bridge",
                 true,
-                "У синей реки. Деревянный мост",
+                "By the blue river. A wooden bridge",
             ),
             (
                 "committed_transcript",
-                "Деревянный мост.",
+                "A wooden bridge.",
                 true,
-                "У синей реки. Деревянный мост.",
+                "By the blue river. A wooden bridge.",
             ),
             (
                 "partial_transcript",
                 "",
                 false,
-                "У синей реки. Деревянный мост.",
+                "By the blue river. A wooden bridge.",
             ),
         ] {
             assert_eq!(
@@ -406,7 +411,7 @@ mod tests {
                     .unwrap(),
                 [0x34, 0x12, 0xfe, 0xff],
             );
-            for text in ["Синий", "Синяя река"] {
+            for text in ["Blue", "A blue river"] {
                 send(
                     &mut socket,
                     json!({"message_type":"partial_transcript", "text":text}),
@@ -419,7 +424,7 @@ mod tests {
             assert_eq!(commit["audio_base_64"], "");
             send(
                 &mut socket,
-                json!({"message_type":"committed_transcript", "text":"Синяя река."}),
+                json!({"message_type":"committed_transcript", "text":"A blue river."}),
             )
             .await
             .unwrap();
@@ -436,13 +441,13 @@ mod tests {
             }));
             pcm_tx.send(vec![0x1234, -2]).await.unwrap();
             assert!(matches!(events_rx.recv().await, Some(NariEvent::Started)));
-            for expected in ["Синий", "Синяя река"] {
+            for expected in ["Blue", "A blue river"] {
                 assert!(matches!(events_rx.recv().await, Some(NariEvent::Transcript(text)) if text == expected));
             }
             drop(pcm_tx);
-            assert!(matches!(events_rx.recv().await, Some(NariEvent::Transcript(text)) if text == "Синяя река."));
-            assert!(matches!(events_rx.recv().await, Some(NariEvent::Finished(Ok(text))) if text == "Синяя река."));
-            assert_eq!(client.await.unwrap(), Ok("Синяя река.".to_owned()));
+            assert!(matches!(events_rx.recv().await, Some(NariEvent::Transcript(text)) if text == "A blue river."));
+            assert!(matches!(events_rx.recv().await, Some(NariEvent::Finished(Ok(text))) if text == "A blue river."));
+            assert_eq!(client.await.unwrap(), Ok("A blue river.".to_owned()));
             assert!(events_rx.recv().await.is_none());
             server.await.unwrap();
         })

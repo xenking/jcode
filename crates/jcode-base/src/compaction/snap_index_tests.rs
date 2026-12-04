@@ -455,7 +455,7 @@ fn snap_index_copied_archive_profile() {
 #[test]
 fn snap_index_classifier_and_normalization_match_legacy() {
     let mut boundaries: Vec<char> = (0..=127).map(char::from).collect();
-    boundaries.extend(['λ', '界', 'Ж', '١', '３', 'ſ', 'K', '\u{2003}', '─', '█']);
+    boundaries.extend(['λ', '界', 'Ω', '١', '３', 'ſ', 'K', '\u{2003}', '─', '█']);
     for &left in &boundaries {
         for right in ['a', '_', ' ', 'λ', '١', '\u{2003}'] {
             for token in [

@@ -17,13 +17,13 @@ async fn read_text_reports_window_and_completeness_truthfully() {
             .output
             .contains("empty file")
     );
-    std::fs::write(&path, "one\r\n\r\nтри").unwrap();
+    std::fs::write(&path, "one\r\n\r\nτρία").unwrap();
     let full = read(json!({"file_path":"sample.txt"}))
         .await
         .unwrap()
         .output;
     assert!(
-        full.contains("1\tone\n") && full.contains("2\t\n") && full.contains("3\tтри\n"),
+        full.contains("1\tone\n") && full.contains("2\t\n") && full.contains("3\tτρία\n"),
         "{full:?}"
     );
     assert!(full.contains("Complete file"), "{full:?}");

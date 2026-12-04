@@ -4,10 +4,10 @@ use super::*;
 fn codemode_bridge_keeps_ordered_receipts_separate_from_the_wrapper_result() {
     let mut state = state_with_session();
     let calls = json!([
-        { "tool": "swarm", "action": "message", "actor": "fox", "target": "fish", "direction": "outbound", "status": "success", "duration_ms": 20, "preview": "Проверка" },
+        { "tool": "swarm", "action": "message", "actor": "fox", "target": "fish", "direction": "outbound", "status": "success", "duration_ms": 20, "preview": "Check" },
         { "tool": "lookup", "status": "error", "duration_ms": 3, "diagnostic": "Resource not found" }
     ]);
-    let body = "Замечание 🧪\n\ncalls:\nвнутри тела\n";
+    let body = "Note 🧪\n\ncalls:\ninside the body\n";
     let wrapper = format!("{body}\ncalls:\n  #1 swarm ok\n");
     let frames = state.legacy_event_to_api(&json!({
         "type":"tool_done", "id":"wrapper", "name":"codemode", "output":wrapper,

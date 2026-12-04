@@ -46,9 +46,9 @@ fn greeting_uses_custom_action_and_json_strings() {
 
 #[test]
 fn task_table_binds_only_to_the_owning_session() {
-    let source = r#"root = TaskTable("Задачи")"#;
+    let source = r#"root = TaskTable("タスク")"#;
     let node = compile_express(source).unwrap();
-    assert!(matches!(&node.kind, NodeKind::SessionTasks { title } if title == "Задачи"));
+    assert!(matches!(&node.kind, NodeKind::SessionTasks { title } if title == "タスク"));
     let wire = serde_json::to_value(&node).unwrap();
     assert_eq!(wire["type"], "session_tasks");
     assert!(wire.get("rows").is_none());

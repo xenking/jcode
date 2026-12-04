@@ -546,8 +546,8 @@ mod tests {
             Some("Fix session title generation")
         );
         assert_eq!(
-            sanitize_title("Title: Исправление заголовков сессий").as_deref(),
-            Some("Исправление заголовков сессий")
+            sanitize_title("Title: Corriger les titres des sessions").as_deref(),
+            Some("Corriger les titres des sessions")
         );
         assert_eq!(
             sanitize_title("`Fix flaky session titles in jcode`").as_deref(),
@@ -645,9 +645,9 @@ mod tests {
         );
 
         let message = build_title_user_message(
-            "Почини генерацию заголовков",
-            Some("Ещё учитывай ручные переименования"),
-            Some("Разобрал текущую логику"),
+            "Διόρθωσε τους τίτλους",
+            Some("Διατήρησε τις αλλαγές τίτλων"),
+            Some("Έλεγξα την τρέχουσα λογική"),
         );
         assert!(message.contains("First user message:"));
         assert!(message.contains("Latest user message:"));

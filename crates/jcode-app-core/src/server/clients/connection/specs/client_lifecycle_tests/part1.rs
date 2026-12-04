@@ -1170,7 +1170,7 @@ async fn text_framing_keeps_order_across_active_attachments_and_journal_replay()
         if let ServerEvent::TurnEvent {
             event, text_frames, ..
         } = event
-            && matches!(*event, ServerEvent::TextDelta { ref text } if text == "**Список вклад")
+            && matches!(*event, ServerEvent::TextDelta { ref text } if text == "**Liste des ong")
         {
             let Some(
                 [
@@ -1235,22 +1235,21 @@ async fn text_framing_keeps_order_across_active_attachments_and_journal_replay()
                 ServerEvent::TurnEvent {
                     event, text_frames, ..
                 } => match *event {
-                    ServerEvent::TextDelta { text } if text == "ок** в окне." => {
+                    ServerEvent::TextDelta { text } if text == "lets** dans la fenêtre." => {
                         assert!(
                             matches!(text_frames.as_deref(), Some([Frame::Append { message_id, offset }])
-                            if message_id == &first_id && *offset == "**Список вклад".len())
+                            if message_id == &first_id && *offset == "**Liste des ong".len())
                         );
                         observed.push("continuation");
                     }
                     ServerEvent::TextDone => {
                         assert!(
                             matches!(text_frames.as_deref(), Some([Frame::Complete { message_id, text }])
-                            if message_id == &first_id && text == "**Список вкладок** в окне.")
+                            if message_id == &first_id && text == "**Liste des onglets** dans la fenêtre.")
                         );
                         observed.push("first block complete");
                     }
-                    ServerEvent::TextDelta { text } if text == "Переключатель готов." =>
-                    {
+                    ServerEvent::TextDelta { text } if text == "Le sélecteur est prêt." => {
                         assert!(
                             matches!(text_frames.as_deref(), Some([Frame::Append { message_id, offset: 0 }])
                             if message_id != &first_id)
@@ -1295,7 +1294,10 @@ async fn text_framing_keeps_order_across_active_attachments_and_journal_replay()
         .collect();
     assert_eq!(
         answers,
-        ["**Список вкладок** в окне.", "Переключатель готов."]
+        [
+            "**Liste des onglets** dans la fenêtre.",
+            "Le sélecteur est prêt."
+        ]
     );
 
     if let Some(handle) = processing_task.take() {

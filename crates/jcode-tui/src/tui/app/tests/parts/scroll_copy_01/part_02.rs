@@ -244,13 +244,13 @@ fn test_visual_prompt_up_down_at_soft_wrap_boundary() {
 #[test]
 fn test_visual_prompt_column_survives_a_short_row_and_resets_after_left() {
     let mut app = create_test_app();
-    app.input = "аб界👩‍💻ю\nя\nabcdefghi".to_string();
-    app.cursor_pos = "аб界👩‍💻".len();
+    app.input = "αβ界👩‍💻γ\nδ\nabcdefghi".to_string();
+    app.cursor_pos = "αβ界👩‍💻".len();
 
     app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
-    assert_eq!(&app.input[..app.cursor_pos], "аб界👩‍💻ю\nя");
+    assert_eq!(&app.input[..app.cursor_pos], "αβ界👩‍💻γ\nδ");
     app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
-    assert_eq!(&app.input[..app.cursor_pos], "аб界👩‍💻ю\nя\nabcdef");
+    assert_eq!(&app.input[..app.cursor_pos], "αβ界👩‍💻γ\nδ\nabcdef");
 
     app.handle_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
     app.handle_key(KeyCode::Left, KeyModifiers::NONE).unwrap();

@@ -224,13 +224,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("output.log");
         let log = format!(
-            "{}\nStarting\r[stderr] \x1b[32mСборка\x1b[0m\nJCODE_CHECKPOINT {{}}\n",
+            "{}\nStarting\r[stderr] \x1b[32mBuild\x1b[0m\nJCODE_CHECKPOINT {{}}\n",
             "prefix\n".repeat(500)
         );
         tokio::fs::write(&path, log).await.unwrap();
         let (tail, truncated) = read_output_tail(&path, PREVIEW_BYTES).await.unwrap();
         assert!(truncated);
         assert!(tail.len() <= PREVIEW_BYTES as usize);
-        assert_eq!(last_log_line(&tail).as_deref(), Some("Сборка"));
+        assert_eq!(last_log_line(&tail).as_deref(), Some("Build"));
     }
 }

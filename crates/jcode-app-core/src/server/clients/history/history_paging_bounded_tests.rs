@@ -251,7 +251,7 @@ async fn initial_history_page_replays_context_occupancy_but_scrollback_does_not(
 
 #[test]
 fn generated_seventy_megabyte_history_is_bounded_and_lossless() {
-    let entries: Vec<String> = (0..70).map(|i| serde_json::json!({"role":"user", "content":format!("{i}:{}", "\"\\\nЖ".repeat(170_000))}).to_string()).collect();
+    let entries: Vec<String> = (0..70).map(|i| serde_json::json!({"role":"user", "content":format!("{i}:{}", "\"\\\nλ".repeat(170_000))}).to_string()).collect();
     assert!(entries.iter().map(String::len).sum::<usize>() > 64 * 1024 * 1024);
     let mut cursor = None;
     let mut assembled: Vec<String> = vec![String::new(); entries.len()];

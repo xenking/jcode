@@ -516,7 +516,7 @@ fn cyrillic_and_diacritics_tokenize_with_unicode61() {
         Some("session_cyr".to_string())
     );
     assert_eq!(index.search("Проверь", None).unwrap().messages.len(), 1);
-    // SQLite's `remove_diacritics` does not decompose Cyrillic `ё`, so the
+    // SQLite's `remove_diacritics` does not decompose Cyrillic yo, so the
     // index folds it itself: either spelling finds the word, like typists use it.
     assert_eq!(index.search("еще", None).unwrap().messages.len(), 1);
     assert_eq!(index.search("ещё", None).unwrap().messages.len(), 1);
@@ -705,9 +705,9 @@ fn timestamps_parse_rfc3339_with_fractions_and_offsets() {
 
 #[test]
 fn snippet_highlights_are_char_offsets_not_bytes() {
-    let raw = format!("{SNIPPET_START}релиз{SNIPPET_END} готов");
+    let raw = format!("{SNIPPET_START}δοκιμή{SNIPPET_END} έτοιμη");
     let (text, highlights) = split_highlights(&raw);
-    assert_eq!(text, "релиз готов");
+    assert_eq!(text, "δοκιμή έτοιμη");
     assert_eq!(
         highlights,
         vec![SessionSearchHighlight { start: 0, end: 5 }]
@@ -717,7 +717,7 @@ fn snippet_highlights_are_char_offsets_not_bytes() {
         .skip(highlights[0].start as usize)
         .take((highlights[0].end - highlights[0].start) as usize)
         .collect();
-    assert_eq!(marked, "релиз");
+    assert_eq!(marked, "δοκιμή");
 }
 
 #[test]
@@ -811,7 +811,7 @@ fn backfill_and_query_latency() {
         "error",
         "github",
         "tests",
-        "проверить",
+        "δοκιμή",
         "walrus",
     ] {
         for _ in 0..5 {

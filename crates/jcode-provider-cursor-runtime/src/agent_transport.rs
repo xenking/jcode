@@ -2059,20 +2059,20 @@ mod tests {
     fn thinking_blocks_are_separated_at_completion_markers() {
         // Observed: the first block is cut mid-word by the server, a
         // thinking-completed marker follows, and the next block starts with
-        // English. Without a separator the transcript read "точThe tools".
+        // English. Without a separator the transcript read "précThe tools".
         let mut stream = ThinkingStream::new();
         let events = feed(
             &mut stream,
             &[
-                thinking_frame("Нужно изучить окружение, чтобы подготовить точ"),
+                thinking_frame("Je dois examiner le contexte pour être préc"),
                 thinking_completed_frame(),
                 thinking_frame("The tools failed and I need to re-issue."),
-                thinking_frame("\n\nУ меня нет инструмента."),
+                thinking_frame("\n\nJe ne dispose pas de cet outil."),
             ],
         );
         assert_eq!(
             thinking_text(&events),
-            "Нужно изучить окружение, чтобы подготовить точ\n\nThe tools failed and I need to re-issue.\n\nУ меня нет инструмента."
+            "Je dois examiner le contexte pour être préc\n\nThe tools failed and I need to re-issue.\n\nJe ne dispose pas de cet outil."
         );
         let starts = events
             .iter()
@@ -2107,14 +2107,14 @@ mod tests {
         let events = feed(
             &mut stream,
             &[
-                thinking_frame("Ключ в resolver:\n```javascript\n"),
+                thinking_frame("Clé du résolveur:\n```javascript\n"),
                 thinking_completed_frame(),
-                thinking_frame("Условие `if (await U())` возвращает I."),
+                thinking_frame("La condition `if (await U())` renvoie I."),
             ],
         );
         let text = thinking_text(&events);
         assert_eq!(text.matches("```").count() % 2, 0, "{text:?}");
-        assert!(text.ends_with("Условие `if (await U())` возвращает I."));
+        assert!(text.ends_with("La condition `if (await U())` renvoie I."));
     }
 
     #[test]

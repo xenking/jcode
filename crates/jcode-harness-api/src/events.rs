@@ -1196,13 +1196,13 @@ fn codemode_live_and_history_metadata_round_trip_without_touching_output() {
     assert_eq!(serde_json::to_value(&event).unwrap(), legacy);
 
     let mut live = legacy;
-    let report_body = "Привет 🧪\n\ncalls:\nпользовательский текст\n";
+    let report_body = "Hello 🧪\n\ncalls:\nuser text\n";
     live["output"] = serde_json::json!(format!("{report_body}\ncalls:\n  #1 swarm ok\n"));
     live["report_body_bytes"] = serde_json::json!(report_body.len());
     live["codemode_status"] = serde_json::json!("error");
     live["codemode_calls_omitted"] = serde_json::json!(2);
     live["codemode_calls"] = serde_json::json!([
-        {"tool":"swarm", "action":"message", "actor":"fox", "target":"fish", "direction":"outbound", "status":"success", "duration_ms":4, "preview":"Привет"},
+        {"tool":"swarm", "action":"message", "actor":"fox", "target":"fish", "direction":"outbound", "status":"success", "duration_ms":4, "preview":"Hello"},
         {"tool":"read", "status":"error", "duration_ms":7, "diagnostic":"Resource not found"},
         {"tool":"grep", "status":"interrupted", "duration_ms":8}
     ]);

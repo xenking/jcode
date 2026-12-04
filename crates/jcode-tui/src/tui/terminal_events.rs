@@ -439,7 +439,7 @@ fn tmux_passthrough_enabled() -> bool {
 
 /// Crossterm resolves Windows keys using the active layout and discards the
 /// Kitty base-layout codepoint on Unix. Recover Ctrl letter bindings for
-/// standard ЙЦУКЕН without translating text input or AltGr chords.
+/// the standard Cyrillic layout without translating text input or AltGr chords.
 pub(super) fn normalize_ctrl_layout(mut key: KeyEvent) -> KeyEvent {
     if !key.modifiers.contains(KeyModifiers::CONTROL) || key.modifiers.contains(KeyModifiers::ALT) {
         return key;

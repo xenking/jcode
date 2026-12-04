@@ -909,12 +909,12 @@ fn reasoning_history_keeps_completed_parts_separate() {
     trace.push_text("const x = 1;");
     trace.finish_block(&mut native, 0);
     trace.finish_block(&mut native, 0);
-    trace.push_text("Следующая мысль.");
+    trace.push_text("Next thought.");
     let mut stored = Vec::new();
     trace.append_history(&mut stored);
     assert!(
         matches!(stored.as_slice(), [ContentBlock::ReasoningTrace { text: first }, ContentBlock::ReasoningTrace { text: second }]
-        if first == "```js\nconst x = 1;" && second == "Следующая мысль.")
+        if first == "```js\nconst x = 1;" && second == "Next thought.")
     );
 }
 
