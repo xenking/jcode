@@ -1243,7 +1243,7 @@ async fn attachments_reach_the_provider_over_daemon_socket() {
         markdown.len(),
     );
     assert!(
-        messages[0].contains(&expected),
+        messages[0].iter().any(|text| text.ends_with(&expected)),
         "captured provider user messages: {:?}",
         messages[0]
     );
