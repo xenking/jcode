@@ -6,10 +6,12 @@ use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use super::rollout_fs::{preflight, same_commit, save_at};
 use super::{rollout_desktop, rollout_fs};
+use crate::reload_state::RolloutCancellation;
 use crate::rollout_journal::load_json;
 pub use crate::rollout_journal::{
     Intent, Journal, Mutation, Phase, inspect, journal_path, read_journal,
@@ -476,9 +478,14 @@ pub(super) fn is_control_command(command: &str) -> bool {
     command == "rollout_status"
         || is_capability_probe(command)
         || command.starts_with("rollout_submit:")
+        || command.starts_with("rollout_cancel:")
 }
 
 pub(super) fn control(command: &str) -> Result<String> {
+    if let Some(id) = command.strip_prefix("rollout_cancel:") {
+        cancel(id)?;
+        return Ok("true".into());
+    }
     if command == "rollout_status" {
         let Some(journal) = status()? else {
             return Ok("null".into());
@@ -505,13 +512,18 @@ fn status_value(
     if journal.socket == socket {
         if matches!(
             journal.phase,
-            Phase::Draining | Phase::ExecPending | Phase::Serving
+            Phase::Waiting | Phase::Draining | Phase::ExecPending | Phase::Serving
         ) {
             value["blockers"] = serde_json::to_value(drain_blockers(
                 snapshot,
                 journal,
                 jcode_build_meta::git_hash(),
             ))?;
+            value["admission_hold"] = serde_json::to_value(
+                crate::turn_activity::global()
+                    .rollout_hold()
+                    .filter(|hold| hold.rollout_id == journal.id),
+            )?;
         } else if journal.phase.terminal() && !journal.blockers.is_empty() {
             value["retry_blockers"] =
                 serde_json::to_value(snapshot.checkpoint_blockers().collect::<Vec<_>>())?;
@@ -624,15 +636,52 @@ fn validate_label(label: &str) -> Result<()> {
     Ok(())
 }
 
+static ACTIVE: Mutex<Option<(String, RolloutCancellation)>> = Mutex::new(None);
+
+pub(crate) struct RegisteredRollout;
+
+impl RegisteredRollout {
+    pub(crate) fn new(id: String, cancellation: RolloutCancellation) -> Self {
+        *ACTIVE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((id, cancellation));
+        Self
+    }
+}
+
+impl Drop for RegisteredRollout {
+    fn drop(&mut self) {
+        *ACTIVE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+}
+
+pub(crate) fn cancel(id: &str) -> Result<()> {
+    let active = ACTIVE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (_, cancellation) = active
+        .as_ref()
+        .filter(|(active, _)| active == id)
+        .context("this rollout is no longer active on this daemon")?;
+    cancellation.cancel()
+}
+
 fn spawn_executor(store: Store, mut journal: Journal) {
+    let cancellation = RolloutCancellation::new(matches!(
+        journal.phase,
+        Phase::Submitted | Phase::Staging | Phase::Waiting | Phase::Draining
+    ));
+    let registered = RegisteredRollout::new(journal.id.clone(), cancellation.clone());
     tokio::spawn(async move {
-        // New turns wait while the update drains, installs, or rolls back, so
-        // the drain can see every session idle. Released when this task ends
-        // (completion or rollback) or when the replacement takes the fence.
-        let _hold = crate::turn_activity::global()
-            .hold_new_turns()
-            .inspect_err(|error| crate::logging::warn(&format!("rollout without hold: {error:#}")));
-        if let Err(error) = execute(&store, &mut journal).await {
+        let _registered = registered;
+        let result = tokio::select! {
+            biased;
+            () = cancellation.cancelled() => Err(anyhow::anyhow!("rollout cancelled")),
+            result = execute(&store, &mut journal, &cancellation) => result,
+        };
+        if let Err(error) = result {
             journal.error = Some(format!("{error:#}"));
             if journal.mutations.last().is_some_and(|m| m.result.is_none())
                 && let Err(persist_error) = store.after(&mut journal, &format!("failed: {error:#}"))
@@ -706,7 +755,11 @@ pub(super) fn reconcile_on_startup() -> Result<()> {
     Ok(())
 }
 
-async fn execute(store: &Store, journal: &mut Journal) -> Result<()> {
+async fn execute(
+    store: &Store,
+    journal: &mut Journal,
+    cancellation: &RolloutCancellation,
+) -> Result<()> {
     let timeout = Duration::from_secs(journal.intent.drain_timeout_secs);
     if matches!(journal.phase, Phase::Submitted | Phase::Staging) {
         store.phase(journal, Phase::Staging)?;
@@ -722,9 +775,10 @@ async fn execute(store: &Store, journal: &mut Journal) -> Result<()> {
         store.before(journal, "promote_current")?;
         durable_channel("current", &journal.intent.cli)?;
         store.after(journal, "current selected")?;
-        store.phase(journal, Phase::Draining)?;
+        store.phase(journal, Phase::Waiting)?;
     }
-    if journal.phase == Phase::Draining {
+    // Draining is also accepted for a journal written by an older daemon.
+    if matches!(journal.phase, Phase::Waiting | Phase::Draining) {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             let snapshot = crate::turn_activity::global().snapshot();
@@ -743,6 +797,7 @@ async fn execute(store: &Store, journal: &mut Journal) -> Result<()> {
         if same_commit(jcode_build_meta::git_hash(), &journal.intent.cli)
             && !(journal.intent.reviewed && journal.intent.now)
         {
+            cancellation.commit()?;
             journal.serving = true;
             store.phase(journal, Phase::Serving)?;
         } else {
@@ -751,22 +806,17 @@ async fn execute(store: &Store, journal: &mut Journal) -> Result<()> {
             let target = jcode_build_support::runtime_generation::resolve(
                 jcode_selfdev_types::DesiredSelection::InstalledVersion(journal.intent.cli.clone()),
             )?;
-            let request = if journal.intent.reviewed && !journal.intent.now {
-                super::reload_state::send_checkpointable_reload_signal_target(
-                    journal.intent.cli.clone(),
-                    target,
-                    deadline.saturating_duration_since(tokio::time::Instant::now()),
-                    journal.intent.triggering_session.clone(),
-                    journal.id.clone(),
-                )?
-            } else {
-                super::send_reload_signal_target(
-                    journal.intent.cli.clone(),
-                    journal.intent.triggering_session.clone(),
-                    false,
-                    target,
-                )?
-            };
+            let request = super::reload_state::send_rollout_reload_signal(
+                journal.intent.cli.clone(),
+                target,
+                journal.intent.triggering_session.clone(),
+                super::reload_state::RolloutReload {
+                    id: journal.id.clone(),
+                    deadline,
+                    force: journal.intent.now,
+                    cancellation: Some(cancellation.clone()),
+                },
+            )?;
             journal.reload_id = Some(request);
             store.save(journal)?;
             // Keep the transaction lock until exec, not just until the request
@@ -796,34 +846,8 @@ async fn execute(store: &Store, journal: &mut Journal) -> Result<()> {
             }
         }
     }
-    let _admission = if journal.intent.reviewed
-        && matches!(
-            journal.phase,
-            Phase::Serving | Phase::DesktopSwap | Phase::Verifying
-        ) {
-        let activity = crate::turn_activity::global();
-        Some(if journal.intent.now {
-            activity.close_admission()?
-        } else {
-            match activity
-                .wait_for_checkpointable(timeout, exemption(journal))
-                .await
-            {
-                Ok(fence) => fence,
-                Err(error) => {
-                    let snapshot = activity.snapshot();
-                    let busy = drain_blockers(&snapshot, journal, jcode_build_meta::git_hash());
-                    return Err(if busy.is_empty() {
-                        error
-                    } else {
-                        drain_timeout(journal, busy)
-                    });
-                }
-            }
-        })
-    } else {
-        None
-    };
+    // Desktop's window handoff and verification never replace this daemon.
+    // Leave admission open so app copy, restart, and verification cannot hold sends.
     if matches!(journal.phase, Phase::Serving | Phase::DesktopSwap) {
         if journal.intent.bundle.is_some() {
             store.phase(journal, Phase::DesktopSwap)?;
@@ -1014,21 +1038,6 @@ async fn rollback(store: &Store, journal: &mut Journal) -> Result<()> {
     let installed_incoming = journal.incoming_inode.is_some_and(|incoming| {
         inode(&journal.intent.app).is_ok_and(|installed| installed == incoming)
     });
-    let _admission = if journal.intent.reviewed && (journal.backup_ready || installed_incoming) {
-        let activity = crate::turn_activity::global();
-        Some(if journal.intent.now {
-            activity.close_admission()?
-        } else {
-            activity
-                .wait_for_checkpointable(
-                    Duration::from_secs(journal.intent.drain_timeout_secs),
-                    exemption(journal),
-                )
-                .await?
-        })
-    } else {
-        None
-    };
     if journal.backup_ready && (journal.desktop_swapped || installed_incoming) {
         let pids = super::rollout_desktop::stage_windows(&journal.intent.app, &rollback_handoff)?;
         store.before(journal, "quit_failed_desktop")?;
@@ -1052,17 +1061,18 @@ async fn rollback(store: &Store, journal: &mut Journal) -> Result<()> {
                 journal.previous_shared.clone(),
             ),
         )?;
-        if journal.intent.reviewed && !journal.intent.now {
-            super::reload_state::send_checkpointable_reload_signal_target(
-                journal.previous_shared.clone(),
-                target,
-                Duration::from_secs(journal.intent.drain_timeout_secs),
-                journal.intent.triggering_session.clone(),
-                journal.id.clone(),
-            )?;
-        } else {
-            super::send_reload_signal_target(journal.previous_shared.clone(), None, false, target)?;
-        }
+        super::reload_state::send_rollout_reload_signal(
+            journal.previous_shared.clone(),
+            target,
+            journal.intent.triggering_session.clone(),
+            super::reload_state::RolloutReload {
+                id: journal.id.clone(),
+                deadline: tokio::time::Instant::now()
+                    + Duration::from_secs(journal.intent.drain_timeout_secs),
+                force: journal.intent.now,
+                cancellation: None,
+            },
+        )?;
     }
     Ok(())
 }

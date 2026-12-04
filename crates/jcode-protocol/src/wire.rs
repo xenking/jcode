@@ -258,6 +258,8 @@ pub enum Request {
     /// Interrupt and deliver these queued prompts together, in queue order.
     #[serde(rename = "interrupt_queued_prompts")]
     InterruptQueuedPrompts { id: u64, ids: Vec<String> },
+    #[serde(rename = "cancel_rollout")]
+    CancelRollout { id: u64, rollout_id: String },
 
     /// Obtain a fresh queue snapshot after reconnecting.
     #[serde(rename = "get_queued_prompts")]

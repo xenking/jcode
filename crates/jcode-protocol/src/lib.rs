@@ -56,6 +56,8 @@ pub use jcode_session_types::{
     AskResponse, ToolApproval, validate_ask_questions,
 };
 pub use notifications::{FeatureToggle, NotificationType};
+mod rollout;
+pub use rollout::{RolloutAdmissionHold, RolloutBlocker, RolloutHoldPhase};
 
 const EGRESS_WAIT_PREFIX: &str = "waiting for egress proxy ";
 
@@ -875,6 +877,7 @@ impl Request {
             | Request::SetQueuedPromptMode { id, .. }
             | Request::InterruptQueuedPrompt { id, .. }
             | Request::InterruptQueuedPrompts { id, .. }
+            | Request::CancelRollout { id, .. }
             | Request::RemoveQueuedPrompt { id, .. }
             | Request::ReorderQueuedPrompts { id, .. }
             | Request::SetQueuedPromptEditing { id, .. }

@@ -1,5 +1,5 @@
 use crate::server::reload_recovery::ReloadRecoveryRole;
-use crate::server::{SwarmEvent, SwarmMember};
+use crate::server::{ReloadSignal, SwarmEvent, SwarmMember};
 use crate::tool::selfdev::ReloadContext;
 use jcode_agent_runtime::InterruptSignal;
 use std::collections::HashMap;
@@ -192,12 +192,9 @@ pub(super) async fn await_reload_signal(
             }),
         );
         let reload_started = std::time::Instant::now();
-        crate::server::write_reload_state(
-            &signal.request_id,
-            &signal.hash,
-            crate::server::ReloadPhase::Starting,
-            signal.triggering_session.clone(),
-        );
+        if signal.rollout.is_none() {
+            mark_reload_starting(&signal);
+        }
         super::acknowledge_reload_signal(&signal);
 
         let verify_exec = private_verify_exec_binary().is_some_and(|binary| {
@@ -217,6 +214,9 @@ pub(super) async fn await_reload_signal(
             crate::logging::info(
                 "Server: JCODE_TEST_SESSION set, skipping process exec for reload test",
             );
+            if signal.rollout.is_some() {
+                reload_deferred(&signal, "exec disabled in this test session");
+            }
             continue;
         }
 
@@ -242,68 +242,73 @@ pub(super) async fn await_reload_signal(
         // Ordinary tools may carry an external action or callback that cannot
         // be replayed safely. Leave admission open while existing opaque work
         // drains. Do not disturb detached commands.
-        crate::background::global()
-            .drain_opaque_tasks_for_reload()
-            .await;
-
-        // Close admission before capturing recovery. A turn admitted after an
-        // earlier observation is included, and later requests get a retryable
-        // rejection rather than disappearing between capture and exec.
         let activity = crate::turn_activity::global();
-        let admission = match signal.idle_timeout {
-            Some(timeout) => {
-                let exempt = crate::turn_activity::RolloutExemption {
-                    rollout: signal.rollout.as_deref(),
-                    initiator: signal.triggering_session.as_deref(),
-                };
-                activity.wait_for_checkpointable(timeout, exempt).await
+        let (window, _admission) = if let Some(rollout) = &signal.rollout {
+            let window = rollout
+                .until(rollout.deadline, async {
+                    crate::background::global()
+                        .drain_opaque_tasks_for_reload()
+                        .await;
+                    activity
+                        .wait_for_rollout_window(
+                            &rollout.id,
+                            signal.triggering_session.as_deref(),
+                            rollout.force,
+                            rollout.cancellation.is_some(),
+                            rollout.deadline,
+                        )
+                        .await
+                })
+                .await;
+            match window {
+                Ok(window) => (Some(window), None),
+                Err(error) => {
+                    reload_deferred(&signal, error);
+                    continue;
+                }
             }
-            None => activity.close_admission(),
-        };
-        let _admission = match admission {
-            Ok(fence) => fence,
-            Err(error) => {
-                crate::logging::warn(&format!("Server: reload admission deferred: {error}"));
-                crate::server::write_reload_state(
-                    &signal.request_id,
-                    &signal.hash,
-                    crate::server::ReloadPhase::Failed,
-                    Some(format!("reload admission deferred: {error:#}")),
-                );
-                continue;
+        } else {
+            crate::background::global()
+                .drain_opaque_tasks_for_reload()
+                .await;
+            match activity.close_admission() {
+                Ok(fence) => (None, Some(fence)),
+                Err(error) => {
+                    reload_deferred(&signal, error);
+                    continue;
+                }
             }
         };
-        // Nothing new can start under the fence: starts that waited for the
-        // hold now meet it and fall back to their durable queues.
-        activity.release_new_turn_hold();
-        persist_reload_recovery_intents(
-            &signal.request_id,
-            swarm_members,
-            signal.triggering_session.as_deref(),
-        )
-        .await;
-        super::checkpoint_swarm_workers_for_restart(&swarm_state).await;
-        super::reload_trace::record_value(
-            &signal.request_id,
-            "intent_persistence_complete",
-            serde_json::json!({}),
-        );
-
-        let unfinished = graceful_shutdown_sessions(
-            &signal.request_id,
-            &sessions,
-            swarm_members,
-            &shutdown_signals,
-            &swarm_event_tx,
-            signal.triggering_session.as_deref(),
-        )
-        .await;
-        if signal.idle_timeout.is_some() && !unfinished.is_empty() {
-            super::write_reload_state(
+        let prepare = async {
+            persist_reload_recovery_intents(
                 &signal.request_id,
-                &signal.hash,
-                super::ReloadPhase::Failed,
-                Some(format!(
+                swarm_members,
+                signal.triggering_session.as_deref(),
+            )
+            .await;
+            super::checkpoint_swarm_workers_for_restart(&swarm_state).await;
+            super::reload_trace::record_value(
+                &signal.request_id,
+                "intent_persistence_complete",
+                serde_json::json!({}),
+            );
+
+            let unfinished = graceful_shutdown_sessions(
+                &signal.request_id,
+                &sessions,
+                swarm_members,
+                &shutdown_signals,
+                &swarm_event_tx,
+                signal.triggering_session.as_deref(),
+            )
+            .await;
+            if signal
+                .rollout
+                .as_ref()
+                .is_some_and(|rollout| !rollout.force)
+                && !unfinished.is_empty()
+            {
+                anyhow::bail!(
                     "durable checkpoint missing for {}",
                     unfinished
                         .into_iter()
@@ -313,39 +318,48 @@ pub(super) async fn await_reload_signal(
                         })
                         .collect::<Vec<_>>()
                         .join(", ")
-                )),
+                );
+            }
+            persist_unpersisted_live_sessions(&signal.request_id, &sessions).await;
+            crate::logging::info(&format!(
+                "Server: graceful shutdown completed for reload request={} after {}ms state={}",
+                signal.request_id,
+                reload_started.elapsed().as_millis(),
+                crate::server::reload_state_summary(std::time::Duration::from_secs(60))
+            ));
+            super::reload_trace::record_value(
+                &signal.request_id,
+                "graceful_shutdown_complete",
+                serde_json::json!({
+                    "elapsed_ms": reload_started.elapsed().as_millis(),
+                    "state": crate::server::reload_state_summary(std::time::Duration::from_secs(60)),
+                }),
             );
+
+            // Replaying a partially executed tool could duplicate its side
+            // effects. Let opaque, already-promoted futures finish here rather
+            // than killing them or guessing whether they're safe to repeat.
+            // Detached jobs are not part of this drain.
+            crate::background::global()
+                .drain_opaque_tasks_for_reload()
+                .await;
+            super::lifecycle::flush_deferred_persistence().await;
+            super::reload_trace::record_value(
+                &signal.request_id,
+                "opaque_background_tasks_drained",
+                serde_json::json!({}),
+            );
+            Ok(())
+        };
+        let prepared = match (&signal.rollout, &window) {
+            (Some(rollout), Some(window)) => rollout.until(window.deadline, prepare).await,
+            _ => prepare.await,
+        };
+        if let Err(error) = prepared {
+            drop(window);
+            reload_deferred(&signal, error);
             continue;
         }
-        persist_unpersisted_live_sessions(&signal.request_id, &sessions).await;
-        crate::logging::info(&format!(
-            "Server: graceful shutdown completed for reload request={} after {}ms state={}",
-            signal.request_id,
-            reload_started.elapsed().as_millis(),
-            crate::server::reload_state_summary(std::time::Duration::from_secs(60))
-        ));
-        super::reload_trace::record_value(
-            &signal.request_id,
-            "graceful_shutdown_complete",
-            serde_json::json!({
-                "elapsed_ms": reload_started.elapsed().as_millis(),
-                "state": crate::server::reload_state_summary(std::time::Duration::from_secs(60)),
-            }),
-        );
-
-        // Replaying a partially executed tool could duplicate its side
-        // effects. Let opaque, already-promoted futures finish here rather
-        // than killing them or guessing whether they're safe to repeat.
-        // Detached jobs are not part of this drain.
-        crate::background::global()
-            .drain_opaque_tasks_for_reload()
-            .await;
-        super::lifecycle::flush_deferred_persistence().await;
-        super::reload_trace::record_value(
-            &signal.request_id,
-            "opaque_background_tasks_drained",
-            serde_json::json!({}),
-        );
 
         let binary = &target.binary_path;
         let label = target.version_label.as_deref().unwrap_or("pinned-target");
@@ -392,6 +406,10 @@ pub(super) async fn await_reload_signal(
                     target,
                     &signal.request_id,
                 ) {
+                    if signal.rollout.is_some() {
+                        reload_deferred(&signal, error);
+                        continue;
+                    }
                     super::write_reload_state(
                         &signal.request_id,
                         &signal.hash,
@@ -402,6 +420,25 @@ pub(super) async fn await_reload_signal(
                         "Pinned reload target validation failed before exec: {error:#}"
                     ));
                     std::process::exit(42);
+                }
+                if window
+                    .as_ref()
+                    .is_some_and(|window| tokio::time::Instant::now() >= window.deadline)
+                {
+                    reload_deferred(&signal, "rollout admission deadline elapsed before exec");
+                    continue;
+                }
+                if let Some(cancel) = signal
+                    .rollout
+                    .as_ref()
+                    .and_then(|rollout| rollout.cancellation.as_ref())
+                    && let Err(error) = cancel.commit()
+                {
+                    reload_deferred(&signal, error);
+                    continue;
+                }
+                if signal.rollout.is_some() {
+                    mark_reload_starting(&signal);
                 }
                 prepare_server_exec(&mut cmd, &socket);
                 let err = crate::platform::replace_process(&mut cmd);
@@ -415,6 +452,9 @@ pub(super) async fn await_reload_signal(
                     "Failed to exec into {} {:?}: {}",
                     label, binary, err
                 ));
+            } else if signal.rollout.is_some() {
+                reload_deferred(&signal, format!("missing binary: {}", binary.display()));
+                continue;
             } else {
                 crate::server::write_reload_state(
                     &signal.request_id,
@@ -426,6 +466,26 @@ pub(super) async fn await_reload_signal(
         }
         std::process::exit(42);
     }
+}
+
+fn reload_deferred(signal: &ReloadSignal, error: impl std::fmt::Display) {
+    let detail = format!("reload admission deferred: {error}");
+    crate::logging::warn(&detail);
+    super::write_reload_state(
+        &signal.request_id,
+        &signal.hash,
+        super::ReloadPhase::Failed,
+        Some(detail),
+    );
+}
+
+fn mark_reload_starting(signal: &ReloadSignal) {
+    super::write_reload_state(
+        &signal.request_id,
+        &signal.hash,
+        super::ReloadPhase::Starting,
+        signal.triggering_session.clone(),
+    );
 }
 
 /// Swarm status can lag turn startup (or the member can be absent entirely).

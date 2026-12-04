@@ -3,6 +3,7 @@
 //! Roster status and streaming describe presentation, not ownership. Participants
 //! publish facts here before execution and retain their guards through cleanup.
 //! Checkpoint acknowledgement is explicit and follows durable transcript saving.
+use crate::protocol::{RolloutAdmissionHold, RolloutBlocker, RolloutHoldPhase};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -285,12 +286,11 @@ impl SessionState {
     }
 }
 
-/// New turns wait while a runtime update drains, instead of keeping the drain
-/// from ever seeing every session idle at once.
 struct Hold {
     token: u64,
     /// `None` holds every session. Tests scope a hold to the sessions they own.
     sessions: Option<BTreeSet<String>>,
+    rollout: Option<RolloutAdmissionHold>,
 }
 
 #[derive(Default)]
@@ -329,7 +329,11 @@ impl State {
     fn start_hold(&mut self, sessions: Option<BTreeSet<String>>) -> Result<u64> {
         ensure!(self.hold.is_none(), "new turns are already on hold");
         let token = self.next();
-        self.hold = Some(Hold { token, sessions });
+        self.hold = Some(Hold {
+            token,
+            sessions,
+            rollout: None,
+        });
         Ok(token)
     }
 
@@ -409,6 +413,7 @@ impl ActivityRegistry {
 
     /// Pause new turns until the returned hold drops. Running turns, queued
     /// prompts and stops are unaffected. Fails if a hold is already active.
+    #[cfg(test)]
     pub fn hold_new_turns(&self) -> Result<NewTurnHold> {
         self.hold(None)
     }
@@ -418,6 +423,23 @@ impl ActivityRegistry {
         self.hold(Some(sessions.iter().map(|id| (*id).to_owned()).collect()))
     }
 
+    #[cfg(test)]
+    pub(crate) fn scoped_rollout_hold(&self, session_id: &str, id: &str) -> Result<NewTurnHold> {
+        let hold = self.hold_new_turns_for(&[session_id])?;
+        self.lock().hold.as_mut().unwrap().rollout = Some(RolloutAdmissionHold {
+            rollout_id: id.into(),
+            phase: RolloutHoldPhase::Checkpointing,
+            blockers: vec![RolloutBlocker {
+                session_id: "session_calf".into(),
+                turn_age_secs: Some(2280),
+            }],
+            deadline_unix_ms: 2_000_000_000_000,
+            cancellable: true,
+        });
+        Ok(hold)
+    }
+
+    #[cfg(test)]
     fn hold(&self, sessions: Option<BTreeSet<String>>) -> Result<NewTurnHold> {
         let token = self.lock().start_hold(sessions)?;
         Ok(NewTurnHold {
@@ -428,6 +450,10 @@ impl ActivityRegistry {
 
     pub(crate) fn new_turns_held(&self, session_id: &str) -> bool {
         self.lock().is_held_for(session_id)
+    }
+
+    pub(crate) fn rollout_hold(&self) -> Option<RolloutAdmissionHold> {
+        self.lock().hold.as_ref()?.rollout.clone()
     }
 
     /// Whether a start for `session_id` must wait. A waiting session is
@@ -452,6 +478,7 @@ impl ActivityRegistry {
 
     /// Lift the hold early, for a replacement that has taken the fence: queued
     /// starts then meet the fence and fall back to durable storage.
+    #[cfg(test)]
     pub(crate) fn release_new_turn_hold(&self) {
         self.end_hold(None);
     }
@@ -467,7 +494,8 @@ impl ActivityRegistry {
         self.changed.notify_waiters();
         // Connections dispatch queued prompts when their session's turn is released.
         for session_id in deferred.into_keys() {
-            crate::bus::Bus::global().publish(crate::bus::BusEvent::TurnReleased(session_id));
+            crate::bus::Bus::global()
+                .publish(crate::bus::BusEvent::RolloutAdmissionReleased(session_id));
         }
     }
 
@@ -718,6 +746,7 @@ impl ActivityRegistry {
         self.fence(FencePolicy::Idle, RolloutExemption::default())
     }
 
+    #[cfg(test)]
     pub(crate) async fn wait_for_checkpointable(
         &self,
         timeout: Duration,
@@ -735,6 +764,100 @@ impl ActivityRegistry {
             }
             let _ = tokio::time::timeout_at(deadline, notified).await;
         }
+    }
+
+    /// Waiting never closes admission. The eligibility check, fence and durable
+    /// queue hold are one lock acquisition, so no turn can slip into the window.
+    pub(crate) async fn wait_for_rollout_window(
+        &self,
+        rollout: &str,
+        initiator: Option<&str>,
+        force: bool,
+        cancellable: bool,
+        deadline: tokio::time::Instant,
+    ) -> Result<RolloutWindow> {
+        loop {
+            let notified = self.changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if let Some(window) =
+                self.try_rollout_window(rollout, initiator, force, cancellable, deadline)?
+            {
+                return Ok(window);
+            }
+            tokio::time::timeout_at(deadline, notified)
+                .await
+                .map_err(|_| anyhow::anyhow!("no checkpointable rollout window before deadline"))?;
+        }
+    }
+
+    fn try_rollout_window(
+        &self,
+        rollout: &str,
+        initiator: Option<&str>,
+        force: bool,
+        cancellable: bool,
+        deadline: tokio::time::Instant,
+    ) -> Result<Option<RolloutWindow>> {
+        let mut state = self.lock();
+        let now = tokio::time::Instant::now();
+        ensure!(
+            now < deadline,
+            "no checkpointable rollout window before deadline"
+        );
+        if state.fence.is_some() || state.hold.is_some() {
+            return Ok(None);
+        }
+        let snapshot = state.snapshot();
+        let exempt = RolloutExemption {
+            rollout: Some(rollout),
+            initiator,
+        };
+        if !force && snapshot.drain_blockers(exempt).next().is_some() {
+            return Ok(None);
+        }
+        // Invariant: the reload task must abort preparation (and drop this
+        // fence and hold) or start exec by this deadline, never the drain deadline.
+        let deadline = deadline.min(now + ROLLOUT_HOLD_LIMIT);
+        let deadline_unix_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .saturating_add(deadline - now)
+            .as_millis()
+            .try_into()
+            .unwrap_or(u64::MAX);
+        let blockers = snapshot
+            .sessions
+            .into_iter()
+            .filter(|session| session.is_busy() && !exempt.exempts(session))
+            .map(|session| RolloutBlocker {
+                session_id: session.session_id,
+                turn_age_secs: session.turn_age_secs,
+            })
+            .collect();
+        let token = state.start_hold(None)?;
+        if let Some(hold) = &mut state.hold {
+            hold.rollout = Some(RolloutAdmissionHold {
+                rollout_id: rollout.into(),
+                phase: RolloutHoldPhase::Checkpointing,
+                blockers,
+                deadline_unix_ms,
+                cancellable,
+            });
+        }
+        state.fence = Some(token);
+        state.parked_asks_fenced = !force;
+        Ok(Some(RolloutWindow {
+            deadline,
+            _fence: AdmissionFence {
+                registry: self.clone(),
+                token,
+            },
+            _hold: NewTurnHold {
+                registry: self.clone(),
+                token,
+            },
+        }))
     }
 
     fn fence(&self, policy: FencePolicy, exempt: RolloutExemption<'_>) -> Result<AdmissionFence> {
@@ -808,6 +931,15 @@ impl ActivityRegistry {
             let _deadline_reached = tokio::time::timeout_at(deadline, notified).await;
         }
     }
+}
+
+const ROLLOUT_HOLD_LIMIT: Duration = Duration::from_secs(30);
+
+pub(crate) struct RolloutWindow {
+    pub deadline: tokio::time::Instant,
+    // Drop the fence before notifying the held queues.
+    _fence: AdmissionFence,
+    _hold: NewTurnHold,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

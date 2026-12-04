@@ -463,6 +463,13 @@ impl BridgeState {
                 }
                 vec![Outbound::Legacy(interrupt)]
             }
+            "cancel_rollout" => {
+                let id = self.legacy_id();
+                self.pending_simple.push((id, api_id, SimpleKind::OkOnDone));
+                vec![Outbound::Legacy(json!({
+                    "type": "cancel_rollout", "id": id, "rollout_id": request["rollout_id"],
+                }))]
+            }
             "queue_prompt"
             | "set_queued_prompt_mode"
             | "interrupt_queued_prompt"

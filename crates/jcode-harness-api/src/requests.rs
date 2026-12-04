@@ -350,6 +350,10 @@ pub enum ApiRequest {
         session_id: String,
         ids: Vec<String>,
     },
+    CancelRollout {
+        session_id: String,
+        rollout_id: String,
+    },
     GetQueuedPrompts {
         session_id: String,
     },
