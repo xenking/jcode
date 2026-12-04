@@ -252,11 +252,16 @@ def run(binary, desktop_ui_test=None):
         # macOS's sockaddr_un even when the inherited TMPDIR is long.
         os.chdir(root)
         base = [str(binary), "--no-update", "--no-selfdev", "--socket", "run/d.sock"]
-        daemon = spawn([*base, "serve"], "daemon.log")
-        wait_for(lambda: (run_dir / "d.sock").is_socket(), "daemon socket", daemon)
         api_socket = Path("home/a.sock")
-        bridge = spawn([*base, "api-bridge", "--api-socket", str(api_socket)], "bridge.log")
-        wait_for(api_socket.is_socket, "bridge socket", bridge)
+
+        def start_daemon(log_suffix=""):
+            daemon = spawn([*base, "serve"], f"daemon{log_suffix}.log")
+            wait_for(lambda: (run_dir / "d.sock").is_socket(), "daemon socket", daemon)
+            bridge = spawn([*base, "api-bridge", "--api-socket", str(api_socket)], f"bridge{log_suffix}.log")
+            wait_for(api_socket.is_socket, "bridge socket", bridge)
+            return daemon, bridge
+
+        daemon, bridge = start_daemon()
 
         def gateway_up():
             try:
@@ -529,6 +534,7 @@ def run(binary, desktop_ui_test=None):
             return check_detail + f"revision {revision} accepted, cross-client close, exact 7-field JSON reached model"
 
         def approvals(mode):
+            nonlocal daemon, bridge
             primary = unix_client(f"approval-local-{mode}", api_socket)
             hello(primary, "jcode-desktop-panel/acceptance")
             sid = primary.request("create_session", "attached", working_dir=str(root))["session"]["session_id"]
@@ -610,7 +616,23 @@ def run(binary, desktop_ui_test=None):
                 fresh.request("ask_response", "ok", session_id=fresh_id, request_id=card["request_id"],
                               response=answer("Deny", card.get("revision")))
                 verify("fresh", [], noted=False, call_count=1, client=fresh)
-            return f"five pending on both clients; ordered calls {list(expected)}; note exact in five model results"
+                for process in (bridge, daemon):
+                    os.killpg(process.pid, 15)
+                    process.wait(timeout=5)
+                for path in (api_socket, run_dir / "d.sock"):
+                    if path.is_socket():
+                        path.unlink()
+                daemon, bridge = start_daemon("-resumed")
+                wait_for(gateway_up, "resumed gateway listener", daemon)
+                resumed = unix_client("approval-resumed-session", api_socket)
+                hello(resumed, "jcode-desktop-panel/acceptance")
+                resumed.request("attach_session", "attached", session_id=sid)
+                send("resumed", 1, resumed, sid)
+                verify("resumed", [0], noted=False, call_count=1, client=resumed)
+            detail = f"five pending on both clients; ordered calls {list(expected)}; note exact in five model results"
+            if mode == "session_grant":
+                detail += "; grant kept after daemon restart and session reattach, fresh session asks"
+            return detail
 
         if os.environ.get("JCODE_ACCEPT_APPROVALS_ONLY"):
             for mode in ("allow_all", "mixed", "session_grant", "tool_grant"):
