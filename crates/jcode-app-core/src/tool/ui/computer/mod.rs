@@ -123,7 +123,9 @@ impl Tool for ComputerTool {
         {
             match jcode_computer::Request::parse(input.clone())? {
                 jcode_computer::Request::Local(output) => Ok(output),
-                jcode_computer::Request::Desktop(_) => broker::execute(ctx, input).await,
+                jcode_computer::Request::PermissionStatus | jcode_computer::Request::Desktop(_) => {
+                    broker::execute(ctx, input).await
+                }
             }
         }
         #[cfg(not(target_os = "macos"))]

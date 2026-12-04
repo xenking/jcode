@@ -45,9 +45,11 @@ accessibility actions. Prefer native AX, which never falls back to shared input:
   exists needs query; value_changed and focused need element_ref. Timeout differs from ax_error.
   References expire after 2 minutes or the next snapshot. All desktop access needs session consent.
 
+- find_element   {app, window_id, query} -> native window-scoped snapshot and element references
+
 Legacy Accessibility actions:
 Element handle = {app:\"AppName\", path:[child indices from the front window]} from find_element/ui:
-- find_element   {app, role?, title?, value?, depth?}  -> matching elements with paths
+- find_element   {app, role?, title?, value?, depth?}  -> legacy matching elements with paths
 - element_at     {app, x, y}                            -> deepest element at a point
 - press          {element}                              -> AXPress (background click)
 - set_value      {element, value}                       -> set a field's value (background type)
@@ -91,10 +93,9 @@ system actions:
 const SETUP: &str = "\
 setup actions:
 - check_permissions {}   report Accessibility / Screen Recording / Swift status
-- setup             {}   request permissions, deep-link to the right Settings panes, poll until ready
+- setup             {}   show the manual setup steps for the same permissions, without opening Settings
 
-Note: the Accessibility toggle itself cannot be enabled programmatically (macOS security);
-setup gets you one click away.";
+Neither action grants permissions or needs session consent.";
 
 fn section(cat: &str) -> Option<&'static str> {
     Some(match cat {

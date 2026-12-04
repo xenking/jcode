@@ -665,6 +665,29 @@ pub(crate) async fn ask(request: AskRequest) -> Result<AskResponse, AskFailure> 
     Ok(response)
 }
 
+/// Present an ask now, then hand the waiter to its caller. Dropping the waiter
+/// withdraws the card, including if it was never polled.
+pub(super) async fn present_ask(
+    request: AskRequest,
+) -> Result<impl Future<Output = Result<AskResponse, AskFailure>>, AskFailure> {
+    let (entry, answer_rx) = register(request, None, false, None).await?;
+    if state()
+        .pending
+        .get(&entry.request_id)
+        .is_some_and(|pending| pending.presented_to.is_none())
+    {
+        return Err(AskFailure::NoClient);
+    }
+    let answer_rx = answer_rx.expect("blocking ask has a receiver");
+    Ok(async move {
+        let _entry = entry;
+        Ok(answer_rx
+            .await
+            .map_err(|_| AskFailure::Withdrawn)??
+            .response)
+    })
+}
+
 tokio::task_local! {
     pub(super) static COMPUTER_REASONING: std::cell::Cell<Option<String>>;
     pub(crate) static SPAWN_REASONING: std::cell::RefCell<Vec<String>>;

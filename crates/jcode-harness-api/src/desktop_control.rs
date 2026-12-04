@@ -25,6 +25,9 @@ pub enum DesktopAction {
     ComputerUse {
         target: DesktopTarget,
         input: serde_json::Value,
+        /// On a new grant, remember it but do not execute the original request.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        defer_consent: bool,
     },
     OpenSession {
         session_id: String,
@@ -146,6 +149,7 @@ pub enum DesktopResponse {
 #[serde(untagged)]
 pub enum ComputerUseFrame {
     Consent { consent: ComputerConsent },
+    Executing { executing: () },
     Response(DesktopResponse),
 }
 

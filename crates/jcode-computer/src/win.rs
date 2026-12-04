@@ -5,9 +5,16 @@ use anyhow::Result;
 use jcode_tool_types::ToolOutput;
 
 pub fn list_apps() -> Result<ToolOutput> {
-    let script = "tell application \"System Events\" to get name of every application process whose background only is false";
-    let res = osa::run_applescript(script)?;
-    let apps: Vec<String> = res.split(", ").map(|s| s.trim().to_string()).collect();
+    use objc2_app_kit::{NSApplicationActivationPolicy, NSWorkspace};
+
+    let apps: Vec<String> = objc2::rc::autoreleasepool(|_| {
+        NSWorkspace::sharedWorkspace()
+            .runningApplications()
+            .iter()
+            .filter(|app| app.activationPolicy() == NSApplicationActivationPolicy::Regular)
+            .filter_map(|app| app.localizedName().map(|name| name.to_string()))
+            .collect()
+    });
     Ok(ToolOutput::new(format!(
         "Running apps ({}):\n{}",
         apps.len(),

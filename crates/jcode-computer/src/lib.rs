@@ -94,6 +94,7 @@ enum OperationKind {
 
 pub enum Request {
     Local(ToolOutput),
+    PermissionStatus,
     Desktop(Operation),
 }
 
@@ -101,6 +102,9 @@ impl Request {
     pub fn parse(input: Value) -> Result<Self> {
         let parsed: ComputerInput = serde_json::from_value(input.clone())
             .context("invalid macos_computer_use tool input")?;
+        if matches!(parsed.action.as_str(), "check_permissions" | "setup") {
+            return Ok(Self::PermissionStatus);
+        }
         if parsed.action == "discover"
             || (parsed.dry_run == Some(true) && is_mutating(&parsed.action))
         {
@@ -112,6 +116,11 @@ impl Request {
         };
         Ok(Self::Desktop(Operation(kind)))
     }
+}
+
+/// Read only the executing Desktop process's macOS permission status.
+pub fn permission_status() -> Result<ToolOutput> {
+    setup::check_permissions()
 }
 
 /// Snapshot references are private to one session in the native GUI process.
@@ -160,7 +169,6 @@ fn is_mutating(action: &str) -> bool {
     matches!(
         action,
         "act"
-            | "setup"
             | "move"
             | "click"
             | "double_click"
@@ -213,8 +221,6 @@ fn dispatch(action: &str, input: &ComputerInput) -> Result<ToolOutput> {
     match action {
         // ---- discovery & setup ----
         "discover" => discover::discover(input.category.as_deref()),
-        "setup" => setup::setup(),
-        "check_permissions" => setup::check_permissions(),
 
         // ---- observe ----
         "screenshot" => screen::screenshot(),

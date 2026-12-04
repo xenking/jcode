@@ -6,6 +6,7 @@ use super::*;
 pub(super) fn execute(engine: &Engine, input: Value) -> Result<ToolOutput> {
     match Request::parse(input)? {
         Request::Local(output) => Ok(output),
+        Request::PermissionStatus => permission_status(),
         Request::Desktop(operation) => engine.execute(operation),
     }
 }

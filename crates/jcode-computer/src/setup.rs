@@ -1,20 +1,16 @@
-//! Permission setup: check, request, deep-link, and poll the macOS TCC grants
-//! needed for desktop control.
+//! Read-only preflight for the Desktop process's macOS TCC grants.
 
 use super::native::{capture_trusted as screen_recording_ok, probe_accessibility, trusted};
 use anyhow::Result;
 use jcode_tool_types::ToolOutput;
 use serde_json::json;
-use std::process::Command;
-use std::thread::sleep;
-use std::time::{Duration, Instant};
 
 fn yes_no(b: bool) -> &'static str {
     if b { "granted" } else { "NOT granted" }
 }
 
-const ACCESSIBILITY_REGRANT: &str =
-    "Re-add Jcode in System Settings > Privacy & Security > Accessibility and enable it.";
+pub(crate) const ACCESSIBILITY_STEP: &str = "On the Mac running Jcode Desktop, enable Jcode in System Settings > Privacy & Security > Accessibility.";
+pub(crate) const SCREEN_RECORDING_STEP: &str = "On the Mac running Jcode Desktop, enable Jcode in System Settings > Privacy & Security > Screen & System Audio Recording.";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Accessibility {
@@ -31,21 +27,17 @@ fn accessibility_status(ax_code: Option<i32>) -> Accessibility {
     }
 }
 
-fn accessibility_ok() -> bool {
-    accessibility_status(probe_accessibility()) == Accessibility::Granted
-}
-
 /// Report status only.
 pub fn check_permissions() -> Result<ToolOutput> {
-    let ax_code = probe_accessibility();
-    let ax = accessibility_status(ax_code);
+    let ax_trusted = trusted();
+    let ax_code = ax_trusted.then(probe_accessibility).flatten();
+    let ax = if ax_trusted {
+        accessibility_status(ax_code)
+    } else {
+        Accessibility::NeedsRegrant
+    };
     let screen = screen_recording_ok();
-    let swift = std::path::Path::new("/usr/bin/swift").exists()
-        || Command::new("/usr/bin/which")
-            .arg("swift")
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+    let swift = std::path::Path::new("/usr/bin/swift").exists();
 
     let ax_label = match ax {
         Accessibility::Granted => "granted",
@@ -65,87 +57,16 @@ pub fn check_permissions() -> Result<ToolOutput> {
     ];
     match ax {
         Accessibility::Granted => {}
-        Accessibility::NeedsRegrant => lines.push(ACCESSIBILITY_REGRANT.into()),
+        Accessibility::NeedsRegrant => lines.push(ACCESSIBILITY_STEP.into()),
         Accessibility::Unverified => lines.push("Retry with an unlocked macOS desktop.".into()),
     }
     if !screen {
-        lines.push("Run action='setup' to open the Screen Recording settings pane.".into());
+        lines.push(SCREEN_RECORDING_STEP.into());
     }
     Ok(ToolOutput::new(lines.join("\n")).with_metadata(json!({
         "accessibility": ax == Accessibility::Granted,
-        "accessibility_ax_code": ax_code, "accessibility_trusted": trusted(),
+        "accessibility_ax_code": ax_code, "accessibility_trusted": ax_trusted,
         "screen_recording": screen, "swift": swift,
-    })))
-}
-
-/// Request permissions: prompt, deep-link, and poll Accessibility until granted.
-pub fn setup() -> Result<ToolOutput> {
-    let mut log = Vec::new();
-
-    let ax0 = accessibility_ok();
-    let screen0 = screen_recording_ok();
-    log.push(format!(
-        "Initial: accessibility={}, screen_recording_preflight={}",
-        ax0, screen0
-    ));
-
-    if !ax0 {
-        // Deep-link to the exact Accessibility pane.
-        let _ = Command::new("/usr/bin/open")
-            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
-            .status();
-        log.push(
-            "Opened Privacy & Security > Accessibility. Add and enable your terminal/jcode there."
-                .into(),
-        );
-    }
-    if !screen0 {
-        let _ = Command::new("/usr/bin/open")
-            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
-            .status();
-        log.push(
-            "Opened Privacy & Security > Screen Recording. Add and enable your terminal/jcode there."
-                .into(),
-        );
-    }
-
-    // Poll Accessibility for up to ~30s so the agent can report "ready".
-    if !ax0 {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        let mut granted = false;
-        while Instant::now() < deadline {
-            if accessibility_ok() {
-                granted = true;
-                break;
-            }
-            sleep(Duration::from_millis(1000));
-        }
-        log.push(format!(
-            "Accessibility after wait: {}",
-            if granted {
-                "granted"
-            } else {
-                "still not verified (re-run check_permissions for details)"
-            }
-        ));
-    }
-
-    let ax = accessibility_ok();
-    let screen = screen_recording_ok();
-    log.push(format!(
-        "Final: accessibility={}, screen_recording_preflight={}",
-        ax, screen
-    ));
-    if !ax {
-        log.push(
-            "NOTE: the Accessibility toggle cannot be enabled programmatically (macOS security). \
-             It is the one switch you must flip by hand."
-                .into(),
-        );
-    }
-
-    Ok(ToolOutput::new(log.join("\n")).with_metadata(json!({
-        "accessibility": ax, "screen_recording": screen,
     })))
 }
 

@@ -107,6 +107,20 @@ pub(super) enum Request {
 
 impl Request {
     pub(super) fn parse(action: &str, input: Value) -> anyhow::Result<Option<Self>> {
+        let scoped_find = action == "find_element" && input.get("window_id").is_some();
+        if scoped_find {
+            ensure!(
+                input.get("query").is_some(),
+                "window-scoped find_element requires query"
+            );
+            ensure!(
+                ["title", "role", "value", "depth", "view"]
+                    .iter()
+                    .all(|field| input.get(field).is_none()),
+                "window-scoped find_element accepts query instead of legacy filters"
+            );
+        }
+        let action = if scoped_find { "observe" } else { action };
         Ok(Some(match action {
             "observe" => {
                 let q: Observe = serde_json::from_value(input)?;
@@ -175,12 +189,15 @@ impl Request {
         // Even the image route uses AX to pin a window before capturing it.
         if !trusted() {
             let reason = "accessibility_permission_required";
+            let message = crate::setup::ACCESSIBILITY_STEP;
             return match self {
                 Self::Observe(_) => failure(Failure::new(reason)),
-                Self::Act(_) => {
-                    receipt(json!({"delivery":"not_sent", "effect":"unverified", "reason":reason}))
+                Self::Act(_) => receipt(
+                    json!({"delivery":"not_sent", "effect":"unverified", "reason":reason, "message":message}),
+                ),
+                Self::Wait(_) => {
+                    receipt(json!({"matched":false, "reason":reason, "message":message}))
                 }
-                Self::Wait(_) => receipt(json!({"matched":false, "reason":reason})),
             };
         }
         match self {
@@ -229,7 +246,17 @@ fn receipt(mut data: Value) -> ToolOutput {
 }
 
 fn failure(error: Failure) -> ToolOutput {
-    receipt(json!({"reason": error.reason, "ax_code": error.ax_code}))
+    let mut result = json!({"reason": error.reason, "ax_code": error.ax_code});
+    match error.reason {
+        "accessibility_permission_required" => {
+            result["message"] = json!(crate::setup::ACCESSIBILITY_STEP)
+        }
+        "screen_recording_permission_required" => {
+            result["message"] = json!(crate::setup::SCREEN_RECORDING_STEP)
+        }
+        _ => {}
+    }
+    receipt(result)
 }
 
 fn observe(request: Observe, slots: &mut Snapshots) -> NativeResult<ToolOutput> {

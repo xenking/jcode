@@ -2,21 +2,29 @@
 
 ## Consent and authority
 
-Computer use waits on the same live session approval path as the cold-wake
-request. The card names the session and the Mac that will execute the call.
+Computer use uses the same live session approval card as cold wake. The card
+names the session and the Mac that can execute the call.
 Any of the owner's interactive clients attached to that session, including a
 paired client, can answer. The daemon closes the card on the other clients.
 Desktop accepts the decision from its local daemon on the original connection.
 Allow and Deny are remembered only in that Desktop process for that session.
-Not now returns a tool result without remembering anything. Closing the
-request or timing out removes the pending card. None of these decisions grants
-macOS Accessibility or Screen Recording permissions.
+The first protected call returns `consent_pending` without executing. After
+Allow, retry the tool call. Not now remembers nothing. If the executor goes
+away or no one answers within 90 seconds, the daemon removes the card. The
+read-only `check_permissions` and `setup` actions do not need session consent.
+The authorization card cannot grant macOS permissions.
 
-Run the Desktop repository's `scripts/accept-computer-consent.py` for an
-isolated test of the card and the tool results without any Mac access. The
-AppKit suite below is for deliberately testing native access on a test Mac.
+Run the Desktop repository's `scripts/accept-computer-use.py` with `--desktop`,
+`--jcode`, and `--evidence` to check the private native permissions and routing
+matrix. Pass `--baseline` with an older pair to reproduce the unanswered
+permission check's 180-second timeout. The matrix never reads the system
+clipboard or types, clicks coordinates, or changes TCC. The older AppKit suite
+below exercises input and is intended only for a dedicated test Mac.
 
-## Native AppKit suite
+## Historical native AppKit suite
+
+This older runner expects an approval to finish the original tool call. Use it
+with the old pair, not with builds that return `consent_pending` for a retry.
 
 Run from an unlocked macOS GUI login with Python 3 and the Xcode Command Line
 Tools. Supply the three executables from the revisions you want to verify:
@@ -65,8 +73,8 @@ means a check failed or the runner could not establish the isolated GUI session.
 
 `desktop_unavailable` means no compatible local Desktop window has the calling
 session open, or that the caller is not the local daemon. `consent_deferred`
-and `consent_denied` come from the approval, not macOS. After an approval,
-`check_permissions` reports Accessibility and Screen Recording independently.
+and `consent_denied` come from the approval, not macOS. `check_permissions`
+reports Accessibility and Screen Recording independently, even before approval.
 With no Accessibility grant the AX action
 must return `delivery=not_sent`. With no Screen Recording grant the image
 observation must not return an image. Do not revoke any production permissions
