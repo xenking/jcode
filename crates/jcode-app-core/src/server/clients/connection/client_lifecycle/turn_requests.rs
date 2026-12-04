@@ -3,6 +3,75 @@
 use super::*;
 
 impl ClientConnection {
+    pub(super) async fn dispatch_after_queue_change(
+        &mut self,
+        interrupt: bool,
+        dispatch_if_idle: bool,
+        id: u64,
+        request_decoded_at: Instant,
+    ) {
+        if interrupt
+            && (self.client_is_processing
+                || crate::turn_cancel_registry::has_active_turn(&self.client_session_id))
+        {
+            cancel_processing_message(
+                &mut ProcessingState {
+                    client_is_processing: &mut self.client_is_processing,
+                    message_id: &mut self.processing_message_id,
+                    session_id: &mut self.processing_session_id,
+                    task: &mut self.processing_task,
+                },
+                &self.session_control,
+                &self.client_event_tx,
+                &SwarmStatusRefs {
+                    members: &self.env.swarm_members,
+                    swarms_by_id: &self.env.swarms_by_id,
+                    event_history: &self.env.event_history,
+                    event_counter: &self.env.event_counter,
+                    event_tx: &self.env.swarm_event_tx,
+                },
+                Some(id),
+                Some(request_decoded_at),
+                Some(&self.env.sessions),
+            )
+            .await;
+            // A cooperatively cancelled task may have published a
+            // completion retaining the turn reservation. Release it
+            // before attempting to start the selected prompt.
+            reconcile_processing_completions(
+                None,
+                &mut self.processing_done_rx,
+                &mut ProcessingState {
+                    client_is_processing: &mut self.client_is_processing,
+                    message_id: &mut self.processing_message_id,
+                    session_id: &mut self.processing_session_id,
+                    task: &mut self.processing_task,
+                },
+                &self.client_connection_id,
+                &self.env.client_connections,
+                &SwarmStatusRefs {
+                    members: &self.env.swarm_members,
+                    swarms_by_id: &self.env.swarms_by_id,
+                    event_history: &self.env.event_history,
+                    event_counter: &self.env.event_counter,
+                    event_tx: &self.env.swarm_event_tx,
+                },
+            )
+            .await;
+            dispatch_queued_prompt!(self, true);
+        } else if interrupt || dispatch_if_idle {
+            // After a Stop or failure the queue stays held: only
+            // prompts the user explicitly sends now may start.
+            dispatch_queued_prompt!(
+                self,
+                interrupt
+                    || !super::super::state::turn_stop_log::last_turn_yielded(
+                        &self.client_session_id
+                    )
+            );
+        }
+    }
+
     /// While a runtime update drains, a message for an idle session waits in the
     /// durable prompt queue instead of starting a turn the drain would have to
     /// wait for. The release, or a new daemon after the client reconnects,

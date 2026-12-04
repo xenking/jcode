@@ -248,6 +248,8 @@ impl Provider for TerminalSocketProvider {
 
 #[path = "client_lifecycle_socket_tests/desktop_capabilities.rs"]
 mod desktop_capabilities;
+#[path = "client_lifecycle_socket_tests/rollout.rs"]
+mod rollout;
 
 async fn sdk_socket_workflow(response_only: bool, terminal_race: bool, identity_capability: bool) {
     sdk_socket_cancel_workflow(
@@ -514,43 +516,12 @@ async fn sdk_socket_cancel_workflow(
         ) {
             // A runtime update is draining: new turns for this session wait.
             let activity = crate::turn_activity::global();
-            let rollout = "rollout_socket_fixture";
-            let cancellation = crate::reload_state::RolloutCancellation::new(true);
             let cancelling = queued_test == Some("hold_cancel");
-            let _registered = cancelling.then(|| {
-                crate::server::rollout::RegisteredRollout::new(rollout.into(), cancellation.clone())
-            });
-            let mut hold = Some(if cancelling {
-                activity.scoped_rollout_hold(&session_id, rollout).unwrap()
-            } else {
-                activity.hold_new_turns_for(&[&session_id]).unwrap()
-            });
-            let is_held_notice = |event: &ServerEvent| {
-                if cancelling {
-                    return matches!(event, ServerEvent::RolloutAdmission { hold: Some(reason) }
-                        if reason.rollout_id == rollout && reason.blockers[0].session_id == "session_calf"
-                            && reason.blockers[0].turn_age_secs == Some(2280) && reason.deadline_unix_ms == 2_000_000_000_000);
-                }
-                matches!(event, ServerEvent::Notification { notification_type, .. }
-                    if matches!(notification_type, crate::protocol::NotificationType::Message { scope: Some(scope), .. } if scope == "update"))
-            };
-
-            // Pings and cancels are answered while the drain holds new turns.
-            send(&mut client_writer, json!({"type":"ping","id":60})).await;
-            until(&mut client_reader, |event| {
-                matches!(event, ServerEvent::Pong { id: 60, .. })
-            })
-            .await;
-            send(&mut client_writer, json!({"type":"cancel","id":61})).await;
-            tokio::time::timeout(
-                Duration::from_secs(2),
-                until(&mut client_reader, |event| {
-                    matches!(event, ServerEvent::Interrupted)
-                        || matches!(event, ServerEvent::TurnEvent { event, .. } if matches!(event.as_ref(), ServerEvent::Interrupted))
-                }),
-            )
-            .await
-            .expect("cancel must be answered during a drain");
+            let (hold, cancellation, _registered) =
+                rollout::begin_hold(activity, &session_id, cancelling);
+            let mut hold = Some(hold);
+            rollout::assert_held_control_responsive(&mut client_writer, &mut client_reader).await;
+            let is_held_notice = |event: &ServerEvent| rollout::is_held_notice(event, cancelling);
 
             // A plain message and a queued prompt are parked, with visible status.
             send(
@@ -624,44 +595,14 @@ async fn sdk_socket_cancel_workflow(
                     activity.release_new_turn_hold();
                 }
                 if cancelling {
-                    let hold = hold.take().unwrap();
-                    let driver = tokio::spawn(async move {
-                        cancellation.cancelled().await;
-                        drop(hold);
-                    });
-                    send(
+                    rollout::cancel_through_socket(
                         &mut client_writer,
-                        json!({"type":"cancel_rollout","id":81,"rollout_id":"rollout_stale"}),
+                        &mut client_reader,
+                        hold.take().unwrap(),
+                        cancellation,
+                        &terminal_provider,
                     )
                     .await;
-                    until(&mut client_reader, |event| {
-                        matches!(event, ServerEvent::Error { id: 81, .. })
-                    })
-                    .await;
-                    assert_eq!(terminal_provider.calls.load(Ordering::SeqCst), 0);
-                    send(
-                        &mut client_writer,
-                        json!({"type":"cancel_rollout","id":82,"rollout_id":rollout}),
-                    )
-                    .await;
-                    let first = until(&mut client_reader, |event| {
-                        matches!(
-                            event,
-                            ServerEvent::Done { id: 82 }
-                                | ServerEvent::RolloutAdmission { hold: None }
-                        )
-                    })
-                    .await;
-                    let done = matches!(first, ServerEvent::Done { id: 82 });
-                    until(&mut client_reader, |event| {
-                        if done {
-                            matches!(event, ServerEvent::RolloutAdmission { hold: None })
-                        } else {
-                            matches!(event, ServerEvent::Done { id: 82 })
-                        }
-                    })
-                    .await;
-                    driver.await.unwrap();
                 } else {
                     drop(hold.take());
                 }

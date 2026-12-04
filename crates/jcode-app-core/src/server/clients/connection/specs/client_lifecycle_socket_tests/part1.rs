@@ -1685,21 +1685,6 @@ async fn prompts_parked_during_a_drain_start_when_a_client_reattaches_to_the_new
 }
 
 #[tokio::test]
-async fn cancel_rollout_releases_held_prompts_and_preserves_typed_reason() {
-    sdk_socket_cancel_workflow(
-        false,
-        true,
-        true,
-        false,
-        false,
-        false,
-        false,
-        Some("hold_cancel"),
-    )
-    .await;
-}
-
-#[tokio::test]
 async fn cancel_after_owner_reconnect_is_confirmed_to_the_new_connection() {
     sdk_socket_cancel_workflow(
         false,
