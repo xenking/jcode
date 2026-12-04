@@ -22,13 +22,9 @@ Three places now carry that guidance:
 - `CODEMODE_PROMPT` in `jcode-base/src/prompt.rs`, appended to the static
   system prompt when both `[features] code_mode` and `[tools] codemode` are
   on. It lists the work shapes: 5+ calls, dependent chains, loops over a
-  previous result, and large outputs that only need a summary. For example,
-  find matches with `agentgrep`, pass their paths and line numbers to `read`
-  for small windows, and return only relevant `path:line` entries. Use
-  `Promise.allSettled` when independent reads can succeed or fail separately.
-  Call `swarm` directly for short coordination. Use `codemode` for dependent
-  swarm reads or to return only needed fields from large results. See
-  [Swarm token cost](#swarm-token-cost).
+  previous result, and large outputs that only need a summary. It also names
+  `fields`, pagination, and `read_result`. Call `swarm` directly for short
+  coordination. See [Swarm token cost](#swarm-token-cost).
 - The tool description leads with the same shapes before the mechanics, and
   says which tool wins for each (`batch` for 1-10 independent calls, `bash`
   for shell work). Both it and `CODEMODE_PROMPT` say that MCP tools are
