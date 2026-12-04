@@ -204,7 +204,27 @@ pub struct ServerRuntimeMemoryBackground {
 pub struct ServerRuntimeMemoryEmbeddings {
     pub model_available: bool,
     #[serde(flatten)]
-    pub stats: crate::embedding::EmbedderStats,
+    pub stats: EmbedderStats,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct EmbedderStats {
+    pub loaded: bool,
+    pub model_artifact_bytes: u64,
+    pub tokenizer_artifact_bytes: u64,
+    pub total_artifact_bytes: u64,
+    pub load_count: u64,
+    pub unload_count: u64,
+    pub embed_calls: u64,
+    pub embed_failures: u64,
+    pub total_embed_ms: u64,
+    pub avg_embed_ms: Option<f64>,
+    pub idle_secs: Option<u64>,
+    pub loaded_secs: Option<u64>,
+    pub cache_hits: u64,
+    pub cache_size: usize,
+    pub cache_bytes_estimate: u64,
+    pub embedding_dim: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]

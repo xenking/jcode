@@ -4,8 +4,8 @@
 //! operations return errors or no-ops.
 
 use crate::logging;
+pub use crate::runtime_memory_log::EmbedderStats;
 use anyhow::Result;
-use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::time::Duration;
@@ -84,26 +84,6 @@ where
         .collect()
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct EmbedderStats {
-    pub loaded: bool,
-    pub model_artifact_bytes: u64,
-    pub tokenizer_artifact_bytes: u64,
-    pub total_artifact_bytes: u64,
-    pub load_count: u64,
-    pub unload_count: u64,
-    pub embed_calls: u64,
-    pub embed_failures: u64,
-    pub total_embed_ms: u64,
-    pub avg_embed_ms: Option<f64>,
-    pub idle_secs: Option<u64>,
-    pub loaded_secs: Option<u64>,
-    pub cache_hits: u64,
-    pub cache_size: usize,
-    pub cache_bytes_estimate: u64,
-    pub embedding_dim: usize,
-}
-
 pub struct Embedder;
 
 impl Embedder {
@@ -142,22 +122,8 @@ pub fn unload_now() -> bool {
 pub fn stats() -> EmbedderStats {
     logging::debug("returning embedding stub stats");
     EmbedderStats {
-        loaded: false,
-        model_artifact_bytes: 0,
-        tokenizer_artifact_bytes: 0,
-        total_artifact_bytes: 0,
-        load_count: 0,
-        unload_count: 0,
-        embed_calls: 0,
-        embed_failures: 0,
-        total_embed_ms: 0,
-        avg_embed_ms: None,
-        idle_secs: None,
-        loaded_secs: None,
-        cache_hits: 0,
-        cache_size: 0,
-        cache_bytes_estimate: 0,
         embedding_dim: embedding_dim(),
+        ..EmbedderStats::default()
     }
 }
 
