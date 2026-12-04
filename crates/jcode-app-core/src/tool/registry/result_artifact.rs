@@ -5,7 +5,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 pub(super) const INLINE_BYTES: usize = 16 * 1024;
@@ -172,23 +172,108 @@ enum Selection {
     },
 }
 
-fn page_rows(rows: impl IntoIterator<Item = Value>, limit: Option<usize>, offset: usize) -> Value {
+enum Row {
+    Value(Value),
+    Oversized,
+}
+
+fn page_rows(
+    rows: impl IntoIterator<Item = Result<Row>>,
+    limit: Option<usize>,
+    offset: usize,
+) -> Result<Value> {
     let mut page = Vec::new();
     let mut bytes = 0;
     let mut next = None;
+    let limit = limit.unwrap_or(32).clamp(1, MAX_ROWS);
     for (i, row) in rows.into_iter().enumerate() {
-        let size = row.to_string().len() + 1;
-        if i >= limit.unwrap_or(32).clamp(1, MAX_ROWS) || bytes + size > PAGE_BYTES {
+        let row = row?;
+        let size = match &row {
+            Row::Value(row) => row.to_string().len() + 1,
+            Row::Oversized => PAGE_BYTES + 1,
+        };
+        if i >= limit || bytes + size > PAGE_BYTES {
             if i == 0 {
-                return json!({"items": [], "oversized_at": offset, "next_offset": offset.saturating_add(1), "hint": "Narrow the JSON pointer or read bytes for this item."});
+                return Ok(
+                    json!({"items": [], "oversized_at": offset, "next_offset": offset.saturating_add(1), "hint": "Read bytes for this item, or narrow the selection if it is JSON."}),
+                );
             }
             next = Some(offset.saturating_add(i));
             break;
         }
         bytes += size;
-        page.push(row);
+        if let Row::Value(row) = row {
+            page.push(row);
+        }
     }
-    json!({"items": page, "next_offset": next})
+    Ok(json!({"items": page, "next_offset": next}))
+}
+
+fn line_page(mut reader: impl BufRead, offset: usize, limit: Option<usize>) -> Result<Value> {
+    for _ in 0..offset {
+        if reader.skip_until(b'\n')? == 0 {
+            break;
+        }
+    }
+    page_rows(
+        std::iter::from_fn(|| read_bounded_line(&mut reader).transpose()),
+        limit,
+        offset,
+    )
+}
+
+fn read_bounded_line(reader: &mut impl BufRead) -> Result<Option<Row>> {
+    let mut line = Vec::new();
+    let mut over_limit = false;
+    loop {
+        let chunk = reader.fill_buf()?;
+        if chunk.is_empty() {
+            break;
+        }
+        let newline = chunk.iter().position(|byte| *byte == b'\n');
+        let size = newline.map_or(chunk.len(), |index| index + 1);
+        if !over_limit && line.len() + size <= PAGE_BYTES {
+            line.extend_from_slice(&chunk[..size]);
+        } else {
+            over_limit = true;
+        }
+        reader.consume(size);
+        if newline.is_some() {
+            break;
+        }
+    }
+    if over_limit {
+        Ok(Some(Row::Oversized))
+    } else if line.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(Row::Value(Value::String(String::from_utf8(line)?))))
+    }
+}
+
+fn search_page(
+    reader: impl BufRead,
+    query: &str,
+    offset: usize,
+    limit: Option<usize>,
+) -> Result<Value> {
+    ensure!(!query.is_empty(), "search query must not be empty");
+    let mut skipped = 0;
+    let rows = reader.lines().enumerate().filter_map(|(i, line)| {
+        let line = match line {
+            Ok(line) => line,
+            Err(error) => return Some(Err(error.into())),
+        };
+        let start = line.find(query)?;
+        if skipped < offset {
+            skipped += 1;
+            return None;
+        }
+        Some(Ok(Row::Value(json!({
+            "line": i, "byte_in_line": start, "preview": prefix(&line[start..], 256),
+        }))))
+    });
+    page_rows(rows, limit, offset)
 }
 
 fn project(value: &Value, fields: Option<&[String]>) -> Value {
@@ -223,53 +308,43 @@ fn read(session: &str, request: Request) -> Result<Value> {
             json!({"encoding":"base64", "offset":offset, "bytes":bytes.len(), "data":STANDARD.encode(bytes), "next_offset": (end < size).then_some(end)}),
         );
     }
-    let mut text = String::new();
-    file.read_to_string(&mut text)?;
     match request.select {
         Selection::Bytes { .. } => unreachable!(),
         Selection::Lines { offset, limit } => {
-            let offset = offset.unwrap_or_default();
-            Ok(page_rows(
-                text.split_inclusive('\n')
-                    .skip(offset)
-                    .map(|line| json!(line)),
-                limit,
-                offset,
-            ))
+            line_page(BufReader::new(file), offset.unwrap_or_default(), limit)
         }
         Selection::Search {
             query,
             offset,
             limit,
-        } => {
-            let offset = offset.unwrap_or_default();
-            ensure!(!query.is_empty(), "search query must not be empty");
-            let rows = text.lines().enumerate().filter_map(|(i, line)| {
-                let start = line.find(&query)?;
-                Some(json!({"line":i,"byte_in_line":start,"preview":prefix(&line[start..], 256)}))
-            }).skip(offset);
-            Ok(page_rows(rows, limit, offset))
-        }
+        } => search_page(
+            BufReader::new(file),
+            &query,
+            offset.unwrap_or_default(),
+            limit,
+        ),
         Selection::Json {
             pointer,
             offset,
             limit,
             fields,
         } => {
+            let mut text = String::new();
+            file.read_to_string(&mut text)?;
             let json: Value = serde_json::from_str(&text).context("stored result is not JSON")?;
             let offset = offset.unwrap_or_default();
             let selected = json
                 .pointer(pointer.as_deref().unwrap_or_default())
                 .context("JSON pointer not found")?;
             if let Some(array) = selected.as_array() {
-                Ok(page_rows(
+                page_rows(
                     array
                         .iter()
                         .skip(offset)
-                        .map(|item| project(item, fields.as_deref())),
+                        .map(|item| Ok(Row::Value(project(item, fields.as_deref())))),
                     limit,
                     offset,
-                ))
+                )
             } else {
                 let result = project(selected, fields.as_deref());
                 if result.to_string().len() > PAGE_BYTES {
@@ -312,5 +387,58 @@ impl Tool for ReadResultTool {
         let request = serde_json::from_value(input)?;
         let result = tokio::task::spawn_blocking(move || read(&ctx.session_id, request)).await??;
         Ok(ToolOutput::new(result.to_string()).with_structured(result))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct PrefixOnly(&'static [u8]);
+
+    impl Read for PrefixOnly {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.is_empty() {
+                return Err(std::io::Error::other("unexpected read past page boundary"));
+            }
+            self.0.read(out)
+        }
+    }
+
+    #[test]
+    fn text_pages_stop_after_the_required_lookahead() {
+        let line = line_page(BufReader::new(PrefixOnly(b"first\nsecond\n")), 0, Some(1)).unwrap();
+        assert_eq!(line, json!({"items":["first\n"], "next_offset":1}));
+
+        let search = search_page(
+            BufReader::new(PrefixOnly(b"needle a\nneedle b\n")),
+            "needle",
+            0,
+            Some(1),
+        )
+        .unwrap();
+        assert_eq!(search["items"][0]["preview"], "needle a");
+        assert_eq!(search["next_offset"], 1);
+    }
+
+    #[test]
+    fn oversized_line_keeps_a_continuation_and_search_uses_match_offsets() {
+        let blob = format!("first\n{}needle a\r\n\nёжneedle b", "🚀".repeat(PAGE_BYTES));
+        let first = line_page(blob.as_bytes(), 0, None).unwrap();
+        assert_eq!(first, json!({"items":["first\n"], "next_offset":1}));
+        let oversized = line_page(blob.as_bytes(), 1, None).unwrap();
+        assert_eq!(oversized["oversized_at"], 1);
+        assert_eq!(oversized["next_offset"], 2);
+        let rest = line_page(blob.as_bytes(), 2, None).unwrap();
+        assert_eq!(
+            rest,
+            json!({"items":["\n", "ёжneedle b"], "next_offset":null})
+        );
+
+        let search = search_page(blob.as_bytes(), "needle", 1, Some(1)).unwrap();
+        assert_eq!(
+            search,
+            json!({"items":[{"line":3,"byte_in_line":4,"preview":"needle b"}], "next_offset":null})
+        );
     }
 }
