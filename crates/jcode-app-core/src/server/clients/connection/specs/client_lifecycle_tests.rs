@@ -205,10 +205,10 @@ impl Provider for FanoutStreamProvider {
         _resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
         const EVENTS: [fn() -> StreamEvent; 5] = [
-            || StreamEvent::TextDelta("**Liste des ong".into()),
-            || StreamEvent::TextDelta("lets** dans la fenêtre.".into()),
+            || StreamEvent::TextDelta("**Élé".into()),
+            || StreamEvent::TextDelta("ments** prêts.".into()),
             || StreamEvent::TextDone,
-            || StreamEvent::TextDelta("Le sélecteur est prêt.".into()),
+            || StreamEvent::TextDelta("Mode réglé.".into()),
             || StreamEvent::MessageEnd {
                 stop_reason: Some("end_turn".into()),
             },
