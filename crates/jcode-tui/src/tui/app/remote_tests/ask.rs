@@ -14,7 +14,12 @@ fn approval_snapshots_queue_and_peer_close_removes_only_the_matching_request() {
         };
         handle_server_event(&mut app, event, &mut remote);
     }
-    assert_eq!(app.ask_picker.as_ref().unwrap().request_id, "approval-a");
+    assert!(
+        app.ask_picker
+            .as_ref()
+            .unwrap()
+            .answers_tool_call("approval-a")
+    );
     for id in ["approval-b", "approval-a"] {
         handle_server_event(
             &mut app,
@@ -27,7 +32,12 @@ fn approval_snapshots_queue_and_peer_close_removes_only_the_matching_request() {
             &mut remote,
         );
     }
-    assert_eq!(app.ask_picker.as_ref().unwrap().request_id, "approval-c");
+    assert!(
+        app.ask_picker
+            .as_ref()
+            .unwrap()
+            .answers_tool_call("approval-c")
+    );
 }
 
 #[test]
