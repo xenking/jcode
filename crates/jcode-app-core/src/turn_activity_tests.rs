@@ -424,7 +424,7 @@ async fn replacement_fence_releases_the_hold_early() {
 
 #[tokio::test(start_paused = true)]
 async fn rollout_wait_admits_other_turns_then_bounds_its_hold() {
-    use crate::reload_state::RolloutReload;
+    use crate::reload_state::rollout::RolloutReload;
     use tokio::time::{Instant, advance};
 
     let activity = ActivityRegistry::default();
