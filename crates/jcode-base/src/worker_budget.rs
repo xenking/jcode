@@ -230,6 +230,15 @@ fn warn(db: &mut Connection, worker: &str, now: i64) -> Result<Option<String>> {
     )))
 }
 
+pub fn is_pending(request: &BudgetRequest) -> Result<bool> {
+    let Some(db) = open(false)? else {
+        return Ok(false);
+    };
+    Ok(load(&db, &request.worker)?
+        .and_then(|budget| budget.pending)
+        .is_some_and(|pending| pending.id == request.id))
+}
+
 pub fn pending_requests() -> Result<Vec<BudgetRequest>> {
     let Some(db) = open(false)? else {
         return Ok(Vec::new());

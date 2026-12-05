@@ -149,8 +149,8 @@ impl Delivery {
                     &request.id,
                 )
                 .await?;
-        if !delivered {
-            self.offer_card(request.clone());
+        if attached || !delivered {
+            self.offer_card(request.clone(), delivered && busy);
         }
         Ok(())
     }
@@ -196,6 +196,15 @@ impl Delivery {
         decision: &BudgetDecision,
     ) -> Result<Value> {
         let request = worker_budget::decide(worker, session, id, decision)?;
+        let card_id = format!("ask-{}", request.id);
+        if interactive::kind_of(&card_id).is_some()
+            && let Err(error) =
+                interactive::withdraw_ask(session, &card_id, "Budget decision recorded".into())
+        {
+            crate::logging::debug(&format!(
+                "Budget card {card_id} closed concurrently: {error:#}"
+            ));
+        }
         let wake_id = format!("{}-decision", request.id);
         // Approval is already durable. A wake error must not tell the caller the
         // grant failed, because a retry must never apply it twice.
@@ -254,12 +263,25 @@ impl Delivery {
         .await)
     }
 
-    fn offer_card(&self, request: BudgetRequest) {
-        if interactive::kind_of(&format!("ask-{}", request.id)).is_some() {
-            return;
-        }
+    fn offer_card(&self, request: BudgetRequest, after_turn: bool) {
         let delivery = self.clone();
         tokio::spawn(async move {
+            if after_turn {
+                crate::turn_activity::global()
+                    .wait_until_idle(&request.coordinator)
+                    .await;
+            }
+            match worker_budget::is_pending(&request) {
+                Ok(true) if interactive::kind_of(&format!("ask-{}", request.id)).is_none() => {}
+                Ok(_) => return,
+                Err(error) => {
+                    crate::logging::warn(&format!(
+                        "Could not check budget request {}: {error:#}",
+                        request.id
+                    ));
+                    return;
+                }
+            }
             let response = interactive::ask(AskRequest {
                 requester: request.coordinator.clone(),
                 call: request.id.clone(),
