@@ -1,0 +1,233 @@
+use super::*;
+use crate::message::{Message, StreamEvent, ToolDefinition};
+use crate::provider::{EventStream, Provider};
+use async_trait::async_trait;
+use std::sync::Mutex as StdMutex;
+
+const POLICY: &str = "invalid_request (cyber_policy): request rejected by policy";
+const QUOTA: &str = "HTTP 429 weekly usage limit reached";
+const PRIMARY: &str = "gpt-6.2-sol";
+const SPENT: &str = "deepseek-v4.1-flash";
+const SIBLING: &str = "deepseek-v4-pro";
+const HEALTHY: &str = "claude-sonnet-5-5";
+const GO_ACCOUNT: &str = "opencode-go:worker-failover-spent";
+const BRIEF: &str = "Act on the worker failover test brief.";
+
+struct WorkerProvider {
+    model: StdMutex<String>,
+    calls: Arc<StdMutex<Vec<(String, Vec<Message>)>>>,
+    errors: &'static [(&'static str, &'static str)],
+}
+
+#[async_trait]
+impl Provider for WorkerProvider {
+    async fn complete(
+        &self,
+        messages: &[Message],
+        _: &[ToolDefinition],
+        _: &str,
+        _: Option<&str>,
+    ) -> anyhow::Result<EventStream> {
+        let model = self.model();
+        self.calls
+            .lock()
+            .unwrap()
+            .push((model.clone(), messages.to_vec()));
+        if let Some((_, error)) = self.errors.iter().find(|(name, _)| *name == model) {
+            anyhow::bail!("{error}");
+        }
+        Ok(Box::pin(futures::stream::iter([
+            Ok(StreamEvent::TextDelta("Acted on the brief".into())),
+            Ok(StreamEvent::MessageEnd { stop_reason: None }),
+        ])))
+    }
+
+    fn name(&self) -> &str {
+        match self.model().as_str() {
+            SPENT | SIBLING => "OpenCode Go",
+            PRIMARY => "OpenAI",
+            _ => "Claude",
+        }
+    }
+
+    fn model(&self) -> String {
+        self.model.lock().unwrap().clone()
+    }
+
+    fn set_model(&self, spec: &str) -> anyhow::Result<()> {
+        *self.model.lock().unwrap() = spec.split_once(':').map_or(spec, |(_, model)| model).into();
+        Ok(())
+    }
+
+    fn serving_api_key_account(&self) -> Option<String> {
+        matches!(self.model().as_str(), SPENT | SIBLING).then(|| GO_ACCOUNT.into())
+    }
+
+    async fn complete_simple(&self, _: &str, _: &str) -> anyhow::Result<String> {
+        Ok("Worker failover".into())
+    }
+
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(Self {
+            model: StdMutex::new(self.model()),
+            calls: self.calls.clone(),
+            errors: self.errors,
+        })
+    }
+}
+
+struct TestHome {
+    _dir: tempfile::TempDir,
+    previous: Option<std::ffi::OsString>,
+}
+
+impl TestHome {
+    fn new(quota_blocked: bool) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let previous = std::env::var_os("JCODE_HOME");
+        crate::env::set_var("JCODE_HOME", dir.path());
+        if quota_blocked {
+            std::fs::write(
+                dir.path().join("config.toml"),
+                format!(
+                    "[routing]\nmode = \"auto\"\n[[routing.accounts]]\nid = \"{GO_ACCOUNT}\"\n"
+                ),
+            )
+            .unwrap();
+        }
+        crate::config::Config::invalidate_cache();
+        if quota_blocked {
+            let account = jcode_routing_policy::AccountId::parse(GO_ACCOUNT).unwrap();
+            jcode_base::routing_service::global().record_failure(&account, QUOTA);
+        }
+        Self {
+            _dir: dir,
+            previous,
+        }
+    }
+}
+
+impl Drop for TestHome {
+    fn drop(&mut self) {
+        match &self.previous {
+            Some(home) => crate::env::set_var("JCODE_HOME", home),
+            None => crate::env::remove_var("JCODE_HOME"),
+        }
+        crate::config::Config::invalidate_cache();
+    }
+}
+
+struct WorkerOutcome {
+    result: anyhow::Result<()>,
+    model: String,
+    calls: Vec<(String, Vec<Message>)>,
+}
+
+impl WorkerOutcome {
+    fn requested_models(&self) -> Vec<&str> {
+        self.calls.iter().map(|(model, _)| model.as_str()).collect()
+    }
+}
+
+fn worker_turn(
+    primary: &str,
+    fallbacks: &[&str],
+    errors: &'static [(&'static str, &'static str)],
+    quota_blocked: bool,
+) -> WorkerOutcome {
+    let _guard = crate::storage::lock_test_env();
+    let _home = TestHome::new(quota_blocked);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let calls = Arc::new(StdMutex::new(Vec::new()));
+            let provider: Arc<dyn Provider> = Arc::new(WorkerProvider {
+                model: StdMutex::new(primary.into()),
+                calls: calls.clone(),
+                errors,
+            });
+            let registry = crate::tool::Registry::new(provider.clone()).await;
+            let session = crate::session::Session::create_with_id(
+                "session_worker_failover_regression".into(),
+                None,
+                None,
+            );
+            let mut agent = Agent::new_with_session(provider, registry, session, None);
+            let lease = agent.claim_server_turn().unwrap();
+            let (tx, _events) = mpsc::unbounded_channel();
+            let result = process_reserved_locked_message_with_swarm_fallbacks(
+                &mut agent,
+                &lease,
+                BRIEF,
+                Vec::new(),
+                None,
+                tx,
+                &fallbacks
+                    .iter()
+                    .map(|fallback| (*fallback).into())
+                    .collect::<Vec<_>>(),
+                &[],
+            )
+            .await;
+            let calls = calls.lock().unwrap().clone();
+            WorkerOutcome {
+                result,
+                model: agent.provider_model(),
+                calls,
+            }
+        })
+}
+
+#[test]
+fn policy_rejection_surfaces_without_trying_a_fallback() {
+    let outcome = worker_turn(
+        PRIMARY,
+        &["opencode-go:deepseek-v4-pro"],
+        &[(PRIMARY, POLICY)],
+        false,
+    );
+    assert_eq!(outcome.requested_models(), [PRIMARY]);
+    assert_eq!(outcome.model, PRIMARY);
+    assert!(format!("{:#}", outcome.result.unwrap_err()).contains(POLICY));
+}
+
+#[test]
+fn fallback_does_not_request_a_quota_blocked_provider() {
+    let outcome = worker_turn(
+        PRIMARY,
+        &["opencode-go:deepseek-v4-pro", "claude:claude-sonnet-5-5"],
+        &[(PRIMARY, "provider unavailable"), (SIBLING, QUOTA)],
+        true,
+    );
+    assert_eq!(outcome.requested_models(), [PRIMARY, HEALTHY]);
+    outcome.result.unwrap();
+}
+
+#[test]
+fn exhausted_fallbacks_restore_the_source_and_keep_the_first_error() {
+    let outcome = worker_turn(
+        PRIMARY,
+        &["opencode-go:deepseek-v4-pro"],
+        &[(PRIMARY, "provider unavailable"), (SIBLING, QUOTA)],
+        false,
+    );
+    assert_eq!(outcome.requested_models(), [PRIMARY, SIBLING]);
+    assert_eq!(outcome.model, PRIMARY);
+    let error = format!("{:#}", outcome.result.unwrap_err());
+    assert!(error.contains("provider unavailable"), "{error}");
+    assert!(!error.contains(QUOTA), "{error}");
+}
+
+#[test]
+fn spawn_skips_a_sibling_model_on_the_same_blocked_quota() {
+    let outcome = worker_turn(
+        SPENT,
+        &["opencode-go:deepseek-v4-pro", "openai:gpt-6.2-sol"],
+        &[(SPENT, QUOTA), (SIBLING, QUOTA)],
+        true,
+    );
+    assert_eq!(outcome.requested_models(), [PRIMARY]);
+    outcome.result.unwrap();
+}

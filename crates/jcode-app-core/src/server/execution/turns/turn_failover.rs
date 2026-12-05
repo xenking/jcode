@@ -10,7 +10,7 @@
 //! pool, the target must be pool-approved, and `cross_provider_failover` must
 //! be in countdown (automatic) mode.
 
-use super::routing_turn::error_wants_failover;
+use super::routing_turn::{self, error_wants_failover};
 use crate::agent::Agent;
 use crate::protocol::ServerEvent;
 use crate::provider::RouteSelection;
@@ -75,7 +75,7 @@ pub(super) fn pick_failover_target(agent: &Agent, error: &str) -> Option<Failove
     if config.cross_provider_failover != crate::config::CrossProviderFailoverMode::Countdown {
         return None;
     }
-    if !error_wants_failover(error) {
+    if is_policy_rejection(error) || !error_wants_failover(error) {
         return None;
     }
     // With routing in auto the service is the one decider of account moves.
@@ -435,9 +435,8 @@ pub(super) async fn process_reserved_locked_message_with_server_failover(
 
 /// [`process_reserved_locked_message_with_server_failover`] for swarm workers
 /// that also honor `agents.swarm_model_fallbacks`. After the account router has
-/// had its chance, any remaining failure of the turn (region/entitlement 400,
-/// auth, transport) moves the worker to the next configured fallback model and
-/// retries the same turn, instead of leaving a dead worker on the primary.
+/// had its chance, provider failures (region/entitlement, auth, transport,
+/// quota) can move the turn to the next eligible worker fallback.
 ///
 /// `allowed_models` is the worker's hard model allowlist
 /// (`agents.spawn_allowed_models`). When it is non-empty, neither the account
@@ -589,12 +588,78 @@ struct WorkerFallbackPolicy<'a> {
     allowed_models: &'a [String],
 }
 
+fn is_policy_rejection(error: &str) -> bool {
+    let error = error.to_ascii_lowercase();
+    [
+        "cyber_policy",
+        "content_policy_violation",
+        "policy_violation",
+    ]
+    .iter()
+    .any(|code| error.contains(code))
+}
+
+struct FallbackSource {
+    model: String,
+    route: Option<RouteSelection>,
+    effort: Option<String>,
+    key_account_label: Option<String>,
+}
+
+impl FallbackSource {
+    fn capture(agent: &Agent) -> Self {
+        let model = agent.provider_model();
+        let provider_label = agent.provider_name();
+        let route = agent
+            .session_route_api_method()
+            .map(|api_method| RouteSelection {
+                runtime_key: jcode_provider_core::RuntimeKey::from_api_method(
+                    &crate::provider::ModelRouteApiMethod::parse(&api_method),
+                    &provider_label,
+                ),
+                api_method,
+                model: agent.provider_handle().model(),
+                provider_label,
+                detail: String::new(),
+            });
+        let key_account_label = agent
+            .provider_handle()
+            .serving_api_key_account()
+            .and_then(|account| jcode_routing_policy::AccountId::parse(&account))
+            .and_then(|account| account.label().map(str::to_owned));
+        Self {
+            model,
+            route,
+            effort: agent.provider_reasoning_effort(),
+            key_account_label,
+        }
+    }
+
+    fn restore(&self, agent: &mut Agent) -> anyhow::Result<()> {
+        if let Some(route) = &self.route {
+            agent.set_route_selection(route)?;
+        } else {
+            agent.set_model(&self.model)?;
+        }
+        if let Some(label) = &self.key_account_label {
+            agent.provider_handle().set_api_key_account(Some(label))?;
+        }
+        if let Some(effort) = &self.effort
+            && agent.provider_reasoning_effort().as_ref() != Some(effort)
+        {
+            agent.set_reasoning_effort(effort)?;
+        }
+        agent.reset_provider_session();
+        Ok(())
+    }
+}
+
 /// While the turn keeps failing, switch to each configured fallback model in
 /// order (skipping the model already in use) and retry the same turn.
 async fn retry_turn_with_model_fallbacks(
     agent: &mut Agent,
     lease: &crate::agent::TurnLease,
-    mut result: anyhow::Result<()>,
+    result: anyhow::Result<()>,
     mut attempt_start: usize,
     reminder: Option<String>,
     event_tx: mpsc::UnboundedSender<ServerEvent>,
@@ -603,27 +668,26 @@ async fn retry_turn_with_model_fallbacks(
         allowed_models,
     }: WorkerFallbackPolicy<'_>,
 ) -> anyhow::Result<()> {
-    // A worker with no configured fallbacks failed on its own route; the
-    // provider's own error is the whole story. Read before filtering: a list
-    // emptied by exclusions still means failover was considered and refused.
-    let had_fallbacks = !fallbacks.is_empty();
+    let Err(first_error) = result else {
+        return Ok(());
+    };
+    let mut failure = crate::util::format_error_chain(&first_error);
+    if fallbacks.is_empty()
+        || is_policy_rejection(&failure)
+        || jcode_base::egress::RequiredProxyUnavailable::from_error(&first_error).is_some()
+        || attempt_produced_reply(agent, attempt_start)
+    {
+        return Err(first_error);
+    }
     // Defence in depth: the spawn path already filters the configured
     // fallbacks, but a config change mid-turn must not leak a model outside the
     // worker allowlist.
     let fallbacks =
         super::spawn_model_selection::worker_allowed_fallbacks(allowed_models, fallbacks);
     let mut tried: Vec<FallbackTarget> = vec![current_target(agent)];
+    let source = FallbackSource::capture(agent);
+    let mut tried_switch = false;
     for fallback in &fallbacks {
-        let Err(error) = &result else {
-            break;
-        };
-        if jcode_base::egress::RequiredProxyUnavailable::from_error(error).is_some() {
-            return result;
-        }
-        // Never re-ask after the model already produced a partial reply.
-        if attempt_produced_reply(agent, attempt_start) {
-            break;
-        }
         let candidate = FallbackTarget::parse(fallback);
         if crate::config::Config::load()
             .provider
@@ -637,18 +701,9 @@ async fn retry_turn_with_model_fallbacks(
         if candidate.model.is_empty() || tried.iter().any(|target| target.covers(&candidate)) {
             continue;
         }
-        crate::logging::warn(&format!(
-            "Swarm worker turn failed on {}: {}; falling back to {fallback}",
-            agent.provider_model(),
-            crate::util::format_error_chain(error)
-        ));
-        let limit_event = usage_limit_event(
-            agent,
-            &crate::util::format_error_chain(error),
-            "failed_over",
-            Some(fallback),
-        );
-        agent.set_failover_cause(&crate::util::format_error_chain(error));
+        let limit_event = usage_limit_event(agent, &failure, "failed_over", Some(fallback));
+        agent.set_failover_cause(&failure);
+        tried_switch = true;
         if let Err(switch_error) = agent.set_model(fallback) {
             crate::logging::warn(&format!(
                 "Swarm fallback model {fallback} unavailable: {switch_error}"
@@ -656,6 +711,15 @@ async fn retry_turn_with_model_fallbacks(
             // No request was made on this route, so it stays untried: a later
             // candidate that reaches it again must still get its chance.
             continue;
+        }
+        agent.reset_provider_session();
+        match routing_turn::before_turn(agent, &event_tx, 0).await {
+            Ok(routing_turn::RoutingAdmission::Ready) => {}
+            Ok(routing_turn::RoutingAdmission::Cancelled) => return Ok(()),
+            Err(error) => {
+                crate::logging::warn(&format!("Swarm fallback {fallback} skipped: {error:#}"));
+                continue;
+            }
         }
         if let Err(error) = agent.enforce_worker_request() {
             crate::logging::warn(&format!("Swarm fallback {fallback} refused: {error:#}"));
@@ -665,24 +729,40 @@ async fn retry_turn_with_model_fallbacks(
             let _ = event_tx.send(event);
         }
         tried.push(candidate);
-        agent.reset_provider_session();
         let _ = event_tx.send(ServerEvent::ConnectionPhase {
             phase: format!("retrying on fallback {fallback}"),
         });
         attempt_start = agent.message_count();
-        result = agent
+        let result = agent
             .continue_turn_after_failover(lease, reminder.clone(), event_tx.clone())
             .await;
-    }
-    result.map_err(|error| {
-        if had_fallbacks {
-            error.context(
-                "Automatic failover exhausted or excluded by provider.failover_excluded_models",
-            )
-        } else {
-            error
+        let Err(error) = result else {
+            routing_turn::after_turn(agent);
+            return Ok(());
+        };
+        failure = crate::util::format_error_chain(&error);
+        crate::logging::warn(&format!("Swarm fallback {fallback} failed: {failure}"));
+        if attempt_produced_reply(agent, attempt_start) {
+            return Err(error);
         }
-    })
+        if is_policy_rejection(&failure)
+            || jcode_base::egress::RequiredProxyUnavailable::from_error(&error).is_some()
+        {
+            if let Err(restore_error) = source.restore(agent) {
+                crate::logging::warn(&format!(
+                    "Could not restore swarm failover source: {restore_error:#}"
+                ));
+            }
+            return Err(error);
+        }
+    }
+    if tried_switch && let Err(error) = source.restore(agent) {
+        crate::logging::warn(&format!(
+            "Could not restore swarm failover source: {error:#}"
+        ));
+    }
+    Err(first_error
+        .context("Automatic failover exhausted or excluded by provider.failover_excluded_models"))
 }
 
 /// A server wake has no local user echo. Persist it as a context entry and
@@ -940,6 +1020,9 @@ pub(super) async fn retry_turn_with_server_failover(
             break;
         }
         let message = crate::util::format_error_chain(error);
+        if is_policy_rejection(&message) {
+            break;
+        }
         // Only retry a turn whose failed attempt produced no assistant output.
         // Never re-ask after the model already produced a partial reply.
         if attempt_produced_reply(agent, attempt_start) {
@@ -1013,3 +1096,7 @@ mod tests;
 #[cfg(test)]
 #[path = "turn_routing_failover_tests.rs"]
 mod routing_tests;
+
+#[cfg(test)]
+#[path = "worker_failover_tests.rs"]
+mod worker_tests;
