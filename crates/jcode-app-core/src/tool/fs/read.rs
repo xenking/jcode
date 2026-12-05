@@ -320,7 +320,7 @@ impl Tool for ReadTool {
                 "intent": super::intent_schema_property(),
                 "file_path": {
                     "type": "string",
-                    "description": "File, session-image://<image_id> from any session, or session-image://N from this session."
+                    "description": "Path to a file, session-image://<image_id> from any session, or session-image://N from this session."
                 },
                 "start_line": {
                     "type": "integer",

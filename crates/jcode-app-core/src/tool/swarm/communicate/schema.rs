@@ -14,7 +14,7 @@ pub(super) fn parameters() -> Value {
             },
             "message": {
                 "type": "string",
-                "description": "Message body. Place [#img_…] where each image goes. Defaults to DM parent/coordinator."
+                "description": "Message (images: [#img_…]). Defaults to DM parent/coordinator."
             },
             "tldr": {
                 "type": "string",
@@ -52,7 +52,7 @@ pub(super) fn parameters() -> Value {
             },
             "prompt": {
                 "type": "string",
-                "description": "Extra spawn context, not lane tasks. Place [#img_…] where each image goes."
+                "description": "Extra spawn context (images: [#img_…]), not lane tasks."
             },
             "limit": {
                 "type": "integer",
