@@ -31,6 +31,8 @@ import {
   type ApiRequest,
   type AskResponse,
   type Attachment,
+  type FileReferencePreview,
+  type FileReferenceResolution,
   type HistoryMessage,
   type RewindAnchor,
   type ImageAttachment,
@@ -1156,6 +1158,30 @@ export class JcodeClient extends EventEmitter {
       "file_content",
     );
     return { path: frame.path, content: frame.content, size: frame.size, truncated: frame.truncated };
+  }
+
+  /** Resolve file mentions on the attached session's host. */
+  async resolveFileReferences(sessionId: string, references: string[]): Promise<FileReferenceResolution[]> {
+    const frame = await this.expectReply(
+      { req: "resolve_file_references", session_id: sessionId, references },
+      "file_references",
+    );
+    if (frame.session_id !== sessionId || frame.resolutions.length !== references.length) {
+      throw new HarnessError("unexpected_reply", "file references do not match the request");
+    }
+    return frame.resolutions;
+  }
+
+  /** Preview a resolved file on the attached session's host. */
+  async openFileReference(sessionId: string, path: string): Promise<FileReferencePreview> {
+    const frame = await this.expectReply(
+      { req: "open_file_reference", session_id: sessionId, path },
+      "file_reference_opened",
+    );
+    if (frame.session_id !== sessionId) {
+      throw new HarnessError("unexpected_reply", "file preview belongs to a different session");
+    }
+    return frame.preview;
   }
 
   async findFiles(sessionId: string, query: string, limit?: number): Promise<string[]> {

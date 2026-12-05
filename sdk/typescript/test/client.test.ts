@@ -619,6 +619,20 @@ test("GA methods send stable request shapes and map typed replies", async () => 
             truncated: true,
           });
           break;
+        case "resolve_file_references":
+          reply({
+            ev: "file_references",
+            session_id: "s1",
+            resolutions: [{ status: "found", path: "src/a.ts", kind: "text", line: 2 }],
+          });
+          break;
+        case "open_file_reference":
+          reply({
+            ev: "file_reference_opened",
+            session_id: "s1",
+            preview: { kind: "text", content: "hello" },
+          });
+          break;
         case "find_files":
           reply({ ev: "files", session_id: "s1", paths: ["src/a.ts"] });
           break;
@@ -666,6 +680,19 @@ test("GA methods send stable request shapes and map typed replies", async () => 
       size: 8,
       truncated: true,
     });
+    assert.deepEqual(await client.resolveFileReferences("s1", ["src/a.ts:2"]), [
+      { status: "found", path: "src/a.ts", kind: "text", line: 2 },
+    ]);
+    assert.deepEqual(await client.openFileReference("s1", "src/a.ts"), {
+      kind: "text",
+      content: "hello",
+    });
+    await assert.rejects(client.resolveFileReferences("s1", ["src/a.ts", "src/b.ts"]), {
+      code: "unexpected_reply",
+    });
+    await assert.rejects(client.openFileReference("s2", "src/a.ts"), {
+      code: "unexpected_reply",
+    });
     assert.deepEqual(await client.findFiles("s1", "a.ts", 4), ["src/a.ts"]);
     assert.deepEqual(await client.searchText("s1", "hello", { path: "src", limit: 2 }), [
       { path: "src/a.ts", line: 2, column: 3, preview: "  hello" },
@@ -690,6 +717,8 @@ test("GA methods send stable request shapes and map typed replies", async () => 
       { provider: "gemini-api", api_key: "secret" },
     );
     assert.equal(byKind("read_file").max_bytes, 5);
+    assert.deepEqual(byKind("resolve_file_references").references, ["src/a.ts:2"]);
+    assert.equal(byKind("open_file_reference").path, "src/a.ts");
     assert.deepEqual(
       { path: byKind("search_text").path, limit: byKind("search_text").limit },
       { path: "src", limit: 2 },

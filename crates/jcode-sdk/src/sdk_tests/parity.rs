@@ -94,6 +94,8 @@ const CAPABILITIES: &[Capability] = &[
     cap("notify_auth_changed", "notifyAuthChanged"),
     cap("invalidate_usage", "invalidateUsage"),
     cap("read_file", "readFile"),
+    cap("resolve_file_references", "resolveFileReferences"),
+    cap("open_file_reference", "openFileReference"),
     cap("find_files", "findFiles"),
     cap("list_project_directories", "listProjectDirectories"),
     cap("search_text", "searchText"),
@@ -273,6 +275,7 @@ const TS_ONLY: &[(&str, &str)] = &[("close", "Rust closes through Drop")];
 /// `every_impl_file_is_scanned` enforces that registration.
 const RUST_SOURCE_FILES: &[&str] = &[
     "client.rs",
+    "client/file_previews.rs",
     "client/queued_prompts.rs",
     "client/routing.rs",
     "client/side_questions.rs",
