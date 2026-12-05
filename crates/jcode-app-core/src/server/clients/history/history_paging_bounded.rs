@@ -77,6 +77,8 @@ pub(super) fn records(session: &crate::session::Session) -> Result<Vec<String>, 
             duration_ms: Option<u64>,
             #[serde(flatten, skip_serializing_if = "Option::is_none")]
             codemode: Option<Box<jcode_session_types::CodemodeSummary>>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            ask: Option<Box<jcode_session_types::AskRecord>>,
         }
         let tool = (message.role == "tool")
             .then_some(message.tool_data)
@@ -87,6 +89,7 @@ pub(super) fn records(session: &crate::session::Session) -> Result<Vec<String>, 
                 input: tool.input,
                 duration_ms: message.tool_duration_ms,
                 codemode: message.codemode,
+                ask: message.ask,
             });
         records.push(serde_json::json!({
             "message": { "role": message.role, "content": message.content,

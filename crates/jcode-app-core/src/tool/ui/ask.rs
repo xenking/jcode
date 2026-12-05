@@ -111,7 +111,7 @@ impl Tool for AskTool {
          \"(Recommended)\". The user may skip questions; do not treat a skip as a selection. \
          A swarm worker's question is shown to the user attached to its spawner or the swarm root; \
          it waits, however long that takes, and is never answered for the user. Use action=open to \
-         show the card and continue work; retain its request_id and use wait to read the answer. \
+         show the card and continue work. A reply wakes you or arrives at the next turn boundary, and wait can still retrieve it using the request_id. \
          Use update to replace questions or the native body, withdraw with a user-visible reason, \
          or list to find your pending cards. Form controls return a JSON object keyed by bind ID; omit questions when using form controls. \
          Approval identity, arguments and choices cannot be edited. After adding optional approval context fields, use wait to read the submitted values."

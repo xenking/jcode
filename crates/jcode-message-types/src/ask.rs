@@ -312,6 +312,8 @@ impl AskAnswer {
 pub struct AskRecord {
     pub questions: Vec<AskQuestion>,
     pub response: AskResponse,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdrawal_reason: Option<String>,
 }
 
 impl AskRecord {
@@ -328,11 +330,24 @@ impl AskRecord {
         Self {
             questions,
             response,
+            withdrawal_reason: None,
+        }
+    }
+
+    pub fn withdrawn(questions: Vec<AskQuestion>, reason: String) -> Self {
+        Self {
+            questions,
+            response: AskResponse::declined(),
+            withdrawal_reason: Some(reason),
         }
     }
 
     pub fn declined(&self) -> bool {
-        self.response.is_declined()
+        self.withdrawal_reason.is_none() && self.response.is_declined()
+    }
+
+    pub fn answered(&self) -> bool {
+        self.withdrawal_reason.is_none() && !self.response.is_declined()
     }
 
     /// The one field-keyed answer model. Both the original question UI and
@@ -366,6 +381,9 @@ impl AskRecord {
 
     /// The tool result text the model reads.
     pub fn model_text(&self) -> String {
+        if let Some(reason) = &self.withdrawal_reason {
+            return format!("Ask withdrawn: {reason}");
+        }
         if self.declined() {
             return ASK_DECLINED_MESSAGE.to_string();
         }
@@ -394,6 +412,9 @@ impl AskRecord {
     /// A compact human turn for search and history. `None` when no question
     /// has an answer line to show.
     pub fn human_turn(&self) -> Option<String> {
+        if self.withdrawal_reason.is_some() {
+            return None;
+        }
         if self.response.fields.is_some() && self.response.answers.is_none() {
             return Some(self.model_text());
         }
@@ -432,10 +453,7 @@ impl AskRecord {
     pub fn from_legacy(content: &str) -> Option<Self> {
         let content = content.trim();
         if content == ASK_DECLINED_MESSAGE {
-            return Some(Self {
-                questions: Vec::new(),
-                response: AskResponse::declined(),
-            });
+            return Some(Self::new(Vec::new(), AskResponse::declined()));
         }
         let body = content
             .strip_prefix("User answers:\n")
@@ -448,13 +466,13 @@ impl AskRecord {
                     Ok(fields) => fields,
                     Err(_) => return None,
                 };
-                return Some(Self {
-                    questions: Vec::new(),
-                    response: AskResponse {
+                return Some(Self::new(
+                    Vec::new(),
+                    AskResponse {
                         fields: Some(fields),
                         ..AskResponse::default()
                     },
-                });
+                ));
             }
         } else {
             body
@@ -490,14 +508,14 @@ impl AskRecord {
             return None;
         }
         let answers = answers.iter().map(|text| legacy_answer(text)).collect();
-        Some(Self {
+        Some(Self::new(
             questions,
-            response: AskResponse {
+            AskResponse {
                 revision: None,
                 answers: Some(answers),
                 fields: None,
             },
-        })
+        ))
     }
 }
 

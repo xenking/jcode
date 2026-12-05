@@ -698,8 +698,13 @@ pub enum ApiEvent {
         body: Option<Box<jcode_applet_types::View>>,
     },
 
-    /// An `AskRequest` this connection was shown no longer takes an answer:
-    /// it was answered on another client or the call that asked stopped.
+    /// The settled display record of a previously opened decision.
+    AskSettled {
+        session_id: String,
+        tool_call_id: String,
+        record: Box<jcode_session_types::AskRecord>,
+    },
+    /// An `AskRequest` this connection was shown no longer takes an answer.
     AskClosed {
         session_id: String,
         request_id: String,

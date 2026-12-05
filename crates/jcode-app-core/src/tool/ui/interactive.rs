@@ -139,6 +139,7 @@ struct Pending {
     presented_to: Option<String>,
     /// The registered clients the card was sent to, told when it closes.
     shown_on: Vec<u64>,
+    deferred: bool,
     answer: oneshot::Sender<Result<AnsweredAsk, AskFailure>>,
     context_reply: Option<oneshot::Sender<Result<AnsweredAsk, AskFailure>>>,
     mcp_scope: Option<super::mcp_approval::Scope>,
@@ -334,6 +335,13 @@ fn client_by_id(state: &State, id: u64) -> Option<&Client> {
 /// Tell every client the card was shown on, except the one that answered it,
 /// that it no longer takes an answer.
 fn announce_closed(state: &State, pending: &Pending, closure: &AskClosure, except: Option<u64>) {
+    if pending.deferred
+        && let AskClosure::Withdrawn { reason } = closure
+    {
+        let record =
+            crate::protocol::AskRecord::withdrawn(pending.questions.clone(), reason.clone());
+        settle_open_ask(state, pending, &record);
+    }
     for id in pending.shown_on.iter().filter(|id| Some(**id) != except) {
         let Some(client) = client_by_id(state, *id) else {
             continue;
@@ -476,7 +484,9 @@ fn resolve(request_id: &str, generation: u64, raw: String, answerer: Answerer) {
             };
             Ok(response)
         }
-        Err(error) if pending.revision == 0 && !pending.questions.is_empty() => {
+        Err(error)
+            if !pending.deferred && pending.revision == 0 && !pending.questions.is_empty() =>
+        {
             Err(AskFailure::Invalid(error.to_string()))
         }
         Err(_) => return,
@@ -555,9 +565,40 @@ fn close_answer(
     closure: &AskClosure,
     except: Option<u64>,
 ) {
+    if pending.deferred
+        && let Ok(response) = &response
+    {
+        let record = crate::protocol::AskRecord::new(pending.questions.clone(), response.clone());
+        settle_open_ask(state, &pending, &record);
+        // A current wait already delivers the answer as its tool result.
+        if state.deferred.contains_key(&pending.request_id) {
+            crate::bus::Bus::global().publish(crate::bus::BusEvent::AskAnswered(
+                crate::bus::AskAnswered {
+                    session_id: pending.requester.clone(),
+                    request_id: pending.request_id.clone(),
+                    notification: record.model_text(),
+                },
+            ));
+        }
+    }
     announce_closed(state, &pending, closure, except);
     pending.closed.cancel();
     pending.complete(response);
+}
+
+fn settle_open_ask(state: &State, pending: &Pending, record: &crate::protocol::AskRecord) {
+    if let Err(error) = crate::session::store_open_ask(&pending.requester, &pending.call, record) {
+        crate::logging::warn(&format!("Could not store open decision: {error:#}"));
+    }
+    let event = ServerEvent::AskSettled {
+        tool_call_id: pending.call.clone(),
+        record: Box::new(record.clone()),
+    };
+    for client in state.clients.get(&pending.requester).into_iter().flatten() {
+        if let Some(events) = &client.events {
+            let _ = events.send(event.clone());
+        }
+    }
 }
 
 fn covered_reply(revision: u64, note: Option<&str>) -> AskResponse {
