@@ -883,6 +883,7 @@ impl Agent {
                 snapcompact_message_index: None,
             }
         };
+        Self::shape_pinned_modes(session, &mut projection.messages);
         projection.messages = Self::bounded_outbound_images(projection.messages);
         projection
     }

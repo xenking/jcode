@@ -1372,24 +1372,34 @@ impl Agent {
                 if replay.warn_missing_native_summary {
                     self.warn_missing_native_compaction_summary(event_tx);
                 }
+                let message_count_before_mode_restore = self.session.message_count();
                 if let Some(event) = event.as_ref() {
                     self.note_compaction_applied();
                     self.record_compaction_divider(event);
                     self.persist_session_best_effort("compaction completion");
-                    if self.session.pinned_skill().is_some() {
-                        let replay = manager.messages_for_api_session(
-                            &mut self.session,
-                            supports_archive,
-                            accepts_native,
-                        );
-                        messages = replay.messages;
-                        if replay.appended_plan_update.is_some() {
-                            self.compaction_persist_pending = true;
-                            self.persist_compaction_checkpoint(&manager)?;
-                        }
+                }
+                if self.session.pinned_skill().is_some()
+                    && self
+                        .session
+                        .latest_mode_notice(manager.compacted_count())
+                        .is_none()
+                {
+                    self.announce_active_skill();
+                }
+                if self.session.message_count() != message_count_before_mode_restore {
+                    let replay = manager.messages_for_api_session(
+                        &mut self.session,
+                        supports_archive,
+                        accepts_native,
+                    );
+                    messages = replay.messages;
+                    if replay.appended_plan_update.is_some() {
+                        self.compaction_persist_pending = true;
+                        self.persist_compaction_checkpoint(&manager)?;
                     }
                 }
                 Self::log_provider_message_count("compaction", &messages);
+                Self::shape_pinned_modes(&self.session, &mut messages);
                 let mut messages = Self::bounded_outbound_images(messages);
                 if let Some(budget) = switched_route_budget {
                     Self::fit_cold_route_request(
@@ -1405,67 +1415,10 @@ impl Agent {
         }
 
         let all_messages = self.session.provider_messages();
-        let messages = Self::bounded_outbound_images(all_messages.to_vec());
+        let mut messages = Self::bounded_outbound_images(all_messages.to_vec());
+        Self::shape_pinned_modes(&self.session, &mut messages);
         Self::log_provider_message_count("session", &messages);
         Ok((messages, None))
-    }
-
-    fn log_provider_message_count(source: &str, messages: &[Message]) {
-        logging::debug_lazy(|| {
-            let users = messages.iter().filter(|msg| msg.role == Role::User).count();
-            format!(
-                "messages_for_provider ({source}): returning {} messages (user={users}, other={})",
-                messages.len(),
-                messages.len() - users,
-            )
-        });
-    }
-
-    /// Bound the inline screenshot payload of one outbound request.
-    ///
-    /// Screenshot decay used to run from `Session::append_stored_message`, so
-    /// appending one more screenshot rewrote messages that earlier requests had
-    /// already sent. Any rewrite invalidates the provider prompt cache from the
-    /// first rewritten message to the end of the prompt: on 2026-11-15 a
-    /// computer-use turn rebuilt a ~360K-token prefix mid-turn that way, and the
-    /// user's `/btw` side question was in flight at the same moment, so the fork
-    /// took the blame.
-    ///
-    /// The stored transcript is now read-only while a turn runs. Only the request
-    /// copy is trimmed, and only once its payload genuinely approaches the
-    /// provider's body limit, so an ordinary screenshot stream never changes a
-    /// message that has already been sent.
-    fn bounded_outbound_images(mut messages: Vec<Message>) -> Vec<Message> {
-        let total: usize = messages
-            .iter()
-            .flat_map(|message| message.content.iter())
-            .filter_map(|block| match block {
-                ContentBlock::Image { data, .. } => Some(data.len()),
-                _ => None,
-            })
-            .sum();
-        let budget = crate::compaction::TOOL_IMAGE_DECAY_KEEP_CHARS;
-        if total <= budget {
-            return messages;
-        }
-        let mut contents: Vec<&mut jcode_message_types::SharedContent> = messages
-            .iter_mut()
-            .map(|message| &mut message.content)
-            .collect();
-        // Trim in steps: a cut that follows every new screenshot rewrites an
-        // already-sent message on each request and rebuilds the prompt cache.
-        let stripped = crate::compaction::strip_oldest_images_in_steps(
-            &mut contents,
-            budget,
-            crate::compaction::OUTBOUND_IMAGE_TRIM_STEP_CHARS,
-        );
-        drop(contents);
-        if stripped > 0 {
-            logging::warn(&format!(
-                "Outbound image payload {total} chars exceeds the {budget} char budget; stripped {stripped} older screenshot(s) from this request only"
-            ));
-        }
-        messages
     }
 
     fn record_client_cache_request(&mut self, messages: &[Message]) {
