@@ -409,11 +409,9 @@ async fn test_resume_session_with_local_history_uses_metadata_only_history() -> 
     Ok(())
 }
 
-/// End-to-end: resume_all_sessions continues a live session whose last
-/// visible turn is an unanswered (interrupted) user message, and reports a
-/// summary describing the resumed session.
 #[tokio::test]
-async fn test_resume_all_sessions_continues_interrupted_live_session() -> Result<()> {
+async fn test_resume_all_sessions_skips_attached_closed_session_without_reload_intent() -> Result<()>
+{
     let _env = setup_test_env()?;
     let runtime_dir = short_runtime_dir(format!(
         "jcode-resume-all-test-{}",
@@ -424,8 +422,7 @@ async fn test_resume_all_sessions_continues_interrupted_live_session() -> Result
     ));
     std::fs::create_dir_all(&runtime_dir)?;
 
-    // A closed session with a pending user turn. Attaching it must not schedule
-    // crash recovery before the explicit resume-all request.
+    // An unanswered prompt in a closed transcript is not evidence of a reload.
     let mut session = Session::create(None, Some("Interrupted Session".to_string()));
     session.apply_route(jcode::session::Route {
         model: Some("model-a".to_string()),
@@ -444,70 +441,59 @@ async fn test_resume_all_sessions_continues_interrupted_live_session() -> Result
     let socket_path = runtime_dir.join("jcode.sock");
     let debug_socket_path = runtime_dir.join("jcode-debug.sock");
 
-    let provider = MockProvider::with_models(vec!["model-a"]);
-    provider.queue_response(vec![
-        StreamEvent::TextDelta("Continuing the migration now.".to_string()),
-        StreamEvent::MessageEnd {
-            stop_reason: Some("end_turn".to_string()),
-        },
-    ]);
-    let provider: Arc<dyn jcode::provider::Provider> = Arc::new(provider);
-    let server_instance =
-        server::Server::new_with_paths(provider, socket_path.clone(), debug_socket_path.clone());
+    let provider = Arc::new(MockProvider::with_models(vec!["model-a"]));
+    let server_instance = server::Server::new_with_paths(
+        provider.clone(),
+        socket_path.clone(),
+        debug_socket_path.clone(),
+    );
     let server_handle = tokio::spawn(async move { server_instance.run().await });
 
     let mut client = wait_for_server_client(&socket_path).await?;
     let subscribe_id = client.subscribe().await?;
     let _ = collect_until_done_unix(&mut client, subscribe_id).await?;
 
-    // Make the interrupted session live by attaching this client to it.
     let resume_id = client.resume_session(session.id()).await?;
-    let _ = collect_until_done_unix(&mut client, resume_id).await?;
+    let events = collect_until_done_unix(&mut client, resume_id).await?;
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ServerEvent::History {
+        id, session_id, ..
+    } if *id == resume_id && session_id == session.id())),
+        "expected attached history: {events:?}"
+    );
 
-    // Ask the server to continue every interrupted live session.
     let resume_all_id = client.resume_all_sessions().await?;
-
-    let mut saw_continuation = false;
-    let mut resume_all_result: Option<(usize, usize)> = None;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut seen_events = Vec::new();
-    while Instant::now() < deadline && (!saw_continuation || resume_all_result.is_none()) {
-        let Ok(event) = tokio::time::timeout(Duration::from_secs(2), client.read_event()).await
-        else {
-            break;
-        };
-        let mut event = event?;
-        seen_events.push(format!("{event:?}"));
-        while let ServerEvent::TurnEvent { event: inner, .. } = event {
-            event = *inner;
-        }
-        match event {
-            ServerEvent::TextDelta { text } if text.contains("Continuing the migration now.") => {
-                saw_continuation = true;
-            }
-            ServerEvent::ResumeAllResult {
+    let result = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let ServerEvent::ResumeAllResult {
                 id,
                 resumed,
                 skipped,
+                resumed_sessions,
                 ..
-            } if id == resume_all_id => {
-                resume_all_result = Some((resumed, skipped));
+            } = client.read_event().await?
+                && id == resume_all_id
+            {
+                return Ok::<_, anyhow::Error>((resumed, skipped, resumed_sessions));
             }
-            _ => {}
         }
-    }
+    })
+    .await??;
 
+    let stored = Session::load(session.id())?;
+    let calls = provider.captured_models.lock().unwrap().len();
     abort_server_and_cleanup(&server_handle, &socket_path, &debug_socket_path);
 
-    assert!(
-        saw_continuation,
-        "interrupted live session should stream a continuation after resume_all_sessions; seen events: {}",
-        seen_events.join(" | ")
+    assert_eq!(
+        result,
+        (0, 1, vec![]),
+        "the attached session must be skipped"
     );
-    let (resumed, skipped) =
-        resume_all_result.ok_or_else(|| anyhow::anyhow!("did not receive ResumeAllResult"))?;
-    assert_eq!(resumed, 1, "exactly one interrupted session should resume");
-    assert_eq!(skipped, 0, "no live session should be skipped");
+    assert_eq!(calls, 0, "no provider turn should start");
+    assert_eq!(stored.status(), session.status());
+    assert_eq!(stored.message_count(), session.message_count());
 
     Ok(())
 }
@@ -555,7 +541,7 @@ async fn test_aborted_server_stops_accepting_connections() -> Result<()> {
 }
 
 #[tokio::test]
-async fn test_resume_session_reports_reload_interruption_for_peer_sessions() -> Result<()> {
+async fn test_resume_session_does_not_infer_reload_recovery_from_a_peer_transcript() -> Result<()> {
     let _env = setup_test_env()?;
     let runtime_dir = short_runtime_dir(format!(
         "jcode-reload-interruption-test-{}",
@@ -566,7 +552,7 @@ async fn test_resume_session_reports_reload_interruption_for_peer_sessions() -> 
     ));
     std::fs::create_dir_all(&runtime_dir)?;
 
-    let mut session = Session::create(None, Some("Reload Interrupted Session".to_string()));
+    let mut session = Session::create(None, Some("Peer With Old Tool Result".to_string()));
     session.apply_route(jcode::session::Route {
         model: Some("model-a".to_string()),
         ..session.route()
@@ -613,20 +599,29 @@ async fn test_resume_session_reports_reload_interruption_for_peer_sessions() -> 
                 id,
                 session_id,
                 was_interrupted,
+                reload_recovery,
                 ..
-            } if *id == resume_id => Some((session_id.clone(), *was_interrupted)),
+            } if *id == resume_id => Some((session_id, was_interrupted, reload_recovery)),
             _ => None,
         })
         .ok_or_else(|| anyhow::anyhow!("Did not receive resume history event: {events:?}"))?;
 
+    let stored = Session::load(session.id())?;
+    let calls = provider.captured_models.lock().unwrap().len();
+    abort_server_and_cleanup(&server_handle, &socket_path, &debug_socket_path);
+
     assert_eq!(history_event.0, session.id());
     assert_eq!(
-        history_event.1,
-        Some(true),
-        "reload-interrupted peer sessions should be marked interrupted so clients auto-continue"
+        history_event.1, &None,
+        "old tool text is not an interruption signal"
     );
-
-    abort_server_and_cleanup(&server_handle, &socket_path, &debug_socket_path);
+    assert!(
+        history_event.2.is_none(),
+        "attaching must not offer automatic recovery"
+    );
+    assert_eq!(calls, 0, "attaching must not start a provider turn");
+    assert_eq!(stored.status(), session.status());
+    assert_eq!(stored.message_count(), session.message_count());
 
     Ok(())
 }
