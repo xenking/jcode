@@ -1,7 +1,7 @@
 use jcode_applet_types::compile_express;
 use serde_json::{Value, json};
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cases = [
         (
             "GreetingButton",
@@ -79,9 +79,8 @@ fn main() {
     ];
     for (name, intent, source, view) in compact_cases {
         assert_eq!(
-            compile_express(source).expect("fixture compiles"),
-            serde_json::from_value::<jcode_applet_types::View>(view.clone())
-                .expect("fixture decodes")
+            compile_express(source)?,
+            serde_json::from_value::<jcode_applet_types::View>(view.clone())?
         );
         rows.push(json!({
             "macro": name,
@@ -90,5 +89,6 @@ fn main() {
             "native": {"action":"mount", "intent": intent, "view": view},
         }));
     }
-    println!("{}", serde_json::to_string(&rows).unwrap());
+    println!("{}", serde_json::to_string(&rows)?);
+    Ok(())
 }
