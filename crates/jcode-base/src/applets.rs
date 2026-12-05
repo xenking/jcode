@@ -5,6 +5,8 @@ pub use jcode_applet_types::agent::{self, AgentApplets};
 use jcode_applet_types::{
     Document, Instance, Limits, PatchOp, Placement, apply_patch, validate_document,
 };
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -12,6 +14,45 @@ use std::sync::Mutex;
 pub const MAX_INSTANCES_PER_SESSION: usize = 64;
 
 static LOCK: Mutex<()> = Mutex::new(());
+
+#[derive(Default, Deserialize, Serialize)]
+struct StoredApplets {
+    #[serde(flatten)]
+    snapshot: AgentApplets,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    owner_waits: BTreeMap<String, OwnerWait>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct OwnerWait {
+    pub call_id: String,
+    pub deadline_ms: i64,
+    pub outcome: OwnerWaitOutcome,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub enum OwnerWaitOutcome {
+    #[default]
+    Pending,
+    Answered(String),
+    Closed,
+    Expired,
+}
+
+impl OwnerWait {
+    pub fn new(call_id: String, deadline_ms: i64) -> Self {
+        Self {
+            call_id,
+            deadline_ms,
+            outcome: OwnerWaitOutcome::Pending,
+        }
+    }
+}
+
+pub enum ActionRoute {
+    Notify(Instance),
+    OwnerWait,
+}
 
 fn state_file(session_id: &str) -> Result<PathBuf> {
     if session_id.is_empty() || session_id.contains(['/', '\\']) || session_id.starts_with('.') {
@@ -22,23 +63,27 @@ fn state_file(session_id: &str) -> Result<PathBuf> {
         .join(format!("{session_id}.json")))
 }
 
-fn load(session_id: &str) -> Result<AgentApplets> {
+fn load(session_id: &str) -> Result<StoredApplets> {
     let path = state_file(session_id)?;
     if !path.exists() {
-        return Ok(AgentApplets::default());
+        return Ok(StoredApplets::default());
     }
     crate::storage::read_json(&path)
 }
 
-fn save(session_id: &str, state: &AgentApplets) -> Result<()> {
+fn save(session_id: &str, state: &StoredApplets) -> Result<()> {
     let path = state_file(session_id)?;
-    if state.instances.is_empty() {
+    if state.snapshot.instances.is_empty() && state.owner_waits.is_empty() {
         if path.exists() {
             std::fs::remove_file(&path).with_context(|| format!("remove {}", path.display()))?;
         }
         return Ok(());
     }
-    crate::storage::write_json_fast(&path, state)
+    if state.owner_waits.is_empty() {
+        crate::storage::write_json_fast(&path, state)
+    } else {
+        crate::storage::write_json_secret(&path, state)
+    }
 }
 
 fn validate(doc: &Document) -> Result<()> {
@@ -62,13 +107,13 @@ fn validate_id(id: &str) -> Result<()> {
 /// nothing is written.
 fn update<T>(
     session_id: &str,
-    f: impl FnOnce(&mut AgentApplets) -> Result<T>,
+    f: impl FnOnce(&mut StoredApplets) -> Result<T>,
 ) -> Result<(AgentApplets, T)> {
     let _guard = LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let mut state = load(session_id)?;
     let out = f(&mut state)?;
     save(session_id, &state)?;
-    Ok((state, out))
+    Ok((state.snapshot, out))
 }
 
 fn find<'a>(state: &'a mut AgentApplets, id: &str) -> Result<&'a mut Instance> {
@@ -79,17 +124,57 @@ fn find<'a>(state: &'a mut AgentApplets, id: &str) -> Result<&'a mut Instance> {
 
 pub fn snapshot_for_session(session_id: &str) -> Result<AgentApplets> {
     let _guard = LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    load(session_id)
+    Ok(load(session_id)?.snapshot)
+}
+
+pub fn owner_wait_for_call(session_id: &str, call_id: &str) -> Result<Option<(String, OwnerWait)>> {
+    let _guard = LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    Ok(load(session_id)?
+        .owner_waits
+        .into_iter()
+        .find(|(_, wait)| wait.call_id == call_id))
+}
+
+pub fn clear_owner_wait(session_id: &str, call_id: &str) -> Result<()> {
+    update(session_id, |state| {
+        state.owner_waits.retain(|_, wait| wait.call_id != call_id);
+        Ok(())
+    })?;
+    Ok(())
+}
+
+pub fn expire_owner_wait(session_id: &str, call_id: &str) -> Result<()> {
+    update(session_id, |state| {
+        if let Some(wait) = state
+            .owner_waits
+            .values_mut()
+            .find(|wait| wait.call_id == call_id)
+            && matches!(wait.outcome, OwnerWaitOutcome::Pending)
+        {
+            wait.outcome = OwnerWaitOutcome::Expired;
+        }
+        Ok(())
+    })?;
+    Ok(())
 }
 
 /// Insert or replace (by id, keeping position) an instance. The applet id is
 /// forced to [`agent::APPLET_ID`].
-pub fn mount(session_id: &str, mut instance: Instance) -> Result<AgentApplets> {
+pub fn mount(session_id: &str, instance: Instance) -> Result<AgentApplets> {
+    mount_waiting(session_id, instance, None)
+}
+
+pub fn mount_waiting(
+    session_id: &str,
+    mut instance: Instance,
+    wait: Option<OwnerWait>,
+) -> Result<AgentApplets> {
     validate_id(&instance.id)?;
     instance.applet = agent::APPLET_ID.to_string();
     validate(&instance.document)?;
     Ok(update(session_id, |state| {
-        if let Some(slot) = state.get_mut(&instance.id) {
+        let id = instance.id.clone();
+        if let Some(slot) = state.snapshot.get_mut(&id) {
             // Revisions strictly increase so hosts can skip unchanged remounts.
             instance.document.revision = instance
                 .document
@@ -97,13 +182,14 @@ pub fn mount(session_id: &str, mut instance: Instance) -> Result<AgentApplets> {
                 .max(slot.document.revision + 1);
             *slot = instance;
         } else {
-            if state.instances.len() >= MAX_INSTANCES_PER_SESSION {
+            if state.snapshot.instances.len() >= MAX_INSTANCES_PER_SESSION {
                 bail!(
                     "too many applet instances in this session (max {MAX_INSTANCES_PER_SESSION}); close some first"
                 );
             }
-            state.instances.push(instance);
+            state.snapshot.instances.push(instance);
         }
+        state.begin_wait(&id, wait)?;
         Ok(())
     })?
     .0)
@@ -116,23 +202,31 @@ pub fn patch(
     id: &str,
     base_revision: Option<u64>,
     ops: &[PatchOp],
+    wait: Option<OwnerWait>,
 ) -> Result<(AgentApplets, u64)> {
     update(session_id, |state| {
-        let inst = find(state, id)?;
+        let inst = find(&mut state.snapshot, id)?;
         let base = base_revision.unwrap_or(inst.document.revision);
         let next = apply_patch(&inst.document, base, ops).map_err(|e| anyhow!("{e}"))?;
         validate(&next)?;
         let rev = next.revision;
         inst.document = next;
+        state.begin_wait(id, wait)?;
         Ok(rev)
     })
 }
 
-pub fn move_instance(session_id: &str, id: &str, placement: Placement) -> Result<AgentApplets> {
+pub fn move_instance(
+    session_id: &str,
+    id: &str,
+    placement: Placement,
+    wait: Option<OwnerWait>,
+) -> Result<AgentApplets> {
     Ok(update(session_id, |state| {
-        let inst = find(state, id)?;
+        let inst = find(&mut state.snapshot, id)?;
         inst.placement = placement;
         inst.document.revision += 1;
+        state.begin_wait(id, wait)?;
         Ok(())
     })?
     .0)
@@ -141,9 +235,14 @@ pub fn move_instance(session_id: &str, id: &str, placement: Placement) -> Result
 /// Remove an instance. Returns whether it existed.
 pub fn close(session_id: &str, id: &str) -> Result<(AgentApplets, bool)> {
     update(session_id, |state| {
-        let before = state.instances.len();
-        state.instances.retain(|i| i.id != id);
-        Ok(before != state.instances.len())
+        let before = state.snapshot.instances.len();
+        state.snapshot.instances.retain(|i| i.id != id);
+        if let Some(wait) = state.owner_waits.get_mut(id)
+            && matches!(wait.outcome, OwnerWaitOutcome::Pending)
+        {
+            wait.outcome = OwnerWaitOutcome::Closed;
+        }
+        Ok(before != state.snapshot.instances.len())
     })
 }
 
@@ -155,17 +254,69 @@ pub fn set_state(
     value: serde_json::Value,
 ) -> Result<(AgentApplets, Instance)> {
     update(session_id, |state| {
-        let inst = find(state, id)?;
-        let mut doc = inst.document.clone();
-        doc.state = if value.is_null() {
-            serde_json::Value::Object(Default::default())
-        } else {
-            value
-        };
-        validate(&doc)?;
-        inst.document = doc;
-        Ok(inst.clone())
+        replace_state(&mut state.snapshot, id, value)
     })
+}
+
+pub fn record_action(
+    session_id: &str,
+    id: &str,
+    value: serde_json::Value,
+    message: impl FnOnce(&Instance) -> String,
+) -> Result<(AgentApplets, ActionRoute)> {
+    update(session_id, |state| {
+        if let Some(wait) = state.owner_waits.get_mut(id) {
+            if matches!(wait.outcome, OwnerWaitOutcome::Pending) {
+                if wait.deadline_ms > chrono::Utc::now().timestamp_millis() {
+                    let inst = replace_state(&mut state.snapshot, id, value)?;
+                    wait.outcome = OwnerWaitOutcome::Answered(message(&inst));
+                    return Ok(ActionRoute::OwnerWait);
+                }
+                wait.outcome = OwnerWaitOutcome::Expired;
+            }
+            if !matches!(wait.outcome, OwnerWaitOutcome::Expired) {
+                return Ok(ActionRoute::OwnerWait);
+            }
+        }
+        Ok(ActionRoute::Notify(replace_state(
+            &mut state.snapshot,
+            id,
+            value,
+        )?))
+    })
+}
+
+impl StoredApplets {
+    fn begin_wait(&mut self, id: &str, wait: Option<OwnerWait>) -> Result<()> {
+        if let Some(wait) = wait {
+            anyhow::ensure!(
+                !self
+                    .owner_waits
+                    .get(id)
+                    .is_some_and(|wait| matches!(wait.outcome, OwnerWaitOutcome::Pending)),
+                "applet `{id}` already has a pending owner response"
+            );
+            self.owner_waits.insert(id.to_owned(), wait);
+        }
+        Ok(())
+    }
+}
+
+fn replace_state(
+    snapshot: &mut AgentApplets,
+    id: &str,
+    value: serde_json::Value,
+) -> Result<Instance> {
+    let inst = find(snapshot, id)?;
+    let mut doc = inst.document.clone();
+    doc.state = if value.is_null() {
+        serde_json::Value::Object(Default::default())
+    } else {
+        value
+    };
+    validate(&doc)?;
+    inst.document = doc;
+    Ok(inst.clone())
 }
 
 #[cfg(test)]
@@ -222,17 +373,17 @@ mod tests {
 
         let bad: Vec<PatchOp> =
             serde_json::from_value(json!([{"op":"replace","path":"/state","value":[1]}])).unwrap();
-        assert!(patch(sid, "a", None, &bad).is_err());
+        assert!(patch(sid, "a", None, &bad, None).is_err());
         let ops: Vec<PatchOp> =
             serde_json::from_value(json!([{"op":"replace","path":"/title","value":"T"}])).unwrap();
-        let (_, rev) = patch(sid, "a", None, &ops).unwrap();
+        let (_, rev) = patch(sid, "a", None, &ops, None).unwrap();
         assert_eq!(rev, 3);
-        assert!(patch(sid, "a", Some(1), &ops).is_err());
+        assert!(patch(sid, "a", Some(1), &ops, None).is_err());
 
         let (_, i) = set_state(sid, "a", json!({"q":"x"})).unwrap();
         assert_eq!(i.document.state["q"], "x");
         assert_eq!(i.document.revision, 3, "state writes keep the revision");
-        let snap = move_instance(sid, "a", Placement::Sidebar).unwrap();
+        let snap = move_instance(sid, "a", Placement::Sidebar, None).unwrap();
         assert_eq!(snap.instances[0].document.revision, 4);
         assert!(set_state(sid, "a", json!([1])).is_err());
         assert!(mount(sid, inst("bad id!", "x")).is_err());

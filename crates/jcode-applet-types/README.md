@@ -14,7 +14,7 @@ root = Card("Progress", [Text("Indexing"), Input("note", "Add a note"), Button("
 
 Arguments can be JSON values, calls, or lists of calls. An optional final object adds View properties such as `key`, `tone` or `field`. The same syntax works in `applet.express` and `ask.body.express`. It creates only native View data and uses the same document policy as typed JSON. Source is limited to 64 KiB and the tree uses the normal View depth and node limits. Use `action=catalog` for signatures.
 
-The catalog call does not create an applet. Use it to look up constructors or typed View properties, then supply either `express` or `view`. Legacy calls such as `ReviewChange("Review patch", "src/ui.rs", "change42")` still work. Use `wait: true` only when the next step needs the owner's answer. Jcode's general tool scheduler may hand a long wait off to the background.
+The catalog call does not create an applet. Use it to look up constructors or typed View properties, then supply either `express` or `view`. Omit `action` to mount. Legacy calls such as `ReviewChange("Review patch", "src/ui.rs", "change42")` still work. Use `wait: true` only when the next step needs the owner's answer. A waiting tool stays in the current turn and can be stopped by the owner. The default wait is one hour. Use `timeout_seconds` for a shorter wait.
 
 ## Measured cost
 

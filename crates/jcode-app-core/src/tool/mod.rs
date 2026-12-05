@@ -14,6 +14,10 @@ mod apply_patch;
 mod ask;
 pub(crate) use ask::compile_body as compile_ask_body;
 pub(crate) use ask::output_record as ask_output_record;
+
+pub(crate) fn awaits_owner_input(name: &str, input: &serde_json::Value) -> bool {
+    jcode_session_types::is_ask_tool(name) || applet::waits_for_action(name, input)
+}
 #[path = "bash/bash.rs"]
 mod bash;
 #[path = "fs/line_anchor.rs"]

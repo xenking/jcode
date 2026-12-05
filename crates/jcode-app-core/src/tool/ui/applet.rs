@@ -1,5 +1,6 @@
 //! `applet` tool: mount declarative native UI (agent applets) into the session.
 use super::{Tool, ToolContext, ToolOutput};
+use crate::applets::{OwnerWait, OwnerWaitOutcome};
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
 use jcode_applet_types::{
@@ -8,29 +9,107 @@ use jcode_applet_types::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::LazyLock;
 use std::time::Duration;
-use tokio::sync::oneshot;
+use tokio::sync::Notify;
 
 /// Cap on agent-facing action message size.
 const MAX_ACTION_MESSAGE: usize = 4000;
 
-type WaiterMap = HashMap<(String, String), oneshot::Sender<String>>;
+const OWNER_WAIT_MAX_SECONDS: u64 = 3600;
+static OWNER_ACTION: LazyLock<Notify> = LazyLock::new(Notify::new);
 
-fn waiters() -> &'static Mutex<WaiterMap> {
-    static WAITERS: OnceLock<Mutex<WaiterMap>> = OnceLock::new();
-    WAITERS.get_or_init(Default::default)
+pub(crate) fn wake_owner_waits() {
+    OWNER_ACTION.notify_waiters();
 }
 
-/// Hand an action message to an `applet` tool call waiting on this instance.
-/// Returns false when nothing was waiting.
-pub fn deliver_to_waiter(session_id: &str, instance: &str, message: String) -> bool {
-    let sender = waiters()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .remove(&(session_id.to_string(), instance.to_string()));
-    sender.is_some_and(|tx| tx.send(message).is_ok())
+pub(crate) fn clear_completed_wait(session_id: &str, call_id: &str, name: &str, input: &Value) {
+    if waits_for_action(name, input)
+        && let Err(error) = crate::applets::clear_owner_wait(session_id, call_id)
+    {
+        crate::logging::warn(&format!(
+            "Could not retire a committed applet wait in {session_id}: {error}"
+        ));
+    }
+}
+
+pub(crate) fn waits_for_action(name: &str, input: &Value) -> bool {
+    name == "applet"
+        && input.get("wait").and_then(Value::as_bool) == Some(true)
+        && match input.get("action") {
+            None | Some(Value::Null) => true,
+            Some(action) => matches!(action.as_str(), Some("mount" | "update" | "patch" | "move")),
+        }
+}
+
+async fn owner_result(
+    ctx: &ToolContext,
+    id: &str,
+    revision: u64,
+    remaining: Duration,
+) -> Result<ToolOutput> {
+    let recoverable = ctx.execution_mode == crate::tool::ToolExecutionMode::AgentTurn
+        && ctx.root_invocation_id() == ctx.tool_call_id;
+    let wait = wait_for_owner(ctx, id, revision, remaining, recoverable);
+    if recoverable {
+        crate::turn_activity::global()
+            .wait_for_ask(&ctx.session_id, &ctx.tool_call_id, wait)
+            .await
+    } else {
+        wait.await
+    }
+}
+
+async fn wait_for_owner(
+    ctx: &ToolContext,
+    id: &str,
+    revision: u64,
+    remaining: Duration,
+    recoverable: bool,
+) -> Result<ToolOutput> {
+    let deadline = tokio::time::Instant::now() + remaining;
+    let summary = format!("Applet `{id}` revision {revision}.");
+    let interrupted = async {
+        if recoverable {
+            std::future::pending::<()>().await;
+        }
+        match &ctx.graceful_shutdown_signal {
+            Some(signal) if !signal.is_set() => signal.notified().await,
+            Some(_) => {}
+            None => std::future::pending::<()>().await,
+        }
+    };
+    tokio::pin!(interrupted);
+    let message = loop {
+        let changed = OWNER_ACTION.notified();
+        let Some((_, wait)) =
+            crate::applets::owner_wait_for_call(&ctx.session_id, &ctx.tool_call_id)?
+        else {
+            break "The owner wait ended.".to_owned();
+        };
+        match wait.outcome {
+            OwnerWaitOutcome::Answered(message) => break message,
+            OwnerWaitOutcome::Closed => break "The owner closed the applet.".to_owned(),
+            OwnerWaitOutcome::Expired => {
+                break "No user action before the wait ended. Later actions arrive as `[applet action]` messages.".to_owned();
+            }
+            OwnerWaitOutcome::Pending => {}
+        }
+        tokio::select! {
+            _ = changed => {},
+            _ = tokio::time::sleep_until(deadline) => {
+                crate::applets::expire_owner_wait(&ctx.session_id, &ctx.tool_call_id)?;
+            }
+            _ = &mut interrupted => {
+                crate::applets::clear_owner_wait(&ctx.session_id, &ctx.tool_call_id)?;
+                bail!("applet owner wait interrupted");
+            },
+        }
+    };
+    if !recoverable {
+        crate::applets::clear_owner_wait(&ctx.session_id, &ctx.tool_call_id)?;
+    }
+    Ok(ToolOutput::new(format!("{summary}\n{message}")).with_title("applet"))
 }
 
 fn cap(mut s: String, max: usize) -> String {
@@ -126,8 +205,6 @@ struct AppletInput {
     ops: Option<Vec<PatchOp>>,
     #[serde(default)]
     base_revision: Option<u64>,
-    #[serde(default)]
-    wait: Option<bool>,
     #[serde(default)]
     timeout_seconds: Option<u64>,
 }
@@ -237,6 +314,25 @@ impl Tool for AppletTool {
     }
 
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
+        let waiting = waits_for_action(self.name(), &input);
+        if waiting
+            && let Some((id, wait)) =
+                crate::applets::owner_wait_for_call(&ctx.session_id, &ctx.tool_call_id)?
+        {
+            let snapshot = crate::applets::snapshot_for_session(&ctx.session_id)?;
+            let revision = snapshot.get(&id).map_or(0, |i| i.document.revision);
+            publish(&ctx.session_id, snapshot);
+            let remaining = wait
+                .deadline_ms
+                .saturating_sub(chrono::Utc::now().timestamp_millis());
+            return owner_result(
+                &ctx,
+                &id,
+                revision,
+                Duration::from_millis(remaining.max(0) as u64),
+            )
+            .await;
+        }
         super::interactive::require_desktop(
             &ctx.session_id,
             super::interactive::DesktopTool::Applet,
@@ -262,6 +358,16 @@ impl Tool for AppletTool {
             .with_title("Native applet catalog"));
         }
         let sid = ctx.session_id.clone();
+        let wait_for_seconds = params
+            .timeout_seconds
+            .unwrap_or(OWNER_WAIT_MAX_SECONDS)
+            .clamp(1, OWNER_WAIT_MAX_SECONDS);
+        let wait = waiting.then(|| {
+            OwnerWait::new(
+                ctx.tool_call_id.clone(),
+                chrono::Utc::now().timestamp_millis() + (wait_for_seconds * 1000) as i64,
+            )
+        });
         let require_id = || {
             params
                 .instance
@@ -338,7 +444,7 @@ impl Tool for AppletTool {
                     .or_else(|| prior.map(|p| p.lifetime))
                     .unwrap_or_default();
                 let revision = prior.map(|p| p.document.revision + 1).unwrap_or(1);
-                let snapshot = crate::applets::mount(
+                let snapshot = crate::applets::mount_waiting(
                     &sid,
                     Instance {
                         id: id.clone(),
@@ -356,6 +462,7 @@ impl Tool for AppletTool {
                             assets,
                         },
                     },
+                    wait,
                 )?;
                 (snapshot, id)
             }
@@ -365,7 +472,8 @@ impl Tool for AppletTool {
                     .ops
                     .clone()
                     .ok_or_else(|| anyhow!("ops is required for patch"))?;
-                let (snapshot, _) = crate::applets::patch(&sid, &id, params.base_revision, &ops)?;
+                let (snapshot, _) =
+                    crate::applets::patch(&sid, &id, params.base_revision, &ops, wait)?;
                 (snapshot, id)
             }
             "move" => {
@@ -379,7 +487,10 @@ impl Tool for AppletTool {
                     ),
                     &ctx,
                 )?;
-                (crate::applets::move_instance(&sid, &id, placement)?, id)
+                (
+                    crate::applets::move_instance(&sid, &id, placement, wait)?,
+                    id,
+                )
             }
             "close" => {
                 let id = require_id()?;
@@ -388,6 +499,7 @@ impl Tool for AppletTool {
                     bail!("no applet instance `{id}` in this session");
                 }
                 publish(&sid, snapshot);
+                wake_owner_waits();
                 return Ok(ToolOutput::new(format!("Closed applet `{id}`.")).with_title("applet"));
             }
             other => bail!("unknown applet action {other:?}"),
@@ -398,55 +510,14 @@ impl Tool for AppletTool {
             .map(|i| i.document.revision)
             .unwrap_or_default();
 
-        // Register the waiter before publishing so no action can slip past.
-        let wait_rx = if params.wait.unwrap_or(false) {
-            let (tx, rx) = oneshot::channel();
-            waiters()
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .insert((sid.clone(), id.clone()), tx);
-            Some(rx)
-        } else {
-            None
-        };
         publish(&sid, snapshot);
-
-        let summary = format!("Applet `{id}` revision {revision}.");
-        let Some(rx) = wait_rx else {
+        if !waiting {
             return Ok(ToolOutput::new(format!(
-                "{summary} User actions with custom names arrive as `[applet action]` messages; pass wait=true to block for one."
+                "Applet `{id}` revision {revision}. User actions with custom names arrive as `[applet action]` messages; pass wait=true to block for one."
             ))
             .with_title("applet"));
-        };
-
-        let timeout = Duration::from_secs(params.timeout_seconds.unwrap_or(600).clamp(1, 3600));
-        let interrupted = async {
-            match &ctx.graceful_shutdown_signal {
-                Some(signal) => {
-                    if !signal.is_set() {
-                        signal.notified().await;
-                    }
-                }
-                None => std::future::pending::<()>().await,
-            }
-        };
-        let outcome = tokio::select! {
-            result = rx => result.ok(),
-            _ = tokio::time::sleep(timeout) => None,
-            _ = interrupted => None,
-        };
-        // Drop a stale waiter on timeout or interrupt.
-        waiters()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(&(sid, id.clone()));
-        Ok(match outcome {
-            Some(message) => ToolOutput::new(format!("{summary}\n{message}")),
-            None => ToolOutput::new(format!(
-                "{summary} No user action before the wait ended. Later actions arrive as `[applet action]` messages."
-            )),
         }
-        .with_title("applet"))
+        owner_result(&ctx, &id, revision, Duration::from_secs(wait_for_seconds)).await
     }
 }
 

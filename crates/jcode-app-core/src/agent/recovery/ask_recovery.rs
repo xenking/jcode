@@ -4,6 +4,7 @@ use anyhow::Context;
 #[derive(Debug, PartialEq)]
 struct InterruptedAsk {
     id: String,
+    name: String,
     input: serde_json::Value,
     result_index: Option<usize>,
 }
@@ -27,9 +28,10 @@ fn interrupted_ask(session: &Session) -> Option<InterruptedAsk> {
         else {
             continue;
         };
-        if !jcode_session_types::is_ask_tool(name) {
+        if !crate::tool::awaits_owner_input(name, input) {
             continue;
         }
+        let interruption = format!("[Tool '{name}' interrupted by server reload after ");
         let result = session
             .iter_messages()
             .enumerate()
@@ -47,8 +49,7 @@ fn interrupted_ask(session: &Session) -> Option<InterruptedAsk> {
             });
         let result_index = match result {
             Some((index, content, is_error))
-                if is_error.unwrap_or(false)
-                    && content.starts_with("[Tool 'ask' interrupted by server reload after ") =>
+                if is_error.unwrap_or(false) && content.starts_with(&interruption) =>
             {
                 Some(index)
             }
@@ -57,6 +58,7 @@ fn interrupted_ask(session: &Session) -> Option<InterruptedAsk> {
         };
         return Some(InterruptedAsk {
             id: id.clone(),
+            name: name.clone(),
             input: input.clone(),
             result_index,
         });
@@ -89,7 +91,7 @@ impl Agent {
                     // Preserve the original unanswered call before presenting it.
                     self.add_message(Role::User, vec![ContentBlock::ToolResult {
                         tool_use_id: ask.id.clone(),
-                        content: "[Tool 'ask' interrupted by server reload after an uncheckpointed turn]".into(),
+                        content: format!("[Tool '{}' interrupted by server reload after an uncheckpointed turn]", ask.name),
                         is_error: Some(true),
                     }]);
                     self.persist_session_now()?;
@@ -111,22 +113,21 @@ impl Agent {
                     if turn.interruption_reason() == Some(crate::turn_cancel_registry::TurnInterruptionReason::Reload) {
                         return Ok(false);
                     }
-                    (crate::tool::ToolOutput::new("[Tool 'ask' cancelled by the user]"), true)
+                    (crate::tool::ToolOutput::new(format!("[Tool '{}' cancelled by the user]", ask.name)), true)
                 }
                 result = self.registry
-                    .execute(jcode_session_types::ASK_TOOL_NAME, ask.input.clone(), ctx) => {
+                    .execute(&ask.name, ask.input.clone(), ctx) => {
                     // No attached user or another transient failure is not an answer.
                     // Leave the durable marker intact for the next recovery attempt.
                     let output = result?;
-                    let declined = crate::tool::ask_output_record(jcode_session_types::ASK_TOOL_NAME, &output)
+                    let declined = crate::tool::ask_output_record(&ask.name, &output)
                         .is_some_and(|record| record.declined());
                     (output, declined)
                 }
             };
             let mut side_pane_images =
-                tool_output_side_pane_images(&ask.id, "ask", &ask.input, &output);
-            let record =
-                crate::tool::ask_output_record(jcode_session_types::ASK_TOOL_NAME, &output);
+                tool_output_side_pane_images(&ask.id, &ask.name, &ask.input, &output);
+            let record = crate::tool::ask_output_record(&ask.name, &output);
             let mut blocks = tool_output_to_content_blocks(ask.id.clone(), output);
             if let Some(ContentBlock::ToolResult {
                 is_error: error, ..
@@ -155,6 +156,12 @@ impl Agent {
             content.splice(index..=index, blocks);
             self.session.replace_messages(messages);
             self.persist_session_now()?;
+            crate::tool::applet::clear_completed_wait(
+                self.session.id(),
+                &ask.id,
+                &ask.name,
+                &ask.input,
+            );
             if is_error {
                 crate::recovery_gate::cancel(self.session.id())?;
             } else if let Some(identity) = self.server_turn_observer().snapshot().1
@@ -189,7 +196,7 @@ impl Agent {
                     codemode: None,
                     ask: record,
                     id: ask.id,
-                    name: "ask".into(),
+                    name: ask.name,
                     output: output_text.clone(),
                     error: is_error.then_some(output_text),
                 })
@@ -306,6 +313,7 @@ mod tests {
             interrupted_ask(&restored),
             Some(InterruptedAsk {
                 id: "ask-1".into(),
+                name: "ask".into(),
                 input,
                 result_index: Some(1)
             })
@@ -455,6 +463,98 @@ mod tests {
         assert!(reloaded.iter_messages().flat_map(|message| message.content.iter()).any(|block| matches!(block,
             ContentBlock::ToolResult { tool_use_id, content, is_error } if tool_use_id == "ask-call" && content.contains("B") && content.contains("reason") && !is_error.unwrap_or(false)
         )));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn recovered_applet_keeps_the_original_call_and_first_action() {
+        let _lock = crate::storage::lock_test_env();
+        let _home = TestHome::new();
+        let sid = "applet-recovery-session";
+        let input =
+            json!({"express":"root = Button(\"Refresh\", \"status.refresh\")", "wait":true});
+        let mut session = Session::create_with_id(sid.into(), None, None);
+        session.add_message(
+            Role::Assistant,
+            vec![ContentBlock::ToolUse {
+                id: "applet-call".into(),
+                name: "applet".into(),
+                input: input.clone(),
+                thought_signature: None,
+            }],
+        );
+        session.save().unwrap();
+        drop(session);
+
+        let provider: Arc<dyn Provider> = Arc::new(TestProvider);
+        let registry = Registry::new(provider.clone()).await;
+        let desktop = crate::tool::interactive::attach_desktop(sid);
+        let id = {
+            let wait = registry.execute(
+                "applet",
+                input,
+                ToolContext {
+                    session_id: sid.into(),
+                    message_id: "assistant-message".into(),
+                    tool_call_id: "applet-call".into(),
+                    working_dir: None,
+                    stdin_request_tx: None,
+                    graceful_shutdown_signal: None,
+                    execution_mode: ToolExecutionMode::AgentTurn,
+                },
+            );
+            tokio::pin!(wait);
+            tokio::select! {
+                result = &mut wait => panic!("owner wait finished without action: {result:?}"),
+                () = tokio::time::sleep(Duration::from_secs(40 * 60)) => {},
+            }
+            let snapshot = crate::applets::snapshot_for_session(sid).unwrap();
+            assert_eq!(snapshot.instances.len(), 1);
+            snapshot.instances[0].id.clone()
+        };
+        drop(desktop);
+        for response in ["first response", "duplicate response"] {
+            let (_, route) =
+                crate::applets::record_action(sid, &id, json!({"note":response}), |_| {
+                    response.into()
+                })
+                .unwrap();
+            assert!(matches!(route, crate::applets::ActionRoute::OwnerWait));
+        }
+        let restored = Session::load(sid).unwrap();
+        let mut agent = Agent::new_with_session(provider, registry, restored, None);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let events = crate::stream_batching::BatchingSender::new(tx, sid.into());
+        let guard =
+            crate::turn_cancel_registry::register_active_turn(sid, agent.graceful_shutdown.clone());
+        assert!(agent.resume_interrupted_ask(&events, &guard).await.unwrap());
+        assert!(
+            matches!(rx.recv().await.unwrap(), ServerEvent::ToolDone { name, output, error: None, .. }
+            if name == "applet" && output.contains("first response") && !output.contains("duplicate response"))
+        );
+        let restored = Session::load(sid).unwrap();
+        assert!(interrupted_ask(&restored).is_none());
+        let result_count = restored
+            .iter_messages()
+            .flat_map(|message| message.content.iter())
+            .filter(|block| {
+                matches!(block, ContentBlock::ToolResult { tool_use_id, content, .. }
+                if tool_use_id == "applet-call" && content.contains("first response"))
+            })
+            .count();
+        assert_eq!(result_count, 1);
+        let snapshot = crate::applets::snapshot_for_session(sid).unwrap();
+        assert_eq!(snapshot.instances.len(), 1);
+        assert_eq!(snapshot.instances[0].id, id);
+        assert_eq!(snapshot.instances[0].document.revision, 1);
+        assert_eq!(
+            snapshot.instances[0].document.state,
+            json!({"note":"first response"})
+        );
+        assert!(
+            crate::applets::owner_wait_for_call(sid, "applet-call")
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]

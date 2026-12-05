@@ -10,7 +10,7 @@ fn context(session: &str, call: &str) -> ToolContext {
         working_dir: None,
         stdin_request_tx: None,
         graceful_shutdown_signal: None,
-        execution_mode: crate::tool::ToolExecutionMode::AgentTurn,
+        execution_mode: crate::tool::ToolExecutionMode::Direct,
     }
 }
 
@@ -148,7 +148,16 @@ async fn mount_patch_wait_and_close() {
     let mut delivered = false;
     for _ in 0..100 {
         tokio::time::sleep(Duration::from_millis(10)).await;
-        if deliver_to_waiter("s1", &id, "[applet action] go".into()) {
+        if crate::applets::owner_wait_for_call("s1", "call-4")
+            .unwrap()
+            .is_some()
+        {
+            let (_, route) = crate::applets::record_action("s1", &id, json!({}), |_| {
+                "[applet action] go".into()
+            })
+            .unwrap();
+            assert!(matches!(route, crate::applets::ActionRoute::OwnerWait));
+            wake_owner_waits();
             delivered = true;
             break;
         }
@@ -260,23 +269,25 @@ async fn express_mount_update_and_wait_through_registry() {
             assert_eq!(actions[0].args, json!({"recipient":"Ada"}));
             let action = actions[0].clone();
             let key = doc.view.key.clone();
-            let (_, updated) = crate::applets::set_state(
+            let (_, route) = crate::applets::record_action(
                 "express-session",
                 "express-test",
                 json!({"answer":"changed"}),
+                |updated| {
+                    format_action_message(
+                        "express-test",
+                        &updated.document.title,
+                        &action,
+                        &updated.document.state,
+                        key.as_deref(),
+                    )
+                },
             )
             .unwrap();
-            let message = format_action_message(
-                "express-test",
-                &updated.document.title,
-                &action,
-                &updated.document.state,
-                key.as_deref(),
-            );
-            if deliver_to_waiter("express-session", "express-test", message) {
-                delivered = true;
-                break;
-            }
+            assert!(matches!(route, crate::applets::ActionRoute::OwnerWait));
+            wake_owner_waits();
+            delivered = true;
+            break;
         }
     }
     assert!(delivered);

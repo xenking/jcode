@@ -232,6 +232,35 @@ async fn native_ask_tool_wait_is_not_automatically_backgrounded() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn applet_owner_wait_stays_foreground_for_forty_minutes_and_can_be_interrupted() {
+    let input = serde_json::json!({"express": "root = Text(\"Ready\")", "wait": true});
+    let foreground = Duration::from_secs(3);
+    let bg = InterruptSignal::new();
+    let shutdown = InterruptSignal::new();
+    tokio::select! {
+        biased;
+        _ = wait_for_tool_handoff(&bg, &shutdown, handoff_budget("applet", &input, foreground), None) => {
+            panic!("a pending owner action was automatically backgrounded");
+        }
+        _ = tokio::time::sleep(Duration::from_secs(40 * 60)) => {}
+    }
+    shutdown.fire();
+    assert!(!wait_for_tool_handoff(&bg, &shutdown, None, None).await);
+    assert_eq!(
+        handoff_budget("applet", &serde_json::json!({"wait": false}), foreground),
+        Some(foreground)
+    );
+    assert_eq!(
+        handoff_budget(
+            "applet",
+            &serde_json::json!({"action": "list", "wait": true}),
+            foreground
+        ),
+        Some(foreground)
+    );
+}
+
 #[async_trait::async_trait]
 impl crate::tool::Tool for WaitProbe {
     fn name(&self) -> &str {

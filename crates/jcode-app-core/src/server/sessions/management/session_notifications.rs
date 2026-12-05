@@ -104,7 +104,16 @@ pub(in crate::server) async fn handle_applet_action(
     source_key: Option<String>,
     ctx: NotifySessionContext<'_>,
 ) {
-    let stored = match crate::applets::set_state(&session_id, &instance, state) {
+    let message_for = |inst: &jcode_applet_types::Instance| {
+        crate::tool::applet::format_action_message(
+            &instance,
+            &inst.document.title,
+            &action,
+            &inst.document.state,
+            source_key.as_deref(),
+        )
+    };
+    let stored = match crate::applets::record_action(&session_id, &instance, state, message_for) {
         Ok(stored) => stored,
         Err(error) => {
             let _ = ctx.client_event_tx.send(ServerEvent::Error {
@@ -115,20 +124,17 @@ pub(in crate::server) async fn handle_applet_action(
             return;
         }
     };
-    let (snapshot, inst) = stored;
+    let (snapshot, route) = stored;
     crate::tool::applet::publish(&session_id, snapshot);
-    let message = crate::tool::applet::format_action_message(
-        &instance,
-        &inst.document.title,
-        &action,
-        &inst.document.state,
-        source_key.as_deref(),
-    );
-    if crate::tool::applet::deliver_to_waiter(&session_id, &instance, message.clone()) {
-        let _ = ctx.client_event_tx.send(ServerEvent::Done { id });
-        return;
+    match route {
+        crate::applets::ActionRoute::OwnerWait => {
+            crate::tool::applet::wake_owner_waits();
+            let _ = ctx.client_event_tx.send(ServerEvent::Done { id });
+        }
+        crate::applets::ActionRoute::Notify(inst) => {
+            handle_notify_session(id, session_id, message_for(&inst), ctx).await;
+        }
     }
-    handle_notify_session(id, session_id, message, ctx).await;
 }
 
 /// The user closed an agent applet. No agent wake.
@@ -141,6 +147,7 @@ pub(in crate::server) fn handle_close_applet(
     match crate::applets::close(&session_id, &instance) {
         Ok((snapshot, _)) => {
             crate::tool::applet::publish(&session_id, snapshot);
+            crate::tool::applet::wake_owner_waits();
             let _ = client_event_tx.send(ServerEvent::Done { id });
         }
         Err(error) => {
