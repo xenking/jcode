@@ -238,19 +238,11 @@ def replay(binary, session, messages, args):
             through = [("row", i) for i in range(index)]
             stable = [key for key in through if key[1] not in plans]
             replace = [key for key in base_rows + through if key in stable or key[0] == "base" or key == latest]
-            assert sum(key[0] == "checkpoint" or key[1] in plans and key[0] == "row" for key in replace) == bool(latest)
-            assert latest is None or latest in replace
-            if row is not None and latest is not None:
-                invariant_checks += 1
             projected_stable = [shaped_await.get(key[1], key) for key in stable
                                 if (key[1] not in skill_rows or key == skill)
                                 and key[1] not in redundant_guidance]
             if skill and skill[0] == "skill":
                 projected_stable.insert(0, skill)
-            if skill:
-                assert sum(key == skill for key in projected_stable) == 1
-                if row is not None:
-                    skill_checks += 1
             clean_rows = {key[1]: key for key in projected_stable if key[1] >= 0}
             clean_delta = []
             for key in through:
@@ -269,6 +261,20 @@ def replay(binary, session, messages, args):
                 "all projected": ([("base", 0)] + projected_stable, [latest] if latest else []),
                 "delta + same cleanup": (base_rows + clean_delta, []),
             }
+            prefix, tail = mode_rows["all projected"]
+            actual_plan = []
+            actual_skill = []
+            for key in prefix + tail:
+                kind, i = key
+                if kind == "checkpoint" or kind == "delta" or (kind == "row" and i in plans):
+                    actual_plan.append(key)
+                if kind == "skill" or (kind == "row" and i in skill_rows):
+                    actual_skill.append(key)
+            assert actual_plan == ([latest] if latest else []), (index, "current plan", actual_plan, latest)
+            assert actual_skill == ([skill] if skill else []), (index, "current skill", actual_skill, skill)
+            if row is not None:
+                invariant_checks += int(latest is not None)
+                skill_checks += int(skill is not None)
             for mode, (cacheable, dynamic) in mode_rows.items():
                 if row is None:
                     snapshots[mode] = sum(charges[k] for k in cacheable + dynamic)
