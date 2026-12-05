@@ -995,17 +995,7 @@ impl Server {
                     dispatch_background_task_progress(&task, &swarm_members).await;
                 }
                 BusEvent::BackgroundTaskStalled(task) => {
-                    dispatch_background_task_stalled(
-                        &task,
-                        &sessions,
-                        &soft_interrupt_queues,
-                        &swarm_members,
-                        &swarms_by_id,
-                        &event_history,
-                        &event_counter,
-                        &swarm_event_tx,
-                    )
-                    .await;
+                    dispatch_background_task_stalled(&task, &swarm_members).await;
                 }
                 BusEvent::SwarmAwaitCompleted(event) => {
                     dispatch_swarm_await_completion(

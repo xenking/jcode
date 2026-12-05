@@ -13,6 +13,7 @@ fn swarm_dm_notification(sender: &str, body: &str, tldr: Option<&str>) -> Server
 
 fn soft_interrupt_injected(content: &str, display_role: Option<&str>) -> ServerEvent {
     ServerEvent::SoftInterruptInjected {
+        timestamp_ms: None,
         content: content.to_string(),
         display_role: display_role.map(str::to_string),
         point: "A".to_string(),

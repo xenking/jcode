@@ -247,6 +247,7 @@ fn test_soft_interrupt_ids_wire_shape_and_legacy_defaults() -> Result<()> {
 
     // An injection without ids keeps the pre-#1778 wire shape exactly.
     let injected = ServerEvent::SoftInterruptInjected {
+        timestamp_ms: None,
         content: "a".to_string(),
         display_role: None,
         point: "D".to_string(),

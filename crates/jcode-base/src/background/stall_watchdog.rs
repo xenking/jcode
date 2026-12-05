@@ -138,6 +138,43 @@ impl BackgroundTaskManager {
         Some(stall_wake_seconds)
     }
 
+    /// Whether a task reported stalled is still silent: running, still armed,
+    /// and with no output or task event for its whole window. A task that
+    /// recovered makes a stall warning about it stale.
+    pub fn is_still_stalled(&self, task_id: &str) -> bool {
+        // A missing or unreadable status means the task is gone, not stalled.
+        let Ok(content) = std::fs::read_to_string(self.status_path_for(task_id)) else {
+            return false;
+        };
+        let Ok(status) = serde_json::from_str::<TaskStatusFile>(&content) else {
+            return false;
+        };
+        let Some(window) = status
+            .stall_wake_seconds
+            .filter(|_| status.status == BackgroundTaskStatus::Running)
+        else {
+            return false;
+        };
+        // No output file yet means no output activity yet.
+        let output_at = match std::fs::metadata(self.output_path_for(task_id))
+            .and_then(|meta| meta.modified())
+        {
+            Ok(at) => Some(DateTime::<Utc>::from(at)),
+            Err(_) => None,
+        };
+        let event_at = status.event_history.last().and_then(|event| {
+            match DateTime::parse_from_rfc3339(&event.timestamp) {
+                Ok(at) => Some(at.with_timezone(&Utc)),
+                Err(_) => None,
+            }
+        });
+        output_at.max(event_at).is_none_or(|at| {
+            (Utc::now() - at)
+                .to_std()
+                .is_ok_and(|quiet| quiet.as_secs() >= window)
+        })
+    }
+
     /// Disarm the stall watchdog for a task, if one is armed.
     pub async fn disarm_stall_watchdog(&self, task_id: &str) -> bool {
         let removed = self.stall_watchdogs.write().await.remove(task_id);
@@ -155,5 +192,49 @@ impl BackgroundTaskManager {
             return true;
         }
         disarmed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_silent_armed_running_task_is_still_stalled() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = BackgroundTaskManager::with_output_dir(dir.path().into());
+        let status = |running: bool, armed: bool| {
+            serde_json::json!({
+                "task_id": "t1", "tool_name": "bash", "session_id": "s1",
+                "status": if running { "running" } else { "completed" },
+                "exit_code": null, "error": null, "started_at": "2026-12-05T00:00:00Z",
+                "completed_at": null, "duration_secs": null,
+                "stall_wake_seconds": armed.then_some(60),
+            })
+            .to_string()
+        };
+        let output = manager.output_path_for("t1");
+        std::fs::write(manager.status_path_for("t1"), status(true, true)).unwrap();
+        std::fs::write(&output, "line\n").unwrap();
+        assert!(!manager.is_still_stalled("t1"), "fresh output is activity");
+        let quiet_since = std::time::SystemTime::now() - Duration::from_secs(120);
+        std::fs::File::options()
+            .write(true)
+            .open(&output)
+            .unwrap()
+            .set_modified(quiet_since)
+            .unwrap();
+        assert!(manager.is_still_stalled("t1"));
+        std::fs::write(manager.status_path_for("t1"), status(true, false)).unwrap();
+        assert!(
+            !manager.is_still_stalled("t1"),
+            "a disarmed task is not stalled"
+        );
+        std::fs::write(manager.status_path_for("t1"), status(false, true)).unwrap();
+        assert!(
+            !manager.is_still_stalled("t1"),
+            "a finished task is not stalled"
+        );
+        assert!(!manager.is_still_stalled("missing"));
     }
 }

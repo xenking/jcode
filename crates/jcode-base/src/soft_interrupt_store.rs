@@ -31,6 +31,7 @@ enum PersistedSoftInterruptSource {
     User,
     System,
     BackgroundTask,
+    AutomaticWake(jcode_session_types::WakeKind),
     FileActivity,
 }
 
@@ -41,6 +42,7 @@ impl From<SoftInterruptSource> for PersistedSoftInterruptSource {
             SoftInterruptSource::JarvisUser => Self::JarvisUser,
             SoftInterruptSource::System => Self::System,
             SoftInterruptSource::BackgroundTask => Self::BackgroundTask,
+            SoftInterruptSource::AutomaticWake(kind) => Self::AutomaticWake(kind),
             SoftInterruptSource::FileActivity => Self::FileActivity,
         }
     }
@@ -53,6 +55,7 @@ impl From<PersistedSoftInterruptSource> for SoftInterruptSource {
             PersistedSoftInterruptSource::JarvisUser => Self::JarvisUser,
             PersistedSoftInterruptSource::System => Self::System,
             PersistedSoftInterruptSource::BackgroundTask => Self::BackgroundTask,
+            PersistedSoftInterruptSource::AutomaticWake(kind) => Self::AutomaticWake(kind),
             PersistedSoftInterruptSource::FileActivity => Self::FileActivity,
         }
     }
