@@ -359,7 +359,7 @@ async fn compact_await_preserves_member_states_and_first_report_delivery() {
     let messages = [
         (
             WakeKind::WorkerReported,
-            "Agent alpha finished their work and is ready for more.\n\nFinal response:\nAlpha delivered evidence.",
+            "Agent alpha finished their work and is ready for more.\n\nFinal response:\nAlpha delivered evidence.\n\nIntegrate results. Continue actionable work or stop idle workers.",
         ),
         (
             WakeKind::AwaitResolved,
@@ -381,6 +381,7 @@ async fn compact_await_preserves_member_states_and_first_report_delivery() {
     let wire = serde_json::to_string(&messages).unwrap();
     assert_eq!(wire.matches("Alpha delivered evidence.").count(), 1);
     assert_eq!(wire.matches("Different new report.").count(), 1);
+    assert!(wire.contains("Integrate results. Continue actionable work or stop idle workers."));
     assert!(wire.contains("✗ running: beta, gamma"));
     assert!(wire.contains("✗ running: alpha, gamma"));
     assert!(wire.contains("✓ ready: alpha"));

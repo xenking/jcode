@@ -1,5 +1,7 @@
 use super::{Agent, ContentBlock, Message, Role, Session, StoredDisplayRole};
-use crate::comm_format::{AWAIT_RESOLVED_GUIDANCE, WORKER_REPORTED_GUIDANCE};
+use crate::comm_format::{
+    AWAIT_RESOLVED_GUIDANCE, WORKER_REPORT_FALLBACK_SUFFIX, WORKER_REPORTED_GUIDANCE,
+};
 use jcode_session_types::{StoredMessage, WakeKind};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
@@ -120,9 +122,18 @@ type ReportsSeen<'a> = HashMap<&'a str, MemberState<'a>>;
 
 fn compact_notice<'a>(text: &'a str, seen: &mut ReportsSeen<'a>) -> Option<String> {
     if let Some((name, before, report)) = worker_report(text) {
+        let (report, guidance) =
+            if let Some(body) = report.strip_suffix(WORKER_REPORT_FALLBACK_SUFFIX) {
+                (body.trim_end(), WORKER_REPORT_FALLBACK_SUFFIX)
+            } else {
+                (report, "")
+            };
+        if report.is_empty() {
+            return None;
+        }
         let member = seen.entry(name).or_default();
         let repeated = member.visible_report.replace(report) == Some(report);
-        return repeated.then(|| format!("{before}{FINAL_REPORT}{REPEATED_REPORT}"));
+        return repeated.then(|| format!("{before}{FINAL_REPORT}{REPEATED_REPORT}{guidance}"));
     }
     compact_await(text, seen)
 }

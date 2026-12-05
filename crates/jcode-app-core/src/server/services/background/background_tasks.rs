@@ -448,8 +448,9 @@ pub(super) async fn dispatch_swarm_worker_report(
         let queued = queue_soft_interrupt_for_session(
             &event.session_id,
             format!(
-                "{}\n\nIntegrate results. Continue actionable work or stop idle workers.",
-                event.notification
+                "{}{}",
+                event.notification,
+                crate::comm_format::WORKER_REPORT_FALLBACK_SUFFIX,
             ),
             false,
             SoftInterruptSource::AutomaticWake(WakeKind::WorkerReported),

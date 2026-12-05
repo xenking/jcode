@@ -74,10 +74,14 @@ def compact_roster(title, summary, roster):
 
 def compact_notice(text, previous):
     before, sep, report = text.partition(FINAL_REPORT)
-    if sep and before and report.strip() and (worker := WORKER.fullmatch(before.splitlines()[0])):
+    fallback = "\n\nIntegrate results. Continue actionable work or stop idle workers."
+    body = report.removesuffix(fallback).strip()
+    if sep and before and body and (worker := WORKER.fullmatch(before.splitlines()[0])):
         status, prior = previous.get(worker[1], (None, None))
-        previous[worker[1]] = (status, report.strip())
-        return before + sep + REPEATED_REPORT if prior == report.strip() else text
+        previous[worker[1]] = (status, body)
+        if prior == body:
+            return before + sep + REPEATED_REPORT + (fallback if report.endswith(fallback) else "")
+        return text
     if not text.startswith((FINISHED, PENDING)):
         return text
     head, sep, tail = text.partition(REPORTS)
@@ -210,7 +214,7 @@ def replay(binary, session, messages, args):
     if pinned_before_cutoff:
         pieces[("skill", -1)] = [("text-block", pinned_before_cutoff)]
     charges = dict(zip(pieces, estimate(binary, session.get("model"), pieces.values()), strict=True))
-    modes = ("old", "replace", "delta", "uncached tail", "all projected")
+    modes = ("old", "replace", "delta", "uncached tail", "all projected", "delta + same cleanup")
     totals = {mode: Counter() for mode in modes}
     previous = {}
     snapshots = {}
@@ -247,12 +251,23 @@ def replay(binary, session, messages, args):
                 assert sum(key == skill for key in projected_stable) == 1
                 if row is not None:
                     skill_checks += 1
+            clean_rows = {key[1]: key for key in projected_stable if key[1] >= 0}
+            clean_delta = []
+            for key in through:
+                i = key[1]
+                if i in plans:
+                    clean_delta.append(("delta", i) if i in deltas else key)
+                elif i in clean_rows:
+                    clean_delta.append(clean_rows[i])
+            if skill and skill[0] == "skill":
+                clean_delta.insert(0, skill)
             mode_rows = {
                 "old": (base_rows + through, []),
                 "replace": (replace, []),
                 "delta": (base_rows + [("delta", i) if i in deltas else ("row", i) for _, i in through], []),
                 "uncached tail": ([("base", 0)] + stable, [latest] if latest else []),
                 "all projected": ([("base", 0)] + projected_stable, [latest] if latest else []),
+                "delta + same cleanup": (base_rows + clean_delta, []),
             }
             for mode, (cacheable, dynamic) in mode_rows.items():
                 if row is None:

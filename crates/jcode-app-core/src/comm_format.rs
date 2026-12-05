@@ -576,6 +576,8 @@ pub fn resolve_optional_comm_target_session(
 pub(crate) const AWAIT_RESOLVED_GUIDANCE: &str =
     "A swarm await you started just resolved. Review the result and continue if useful.";
 pub(crate) const WORKER_REPORTED_GUIDANCE: &str = "A worker has reported back. Integrate its result and check the remaining todo plan. Reassign available workers to actionable work, or explicitly stop them if no work remains. Do not end coordination with an unfinished actionable plan just because this worker finished its chunk. Respect user cancellation and genuine external blockers.";
+pub(crate) const WORKER_REPORT_FALLBACK_SUFFIX: &str =
+    "\n\nIntegrate results. Continue actionable work or stop idle workers.";
 
 pub fn format_comm_awaited_members_with_reports(
     completed: bool,
