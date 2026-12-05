@@ -52,18 +52,13 @@ impl JcodeDocsTool {
 
 #[derive(Deserialize)]
 struct JcodeDocsInput {
-    #[serde(default = "default_action")]
-    action: String,
+    action: Option<String>,
     #[serde(default)]
     query: Option<String>,
     #[serde(default)]
     path: Option<String>,
     #[serde(default)]
     limit: Option<usize>,
-}
-
-fn default_action() -> String {
-    "search".to_string()
 }
 
 #[derive(Debug)]
@@ -118,7 +113,8 @@ impl Tool for JcodeDocsTool {
     async fn execute(&self, input: Value, _ctx: ToolContext) -> Result<ToolOutput> {
         let params: JcodeDocsInput = serde_json::from_value(input)?;
         let docs = bundled_docs()?;
-        let output = match params.action.as_str() {
+        let action = params.action.as_deref().unwrap_or("search");
+        let output = match action {
             "search" => search(
                 docs,
                 params
@@ -141,7 +137,7 @@ impl Tool for JcodeDocsTool {
                 ));
             }
         };
-        Ok(ToolOutput::new(output).with_title(format!("jcode docs {}", params.action)))
+        Ok(ToolOutput::new(output).with_title(format!("jcode docs {action}")))
     }
 }
 
@@ -292,6 +288,26 @@ fn relevant_excerpt(body: &str, terms: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn explicit_null_action_uses_default_search() {
+        let tool = JcodeDocsTool::new();
+        let ctx = ToolContext {
+            session_id: "docs-test".into(),
+            message_id: "test-message".into(),
+            tool_call_id: "test-call".into(),
+            working_dir: None,
+            stdin_request_tx: None,
+            graceful_shutdown_signal: None,
+            execution_mode: crate::tool::ToolExecutionMode::Direct,
+        };
+        let mut input = json!({"query": "swarm coordination", "path": null});
+        let omitted = tool.execute(input.clone(), ctx.clone()).await.unwrap();
+        input["action"] = Value::Null;
+        let explicit = tool.execute(input, ctx).await.unwrap();
+        assert_eq!(omitted.output, explicit.output);
+        assert!(explicit.output.contains("swarm"));
+    }
 
     #[test]
     fn corpus_includes_current_docs_but_not_plans() {
