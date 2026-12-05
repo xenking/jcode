@@ -442,6 +442,69 @@ async fn user_steering_with_an_image_reference_stays_a_user_prompt() {
 }
 
 #[tokio::test]
+async fn file_attachment_preserves_forwarded_steering_image_origin() {
+    use jcode_agent_runtime::{QueuedMessageMode, SoftInterruptMessage};
+    use jcode_session_types::{Attachment, StoredAttachment};
+
+    let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
+    let registry = Registry::new(provider.clone()).await;
+    let _guard = crate::storage::lock_test_env();
+    let home = SharedImageHome::new();
+    let mut agent = Agent::new(provider, registry);
+    let original = format!("Compare this file to [#{}]", home.image_id);
+    agent
+        .soft_interrupt_queue()
+        .lock()
+        .unwrap()
+        .push(SoftInterruptMessage {
+            attachments: vec![Attachment::File {
+                name: "notes.txt".into(),
+                mime: "text/plain".into(),
+                size: 4,
+                data: Some("bm90ZQ==".into()),
+                path: None,
+            }],
+            content: original.clone(),
+            images: Vec::new(),
+            urgent: false,
+            source: SoftInterruptSource::User,
+            mode: QueuedMessageMode::Steer,
+            client_id: None,
+            system_reminder: None,
+            active_skill: None,
+            editing_by: None,
+        });
+
+    let injected = agent.inject_soft_interrupts();
+    let stored = agent.session.last_message().unwrap();
+    assert!(has_image(stored));
+    assert!(matches!(
+        stored.attachment_data.as_ref().unwrap().items.as_slice(),
+        [StoredAttachment::File { name, .. }] if name == "notes.txt"
+    ));
+    let events = Agent::build_soft_interrupt_events(injected, "D", None);
+    let [
+        ServerEvent::SoftInterruptInjected { content: echo, .. },
+        ServerEvent::UserImageIds {
+            original_content,
+            content,
+            image_ids,
+            ..
+        },
+    ] = events.as_slice()
+    else {
+        panic!("expected one steering echo and its image IDs: {events:?}");
+    };
+    assert_eq!(echo, &original);
+    assert_eq!(original_content, echo);
+    let [forwarded] = image_ids.as_slice() else {
+        panic!("expected exactly one forwarded image");
+    };
+    assert_ne!(forwarded, &home.image_id);
+    assert_eq!(content, &format!("Compare this file to [#{forwarded}]"));
+}
+
+#[tokio::test]
 async fn peer_image_message_is_a_swarm_delivery_with_its_image() {
     let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
     let registry = Registry::new(provider.clone()).await;
