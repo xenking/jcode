@@ -1,14 +1,25 @@
 use crate::protocol::{AskKind, AskOption, AskQuestion, ServerEvent};
 use crate::server::live_turn::{LiveTurnSwarmContext, accept_live_wake};
-use crate::server::{SessionAgents, SessionInterruptQueues, queue_soft_interrupt_for_session};
+use crate::server::{
+    SessionAgents, SessionInterruptQueues, SwarmEvent, SwarmEventType,
+    queue_soft_interrupt_for_session,
+};
 use crate::tool::interactive::{self, AskRequest};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use jcode_agent_runtime::SoftInterruptSource;
 use jcode_base::worker_budget;
 use jcode_session_types::budget::{BudgetAction, BudgetDecision, BudgetRequest, BudgetWake};
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Arc};
-use tokio::sync::{RwLock, mpsc};
+use tokio::sync::{RwLock, broadcast, mpsc};
+use tokio_util::sync::CancellationToken;
+
+#[derive(Clone, Copy)]
+enum Reconcile<'a> {
+    Startup,
+    CoordinatorLost(&'a str),
+    MissedEvents,
+}
 
 #[derive(Clone)]
 pub(in crate::server) struct Delivery {
@@ -60,41 +71,81 @@ impl Delivery {
         );
     }
 
-    pub(in crate::server) fn resume_pending(self) {
+    fn start(self, mut events: broadcast::Receiver<SwarmEvent>, stop: CancellationToken) {
         tokio::spawn(async move {
-            let requests = match worker_budget::pending_requests() {
-                Ok(requests) => requests,
-                Err(error) => {
-                    crate::logging::warn(&format!("Could not restore budget requests: {error:#}"));
-                    return;
-                }
-            };
-            for mut request in requests {
-                let Ok((coordinator, live)) = self.coordinator(&request.worker).await else {
-                    continue;
+            self.reconcile_pending(Reconcile::Startup).await;
+            loop {
+                let event = tokio::select! {
+                    _ = stop.cancelled() => break,
+                    event = events.recv() => event,
                 };
-                if coordinator != request.coordinator {
-                    request.coordinator = coordinator;
-                    let previous = std::mem::replace(&mut request.id, crate::id::new_id("budget"));
-                    request = match worker_budget::reroute(&previous, request) {
-                        Ok(Some(request)) => request,
-                        Ok(None) => continue,
-                        Err(error) => {
-                            crate::logging::warn(&format!(
-                                "Could not reroute budget request: {error:#}"
-                            ));
-                            continue;
-                        }
-                    };
-                }
-                if let Err(error) = self.deliver_request(&request, live).await {
-                    crate::logging::warn(&format!(
-                        "Could not restore budget request {}: {error:#}",
-                        request.id
-                    ));
+                match event {
+                    Ok(event) if coordinator_lost(&event.event) => {
+                        self.reconcile_pending(Reconcile::CoordinatorLost(&event.session_id))
+                            .await;
+                    }
+                    Ok(_) => {}
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        self.reconcile_pending(Reconcile::MissedEvents).await;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
         });
+    }
+
+    async fn reconcile_pending(&self, trigger: Reconcile<'_>) {
+        let requests = match worker_budget::pending_requests() {
+            Ok(requests) => requests,
+            Err(error) => {
+                crate::logging::warn(&format!(
+                    "Could not load pending budget requests: {error:#}"
+                ));
+                return;
+            }
+        };
+        for mut request in requests {
+            if matches!(trigger, Reconcile::CoordinatorLost(id) if id != request.coordinator) {
+                continue;
+            }
+            let (worker_available, coordinator_live) = {
+                let members = self.swarm.members.read().await;
+                (
+                    members
+                        .get(&request.worker)
+                        .is_some_and(coordinator_available),
+                    members
+                        .get(&request.coordinator)
+                        .is_some_and(coordinator_available),
+                )
+            };
+            if !matches!(trigger, Reconcile::Startup) && (!worker_available || coordinator_live) {
+                continue;
+            }
+            let live = if coordinator_live {
+                true
+            } else {
+                let Ok((coordinator, live)) = self.coordinator(&request.worker).await else {
+                    continue;
+                };
+                match reassign(&mut request, coordinator) {
+                    Ok(true) => live,
+                    Ok(false) => continue,
+                    Err(error) => {
+                        crate::logging::warn(&format!(
+                            "Could not reroute budget request: {error:#}"
+                        ));
+                        continue;
+                    }
+                }
+            };
+            if let Err(error) = self.deliver_request(&request, live).await {
+                crate::logging::warn(&format!(
+                    "Could not deliver budget request {}: {error:#}",
+                    request.id
+                ));
+            }
+        }
     }
 
     async fn execute(&self, session: &str, action: BudgetAction) -> Result<Value> {
@@ -104,8 +155,8 @@ impl Delivery {
                 reason,
                 remaining_work,
             } => {
-                let (coordinator, live) = self.coordinator(session).await?;
-                let request = worker_budget::submit(BudgetRequest {
+                let (coordinator, _) = self.coordinator(session).await?;
+                let mut request = worker_budget::submit(BudgetRequest {
                     id: crate::id::new_id("budget"),
                     worker: session.to_owned(),
                     coordinator,
@@ -113,7 +164,11 @@ impl Delivery {
                     reason,
                     remaining_work,
                 })?;
-                self.deliver_request(&request, live).await?;
+                // A loss event can arrive before the request is visible to the observer.
+                let (coordinator, live) = self.coordinator(session).await?;
+                if reassign(&mut request, coordinator)? {
+                    self.deliver_request(&request, live).await?;
+                }
                 Ok(
                     json!({"status": "pending", "request": request, "next": "End this turn without abandoning the task. You will be woken when your coordinator decides."}),
                 )
@@ -123,11 +178,6 @@ impl Delivery {
                 request_id,
                 decision,
             } => {
-                let (coordinator, _) = self.coordinator(&worker).await?;
-                ensure!(
-                    session == coordinator,
-                    "only this worker's coordinator can decide its budget"
-                );
                 self.decide(&worker, session, request_id.as_deref(), &decision)
                     .await
             }
@@ -196,15 +246,7 @@ impl Delivery {
         decision: &BudgetDecision,
     ) -> Result<Value> {
         let request = worker_budget::decide(worker, session, id, decision)?;
-        let card_id = format!("ask-{}", request.id);
-        if interactive::kind_of(&card_id).is_some()
-            && let Err(error) =
-                interactive::withdraw_ask(session, &card_id, "Budget decision recorded".into())
-        {
-            crate::logging::debug(&format!(
-                "Budget card {card_id} closed concurrently: {error:#}"
-            ));
-        }
+        close_card(session, &request.id, "Budget decision recorded");
         let wake_id = format!("{}-decision", request.id);
         // Approval is already durable. A wake error must not tell the caller the
         // grant failed, because a retry must never apply it twice.
@@ -352,13 +394,57 @@ impl Delivery {
 }
 
 fn coordinator_available(member: &crate::server::SwarmMember) -> bool {
-    !matches!(
-        member.status.as_str(),
-        "stopped" | "failed" | "offline" | "crashed"
-    )
+    !unavailable(&member.status)
 }
 
-pub(in crate::server) fn resume(handles: &crate::server::ServerHandles) {
+fn unavailable(status: &str) -> bool {
+    matches!(status, "stopped" | "failed" | "offline" | "crashed")
+}
+
+fn coordinator_lost(event: &SwarmEventType) -> bool {
+    match event {
+        SwarmEventType::StatusChange {
+            old_status,
+            new_status,
+        } => !unavailable(old_status) && unavailable(new_status),
+        SwarmEventType::MemberChange { action } => action == "left",
+        _ => false,
+    }
+}
+
+fn close_card(coordinator: &str, request_id: &str, reason: &str) {
+    let card_id = format!("ask-{request_id}");
+    if interactive::kind_of(&card_id).is_some()
+        && let Err(error) = interactive::withdraw_ask(coordinator, &card_id, reason.into())
+    {
+        crate::logging::debug(&format!(
+            "Budget card {card_id} closed concurrently: {error:#}"
+        ));
+    }
+}
+
+fn reassign(request: &mut BudgetRequest, coordinator: String) -> Result<bool> {
+    if coordinator == request.coordinator {
+        return Ok(true);
+    }
+    let next = BudgetRequest {
+        id: crate::id::new_id("budget"),
+        coordinator,
+        ..request.clone()
+    };
+    let Some(next) = worker_budget::reroute(&request.id, next)? else {
+        return Ok(false);
+    };
+    close_card(
+        &request.coordinator,
+        &request.id,
+        "Budget request was reassigned",
+    );
+    *request = next;
+    Ok(true)
+}
+
+pub(in crate::server) fn start(handles: &crate::server::ServerHandles, stop: CancellationToken) {
     let swarm = LiveTurnSwarmContext::new(
         &handles.swarm_state.members,
         &handles.swarm_state.swarms_by_id,
@@ -372,5 +458,5 @@ pub(in crate::server) fn resume(handles: &crate::server::ServerHandles) {
         &handles.soft_interrupt_queues,
         &handles.swarm_state.coordinators,
     )
-    .resume_pending();
+    .start(handles.swarm_event_tx.subscribe(), stop);
 }

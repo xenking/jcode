@@ -1045,7 +1045,7 @@ impl Server {
         recovery_owner::RecoveryOwner::new(&self.handles)
             .spawn(runtime.cancellation_token(), recovery);
         live_turn::resume_deferred_wakes(&self.handles);
-        comm_session::worker_budget_control::resume(&self.handles);
+        comm_session::worker_budget_control::start(&self.handles, runtime.cancellation_token());
 
         // Reconcile interrupted workers before evaluating persisted awaits.
         comm_await::resume_background_awaits(
