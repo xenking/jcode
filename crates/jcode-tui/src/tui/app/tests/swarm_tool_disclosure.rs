@@ -155,7 +155,7 @@ fn reloaded_decision_keeps_questions_and_user_turn_count() {
         tool_data: Some(crate::message::ToolCall { id: "history-ask".into(), name: "ask".into(),
             input: serde_json::json!({"questions":[{"question":"Which?","options":[{"label":"A"},{"label":"B"}]}]}),
             intent: None, thought_signature: None }),
-        tool_calls: vec![], timestamp_ms: None, tool_duration_ms: None, response_stats: None, stored_index: Some(1),
+        tool_calls: vec![], timestamp_ms: None, tool_duration_ms: None, is_error: false, response_stats: None, stored_index: Some(1),
     };
     app.replace_display_messages(vec![DisplayMessage::from_rendered_message(rendered)]);
     assert_eq!(app.display_user_message_count, 1);
