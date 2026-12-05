@@ -309,7 +309,8 @@ class H(BaseHTTPRequestHandler):
             mode = form.group(1)
             live_form = mode in ("update", "withdraw", "native")
             results = [m for m in msgs[last_user + 1:] if m.get("role") == "tool"]
-            nodes = json.loads((Path(__file__).parent / "fixtures" / "ask_form.json").read_text())
+            nodes = [] if mode == "express" else json.loads(
+                (Path(__file__).parent / "fixtures" / "ask_form.json").read_text())
             prefix = f"call_form_{mode}_"
             args = None
             step = "open"
