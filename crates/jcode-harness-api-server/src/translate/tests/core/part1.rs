@@ -1409,6 +1409,7 @@ fn soft_interrupt_injected_closes_open_text_and_carries_ids() {
     assert_eq!(
         frames[1].event,
         ApiEvent::SoftInterruptInjected {
+            timestamp_ms: None,
             session_id: "s1".into(),
             content: Some("first\n\nsecond".into()),
             client_ids: vec!["f1".into(), "f2".into()],
@@ -1417,18 +1418,17 @@ fn soft_interrupt_injected_closes_open_text_and_carries_ids() {
             display_role: None,
         }
     );
-
-    // Daemon-originated injections are forwarded too, with no ids.
     let frames = state.legacy_event_to_api(&json!({
         "type": "soft_interrupt_injected",
         "content": "[Background Task Completed]",
         "display_role": "background_task",
+        "timestamp_ms": 1_794_720_074_000_i64,
         "point": "B",
     }));
     assert!(matches!(
         &frames[..],
         [frame] if matches!(&frame.event, ApiEvent::SoftInterruptInjected {
-            client_ids, display_role: Some(role), point, ..
+            client_ids, display_role: Some(role), point, timestamp_ms: Some(1_794_720_074_000), ..
         } if client_ids.is_empty() && role == "background_task" && point == "B")
     ));
 }

@@ -903,8 +903,11 @@ pub(super) async fn run_reserved_followups(
 ) -> anyhow::Result<()> {
     use super::runtime_ssh_loops::{
         apply_effects, decide_followup, initialize_remote_session, merge_live_background_tasks,
-        pause_followups, record_followup, session_has_pending_await, snapshot, turn_had_tool_calls,
+        pause_followups, record_followup, snapshot, turn_had_tool_calls,
     };
+    use crate::todo::followup::FollowUpKind;
+    use crate::wake_store::reminders::{self, Snapshot};
+    let clear_todo = |session: &str| reminders::remove_subject(session, "todo");
     agent.validate_server_turn(lease)?;
     let session_id = agent.session_id().to_string();
     initialize_remote_session(&session_id, crate::config::config().features.auto_poke)?;
@@ -931,15 +934,24 @@ pub(super) async fn run_reserved_followups(
         merge_live_background_tasks(&mut snapshot, live);
         snapshot.running_swarm_members =
             super::swarm_working_members::running_members_for(&session_id).await;
-        if session_has_pending_await(&session_id) {
-            crate::logging::info(&format!(
-                "Remote continuation deferred for session {session_id}: await_members in flight"
-            ));
-            return Ok(());
-        }
+        merge_live_background_tasks(
+            &mut snapshot,
+            super::pending_await_members_for_session(&session_id)
+                .into_iter()
+                .map(|state| state.dependency_id())
+                .collect(),
+        );
+        // The daemon has all dependency IDs. Do not treat unrelated workers or
+        // awaits as a reason to skip an actionable todo.
+        snapshot.pending_swarm_await = Some(false);
         let decision = decide_followup(&session_id, &snapshot, reload_continuation)?;
-        apply_effects(&session_id, &decision.effects)?;
+        if !decision.effects.mark_long_session_review_delivered {
+            apply_effects(&session_id, &decision.effects)?;
+        }
         let Some(followup) = decision.follow_up else {
+            if !reload_continuation && !snapshot.has_actionable_todos() {
+                clear_todo(&session_id);
+            }
             if let Some(notice) = decision.notice {
                 crate::logging::info(&format!(
                     "Remote continuation paused for session {session_id}: {notice}"
@@ -961,6 +973,31 @@ pub(super) async fn run_reserved_followups(
             }
             return Ok(());
         };
+        if matches!(
+            followup.kind,
+            FollowUpKind::IncompleteTodos | FollowUpKind::LongSessionReview
+        ) {
+            let (subject, summary) = if followup.kind == FollowUpKind::IncompleteTodos {
+                let count = snapshot
+                    .todos
+                    .iter()
+                    .filter(|todo| crate::todo::is_incomplete_todo(todo))
+                    .count();
+                ("todo", format!("{count} open"))
+            } else {
+                ("todo-review", "review the plan".into())
+            };
+            reminders::register(
+                &session_id,
+                subject.into(),
+                Snapshot::Todo {
+                    summary,
+                    text: followup.message,
+                },
+            );
+            return Ok(());
+        }
+        clear_todo(&session_id);
         // Publish continuation as progress, never a terminal event. Every
         // observer sees the same harness decision without dispatching a poke.
         let _ = event_tx.send(ServerEvent::Notification {
@@ -980,17 +1017,17 @@ pub(super) async fn run_reserved_followups(
         // Persisted budgets are committed before the request. A daemon restart
         // cannot turn a failing continuation into an unlimited retry loop.
         let messages_before = agent.message_count();
-        let result = super::turn_execution::process_reserved_message_streaming_mpsc(
-            agent,
-            lease,
-            &followup.message,
-            Vec::new(),
-            None,
-            event_tx.clone(),
-            None,
-            None,
-        )
-        .await;
+        let (result, _) =
+            super::turn_execution::MessageTurn::new(&followup.message, Vec::new(), None)
+                .with_provenance(
+                    Some(crate::session::StoredDisplayRole::AutomaticWake(
+                        jcode_session_types::WakeKind::TodoContinuation.into(),
+                    )),
+                    None,
+                    None,
+                )
+                .attempt(agent, lease, event_tx.clone())
+                .await;
         let allowed_models = effective_worker_allowed_models(agent);
         let result = retry_turn_with_server_failover(
             agent,

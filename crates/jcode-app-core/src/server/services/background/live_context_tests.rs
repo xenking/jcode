@@ -37,7 +37,7 @@ impl Provider for WakeProvider {
     clippy::await_holding_lock,
     reason = "test must serialize process environment for its entire async lifetime"
 )]
-async fn silent_stall_and_await_wakes_publish_idle_and_queued_context_entries() {
+async fn silent_stall_batches_but_await_completion_publishes_idle_and_queued_context() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
     struct RestoreHome(Option<std::ffi::OsString>);
@@ -93,102 +93,110 @@ async fn silent_stall_and_await_wakes_publish_idle_and_queued_context_entries() 
     let counter = Arc::new(AtomicU64::new(0));
     let (swarm_tx, _) = broadcast::channel(16);
 
+    let mut elapsed = crate::bus::BackgroundTaskStalled {
+        elapsed_review: true,
+        task_id: "quiet-task".into(),
+        tool_name: "bash".into(),
+        display_name: None,
+        session_id: sid.clone(),
+        stall_wake_seconds: 30,
+        running_secs: 300.0,
+        output_tail: "still working".into(),
+        output_file: "quiet.output".into(),
+        notify: false,
+        wake: true,
+    };
+    let reminder_deadline = crate::server::reminders::deadline;
+    let wait = crate::wait_registry::register_background(
+        &sid,
+        "Waiting for the task",
+        vec![elapsed.task_id.clone()],
+    );
+    super::super::background_tasks::dispatch_background_task_stalled(&elapsed, &members).await;
+    assert_eq!(
+        reminder_deadline(&sid),
+        None,
+        "bg wait already owns the result"
+    );
+    drop(wait);
+    elapsed.elapsed_review = false;
+    super::super::background_tasks::dispatch_background_task_stalled(&elapsed, &members).await;
+    assert!(reminder_deadline(&sid).is_some());
+    assert!(
+        rx.try_recv().is_err(),
+        "registration must not start a model turn"
+    );
     for queued in [false, true] {
-        for await_result in [false, true] {
-            let busy = if queued {
-                Some(agent.lock().await)
-            } else {
-                None
-            };
-            let expected = if await_result {
-                let event = crate::bus::SwarmAwaitCompleted {
-                    session_id: sid.clone(),
-                    completed: true,
-                    summary: "workers done".into(),
-                    notification: "Await resolved: workers done".into(),
-                    notify: false,
-                    wake: true,
-                    checkin: false,
-                };
-                super::super::background_tasks::dispatch_swarm_await_completion(
-                    &event, &sessions, &queues, &members, &swarms, &history, &counter, &swarm_tx,
-                )
-                .await;
-                event.notification
-            } else {
-                let event = crate::bus::BackgroundTaskStalled {
-                    elapsed_review: false,
-                    task_id: "quiet-task".into(),
-                    tool_name: "bash".into(),
-                    display_name: None,
-                    session_id: sid.clone(),
-                    stall_wake_seconds: 30,
-                    running_secs: 60.0,
-                    output_tail: "still working".into(),
-                    output_file: "quiet.output".into(),
-                    notify: false,
-                    wake: true,
-                };
-                let expected = crate::message::format_background_task_stalled_markdown(&event);
-                super::super::background_tasks::dispatch_background_task_stalled(
-                    &event, &sessions, &queues, &members, &swarms, &history, &counter, &swarm_tx,
-                )
-                .await;
-                expected
-            };
-            drop(busy);
-            if queued {
-                assert_eq!(agent.lock().await.soft_interrupt_count(), 1);
-                let (turn_tx, mut turn_rx) = mpsc::unbounded_channel();
-                agent
-                    .lock()
-                    .await
-                    .run_once_streaming_mpsc("continue", vec![], None, turn_tx)
-                    .await
-                    .unwrap();
-                let mut delivered = 0;
-                while let Ok(event) = turn_rx.try_recv() {
-                    if let ServerEvent::SoftInterruptInjected { content, .. } = event {
-                        assert_eq!(content, expected);
-                        delivered += 1;
-                    }
-                }
-                assert_eq!(delivered, 1, "queued delivery must create one entry");
-            } else {
-                let mut delivered = 0;
-                tokio::time::timeout(std::time::Duration::from_secs(10), async {
-                    loop {
-                        let event = rx.recv().await.unwrap();
-                        let event = match event {
-                            ServerEvent::TurnEvent { event, .. } => *event,
-                            event => event,
-                        };
-                        match event {
-                            ServerEvent::SoftInterruptInjected { content, .. }
-                                if content == expected =>
-                            {
-                                delivered += 1
-                            }
-                            ServerEvent::Notification { .. } => {
-                                panic!("notify=false must not add a receipt card")
-                            }
-                            ServerEvent::Error { message, .. } => panic!("wake failed: {message}"),
-                            ServerEvent::Done { .. } => break,
-                            _ => {}
-                        }
-                    }
-                })
+        let busy = if queued {
+            Some(agent.lock().await)
+        } else {
+            None
+        };
+        let event = crate::bus::SwarmAwaitCompleted {
+            session_id: sid.clone(),
+            completed: true,
+            summary: "workers done".into(),
+            notification: "Await resolved: workers done".into(),
+            notify: false,
+            wake: true,
+            checkin: false,
+        };
+        super::super::background_tasks::dispatch_swarm_await_completion(
+            &event, &sessions, &queues, &members, &swarms, &history, &counter, &swarm_tx,
+        )
+        .await;
+        let expected = event.notification;
+        drop(busy);
+        if queued {
+            assert_eq!(agent.lock().await.soft_interrupt_count(), 1);
+            let (turn_tx, mut turn_rx) = mpsc::unbounded_channel();
+            agent
+                .lock()
+                .await
+                .run_once_streaming_mpsc("continue", vec![], None, turn_tx)
                 .await
                 .unwrap();
-                assert_eq!(delivered, 1, "idle wake input must create one entry");
-                // Join the reservation before the next dispatch.
-                drop(agent.lock().await);
+            let mut delivered = 0;
+            while let Ok(event) = turn_rx.try_recv() {
+                if let ServerEvent::SoftInterruptInjected { content, .. } = event {
+                    assert_eq!(content, expected);
+                    delivered += 1;
+                }
             }
+            assert_eq!(delivered, 1, "queued delivery must create one entry");
+        } else {
+            let mut delivered = 0;
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                loop {
+                    let event = rx.recv().await.unwrap();
+                    let event = match event {
+                        ServerEvent::TurnEvent { event, .. } => *event,
+                        event => event,
+                    };
+                    match event {
+                        ServerEvent::SoftInterruptInjected { content, .. }
+                            if content == expected =>
+                        {
+                            delivered += 1
+                        }
+                        ServerEvent::Notification { .. } => {
+                            panic!("notify=false must not add a receipt card")
+                        }
+                        ServerEvent::Error { message, .. } => panic!("wake failed: {message}"),
+                        ServerEvent::Done { .. } => break,
+                        _ => {}
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(delivered, 1, "idle wake input must create one entry");
+            // Join the reservation before the next dispatch.
+            drop(agent.lock().await);
         }
     }
 
-    // The watchdog deliberately only queues its worker nudge. The owner's
-    // separate warning card is not a substitute for the worker's delivery.
+    // General context interrupts still create one transcript entry.
     let nudge = super::super::swarm_watchdog::nudge_message(600);
     assert!(
         super::super::queue_soft_interrupt_for_session(
