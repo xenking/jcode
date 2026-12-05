@@ -80,6 +80,14 @@ pub(super) fn records(session: &crate::session::Session) -> Result<Vec<String>, 
             #[serde(skip_serializing_if = "Option::is_none")]
             ask: Option<Box<jcode_session_types::AskRecord>>,
         }
+        let (tool_ask, client_ask) = if message.role == "tool" {
+            (message.ask, None)
+        } else {
+            (
+                None,
+                message.ask.filter(|record| record.opened_by.is_some()),
+            )
+        };
         let tool = (message.role == "tool")
             .then_some(message.tool_data)
             .flatten()
@@ -89,12 +97,8 @@ pub(super) fn records(session: &crate::session::Session) -> Result<Vec<String>, 
                 input: tool.input,
                 duration_ms: message.tool_duration_ms,
                 codemode: message.codemode,
-                ask: message.ask,
+                ask: tool_ask,
             });
-        // A client-opened ask's decision row carries its typed record.
-        let client_ask = message
-            .ask
-            .filter(|record| message.role != "tool" && record.opened_by.is_some());
         let mut row = serde_json::json!({ "role": message.role, "content": message.content,
             "timestamp_ms": message.timestamp_ms, "response_stats": message.response_stats, "tool": tool });
         if let Some(record) = client_ask {
