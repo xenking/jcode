@@ -63,8 +63,12 @@ impl Provider for WorkerProvider {
         matches!(self.model().as_str(), SPENT | SIBLING).then(|| GO_ACCOUNT.into())
     }
 
-    async fn complete_simple(&self, _: &str, _: &str) -> anyhow::Result<String> {
-        Ok("Worker failover".into())
+    async fn complete_simple_with_usage(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> anyhow::Result<(String, jcode_provider_core::SimpleCompletionUsage)> {
+        Ok(("Worker failover".into(), Default::default()))
     }
 
     fn fork(&self) -> Arc<dyn Provider> {
@@ -149,11 +153,18 @@ fn worker_turn(
                 errors,
             });
             let registry = crate::tool::Registry::new(provider.clone()).await;
-            let session = crate::session::Session::create_with_id(
+            let mut session = crate::session::Session::create_with_id(
                 "session_worker_failover_regression".into(),
                 None,
                 None,
             );
+            if primary == SPENT {
+                session.apply_route(crate::session::Route {
+                    provider_key: Some("opencode-go".into()),
+                    route_api_method: Some("openai-compatible:opencode-go".into()),
+                    ..session.route()
+                });
+            }
             let mut agent = Agent::new_with_session(provider, registry, session, None);
             let lease = agent.claim_server_turn().unwrap();
             let (tx, _events) = mpsc::unbounded_channel();

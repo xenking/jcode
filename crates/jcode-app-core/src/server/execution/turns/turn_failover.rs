@@ -227,6 +227,14 @@ pub(super) fn apply_failover_target(
             ("provider", agent.provider_name()),
         ],
     );
+    emit_model_changed(agent, event_tx);
+    let _ = event_tx.send(ServerEvent::ConnectionPhase {
+        phase: format!("retrying on {}", target.label),
+    });
+    Ok(())
+}
+
+fn emit_model_changed(agent: &Agent, event_tx: &mpsc::UnboundedSender<ServerEvent>) {
     let _ = event_tx.send(ServerEvent::ModelChanged {
         id: 0,
         model: agent.provider_model(),
@@ -238,10 +246,6 @@ pub(super) fn apply_failover_target(
         provider_oauth_account_label: agent.provider_handle().serving_oauth_account_label(),
         reasoning_effort: agent.provider_reasoning_effort(),
     });
-    let _ = event_tx.send(ServerEvent::ConnectionPhase {
-        phase: format!("retrying on {}", target.label),
-    });
-    Ok(())
 }
 
 /// Run a message turn, and when enabled, transparently fail over to the next
@@ -717,6 +721,7 @@ async fn retry_turn_with_model_fallbacks(
             let _ = event_tx.send(event);
         }
         tried.push(candidate);
+        emit_model_changed(agent, &event_tx);
         let _ = event_tx.send(ServerEvent::ConnectionPhase {
             phase: format!("retrying on fallback {fallback}"),
         });
@@ -744,18 +749,22 @@ async fn retry_turn_with_model_fallbacks(
         if is_policy_rejection(&failure)
             || jcode_base::egress::RequiredProxyUnavailable::from_error(&error).is_some()
         {
-            if let Err(restore_error) = source.restore(agent) {
-                crate::logging::warn(&format!(
-                    "Could not restore swarm failover source: {restore_error:#}"
-                ));
+            match source.restore(agent) {
+                Ok(()) => emit_model_changed(agent, &event_tx),
+                Err(error) => crate::logging::warn(&format!(
+                    "Could not restore swarm failover source: {error:#}"
+                )),
             }
             return Err(error);
         }
     }
-    if tried_switch && let Err(error) = source.restore(agent) {
-        crate::logging::warn(&format!(
-            "Could not restore swarm failover source: {error:#}"
-        ));
+    if tried_switch {
+        match source.restore(agent) {
+            Ok(()) => emit_model_changed(agent, &event_tx),
+            Err(error) => crate::logging::warn(&format!(
+                "Could not restore swarm failover source: {error:#}"
+            )),
+        }
     }
     Err(first_error
         .context("Automatic failover exhausted or excluded by provider.failover_excluded_models"))

@@ -523,6 +523,10 @@ pub enum BusEvent {
     },
     /// Provider's available models list may have changed
     ModelsUpdated,
+    /// Refresh the worker's serving identity from its registered provider.
+    SessionProviderChanged {
+        session_id: String,
+    },
     /// A single route's usage changed. Carries its snapshot so busy agents do
     /// not prevent clients from refreshing cached picker metadata.
     ModelUsageUpdated(jcode_provider_core::ModelRoute),
@@ -569,6 +573,7 @@ impl BusEvent {
             Self::UiActivity(event) => event.session_id.as_deref(),
             Self::ToolUpdated(event) => Some(&event.session_id),
             Self::SubagentStatus(event) => Some(&event.session_id),
+            Self::SessionProviderChanged { session_id } => Some(session_id),
             Self::BatchProgress(event) => Some(&event.session_id),
             Self::TodoUpdated(event) => Some(&event.session_id),
             Self::SwarmOutputTail(event) => Some(&event.session_id),
@@ -709,6 +714,7 @@ impl Bus {
                 | BusEvent::UiActivity(_)
                 | BusEvent::ToolUpdated(_)
                 | BusEvent::SubagentStatus(_)
+                | BusEvent::SessionProviderChanged { .. }
                 | BusEvent::BatchProgress(_)
                 | BusEvent::TodoUpdated(_)
                 | BusEvent::SwarmOutputTail(_)

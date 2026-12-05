@@ -155,6 +155,17 @@ impl SessionControlHandle {
         session_manager::provider_for_session(session_id)
     }
 
+    pub(super) fn serving_model_identity(
+        session_id: &str,
+    ) -> Option<(String, String, Option<String>)> {
+        let provider = Self::provider_for_session(session_id)?;
+        Some((
+            provider.display_name(),
+            crate::agent::Agent::provider_model_label(provider.as_ref()),
+            provider.reasoning_effort(),
+        ))
+    }
+
     pub fn new(
         session_id: impl Into<String>,
         soft_interrupt_queue: SoftInterruptQueue,

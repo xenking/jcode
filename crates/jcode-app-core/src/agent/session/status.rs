@@ -234,8 +234,12 @@ impl Agent {
     }
 
     pub fn provider_model(&self) -> String {
-        let model = self.provider.model();
-        self.provider
+        Self::provider_model_label(self.provider.as_ref())
+    }
+
+    pub(crate) fn provider_model_label(provider: &dyn crate::provider::Provider) -> String {
+        let model = provider.model();
+        provider
             .explicit_provider_pin_for_current_model()
             .map(|pin| format!("{model}@{pin}"))
             .unwrap_or(model)
