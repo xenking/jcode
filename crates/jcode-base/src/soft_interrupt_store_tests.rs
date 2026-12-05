@@ -120,3 +120,33 @@ fn append_take_and_clear_round_trip() {
         crate::env::remove_var("JCODE_HOME");
     }
 }
+
+#[test]
+fn swarm_image_messages_persist_in_a_form_older_builds_read() {
+    let message = SoftInterruptMessage {
+        attachments: Vec::new(),
+        active_skill: None,
+        system_reminder: None,
+        content: "see [#img_0123456789abcdef0123456789abcdef]".to_string(),
+        images: Vec::new(),
+        urgent: false,
+        source: SoftInterruptSource::SwarmImages,
+        mode: jcode_agent_runtime::QueuedMessageMode::Steer,
+        client_id: Some("wake_1".to_string()),
+        editing_by: None,
+    };
+    let json = serde_json::to_value(PersistedSoftInterrupt::from(message)).unwrap();
+    // Builds without the SwarmImages source know `system` and ignore the flag.
+    assert_eq!(json["source"], "system");
+    assert_eq!(json["swarm_images"], true);
+    let restored =
+        SoftInterruptMessage::from(serde_json::from_value::<PersistedSoftInterrupt>(json).unwrap());
+    assert_eq!(restored.source, SoftInterruptSource::SwarmImages);
+
+    let legacy: PersistedSoftInterrupt =
+        serde_json::from_str(r#"{"content":"dm","urgent":false,"source":"system"}"#).unwrap();
+    assert_eq!(
+        SoftInterruptMessage::from(legacy).source,
+        SoftInterruptSource::System
+    );
+}

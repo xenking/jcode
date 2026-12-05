@@ -12,6 +12,11 @@ struct PersistedSoftInterrupt {
     images: Vec<(String, String)>,
     urgent: bool,
     source: PersistedSoftInterruptSource,
+    /// A [`SoftInterruptSource::SwarmImages`] message is stored as `system`
+    /// plus this flag, so a build without that source still reads it as the
+    /// text-only peer notice it used to be.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    swarm_images: bool,
     #[serde(default)]
     after_yield: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -39,21 +44,22 @@ impl From<SoftInterruptSource> for PersistedSoftInterruptSource {
         match value {
             SoftInterruptSource::User => Self::User,
             SoftInterruptSource::JarvisUser => Self::JarvisUser,
-            SoftInterruptSource::System => Self::System,
+            SoftInterruptSource::System | SoftInterruptSource::SwarmImages => Self::System,
             SoftInterruptSource::BackgroundTask => Self::BackgroundTask,
             SoftInterruptSource::FileActivity => Self::FileActivity,
         }
     }
 }
 
-impl From<PersistedSoftInterruptSource> for SoftInterruptSource {
-    fn from(value: PersistedSoftInterruptSource) -> Self {
-        match value {
-            PersistedSoftInterruptSource::User => Self::User,
-            PersistedSoftInterruptSource::JarvisUser => Self::JarvisUser,
-            PersistedSoftInterruptSource::System => Self::System,
-            PersistedSoftInterruptSource::BackgroundTask => Self::BackgroundTask,
-            PersistedSoftInterruptSource::FileActivity => Self::FileActivity,
+impl PersistedSoftInterruptSource {
+    fn restore(self, swarm_images: bool) -> SoftInterruptSource {
+        match self {
+            Self::User => SoftInterruptSource::User,
+            Self::JarvisUser => SoftInterruptSource::JarvisUser,
+            Self::System if swarm_images => SoftInterruptSource::SwarmImages,
+            Self::System => SoftInterruptSource::System,
+            Self::BackgroundTask => SoftInterruptSource::BackgroundTask,
+            Self::FileActivity => SoftInterruptSource::FileActivity,
         }
     }
 }
@@ -66,6 +72,7 @@ impl From<SoftInterruptMessage> for PersistedSoftInterrupt {
             images: value.images,
             urgent: value.urgent,
             source: value.source.into(),
+            swarm_images: value.source == SoftInterruptSource::SwarmImages,
             after_yield: value.mode != jcode_agent_runtime::QueuedMessageMode::Steer,
             fifo_queue: matches!(
                 value.mode,
@@ -86,7 +93,7 @@ impl From<PersistedSoftInterrupt> for SoftInterruptMessage {
             content: value.content,
             images: value.images,
             urgent: value.urgent,
-            source: value.source.into(),
+            source: value.source.restore(value.swarm_images),
             mode: if value.fifo_queue {
                 jcode_agent_runtime::QueuedMessageMode::Queue
             } else if value.after_yield {

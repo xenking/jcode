@@ -30,6 +30,7 @@ fn soft_interrupt_session_display_role(source: SoftInterruptSource) -> Option<St
         SoftInterruptSource::System => Some(StoredDisplayRole::System),
         SoftInterruptSource::FileActivity => Some(StoredDisplayRole::FileActivity),
         SoftInterruptSource::BackgroundTask => Some(StoredDisplayRole::BackgroundTask),
+        SoftInterruptSource::SwarmImages => Some(StoredDisplayRole::Swarm),
     }
 }
 
@@ -37,7 +38,9 @@ fn soft_interrupt_protocol_display_role(source: SoftInterruptSource) -> Option<S
     match source {
         SoftInterruptSource::User => None,
         SoftInterruptSource::JarvisUser => Some("jarvis_user".to_string()),
-        SoftInterruptSource::System => Some("system".to_string()),
+        SoftInterruptSource::System | SoftInterruptSource::SwarmImages => {
+            Some("system".to_string())
+        }
         SoftInterruptSource::BackgroundTask => Some("background_task".to_string()),
         SoftInterruptSource::FileActivity => Some("file_activity".to_string()),
     }
@@ -47,7 +50,6 @@ fn soft_interrupt_protocol_display_role(source: SoftInterruptSource) -> Option<S
 pub(super) struct InjectedSoftInterrupt {
     pub(super) content: String,
     pub(super) source: SoftInterruptSource,
-    swarm_delivery: bool,
     image_ids_event: Option<ServerEvent>,
     /// Caller ids of the queued messages combined into this injection, in
     /// queue order. Messages queued without an id contribute nothing.
@@ -505,15 +507,15 @@ impl Agent {
             }
             let content = parts.join("\n\n");
             parts.clear();
-            let mut role = soft_interrupt_session_display_role(source);
+            let role = soft_interrupt_session_display_role(source);
             let mut content = content;
-            let forwarded = if source == SoftInterruptSource::User && images.is_empty() {
+            let forwards_images = matches!(
+                source,
+                SoftInterruptSource::User | SoftInterruptSource::SwarmImages
+            );
+            let forwarded = if forwards_images && images.is_empty() {
                 match crate::session::image_catalog::compose(agent.session_id(), &content) {
-                    Ok(Some(blocks)) => {
-                        role = Some(StoredDisplayRole::Swarm);
-                        Some(blocks)
-                    }
-                    Ok(None) => None,
+                    Ok(blocks) => blocks,
                     Err(error) => {
                         content.push_str(&format!(
                             "\n\nImage attachment could not be loaded: {error:#}"
@@ -551,7 +553,6 @@ impl Agent {
             injected.push(InjectedSoftInterrupt {
                 content,
                 source,
-                swarm_delivery: role == Some(StoredDisplayRole::Swarm),
                 image_ids_event,
                 client_ids: std::mem::take(ids),
             });
@@ -753,11 +754,7 @@ impl Agent {
             .flat_map(|(idx, interrupt)| {
                 let delivery = ServerEvent::SoftInterruptInjected {
                     content: interrupt.content,
-                    display_role: if interrupt.swarm_delivery {
-                        Some("system".to_string())
-                    } else {
-                        soft_interrupt_protocol_display_role(interrupt.source)
-                    },
+                    display_role: soft_interrupt_protocol_display_role(interrupt.source),
                     point: point.to_string(),
                     tools_skipped: if idx == 0 { tools_skipped } else { None },
                     client_ids: interrupt.client_ids,

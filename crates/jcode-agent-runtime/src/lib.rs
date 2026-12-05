@@ -53,6 +53,10 @@ pub enum SoftInterruptSource {
     /// A swarm peer changed a file this agent edited. Typed so clients can
     /// render it without the notice text carrying an identifying prefix.
     FileActivity,
+    /// A swarm peer's message that references session images. The images are
+    /// forwarded to the model and the message is shown as a swarm delivery,
+    /// never as the user's own prompt.
+    SwarmImages,
 }
 
 /// Thread-safe soft interrupt queue that can be accessed without holding the agent lock.

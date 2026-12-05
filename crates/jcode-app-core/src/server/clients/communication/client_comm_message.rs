@@ -196,7 +196,7 @@ pub(super) async fn handle_comm_message(
         return;
     }
     let interrupt_source = if forward_images {
-        SoftInterruptSource::User
+        SoftInterruptSource::SwarmImages
     } else {
         SoftInterruptSource::System
     };

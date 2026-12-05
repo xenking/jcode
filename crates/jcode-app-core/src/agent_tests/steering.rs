@@ -312,3 +312,115 @@ async fn adjacent_notifications_each_emit_a_delivery_event() {
         );
     }
 }
+
+/// A temporary `JCODE_HOME` holding one saved session with one PNG.
+struct SharedImageHome {
+    _dir: tempfile::TempDir,
+    previous: Option<std::ffi::OsString>,
+    image_id: String,
+}
+
+impl SharedImageHome {
+    fn new() -> Self {
+        use base64::Engine as _;
+        let dir = tempfile::tempdir().expect("temp home");
+        let previous = std::env::var_os("JCODE_HOME");
+        crate::env::set_var("JCODE_HOME", dir.path());
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(2, 3)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .expect("encode png");
+        let mut source = crate::session::Session::create_with_id("image-source".into(), None, None);
+        source.add_message(
+            Role::User,
+            vec![
+                ContentBlock::Text {
+                    text: "screenshot".into(),
+                    cache_control: None,
+                },
+                ContentBlock::Image {
+                    media_type: "image/png".into(),
+                    data: base64::engine::general_purpose::STANDARD.encode(png.into_inner()),
+                },
+            ],
+        );
+        source.save().expect("save source session");
+        let image_id = source.session_images().remove(0).image_id;
+        Self {
+            _dir: dir,
+            previous,
+            image_id,
+        }
+    }
+}
+
+impl Drop for SharedImageHome {
+    fn drop(&mut self) {
+        match self.previous.take() {
+            Some(home) => crate::env::set_var("JCODE_HOME", home),
+            None => crate::env::remove_var("JCODE_HOME"),
+        }
+    }
+}
+
+fn has_image(message: &crate::session::StoredMessage) -> bool {
+    message
+        .content
+        .iter()
+        .any(|block| matches!(block, ContentBlock::Image { .. }))
+}
+
+#[tokio::test]
+async fn user_steering_with_an_image_reference_stays_a_user_prompt() {
+    let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
+    let registry = Registry::new(provider.clone()).await;
+    let _guard = crate::storage::lock_test_env();
+    let home = SharedImageHome::new();
+    let mut agent = Agent::new(provider, registry);
+    let content = format!("compare with [#{}]", home.image_id);
+
+    agent.queue_soft_interrupt(content.clone(), vec![], false, SoftInterruptSource::User);
+    let injected = agent.inject_soft_interrupts();
+
+    let stored = agent.session.last_message().expect("injected steering");
+    assert_eq!(
+        stored.display_role, None,
+        "the user's prompt became {stored:?}"
+    );
+    assert!(has_image(stored), "the referenced image reaches the model");
+    let events = Agent::build_soft_interrupt_events(injected, "B", None);
+    assert!(
+        matches!(&events[0], ServerEvent::SoftInterruptInjected { content: text, display_role: None, .. } if *text == content),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
+async fn peer_image_message_is_a_swarm_delivery_with_its_image() {
+    let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
+    let registry = Registry::new(provider.clone()).await;
+    let _guard = crate::storage::lock_test_env();
+    let home = SharedImageHome::new();
+    let mut agent = Agent::new(provider, registry);
+    let content = format!("DM from moss: see [#{}]", home.image_id);
+
+    agent.queue_soft_interrupt(
+        content.clone(),
+        vec![],
+        false,
+        SoftInterruptSource::SwarmImages,
+    );
+    let injected = agent.inject_soft_interrupts();
+
+    let stored = agent.session.last_message().expect("injected DM");
+    assert_eq!(
+        stored.display_role,
+        Some(crate::session::StoredDisplayRole::Swarm)
+    );
+    assert!(has_image(stored), "the referenced image reaches the model");
+    let events = Agent::build_soft_interrupt_events(injected, "B", None);
+    assert!(
+        matches!(&events[0], ServerEvent::SoftInterruptInjected { content: text, display_role: Some(role), .. } if *text == content && role == "system"),
+        "{events:?}"
+    );
+}
