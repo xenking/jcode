@@ -28,6 +28,8 @@ pub enum AskKind {
     McpApproval,
     /// An MCP call approval for a swarm worker, shown on its root's client.
     WorkerMcpApproval,
+    /// Approval to run a call a `pre_tool` hook asked the owner about.
+    HookApproval,
     /// Approval to spend on a premium worker or to nest a swarm deeper; only
     /// the owner's local UI answers.
     PremiumSpawn,
@@ -50,7 +52,7 @@ impl AskKind {
 
     /// Only the owner's local UI, the TUI or a Desktop panel, may answer.
     pub fn is_owner_approval(self) -> bool {
-        self == Self::PremiumSpawn
+        matches!(self, Self::PremiumSpawn | Self::HookApproval)
     }
 
     /// Chat sends never decide a human approval.
