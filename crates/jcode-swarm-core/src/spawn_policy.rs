@@ -129,8 +129,14 @@ impl SpawnAuthority<'_> {
             narrow_names(&parent.profiles, &mut spawn.profiles, GrantError::Profile)?;
             narrow_names(&parent.models, &mut spawn.models, GrantError::Model)?;
         }
+        requested.budget_only = false;
         requested.limits = SpawnLimits {
             requests: narrow_limit("requests", self.limits.requests, requested.limits.requests)?,
+            tool_calls: narrow_limit(
+                "tool_calls",
+                self.limits.tool_calls,
+                requested.limits.tool_calls,
+            )?,
             runtime_secs: narrow_limit(
                 "runtime_secs",
                 self.limits.runtime_secs,
@@ -271,6 +277,45 @@ mod tests {
         assert_eq!(
             authority(&parent).narrow(requested, |tool| tool == "read"),
             Err(GrantError::Tool("slack_post".into()))
+        );
+    }
+
+    #[test]
+    fn worker_budget_narrows_tool_calls_and_runtime_independently() {
+        let parent = rights(2, 8);
+        let policy = SpawnAuthority {
+            limits: SpawnLimits {
+                tool_calls: Some(5),
+                runtime_secs: Some(60),
+                ..Default::default()
+            },
+            ..authority(&parent)
+        };
+        let inherited = policy.narrow(delegation(1, 2), |_| true).unwrap();
+        assert_eq!(inherited.limits.tool_calls, Some(5));
+        assert_eq!(inherited.limits.runtime_secs, Some(60));
+
+        let narrower = SpawnGrant {
+            limits: SpawnLimits {
+                tool_calls: Some(2),
+                ..Default::default()
+            },
+            ..delegation(1, 2)
+        };
+        assert_eq!(
+            policy.narrow(narrower, |_| true).unwrap().limits.tool_calls,
+            Some(2)
+        );
+        let wider = SpawnGrant {
+            limits: SpawnLimits {
+                tool_calls: Some(6),
+                ..Default::default()
+            },
+            ..delegation(1, 2)
+        };
+        assert_eq!(
+            policy.narrow(wider, |_| true),
+            Err(GrantError::Limit("tool_calls"))
         );
     }
 

@@ -1168,7 +1168,13 @@ pub enum Request {
         reason: Option<String>,
     },
 
-    /// Spawn a new agent session under the requester's grant
+    #[serde(rename = "comm_budget")]
+    CommBudget {
+        id: u64,
+        session_id: String,
+        operation: jcode_session_types::budget::BudgetAction,
+    },
+
     #[serde(rename = "comm_spawn")]
     CommSpawn {
         id: u64,
@@ -1184,22 +1190,16 @@ pub enum Request {
         request_nonce: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         spawn_mode: Option<String>,
-        /// Optional per-spawn model override. Takes precedence over
-        /// `agents.swarm_model` config. Supports explicit auth-route prefixes
-        /// (e.g. `openai-api:gpt-5.5`) and the `inherit`/`coordinator`
-        /// sentinels to force coordinator inheritance past a config pin.
+        /// Override `agents.swarm_model`; accepts auth routes and `inherit`/`coordinator`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
-        /// Optional reasoning effort for the spawned agent (e.g. `none`,
-        /// `low`, `medium`, `high`, `xhigh`, `max`). Unset = provider default.
+        /// Override worker effort. Unset means the provider default.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<String>,
-        /// Optional worker speed. Unset uses the lane, then owner config.
+        /// Worker speed defaults to the lane, then owner config.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         speed: Option<jcode_message_types::SpeedMode>,
-        /// Optional short human-readable label for the spawned agent shown in
-        /// swarm UI (gallery chips, member lists). Overrides the task label
-        /// otherwise derived from the first line of `initial_message`.
+        /// Swarm UI label. Defaults to the first line of `initial_message`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
         /// Optional agent profile for the worker (see `agents.profiles`).

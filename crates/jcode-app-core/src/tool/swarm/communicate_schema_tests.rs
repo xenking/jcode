@@ -503,6 +503,9 @@ fn schema_advertises_a_lean_lane_first_action_set() {
         "resume",
         "retry",
         "list_models",
+        "request_budget",
+        "grant_budget",
+        "deny_budget",
     ] {
         assert!(
             actions.contains(&kept),
@@ -526,6 +529,8 @@ fn schema_advertises_a_lean_lane_first_action_set() {
         "salvage",
         "subscribe_channel",
         "task_graph",
+        "list_swarms",
+        "sessions",
     ] {
         assert!(!actions.contains(&hidden), "{hidden} should not be offered");
     }
@@ -543,6 +548,7 @@ fn schema_advertises_a_lean_lane_first_action_set() {
         "session_ids",
         "delivery",
         "wake",
+        "reason",
     ] {
         assert!(props.contains_key(kept), "{kept} param should be offered");
     }
@@ -555,7 +561,6 @@ fn schema_advertises_a_lean_lane_first_action_set() {
         "key",
         "value",
         "proposer_session",
-        "reason",
         "role",
         "plan_items",
     ] {

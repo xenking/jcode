@@ -26,6 +26,8 @@ const REQUEST_ID: u64 = 1;
 mod transport;
 use transport::{send_request, send_request_with_timeout};
 
+#[path = "communicate/budget.rs"]
+mod budget;
 #[path = "communicate/command.rs"]
 mod command;
 #[path = "communicate/schema.rs"]
@@ -628,7 +630,7 @@ impl CommunicateTool {
     }
 }
 
-const SWARM_DESCRIPTION: &str = "Coordinate agents: spawn todo-lane workers and exchange messages. Use set_model (to_session, model, optional effort) or compact (to_session) on an owned running or idle worker. Both keep its session, worktree, and conversation. If busy, the change is scheduled at the next provider request, after the current stream and its tools finish.";
+const SWARM_DESCRIPTION: &str = "Coordinate agents: spawn todo-lane workers and exchange messages. Use set_model (to_session, model, optional effort) or compact (to_session) on an owned running or idle worker. Both keep its session, worktree, and conversation. If busy, the change is scheduled at the next provider request, after the current stream and its tools finish. When a worker only needs more budget, approve a bounded grant_budget in its existing session instead of replacing it.";
 const SWARM_PROMPT_SEPARATOR: &str = "\n\nSwarm prompt:\n";
 
 pub(crate) fn swarm_instruction_tokens(
@@ -649,82 +651,8 @@ pub(crate) fn swarm_instruction_tokens(
         .saturating_sub(schema_only.prompt_token_estimate(family))
 }
 
-/// Swarm actions advertised to models. Real usage is dominated by messaging,
-/// listing and spawning; the plan/task-graph actions (propose_plan,
-/// assign_task, assign_next, resync_plan, ...) are subsumed by worker-owned
-/// todo lanes, which the server dispatches itself, and lane-owning `spawn`. Unlisted actions still
-/// execute for old transcripts and scripts, they are just not offered.
-const ADVERTISED_SWARM_ACTIONS: &[&str] = &[
-    "spawn",
-    "message",
-    "status",
-    "plan_status",
-    "list",
-    "summary",
-    "await_members",
-    "stop",
-    "set_model",
-    "compact",
-    "resume",
-    "retry",
-    "list_models",
-    "list_swarms",
-    "sessions",
-    "focus",
-];
-
-/// Map common action synonyms/typos to the canonical swarm action name. Models
-/// frequently invent near-miss verbs (e.g. `inbox` for reading messages, `send`
-/// for `message`), which previously produced an "Unknown action" error. Unknown
-/// inputs are returned unchanged so the normal validation path still reports them.
-pub(super) fn canonical_swarm_action(action: &str) -> &str {
-    match action.trim().to_ascii_lowercase().as_str() {
-        "inbox" | "messages" | "check_messages" | "read_messages" | "read_inbox" => "read",
-        "send" | "msg" | "send_message" => "message",
-        // `dm` was its own action; `message` with `to_session` is identical,
-        // so route it there (one way to talk to an agent).
-        "dm" | "dm_session" | "direct_message" | "whisper" => "message",
-        "broadcast_all" | "announce" => "broadcast",
-        "agents" | "members" | "list_agents" | "list_members" | "roster" => "list",
-        "swarms" | "list_swarm" | "swarm_list" => "list_swarms",
-        "list_sessions" | "all_sessions" | "other_sessions" => "sessions",
-        "raise" | "raise_session" | "focus_session" | "show_session" | "open_session" => "focus",
-        "label_swarm" | "name_swarm" | "rename_swarm" | "set_label" => "set_swarm_label",
-        "models" | "model_list" | "list_model" | "list_providers" | "list_routes" => "list_models",
-        "plan" | "status_plan" => "plan_status",
-        "assign" => "assign_task",
-        "kill" | "terminate" => "stop",
-        _ => action,
-    }
-}
-
-pub(super) const LEGACY_SWARM_ACTIONS: &[&str] = &[
-    "share",
-    "share_append",
-    "read",
-    "broadcast",
-    "channel",
-    "set_swarm_label",
-    "list_channels",
-    "channel_members",
-    "propose_plan",
-    "approve_plan",
-    "reject_plan",
-    "cleanup",
-    "assign_role",
-    "report",
-    "read_context",
-    "resync_plan",
-    "assign_task",
-    "assign_next",
-    "start",
-    "start_task",
-    "wake",
-    "reassign",
-    "replace",
-    "subscribe_channel",
-    "unsubscribe_channel",
-];
+use schema::ADVERTISED_SWARM_ACTIONS;
+pub(super) use schema::{LEGACY_SWARM_ACTIONS, canonical_swarm_action};
 
 pub(super) fn display_swarm_action(action: &str) -> Option<&str> {
     (ADVERTISED_SWARM_ACTIONS.contains(&action) || LEGACY_SWARM_ACTIONS.contains(&action))
@@ -773,6 +701,7 @@ impl Tool for CommunicateTool {
             .map_err(anyhow::Error::msg)?;
 
         match params.into_command(&ctx.session_id)? {
+            Command::Budget(operation) => budget::execute(ctx.session_id, operation).await,
             Command::Share { key, value, append } => {
                 let request = Request::CommShare {
                     id: REQUEST_ID,
@@ -935,9 +864,10 @@ impl Tool for CommunicateTool {
                 };
 
                 match send_request(request).await {
-                    Ok(ServerEvent::CommMembers { members, .. }) => {
-                        Ok(format_members(&ctx, &members))
-                    }
+                    Ok(ServerEvent::CommMembers { members, .. }) => Ok(budget::with_status(
+                        format_members(&ctx, &members).output,
+                        members.iter().map(|member| member.session_id.as_str()),
+                    )),
                     Ok(response) => {
                         ensure_success(&response)?;
                         Ok(ToolOutput::new("No agents found."))
@@ -1321,7 +1251,11 @@ impl Tool for CommunicateTool {
                     };
                     match send_request(request).await {
                         Ok(ServerEvent::CommStatusResponse { snapshot, .. }) => {
-                            sections.push(format_status_snapshot(&snapshot).output);
+                            let status = format_status_snapshot(&snapshot);
+                            sections.push(
+                                budget::with_status(status.output, [snapshot.session_id.as_str()])
+                                    .output,
+                            );
                         }
                         Ok(response) => {
                             ensure_success(&response)?;

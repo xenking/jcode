@@ -1046,7 +1046,7 @@ impl Server {
             .spawn(runtime.cancellation_token(), recovery);
         reminders::start(&self.handles, runtime.cancellation_token());
         live_turn::resume_deferred_wakes(&self.handles);
-
+        comm_session::worker_budget_control::start(&self.handles, runtime.cancellation_token());
         // Reconcile the roster before evaluating persisted awaits.
         comm_await::resume_background_awaits(
             &self.handles.swarm_state.members,

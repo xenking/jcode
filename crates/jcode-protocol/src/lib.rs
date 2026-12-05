@@ -1028,7 +1028,7 @@ impl Request {
             Request::CommProposePlan { id, .. } => *id,
             Request::CommApprovePlan { id, .. } => *id,
             Request::CommRejectPlan { id, .. } => *id,
-            Request::CommSpawn { id, .. } => *id,
+            Request::CommBudget { id, .. } | Request::CommSpawn { id, .. } => *id,
             Request::CommListModels { id, .. } => *id,
             Request::CommStop { id, .. } | Request::CommWorkerControl { id, .. } => *id,
             Request::CommAssignRole { id, .. } => *id,
@@ -1096,6 +1096,7 @@ impl Request {
                 | Request::CommProposePlan { .. }
                 | Request::CommApprovePlan { .. }
                 | Request::CommRejectPlan { .. }
+                | Request::CommBudget { .. }
                 | Request::CommSpawn { .. }
                 | Request::CommListModels { .. }
                 | Request::CommStop { .. }

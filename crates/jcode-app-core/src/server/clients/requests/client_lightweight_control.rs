@@ -172,47 +172,9 @@ mod openrig_identity_tests {
 
 pub(super) use spawn_mode::parse_swarm_spawn_mode;
 
-/// Extract the session_id from a Comm* request that carries one, so the
-/// lightweight control path can ensure swarm membership before dispatching.
-/// Returns None for requests that do not reference a swarm session.
-fn comm_request_session_id(request: &Request) -> Option<&str> {
-    match request {
-        Request::CommShare { session_id, .. }
-        | Request::CommRead { session_id, .. }
-        | Request::CommMessage {
-            from_session: session_id,
-            ..
-        }
-        | Request::CommList { session_id, .. }
-        | Request::CommListChannels { session_id, .. }
-        | Request::CommListSwarms { session_id, .. }
-        | Request::CommListSessions { session_id, .. }
-        | Request::CommFocusSession { session_id, .. }
-        | Request::CommSetSwarmLabel { session_id, .. }
-        | Request::CommChannelMembers { session_id, .. }
-        | Request::CommProposePlan { session_id, .. }
-        | Request::CommApprovePlan { session_id, .. }
-        | Request::CommRejectPlan { session_id, .. }
-        | Request::CommSpawn { session_id, .. }
-        | Request::CommListModels { session_id, .. }
-        | Request::CommStop { session_id, .. }
-        | Request::CommWorkerControl { session_id, .. }
-        | Request::CommAssignRole { session_id, .. }
-        | Request::CommSummary { session_id, .. }
-        | Request::CommStatus { session_id, .. }
-        | Request::CommReport { session_id, .. }
-        | Request::CommPlanStatus { session_id, .. }
-        | Request::CommReadContext { session_id, .. }
-        | Request::CommResyncPlan { session_id, .. }
-        | Request::CommAssignTask { session_id, .. }
-        | Request::CommAssignNext { session_id, .. }
-        | Request::CommTaskControl { session_id, .. }
-        | Request::CommSubscribeChannel { session_id, .. }
-        | Request::CommUnsubscribeChannel { session_id, .. }
-        | Request::CommAwaitMembers { session_id, .. } => Some(session_id),
-        _ => None,
-    }
-}
+#[path = "client_lightweight_control/swarm_target.rs"]
+mod swarm_target;
+use swarm_target::comm_request_session_id;
 
 /// Ensure a session referenced by a lightweight Comm* request has a
 /// SwarmMember entry. Headless `jcode run` sessions are in-process agents
@@ -845,6 +807,27 @@ pub(super) async fn handle_lightweight_control_request(
                 swarm_event_tx,
                 swarm_mutation_runtime,
             )
+            .await;
+        }
+        Request::CommBudget {
+            id,
+            session_id,
+            operation,
+        } => {
+            let wake = super::live_turn::LiveTurnSwarmContext::new(
+                swarm_members,
+                swarms_by_id,
+                event_history,
+                event_counter,
+                swarm_event_tx,
+            );
+            super::comm_session::worker_budget_control::Delivery::new(
+                sessions,
+                wake,
+                soft_interrupt_queues,
+                swarm_coordinators,
+            )
+            .handle(id, &session_id, operation, &client_event_tx)
             .await;
         }
         Request::CommSpawn {
