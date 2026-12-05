@@ -446,6 +446,26 @@ fn test_comm_stop_roundtrip_with_force() -> Result<()> {
 }
 
 #[test]
+fn test_comm_budget_wire_tag_is_independent_of_spawn() -> anyhow::Result<()> {
+    use jcode_session_types::budget::{BudgetAction, BudgetDecision};
+    let request = Request::CommBudget {
+        id: 9,
+        session_id: "coordinator".into(),
+        operation: BudgetAction::Decide {
+            worker: "worker".into(),
+            request_id: Some("budget-1".into()),
+            decision: BudgetDecision::Deny { reason: "Already done".into() },
+        },
+    };
+    let wire = serde_json::to_value(&request)?;
+    assert_eq!(wire["type"], "comm_budget");
+    assert_eq!(wire["operation"]["decision"]["decision"], "deny");
+    let decoded: Request = serde_json::from_value(wire)?;
+    assert!(matches!(decoded, Request::CommBudget { id: 9, .. }));
+    Ok(())
+}
+
+#[test]
 fn test_comm_spawn_grant_roundtrip_with_optional_nonce() -> Result<()> {
     let wire_grant = serde_json::json!({
         "modes": ["swarm"],

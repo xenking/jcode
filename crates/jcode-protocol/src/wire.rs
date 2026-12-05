@@ -1168,13 +1168,14 @@ pub enum Request {
         reason: Option<String>,
     },
 
-    /// Spawn a new agent session under the requester's grant
-    #[serde(rename = "comm_spawn")]
+    #[serde(rename = "comm_budget")]
     CommBudget {
         id: u64,
         session_id: String,
         operation: jcode_session_types::budget::BudgetAction,
     },
+
+    #[serde(rename = "comm_spawn")]
     CommSpawn {
         id: u64,
         session_id: String,
@@ -1192,11 +1193,10 @@ pub enum Request {
         /// Override `agents.swarm_model`; accepts auth routes and `inherit`/`coordinator`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
-        /// Optional reasoning effort for the spawned agent (e.g. `none`,
-        /// `low`, `medium`, `high`, `xhigh`, `max`). Unset = provider default.
+        /// Override worker effort. Unset means the provider default.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<String>,
-        /// Optional worker speed. Unset uses the lane, then owner config.
+        /// Worker speed defaults to the lane, then owner config.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         speed: Option<jcode_message_types::SpeedMode>,
         /// Swarm UI label. Defaults to the first line of `initial_message`.
