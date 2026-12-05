@@ -594,15 +594,15 @@ impl BridgeState {
                 output: event["output"].as_str().unwrap_or("").to_string(),
                 error: event["error"].as_str().map(str::to_string),
             })],
-            "tool_token_usage" => match serde_json::from_value(event.clone()) {
-                Ok(jcode_base::protocol::ServerEvent::ToolTokenUsage {
-                    call_id,
-                    argument_tokens,
-                    result_tokens,
-                }) => {
+            "tool_token_usage" => match (
+                event["call_id"].as_str(),
+                <usize as serde::Deserialize>::deserialize(&event["argument_tokens"]),
+                <usize as serde::Deserialize>::deserialize(&event["result_tokens"]),
+            ) {
+                (Some(call_id), Ok(argument_tokens), Ok(result_tokens)) => {
                     vec![ServerFrame::event(ApiEvent::ToolTokenUsage {
                         session_id: session(self),
-                        call_id,
+                        call_id: call_id.to_owned(),
                         argument_tokens,
                         result_tokens,
                     })]
