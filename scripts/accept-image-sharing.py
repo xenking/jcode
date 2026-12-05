@@ -172,6 +172,7 @@ def proof(binary, evidence, root):
                                and "[e2e:image-share-worker]" in m["content"])
                     local = re.search(r"first \[#(img_[0-9a-f]{32})\] second \[#(img_[0-9a-f]{32})\]", row)
                     assert local is not None and set(local.groups()).isdisjoint(ids), row
+                    assert "Attached session images:" not in row, row
                     local_images = [image for image in history["images"]
                                     if image.get("session_image", {}).get("image_id") in local.groups()]
                     assert len(local_images) == 2 and all(

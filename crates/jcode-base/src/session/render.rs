@@ -777,6 +777,16 @@ fn render_messages_and_images_internal(
                         }
                         continue;
                     }
+                    if role == "user"
+                        && super::images::is_image_annotation(t)
+                        && t.split_once(": ").is_some_and(|(_, markers)| {
+                            markers.split(", ").all(|marker| text.contains(marker))
+                        })
+                    {
+                        // The positioned references already name these images.
+                        // The provider annotation is not another transcript line.
+                        continue;
+                    }
                     let body = super::strip_reload_interruption_marker(t);
                     if role == "assistant" && !text.is_empty() && !body.is_empty() {
                         text_boundaries.push(text.len());
