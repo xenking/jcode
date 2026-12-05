@@ -130,12 +130,11 @@ fn test_remote_done_settles_visible_timer_without_client_poke() {
         assert!(app.visible_turn_started.is_none());
         assert!(!app.is_processing);
         assert!(app.current_message_id.is_none());
-        assert!(!app.display_messages().iter().any(|msg| {
-            msg.role == "user"
-                && msg
-                    .content
-                    .contains("Keep working on them.")
-        }));
+        assert!(
+            !app.display_messages()
+                .iter()
+                .any(|msg| { msg.role == "user" && msg.content.contains("Keep working on them.") })
+        );
     });
 }
 
@@ -447,6 +446,7 @@ fn test_remote_rewind_completion_shows_undo_hint_after_history_refresh() {
             status_detail: None,
             upstream_provider: None,
             provider_oauth_email: None,
+            provider_oauth_masked_email: None,
             provider_oauth_account_label: None,
             provider_account_label: None,
             resolved_credential: None,

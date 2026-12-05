@@ -902,6 +902,10 @@ pub enum ApiEvent {
         /// Never the credential itself.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account_label: Option<String>,
+        /// Masked email of the OAuth account actually serving this session.
+        /// None for older daemons or unknown/non-OAuth identities.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account_masked_email: Option<String>,
     },
 
     /// Where a model switch stands. A switch asked for mid-turn is answered
@@ -950,6 +954,10 @@ pub enum ApiEvent {
         /// Never the credential itself.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account_label: Option<String>,
+        /// Masked email of the OAuth account actually serving this session.
+        /// None for older daemons or unknown/non-OAuth identities.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account_masked_email: Option<String>,
         routes: Vec<ModelRouteInfo>,
         #[serde(default)]
         speed_mode: crate::SpeedMode,

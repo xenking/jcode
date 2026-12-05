@@ -197,6 +197,9 @@ impl Agent {
             provider_oauth_email: crate::provider_identity::provider_oauth_email(
                 self.provider.as_ref(),
             ),
+            provider_oauth_masked_email: crate::provider_identity::provider_oauth_masked_email(
+                self.provider.as_ref(),
+            ),
             provider_oauth_account_label: self.provider.serving_oauth_account_label(),
             reasoning_effort: self.provider_reasoning_effort(),
         }

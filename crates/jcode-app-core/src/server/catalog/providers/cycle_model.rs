@@ -17,6 +17,7 @@ pub(super) fn apply_cycle_model(
                 error: Some("Model switching is not available for this provider.".to_string()),
                 resolved_credential: None,
                 provider_oauth_email: None,
+                provider_oauth_masked_email: None,
                 provider_oauth_account_label: None,
                 reasoning_effort: None,
             })

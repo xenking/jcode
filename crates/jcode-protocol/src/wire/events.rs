@@ -763,6 +763,10 @@ pub enum ServerEvent {
         /// only while daemon usage telemetry is enabled. Never a credential.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         provider_oauth_email: Option<ProviderOAuthEmail>,
+        /// Masked effective OAuth email for account UI, independent of telemetry.
+        /// Null clears an earlier identity. Never contains a raw email.
+        #[serde(default)]
+        provider_oauth_masked_email: Option<String>,
         /// Authoritative live provider OAuth account label, independent of telemetry.
         /// None means the provider has no known OAuth account label.
         #[serde(default)]
@@ -967,6 +971,10 @@ pub enum ServerEvent {
         /// Effective OAuth identity for the selected model-provider account.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         provider_oauth_email: Option<ProviderOAuthEmail>,
+        /// Masked effective OAuth email for account UI, independent of telemetry.
+        /// Null clears an earlier identity. Never contains a raw email.
+        #[serde(default)]
+        provider_oauth_masked_email: Option<String>,
         /// Authoritative live provider OAuth account label, independent of telemetry.
         /// None means the provider has no known OAuth account label.
         #[serde(default)]

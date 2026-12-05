@@ -226,6 +226,7 @@ pub struct BridgeState {
     current_credential: Option<String>,
     /// OAuth account label the daemon routed this session to.
     current_account: Option<String>,
+    current_account_masked_email: Option<String>,
     /// Reasoning effort last reported by the daemon, so identity events can
     /// carry it without a round trip.
     current_effort: Option<String>,
@@ -809,6 +810,17 @@ impl BridgeState {
                 .filter(|l| !l.is_empty())
                 .map(str::to_string);
         }
+        // Missing identity clears a prior snapshot instead of inheriting another account.
+        self.current_account_masked_email = if self.current_credential.as_deref() == Some("api_key")
+        {
+            None
+        } else {
+            event["provider_oauth_masked_email"]
+                .as_str()
+                .map(str::trim)
+                .filter(|email| email.contains('*') && email.contains('@'))
+                .map(str::to_string)
+        };
     }
 
     fn runtime_info(&self) -> ApiEvent {
@@ -819,6 +831,7 @@ impl BridgeState {
             reasoning_effort: self.current_effort.clone(),
             auth_method: self.current_credential.clone(),
             account_label: self.current_account.clone(),
+            account_masked_email: self.current_account_masked_email.clone(),
             routes: self.available_routes.clone(),
             speed_mode: self.current_speed_mode,
             speed_options: self.current_speed_options.clone(),
@@ -844,6 +857,7 @@ impl BridgeState {
                 .or_else(|| self.current_effort.clone()),
             auth_method: self.current_credential.clone(),
             account_label: self.current_account.clone(),
+            account_masked_email: self.current_account_masked_email.clone(),
         }
     }
 

@@ -27,8 +27,9 @@ use history_timing::Timing;
 pub(super) use history_timing::send_resume_todos;
 
 pub(crate) use crate::provider_identity::provider_oauth_email;
+use crate::provider_identity::provider_oauth_masked_email;
 #[cfg(test)]
-use crate::provider_identity::selected_provider_oauth_email;
+use crate::provider_identity::{mask_provider_email, selected_provider_oauth_email};
 
 fn optional_token_usage_totals(totals: TokenUsageTotals) -> Option<TokenUsageTotals> {
     (totals.messages_with_token_usage > 0 || totals.unknown_attempts > 0).then_some(totals)
@@ -331,6 +332,7 @@ async fn build_model_catalog(
         upstream_provider: None,
         resolved_credential: identity.credential,
         provider_oauth_email: identity.oauth_email,
+        provider_oauth_masked_email: identity.oauth_masked_email,
         provider_oauth_account_label: identity.oauth_account_label,
         provider_account_label: identity.account_label,
         reasoning_effort,
@@ -743,6 +745,7 @@ async fn send_history_from_persisted_session(
         upstream_provider: None,
         resolved_credential: identity.credential,
         provider_oauth_email: identity.oauth_email,
+        provider_oauth_masked_email: identity.oauth_masked_email,
         provider_oauth_account_label: identity.oauth_account_label,
         provider_account_label: identity.account_label,
         reasoning_effort,
@@ -976,6 +979,7 @@ async fn send_history_with_guard(
         });
     let session_provider = agent_guard.provider_handle();
     let provider_oauth_email = provider_oauth_email(session_provider.as_ref());
+    let provider_oauth_masked_email = provider_oauth_masked_email(session_provider.as_ref());
     let provider_oauth_account_label = session_provider.serving_oauth_account_label();
     let provider_account_label = serving_account_label(
         session_provider.as_ref(),
@@ -1117,6 +1121,7 @@ async fn send_history_with_guard(
         upstream_provider,
         resolved_credential,
         provider_oauth_email,
+        provider_oauth_masked_email,
         provider_oauth_account_label,
         provider_account_label,
         reasoning_effort,

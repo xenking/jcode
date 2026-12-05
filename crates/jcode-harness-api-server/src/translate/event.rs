@@ -179,6 +179,7 @@ impl BridgeState {
                             self.current_effort = None;
                             self.current_credential = None;
                             self.current_account = None;
+                            self.current_account_masked_email = None;
                             self.model_catalog_loaded = false;
                         }
                         if self.session_id.as_deref() != Some(&session_id) {
@@ -1349,6 +1350,7 @@ impl BridgeState {
                     reasoning_effort: self.current_effort.clone(),
                     auth_method: self.current_credential.clone(),
                     account_label: self.current_account.clone(),
+                    account_masked_email: self.current_account_masked_email.clone(),
                 };
                 // Both a reply and a broadcast: the caller needs its request
                 // resolved, and every other client watching the session needs
@@ -1472,6 +1474,7 @@ impl BridgeState {
                         reasoning_effort: self.current_effort.clone(),
                         auth_method: self.current_credential.clone(),
                         account_label: self.current_account.clone(),
+                        account_masked_email: self.current_account_masked_email.clone(),
                     })
                 });
                 let Some(api_id) = self.take_simple(id, SimpleKind::ReasoningEffort) else {
