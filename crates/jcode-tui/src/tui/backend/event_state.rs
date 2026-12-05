@@ -1,5 +1,15 @@
 use super::*;
 
+impl RemoteConnection {
+    pub fn has_loaded_history(&self) -> bool {
+        self.has_loaded_history
+    }
+
+    pub fn mark_history_loaded(&mut self) {
+        self.has_loaded_history = true;
+    }
+}
+
 impl RemoteEventState for RemoteConnection {
     fn finish_local_tools_request(&mut self, id: u64, accepted: bool) -> bool {
         Self::finish_local_tools_request(self, id, accepted)

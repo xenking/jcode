@@ -1598,22 +1598,12 @@ impl RemoteConnection {
         self.session_id = Some(id);
     }
 
-    /// Check if history has been loaded
-    pub fn has_loaded_history(&self) -> bool {
-        self.has_loaded_history
-    }
-
     /// Whether the socket reader already holds part of an inbound protocol
     /// frame. A history recovery request must not be sent in this state: the
     /// original response is in flight, and another request only queues another
     /// full copy behind it.
     pub fn has_buffered_inbound_frame(&self) -> bool {
         !self.read_buffer.is_empty()
-    }
-
-    /// Mark history as loaded
-    pub fn mark_history_loaded(&mut self) {
-        self.has_loaded_history = true;
     }
 
     /// Per-API-call output token watermark (for TPS delta accumulation).
