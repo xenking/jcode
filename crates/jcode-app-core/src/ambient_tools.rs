@@ -730,8 +730,7 @@ struct ScheduleToolInput {
     wake_at: Option<String>,
     #[serde(default)]
     priority: Option<String>,
-    #[serde(default)]
-    relevant_files: Vec<String>,
+    relevant_files: Option<Vec<String>>,
     #[serde(default)]
     background_context: Option<String>,
     #[serde(default)]
@@ -862,6 +861,7 @@ impl ScheduleTool {
 
         let target = parse_schedule_target(params.target.as_deref(), &ctx.session_id)?;
         let target_summary = format_schedule_target(&target);
+        let relevant_files = params.relevant_files.as_deref().unwrap_or_default();
 
         let request = ScheduleRequest {
             wake_in_minutes: params.wake_in_minutes,
@@ -872,7 +872,7 @@ impl ScheduleTool {
             created_by_session: ctx.session_id.clone(),
             working_dir: working_dir.clone(),
             task_description: Some(task.clone()),
-            relevant_files: params.relevant_files.clone(),
+            relevant_files: relevant_files.to_vec(),
             git_branch,
             additional_context: {
                 let mut parts = Vec::new();
@@ -903,11 +903,8 @@ impl ScheduleTool {
         if let Some(ref wd) = working_dir {
             summary.push_str(&format!("\nWorking directory: {}", wd));
         }
-        if !params.relevant_files.is_empty() {
-            summary.push_str(&format!(
-                "\nRelevant files: {}",
-                params.relevant_files.join(", ")
-            ));
+        if !relevant_files.is_empty() {
+            summary.push_str(&format!("\nRelevant files: {}", relevant_files.join(", ")));
         }
         summary.push_str(&format!("\nTarget: {}", target_summary));
 

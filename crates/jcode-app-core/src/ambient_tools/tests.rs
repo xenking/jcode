@@ -328,7 +328,7 @@ fn test_schedule_tool_input_deserialization() {
     assert_eq!(parsed.wake_in_minutes, Some(120));
     assert!(parsed.wake_at.is_none());
     assert_eq!(parsed.priority.as_deref(), Some("high"));
-    assert_eq!(parsed.relevant_files.len(), 2);
+    assert_eq!(parsed.relevant_files.as_deref().map(<[_]>::len), Some(2));
     assert_eq!(
         parsed.background_context.as_deref(),
         Some("We just merged PR #42 which changed the parser")
@@ -373,7 +373,7 @@ fn test_schedule_tool_input_minimal() {
     let parsed: ScheduleToolInput = serde_json::from_value(input).unwrap();
     assert_eq!(parsed.task.as_deref(), Some("Check CI"));
     assert_eq!(parsed.wake_in_minutes, Some(30));
-    assert!(parsed.relevant_files.is_empty());
+    assert!(parsed.relevant_files.is_none());
     assert!(parsed.background_context.is_none());
     assert!(parsed.success_criteria.is_none());
 }
@@ -495,9 +495,6 @@ fn test_schedule_tool_schema_avoids_top_level_combinators() {
 #[tokio::test]
 async fn test_schedule_tool_requires_time() {
     let tool = ScheduleTool::new();
-    let input = json!({
-        "task": "Do something eventually"
-    });
     let ctx = ToolContext {
         session_id: "test_session".to_string(),
         message_id: "msg_1".to_string(),
@@ -508,9 +505,14 @@ async fn test_schedule_tool_requires_time() {
         execution_mode: crate::tool::ToolExecutionMode::Direct,
     };
 
-    let err = tool
-        .execute(input, ctx)
-        .await
-        .expect_err("should require wake_in_minutes or wake_at");
-    assert!(err.to_string().contains("wake_in_minutes"));
+    for input in [
+        json!({"task": "Do something eventually"}),
+        json!({"task": "Do something eventually", "relevant_files": null}),
+    ] {
+        let err = tool
+            .execute(input, ctx.clone())
+            .await
+            .expect_err("should require wake_in_minutes or wake_at");
+        assert!(err.to_string().contains("wake_in_minutes"), "{err}");
+    }
 }
