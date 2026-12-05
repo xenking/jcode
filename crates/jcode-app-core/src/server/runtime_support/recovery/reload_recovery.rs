@@ -517,6 +517,10 @@ fn write_outcome(
     status: ReloadRecoveryStatus,
     reason: &str,
 ) -> Result<()> {
+    use ReloadRecoveryStatus::{Cancelled, Superseded};
+    if matches!(status, Cancelled | Superseded) {
+        crate::applets::retire_owner_waits(&record.session_id)?;
+    }
     record.status = status;
     record.outcome_reason = Some(reason.to_owned());
     record.delivered_at = Some(chrono::Utc::now().to_rfc3339());
@@ -541,9 +545,7 @@ pub(crate) fn cancel(session_id: &str) -> Result<()> {
     finish_pending(session_id, ReloadRecoveryStatus::Cancelled, "user Stop")
 }
 
-/// Retire every continuation that still waits for admission. A daemon that was
-/// stopped or killed, rather than exec'd by a reload, must not restart turns
-/// its owner had already ended. Returns how many intents were cancelled.
+/// Do not resume pending turns after a cold start rather than an exec reload.
 pub(super) fn cancel_all_pending(reason: &str) -> Result<usize> {
     let dir = recovery_dir()?;
     if !dir.exists() {
@@ -553,10 +555,8 @@ pub(super) fn cancel_all_pending(reason: &str) -> Result<usize> {
     let mut cancelled = 0;
     for entry in fs::read_dir(&dir)? {
         let path = entry?.path();
-        if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
-            continue;
-        }
-        if let Some(mut record) = read_record_at(&path)?
+        if path.extension().and_then(|extension| extension.to_str()) == Some("json")
+            && let Some(mut record) = read_record_at(&path)?
             && record.status.needs_admission()
         {
             write_outcome(&mut record, ReloadRecoveryStatus::Cancelled, reason)?;

@@ -72,6 +72,8 @@ mod streaming;
 mod swarm_reminder_tests;
 #[path = "agent/tools/tool_handoff.rs"]
 mod tool_handoff;
+#[cfg(test)]
+pub(crate) use tool_handoff::execute_with_background_budget as execute_callback_tool_for_test;
 #[path = "agent/tools/tool_lock.rs"]
 mod tool_lock;
 #[path = "agent/tools/tool_surface.rs"]
@@ -162,8 +164,7 @@ mod tool_replay;
 use cache_request::kv_cache_request_event;
 
 impl Agent {
-    /// Provider identity used for cache retention lookups. Generic OpenAI is
-    /// only refined when the credential mode is explicitly pinned.
+    /// Cache-retention provider. Refine generic OpenAI only with a pinned credential mode.
     fn kv_cache_provider_identity(&self) -> String {
         let name = self.provider.name().to_string();
         if !name.eq_ignore_ascii_case("openai") {
@@ -176,9 +177,7 @@ impl Agent {
         }
     }
 
-    /// OAuth account serving this request. Prompt caches are per account, so
-    /// a failover between accounts must be attributed, not reported as an
-    /// unexplained provider eviction.
+    /// Prompt caches are per OAuth account; attribute failover to the account, not an eviction.
     fn kv_cache_account_identity(&self) -> Option<String> {
         if self.provider.active_resolved_credential()
             != Some(jcode_provider_core::ResolvedCredential::Oauth)

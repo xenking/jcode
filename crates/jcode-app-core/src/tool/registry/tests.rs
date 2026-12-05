@@ -683,8 +683,8 @@ async fn tool_descriptions_stay_under_token_cap() {
     // (e1576e9e3 and earlier), pinned by browser_tests.
     // todo carries a deliberate "use it very often" directive requested by the
     // user, so planning happens proactively rather than only when prompted.
-    // applet carries the whole view-node vocabulary inline, since the model has
-    // no other way to learn which node types and props the host renders.
+    // applet says when a widget beats text and shows one Express example, so
+    // an agent can use native UI without a skill or a catalog round trip.
     // codemode documents its sandbox API.
     // ask is the only blocking question tool: its one sentence carries the
     // trigger (a genuine owner decision you cannot research) and the two habits

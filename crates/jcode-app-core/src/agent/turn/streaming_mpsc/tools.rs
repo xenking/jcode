@@ -3,6 +3,7 @@
 //! record the results before the next provider request.
 
 use super::*;
+use crate::agent::InterruptSignal;
 use crate::agent::tool_handoff::{self, reload_interrupted_tool_result, wait_for_tool_handoff};
 use crate::message::ToolDefinition;
 use crate::stream_batching::BatchingSender;
@@ -350,7 +351,8 @@ impl Agent {
             let bash_handoff = crate::tool::BashHandoff::for_tool(&tc.name);
             let bash_handoff_for_tool = bash_handoff.clone();
             let sole_rollout_wait = tc.name == crate::tool::rollout_wait::NAME && tool_count == 1;
-            if sole_rollout_wait {
+            let awaits_owner = crate::tool::applet::awaits_owner_input(&tc.name, &tc.input);
+            if sole_rollout_wait || awaits_owner {
                 self.persist_session_now()?;
             }
             let (tool_handle, started) =
@@ -373,6 +375,10 @@ impl Agent {
                                 crate::tool::rollout_wait::SOLE_CALL
                                     .scope((), execution)
                                     .await
+                            } else if awaits_owner {
+                                crate::tool::applet::RECOVERABLE_WAIT
+                                    .scope((), execution)
+                                    .await
                             } else {
                                 execution.await
                             }
@@ -389,7 +395,11 @@ impl Agent {
 
             // All tools share the same default foreground budget, including
             // tools without their own background execution support.
-            let bg_signal = self.background_tool_signal.clone();
+            let bg_signal = if awaits_owner {
+                InterruptSignal::new()
+            } else {
+                self.background_tool_signal.clone()
+            };
             let shutdown_signal = self.graceful_shutdown.clone();
             let foreground_budget = tool_handoff::foreground_budget();
             let foreground_limit = tool_handoff::foreground_limit(
@@ -491,10 +501,16 @@ impl Agent {
                             ask.clone(),
                         );
                         label_session_images(&self.session, &message_id, 0, &mut side_pane_images);
-                        if !side_pane_images.is_empty() {
+                        if awaits_owner || !side_pane_images.is_empty() {
                             // RPC readers may load from disk while this turn holds the agent lock.
                             self.persist_session_now()?;
                         }
+                        crate::tool::applet::clear_completed_wait(
+                            self.session.id(),
+                            &tc.id,
+                            &tc.name,
+                            &tc.input,
+                        );
                         let output_text = self
                             .session
                             .last_message()
@@ -563,6 +579,15 @@ impl Agent {
                             None,
                         );
                         self.emit_tool_token_usage(event_tx, &tc.id);
+                        if awaits_owner {
+                            self.persist_session_now()?;
+                            crate::tool::applet::clear_completed_wait(
+                                self.session.id(),
+                                &tc.id,
+                                &tc.name,
+                                &tc.input,
+                            );
+                        }
                         tool_results_dirty = true;
                     }
                 }
@@ -606,10 +631,10 @@ impl Agent {
                     )
                 };
 
-                // An ask interrupted by reload is still pending, not a
+                // An owner wait interrupted by reload is still pending, not a
                 // completed decision. Keep its durable marker for recovery
                 // but do not publish a false ToolDone to live clients.
-                if !(is_reload && jcode_session_types::is_ask_tool(&tc.name)) {
+                if !(is_reload && awaits_owner) {
                     let _ = event_tx.send(ServerEvent::ToolDone {
                         codemode: None,
                         ask: None,
@@ -641,7 +666,15 @@ impl Agent {
                     Some(tool_elapsed.as_millis() as u64),
                 );
                 self.emit_tool_token_usage(event_tx, &tc.id);
-                self.session.save()?;
+                self.persist_session_now()?;
+                if !is_reload {
+                    crate::tool::applet::clear_completed_wait(
+                        self.session.id(),
+                        &tc.id,
+                        &tc.name,
+                        &tc.input,
+                    );
+                }
 
                 // Add results for any remaining tools too
                 for remaining_tc in &tool_calls[(tool_index + 1)..] {

@@ -182,6 +182,62 @@ class H(BaseHTTPRequestHandler):
                         "intent": "Read the isolated seat environment through real Bash",
                         "command": "echo \"$FOO_SEAT\"",
                     })}}]
+        elif CONTROL and any(m.get("role") == "user" and "[e2e:worker-applet-card]" in text_of(m)
+                             for m in msgs):
+            # A headless worker's card: it is shown in the root's Desktop.
+            replies = {m.get("tool_call_id"): text_of(m) for m in msgs if m.get("role") == "tool"}
+            if "call_worker_update" in replies:
+                text = "Worker card updated once."
+            elif "call_worker_mount" in replies and "status.refresh" not in replies["call_worker_mount"]:
+                text = "Worker card did not deliver the expected action."
+            else:
+                update = "call_worker_mount" in replies
+                label = "Index complete" if update else "Indexing"
+                express = ('root = Card("Index status", [Stack([Text("' + label + '"), Chip("Ready")]), '
+                           'List([ListItem("Report.md", {"leading":Icon("file"),"subtitle":"draft"})]), '
+                           'Input("note", "Optional note", {"key":"agent-message:worker-note"}), '
+                           'Button("Refresh status", "status.refresh", {"key":"agent-message:worker-refresh"})])')
+                tool_calls = [{"id": "call_worker_update" if update else "call_worker_mount",
+                               "type": "function", "function": {"name": "applet", "arguments": json.dumps({
+                                   "intent": "Show the owner a worker's native card",
+                                   "action": "update" if update else "mount",
+                                   "instance": "worker-check",
+                                   "title": "Index status",
+                                   "express": express,
+                                   "wait": not update,
+                                   "timeout_seconds": 120,
+                               })}}]
+        elif CONTROL and "[e2e:worker-applet]" in prompt:
+            replies = {m.get("tool_call_id"): text_of(m) for m in msgs if m.get("role") == "tool"}
+            if "call_worker_spawn" in replies:
+                text = "Worker spawned."
+            else:
+                tool_calls = [{"id": "call_worker_spawn", "type": "function", "function": {
+                    "name": "swarm", "arguments": json.dumps({
+                        "intent": "Spawn a worker that shows a card", "action": "spawn",
+                        "label": "card-worker", "prompt": "[e2e:worker-applet-card]",
+                        "spawn_mode": "headless"})}}]
+        elif CONTROL and "[e2e:express-applet]" in prompt:
+            replies = {m.get("tool_call_id"): text_of(m) for m in msgs[last_user + 1:] if m.get("role") == "tool"}
+            if "call_express_update" in replies:
+                text = "Express card updated once."
+            elif "call_express_mount" in replies and "status.refresh" not in replies["call_express_mount"]:
+                text = "Express card did not deliver the expected action."
+            else:
+                update = "call_express_mount" in replies
+                label = "Index complete" if update else "Indexing"
+                express = ('root = Card("Index status", [Stack([Text("' + label + '"), Chip("Ready")]), '
+                           'Input("note", "Optional note", {"key":"note"}), '
+                           'Button("Refresh status", "status.refresh", {"key":"refresh"})])')
+                tool_calls = [{"id": "call_express_update" if update else "call_express_mount",
+                               "type": "function", "function": {"name": "applet", "arguments": json.dumps({
+                                   "intent": "Exercise a compact native applet",
+                                   "action": "update" if update else "mount",
+                                   "instance": "express-check",
+                                   "express": express,
+                                   "wait": not update,
+                                   "timeout_seconds": 60,
+                               })}}]
         elif CONTROL and "[e2e:line-anchors]" in prompt:
             replies = {m.get("tool_call_id"): text_of(m) for m in msgs[last_user + 1:] if m.get("role") == "tool"}
             def call(key, name, **args):
@@ -275,15 +331,23 @@ class H(BaseHTTPRequestHandler):
             if args is not None:
                 tool_calls = [{"id": call_id, "type": "function", "function": {"name": "ask",
                                "arguments": json.dumps({"intent": "Test a live decision card", **args})}}]
-        elif CONTROL and (form := re.search(r"\[e2e:ask-form:(answer|invalid|update|withdraw|native)\]", prompt)):
+        elif CONTROL and (form := re.search(r"\[e2e:ask-form:(answer|invalid|update|withdraw|native|express)\]", prompt)):
             mode = form.group(1)
             live_form = mode in ("update", "withdraw", "native")
             results = [m for m in msgs[last_user + 1:] if m.get("role") == "tool"]
-            nodes = json.loads((Path(__file__).parent / "fixtures" / "ask_form.json").read_text())
+            nodes = [] if mode == "express" else json.loads(
+                (Path(__file__).parent / "fixtures" / "ask_form.json").read_text())
             prefix = f"call_form_{mode}_"
             args = None
             step = "open"
-            if not results:
+            if not results and mode == "express":
+                # The compact constructors, not the legacy Form macro.
+                args = {"body": {"express": 'root = Card("Deploy settings", ['
+                                 'Input("name", "Service name", {"field":{"label":"Service","required":true}}), '
+                                 'Select("env", [{"value":"staging","label":"Staging"},{"value":"prod","label":"Production"}], '
+                                 '{"field":{"label":"Environment"}}), '
+                                 'Toggle("Notify the team", "notify", {"field":{"label":"Notify"}})])'}}
+            elif not results:
                 args = {"body": {"express": f"root = Form({json.dumps(nodes)})"}}
                 if live_form:
                     args["action"] = "open"

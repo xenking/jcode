@@ -23,6 +23,7 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "websearch",
     "webfetch",
     "ask",
+    "applet",
 ];
 
 const SONIC_TOOLS: &[&str] = &[
@@ -37,6 +38,7 @@ const SONIC_TOOLS: &[&str] = &[
     "todo",
     "swarm",
     "ask",
+    "applet",
 ];
 
 const ORCHESTRATOR_TOOLS: &[&str] = &[
@@ -57,20 +59,7 @@ const ORCHESTRATOR_TOOLS: &[&str] = &[
 ];
 
 /// UI-driving tools a delegated implementer has no use for.
-const TASK_EXCLUDED_TOOLS: &[&str] = &["macos_computer_use", "desktop", "applet", "rollout_wait"];
-
-/// Tools a session sees only while the named session mode (a pinned skill) is
-/// on. The built-in `native-ui` skill is that mode for `applet`: Express/applet authoring
-/// costs no tokens, in the tool list or the prompt, until a user selects it.
-const MODE_GATED_TOOLS: &[(&str, &str)] = &[("applet", "native-ui")];
-
-/// Mode-gated tools that stay hidden for a session pinning `pinned`.
-pub fn tools_withheld_without_mode(pinned: &[String]) -> impl Iterator<Item = &'static str> {
-    MODE_GATED_TOOLS
-        .iter()
-        .filter(|(_, mode)| !pinned.iter().any(|name| name == mode))
-        .map(|(tool, _)| *tool)
-}
+const TASK_EXCLUDED_TOOLS: &[&str] = &["macos_computer_use", "desktop", "rollout_wait"];
 
 pub const BUILTIN_PROFILE_NAMES: &[&str] = &["orchestrator", "task", "sonic", "scout", "reviewer"];
 

@@ -1,5 +1,4 @@
-//! The `native-ui` session mode is the one switch for Express/applet authoring:
-//! without it the `applet` tool and its hint cost nothing in a request.
+//! Applet discovery and spawn-grant enforcement on provider requests.
 
 use super::*;
 use jcode_applet_types::express::TOOL_HINT;
@@ -90,17 +89,6 @@ fn applet(sent: &Sent) -> Option<&ToolDefinition> {
     sent.tools.iter().find(|tool| tool.name == "applet")
 }
 
-fn mentions_hint(sent: &Sent) -> bool {
-    // A distinctive sentence of the hint, free of characters JSON would escape.
-    let hint = "Use native Desktop UI when a choice or editable input helps";
-    assert!(TOOL_HINT.contains(hint));
-    sent.text.contains(hint)
-        || sent
-            .tools
-            .iter()
-            .any(|tool| tool.description.contains(hint))
-}
-
 async fn prepare_granted_worker(fx: &mut Fixture, grant: jcode_session_types::SpawnGrant) {
     fx.agent
         .prepare_swarm_worker(
@@ -114,7 +102,7 @@ async fn prepare_granted_worker(fx: &mut Fixture, grant: jcode_session_types::Sp
                     reason: None,
                 },
                 speed_selection: None,
-                profile: None,
+                profile: Some("task".into()),
                 grant: Some(grant),
             },
         )
@@ -265,6 +253,20 @@ async fn spawn_grant_rejects_a_direct_registry_call_outside_allowlist() {
         graceful_shutdown_signal: None,
         execution_mode: crate::tool::ToolExecutionMode::Direct,
     };
+    let denied_applet = fx
+        .registry
+        .execute(
+            "applet",
+            serde_json::json!({"action": "catalog"}),
+            ctx.clone(),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        denied_applet
+            .to_string()
+            .contains("Tool 'applet' is not allowed")
+    );
     let error = fx
         .registry
         .execute(
@@ -288,89 +290,55 @@ async fn spawn_grant_rejects_a_direct_registry_call_outside_allowlist() {
 }
 
 #[tokio::test]
-async fn applet_costs_nothing_until_the_mode_is_on_and_follows_it_both_ways() {
+async fn applet_is_on_in_the_first_provider_request_without_a_mode() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    for deferred in [false, true] {
+        let mut fx = Fixture::new(deferred).await;
+        Fixture::ask(&mut fx.agent).await;
+        let first = fx.last_request();
+        let tool = applet(&first).expect("the first request includes applet");
+        assert_eq!(tool.description, TOOL_HINT);
+        assert!(tool.input_schema["properties"].get("express").is_some());
+        assert!(!first.text.contains("Active mode: native-ui"));
+    }
+}
+
+#[tokio::test]
+async fn codemode_lists_applet_without_a_mode() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let fx = Fixture::new(false).await;
+    let defs = fx
+        .registry
+        .definitions_for_session(fx.agent.session_id())
+        .await;
+    assert!(defs.iter().any(|tool| tool.name == "applet"));
+}
+
+#[tokio::test]
+async fn task_worker_and_restored_session_get_applet_without_a_mode() {
     let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let mut fx = Fixture::new(false).await;
-
+    prepare_granted_worker(&mut fx, Default::default()).await;
     Fixture::ask(&mut fx.agent).await;
-    let off = fx.last_request();
-    assert!(applet(&off).is_none(), "applet is advertised by default");
-    assert!(!mentions_hint(&off));
+    let first = fx.last_request();
     assert!(
-        !off.text.contains("native-ui"),
-        "the built-in mode must not be listed to the model by default"
+        applet(&first).is_some(),
+        "task worker first request omitted applet"
     );
-    assert!(off.tools.len() > 3, "the rest of the tool surface stays");
+    assert!(!first.text.contains("Active mode: native-ui"));
 
-    fx.agent.mode_command("native-ui").unwrap();
-    Fixture::ask(&mut fx.agent).await;
-    let on = fx.last_request();
-    let tool = applet(&on).expect("the mode adds the applet tool");
-    assert_eq!(tool.description, TOOL_HINT);
-    assert!(tool.input_schema["properties"].get("express").is_some());
-    assert_eq!(on.tools.len(), off.tools.len() + 1);
-
-    fx.agent.mode_command("off").unwrap();
-    Fixture::ask(&mut fx.agent).await;
-    let off_again = fx.last_request();
-    assert!(applet(&off_again).is_none());
-    assert_eq!(off_again.tools.len(), off.tools.len());
-}
-
-#[tokio::test]
-async fn deferred_tool_providers_follow_the_mode_too() {
-    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
-    let mut fx = Fixture::new(true).await;
-    Fixture::ask(&mut fx.agent).await;
-    assert!(applet(&fx.last_request()).is_none());
-    fx.agent.mode_command("native-ui").unwrap();
-    Fixture::ask(&mut fx.agent).await;
-    assert!(applet(&fx.last_request()).is_some());
-}
-
-#[tokio::test]
-async fn codemode_lists_applet_only_while_the_mode_is_on() {
-    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
-    let mut fx = Fixture::new(false).await;
-    let id = fx.agent.session_id().to_owned();
-    let listed = |defs: Vec<ToolDefinition>| defs.iter().any(|tool| tool.name == "applet");
-    assert!(!listed(fx.registry.definitions_for_session(&id).await));
-    fx.agent.mode_command("native-ui").unwrap();
-    assert!(listed(fx.registry.definitions_for_session(&id).await));
-    fx.agent.mode_command("off").unwrap();
-    assert!(!listed(fx.registry.definitions_for_session(&id).await));
-}
-
-#[tokio::test]
-async fn resumed_sessions_and_workers_inherit_the_mode_not_a_default() {
-    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
-    let mut fx = Fixture::new(false).await;
-    fx.agent.mode_command("native-ui").unwrap();
-    let pinned = Session::load(fx.agent.session_id()).unwrap();
+    let restored = Session::load(fx.agent.session_id()).unwrap();
     let provider: Arc<dyn Provider> = Arc::new(fx.capture.clone());
-
-    let mut resumed =
-        Agent::new_with_session(provider.clone(), fx.registry.clone(), pinned.clone(), None);
+    let mut resumed = Agent::new_with_session(provider, fx.registry.clone(), restored, None);
     Fixture::ask(&mut resumed).await;
-    assert!(applet(&fx.last_request()).is_some(), "resume lost the mode");
-
-    let project = fx._project.path().to_str();
-    let mut worker = Agent::new_with_initial_working_dir(provider, fx.registry.clone(), project);
-    Fixture::ask(&mut worker).await;
-    assert!(
-        applet(&fx.last_request()).is_none(),
-        "a fresh worker has no mode"
-    );
-    worker.inherit_pinned_skill(&pinned).unwrap();
-    Fixture::ask(&mut worker).await;
     assert!(
         applet(&fx.last_request()).is_some(),
-        "worker did not inherit the mode"
+        "restore omitted applet"
     );
 }
 
 #[tokio::test]
-async fn a_fresh_install_lists_the_mode_and_pinning_it_is_the_only_step() {
+async fn a_fresh_install_lists_the_reference_without_pinning_it() {
     // Empty JCODE_HOME (no skills dir) and a cwd without `.jcode`.
     let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let fx = Fixture::new(false).await;
