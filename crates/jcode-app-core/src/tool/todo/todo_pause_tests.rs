@@ -39,6 +39,51 @@ fn item(extra: Value) -> Value {
 }
 
 #[tokio::test]
+async fn agent_todo_first_result_after_plan_seed_is_full() {
+    let _guard = crate::storage::lock_test_env();
+    let directory = tempfile::TempDir::new().unwrap();
+    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    crate::env::set_var("JCODE_HOME", directory.path());
+    let tool = TodoTool::new();
+    let items: Vec<_> = (0..10)
+        .map(|index| {
+            json!({"name": format!("seeded task {index}"), "status":"pending",
+            "priority":"high", "description":format!("seeded detail {index}")})
+        })
+        .collect();
+    tool.execute(json!({"add": items}), context())
+        .await
+        .unwrap();
+    let mut ctx = context();
+    ctx.execution_mode = crate::tool::ToolExecutionMode::AgentTurn;
+    assert!(
+        tool.execute(
+            json!({"update":[{"name":"missing task", "status":"in_progress"}]}),
+            ctx.clone()
+        )
+        .await
+        .is_err()
+    );
+    let output = tool
+        .execute(
+            json!({"update":[{"name":"seeded task 0", "status":"in_progress"}]}),
+            ctx.clone(),
+        )
+        .await
+        .unwrap();
+    assert!(output.output.starts_with('['));
+    assert!(output.output.contains("seeded detail 9"));
+    let next = TodoTool::new()
+        .execute(
+            json!({"update":[{"name":"seeded task 1", "status":"in_progress"}]}),
+            ctx,
+        )
+        .await
+        .unwrap();
+    assert!(next.output.starts_with("Todo delta:\n"));
+}
+
+#[tokio::test]
 async fn agent_todo_delta_keeps_first_snapshot_and_opens_exact_previous_version() {
     let _guard = crate::storage::lock_test_env();
     let directory = tempfile::TempDir::new().unwrap();

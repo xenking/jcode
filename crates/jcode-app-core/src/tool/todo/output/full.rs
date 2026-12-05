@@ -3,6 +3,27 @@ use super::*;
 pub(crate) const TODO_COMPACT_GUIDANCE: &str =
     "(Descriptions and history omitted; call todo with no changes to read them.)";
 
+pub(super) fn model_echo_path(session_id: &str) -> Option<std::path::PathBuf> {
+    use crate::todo::store::{TodoFile, is_safe_session_id, todo_file_path};
+    if !is_safe_session_id(session_id) {
+        return None;
+    }
+    let home = crate::storage::jcode_dir();
+    match home {
+        Ok(home) => Some(todo_file_path(&home, session_id, TodoFile::ModelEcho)),
+        Err(error) => {
+            crate::logging::warn(&format!("Could not locate todo model echo: {error:#}"));
+            None
+        }
+    }
+}
+
+pub(super) fn remember_model_echo(path: &std::path::Path) {
+    if let Err(error) = crate::storage::write_json_cache(path, &true) {
+        crate::logging::warn(&format!("Could not save todo model echo: {error:#}"));
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TodoEcho {
     Full,

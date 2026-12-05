@@ -1317,7 +1317,10 @@ impl Tool for TodoTool {
         let write_mode_input = input.clone();
         let previous = load_todos(&ctx.session_id)?;
         let model_call = ctx.execution_mode == crate::tool::ToolExecutionMode::AgentTurn;
-        let first_write = model_call && !crate::todo::todos_exist(&ctx.session_id)?;
+        let echo_path = model_call
+            .then(|| output::model_echo_path(&ctx.session_id))
+            .flatten();
+        let first_echo = model_call && !echo_path.as_ref().is_some_and(|path| path.is_file());
         let stored_goals = load_goals(&ctx.session_id)?;
         let stored_plan = load_plan(&ctx.session_id)?;
         let stored = serde_json::to_value(&previous)?;
@@ -1451,13 +1454,13 @@ impl Tool for TodoTool {
                     concise_plan_change,
                     concise_goal_changes,
                     nudges,
-                    if first_write {
+                    if first_echo {
                         TodoEcho::Full
                     } else {
                         TodoEcho::Compact
                     },
                 )?;
-                if model_call && !first_write {
+                if model_call && !first_echo {
                     // The write is already durable. If the full snapshot cannot
                     // be recorded, return the ordinary output, not a false error.
                     let output_state = receipt::Snapshot {
@@ -1494,6 +1497,12 @@ impl Tool for TodoTool {
                 TodoEcho::Full,
             )
         };
+        if first_echo
+            && result.is_ok()
+            && let Some(path) = echo_path.as_ref()
+        {
+            output::remember_model_echo(path);
+        }
         result.map_err(|err| {
             crate::logging::warn(&format!(
                 "[tool:todo] operation failed operation={} session_id={} error={}",
