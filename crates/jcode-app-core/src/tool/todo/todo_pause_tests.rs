@@ -119,7 +119,7 @@ async fn agent_todo_delta_keeps_first_snapshot_and_opens_exact_previous_version(
     assert_eq!(receipt["changed"].as_array().unwrap().len(), 1);
     assert_eq!(receipt["changed"][0]["name"], "retained task number 3");
     assert_eq!(receipt["plan_changed"], false);
-    assert!(!delta.output.contains("retained task number 8"));
+    assert!(!delta.output.contains("original brief detail 8"));
     let latest = tool.execute(write("pending"), ctx.clone()).await.unwrap();
     assert_ne!(latest.output, delta.output);
     let recovered = crate::tool::result_artifact::ReadResultTool.execute(json!({

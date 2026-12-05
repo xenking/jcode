@@ -3,24 +3,45 @@ use super::*;
 pub(crate) const TODO_COMPACT_GUIDANCE: &str =
     "(Descriptions and history omitted; call todo with no changes to read them.)";
 
-pub(super) fn model_echo_path(session_id: &str) -> Option<std::path::PathBuf> {
+pub(super) fn model_view_path(session_id: &str) -> Option<std::path::PathBuf> {
     use crate::todo::store::{TodoFile, is_safe_session_id, todo_file_path};
     if !is_safe_session_id(session_id) {
         return None;
     }
     let home = crate::storage::jcode_dir();
     match home {
-        Ok(home) => Some(todo_file_path(&home, session_id, TodoFile::ModelEcho)),
+        Ok(home) => Some(todo_file_path(&home, session_id, TodoFile::ModelView)),
         Err(error) => {
-            crate::logging::warn(&format!("Could not locate todo model echo: {error:#}"));
+            crate::logging::warn(&format!("Could not locate todo model view: {error:#}"));
             None
         }
     }
 }
 
-pub(super) fn remember_model_echo(path: &std::path::Path) {
-    if let Err(error) = crate::storage::write_json_cache(path, &true) {
-        crate::logging::warn(&format!("Could not save todo model echo: {error:#}"));
+/// The plan as the model last saw it in a todo result. Delta receipts diff
+/// against this, not against the store before the call, so changes made by
+/// other writers (lane sync, coordinator assignments) since that result still
+/// reach the model.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct ModelView {
+    pub todos: Vec<TodoItem>,
+    pub plan: TodoPlan,
+}
+
+/// `None` until the model has seen a todo result in this session. An
+/// unreadable file counts as unseen, which costs one full echo.
+pub(super) fn load_model_view(path: &std::path::Path) -> Option<ModelView> {
+    let bytes = std::fs::read(path).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+pub(super) fn remember_model_view(path: &std::path::Path, todos: &[TodoItem], plan: &TodoPlan) {
+    let view = ModelView {
+        todos: todos.to_vec(),
+        plan: plan.clone(),
+    };
+    if let Err(error) = crate::storage::write_json_cache(path, &view) {
+        crate::logging::warn(&format!("Could not save todo model view: {error:#}"));
     }
 }
 

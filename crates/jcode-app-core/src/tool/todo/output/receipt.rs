@@ -61,6 +61,20 @@ pub(super) fn render(
     if !old_order.eq(new_order) {
         fields["order_changed"] = json!(true);
     }
+    // The open set lets a model that reads only the newest result pick its
+    // next item without folding earlier receipts or opening the snapshot.
+    let mut open = serde_json::Map::new();
+    for row in after
+        .rows
+        .iter()
+        .filter(|row| crate::todo::is_incomplete_todo(row))
+    {
+        let names = open.entry(row.status.clone()).or_insert_with(|| json!([]));
+        if let Some(names) = names.as_array_mut() {
+            names.push(json!(row.content));
+        }
+    }
+    fields["open"] = Value::Object(open);
     // Keep all goal progress updates and diagnostics. Only the row array and
     // repeated plan are replaced by the receipt and full snapshot handle.
     let mut array = serde_json::Deserializer::from_str(full).into_iter::<Vec<Value>>();

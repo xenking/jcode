@@ -20,6 +20,9 @@ pub struct TodoTool;
 mod names;
 #[path = "output/receipt.rs"]
 mod receipt;
+#[cfg(test)]
+#[path = "output/receipt_tests.rs"]
+mod receipt_tests;
 
 #[cfg(test)]
 #[path = "todo_name_tests.rs"]
@@ -1317,10 +1320,15 @@ impl Tool for TodoTool {
         let write_mode_input = input.clone();
         let previous = load_todos(&ctx.session_id)?;
         let model_call = ctx.execution_mode == crate::tool::ToolExecutionMode::AgentTurn;
-        let echo_path = model_call
-            .then(|| output::model_echo_path(&ctx.session_id))
+        let view_path = model_call
+            .then(|| output::model_view_path(&ctx.session_id))
             .flatten();
-        let first_echo = model_call && !echo_path.as_ref().is_some_and(|path| path.is_file());
+        let model_view = view_path.as_deref().and_then(output::load_model_view);
+        let first_echo = model_call && model_view.is_none();
+        // A receipt points at read_result, so it is only for sessions that
+        // can call it. Others keep the compact echo and its bare-todo hint.
+        let receipt_base =
+            model_view.filter(|_| crate::tool::session_allows_tool(&ctx.session_id, "read_result"));
         let stored_goals = load_goals(&ctx.session_id)?;
         let stored_plan = load_plan(&ctx.session_id)?;
         let stored = serde_json::to_value(&previous)?;
@@ -1460,7 +1468,7 @@ impl Tool for TodoTool {
                         TodoEcho::Compact
                     },
                 )?;
-                if model_call && !first_echo {
+                if let Some(seen) = receipt_base.as_ref() {
                     // The write is already durable. If the full snapshot cannot
                     // be recorded, return the ordinary output, not a false error.
                     let output_state = receipt::Snapshot {
@@ -1470,8 +1478,8 @@ impl Tool for TodoTool {
                     };
                     match receipt::render(
                         &ctx.session_id,
-                        &previous,
-                        &stored_plan,
+                        &seen.todos,
+                        &seen.plan,
                         output_state,
                         &output.output,
                     ) {
@@ -1482,12 +1490,15 @@ impl Tool for TodoTool {
                         )),
                     }
                 }
+                if let Some(path) = view_path.as_deref() {
+                    output::remember_model_view(path, &todos, &plan);
+                }
                 Ok(output)
             })()
         } else {
             record_todo_write_mode(&write_mode_input);
             record_todo_telemetry(&previous, &previous, &stored_goals, &stored_plan);
-            build_todo_output(
+            let output = build_todo_output(
                 &previous,
                 &stored_plan,
                 &stored_goals,
@@ -1495,14 +1506,14 @@ impl Tool for TodoTool {
                 None,
                 Vec::new(),
                 TodoEcho::Full,
-            )
+            );
+            if output.is_ok()
+                && let Some(path) = view_path.as_deref()
+            {
+                output::remember_model_view(path, &previous, &stored_plan);
+            }
+            output
         };
-        if first_echo
-            && result.is_ok()
-            && let Some(path) = echo_path.as_ref()
-        {
-            output::remember_model_echo(path);
-        }
         result.map_err(|err| {
             crate::logging::warn(&format!(
                 "[tool:todo] operation failed operation={} session_id={} error={}",
