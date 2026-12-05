@@ -1,7 +1,7 @@
 {
-  "total": 4198,
+  "total": 4196,
   "totals_by_pattern": {
-    "dot_ok": 1716,
+    "dot_ok": 1714,
     "let_underscore": 1437,
     "unwrap_or_default": 1045
   },
@@ -2122,7 +2122,7 @@
       "unwrap_or_default": 0
     },
     "crates/jcode-harness-api-server/src/translate.rs": {
-      "dot_ok": 22,
+      "dot_ok": 20,
       "let_underscore": 6,
       "unwrap_or_default": 19
     },

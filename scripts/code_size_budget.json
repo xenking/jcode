@@ -62,7 +62,7 @@
     "crates/jcode-compaction-core/src/snapcompact/renderer/snapcompact_render.rs": 2204,
     "crates/jcode-harness-api-server/src/lib.rs": 1321,
     "crates/jcode-harness-api-server/src/search_index.rs": 1232,
-    "crates/jcode-harness-api-server/src/translate.rs": 1733,
+    "crates/jcode-harness-api-server/src/translate.rs": 1730,
     "crates/jcode-harness-api-server/src/translate/event.rs": 1859,
     "crates/jcode-harness-api-server/src/translate/request.rs": 1547,
     "crates/jcode-harness-api/src/events.rs": 1348,

@@ -330,15 +330,6 @@ struct PersistedSessionMetadata {
 }
 
 impl PersistedSessionMetadata {
-    fn swarm_parent(&self, session_id: &str) -> Option<&str> {
-        self.parent_id.as_deref().filter(|parent| {
-            (self.is_swarm_worker || self.is_debug)
-                && !self.hidden
-                && !parent.trim().is_empty()
-                && *parent != session_id
-        })
-    }
-
     fn display_title(&self) -> Option<String> {
         self.custom_title
             .as_deref()
@@ -1016,33 +1007,9 @@ impl BridgeState {
                         .ok()
                 })
                 .flatten(),
-            is_swarm_worker: Self::tail_top_level_value(
-                if tail.is_empty() { &head } else { &tail },
-                "is_swarm_worker",
-            )
-            .or_else(|| Self::head_top_level_value(&head, "is_swarm_worker"))
-            .and_then(|value| {
-                bool::deserialize(&mut serde_json::Deserializer::from_slice(value)).ok()
-            })
-            .unwrap_or(false),
-            is_debug: Self::tail_top_level_value(
-                if tail.is_empty() { &head } else { &tail },
-                "is_debug",
-            )
-            .or_else(|| Self::head_top_level_value(&head, "is_debug"))
-            .and_then(|value| {
-                bool::deserialize(&mut serde_json::Deserializer::from_slice(value)).ok()
-            })
-            .unwrap_or(false),
-            hidden: Self::tail_top_level_value(
-                if tail.is_empty() { &head } else { &tail },
-                "hidden",
-            )
-            .or_else(|| Self::head_top_level_value(&head, "hidden"))
-            .and_then(|value| {
-                bool::deserialize(&mut serde_json::Deserializer::from_slice(value)).ok()
-            })
-            .unwrap_or(false),
+            is_swarm_worker: Self::metadata_flag(&head, &tail, "is_swarm_worker"),
+            is_debug: Self::metadata_flag(&head, &tail, "is_debug"),
+            hidden: Self::metadata_flag(&head, &tail, "hidden"),
             updated_at_ms: None,
             last_active_at_ms: None,
             working_dir: Self::metadata_string(&tail, "working_dir", true)
@@ -1123,33 +1090,42 @@ impl BridgeState {
     }
 
     fn metadata_string(bytes: &[u8], field: &str, last: bool) -> Option<String> {
-        let needle = format!("\"{field}\":");
-        let mut starts = bytes
-            .windows(needle.len())
-            .enumerate()
-            .filter_map(|(at, window)| (window == needle.as_bytes()).then_some(at + needle.len()));
-        let start = if last {
-            starts.next_back()?
-        } else {
-            starts.next()?
-        };
-        Option::<String>::deserialize(&mut serde_json::Deserializer::from_slice(&bytes[start..]))
+        let value = Self::metadata_value(bytes, field, last)?;
+        Option::<String>::deserialize(&mut serde_json::Deserializer::from_slice(value))
             .ok()
             .flatten()
     }
 
+    /// A top-level flag, preferring the trailer's newest value over the head.
+    fn metadata_flag(head: &[u8], tail: &[u8], field: &str) -> bool {
+        let tail = if tail.is_empty() { head } else { tail };
+        let Some(value) = Self::tail_top_level_value(tail, field)
+            .or_else(|| Self::head_top_level_value(head, field))
+        else {
+            return false;
+        };
+        bool::deserialize(&mut serde_json::Deserializer::from_slice(value)).unwrap_or_else(
+            |error| {
+                eprintln!("harness cannot read persisted session {field}: {error}");
+                false
+            },
+        )
+    }
+
     fn metadata_bool(bytes: &[u8], field: &str, last: bool) -> Option<bool> {
+        let value = Self::metadata_value(bytes, field, last)?;
+        bool::deserialize(&mut serde_json::Deserializer::from_slice(value)).ok()
+    }
+
+    /// The bytes after the first or last `"field":` anywhere in the window.
+    fn metadata_value<'a>(bytes: &'a [u8], field: &str, last: bool) -> Option<&'a [u8]> {
         let needle = format!("\"{field}\":");
         let mut starts = bytes
             .windows(needle.len())
             .enumerate()
             .filter_map(|(at, window)| (window == needle.as_bytes()).then_some(at + needle.len()));
-        let start = if last {
-            starts.next_back()?
-        } else {
-            starts.next()?
-        };
-        bool::deserialize(&mut serde_json::Deserializer::from_slice(&bytes[start..])).ok()
+        let start = if last { starts.last() } else { starts.next() };
+        Some(&bytes[start?..])
     }
 
     fn resolve_working_dir(session_id: &str) -> Option<String> {

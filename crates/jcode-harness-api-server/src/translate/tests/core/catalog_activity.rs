@@ -280,3 +280,146 @@ fn backfill_adds_missing_message_time_without_replacing_old_activity() {
         }
     }
 }
+
+/// Write session records whose modification times follow `records`, newest first.
+fn write_records_newest_first(home: &ScopedJcodeHome, records: &[(&str, Value)]) {
+    let dir = home.path.join("sessions");
+    std::fs::create_dir_all(&dir).unwrap();
+    let now = SystemTime::now();
+    for (age, (id, record)) in records.iter().enumerate() {
+        let path = dir.join(format!("{id}.json"));
+        std::fs::write(&path, record.to_string()).unwrap();
+        let modified = now - std::time::Duration::from_secs(60 * age as u64);
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+    }
+}
+
+fn listed_rows(request: Value) -> Vec<SessionInfo> {
+    let ApiEvent::Sessions { sessions, .. } =
+        only_reply_event(BridgeState::default().api_request_to_legacy(&request))
+    else {
+        panic!("expected session catalog")
+    };
+    sessions
+}
+
+#[test]
+fn session_catalog_keeps_archived_ancestors_out_unless_asked() {
+    let home = ScopedJcodeHome::new("catalog-archived-ancestor");
+    write_records_newest_first(
+        &home,
+        &[
+            (
+                "worker",
+                json!({"parent_id": "archived_lead", "is_swarm_worker": true}),
+            ),
+            (
+                "archived_lead",
+                json!({"parent_id": "root", "is_swarm_worker": true}),
+            ),
+            ("root", json!({"title": "Root"})),
+        ],
+    );
+    std::fs::write(
+        home.path.join("sdk-archive.json"),
+        json!({"sessions": {"archived_lead": 1}}).to_string(),
+    )
+    .unwrap();
+    // The worker keeps its true owner. With the owner archived, clients show
+    // it at the top level, as for any worker whose owner is not listed.
+    for (request, expected) in [
+        (
+            json!({"req": "list_sessions", "id": 1, "limit": 1}),
+            vec![("worker", Some("archived_lead"), false)],
+        ),
+        (
+            json!({"req": "list_sessions", "id": 2}),
+            vec![
+                ("root", None, false),
+                ("worker", Some("archived_lead"), false),
+            ],
+        ),
+        (
+            json!({"req": "list_sessions", "id": 3, "limit": 1, "include_archived": true}),
+            vec![
+                ("worker", Some("archived_lead"), false),
+                ("archived_lead", Some("root"), true),
+                ("root", None, false),
+            ],
+        ),
+    ] {
+        let sessions = listed_rows(request.clone());
+        let rows: Vec<_> = sessions
+            .iter()
+            .map(|row| {
+                (
+                    row.session_id.as_str(),
+                    row.parent_session_id.as_deref(),
+                    row.archived,
+                )
+            })
+            .collect();
+        assert_eq!(rows, expected, "{request}");
+    }
+}
+
+#[test]
+fn appended_worker_ancestors_take_ownership_from_the_swarm_snapshot() {
+    let home = ScopedJcodeHome::new("catalog-ancestor-snapshot");
+    // The transcript still names the first coordinator. The newer swarm
+    // snapshot reassigned `mid` to report to `lead_new`.
+    write_records_newest_first(
+        &home,
+        &[
+            ("leaf", json!({"parent_id": "mid", "is_swarm_worker": true})),
+            (
+                "mid",
+                json!({"parent_id": "lead_old", "is_swarm_worker": true}),
+            ),
+            ("lead_new", json!({"title": "New lead"})),
+            ("lead_old", json!({"title": "Old lead"})),
+        ],
+    );
+    let swarm = home.path.join("state/swarm");
+    std::fs::create_dir_all(&swarm).unwrap();
+    std::fs::write(
+        swarm.join("s.json"),
+        json!({
+            "updated_at_unix_ms": 2,
+            "members": [{"session_id": "mid", "report_back_to_session_id": "lead_new"}],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let lineage = |request: Value| {
+        let sessions = listed_rows(request);
+        let mut chain = Vec::new();
+        let mut next = Some("leaf".to_owned());
+        while let Some(id) = next {
+            let row = sessions
+                .iter()
+                .find(|row| row.session_id == id)
+                .unwrap_or_else(|| panic!("{id} is listed"));
+            next = row.parent_session_id.clone();
+            chain.push((id, next.clone(), row.is_agent_started()));
+        }
+        chain
+    };
+    let expected = vec![
+        ("leaf".to_owned(), Some("mid".to_owned()), true),
+        ("mid".to_owned(), Some("lead_new".to_owned()), true),
+        ("lead_new".to_owned(), None, false),
+    ];
+    for request in [
+        json!({"req": "list_sessions", "id": 1, "limit": 1}),
+        json!({"req": "list_sessions", "id": 2, "limit": 2}),
+        json!({"req": "list_sessions", "id": 3}),
+    ] {
+        assert_eq!(lineage(request.clone()), expected, "{request}");
+    }
+}
