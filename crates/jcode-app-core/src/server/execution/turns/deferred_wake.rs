@@ -1,5 +1,6 @@
 use super::{LiveTurnInput, LiveTurnSwarmContext, idle_live_agent, spawn_live_turn};
 use crate::server::{ServerHandles, SessionAgents};
+use crate::wake_store::{directory, remove};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::{fs, io::ErrorKind, path::PathBuf, sync::Arc, time::Duration};
@@ -8,10 +9,6 @@ use std::{fs, io::ErrorKind, path::PathBuf, sync::Arc, time::Duration};
 struct DeferredWake {
     session_id: String,
     input: LiveTurnInput,
-}
-
-fn directory() -> Result<PathBuf> {
-    Ok(crate::storage::jcode_dir()?.join("deferred-wakes"))
 }
 
 pub(super) async fn run_or_defer_wake(
@@ -85,14 +82,6 @@ fn wake_path(id: &str) -> Result<PathBuf> {
         "invalid wake identifier"
     );
     Ok(directory()?.join(format!("{id}.json")))
-}
-
-fn remove(path: &std::path::Path) -> Result<()> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.into()),
-    }
 }
 
 /// A stopped session must not be woken later by work accepted before the stop.

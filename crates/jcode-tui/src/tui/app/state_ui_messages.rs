@@ -37,6 +37,9 @@ fn display_message_from_stored_message(
         return Some(swarm);
     }
     match message.display_role {
+        Some(crate::session::StoredDisplayRole::AutomaticWake(kinds)) => Some(
+            DisplayMessage::system(format!("{}\n\n{text}", kinds.label())),
+        ),
         Some(crate::session::StoredDisplayRole::JarvisUser) => {
             Some(DisplayMessage::jarvis_user(text))
         }

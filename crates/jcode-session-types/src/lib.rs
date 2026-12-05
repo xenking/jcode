@@ -359,6 +359,8 @@ pub struct StoredMessage {
 mod display_role;
 pub use display_role::StoredDisplayRole;
 pub use display_role::wire as stored_display_role_wire;
+mod wake;
+pub use wake::{WakeKind, WakeKinds};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -27,9 +27,12 @@ pub(in crate::server) async fn handle_notify_session(
     message: String,
     ctx: NotifySessionContext<'_>,
 ) {
-    let ran_immediately = super::live_turn::run_live_system_turn_if_idle(
+    let kind = jcode_session_types::WakeKind::Scheduled;
+    let ran_immediately = super::live_turn::accept_automatic_wake(
         &session_id,
+        kind,
         &message,
+        None,
         ctx.sessions,
         super::live_turn::LiveTurnSwarmContext::new(
             ctx.swarm_members,
@@ -38,8 +41,10 @@ pub(in crate::server) async fn handle_notify_session(
             ctx.event_counter,
             ctx.swarm_event_tx,
         ),
+        None,
     )
-    .await;
+    .await
+    .unwrap_or(false);
 
     let notified = if ran_immediately {
         false
@@ -75,7 +80,7 @@ pub(in crate::server) async fn handle_notify_session(
             &session_id,
             message.clone(),
             false,
-            SoftInterruptSource::System,
+            SoftInterruptSource::AutomaticWake(kind),
             ctx.soft_interrupt_queues,
             ctx.sessions,
         )

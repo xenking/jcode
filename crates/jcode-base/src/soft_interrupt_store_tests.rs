@@ -150,3 +150,19 @@ fn swarm_image_messages_persist_in_a_form_older_builds_read() {
         SoftInterruptSource::System
     );
 }
+
+#[test]
+fn automatic_wakes_persist_in_a_form_older_builds_read() {
+    let master: PersistedSoftInterrupt = serde_json::from_str(
+        r#"{"content":"reminder","urgent":false,"source":{"automatic_wake":"todo_reminder"}}"#,
+    )
+    .unwrap();
+    let message = SoftInterruptMessage::from(master);
+    let expected = SoftInterruptSource::AutomaticWake(jcode_session_types::WakeKind::TodoReminder);
+    assert_eq!(message.source, expected);
+    let json = serde_json::to_value(PersistedSoftInterrupt::from(message)).unwrap();
+    assert_eq!(json["source"], "system");
+    let restored =
+        SoftInterruptMessage::from(serde_json::from_value::<PersistedSoftInterrupt>(json).unwrap());
+    assert_eq!(restored.source, expected);
+}

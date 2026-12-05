@@ -17,6 +17,8 @@ struct PersistedSoftInterrupt {
     /// text-only peer notice it used to be.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     swarm_images: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wake_kind: Option<jcode_session_types::WakeKind>,
     #[serde(default)]
     after_yield: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -36,6 +38,7 @@ enum PersistedSoftInterruptSource {
     User,
     System,
     BackgroundTask,
+    AutomaticWake(jcode_session_types::WakeKind),
     FileActivity,
 }
 
@@ -44,7 +47,9 @@ impl From<SoftInterruptSource> for PersistedSoftInterruptSource {
         match value {
             SoftInterruptSource::User => Self::User,
             SoftInterruptSource::JarvisUser => Self::JarvisUser,
-            SoftInterruptSource::System | SoftInterruptSource::SwarmImages => Self::System,
+            SoftInterruptSource::System
+            | SoftInterruptSource::SwarmImages
+            | SoftInterruptSource::AutomaticWake(_) => Self::System,
             SoftInterruptSource::BackgroundTask => Self::BackgroundTask,
             SoftInterruptSource::FileActivity => Self::FileActivity,
         }
@@ -52,13 +57,21 @@ impl From<SoftInterruptSource> for PersistedSoftInterruptSource {
 }
 
 impl PersistedSoftInterruptSource {
-    fn restore(self, swarm_images: bool) -> SoftInterruptSource {
+    fn restore(
+        self,
+        swarm_images: bool,
+        wake_kind: Option<jcode_session_types::WakeKind>,
+    ) -> SoftInterruptSource {
         match self {
             Self::User => SoftInterruptSource::User,
             Self::JarvisUser => SoftInterruptSource::JarvisUser,
             Self::System if swarm_images => SoftInterruptSource::SwarmImages,
-            Self::System => SoftInterruptSource::System,
+            Self::System => wake_kind.map_or(
+                SoftInterruptSource::System,
+                SoftInterruptSource::AutomaticWake,
+            ),
             Self::BackgroundTask => SoftInterruptSource::BackgroundTask,
+            Self::AutomaticWake(kind) => SoftInterruptSource::AutomaticWake(kind),
             Self::FileActivity => SoftInterruptSource::FileActivity,
         }
     }
@@ -73,6 +86,10 @@ impl From<SoftInterruptMessage> for PersistedSoftInterrupt {
             urgent: value.urgent,
             source: value.source.into(),
             swarm_images: value.source == SoftInterruptSource::SwarmImages,
+            wake_kind: match value.source {
+                SoftInterruptSource::AutomaticWake(kind) => Some(kind),
+                _ => None,
+            },
             after_yield: value.mode != jcode_agent_runtime::QueuedMessageMode::Steer,
             fifo_queue: matches!(
                 value.mode,
@@ -93,7 +110,7 @@ impl From<PersistedSoftInterrupt> for SoftInterruptMessage {
             content: value.content,
             images: value.images,
             urgent: value.urgent,
-            source: value.source.restore(value.swarm_images),
+            source: value.source.restore(value.swarm_images, value.wake_kind),
             mode: if value.fifo_queue {
                 jcode_agent_runtime::QueuedMessageMode::Queue
             } else if value.after_yield {

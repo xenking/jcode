@@ -303,6 +303,11 @@ impl Agent {
                 return Ok(());
             }
         }
+        let posted_wake = queued_client_id.is_some()
+            && matches!(
+                display_role,
+                Some(crate::session::StoredDisplayRole::AutomaticWake(_))
+            );
         if let Some(client_ids) = queued_client_id {
             let mut queue = self
                 .soft_interrupt_queue
@@ -318,18 +323,15 @@ impl Agent {
             drop(queue);
             let _ = event_tx.send(ServerEvent::SoftInterruptInjected {
                 content: user_message.to_string(),
+                timestamp_ms: self
+                    .session
+                    .iter_messages_from(input_start)
+                    .next_back()
+                    .and_then(|message| message.timestamp)
+                    .map(|timestamp| timestamp.timestamp_millis()),
                 // System-role context (reload/swarm reminders) must stay a
                 // status line in clients, never a prompt attributed to the user.
-                display_role: display_role.map(|role| {
-                    match role {
-                        crate::session::StoredDisplayRole::FileActivity => "file_activity",
-                        crate::session::StoredDisplayRole::BackgroundTask => "background_task",
-                        crate::session::StoredDisplayRole::System
-                        | crate::session::StoredDisplayRole::Swarm => "system",
-                        crate::session::StoredDisplayRole::JarvisUser => "jarvis_user",
-                    }
-                    .to_string()
-                }),
+                display_role: display_role.map(crate::session::StoredDisplayRole::wire_name),
                 point: "turn_start".into(),
                 tools_skipped: None,
                 client_ids,
@@ -338,9 +340,11 @@ impl Agent {
         for event in image_events {
             let _ = event_tx.send(event);
         }
-        let only_context = !continues_turn
-            && !display_role.is_some_and(crate::session::StoredDisplayRole::is_context);
-        self.emit_input_messages_since(input_start, only_context, &event_tx);
+        if !posted_wake {
+            let only_context = !continues_turn
+                && !display_role.is_some_and(crate::session::StoredDisplayRole::is_context);
+            self.emit_input_messages_since(input_start, only_context, &event_tx);
+        }
         // The per-turn reminder (swarm DM wake, mission continuation, ...) goes
         // into the transcript after the prompt, never into the system prompt.
         // The system prompt precedes every message, so changing it for one turn
@@ -350,6 +354,10 @@ impl Agent {
             let reminder_start = self.session.message_count();
             self.append_turn_system_reminder(&reminder)?;
             self.emit_context_messages_since(reminder_start, &event_tx);
+        }
+        if !matches!(display_role, Some(crate::session::StoredDisplayRole::AutomaticWake(kinds)) if kinds.iter().all(jcode_session_types::WakeKind::is_batched))
+        {
+            crate::wake_store::reminders::reset_timer(self.session_id());
         }
         crate::telemetry::record_turn();
         let turn_started_at = Instant::now();
@@ -464,18 +472,14 @@ impl Agent {
             if event_tx
                 .send(ServerEvent::SoftInterruptInjected {
                     content,
+                    timestamp_ms: message
+                        .timestamp
+                        .map(|timestamp| timestamp.timestamp_millis()),
                     display_role: Some(
-                        match message.display_role {
-                            Some(crate::session::StoredDisplayRole::JarvisUser) => "jarvis_user",
-                            Some(crate::session::StoredDisplayRole::FileActivity) => {
-                                "file_activity"
-                            }
-                            Some(crate::session::StoredDisplayRole::BackgroundTask) => {
-                                "background_task"
-                            }
-                            _ => "system",
-                        }
-                        .to_string(),
+                        message
+                            .display_role
+                            .unwrap_or(crate::session::StoredDisplayRole::System)
+                            .wire_name(),
                     ),
                     point: "context".to_string(),
                     tools_skipped: None,
