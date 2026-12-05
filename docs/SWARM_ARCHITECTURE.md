@@ -100,24 +100,37 @@ cost rule applies in the closing window too.
 [swarm]
 worker_default_tool_calls = 600
 worker_default_runtime_secs = 28800
+worker_budget_retry_secs = 30
+worker_budget_escalate_secs = 30
+worker_budget_timeout_secs = 60
 ```
 
 These defaults apply to new workers. Set either value to zero to make that
 configured default unlimited. A level or parent's grant can still narrow it.
-`runtime_secs` is the wall-clock age of the worker session, including idle time.
+`runtime_secs` includes idle time but pauses while a budget request is pending.
 An in-flight tool is not killed when a budget expires. The daemon refuses the
 next non-reporting call, including through batch or codemode. The worker sees
-one warning at 80% and a `worker_budget_exhausted` error at the limit.
+one warning at 80% of its current budget and a `worker_budget_exhausted` error
+at the limit. A grant rearms the warning.
 
 The worker calls `swarm request_budget` with extra `tool_calls` or
 `runtime_secs`, `reason`, and `remaining_work`. The direct parent receives the
-urgent request. If unavailable, the swarm root receives it. An idle coordinator
-with a client uses the existing Grant/Deny card. The coordinator can also use
-`grant_budget` or `deny_budget` on the worker's session ID. A grant cannot exceed
-the requested amount, the per-request ceiling (600 calls and 28,800 seconds),
-or a budgeted coordinator's remaining authority. The coordinator's budget is
-debited when it delegates. A request or grant does not alter the worker's
-request, cost, context, tool allowlist or spawn-depth limits.
+request even when idle with a client attached. The wake includes usage and
+limits. `swarm status` and `swarm list` show budgets and pending request IDs for
+visible workers. The coordinator uses `grant_budget` or `deny_budget` with
+`to_session` and the exact `request_id`. Denial also requires a `reason`. An
+attached person can decide through the Grant/Deny card.
+
+An unanswered request gets one reminder. If it remains unanswered, or if the
+coordinator becomes unavailable, the daemon redirects it to the swarm root
+when that changes the recipient. The old request ID can no longer be used.
+If the final window expires, the worker receives a denial with a timeout reason.
+
+A grant cannot exceed the requested amount, the per-request ceiling (600 calls
+and 28,800 seconds), or a budgeted coordinator's remaining authority. The
+coordinator's budget is debited when it delegates. A request or grant does not
+alter the worker's provider request, cost, context, tool allowlist, or
+spawn-depth limits.
 
 The daemon records usage, pending requests and both decisions in its persistent
 worker budget ledger. An approved worker continues with the same session and
