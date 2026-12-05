@@ -9,6 +9,7 @@ import importlib.machinery
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
 from types import SimpleNamespace
 
 import tiktoken
@@ -28,9 +29,15 @@ def run(harness, binary, evidence, expected):
     harness.launch(args)
     probe = harness.Harness(evidence)
     try:
-        probe.cli("todo-receipt", "[e2e:todo-receipt] Verify a snapshot from this isolated plan.", mode="plain")
-        text = (evidence / "todo-receipt.stdout").read_text()
-        if expected not in text:
+        argv = [str(probe.binary), "--no-update", "--no-selfdev", "--provider", "openai-compatible",
+                "--model", "fake-model", "--socket", str(probe.root / "app.sock"), "run", "--json",
+                "--", "[e2e:todo-receipt] Verify a snapshot from this isolated plan."]
+        result = subprocess.run(argv, cwd=probe.root / "workspace", env=probe.env,
+                                text=True, capture_output=True, timeout=60)
+        (evidence / "todo-receipt.stdout").write_text(result.stdout)
+        (evidence / "todo-receipt.stderr").write_text(result.stderr)
+        (evidence / "todo-receipt.command.json").write_text(json.dumps({"argv": argv, "exit_code": result.returncode}))
+        if result.returncode or set(json.loads(result.stdout).get("text", "").split()) != {expected}:
             raise RuntimeError(f"Expected {expected}, see {evidence / 'todo-receipt.stdout'}")
         replies = {}
         for line in (evidence / "provider.jsonl").read_text().splitlines():

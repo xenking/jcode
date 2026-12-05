@@ -138,8 +138,9 @@ class H(BaseHTTPRequestHandler):
             return
         if nested:
             text, tool_calls = nested
-        elif CONTROL and "[e2e:todo-receipt]" in prompt:
-            replies = [text_of(m) for m in msgs[last_user + 1:] if m.get("role") == "tool"]
+        elif CONTROL and any("[e2e:todo-receipt]" in text_of(m) for m in msgs if m.get("role") == "user"):
+            replies = [text_of(m) for m in msgs
+                       if m.get("role") == "tool" and m.get("tool_call_id", "").startswith("call_receipt_")]
             step = len(replies)
             def receipt_call(name, **args):
                 return [{"id": f"call_receipt_{step}", "type": "function", "function": {
