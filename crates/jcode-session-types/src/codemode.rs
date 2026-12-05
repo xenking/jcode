@@ -57,6 +57,24 @@ pub struct CodemodeCall {
     /// Safe failure category. Never the raw tool error or its arguments.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diagnostic: Option<String>,
+    /// The call's own `intent`, redacted and single-line, so a client titles
+    /// the row as it titles the same call made directly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent: Option<String>,
+    /// The call's primary argument (command, query or path), redacted and
+    /// single-line. A client shows it when the call has no intent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<CodemodeSubject>,
+    /// Unix epoch milliseconds when the call was dispatched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at_ms: Option<i64>,
+}
+
+/// One named argument of an inner call, bounded for display.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodemodeSubject {
+    pub key: String,
+    pub value: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +83,9 @@ pub enum CodemodeCallStatus {
     Success,
     Error,
     Interrupted,
+    /// Still executing. Sent only in live `tool_receipts` snapshots; a final
+    /// summary reports an unfinished call as `Interrupted`.
+    Running,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

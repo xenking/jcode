@@ -30,6 +30,30 @@ fn codemode_bridge_keeps_ordered_receipts_separate_from_the_wrapper_result() {
 }
 
 #[test]
+fn running_codemode_receipts_reach_the_client_with_their_parent_call() {
+    let mut state = state_with_session();
+    let calls = json!([
+        { "tool": "bash", "status": "success", "duration_ms": 20, "intent": "Fast step",
+          "subject": {"key": "command", "value": "echo fast"}, "started_at_ms": 1_796_490_000_000_i64 },
+        { "tool": "bash", "status": "running", "duration_ms": 3, "intent": "Slow step" }
+    ]);
+    let frames = state.legacy_event_to_api(&json!({
+        "type":"tool_receipts", "id":"wrapper", "codemode_status":"success", "codemode_calls": calls
+    }));
+    let value = serde_json::to_value(&frames[0].event).unwrap();
+    assert_eq!(value["ev"], "tool_receipts");
+    assert_eq!(value["call_id"], "wrapper");
+    assert_eq!(value["codemode_calls"], calls);
+    let ApiEvent::ToolReceipts { codemode, .. } = &frames[0].event else {
+        panic!("expected receipts")
+    };
+    assert_eq!(
+        codemode.calls[1].status,
+        jcode_session_types::CodemodeCallStatus::Running
+    );
+}
+
+#[test]
 fn legacy_swarm_statuses_have_distinct_receive_order_stamps() {
     let mut state = state_with_session();
     let stamps = ["ready", "running"].map(|status| {

@@ -216,6 +216,16 @@ pub enum ServerEvent {
     #[serde(rename = "batch_progress")]
     BatchProgress { progress: BatchProgress },
 
+    /// Display-only snapshot of the inner calls a running `codemode` or
+    /// `batch` call `id` has made so far. Unfinished calls are `running`.
+    /// Keeps arriving after the call moved to the background.
+    #[serde(rename = "tool_receipts")]
+    ToolReceipts {
+        id: String,
+        #[serde(flatten)]
+        codemode: Box<jcode_session_types::CodemodeSummary>,
+    },
+
     /// Token usage update
     #[serde(rename = "tokens")]
     TokenUsage {

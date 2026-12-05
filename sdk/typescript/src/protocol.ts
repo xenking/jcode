@@ -459,10 +459,17 @@ export interface CodemodeCall {
   actor?: string;
   target?: string;
   direction?: "outbound";
-  status: CodemodeStatus | "interrupted";
+  /** `running` appears only in live `tool_receipts` snapshots. */
+  status: CodemodeStatus | "interrupted" | "running";
   duration_ms: number;
   preview?: string;
   diagnostic?: string;
+  /** The inner call's own intent, redacted and single-line. */
+  intent?: string;
+  /** The inner call's primary argument (command, query or path). */
+  subject?: { key: string; value: string };
+  /** Unix epoch milliseconds when the inner call was dispatched. */
+  started_at_ms?: number;
 }
 
 export interface HistoryTool {
@@ -945,6 +952,16 @@ export type ApiEvent =
   | { ev: "tool_start"; session_id: string; call_id: string; name: string }
   | { ev: "tool_input_delta"; session_id: string; call_id: string; delta: string }
   | { ev: "tool_exec"; session_id: string; call_id: string; name: string }
+  | {
+      ev: "tool_receipts";
+      session_id: string;
+      call_id: string;
+      codemode_status: CodemodeStatus;
+      /** Inner calls so far; unfinished ones are `running`. */
+      codemode_calls?: CodemodeCall[];
+      codemode_calls_omitted?: number;
+      report_body_bytes?: number;
+    }
   | { ev: "queued_prompts"; session_id: string; prompts: QueuedPrompt[] }
   | { ev: "rollout_admission"; session_id: string; hold: RolloutAdmissionHold | null }
   | { ev: "queued_prompt_removed"; session_id: string; prompt_id: string; outcome: QueuedPromptRemovalOutcome }
@@ -1291,6 +1308,7 @@ export const KNOWN_EVENT_KINDS = [
   "tool_call",
   "tool_input_delta",
   "tool_exec",
+  "tool_receipts",
   "tool_done",
   "token_usage",
   "request_usage",

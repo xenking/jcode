@@ -192,7 +192,7 @@ impl Tool for BatchTool {
             }
         }
         let group = &tokio::sync::RwLock::new(());
-        let ledger = &CallLedger::default();
+        let ledger = &CallLedger::live(&ctx.session_id, &ctx.tool_call_id);
         let mut stream: futures::stream::FuturesUnordered<_> = subcalls
             .iter()
             .map(|(i, tool_name, parameters)| {

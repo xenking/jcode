@@ -581,6 +581,16 @@ impl BridgeState {
                 }));
                 frames
             }
+            "tool_receipts" => Self::codemode_summary(event)
+                .map(|codemode| {
+                    ServerFrame::event(ApiEvent::ToolReceipts {
+                        session_id: session(self),
+                        call_id: event["id"].as_str().unwrap_or("").to_string(),
+                        codemode,
+                    })
+                })
+                .into_iter()
+                .collect(),
             "tool_done" => vec![ServerFrame::event(ApiEvent::ToolDone {
                 codemode: Self::codemode_summary(event),
                 ask: Self::ask_record(

@@ -171,6 +171,11 @@ impl ClientConnection {
                                 send_client_event_best_effort(&self.client_event_tx, ServerEvent::BatchProgress { progress }, "client_lifecycle: BatchProgress");
                             }
                         }
+                        Ok(BusEvent::ToolReceipts(receipts)) => {
+                            if receipts.session_id == self.client_session_id {
+                                send_client_event_best_effort(&self.client_event_tx, ServerEvent::ToolReceipts { id: receipts.tool_call_id, codemode: Box::new(receipts.summary) }, "client_lifecycle: ToolReceipts");
+                            }
+                        }
                         Ok(BusEvent::SidePanelUpdated(update)) => {
                             if update.session_id == self.client_session_id {
                                 send_client_event_best_effort(&self.client_event_tx, ServerEvent::SidePanelState {

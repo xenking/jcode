@@ -26,7 +26,9 @@ pub(super) fn codemode_call_rows(
         let (icon, icon_color) = match call.status {
             CodemodeCallStatus::Success => ("✓", rgb(100, 180, 100)),
             CodemodeCallStatus::Error => ("✗", rgb(220, 100, 100)),
-            CodemodeCallStatus::Interrupted => ("…", rgb(214, 184, 92)),
+            CodemodeCallStatus::Interrupted | CodemodeCallStatus::Running => {
+                ("…", rgb(214, 184, 92))
+            }
         };
         let mut head = vec![
             Span::styled(format!("    {icon} "), Style::default().fg(icon_color)),
@@ -47,6 +49,7 @@ pub(super) fn codemode_call_rows(
         }
         let outcome = match call.status {
             CodemodeCallStatus::Interrupted => "interrupted".to_string(),
+            CodemodeCallStatus::Running => "running".to_string(),
             _ => crate::message::Message::format_duration(call.duration_ms),
         };
         let suffix = Line::from(Span::styled(format!(" · {outcome}"), dim));

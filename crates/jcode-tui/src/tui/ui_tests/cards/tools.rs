@@ -1541,6 +1541,9 @@ fn nested_call(
         duration_ms,
         preview: None,
         diagnostic: None,
+        intent: None,
+        subject: None,
+        started_at_ms: None,
     }
 }
 

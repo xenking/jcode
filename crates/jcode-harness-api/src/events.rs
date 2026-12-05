@@ -248,6 +248,16 @@ pub enum ApiEvent {
         call_id: String,
         name: String,
     },
+    /// Display-only snapshot of the inner calls a running `codemode` or
+    /// `batch` call has made so far, unfinished ones `running`. Sent on each
+    /// inner dispatch and finish, also after the call moved to the background,
+    /// and once more with final statuses when it completes.
+    ToolReceipts {
+        session_id: String,
+        call_id: String,
+        #[serde(flatten)]
+        codemode: Box<jcode_session_types::CodemodeSummary>,
+    },
     ToolDone {
         session_id: String,
         call_id: String,
