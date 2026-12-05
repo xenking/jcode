@@ -327,7 +327,8 @@ impl Provider for OpenRouterProvider {
                 {
                     return;
                 }
-                run_stream_with_retries(
+                // Keep the retry state out of the enclosing scoped task's stack frame.
+                Box::pin(run_stream_with_retries(
                     client,
                     transport,
                     api_base,
@@ -340,7 +341,7 @@ impl Provider for OpenRouterProvider {
                     provider_pin,
                     model_for_stream,
                     responses_api,
-                )
+                ))
                 .await;
             }),
         );
@@ -998,7 +999,7 @@ impl OpenRouterProvider {
             {
                 return;
             }
-            run_stream_with_retries(
+            Box::pin(run_stream_with_retries(
                 client,
                 transport,
                 api_base,
@@ -1011,7 +1012,7 @@ impl OpenRouterProvider {
                 provider_pin,
                 model,
                 false,
-            )
+            ))
             .await;
         }));
         Ok(Box::pin(ReceiverStream::new(rx)))
