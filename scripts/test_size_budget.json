@@ -37,7 +37,7 @@
     "crates/jcode-provider-openrouter-runtime/src/openrouter_tests.rs": 3533,
     "crates/jcode-sdk/tests/client_behavior.rs": 1310,
     "crates/jcode-tui/src/tui/app/commands_cloud_tests.rs": 1289,
-    "crates/jcode-tui/src/tui/app/remote_tests.rs": 1456,
+    "crates/jcode-tui/src/tui/app/remote_tests.rs": 1457,
     "crates/jcode-tui/src/tui/app/tests.rs": 1965,
     "crates/jcode-tui/src/tui/app/tests/onboarding_eval.rs": 3306,
     "crates/jcode-tui/src/tui/app/tests/onboarding_flow.rs": 1770,

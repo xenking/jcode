@@ -1,9 +1,9 @@
 {
-  "total": 4195,
+  "total": 4198,
   "totals_by_pattern": {
-    "dot_ok": 1715,
+    "dot_ok": 1716,
     "let_underscore": 1437,
-    "unwrap_or_default": 1043
+    "unwrap_or_default": 1045
   },
   "tracked_files": {
     "crates/jcode-app-core/src/agent.rs": {
@@ -350,6 +350,11 @@
       "dot_ok": 3,
       "let_underscore": 0,
       "unwrap_or_default": 0
+    },
+    "crates/jcode-app-core/src/server/clients/requests/client_asks.rs": {
+      "dot_ok": 0,
+      "let_underscore": 0,
+      "unwrap_or_default": 1
     },
     "crates/jcode-app-core/src/server/clients/requests/client_lightweight_control.rs": {
       "dot_ok": 4,
@@ -2122,7 +2127,7 @@
       "unwrap_or_default": 19
     },
     "crates/jcode-harness-api-server/src/translate/attachment_frames.rs": {
-      "dot_ok": 4,
+      "dot_ok": 5,
       "let_underscore": 0,
       "unwrap_or_default": 0
     },
@@ -2209,7 +2214,7 @@
     "crates/jcode-message-types/src/ask.rs": {
       "dot_ok": 1,
       "let_underscore": 0,
-      "unwrap_or_default": 0
+      "unwrap_or_default": 1
     },
     "crates/jcode-message-types/src/lib.rs": {
       "dot_ok": 0,
