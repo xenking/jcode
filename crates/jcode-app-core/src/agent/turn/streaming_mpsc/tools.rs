@@ -351,7 +351,7 @@ impl Agent {
             let bash_handoff = crate::tool::BashHandoff::for_tool(&tc.name);
             let bash_handoff_for_tool = bash_handoff.clone();
             let sole_rollout_wait = tc.name == crate::tool::rollout_wait::NAME && tool_count == 1;
-            let awaits_owner = crate::tool::awaits_owner_input(&tc.name, &tc.input);
+            let awaits_owner = crate::tool::applet::awaits_owner_input(&tc.name, &tc.input);
             if sole_rollout_wait || awaits_owner {
                 self.persist_session_now()?;
             }

@@ -28,7 +28,7 @@ fn interrupted_ask(session: &Session) -> Option<InterruptedAsk> {
         else {
             continue;
         };
-        if !crate::tool::awaits_owner_input(name, input) {
+        if !crate::tool::applet::awaits_owner_input(name, input) {
             continue;
         }
         let interruption = format!("[Tool '{name}' interrupted by server reload after ");

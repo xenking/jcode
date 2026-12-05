@@ -25,7 +25,9 @@ pub(super) fn handoff_budget(
     input: &serde_json::Value,
     foreground: Duration,
 ) -> Option<Duration> {
-    if crate::tool::awaits_owner_input(name, input) || name == crate::tool::rollout_wait::NAME {
+    if crate::tool::applet::awaits_owner_input(name, input)
+        || name == crate::tool::rollout_wait::NAME
+    {
         return None;
     }
     if auto_background_allowed(name, input) && !foreground.is_zero() {
@@ -66,7 +68,7 @@ pub(crate) async fn foreground_limit(
 
 pub(super) fn auto_background_allowed(name: &str, input: &serde_json::Value) -> bool {
     // Human decisions belong to the live turn that owns the response channel.
-    !(crate::tool::awaits_owner_input(name, input)
+    !(crate::tool::applet::awaits_owner_input(name, input)
         || name == "macos_computer_use"
         || matches!(
             (name, input.get("action").and_then(|value| value.as_str())),

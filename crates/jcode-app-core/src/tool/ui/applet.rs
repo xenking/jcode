@@ -33,7 +33,11 @@ pub(crate) fn clear_completed_wait(session_id: &str, call_id: &str, name: &str, 
     }
 }
 
-pub(crate) fn waits_for_action(name: &str, input: &Value) -> bool {
+pub(crate) fn awaits_owner_input(name: &str, input: &Value) -> bool {
+    jcode_session_types::is_ask_tool(name) || waits_for_action(name, input)
+}
+
+fn waits_for_action(name: &str, input: &Value) -> bool {
     name == "applet"
         && input.get("wait").and_then(Value::as_bool) == Some(true)
         && match input.get("action") {
