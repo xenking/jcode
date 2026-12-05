@@ -1120,11 +1120,11 @@ impl BridgeState {
     /// The bytes after the first or last `"field":` anywhere in the window.
     fn metadata_value<'a>(bytes: &'a [u8], field: &str, last: bool) -> Option<&'a [u8]> {
         let needle = format!("\"{field}\":");
-        let mut starts = bytes
+        let mut hits = bytes
             .windows(needle.len())
             .enumerate()
             .filter_map(|(at, window)| (window == needle.as_bytes()).then_some(at + needle.len()));
-        let start = if last { starts.last() } else { starts.next() };
+        let start = if last { hits.next_back() } else { hits.next() };
         Some(&bytes[start?..])
     }
 
