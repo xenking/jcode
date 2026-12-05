@@ -3,13 +3,42 @@ use crate::turn_cancel_registry::{self, TurnInterruptionReason};
 use anyhow::{Context, Result, bail};
 use jcode_provider_core::request_scope::{ReplayGate, ReplayVerdicts};
 use jcode_session_types::{SpawnLimitKind as Limit, SpawnLimits, SpawnUsage};
+use std::time::Duration;
+use tokio_util::task::AbortOnDropHandle;
 
 const CLOSING_REQUESTS: u64 = 5;
+const RUNTIME_CLOSING_GRACE: Duration = Duration::from_secs(5);
+
+struct LegacyRuntime {
+    limit: u64,
+    _watchdog: AbortOnDropHandle<()>,
+}
+
+impl LegacyRuntime {
+    fn new(session: &Session, limit: u64) -> Self {
+        let session_id = session.id().to_owned();
+        let wait = Duration::from_secs(at_finish(limit).saturating_sub(age_secs(session)));
+        let watchdog = tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
+            turn_cancel_registry::request_finish(&session_id, &Limit::Runtime.to_string());
+            tokio::time::sleep(RUNTIME_CLOSING_GRACE).await;
+            turn_cancel_registry::mark_interruption(&session_id, TurnInterruptionReason::Cancel);
+            for signal in turn_cancel_registry::active_turn_signals(&session_id) {
+                signal.fire();
+            }
+        });
+        Self {
+            limit,
+            _watchdog: AbortOnDropHandle::new(watchdog),
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct WorkerBudget {
     noticed: Option<Limit>,
     closing: Option<(Limit, u64)>,
+    legacy_runtime: Option<LegacyRuntime>,
     /// How the current dispatch answers its provider's replay requests.
     replay_verdicts: Option<ReplayVerdicts>,
 }
@@ -31,6 +60,18 @@ impl WorkerRequest {
 }
 
 impl WorkerBudget {
+    pub(super) fn for_turn(session: &Session) -> Result<Self> {
+        let mut budget = Self::default();
+        if let Some(limit) = session
+            .spawn_grant()
+            .and_then(|grant| grant.limits.runtime_secs)
+            && jcode_base::worker_budget::effective_limits(session.id())?.is_none()
+        {
+            budget.legacy_runtime = Some(LegacyRuntime::new(session, limit));
+        }
+        Ok(budget)
+    }
+
     /// A swarm worker's model and effort are pinned. A budgeted worker's
     /// provider must ask before it replays a request that failed mid-stream.
     pub(super) fn request_scope(&mut self, session: &Session) -> WorkerRequest {
@@ -87,10 +128,17 @@ impl WorkerBudget {
             }
             return Ok(None);
         }
-        if let Some(reason) = usage.stopped_by.filter(|reason| *reason != Limit::Runtime) {
+        if let Some(reason) = usage
+            .stopped_by
+            .filter(|reason| *reason != Limit::Runtime || self.legacy_runtime.is_some())
+        {
             bail!(reason);
         }
-        let checks = measurements(limits, usage);
+        let runtime = self
+            .legacy_runtime
+            .as_ref()
+            .map(|legacy| (age_secs(session), legacy.limit));
+        let checks = measurements(limits, usage, runtime);
         if let Some((reason, _, max)) = checks
             .iter()
             .flatten()
@@ -118,17 +166,39 @@ impl WorkerBudget {
         }
         jcode_base::worker_budget::take_warning(session.id())
     }
+
+    pub(super) fn runtime_ended(&self, session: &mut Session) -> Result<()> {
+        if let Some(legacy) = &self.legacy_runtime
+            && age_secs(session) >= at_finish(legacy.limit)
+        {
+            session.stop_spawn_budget(Limit::Runtime)?;
+        }
+        Ok(())
+    }
+}
+
+fn age_secs(session: &Session) -> u64 {
+    chrono::Utc::now()
+        .signed_duration_since(session.created_at())
+        .num_seconds()
+        .max(0)
+        .unsigned_abs()
 }
 
 fn at_finish(limit: u64) -> u64 {
     limit.saturating_add(limit.div_ceil(2))
 }
 
-fn measurements(limits: SpawnLimits, usage: SpawnUsage) -> [Option<(Limit, u64, u64)>; 2] {
+fn measurements(
+    limits: SpawnLimits,
+    usage: SpawnUsage,
+    legacy_runtime: Option<(u64, u64)>,
+) -> [Option<(Limit, u64, u64)>; 3] {
     [
         limits
             .requests
             .map(|max| (Limit::Requests, usage.requests, u64::from(max))),
+        legacy_runtime.map(|(age, max)| (Limit::Runtime, age, max)),
         limits.cost_usd_milli.map(|max| {
             (
                 Limit::Cost,
@@ -174,12 +244,14 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            measurements(limits, usage),
+            measurements(limits, usage, Some((4, 10))),
             [
                 Some((Limit::Requests, 2, 3)),
+                Some((Limit::Runtime, 4, 10)),
                 Some((Limit::Cost, 500, 7000))
             ]
         );
+        assert_eq!(measurements(limits, usage, None)[1], None);
         assert_eq!(at_finish(3), 5);
         assert_eq!(at_finish(u64::MAX), u64::MAX);
     }

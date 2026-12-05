@@ -50,7 +50,7 @@ impl Agent {
         let mut consecutive_malformed_tool_rounds = 0u32;
         let mut network_recovery = crate::network_retry::NetworkRecoveryTracker::new();
         let mut finish = FinishPhase::Open;
-        let mut worker_budget = WorkerBudget::default();
+        let mut worker_budget = WorkerBudget::for_turn(&self.session)?;
         let mut attempt_timings = Vec::new();
 
         'turn_loop: loop {
@@ -1711,6 +1711,7 @@ impl Agent {
             }
         }
 
+        worker_budget.runtime_ended(&mut self.session)?;
         Ok(final_text)
     }
 }

@@ -217,6 +217,43 @@ async fn spawn_grant_request_budget_notices_then_closes_and_stays_closed() {
 }
 
 #[tokio::test]
+async fn legacy_runtime_limits_survive_worker_resume_without_a_native_ledger() {
+    use jcode_session_types::{SpawnGrant, SpawnLimitKind, SpawnLimits};
+
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    for (runtime_secs, stopped) in [(0, false), (600, true)] {
+        let mut fx = Fixture::new(false).await;
+        prepare_granted_worker(
+            &mut fx,
+            SpawnGrant {
+                limits: SpawnLimits {
+                    runtime_secs: Some(runtime_secs),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .await;
+        if stopped {
+            fx.agent
+                .session
+                .stop_spawn_budget(SpawnLimitKind::Runtime)
+                .unwrap();
+        }
+        let id = fx.agent.session_id().to_owned();
+        fx.agent.restore_session(&id).unwrap();
+        assert!(
+            jcode_base::worker_budget::effective_limits(&id)
+                .unwrap()
+                .is_none()
+        );
+        let outcome = fx.agent.run_once_capture("resume legacy worker").await;
+        assert_eq!(fx.capture.sent.lock().unwrap().len(), 0, "{outcome:?}");
+        assert!(outcome.unwrap_err().to_string().contains("limit: runtime"));
+    }
+}
+
+#[tokio::test]
 async fn spawn_cost_budget_fails_closed_for_a_request_a_crash_left_unbooked() {
     let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let mut fx = Fixture::new(false).await;
