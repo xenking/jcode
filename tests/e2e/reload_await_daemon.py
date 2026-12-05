@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise a real daemon exec reload with a pending background swarm await.
 
-Usage: python3 tests/e2e/reload_await_daemon.py BINARY [--stop-tree | --boundary | --pending-wake | --pending-user | --pending-background | --pending-ask]
+Usage: python3 tests/e2e/reload_await_daemon.py BINARY [--stop-tree | --boundary | --pending-wake | --pending-user | --pending-background | --pending-ask | --pending-todo]
 All inference is served by an in-process fake HTTP provider. Runtime, HOME and
 socket are isolated under JCODE_SCRATCH_DIR. No shared daemon is contacted.
 """
@@ -30,7 +30,7 @@ def eventually(label, f, seconds=45):
 
 
 def main(binary, stop_tree=False, boundary=False, pending_wake=False, pending_user=False,
-         pending_background=False, pending_ask=False):
+         pending_background=False, pending_ask=False, pending_todo=False):
     scratch = Path(os.environ['JCODE_SCRATCH_DIR'])
     with tempfile.TemporaryDirectory(prefix='sr2-reload-', dir=scratch) as tmp:
         root = Path(tmp)
@@ -40,6 +40,7 @@ def main(binary, stop_tree=False, boundary=False, pending_wake=False, pending_us
             path.mkdir()
         calls = []
         lock = threading.Lock()
+        todo_dependency = None
 
         class Provider(BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -64,6 +65,17 @@ def main(binary, stop_tree=False, boundary=False, pending_wake=False, pending_us
                         (controls / (name + '.held')).touch()
                         eventually('release ' + name, lambda: (controls / (name + '.release')).exists(), 180)
                 tool = None
+                if pending_todo and '[set-todo-dependency]' in all_text and 'call_deferred_todo' not in all_text:
+                    tool = ('call_deferred_todo', 'todo', {'add': [{
+                        'name': 'Work waits for the worker', 'status': 'in_progress',
+                        'priority': 'high', 'confidence': 'validated',
+                        'waiting_on': {'ids': [todo_dependency], 'reason': 'Await the running worker'},
+                    }]})
+                if (pending_todo and 'call_deferred_todo' in all_text and 'call_complete_deferred_todo' not in all_text
+                        and (controls / 'new.tool.release').exists()):
+                    tool = ('call_complete_deferred_todo', 'todo', {'update': [{
+                        'name': 'Work waits for the worker', 'status': 'completed',
+                    }]})
                 if pending_ask and '[ask-during-drain]' in all_text and 'call_deferred_ask' not in all_text:
                     tool = ('call_deferred_ask', 'ask', {'questions': [{
                         'question': 'Choose your option?', 'options': [{'label': 'A'}, {'label': 'B'}],
@@ -217,7 +229,8 @@ def main(binary, stop_tree=False, boundary=False, pending_wake=False, pending_us
                 return result
             def wake_count():
                 with lock:
-                    users = [[m for m in msgs if m.get('role') == 'user'] for msgs in calls]
+                    users = [[m for m in msgs if m.get('role') == 'user'] for msgs in calls
+                             if 'call_complete_deferred_todo' not in json.dumps(msgs)]
                     return sum('Swarm await finished' in json.dumps(msgs[-2:])
                                and 'user-typed-in-drain' not in json.dumps(msgs[-1:]) for msgs in users)
 
@@ -263,7 +276,7 @@ def main(binary, stop_tree=False, boundary=False, pending_wake=False, pending_us
                               'message': 'private-wake-during-rollout', 'wake': True})
                         event(lambda e: e.get('type') == 'ack' and e.get('id') == 30, 'wake accepted before exec', 3)
                         event(lambda e: e.get('type') == 'done' and e.get('id') == 30, 'wake recorded before exec', 3)
-                        assert not requests_with('private-wake-during-rollout')
+                        assert not requests_with('private-wake-during-rollout', include_history=True)
                     if pending_user:
                         send({'type': 'message', 'id': 31, 'content': 'user-typed-in-drain'})
                         event(lambda e: e.get('type') == 'done' and e.get('id') == 31, 'prompt parked before exec', 3)
@@ -429,6 +442,12 @@ def main(binary, stop_tree=False, boundary=False, pending_wake=False, pending_us
             assert pending['background_started'], pending
             assert {m['session_id'] for m in pending['members']} == {old, new}, pending
             eventually('pending persisted', lambda: any(s.get('final_response') is None for s in states()))
+            if pending_todo:
+                todo_dependency = pending['summary'].split('Dependency ID: `', 1)[1].split('`', 1)[0]
+                send({'type': 'message', 'id': 34, 'content': '[set-todo-dependency]'})
+                event(lambda e: e.get('type') == 'done' and e.get('id') == 34, 'todo saved')
+                todo_path = jhome / 'todos' / (coordinator + '.json')
+                assert json.loads(todo_path.read_text())[0]['waiting_on'] == [todo_dependency]
             ask_request_id = None
             if pending_ask:
                 send({'type': 'message', 'id': 33, 'content': '[ask-during-drain]'})
@@ -446,20 +465,31 @@ def main(binary, stop_tree=False, boundary=False, pending_wake=False, pending_us
             time.sleep(2)
             assert wake_count() == 1, 'old completion replayed on reload'
             assert any(s.get('final_response') is None for s in states()), f'pending await vanished during reload: {states()}'
+            if pending_todo:
+                assert json.loads(todo_path.read_text())[0]['waiting_on'] == [todo_dependency]
             assert not any(m['session_id'] == new and m['status'] == 'ready' for m in observed_members), observed_members
             (controls / ('new.tool.release' if boundary else 'new.release')).touch()
             final = eventually('resumed await completes', lambda: next((s for s in states() if s.get('final_response') and s['final_response'].get('completed') and any(m['session_id'] == new for m in s['final_response']['members'])), None), 60)
             assert {m['session_id'] for m in final['final_response']['members']} == {old, new}, final
             eventually('new wake', lambda: wake_count() == 2, 60)
+            if pending_todo:
+                eventually('restored todo completes after its dependency',
+                           lambda: json.loads(todo_path.read_text())[0]['status'] == 'completed')
             time.sleep(3)
             assert wake_count() == 2, 'completion replayed more than once'
             if boundary:
                 assert (controls / 'new.tool.started').read_text().splitlines() == ['once']
+                with lock:
+                    tool_results = [m for msgs in calls for m in msgs
+                                    if m.get('tool_call_id') == 'call_boundary_await']
+                assert any('worker-finished' in str(m.get('content')) for m in tool_results), tool_results
             if pending_wake:
-                eventually('ready worker receives pre-exec DM', lambda: requests_with('private-wake-during-rollout'), 10)
+                def dm_requests():
+                    return requests_with('private-wake-during-rollout', include_history=True)
+                eventually('ready worker receives pre-exec DM', dm_requests, 10)
                 eventually('deferred wake acknowledged in the transcript',
                            lambda: not list((jhome / 'deferred-wakes').glob('*.json')))
-                assert requests_with('private-wake-during-rollout') == 1, 'deferred wake delivered twice'
+                assert dm_requests() == 1, 'deferred wake delivered twice'
             if pending_background:
                 def background_requests():
                     return requests_with('background-finished-in-drain', include_history=True)
@@ -513,4 +543,5 @@ if __name__ == '__main__':
     main(str(Path(sys.argv[1]).resolve()), stop_tree='--stop-tree' in flags,
          boundary='--boundary' in flags or any(flag.startswith('--pending-') for flag in flags),
          pending_wake='--pending-wake' in flags, pending_user='--pending-user' in flags,
-         pending_background='--pending-background' in flags, pending_ask='--pending-ask' in flags)
+         pending_background='--pending-background' in flags, pending_ask='--pending-ask' in flags,
+         pending_todo='--pending-todo' in flags)
