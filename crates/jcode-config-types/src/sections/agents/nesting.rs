@@ -52,6 +52,7 @@ impl NestingLevel {
                 .as_deref()
                 .map(|effort| format!("effort up to {effort}")),
             self.requests.map(|n| format!("{n} requests")),
+            self.tool_calls.map(|n| format!("{n} tool calls")),
             self.runtime_secs.map(|secs| match secs {
                 secs if secs >= 60 && secs % 60 == 0 => format!("{} min", secs / 60),
                 secs => format!("{secs} s"),
@@ -82,6 +83,7 @@ impl NestingConfig {
             effective.effort_cap = level.effort_cap.clone().or(effective.effort_cap);
             effective.requests = level.requests.or(effective.requests);
             effective.runtime_secs = level.runtime_secs.or(effective.runtime_secs);
+            effective.tool_calls = level.tool_calls.or(effective.tool_calls);
             effective.cost_usd = level.cost_usd.or(effective.cost_usd);
             effective.context_tokens = level.context_tokens.or(effective.context_tokens);
         }
@@ -99,13 +101,14 @@ mod tests {
             profiles: Some(vec!["task".into(), "scout".into()]),
             max_agents: Some(4),
             requests: Some(200),
+            tool_calls: Some(300),
             runtime_secs: Some(1800),
             cost_usd: Some(5.0),
             ..super::NestingLevel::default()
         };
         assert_eq!(
             level.describe(),
-            "up to 4 agents, profiles task/scout, 200 requests, 30 min, $5.00"
+            "up to 4 agents, profiles task/scout, 200 requests, 300 tool calls, 30 min, $5.00"
         );
         assert_eq!(super::NestingLevel::default().describe(), "no limits");
     }
@@ -121,6 +124,7 @@ mod tests {
 profiles = ["orchestrator"]
 max_agents = 8
 requests = 200
+tool_calls = 300
 
 [nesting.level.2]
 profiles = ["task"]
@@ -134,5 +138,6 @@ requests = 120
         assert_eq!(third.profiles, Some(vec!["task".into()]));
         assert_eq!(third.max_agents, Some(8));
         assert_eq!(third.requests, Some(120));
+        assert_eq!(third.tool_calls, Some(300));
     }
 }

@@ -454,10 +454,12 @@ class Harness:
         require("tool_calls 1/1" in str(tool_result(leaf, "over")), "Refused read did not hit the configured native limit")
         require("request_budget" in str(tool_result(leaf, "over")), "Refusal omitted the extension action")
         require(f"budget fixture {token}" in str(tool_result(leaf, "after")), "First post-grant read did not run")
-        require(any('"kind":"budget_request"' in str(m.get("content", "")) for r in root for m in r["messages"]),
-                "Coordinator provider never received the typed budget request")
-        require(any("tool_calls: 1/1" in str(m.get("content", "")) for r in leaf for m in r["messages"]),
-                "Worker provider never received the budget warning")
+        require(len(root) >= 3 and any('"kind":"budget_request"' in str(m.get("content", ""))
+                                       for m in root[2]["messages"]),
+                "The first coordinator request after the held round did not receive the typed budget request")
+        warnings = [m for r in leaf for m in r["messages"]
+                    if "Worker budget nearing exhaustion (tool_calls: 1/1" in str(m.get("content", ""))]
+        require(len(warnings) == 1, f"Expected exactly one worker budget warning, got {len(warnings)}")
         require(workers().keys() - prior.keys() == {worker}, "Continuation spawned a replacement")
         dump(self.evidence / f"{label}-session.json", saved)
         return {"worker_session": worker, "coordinator_requests": len(root), "worker_requests": len(leaf)}
