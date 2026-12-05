@@ -3,6 +3,16 @@
 use super::*;
 
 impl OpenAIProvider {
+    pub(super) async fn discard_ws_state_after_model_selection(&self) {
+        if self
+            .model_selected_since_request
+            .swap(false, AtomicOrdering::AcqRel)
+        {
+            self.clear_persistent_ws("first request after model selection")
+                .await;
+        }
+    }
+
     pub(super) fn select_model(&self, model: &str) -> Result<()> {
         let model = model.trim();
         if self.is_browser_only() && !is_chatgpt_web_model(model) {
@@ -68,11 +78,29 @@ impl OpenAIProvider {
             if changed {
                 self.revalidate_reasoning_effort();
             }
+            // Selecting an already configured model can also mean returning
+            // from a different route that has extended the transcript.
+            self.clear_persistent_ws_try("model selected");
             Ok(())
         } else {
             Err(anyhow::anyhow!(
                 "Cannot change model while a request is in progress"
             ))
+        }
+    }
+
+    pub(super) fn clear_persistent_ws_try(&self, reason: &str) {
+        self.prewarm.clear();
+        if let Ok(mut persistent_ws) = self.persistent_ws.try_lock() {
+            if persistent_ws.is_some() {
+                jcode_base::logging::info(&format!(
+                    "Clearing persistent OpenAI WS state: {reason}"
+                ));
+            }
+            *persistent_ws = None;
+        } else {
+            self.model_selected_since_request
+                .store(true, AtomicOrdering::Release);
         }
     }
 }

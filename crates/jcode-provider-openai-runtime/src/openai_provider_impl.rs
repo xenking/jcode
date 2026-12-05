@@ -214,9 +214,7 @@ impl Provider for OpenAIProvider {
         let model_id = openai_request_model(&request);
         let is_chatgpt_mode = Self::is_chatgpt_mode(&*self.credentials.read().await);
 
-        // --- Persistent WebSocket continuation path ---
-        // Try to reuse an existing WebSocket connection with previous_response_id
-        // to send only incremental input items instead of the full conversation.
+        self.discard_ws_state_after_model_selection().await;
         let persistent_ws = Arc::clone(&self.persistent_ws);
         let turn_state = Arc::clone(&self.turn_state);
         let transport_mode_snapshot = self
@@ -1384,6 +1382,7 @@ impl Provider for OpenAIProvider {
             prewarm: Arc::new(openai_websocket_prewarm::PrewarmSlot::default()),
             chatgpt_web: Arc::new(chatgpt_web::ChatGptWebState::new()),
             browser_only: Arc::new(AtomicBool::new(self.is_browser_only())),
+            model_selected_since_request: AtomicBool::new(false),
         })
     }
 

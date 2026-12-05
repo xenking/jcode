@@ -12,6 +12,8 @@ the request route, paired tool history, pending roster and request ledger. Run
 in a fresh evidence directory with `--reload` to exercise daemon exec before
 application, or with `--switch-back` to exercise a round trip between providers.
 Use `--interrupt` to deliver Finish Now and steering while the tool is held.
+Use `--compact` to require a summary request between tool round 3 and the next
+foreground request, then check that the summary is reused and persisted.
 Both endpoints are synthetic. Run the default journey against the pre-fix
 binary to observe the old route on the fourth request.
 

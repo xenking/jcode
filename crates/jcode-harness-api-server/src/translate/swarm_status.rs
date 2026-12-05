@@ -43,6 +43,9 @@ impl BridgeState {
                             None
                         }),
                     model: member["runtime"]["model"].as_str().map(str::to_owned),
+                    pending_model: member["runtime"]["pending_model"]
+                        .as_str()
+                        .map(str::to_owned),
                     provider: member["runtime"]["provider"].as_str().map(str::to_owned),
                     effort: member["runtime"]["effort"].as_str().map(str::to_owned),
                 })

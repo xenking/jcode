@@ -18,6 +18,7 @@ REPO = Path(__file__).resolve().parents[4]
 OLD = 'claude-opus-5-5'
 NEW = 'gpt-6.2-sol'
 FINAL = 'provider boundary journey finished'
+SUMMARY = 'worker context summarized at the request boundary'
 
 def load(name, path):
     loader = importlib.machinery.SourceFileLoader(name, str(path))
@@ -59,7 +60,7 @@ def provider():
             if self.path.endswith('/responses'):
                 return self.worker(req, msgs, False)
             prompt = next((fixture.text_of(m) for m in reversed(msgs) if m.get('role') == 'user'), '')
-            marker = next((key for key in ('start', 'switch', 'switch-back', 'list-before', 'list-after')
+            marker = next((key for key in ('start', 'switch', 'switch-back', 'compact', 'list-before', 'list-after')
                            if f'[boundary:{key}]' in prompt), None)
             if not marker or not req.get('tools') or any(m.get('tool_call_id') == 'call_control_' + marker for m in msgs):
                 self.rfile = io.BytesIO(raw)
@@ -71,6 +72,9 @@ def provider():
                 target = re.search(rf'\[boundary:{marker}\] (session_[\w-]+)', prompt).group(1)
                 route = 'openai-api:' + NEW if marker == 'switch' else 'anthropic-api:' + OLD
                 args = dict(action='set_model', to_session=target, model=route)
+            elif marker == 'compact':
+                target = re.search(r'\[boundary:compact\] (session_[\w-]+)', prompt).group(1)
+                args = dict(action='compact', to_session=target)
             else:
                 args = dict(action='list')
             tool = dict(id='call_control_' + marker, type='function', function=dict(
@@ -82,6 +86,10 @@ def provider():
                 tool_calls=[dict(tool, index=0)]), finish_reason='tool_calls')]))], True)
 
         def worker(self, req, msgs, claude):
+            summary = claude and 'assistant that summarizes conversations' in json.dumps(req.get('system', []))
+            if summary:
+                with fixture.LOCK, open(Path(fixture.LOG).with_name('rounds.jsonl'), 'a') as out:
+                    out.write(json.dumps({'route': self.path, 'round': 'summary', 'body': req}) + '\n')
             if not req.get('tools') or '[boundary:worker]' not in json.dumps(msgs):
                 round_id = 0
             else:
@@ -92,7 +100,7 @@ def provider():
                 with fixture.LOCK, open(Path(fixture.LOG).with_name('rounds.jsonl'), 'a') as out:
                     out.write(json.dumps({'route': self.path, 'round': round_id, 'body': req}) + '\n')
             call = 1 <= round_id <= 5 and 'Finish the current turn now' not in json.dumps(msgs)
-            shell = f'echo round-{round_id}'
+            shell = f"echo 'round-{round_id} [boundary:worker]'"
             if round_id == 3 or (round_id == 4 and (fixture.CONTROL / 'reverse').exists()):
                 held, release = [shlex.quote(str(fixture.CONTROL / f'round{round_id}.{suffix}'))
                                  for suffix in ('held', 'release')]
@@ -100,14 +108,15 @@ def provider():
             args = dict(command=shell, intent=f'Complete round {round_id} of the isolated fixture')
             model = req['model']
             if claude:
+                input_tokens = 24000 if (fixture.CONTROL / 'compact').exists() else 29
                 msg = dict(id=f'msg_{round_id}', type='message', role='assistant', model=model, content=[],
-                           stop_reason=None, stop_sequence=None, usage=dict(input_tokens=29, output_tokens=0))
+                           stop_reason=None, stop_sequence=None, usage=dict(input_tokens=input_tokens, output_tokens=0))
                 if call:
                     block = dict(type='tool_use', id=f'toolu_boundary_{round_id}', name='bash', input={})
                     delta = dict(type='input_json_delta', partial_json=json.dumps(args))
                 else:
                     block = dict(type='text', text='')
-                    delta = dict(type='text_delta', text=FINAL)
+                    delta = dict(type='text_delta', text=SUMMARY if summary else FINAL)
                 events = [('message_start', dict(message=msg)),
                           ('content_block_start', dict(index=0, content_block=block)),
                           ('content_block_delta', dict(index=0, delta=delta)),
@@ -145,6 +154,7 @@ def provider():
 def journey(binary, evidence, *flags):
     verify = load('verify', REPO / '.jcode/skills/verify-jcode/scripts/verify-jcode')
     spawn = verify.Harness.spawn
+    compact = '--compact' in flags
 
     def spawn_with_routes(harness, name, argv, env=None):
         if name == 'provider':
@@ -170,6 +180,9 @@ swarm_model = "anthropic-api:{OLD}"
 swarm_model_allowlist = ["anthropic-api:{OLD}", "openai-api:{NEW}"]
 spawn_allowed_models = []
 ''')
+        if compact:
+            with (root / 'data/config.toml').open('a') as config:
+                config.write('\n[compaction]\nmax_context_tokens = 120000\nsnapcompact = false\n')
 
     verify.Harness.spawn = spawn_with_routes
     try:
@@ -179,9 +192,11 @@ spawn_allowed_models = []
         control = harness.root / 'control'
         reverse = '--switch-back' in flags
         interrupt = '--interrupt' in flags
-        assert sum(('--reload' in flags, reverse, interrupt)) <= 1, flags
+        assert sum(('--reload' in flags, reverse, interrupt, compact)) <= 1, flags
         if reverse:
             (control / 'reverse').touch()
+        if compact:
+            (control / 'compact').touch()
         harness.send('[boundary:start]')
         held = control / 'round3.held'
         verify.wait_for(held.exists, 'worker reached held tool in round 3', timeout=40)
@@ -194,7 +209,7 @@ spawn_allowed_models = []
                                   for msg in row['messages'] if msg.get('tool_call_id') == 'call_control_' + marker), None),
                                   f'coordinator {marker} tool result', timeout=25)
 
-        reply = call('switch', worker)
+        reply = call('compact' if compact else 'switch', worker)
         print('Tool reply:', reply, flush=True)
         assert 'scheduled' in reply and '[Error]' not in reply, reply
         verify.dump(harness.evidence / 'scheduled.json', harness.debug('swarm:members'))
@@ -244,13 +259,20 @@ spawn_allowed_models = []
             reply_back = call('switch-back', worker)
             assert 'scheduled at the next provider request' in reply_back, reply_back
             (control / 'round4.release').touch()
-        harness.persisted(worker, '[boundary:worker]', FINAL)
+        saved = harness.persisted(worker, '[boundary:worker]', FINAL)
         rounds = [json.loads(line) for line in (harness.evidence / 'rounds.jsonl').read_text().splitlines()]
         summary = [(r['round'], r['route'], r['body']['model']) for r in rounds]
         print('HTTP rounds:', summary, flush=True)
         verify.dump(harness.evidence / 'round-summary.json', summary)
         verify.dump(harness.evidence / 'after.json', harness.debug('swarm:members'))
         after = next(r for r in rounds if r['round'] == 4)
+        if compact:
+            assert 'compaction scheduled at the next provider request' in reply, reply
+            assert [r['round'] for r in rounds[:5]] == [1, 2, 3, 'summary', 4], summary
+            assert SUMMARY in json.dumps(after['body']), after
+            assert saved.get('compaction'), 'Missing persisted compaction checkpoint'
+            verify.dump(harness.evidence / 'worker-compaction.json', saved['compaction'])
+            return
         assert after['route'] == '/v1/responses' and after['body']['model'] == NEW, summary
         assert OLD in roster and '→ openai-api:' + NEW + ' pending' in roster, roster
         assert not after['body'].get('previous_response_id'), after

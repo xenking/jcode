@@ -250,6 +250,7 @@ pub(super) async fn handle_comm_list(
             latest_completion_report: Option<String>,
             live_attachments: usize,
             status_age_secs: u64,
+            pending_model: Option<String>,
             provider: super::comm_sync::MemberProviderExtras,
             ancestors: Vec<String>,
         }
@@ -284,6 +285,7 @@ pub(super) async fn handle_comm_list(
                             latest_completion_report: member.latest_completion_report.clone(),
                             live_attachments: member.event_txs.len(),
                             status_age_secs: member.last_status_change.elapsed().as_secs(),
+                            pending_model: member.runtime.pending_model.clone(),
                             provider: (&member.runtime).into(),
                             ancestors: super::swarm_ancestry::swarm_ancestors(&members, sid),
                         }
@@ -332,6 +334,7 @@ pub(super) async fn handle_comm_list(
                 provider_name: extras.provider_name,
                 provider_model: extras.provider_model,
                 provider_effort: extras.provider_effort,
+                pending_model: m.pending_model,
                 worker_speed: extras.worker_speed,
                 turn_count: extras.turn_count,
                 recent_total_tokens: extras.recent_total_tokens,

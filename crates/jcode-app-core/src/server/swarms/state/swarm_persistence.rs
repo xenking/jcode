@@ -516,6 +516,10 @@ fn decode_member(
             .unwrap_or_else(Instant::now);
     }
     recovered.runtime.spawn_grant = member.spawn_grant;
+    if recovered.report_back_to_session_id.is_some() && recovered.status != "stopped" {
+        recovered.runtime.pending_model =
+            crate::agent::worker_control::pending_model(&recovered.session_id);
+    }
     hydrate_member_todos(&mut recovered);
     Some(recovered)
 }
