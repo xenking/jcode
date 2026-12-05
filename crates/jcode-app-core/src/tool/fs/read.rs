@@ -357,7 +357,7 @@ impl Tool for ReadTool {
                             "Cannot resolve a local image alias: {error:#}"
                         )),
                     }
-                    crate::session::image_catalog::read(&selector)
+                    crate::session::image_catalog::read(&session_id, &selector)
                 } else {
                     local?.ok_or_else(|| anyhow::anyhow!("Session image not found: {selector}"))
                 }

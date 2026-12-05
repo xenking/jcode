@@ -507,7 +507,7 @@ impl Agent {
             let mut role = soft_interrupt_session_display_role(source);
             let mut content = content;
             let forwarded = if source == SoftInterruptSource::User && images.is_empty() {
-                match crate::session::image_catalog::compose(&content) {
+                match crate::session::image_catalog::compose(agent.session_id(), &content) {
                     Ok(Some(blocks)) => {
                         role = Some(StoredDisplayRole::Swarm);
                         Some(blocks)

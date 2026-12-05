@@ -291,7 +291,7 @@ pub(super) enum Command {
 impl SpawnLane {
     pub(super) async fn prepare_lane(&self, session_id: &str) -> anyhow::Result<(String, usize)> {
         if let Some(prompt) = &self.prompt {
-            crate::session::image_catalog::validate_forwarding(prompt).await?;
+            crate::session::image_catalog::validate_forwarding(session_id, prompt).await?;
         }
         // Every spawned worker owns one lane in the coordinator's todo
         // list: the lane named `label` in `phase` (default: the active

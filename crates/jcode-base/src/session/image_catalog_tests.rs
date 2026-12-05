@@ -1,0 +1,89 @@
+use super::*;
+
+#[test]
+fn owner_catalog_reads_legacy_images_but_never_crosses_tenant_boundaries() -> Result<()> {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir()?;
+    struct RestoreHome(Option<std::ffi::OsString>);
+    impl Drop for RestoreHome {
+        fn drop(&mut self) {
+            if let Some(home) = &self.0 {
+                crate::env::set_var("JCODE_HOME", home);
+            } else {
+                crate::env::remove_var("JCODE_HOME");
+            }
+        }
+    }
+    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    crate::env::set_var("JCODE_HOME", home.path());
+
+    let mut png = Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(2, 3).write_to(&mut png, image::ImageFormat::Png)?;
+    let png = STANDARD.encode(png.into_inner());
+    let legacy = |id: &str, text: &str, archive: bool| -> Result<String> {
+        let mut session = Session::create_with_id(id.into(), None, None);
+        session.add_message(
+            Role::User,
+            vec![
+                ContentBlock::Text {
+                    text: text.into(),
+                    cache_control: None,
+                },
+                ContentBlock::Image {
+                    media_type: "image/png".into(),
+                    data: png.clone(),
+                },
+            ],
+        );
+        let id = session.session_images().remove(0).image_id;
+        if archive {
+            storage::write_text_secret(&home.path().join("session-image-blobs").join(&id), &png)?;
+            session.messages[0].content[1] = ContentBlock::Text {
+                text: super::super::archive_marker(&id, "image/png"),
+                cache_control: None,
+            };
+        }
+        storage::write_json_fast(&session_path(session.id())?, &session)?;
+        Ok(id)
+    };
+    let inline = legacy("local-session", "inline sidebar", false)?;
+    let archived = legacy("local-archive", "archived sidebar", true)?;
+    let tenant = legacy("tenant-a::images", "tenant sidebar", false)?;
+
+    assert_eq!(read("local-reader", &inline)?.data, png);
+    assert_eq!(read("local-reader", &archived)?.data, png);
+    assert_eq!(read("tenant-a::reader", &tenant)?.data, png);
+    assert!(read("tenant-b::reader", &tenant).is_err());
+    assert!(read("local-reader", &tenant).is_err());
+    assert!(compose("tenant-a::reader", &format!("See [#{inline}]")).is_err());
+
+    let local = search("local-reader", None, Some("sidebar"), None, None, 10)?;
+    assert_eq!(local.len(), 2);
+    assert!(
+        local
+            .iter()
+            .all(|row| row.width == Some(2) && row.height == Some(3))
+    );
+    let rows = search(
+        "tenant-a::reader",
+        Some("tenant-a::images"),
+        None,
+        None,
+        None,
+        10,
+    )?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].info.image_id, tenant);
+    assert!(
+        search(
+            "tenant-b::reader",
+            Some("tenant-a::images"),
+            None,
+            None,
+            None,
+            10
+        )?
+        .is_empty()
+    );
+    Ok(())
+}

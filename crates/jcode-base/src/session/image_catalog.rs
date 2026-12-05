@@ -13,6 +13,10 @@ use std::io::Cursor;
 use std::path::Path;
 use std::time::SystemTime;
 
+#[cfg(all(test, unix))]
+#[path = "image_catalog_tests.rs"]
+mod tests;
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ImageOrigin {
@@ -203,7 +207,14 @@ fn shard(session_id: &str) -> Result<Vec<Entry>> {
     Ok(entries)
 }
 
-fn all_entries() -> Result<Vec<Entry>> {
+// Local daemon sessions are unqualified. The hosted gateway uses
+// `<tenant>::<session>` IDs in the same root. Never mix those namespaces.
+fn owner(session_id: &str) -> Option<&str> {
+    session_id.split_once("::").map(|(tenant, _)| tenant)
+}
+
+fn all_entries(requester: &str) -> Result<Vec<Entry>> {
+    let requester_owner = owner(requester);
     let directory = storage::jcode_dir()?.join("sessions");
     let files = match std::fs::read_dir(directory) {
         Ok(files) => files,
@@ -211,7 +222,11 @@ fn all_entries() -> Result<Vec<Entry>> {
         Err(error) => return Err(error.into()),
     };
     let mut entries = Vec::new();
-    for file in files.flatten() {
+    for file in files {
+        let file = file?;
+        if !file.file_type()?.is_file() {
+            continue;
+        }
         let path = file.path();
         if path.extension().is_none_or(|ext| ext != "json") {
             continue;
@@ -219,6 +234,9 @@ fn all_entries() -> Result<Vec<Entry>> {
         let Some(session_id) = path.file_stem().and_then(|stem| stem.to_str()) else {
             continue;
         };
+        if owner(session_id) != requester_owner {
+            continue;
+        }
         match shard(session_id) {
             Ok(rows) => entries.extend(rows),
             Err(error) => crate::logging::debug(&format!(
@@ -230,13 +248,14 @@ fn all_entries() -> Result<Vec<Entry>> {
 }
 
 pub fn search(
+    requester: &str,
     session_id: Option<&str>,
     query: Option<&str>,
     after: Option<DateTime<Utc>>,
     before: Option<DateTime<Utc>>,
     limit: usize,
 ) -> Result<Vec<ImageOccurrence>> {
-    let entries = all_entries()?;
+    let entries = all_entries(requester)?;
     let sessions: HashMap<_, _> = entries
         .iter()
         .map(|entry| {
@@ -297,9 +316,9 @@ pub fn read_local(session_id: &str, selector: &str) -> Result<Option<SessionImag
     Ok(Session::load_for_image_catalog(session_id)?.session_image(selector))
 }
 
-pub fn read(id: &str) -> Result<SessionImage> {
+pub fn read(requester: &str, id: &str) -> Result<SessionImage> {
     anyhow::ensure!(is_image_id(id), "Invalid session image ID: {id}");
-    let entry = all_entries()?
+    let entry = all_entries(requester)?
         .into_iter()
         .find(|entry| entry.occurrence.info.image_id == id)
         .with_context(|| format!("Unknown or inaccessible session image {id}"))?;
@@ -368,22 +387,23 @@ pub fn describe_markers(text: &str) -> String {
 
 /// Resolve explicit markers before acknowledging a send. The queued body itself
 /// stays small and keeps the same durable text protocol.
-pub async fn validate_forwarding(text: &str) -> Result<()> {
+pub async fn validate_forwarding(requester: &str, text: &str) -> Result<()> {
     if !contains_markers(text) {
         return Ok(());
     }
+    let requester = requester.to_owned();
     let text = text.to_owned();
-    tokio::task::spawn_blocking(move || compose(&text).map(|_| ())).await?
+    tokio::task::spawn_blocking(move || compose(&requester, &text).map(|_| ())).await?
 }
 
 /// Return real model blocks at each explicit marker. The marker stays in the
 /// text for the model, and preserves the source occurrence on disk.
-pub fn compose(text: &str) -> Result<Option<Vec<ContentBlock>>> {
+pub fn compose(requester: &str, text: &str) -> Result<Option<Vec<ContentBlock>>> {
     let mut markers = markers(text).peekable();
     if markers.peek().is_none() {
         return Ok(None);
     }
-    let entries = all_entries()?;
+    let entries = all_entries(requester)?;
     let mut blocks = Vec::new();
     let mut previous = 0;
     for marker in markers {

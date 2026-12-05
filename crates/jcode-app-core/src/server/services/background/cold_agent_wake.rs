@@ -266,22 +266,23 @@ pub(super) fn store_pending_for_user_turn(
     let deferred: Vec<_> = deferred
         .into_iter()
         .filter(|message| {
-            let (blocks, role) = match crate::session::image_catalog::compose(&message.text) {
-                Ok(Some(blocks)) => (blocks, jcode_session_types::StoredDisplayRole::Swarm),
-                Ok(None) => (
-                    vec![crate::message::ContentBlock::Text {
-                        text: message.text.clone(),
-                        cache_control: None,
-                    }],
-                    jcode_session_types::StoredDisplayRole::System,
-                ),
-                Err(error) => {
-                    crate::logging::warn(&format!(
-                        "Cannot deliver deferred image message: {error:#}"
-                    ));
-                    return false;
-                }
-            };
+            let (blocks, role) =
+                match crate::session::image_catalog::compose(session_id, &message.text) {
+                    Ok(Some(blocks)) => (blocks, jcode_session_types::StoredDisplayRole::Swarm),
+                    Ok(None) => (
+                        vec![crate::message::ContentBlock::Text {
+                            text: message.text.clone(),
+                            cache_control: None,
+                        }],
+                        jcode_session_types::StoredDisplayRole::System,
+                    ),
+                    Err(error) => {
+                        crate::logging::warn(&format!(
+                            "Cannot deliver deferred image message: {error:#}"
+                        ));
+                        return false;
+                    }
+                };
             agent.add_message_with_display_role(crate::message::Role::User, blocks, Some(role));
             true
         })

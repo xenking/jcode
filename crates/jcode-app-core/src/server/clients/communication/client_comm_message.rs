@@ -181,7 +181,9 @@ pub(super) async fn handle_comm_message(
     _client_connections: &Arc<RwLock<HashMap<String, ClientConnectionInfo>>>,
 ) {
     let forward_images = crate::session::image_catalog::contains_markers(&message);
-    if let Err(error) = crate::session::image_catalog::validate_forwarding(&message).await {
+    if let Err(error) =
+        crate::session::image_catalog::validate_forwarding(&from_session, &message).await
+    {
         send_client_event_best_effort(
             client_event_tx,
             ServerEvent::Error {

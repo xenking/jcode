@@ -136,7 +136,7 @@ impl Tool for SessionSearchTool {
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
         let params: SearchInput = serde_json::from_value(input)?;
         if params.mode == SearchMode::Images {
-            return search_images(params).await;
+            return search_images(ctx.session_id, params).await;
         }
         if let Some(index) = params.message_index {
             let session_id = ctx.session_id.clone();
@@ -275,7 +275,7 @@ impl Tool for SessionSearchTool {
     }
 }
 
-async fn search_images(params: SearchInput) -> Result<ToolOutput> {
+async fn search_images(requester: String, params: SearchInput) -> Result<ToolOutput> {
     let limit = validate_bounded_usize(params.limit, DEFAULT_LIMIT, 1, MAX_LIMIT, "limit")
         .map_err(anyhow::Error::msg)?;
     let after =
@@ -284,6 +284,7 @@ async fn search_images(params: SearchInput) -> Result<ToolOutput> {
         parse_datetime_filter(params.before.as_deref(), "before").map_err(anyhow::Error::msg)?;
     let rows = tokio::task::spawn_blocking(move || {
         crate::session::image_catalog::search(
+            &requester,
             params.session_id.as_deref(),
             Some(params.query.trim()),
             after,

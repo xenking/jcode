@@ -428,7 +428,7 @@ pub(super) async fn validated_startup_message(
         None => prompt.map(str::to_owned),
     };
     if let Some(message) = &message {
-        crate::session::image_catalog::validate_forwarding(message).await?;
+        crate::session::image_catalog::validate_forwarding(coordinator, message).await?;
     }
     Ok(message)
 }

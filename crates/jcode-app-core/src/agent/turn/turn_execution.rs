@@ -567,7 +567,7 @@ impl Agent {
                 display_role,
                 None | Some(crate::session::StoredDisplayRole::Swarm)
             ) {
-            crate::session::image_catalog::compose(&text)?
+            crate::session::image_catalog::compose(self.session_id(), &text)?
         } else {
             None
         };
