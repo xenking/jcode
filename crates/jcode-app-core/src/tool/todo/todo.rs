@@ -18,6 +18,8 @@ pub struct TodoTool;
 
 #[path = "todo_names.rs"]
 mod names;
+#[path = "todo_receipt.rs"]
+mod receipt;
 
 #[cfg(test)]
 #[path = "todo_name_tests.rs"]
@@ -1069,9 +1071,9 @@ fn render_section<T: serde::Serialize>(value: &T, echo: TodoEcho) -> Result<Stri
 }
 
 fn build_todo_output(
-    todos: Vec<TodoItem>,
-    plan: TodoPlan,
-    goals: Vec<TodoGoal>,
+    todos: &[TodoItem],
+    plan: &TodoPlan,
+    goals: &[TodoGoal],
     plan_change: Option<TodoPlanChange>,
     goal_changes: Option<Vec<TodoGoalChange>>,
     continuations: impl IntoIterator<Item = String>,
@@ -1081,10 +1083,10 @@ fn build_todo_output(
         .iter()
         .filter(|todo| todo.status != "completed")
         .count();
-    let (mut text, omitted_descriptions) = render_todos(&todos, echo)?;
-    if plan != TodoPlan::default() {
+    let (mut text, omitted_descriptions) = render_todos(todos, echo)?;
+    if *plan != TodoPlan::default() {
         text.push_str("\n\nPlan:\n");
-        text.push_str(&render_section(&plan, echo)?);
+        text.push_str(&render_section(plan, echo)?);
     }
     if !goals.is_empty() {
         text.push_str("\n\nGoals:\n");
@@ -1421,6 +1423,8 @@ impl Tool for TodoTool {
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
         let write_mode_input = input.clone();
         let previous = load_todos(&ctx.session_id)?;
+        let model_call = ctx.execution_mode == crate::tool::ToolExecutionMode::AgentTurn;
+        let first_write = model_call && !crate::todo::todos_exist(&ctx.session_id)?;
         let stored_goals = load_goals(&ctx.session_id)?;
         let stored_plan = load_plan(&ctx.session_id)?;
         let stored = serde_json::to_value(&previous)?;
@@ -1547,23 +1551,50 @@ impl Tool for TodoTool {
                     todos: todos.clone(),
                 }));
 
-                build_todo_output(
-                    todos,
-                    plan,
-                    goals,
+                let mut output = build_todo_output(
+                    &todos,
+                    &plan,
+                    &goals,
                     concise_plan_change,
                     concise_goal_changes,
                     nudges,
-                    TodoEcho::Compact,
-                )
+                    if first_write {
+                        TodoEcho::Full
+                    } else {
+                        TodoEcho::Compact
+                    },
+                )?;
+                if model_call && !first_write {
+                    // The write is already durable. If the full snapshot cannot
+                    // be recorded, return the ordinary output, not a false error.
+                    let output_state = receipt::Snapshot {
+                        rows: &todos,
+                        plan: &plan,
+                        goals: &goals,
+                    };
+                    match receipt::render(
+                        &ctx.session_id,
+                        &previous,
+                        &stored_plan,
+                        output_state,
+                        &output.output,
+                    ) {
+                        Ok(Some(text)) => output.output = text,
+                        Ok(None) => {}
+                        Err(error) => crate::logging::warn(&format!(
+                            "Could not store todo snapshot: {error:#}"
+                        )),
+                    }
+                }
+                Ok(output)
             })()
         } else {
             record_todo_write_mode(&write_mode_input);
             record_todo_telemetry(&previous, &previous, &stored_goals, &stored_plan);
             build_todo_output(
-                previous,
-                stored_plan,
-                stored_goals,
+                &previous,
+                &stored_plan,
+                &stored_goals,
                 None,
                 None,
                 Vec::new(),

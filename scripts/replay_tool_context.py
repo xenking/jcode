@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 import hashlib
 import json
 from pathlib import Path
+import re
 import sqlite3
 
 import tiktoken
@@ -25,6 +26,80 @@ import tiktoken
 AGED_TOOLS = {"bash", "bg", "read", "batch", "codemode"}
 PREVIEW_BUDGET = 800
 RESULTS_TO_KEEP = 10
+WAIT_GUIDANCE = (
+    "While this task runs, try to make progress on other useful work that does not depend on its result. "
+    "If nothing independent remains, wait for completion rather than repeatedly polling. "
+    "Do not duplicate the running task or change inputs it is still using."
+)
+TODO_FOOTER = "(Descriptions and history omitted; call todo with no changes to read them.)"
+LANE_HEADER = "\n\nAuthoritative assigned todo lane:\n"
+
+
+def dedup_result_instruction(text, tool, seen):
+    # Only native status wrappers qualify, not arbitrary read/bash payloads.
+    if text.startswith("[") and tool == "todo":
+        paragraph = TODO_FOOTER
+    elif text.startswith("Command started in background as requested.\n") or (
+        "\nTask ID: " in text and "\nOutput file: " in text and "\nStatus file: " in text
+    ) or (text.startswith("Tool '") and "' was moved to background " in text):
+        paragraph = WAIT_GUIDANCE
+    else:
+        return text
+    start = text.find(f"\n{paragraph}")
+    end = start + len(paragraph) + 1
+    if start < 0 or (end < len(text) and text[end] != "\n"):
+        return text
+    if paragraph not in seen:
+        seen.add(paragraph)
+        return text
+    return text[:start].rstrip("\n") + text[end:]
+
+
+def dedup_assigned_lane(text):
+    message, marker, lane = text.partition(LANE_HEADER)
+    if marker and lane.endswith(f": {message}"):
+        row, _, _ = lane[:-len(message)].rpartition("\n")
+        if row and lane[len(row) + 1:].startswith("- ["):
+            return message + marker + lane[:-len(message) - 2]
+    return text
+
+
+def todo_delta(text, prior, args):
+    """Project a historical write into the proposed receipt, retaining notes."""
+    try:
+        rows, end = json.JSONDecoder().raw_decode(text.lstrip())
+    except ValueError:
+        return text, prior
+    if not isinstance(rows, list) or any(not isinstance(row, dict) or "name" not in row for row in rows):
+        return text, prior
+    rows_by_name = {row["name"]: row for row in rows}
+    if len(rows_by_name) != len(rows):
+        return text, None
+    tail = text.lstrip()[end:]
+    plan = re.search(r"(?ms)^Plan:\n(.*?)(?=\n\n|\Z)", tail)
+    plan_text = plan[0] if plan else None
+    state = rows_by_name, plan_text
+    if not prior or not isinstance(args, dict) or not any(
+        key in args and args[key] is not None for key in ("add", "update", "cancel", "goals", "plan", "phases", "remove", "todos")
+    ):
+        return text, state
+    old, old_plan = prior
+    receipt = {
+        "changed": [row for name, row in rows_by_name.items() if old.get(name) != row],
+        "removed": [name for name in old if name not in rows_by_name],
+        "plan_changed": plan_text != old_plan,
+        "snapshot": f"result:{digest(text)}",
+    }
+    previous_order = [name for name in old if name in rows_by_name]
+    current_order = [name for name in rows_by_name if name in old]
+    if previous_order != current_order:
+        receipt["order_changed"] = True
+    if plan:
+        tail = tail[:plan.start()].rstrip() + tail[plan.end():]
+    tail = tail.replace(f"\n\n{TODO_FOOTER}", "")
+    return f"Todo delta:\n{compact(receipt)}\nUse read_result to open the snapshot.{tail}", state
+
+
 OPTIONAL_TOOL_FIELDS = {
     "bash": {"timeout", "run_in_background", "notify", "wake", "stall_wake_seconds", "justification"},
     "bg": {
@@ -98,6 +173,10 @@ def count_history(session, lo, hi, count):
     calls, results = {}, []
     categories = Counter(arguments=0, results=0, reminders=0)
     saved_arguments = Counter()
+    saved_instructions = Counter()
+    seen = set()
+    todo_state = None
+    todo_savings = Counter(writes=0, saved=0)
     for message in session["messages"]:
         time = stamp(message.get("timestamp"))
         if not lo <= time <= hi:
@@ -106,7 +185,7 @@ def count_history(session, lo, hi, count):
             kind = block["type"]
             if kind == "tool_use":
                 name, args = block["name"], block.get("input")
-                calls[block["id"]] = name
+                calls[block["id"]] = (name, args)
                 if name == "exec" and isinstance(args, dict):
                     args = args.get("code", args)
                 tokens = count(args if name == "exec" and isinstance(args, str) else compact(args))
@@ -116,13 +195,27 @@ def count_history(session, lo, hi, count):
             elif kind == "tool_result" and block["tool_use_id"] in calls:
                 output = block["content"]
                 text = output if isinstance(output, str) else compact(output)
-                name = calls[block["tool_use_id"]]
+                name, args = calls[block["tool_use_id"]]
                 size = count(text)
                 categories["results"] += size
-                results.append((time, name, size, bool(block.get("is_error"))))
-            elif kind == "text" and message.get("role") == "user" and block["text"].startswith("<system-reminder>"):
-                categories["reminders"] += count(block["text"])
-    return categories, results, saved_arguments
+                error = bool(block.get("is_error"))
+                results.append((time, name, size, error))
+                if not error:
+                    shaped = dedup_result_instruction(text, name, seen)
+                    saved_instructions["results"] += size - count(shaped) if shaped != text else 0
+                    if name == "todo":
+                        delta, todo_state = todo_delta(text, todo_state, args)
+                        if delta != text and count(delta) < size:
+                            todo_savings["writes"] += 1
+                            todo_savings["saved"] += size - count(delta)
+            elif kind == "text" and message.get("role") == "user":
+                body = block["text"]
+                if body.startswith("<system-reminder>"):
+                    categories["reminders"] += count(body)
+                elif LANE_HEADER in body:
+                    projected = dedup_assigned_lane(body)
+                    saved_instructions["lane"] += count(body) - count(projected) if projected != body else 0
+    return categories, results, saved_arguments, saved_instructions, todo_savings
 
 
 def boundary_ceiling(results, boundary):
@@ -139,6 +232,8 @@ def main():
     parser.add_argument("--days", type=int, default=7)
     parser.add_argument("--openai-min-ttl", type=int, default=660)
     parser.add_argument("--claude-min-ttl", type=int, default=300)
+    parser.add_argument("--pressure-tokens", type=int, default=250_000,
+                        help="simulate one rewrite before the request following this measured size")
     parser.add_argument(
         "--minimum-savings", nargs=2, metavar=("SESSION_FINGERPRINT", "TOKENS"),
         help="fail if even a zero-cost receipt could not reach TOKENS at recorded boundaries",
@@ -171,7 +266,7 @@ def main():
             if not session.get("working_dir") or str(Path(session["working_dir"]).resolve()).casefold() != workspace:
                 continue
             load_journal(session, path.with_suffix(".journal.jsonl"))
-            categories, results, saved_arguments = count_history(session, lo, hi, count)
+            categories, results, saved_arguments, saved_instructions, todo_savings = count_history(session, lo, hi, count)
             if not categories["arguments"]:
                 continue
             requests = [
@@ -188,6 +283,21 @@ def main():
                 boundary_ceiling(results, max(boundaries)) if boundaries else (0, 0, 0)
             )
             end_candidates, end_original, end_saved = boundary_ceiling(results, hi)
+            pressure = next((i for i, (_, _, _, c, u) in enumerate(requests[:-1])
+                             if c + u >= args.pressure_tokens), None)
+            pressure_projection = None
+            if pressure is not None:
+                at = requests[pressure][0]
+                _, gross, reduced = boundary_ceiling(results, at)
+                _, _, _, next_cached, next_uncached = requests[pressure + 1]
+                pressure_projection = {
+                    "after_request": pressure + 1,
+                    "eligible_tokens": gross,
+                    "saved_at_800": reduced,
+                    "next_request_orig_cached": next_cached,
+                    "next_request_orig_uncached": next_uncached,
+                    "worst_case_extra_uncached": max(0, next_cached - reduced),
+                }
             report[digest(session["id"])[:12]] = {
                 "before": categories,
                 "after_at_800_ceiling": {**categories, "results": categories["results"] - saved},
@@ -195,6 +305,9 @@ def main():
                     **categories, "arguments": categories["arguments"] - saved_arguments.total(),
                 },
                 "optional_args_saved_by_tool": saved_arguments,
+                "dedup_saved_by_category": saved_instructions,
+                "todo_delta_projection": todo_savings,
+                "pressure_projection": pressure_projection,
                 "requests": len(requests),
                 "provider_models": sorted({(p, m) for _, p, m, _, _ in requests}),
                 "cached_input": sum(c for _, _, _, c, _ in requests),

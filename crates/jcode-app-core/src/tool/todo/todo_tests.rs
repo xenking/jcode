@@ -1220,9 +1220,9 @@ fn ownership_gate_output_preserves_the_saved_todo_card() {
     let plan = aligned_plan();
     let goals = vec![goal(Some("ship"), crate::todo::FeedbackLoopState::Closed)];
     let output = build_todo_output(
-        todos.clone(),
-        plan.clone(),
-        goals.clone(),
+        &todos,
+        &plan,
+        &goals,
         None,
         None,
         [crate::todo::TODO_OWNERSHIP_CONTINUATION_MESSAGE.to_string()],
@@ -1264,9 +1264,9 @@ fn compact_write_echo_omits_authored_text_but_stays_card_parseable() {
     let goals = vec![stored_goal];
 
     let full = build_todo_output(
-        todos.clone(),
-        plan.clone(),
-        goals.clone(),
+        &todos,
+        &plan,
+        &goals,
         None,
         None,
         Vec::new(),
@@ -1274,9 +1274,9 @@ fn compact_write_echo_omits_authored_text_but_stays_card_parseable() {
     )
     .expect("full echo");
     let compact = build_todo_output(
-        todos.clone(),
-        plan.clone(),
-        goals.clone(),
+        &todos,
+        &plan,
+        &goals,
         None,
         None,
         Vec::new(),
