@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Runtime reproducer: terminal -> swarm tool -> busy worker -> HTTP round boundaries."""
+from contextlib import ExitStack
 import importlib.machinery
 import importlib.util
 import io
@@ -60,17 +61,20 @@ def provider():
             if self.path.endswith('/responses'):
                 return self.worker(req, msgs, False)
             prompt = next((fixture.text_of(m) for m in reversed(msgs) if m.get('role') == 'user'), '')
-            marker = next((key for key in ('start', 'switch', 'switch-back', 'compact', 'list-before', 'list-after')
+            marker = next((key for key in ('start', 'switch', 'switch-back', 'compact', 'no-op', 'list-before', 'list-after')
                            if f'[boundary:{key}]' in prompt), None)
             if not marker or not req.get('tools') or any(m.get('tool_call_id') == 'call_control_' + marker for m in msgs):
                 self.rfile = io.BytesIO(raw)
                 return super().do_POST()
             if marker == 'start':
-                args = dict(action='spawn', label='boundary-probe', prompt='[boundary:worker]', spawn_mode='headless',
+                brief = '[boundary:worker]'
+                if (fixture.CONTROL / 'compact').exists():
+                    brief += '\n' + 'Earlier project evidence to summarize, without repeating it. ' * 1600
+                args = dict(action='spawn', label='boundary-probe', prompt=brief, spawn_mode='headless',
                             model='anthropic-api:' + OLD)
-            elif marker.startswith('switch'):
+            elif marker.startswith('switch') or marker == 'no-op':
                 target = re.search(rf'\[boundary:{marker}\] (session_[\w-]+)', prompt).group(1)
-                route = 'openai-api:' + NEW if marker == 'switch' else 'anthropic-api:' + OLD
+                route = 'anthropic-api:' + OLD if marker == 'switch-back' else 'openai-api:' + NEW
                 args = dict(action='set_model', to_session=target, model=route)
             elif marker == 'compact':
                 target = re.search(r'\[boundary:compact\] (session_[\w-]+)', prompt).group(1)
@@ -185,6 +189,7 @@ spawn_allowed_models = []
                 config.write('\n[compaction]\nmax_context_tokens = 120000\nsnapcompact = false\n')
 
     verify.Harness.spawn = spawn_with_routes
+    observers = ExitStack()
     try:
         print(verify.launch(SimpleNamespace(binary=binary, evidence=evidence, rows=48, cols=160,
                                             loopback_exec_worker=False), prepare_workspace=prepare))
@@ -201,9 +206,33 @@ spawn_allowed_models = []
         held = control / 'round3.held'
         verify.wait_for(held.exists, 'worker reached held tool in round 3', timeout=40)
         worker = next(m['session_id'] for m in harness.debug('swarm:members') if m['is_headless'])
+        observe_wire = not flags
+        if observe_wire:
+            coordinator = harness.observe('state')['remote_session_id']
+            peer = observers.enter_context(socket.socket(socket.AF_UNIX))
+            peer.settimeout(10)
+            peer.connect(str(harness.root / 'app.sock'))
+            peer.sendall((json.dumps(dict(type='subscribe', id=1, target_session_id=coordinator,
+                                          working_dir=str(harness.root / 'workspace'),
+                                          client_instance_id='boundary-observer')) + '\n').encode())
+            events = observers.enter_context(peer.makefile('rb'))
+
+            def wire_state(model, pending):
+                for line in events:
+                    event = json.loads(line)
+                    assert event['type'] != 'error', event
+                    if event['type'] != 'swarm_status':
+                        continue
+                    for member in event['members']:
+                        runtime = member.get('runtime', {})
+                        if (member['session_id'] == worker and runtime.get('model') == model
+                                and runtime.get('pending_model') == pending):
+                            return member
+                raise AssertionError(f'No swarm_status for {model} pending {pending}')
 
         def call(marker, target=''):
-            harness.idle()
+            if not observe_wire:
+                harness.idle()
             harness.send(f'[boundary:{marker}] {target}'.strip())
             return verify.wait_for(lambda: next((msg['content'] for row in harness.records()
                                   for msg in row['messages'] if msg.get('tool_call_id') == 'call_control_' + marker), None),
@@ -215,6 +244,8 @@ spawn_allowed_models = []
         verify.dump(harness.evidence / 'scheduled.json', harness.debug('swarm:members'))
         roster = call('list-before')
         verify.dump(harness.evidence / 'roster-before.json', roster)
+        if observe_wire and 'at the next provider request' in reply:
+            verify.dump(harness.evidence / 'wire-pending.json', wire_state(OLD, 'openai-api:' + NEW))
         if interrupt:
             with socket.socket(socket.AF_UNIX) as peer:
                 peer.settimeout(10)
@@ -269,9 +300,17 @@ spawn_allowed_models = []
         if compact:
             assert 'compaction scheduled at the next provider request' in reply, reply
             assert [r['round'] for r in rounds[:5]] == [1, 2, 3, 'summary', 4], summary
-            assert SUMMARY in json.dumps(after['body']), after
-            assert saved.get('compaction'), 'Missing persisted compaction checkpoint'
-            verify.dump(harness.evidence / 'worker-compaction.json', saved['compaction'])
+            assert SUMMARY in json.dumps(after['body']), 'Foreground request did not reuse the summary'
+            checkpoint = saved.get('compaction')
+            journal = harness.root / 'data/sessions' / f'{worker}.journal.jsonl'
+            if journal.exists():
+                for line in journal.read_bytes().splitlines(keepends=True):
+                    if line.endswith(b'\n'):
+                        meta = json.loads(line).get('meta', {})
+                        if not meta.get('compaction_unchanged'):
+                            checkpoint = meta.get('compaction', checkpoint)
+            assert checkpoint and SUMMARY in checkpoint['summary_text'], 'Missing persisted compaction checkpoint'
+            verify.dump(harness.evidence / 'worker-compaction.json', checkpoint)
             return
         assert after['route'] == '/v1/responses' and after['body']['model'] == NEW, summary
         assert OLD in roster and '→ openai-api:' + NEW + ' pending' in roster, roster
@@ -301,11 +340,19 @@ spawn_allowed_models = []
         verify.dump(harness.evidence / 'worker-request-usage.json', usage)
         models = [OLD] * 3 + ([NEW, OLD, OLD] if reverse else [NEW] * (1 if interrupt else 3))
         assert [row[1] for row in usage[:len(models)]] == models, usage
+        if observe_wire:
+            verify.dump(harness.evidence / 'wire-applied.json', wire_state(NEW, None))
+            observers.close()
+            observe_wire = False
         if not reload_id:
             after_roster = call('list-after')
             verify.dump(harness.evidence / 'roster-after.json', after_roster)
             assert (OLD if reverse else NEW) in after_roster and ' pending' not in after_roster, after_roster
+        if not (reload_id or reverse or interrupt):
+            unchanged = call('no-op', worker)
+            assert f'already using openai-api:{NEW}; no model change' in unchanged, unchanged
     finally:
+        observers.close()
         run = Path(evidence) / 'run.json'
         if run.exists():
             verify.Harness(Path(evidence)).cleanup()
