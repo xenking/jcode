@@ -487,6 +487,62 @@ fn bounded_history_keeps_tool_and_client_ask_records() {
 }
 
 #[test]
+fn bounded_history_keeps_a_failed_call_and_memory_entries() {
+    use crate::message::{ContentBlock, Role};
+
+    let mut session =
+        crate::session::Session::create_with_id("failed-page-test".into(), None, None);
+    let recalled = jcode_session_types::MemoryDisplay {
+        action: jcode_session_types::MemoryDisplayAction::Recalled,
+        query: None,
+        items: Vec::new(),
+    };
+    for (id, failed, memory) in [
+        ("bad", Some(true), None),
+        ("ok", None, Some(Box::new(recalled.clone()))),
+    ] {
+        session.add_message(
+            Role::Assistant,
+            vec![ContentBlock::ToolUse {
+                id: id.into(),
+                name: "memory".into(),
+                input: serde_json::json!({}),
+                thought_signature: None,
+            }],
+        );
+        session.add_tool_result(
+            vec![ContentBlock::ToolResult {
+                tool_use_id: id.into(),
+                content: "result".into(),
+                is_error: failed,
+            }],
+            1,
+            None,
+            None,
+            memory,
+        );
+    }
+    let records = super::bounded::records(&session).unwrap();
+    let page = page_records(&records, None, 8).unwrap();
+    let rows: Vec<serde_json::Value> = page
+        .fragments
+        .iter()
+        .map(|fragment| serde_json::from_str(&fragment.text).unwrap())
+        .collect();
+    let row = |id: &str| {
+        rows.iter()
+            .find(|row| row["message"]["tool"]["id"] == id)
+            .unwrap()
+    };
+    assert_eq!(row("bad")["message"]["tool"]["is_error"], true);
+    assert!(row("ok")["message"]["tool"].get("is_error").is_none());
+    assert_eq!(
+        row("ok")["message"]["memory"],
+        serde_json::to_value(recalled).unwrap()
+    );
+}
+
+#[test]
 fn complete_rows_are_returned_before_a_large_older_row() {
     let rows = vec!["large".repeat(200_000), "recent".into()];
     let page = page_records(&rows, None, 128).unwrap();
