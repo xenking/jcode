@@ -23,8 +23,8 @@ use super::{
 };
 use crate::agent::Agent;
 use crate::protocol::ServerEvent;
-pub(super) use deferred_wake::resume_deferred_wakes;
 use deferred_wake::run_or_defer_wake;
+pub(in crate::server) use deferred_wake::{cancel_deferred_wakes, resume_deferred_wakes};
 use futures::FutureExt;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;

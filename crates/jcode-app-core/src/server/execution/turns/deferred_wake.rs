@@ -76,6 +76,35 @@ fn wake_path(id: &str) -> Result<PathBuf> {
     Ok(directory()?.join(format!("{id}.json")))
 }
 
+fn remove(path: &std::path::Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// A stopped session must not be woken later by work accepted before the stop.
+pub(in crate::server) fn cancel_deferred_wakes(session_id: &str) -> Result<()> {
+    let paths = match fs::read_dir(directory()?) {
+        Ok(paths) => paths,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    for path in paths {
+        let path = path?.path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "json")
+            && crate::storage::read_json::<DeferredWake>(&path)
+                .is_ok_and(|wake| wake.session_id == session_id)
+        {
+            remove(&path)?;
+        }
+    }
+    Ok(())
+}
+
 fn has_receipt(agent: &crate::agent::Agent, delivery_id: &str) -> Result<bool> {
     let receipt = format!("queued:{}", serde_json::to_string(&[delivery_id])?);
     Ok(agent.iter_messages().any(|message| message.id == receipt))
@@ -144,18 +173,17 @@ async fn deliver(
     let activity = crate::turn_activity::global();
     loop {
         activity.wait_new_turns_open(session_id).await;
-        if !path.try_exists()? || crate::turn_activity::session_is_stopped(session_id) {
+        if !path.try_exists()? {
             return Ok(());
+        }
+        if crate::turn_activity::session_is_stopped(session_id) {
+            return remove(&path);
         }
         if !super::super::reload_recovery::has_pending_for_session(session_id)
             && let Some(agent) = idle_live_agent(session_id, sessions, &swarm.members).await
         {
             if has_receipt(&agent, delivery_id)? {
-                return match fs::remove_file(path) {
-                    Ok(()) => Ok(()),
-                    Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-                    Err(error) => Err(error.into()),
-                };
+                return remove(&path);
             }
             spawn_live_turn(
                 session_id,
@@ -167,5 +195,36 @@ async fn deliver(
             .await;
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stopping_a_session_discards_only_its_deferred_wakes() {
+        let _guard = crate::storage::lock_test_env();
+        let temp = tempfile::TempDir::new().expect("temp dir");
+        let prev_home = std::env::var_os("JCODE_HOME");
+        crate::env::set_var("JCODE_HOME", temp.path());
+
+        for (id, session) in [("wake_a", "stopped"), ("wake_b", "running")] {
+            let wake = DeferredWake {
+                session_id: session.to_owned(),
+                input: super::super::wake_input("continue", None),
+            };
+            crate::storage::write_json_secret_sidecar(&wake_path(id).unwrap(), &wake).unwrap();
+        }
+        cancel_deferred_wakes("stopped").unwrap();
+        let stopped = wake_path("wake_a").unwrap().exists();
+        let running = wake_path("wake_b").unwrap().exists();
+
+        match prev_home {
+            Some(home) => crate::env::set_var("JCODE_HOME", home),
+            None => crate::env::remove_var("JCODE_HOME"),
+        }
+        assert!(!stopped, "the stopped session's wake must not survive");
+        assert!(running, "another session's wake must survive");
     }
 }

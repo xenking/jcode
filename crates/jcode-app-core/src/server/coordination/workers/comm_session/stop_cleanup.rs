@@ -81,6 +81,7 @@ pub(super) async fn close_stopped_session(
     // mark_closed snapshots the live queue. Empty both sources first,
     // even for an unloaded worker that has only a persisted queue.
     crate::soft_interrupt_store::clear(session)?;
+    crate::server::live_turn::cancel_deferred_wakes(session)?;
     if let Some(agent) = agent.as_mut() {
         agent.mark_coordinator_stopped();
     } else if crate::session::session_exists(session) {
