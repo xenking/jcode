@@ -82,9 +82,46 @@ fn owner_catalog_reads_legacy_images_but_never_crosses_tenant_boundaries() -> Re
     let archived = legacy("local-archive", "archived sidebar", true)?;
     let tenant = legacy("tenant-a::images", "tenant sidebar", false)?;
 
+    let mut session = Session::load_for_image_catalog("tenant-a::images")?;
+    session.add_message(
+        Role::Assistant,
+        vec![ContentBlock::ToolUse {
+            id: "read-1".into(),
+            name: "read".into(),
+            input: serde_json::json!({"file_path": "session-image://1"}),
+            thought_signature: None,
+        }],
+    );
+    let reread = session.add_message(
+        Role::User,
+        vec![
+            ContentBlock::ToolResult {
+                tool_use_id: "read-1".into(),
+                content: format!("Session image [#{tenant}]\n\nImage #1"),
+                is_error: None,
+            },
+            ContentBlock::Image {
+                media_type: "image/png".into(),
+                data: png.clone(),
+            },
+        ],
+    );
+    let alias = super::super::images::image_id(session.id(), &reread, 0);
+    assert_eq!(session.session_image(&alias).unwrap().info.image_id, tenant);
+    storage::write_json_fast(&session_path(session.id())?, &session)?;
+
     assert_eq!(read("local-reader", &inline)?.data, png);
     assert_eq!(read("local-reader", &archived)?.data, png);
     assert_eq!(read("tenant-a::reader", &tenant)?.data, png);
+    assert_eq!(read("tenant-a::reader", &alias)?.data, png);
+    assert!(read("tenant-b::reader", &alias).is_err());
+    let text = format!("See [#{alias}]");
+    assert!(compose("tenant-b::reader", &text).is_err());
+    assert!(matches!(
+        compose("tenant-a::reader", &text)?.as_deref(),
+        Some([ContentBlock::Text { text: marker, .. }, ContentBlock::Image { data, .. }])
+            if marker == &text && data == &png
+    ));
     assert!(read("tenant-b::reader", &tenant).is_err());
     assert!(read("local-reader", &tenant).is_err());
     assert!(compose("tenant-a::reader", &format!("See [#{inline}]")).is_err());

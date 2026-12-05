@@ -49,6 +49,15 @@ pub struct ImageOccurrence {
 struct Entry {
     occurrence: ImageOccurrence,
     blob: Option<String>,
+    // Required so caches written before alias support are rebuilt on read.
+    aliases: Vec<String>,
+}
+
+impl Entry {
+    fn ids(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.occurrence.info.image_id.as_str())
+            .chain(self.aliases.iter().map(String::as_str))
+    }
 }
 
 #[derive(PartialEq, Eq, Serialize, Deserialize)]
@@ -193,6 +202,7 @@ fn shard(session_id: &str) -> Result<Vec<Entry>> {
                     snippet,
                 },
                 blob,
+                aliases: index.aliases,
             })
         })
         .collect();
@@ -261,11 +271,10 @@ pub fn search(
     let entries = all_entries(requester)?;
     let sessions: HashMap<_, _> = entries
         .iter()
-        .map(|entry| {
-            (
-                entry.occurrence.info.image_id.clone(),
-                entry.occurrence.session_id.clone(),
-            )
+        .flat_map(|entry| {
+            entry
+                .ids()
+                .map(|id| (id.to_owned(), entry.occurrence.session_id.clone()))
         })
         .collect();
     let query = query.map(str::to_lowercase);
@@ -331,7 +340,7 @@ pub fn read(requester: &str, id: &str) -> Result<SessionImage> {
     anyhow::ensure!(is_image_id(id), "Invalid session image ID: {id}");
     let entry = all_entries(requester)?
         .into_iter()
-        .find(|entry| entry.occurrence.info.image_id == id)
+        .find(|entry| entry.ids().any(|candidate| candidate == id))
         .with_context(|| format!("Unknown or inaccessible session image {id}"))?;
     load_entry(&entry).with_context(|| format!("Session image {id} is inaccessible"))
 }
@@ -471,7 +480,7 @@ pub fn compose(requester: &str, text: &str) -> Result<Option<Vec<ContentBlock>>>
     for marker in markers {
         let entry = entries
             .iter()
-            .find(|entry| entry.occurrence.info.image_id == marker.id)
+            .find(|entry| entry.ids().any(|id| id == marker.id))
             .with_context(|| format!("Unknown or inaccessible session image {}", marker.id))?;
         let image = load_entry(entry)
             .with_context(|| format!("Session image {} is inaccessible", marker.id))?;

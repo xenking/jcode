@@ -319,6 +319,7 @@ pub(super) fn provider_message(session_id: &str, stored: &super::StoredMessage) 
 pub(super) struct IndexedImage {
     pub(super) info: SessionImageInfo,
     pub(super) block_index: usize,
+    pub(super) aliases: Vec<String>,
 }
 
 /// Derived from the durable transcript, never from a provider projection or UI page.
@@ -409,6 +410,7 @@ impl Session {
                 let id = image_id(&self.id, &message.id, local_ordinal);
                 local_ordinal += 1;
                 if let Some(entry_index) = read.take() {
+                    index.entries[entry_index].aliases.push(id.clone());
                     index.by_id.insert(id, entry_index);
                     continue;
                 }
@@ -423,6 +425,7 @@ impl Session {
                         media_type,
                     },
                     block_index,
+                    aliases: Vec::new(),
                 });
             }
         }
