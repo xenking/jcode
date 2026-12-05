@@ -8,7 +8,7 @@ mod prompt_count_tests;
 mod response_stats;
 #[cfg(test)]
 mod setting_rows_tests;
-mod todo_receipt;
+pub(super) mod todo_receipt;
 
 use super::{Session, StoredDisplayRole, StoredMemoryInjection};
 use crate::message::{ContentBlock, Role, ToolCall};

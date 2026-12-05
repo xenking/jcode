@@ -132,6 +132,38 @@ async fn todo_receipt_preserves_the_card_after_session_reload() {
     assert!(restored.messages_for_provider_uncached().last().unwrap().content.iter().any(
         |block| matches!(block, ContentBlock::ToolResult { content, .. } if content == &delta)
     ));
+
+    let original_dir = crate::session::tool_result_dir(&id).unwrap();
+    let unrelated_digest = "0".repeat(64);
+    std::fs::write(original_dir.join(&unrelated_digest), "unrelated result").unwrap();
+    let (child_id, _) = crate::server::fork_session(&id, None).unwrap();
+    std::fs::remove_dir_all(original_dir).unwrap();
+    let child = Session::load(&child_id).unwrap();
+    assert_eq!(
+        render_messages(&child)
+            .into_iter()
+            .find(|row| row.role == "tool")
+            .unwrap()
+            .content,
+        *card,
+        "the child lost the inherited todo card and assessments"
+    );
+    let open = |handle: Value| {
+        crate::tool::result_artifact::ReadResultTool.execute(
+            json!({"handle": handle, "select": {"kind": "json", "pointer": "/todos", "limit": 1}}),
+            model(&child_id),
+        )
+    };
+    let result = open(receipt(&delta)["snapshot"].clone()).await.unwrap();
+    assert_eq!(
+        result.structured.unwrap()["items"][0]["status"],
+        "in_progress"
+    );
+    assert!(
+        open(json!(format!("result:{unrelated_digest}")))
+            .await
+            .is_err()
+    );
 }
 
 /// A write by another writer between two model writes reaches the model in
