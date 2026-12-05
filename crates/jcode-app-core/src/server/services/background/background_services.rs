@@ -165,13 +165,20 @@ impl Server {
         // silent with no tool in flight and notify their owner once.
         if let Some(stall_after) = swarm_watchdog::stall_after() {
             let wd_swarm_state = self.handles.swarm_state.clone();
+            let wd_sessions = Arc::clone(&self.handles.sessions);
+            let wd_soft_interrupt_queues = Arc::clone(&self.handles.soft_interrupt_queues);
             tokio::spawn(async move {
                 let mut interval =
                     tokio::time::interval(swarm_watchdog::sweep_interval(stall_after));
                 interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 loop {
                     interval.tick().await;
-                    super::swarm_watchdog_delivery::sweep_stalled_workers(&wd_swarm_state).await;
+                    super::swarm_watchdog_delivery::sweep_stalled_workers(
+                        &wd_swarm_state,
+                        &wd_sessions,
+                        &wd_soft_interrupt_queues,
+                    )
+                    .await;
                 }
             });
         }

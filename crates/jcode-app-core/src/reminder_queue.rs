@@ -29,17 +29,6 @@ pub(crate) enum Snapshot {
         summary: String,
         text: String,
     },
-    WorkerStall {
-        worker: String,
-        summary: String,
-        text: String,
-    },
-}
-
-/// A queued stall warning, revalidated before delivery.
-pub(crate) enum Stall<'a> {
-    Worker(&'a str),
-    Background(&'a str),
 }
 
 impl Snapshot {
@@ -48,7 +37,6 @@ impl Snapshot {
             Self::Await(_) => WakeKind::AwaitPending,
             Self::Todo { .. } => WakeKind::TodoReminder,
             Self::Background { kind, .. } => *kind,
-            Self::WorkerStall { .. } => WakeKind::WorkerStalled,
         }
     }
 
@@ -66,9 +54,7 @@ impl Snapshot {
                 })
                 .collect::<Vec<_>>()
                 .join(", "),
-            Self::Todo { summary, .. }
-            | Self::Background { summary, .. }
-            | Self::WorkerStall { summary, .. } => summary.clone(),
+            Self::Todo { summary, .. } | Self::Background { summary, .. } => summary.clone(),
         }
     }
 
@@ -78,9 +64,7 @@ impl Snapshot {
                 "Awaited members: {}. The awaits are still active. Review new progress or stalls. Leave healthy work running.",
                 self.summary()
             ),
-            Self::Todo { text, .. }
-            | Self::Background { text, .. }
-            | Self::WorkerStall { text, .. } => text.clone(),
+            Self::Todo { text, .. } | Self::Background { text, .. } => text.clone(),
         }
     }
 }
@@ -154,21 +138,21 @@ impl Queue {
         session: &str,
         now: u64,
         backstop: Option<u64>,
-        still_stalled: impl Fn(Stall<'_>) -> bool,
+        task_still_stalled: impl Fn(&str) -> bool,
     ) -> PendingReminders {
+        // A stall warning about a task that recovered is stale.
         let expired = self
             .items
             .iter()
-            .filter_map(|(subject, item)| {
-                let stall = match &item.snapshot {
-                    Snapshot::WorkerStall { worker, .. } => Stall::Worker(worker),
-                    Snapshot::Background {
-                        kind: WakeKind::BackgroundStalled,
-                        ..
-                    } => Stall::Background(subject.strip_prefix("bg-stalled:")?),
-                    _ => return None,
-                };
-                (!still_stalled(stall)).then(|| subject.clone())
+            .filter_map(|(subject, item)| match &item.snapshot {
+                Snapshot::Background {
+                    kind: WakeKind::BackgroundStalled,
+                    ..
+                } => subject
+                    .strip_prefix("bg-stalled:")
+                    .filter(|task| !task_still_stalled(task))
+                    .map(|_| subject.clone()),
+                _ => None,
             })
             .collect::<Vec<_>>();
         for subject in expired {

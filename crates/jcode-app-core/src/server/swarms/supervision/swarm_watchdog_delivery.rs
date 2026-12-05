@@ -2,12 +2,17 @@
 
 use super::state::fanout_session_event;
 use super::swarm_watchdog::{coordinator_message, nudge_message, scan_stalled_workers};
+use super::{SessionAgents, SessionInterruptQueues, queue_soft_interrupt_for_session};
 use crate::protocol::{NotificationType, ServerEvent};
-use crate::wake_store::reminders::{self, Snapshot};
+use jcode_agent_runtime::SoftInterruptSource;
 
 /// One watchdog pass: detect new stalls, notify their owner once, and
 /// optionally nudge the worker.
-pub(super) async fn sweep_stalled_workers(swarm_state: &super::SwarmState) {
+pub(super) async fn sweep_stalled_workers(
+    swarm_state: &super::SwarmState,
+    sessions: &SessionAgents,
+    soft_interrupt_queues: &SessionInterruptQueues,
+) {
     let (fresh, affected_swarms) = scan_stalled_workers(swarm_state).await;
     let swarm_members = &swarm_state.members;
     // Refresh while stalled and once on recovery. Snapshot readers reject old
@@ -39,15 +44,15 @@ pub(super) async fn sweep_stalled_workers(swarm_state: &super::SwarmState) {
             .await;
         }
         if nudge {
-            reminders::register(
+            let _ = queue_soft_interrupt_for_session(
                 &stall.session_id,
-                format!("worker-stall:{}", stall.session_id),
-                Snapshot::WorkerStall {
-                    worker: stall.session_id.clone(),
-                    summary: format!("{} · silent {}s", stall.label, stall.silent_secs),
-                    text: nudge_message(stall.silent_secs),
-                },
-            );
+                nudge_message(stall.silent_secs),
+                false,
+                SoftInterruptSource::System,
+                soft_interrupt_queues,
+                sessions,
+            )
+            .await;
         }
     }
 }
