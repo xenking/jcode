@@ -10,7 +10,7 @@ struct DeferredWake {
     input: LiveTurnInput,
 }
 
-fn directory() -> Result<PathBuf> {
+pub(super) fn directory() -> Result<PathBuf> {
     Ok(crate::storage::jcode_dir()?.join("deferred-wakes"))
 }
 
@@ -76,7 +76,7 @@ fn wake_path(id: &str) -> Result<PathBuf> {
     Ok(directory()?.join(format!("{id}.json")))
 }
 
-fn remove(path: &std::path::Path) -> Result<()> {
+pub(super) fn remove(path: &std::path::Path) -> Result<()> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
@@ -86,6 +86,7 @@ fn remove(path: &std::path::Path) -> Result<()> {
 
 /// A stopped session must not be woken later by work accepted before the stop.
 pub(in crate::server) fn cancel_deferred_wakes(session_id: &str) -> Result<()> {
+    super::reminders::cancel(session_id)?;
     let paths = match fs::read_dir(directory()?) {
         Ok(paths) => paths,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),

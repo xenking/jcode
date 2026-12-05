@@ -666,7 +666,12 @@ fn render_messages_and_images_internal(
         }
         let msg_timestamp_ms = msg.timestamp.map(|at| at.timestamp_millis());
 
+        let wake_role;
         let role = match msg.display_role {
+            Some(StoredDisplayRole::AutomaticWake(kinds)) => {
+                wake_role = kinds.display_role();
+                &wake_role
+            }
             Some(StoredDisplayRole::JarvisUser) => "jarvis_user",
             Some(StoredDisplayRole::System) => "system",
             Some(StoredDisplayRole::BackgroundTask) => "background_task",
@@ -681,7 +686,9 @@ fn render_messages_and_images_internal(
         // Gate continuations are model-facing instructions naming specific
         // todos and fields. In the transcript the user only wants to know a
         // check happened, so replace the body with a one-liner.
-        if let Some(summary) = auto_poke_user_message_display_summary(msg) {
+        if !matches!(msg.display_role, Some(StoredDisplayRole::AutomaticWake(_)))
+            && let Some(summary) = auto_poke_user_message_display_summary(msg)
+        {
             rendered.push(RenderedMessage {
                 codemode: None,
                 ask: None,

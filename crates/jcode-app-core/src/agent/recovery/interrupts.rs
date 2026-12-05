@@ -30,6 +30,9 @@ fn soft_interrupt_session_display_role(source: SoftInterruptSource) -> Option<St
         SoftInterruptSource::System => Some(StoredDisplayRole::System),
         SoftInterruptSource::FileActivity => Some(StoredDisplayRole::FileActivity),
         SoftInterruptSource::BackgroundTask => Some(StoredDisplayRole::BackgroundTask),
+        SoftInterruptSource::AutomaticWake(kind) => {
+            Some(StoredDisplayRole::AutomaticWake(kind.into()))
+        }
     }
 }
 
@@ -39,6 +42,9 @@ fn soft_interrupt_protocol_display_role(source: SoftInterruptSource) -> Option<S
         SoftInterruptSource::JarvisUser => Some("jarvis_user".to_string()),
         SoftInterruptSource::System => Some("system".to_string()),
         SoftInterruptSource::BackgroundTask => Some("background_task".to_string()),
+        SoftInterruptSource::AutomaticWake(kind) => {
+            Some(jcode_session_types::WakeKinds::from(kind).display_role())
+        }
         SoftInterruptSource::FileActivity => Some("file_activity".to_string()),
     }
 }

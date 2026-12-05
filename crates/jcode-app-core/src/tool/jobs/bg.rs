@@ -726,7 +726,11 @@ async fn wait_many(
                         .join(", ")
                 ),
             };
-            crate::wait_registry::register(session_id, &reason)
+            crate::wait_registry::register_background(
+                session_id,
+                &reason,
+                running.iter().map(|task| task.task_id.clone()).collect(),
+            )
         });
         // External writers and detached process exits cannot signal our watches.
         let reconcile_external = !unknown.is_empty()
@@ -1149,8 +1153,13 @@ impl Tool for BgTool {
                     .as_ref()
                     .map(task_wait_reason)
                     .unwrap_or_else(|| "Waiting for background task".to_string());
-                let wait_guard =
-                    blocking.then(|| crate::wait_registry::register(&ctx.session_id, &wait_reason));
+                let wait_guard = blocking.then(|| {
+                    crate::wait_registry::register_background(
+                        &ctx.session_id,
+                        &wait_reason,
+                        vec![task_id.clone()],
+                    )
+                });
                 let incoming = crate::incoming_message::watch(&ctx.session_id);
                 let wait_result = if blocking {
                     tokio::select! {

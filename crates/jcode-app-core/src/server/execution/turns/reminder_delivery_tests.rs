@@ -1,0 +1,164 @@
+use super::*;
+use crate::server::live_turn::{LiveTurnSwarmContext, accept_automatic_wake, reminders};
+use jcode_session_types::{WakeKind, WakeKinds};
+
+#[tokio::test(start_paused = true)]
+#[allow(clippy::await_holding_lock)]
+async fn overlapping_reminders_admit_one_provider_turn_and_replay_in_order() {
+    let _lock = crate::storage::lock_test_env();
+    let root = tempfile::tempdir().unwrap();
+    let _env = configure_test_env(&root);
+    let _wake_mode = ScopedEnvVar::set("JCODE_WAKE_MODE", "internal");
+    let provider = Arc::new(StreamingMockProvider::default());
+    for reply in ["Digest handled.", "Completion handled."] {
+        provider.queue_response(vec![
+            StreamEvent::TextDelta(reply.into()),
+            StreamEvent::MessageEnd { stop_reason: None },
+        ]);
+    }
+    let calls = || 2 - provider.responses.lock().unwrap().len();
+    let agent = test_agent(provider.clone()).await;
+    let session = agent.lock().await.session_id().to_owned();
+    let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
+        HashMap::from([(session.clone(), agent.clone())]),
+    ));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let members = Arc::new(RwLock::new(HashMap::from([(
+        session.clone(),
+        attached_swarm_member(&session, tx),
+    )])));
+    let (swarms, history, counter, events) = empty_swarm_status_state();
+    let swarm = LiveTurnSwarmContext::new(&members, &swarms, &history, &counter, &events);
+    let member = |number| reminders::AwaitMember {
+        id: format!("worker-{number}"),
+        name: format!("worker-{number}"),
+        status: "running".into(),
+        activity_ms: None,
+        stalled: false,
+    };
+    for number in 1..=5 {
+        reminders::register(
+            &session,
+            format!("await-{number}"),
+            reminders::Snapshot::Await((1..=number).map(member).collect()),
+        );
+    }
+    reminders::register(
+        &session,
+        "todo".into(),
+        reminders::Snapshot::Todo {
+            summary: "1 open".into(),
+            text: "Compile the workspace".into(),
+        },
+    );
+    reminders::register(
+        &session,
+        "bg-elapsed:build".into(),
+        reminders::Snapshot::Background {
+            kind: WakeKind::BackgroundElapsed,
+            summary: "Build · 300s".into(),
+            text: "Build is running".into(),
+        },
+    );
+    let due = reminders::deadline(&session).unwrap();
+    assert!(!reminders::flush_at(&session, &sessions, &swarm, due - 1).await);
+    {
+        let busy = agent.lock().await;
+        let turn = crate::turn_cancel_registry::register_active_turn(
+            &session,
+            jcode_agent_runtime::InterruptSignal::new(),
+        );
+        assert!(!reminders::flush_at(&session, &sessions, &swarm, due).await);
+        assert_eq!(calls(), 0);
+        drop((busy, turn));
+    }
+    // Discard all call-local state; the deadline and pending items are read
+    // back from the same persistent records that a new daemon will open.
+    assert_eq!(reminders::deadline(&session), Some(due));
+    assert!(reminders::flush_at(&session, &sessions, &swarm, due).await);
+    let live = observed_wakes(&mut rx).await;
+    assert_eq!(calls(), 1);
+    let [(kinds, body)] = &live[..] else {
+        panic!("expected one digest row: {live:?}")
+    };
+    assert_eq!(
+        kinds.iter().collect::<Vec<_>>(),
+        [
+            WakeKind::AwaitPending,
+            WakeKind::TodoReminder,
+            WakeKind::BackgroundElapsed
+        ]
+    );
+    for number in 1..=5 {
+        assert_eq!(
+            body.lines()
+                .next()
+                .unwrap()
+                .matches(&format!("worker-{number} running"))
+                .count(),
+            1
+        );
+    }
+    for offset in 1..=3 {
+        assert!(reminders::flush_at(&session, &sessions, &swarm, due + offset * 900_000).await);
+    }
+    assert_eq!(
+        calls(),
+        1,
+        "unchanged state does not start a turn even after an hour"
+    );
+    reminders::remove_subject(&session, "bg-elapsed:build");
+    assert!(
+        accept_automatic_wake(
+            &session,
+            WakeKind::BackgroundFinished,
+            "Build · exit 0",
+            None,
+            &sessions,
+            swarm,
+            None
+        )
+        .await
+        .unwrap()
+    );
+    let urgent = observed_wakes(&mut rx).await;
+    assert_eq!(
+        urgent,
+        [(WakeKind::BackgroundFinished.into(), "Build · exit 0".into())]
+    );
+    assert_eq!(calls(), 2, "completion bypasses the interval");
+
+    let persisted = crate::session::Session::load_for_remote_startup(&session).unwrap();
+    let rows = crate::session::render_messages(&persisted);
+    let replayed = rows
+        .into_iter()
+        .filter_map(|row| Some((WakeKinds::from_display_role(&row.role)?, row.content)))
+        .collect::<Vec<_>>();
+    assert_eq!(replayed, [live[0].clone(), urgent[0].clone()]);
+}
+
+async fn observed_wakes(rx: &mut mpsc::UnboundedReceiver<ServerEvent>) -> Vec<(WakeKinds, String)> {
+    let mut rows = Vec::new();
+    timeout(Duration::from_secs(2), async {
+        while let Some(event) = rx.recv().await.map(unwrap_test_turn_event) {
+            match event {
+                ServerEvent::SoftInterruptInjected {
+                    content,
+                    display_role: Some(role),
+                    ..
+                } => {
+                    if let Some(kinds) = WakeKinds::from_display_role(&role) {
+                        rows.push((kinds, content));
+                    }
+                }
+                ServerEvent::Done { .. } => return,
+                ServerEvent::Error { message, .. } => panic!("wake failed: {message}"),
+                _ => {}
+            }
+        }
+        panic!("session stream closed before turn completion");
+    })
+    .await
+    .expect("fake provider turn finishes");
+    rows
+}

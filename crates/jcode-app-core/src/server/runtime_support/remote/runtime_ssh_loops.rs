@@ -286,6 +286,7 @@ pub(super) fn control(
         });
     }
     if command == "poke" && action == "pause" {
+        cancel_todo_reminders(session_id);
         return update_state(session_id, |state| {
             if state.poke_enabled {
                 state.rearm_on_user_turn = true;
@@ -324,6 +325,7 @@ pub(super) fn control(
         } else {
             return status_result(session_id, state).map(Some);
         }
+        cancel_todo_reminders(session_id);
         // Workflow stop disarms its own continuation. Explicit poke mode can
         // still continue independent todos only when no workflow owns them.
         state.policy.disable();
@@ -336,6 +338,12 @@ pub(super) fn control(
             state.last_notice.as_deref().unwrap_or("").to_owned(),
         )))
     })
+}
+
+fn cancel_todo_reminders(session: &str) {
+    for subject in ["todo", "todo-review"] {
+        super::live_turn::reminders::remove_subject(session, subject);
+    }
 }
 
 fn launch_prompt(workflow: &Workflow, resume: bool) -> String {
@@ -502,6 +510,7 @@ pub(super) fn merge_live_background_tasks(
 
 /// A turn that ended with a background await in flight is waiting, not idle.
 /// The await's wake re-enters this loop with fresh state.
+#[cfg(test)]
 pub(super) fn session_has_pending_await(session_id: &str) -> bool {
     super::pending_await_members_for_session(session_id)
         .iter()

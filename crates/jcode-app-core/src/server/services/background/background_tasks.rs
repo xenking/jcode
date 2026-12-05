@@ -1,6 +1,5 @@
-use super::live_turn::{
-    LiveTurnSwarmContext, accept_live_wake, run_live_system_turn_if_idle, run_live_turn_if_idle,
-};
+use super::live_turn::reminders::{self, Snapshot};
+use super::live_turn::{LiveTurnSwarmContext, accept_automatic_wake};
 use super::state::SwarmEvent;
 use super::{
     SessionAgents, SessionInterruptQueues, SwarmMember, fanout_session_event,
@@ -11,6 +10,7 @@ use crate::message::{
 };
 use crate::protocol::{NotificationType, ServerEvent};
 use jcode_agent_runtime::SoftInterruptSource;
+use jcode_session_types::WakeKind;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
@@ -46,7 +46,7 @@ pub(super) async fn admit_runtime_delivery(
     Some(activity)
 }
 
-async fn emit_external_wake(
+pub(super) async fn emit_external_wake(
     session_id: &str,
     reason: &str,
     notification: &str,
@@ -102,6 +102,9 @@ pub(super) async fn dispatch_background_task_completion(
     event_counter: &Arc<AtomicU64>,
     swarm_event_tx: &broadcast::Sender<SwarmEvent>,
 ) {
+    for prefix in ["bg-elapsed", "bg-stalled"] {
+        reminders::remove_subject(&task.session_id, &format!("{prefix}:{}", task.task_id));
+    }
     let manager = crate::background::global();
     let detached_delivery = manager.detached_completion_delivered(&task.task_id).await;
     if detached_delivery == Some(true) {
@@ -162,8 +165,9 @@ pub(super) async fn dispatch_background_task_completion(
             swarm_members,
         )
         .await
-        || match accept_live_wake(
+        || match accept_automatic_wake(
             &task.session_id,
+            WakeKind::BackgroundFinished,
             &notification,
             Some(
                 "A background task for this session just finished. Review the completion message and continue if useful."
@@ -191,7 +195,7 @@ pub(super) async fn dispatch_background_task_completion(
             &task.session_id,
             notification.clone(),
             false,
-            SoftInterruptSource::BackgroundTask,
+            SoftInterruptSource::AutomaticWake(WakeKind::BackgroundFinished),
             soft_interrupt_queues,
             sessions,
         )
@@ -209,25 +213,17 @@ pub(super) async fn dispatch_background_task_completion(
     }
 }
 
-/// Deliver a stall-watchdog wake for a background task that has gone quiet.
-///
-/// Mirrors completion delivery: optionally notify attached clients, then wake
-/// an idle agent or queue a soft interrupt for a busy one. The task is still
-/// running; the message tells the agent to inspect and decide.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "background task stall delivery needs session, interrupt, and swarm status state"
-)]
+/// Publish the client notification and register a non-urgent reminder.
 pub(super) async fn dispatch_background_task_stalled(
     task: &crate::bus::BackgroundTaskStalled,
-    sessions: &SessionAgents,
-    soft_interrupt_queues: &SessionInterruptQueues,
     swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
-    swarms_by_id: &Arc<RwLock<HashMap<String, HashSet<String>>>>,
-    event_history: &Arc<RwLock<VecDeque<SwarmEvent>>>,
-    event_counter: &Arc<AtomicU64>,
-    swarm_event_tx: &broadcast::Sender<SwarmEvent>,
 ) {
+    if task.elapsed_review
+        && crate::wait_registry::waits_on_background(&task.session_id, &task.task_id)
+    {
+        return;
+    }
+
     let notification = crate::message::format_background_task_stalled_markdown(task);
 
     if task.notify
@@ -254,47 +250,26 @@ pub(super) async fn dispatch_background_task_stalled(
         ));
     }
 
-    if task.wake
-        && !emit_external_wake(
+    if task.wake {
+        let (kind, prefix) = if task.elapsed_review {
+            (WakeKind::BackgroundElapsed, "bg-elapsed")
+        } else {
+            (WakeKind::BackgroundStalled, "bg-stalled")
+        };
+        let summary = format!(
+            "{} · {:.0}s",
+            task.display_name.as_deref().unwrap_or(&task.tool_name),
+            task.running_secs
+        );
+        reminders::register(
             &task.session_id,
-            if task.elapsed_review { "background_task_elapsed_review" } else { "background_task_stalled" },
-            &notification,
-            swarm_members,
-        )
-        .await
-        && !run_live_turn_if_idle(
-            &task.session_id,
-            &notification,
-            Some(if task.elapsed_review {
-                "Review elapsed runtime and diagnose any avoidable delay. Leave healthy work running without restarting it.".to_string()
-            } else {
-                "A background task for this session has produced no output or progress for its stall window. Inspect it and decide whether to keep waiting, fix it, or cancel it."
-                    .to_string()
-            }),
-            sessions,
-            LiveTurnSwarmContext::new(
-                swarm_members,
-                swarms_by_id,
-                event_history,
-                event_counter,
-                swarm_event_tx,
-            ),
-        )
-        .await
-        && !queue_soft_interrupt_for_session(
-            &task.session_id,
-            notification.clone(),
-            false,
-            SoftInterruptSource::BackgroundTask,
-            soft_interrupt_queues,
-            sessions,
-        )
-        .await
-    {
-        crate::logging::warn(&format!(
-            "Failed to deliver background task stall to session {}",
-            task.session_id
-        ));
+            format!("{prefix}:{}", task.task_id),
+            Snapshot::Background {
+                kind,
+                summary,
+                text: notification,
+            },
+        );
     }
 }
 
@@ -344,16 +319,10 @@ pub(super) async fn dispatch_swarm_await_completion(
         return;
     }
 
-    let wake_kind = if event.checkin {
-        "swarm_await_checkin"
-    } else {
-        "swarm_await_completed"
-    };
-    let instruction = if event.checkin {
-        "A swarm await you started is still pending. Check on the members, reassign or stop stuck work, and keep waiting only if it is still useful."
-    } else {
-        "A swarm await you started just resolved. Review the result and continue if useful."
-    };
+    let wake_kind = "swarm_await_completed";
+    let instruction =
+        "A swarm await you started just resolved. Review the result and continue if useful.";
+
     if emit_external_wake(
         &event.session_id,
         wake_kind,
@@ -365,8 +334,9 @@ pub(super) async fn dispatch_swarm_await_completion(
         return;
     }
 
-    if !run_live_turn_if_idle(
+    if !accept_automatic_wake(
         &event.session_id,
+        WakeKind::AwaitResolved,
         &event.notification,
         Some(instruction.to_string()),
         sessions,
@@ -377,13 +347,15 @@ pub(super) async fn dispatch_swarm_await_completion(
             event_counter,
             swarm_event_tx,
         ),
+        None,
     )
     .await
+    .unwrap_or(false)
         && !queue_soft_interrupt_for_session(
             &event.session_id,
             event.notification.clone(),
             false,
-            SoftInterruptSource::BackgroundTask,
+            SoftInterruptSource::AutomaticWake(WakeKind::AwaitResolved),
             soft_interrupt_queues,
             sessions,
         )
@@ -406,12 +378,22 @@ pub(super) async fn dispatch_ask_answered(
         "[Open decision card {} answered]\n{}",
         event.request_id, event.notification
     );
-    if !run_live_system_turn_if_idle(&event.session_id, &notification, sessions, swarm).await
+    if !accept_automatic_wake(
+        &event.session_id,
+        WakeKind::DecisionAnswered,
+        &notification,
+        None,
+        sessions,
+        swarm,
+        None,
+    )
+    .await
+    .unwrap_or(false)
         && !queue_soft_interrupt_for_session(
             &event.session_id,
             notification,
             false,
-            SoftInterruptSource::System,
+            SoftInterruptSource::AutomaticWake(WakeKind::DecisionAnswered),
             soft_interrupt_queues,
             sessions,
         )
@@ -452,18 +434,20 @@ pub(super) async fn dispatch_swarm_worker_report(
     {
         return;
     }
-    if !run_live_turn_if_idle(
+    if !accept_automatic_wake(
         &event.session_id,
+        WakeKind::WorkerReported,
         &event.notification,
         Some("A worker has reported back. Integrate its result and check the remaining todo plan. Reassign available workers to actionable work, or explicitly stop them if no work remains. Do not end coordination with an unfinished actionable plan just because this worker finished its chunk. Respect user cancellation and genuine external blockers.".to_string()),
         sessions,
         swarm,
-    ).await {
+        None,
+    ).await.unwrap_or(false) {
         let queued = queue_soft_interrupt_for_session(
             &event.session_id,
             format!("{}\n\nIntegrate results. Continue actionable work or stop idle workers.", event.notification),
             false,
-            SoftInterruptSource::System,
+            SoftInterruptSource::AutomaticWake(WakeKind::WorkerReported),
             soft_interrupt_queues,
             sessions,
         ).await;

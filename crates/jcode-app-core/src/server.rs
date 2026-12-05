@@ -113,7 +113,7 @@ mod lifecycle;
 #[path = "server/services/background/live_status.rs"]
 mod live_status;
 #[path = "server/execution/turns/live_turn.rs"]
-mod live_turn;
+pub(crate) mod live_turn;
 #[path = "server/services/integrations/mobile_local.rs"]
 mod mobile_local;
 #[path = "server/catalog/providers/provider_control.rs"]
@@ -1045,6 +1045,7 @@ impl Server {
         recovery_owner::RecoveryOwner::new(&self.handles)
             .spawn(runtime.cancellation_token(), recovery);
         live_turn::resume_deferred_wakes(&self.handles);
+        live_turn::reminders::start(&self.handles, runtime.cancellation_token());
 
         // Keep interrupted workers busy while recovery admits their turns.
         // Reconcile the roster before evaluating persisted awaits.

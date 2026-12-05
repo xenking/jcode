@@ -17,6 +17,8 @@ use super::turn_failover::process_reserved_locked_context_with_server_failover;
 
 #[path = "deferred_wake.rs"]
 mod deferred_wake;
+#[path = "reminders.rs"]
+pub(crate) mod reminders;
 use super::{
     SwarmEvent, SwarmMember, truncate_detail, update_member_status,
     update_member_status_with_report,
@@ -407,16 +409,23 @@ pub(super) async fn accept_live_wake(
     .await
 }
 
-pub(super) async fn run_live_system_turn_if_idle(
+pub(super) async fn accept_automatic_wake(
     session_id: &str,
+    kind: jcode_session_types::WakeKind,
     message: &str,
+    system_reminder: Option<String>,
     sessions: &SessionAgents,
     swarm: LiveTurnSwarmContext,
-) -> bool {
-    run_live_turn_if_idle(session_id, message, None, sessions, swarm).await
+    delivery_id: Option<String>,
+) -> anyhow::Result<bool> {
+    let mut input = wake_input(message, system_reminder);
+    input.display_role = Some(crate::session::StoredDisplayRole::AutomaticWake(
+        kind.into(),
+    ));
+    run_or_defer_wake(session_id, input, sessions, swarm, delivery_id).await
 }
 
-fn wake_input(message: &str, system_reminder: Option<String>) -> LiveTurnInput {
+pub(super) fn wake_input(message: &str, system_reminder: Option<String>) -> LiveTurnInput {
     LiveTurnInput {
         message: message.to_owned(),
         images: Vec::new(),

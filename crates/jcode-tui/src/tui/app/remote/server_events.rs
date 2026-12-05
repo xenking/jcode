@@ -17,6 +17,20 @@ use crate::tui::app::remote::swarm_plan_core::RemoteSwarmPlanSnapshot;
 use crate::tui::app::remote::swarm_status_core::swarm_status_transition_notice;
 use crate::tui::app::{KvCacheMissReason, KvCacheMissSample};
 
+fn wake_display_message(kinds: jcode_session_types::WakeKinds, content: String) -> DisplayMessage {
+    use jcode_session_types::WakeKind;
+    if kinds
+        .iter()
+        .any(|kind| kind == WakeKind::BackgroundFinished)
+    {
+        DisplayMessage::background_task(content)
+    } else if kinds.iter().all(WakeKind::is_batched) {
+        DisplayMessage::system(content.lines().next().unwrap_or_default().to_owned())
+    } else {
+        DisplayMessage::system(format!("{}\n\n{content}", kinds.label()))
+    }
+}
+
 fn allow_runtime_identity_mismatch() -> bool {
     std::env::var_os("JCODE_ALLOW_SERVER_VERSION_MISMATCH").is_some()
 }
@@ -1538,7 +1552,14 @@ fn handle_server_event_inner(
             }
             let injected_images = app.mark_soft_interrupt_injected(&content);
             let role = display_role.unwrap_or_else(|| "user".to_string());
-            if role == "background_task" {
+            let wake = jcode_session_types::WakeKinds::from_display_role(&role);
+            if role == "background_task"
+                || wake.is_some_and(|kinds| {
+                    kinds
+                        .iter()
+                        .any(|kind| kind == jcode_session_types::WakeKind::BackgroundFinished)
+                })
+            {
                 if let Some(completed) =
                     crate::message::parse_background_task_notification_markdown(&content)
                 {
@@ -1555,6 +1576,8 @@ fn handle_server_event_inner(
                 }
                 // Task chrome does not replace a chronological delivery entry.
                 app.push_display_message(DisplayMessage::background_task(content.clone()));
+            } else if let Some(kinds) = wake {
+                app.push_display_message(wake_display_message(kinds, content.clone()));
             } else if role == "file_activity"
                 || (role == "system" && content.starts_with("⚠ File activity: "))
             {

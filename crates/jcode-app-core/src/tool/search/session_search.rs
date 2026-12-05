@@ -1844,7 +1844,10 @@ fn is_tool_only_message(msg: &StoredMessage) -> bool {
 fn role_label(msg: &StoredMessage) -> &'static str {
     match msg.display_role {
         Some(crate::session::StoredDisplayRole::JarvisUser) => "user",
-        Some(crate::session::StoredDisplayRole::System) => "system",
+        Some(
+            crate::session::StoredDisplayRole::System
+            | crate::session::StoredDisplayRole::AutomaticWake(_),
+        ) => "system",
         Some(crate::session::StoredDisplayRole::BackgroundTask) => "background",
         Some(crate::session::StoredDisplayRole::FileActivity) => "file_activity",
         None => match msg.role {

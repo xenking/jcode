@@ -1149,6 +1149,9 @@ async fn wake_during_a_drain_waits_and_starts_once_after_release() {
     assert_eq!(woken, 1, "the wake is delivered exactly once");
 }
 
+#[path = "execution/turns/reminder_delivery_tests.rs"]
+mod reminder_delivery_tests;
+
 #[test]
 fn only_shared_socket_daemon_or_explicit_opt_in_binds_gateway() {
     use super::gateway_owner;

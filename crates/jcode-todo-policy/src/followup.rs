@@ -119,6 +119,26 @@ pub struct TodoSnapshot {
 /// A todo handed to another session (a swarm worker). The owner works it and
 /// reports back, so it is not this session's to continue. `@self`, an empty
 /// owner and this session's own id are this session's work.
+impl TodoSnapshot {
+    pub fn has_actionable_todos(&self) -> bool {
+        self.todos
+            .iter()
+            .any(|todo| is_incomplete_todo(todo) && self.todo_is_actionable(todo))
+    }
+
+    fn todo_is_actionable(&self, todo: &TodoItem) -> bool {
+        !todo_requires_user_auth(todo)
+            && !todo_assigned_elsewhere(todo, &self.session_id)
+            && !todo_goal_cannot_complete(todo, &self.goals)
+            && !todo_waits_on_running_task(todo, |id| {
+                self.running_background_tasks
+                    .iter()
+                    .chain(self.running_swarm_members.iter())
+                    .any(|running| running == id)
+            })
+    }
+}
+
 pub fn todo_assigned_elsewhere(todo: &TodoItem, session_id: &str) -> bool {
     todo.assigned_to
         .as_deref()
@@ -372,17 +392,7 @@ impl FollowUpPolicy {
         let actionable: Vec<&TodoItem> = incomplete
             .iter()
             .copied()
-            .filter(|todo| {
-                !todo_requires_user_auth(todo)
-                    && !todo_assigned_elsewhere(todo, &snapshot.session_id)
-                    && !todo_goal_cannot_complete(todo, goals)
-                    && !todo_waits_on_running_task(todo, |id| {
-                        snapshot
-                            .running_background_tasks
-                            .iter()
-                            .any(|running| running == id)
-                    })
-            })
+            .filter(|todo| snapshot.todo_is_actionable(todo))
             .collect();
         let delivery_message = if actionable.is_empty() {
             crate::undelivered_goal_message(todos, goals)
@@ -392,7 +402,9 @@ impl FollowUpPolicy {
         if !incomplete.is_empty()
             && (snapshot.pending_swarm_await == Some(true)
                 || (delivery_message.is_none()
-                    && (actionable.is_empty() || !snapshot.running_swarm_members.is_empty())))
+                    && (actionable.is_empty()
+                        || (snapshot.pending_swarm_await.is_none()
+                            && !snapshot.running_swarm_members.is_empty()))))
         {
             // Waiting is not a new todo set. The completion wake is enough,
             // and must not reset the fingerprint of an earlier poke.

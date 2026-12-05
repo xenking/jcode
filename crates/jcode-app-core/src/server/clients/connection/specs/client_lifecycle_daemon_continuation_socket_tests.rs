@@ -265,29 +265,38 @@ async fn continuation_socket_workflow(disable_from_observer: bool) {
         json!({"type":"message","id":2,"content":"work on the pending task"}),
     )
     .await;
+    loop {
+        let event = receive(&mut reader).await;
+        assert!(
+            !matches!(event, ServerEvent::Error { .. }),
+            "unexpected error: {event:?}"
+        );
+        if matches!(event, ServerEvent::Done { id: 2 }) {
+            break;
+        }
+    }
+    assert_eq!(
+        provider.calls.load(Ordering::SeqCst),
+        1,
+        "normal response finishes before the reminder"
+    );
+    use crate::server::live_turn::{LiveTurnSwarmContext, reminders};
+    let due = reminders::deadline(&session_id).expect("todo reminder persisted");
+    let context = LiveTurnSwarmContext::new(
+        &swarm_members,
+        &swarms_by_id,
+        &event_history,
+        &event_counter,
+        &swarm_event_tx,
+    );
+    assert!(!reminders::flush_at(&session_id, &sessions, &context, due - 1).await);
+    assert!(reminders::flush_at(&session_id, &sessions, &context, due).await);
     tokio::time::timeout(
         Duration::from_secs(10),
         provider.continuation_started.notified(),
     )
     .await
-    .expect("ordinary client did not get daemon-owned continuation");
-    // Drain the real wire while the second model request is held open. A Done
-    // from the initial turn would be a premature terminal, even if more follows.
-    let before_release = tokio::time::timeout(Duration::from_millis(150), async {
-        loop {
-            let event = receive(&mut reader).await;
-            assert!(
-                !matches!(event, ServerEvent::Done { id: 2 }),
-                "premature Done: {event:?}"
-            );
-            assert!(
-                !matches!(event, ServerEvent::Error { .. }),
-                "unexpected error: {event:?}"
-            );
-        }
-    })
-    .await;
-    assert!(before_release.is_err());
+    .expect("the batched reminder starts a separate turn");
 
     if let Some((_, observer_reader, observer_writer)) = observer.as_mut() {
         send(
@@ -307,22 +316,31 @@ async fn continuation_socket_workflow(disable_from_observer: bool) {
         }
     }
     provider.release_continuation.notify_one();
+    let mut wake_rows = 0;
     loop {
         let event = receive(&mut reader).await;
-        assert!(
-            !matches!(event, ServerEvent::Error { .. }),
-            "unexpected error: {event:?}"
-        );
-        if matches!(event, ServerEvent::Done { id: 2 }) {
-            break;
+        let event = match event {
+            ServerEvent::TurnEvent { event, .. } => *event,
+            event => event,
+        };
+        match event {
+            ServerEvent::Error { message, .. } => panic!("unexpected error: {message}"),
+            ServerEvent::SoftInterruptInjected {
+                display_role: Some(role),
+                ..
+            } if jcode_session_types::WakeKinds::from_display_role(&role).is_some() => {
+                wake_rows += 1
+            }
+            ServerEvent::Done { id: 0 } => break,
+            _ => {}
         }
     }
-    let expected = if disable_from_observer {
-        2
-    } else {
-        1 + usize::from(crate::todo::followup::INCOMPLETE_TODO_MAX_ATTEMPTS)
-    };
+    assert_eq!(wake_rows, 1);
+    let expected = 2;
     assert_eq!(provider.calls.load(Ordering::SeqCst), expected);
+    if disable_from_observer {
+        assert_eq!(reminders::deadline(&session_id), None);
+    }
     // An ordered protocol barrier detects queued duplicate terminals without
     // relying on a sleep or racing the daemon's final event publication.
     send(&mut writer, json!({"type":"get_history","id":3})).await;
