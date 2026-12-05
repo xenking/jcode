@@ -87,7 +87,7 @@ pub(super) fn parameters() -> Value {
             },
             "message": {
                 "type": "string",
-                "description": "Message (images: [#img_…]); defaults to the coordinator."
+                "description": "DM coordinator by default. Images: [#img_…]."
             },
             "tldr": {
                 "type": "string",
