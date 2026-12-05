@@ -232,6 +232,8 @@ impl Agent {
             let model_at_request_start = provider.model().to_string();
             let credential_at_request_start = provider.active_resolved_credential();
             let oauth_account_label_at_request_start = provider.serving_oauth_account_label();
+            let oauth_masked_email_at_request_start =
+                crate::provider_identity::provider_oauth_masked_email(provider.as_ref());
             let oauth_email_at_request_start =
                 crate::provider_identity::provider_oauth_email(provider.as_ref());
             let resume_session_id = self.provider_session_id.clone();
@@ -1644,6 +1646,8 @@ impl Agent {
             }
             // Refresh authoritative credential identity after every upstream
             // request, including auto credential resolution and OAuth failover.
+            let oauth_masked_email_after_stream =
+                crate::provider_identity::provider_oauth_masked_email(self.provider.as_ref());
             let oauth_email_after_stream =
                 crate::provider_identity::provider_oauth_email(self.provider.as_ref());
             let credential_after_stream = self.provider.active_resolved_credential();
@@ -1660,6 +1664,7 @@ impl Agent {
             if model_after_stream != model_at_request_start
                 || credential_after_stream != credential_at_request_start
                 || oauth_email_after_stream != oauth_email_at_request_start
+                || oauth_masked_email_after_stream != oauth_masked_email_at_request_start
                 || oauth_account_label_after_stream != oauth_account_label_at_request_start
             {
                 let _ = event_tx.send(ServerEvent::ModelChanged {
@@ -1670,6 +1675,7 @@ impl Agent {
                     error: None,
                     resolved_credential: credential_after_stream,
                     provider_oauth_email: oauth_email_after_stream,
+                    provider_oauth_masked_email: oauth_masked_email_after_stream,
                     provider_oauth_account_label: oauth_account_label_after_stream,
                     reasoning_effort: self.provider.reasoning_effort(),
                 });

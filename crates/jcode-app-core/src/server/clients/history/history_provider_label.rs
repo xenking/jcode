@@ -71,6 +71,7 @@ pub(super) struct SessionIdentity {
     pub oauth_account_label: Option<String>,
     pub account_label: Option<String>,
     pub oauth_email: Option<crate::protocol::ProviderOAuthEmail>,
+    pub oauth_masked_email: Option<String>,
 }
 
 /// The one answer for "which provider and account is this session on", for
@@ -101,6 +102,7 @@ pub(super) fn session_identity(
             credential: provider.active_resolved_credential(),
             account_label: serving_account_label(provider, oauth_account_label.as_deref()),
             oauth_email: provider_oauth_email(provider),
+            oauth_masked_email: crate::provider_identity::provider_oauth_masked_email(provider),
             oauth_account_label,
         }
     };
@@ -152,6 +154,7 @@ pub(super) fn session_identity(
         oauth_account_label: account.clone(),
         account_label: account,
         oauth_email: None,
+        oauth_masked_email: None,
     }
 }
 

@@ -702,6 +702,7 @@ impl EventTracker {
                 reasoning_effort,
                 auth_method,
                 account_label,
+                ..
             } if session_id == self.session_id => {
                 self.model_route = Some(ModelRouteSummary {
                     provider,

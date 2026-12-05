@@ -13,6 +13,25 @@ fn message_attachments_survive_roundtrip_and_future_variants() -> Result<()> {
 }
 
 #[test]
+fn masked_provider_email_is_additive_and_null_clears_identity() -> Result<()> {
+    for packet in [
+        r#"{"type":"history","id":1,"session_id":"s","messages":[]}"#,
+        r#"{"type":"model_changed","id":1,"model":"m"}"#,
+    ] {
+        let mut wire: serde_json::Value = serde_json::from_str(packet)?;
+        let old: ServerEvent = serde_json::from_value(wire.clone())?;
+        assert!(serde_json::to_value(old)?["provider_oauth_masked_email"].is_null());
+        wire["provider_oauth_masked_email"] = serde_json::json!("j***1@example.com");
+        let event: ServerEvent = serde_json::from_value(wire)?;
+        assert_eq!(
+            serde_json::to_value(event)?["provider_oauth_masked_email"],
+            "j***1@example.com"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn provider_oauth_account_label_defaults_and_roundtrips() -> Result<()> {
     for legacy in [
         r#"{"type":"history","id":1,"session_id":"test","messages":[]}"#,
@@ -75,6 +94,7 @@ fn test_model_changed_roundtrip_carries_context_window() -> Result<()> {
         error: None,
         resolved_credential: None,
         provider_oauth_email: None,
+        provider_oauth_masked_email: None,
         provider_oauth_account_label: None,
         reasoning_effort: None,
     };
@@ -104,6 +124,7 @@ fn test_model_changed_without_context_window_stays_absent() -> Result<()> {
         error: None,
         resolved_credential: None,
         provider_oauth_email: None,
+        provider_oauth_masked_email: None,
         provider_oauth_account_label: None,
         reasoning_effort: None,
     };
@@ -131,6 +152,7 @@ fn test_model_changed_oauth_identity_legacy_and_redaction() -> Result<()> {
     assert!(!format!("{event:?}").contains("effective@example.test"));
     let ServerEvent::ModelChanged {
         provider_oauth_email: Some(email),
+        provider_oauth_masked_email: None,
         ..
     } = parse_event_json(encode_event(&event).trim())?
     else {
@@ -760,6 +782,7 @@ fn test_history_provider_oauth_email_roundtrip_redacts_debug() -> Result<()> {
     assert!(wire.contains("\"provider_oauth_email\":\"selected@example.test\""));
     let ServerEvent::History {
         provider_oauth_email: Some(email),
+        provider_oauth_masked_email: None,
         ..
     } = parse_event_json(wire.trim())?
     else {
@@ -828,6 +851,7 @@ fn test_history_event_roundtrip_preserves_side_panel_snapshot() -> Result<()> {
         upstream_provider: None,
         resolved_credential: None,
         provider_oauth_email: None,
+        provider_oauth_masked_email: None,
         provider_oauth_account_label: None,
         provider_account_label: None,
         reasoning_effort: None,

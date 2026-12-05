@@ -220,6 +220,7 @@ fn serve_fake_connection(sock: UnixStream, state: Arc<FakeHarnessState>) {
                             reasoning_effort: Some("medium".to_string()),
                             auth_method: Some("oauth".to_string()),
                             account_label: Some("default".to_string()),
+                            account_masked_email: None,
                             routes: Vec::new(),
                             speed_mode: Default::default(),
                             speed_options: Vec::new(),

@@ -1493,6 +1493,10 @@ pub(super) async fn handle_resume_session(
                             guard.provider_handle().as_ref(),
                         ),
                         reasoning_effort: guard.provider_reasoning_effort(),
+                        provider_oauth_masked_email:
+                            crate::provider_identity::provider_oauth_masked_email(
+                                guard.provider_handle().as_ref(),
+                            ),
                         provider_oauth_account_label: guard
                             .provider_handle()
                             .serving_oauth_account_label(),
