@@ -707,17 +707,13 @@ pub(super) async fn spawn_swarm_agent(
                 crate::session_env::inherit_session_env(req_session_id, session_id);
                 inherit_visible_spawn_preferences(req_session_id, session_id)?;
                 if let Some(lane_id) = lane_id.as_deref() {
-                    let brief = super::swarm_todo_link::seed_spawn_lane(
+                    let message = super::swarm_todo_link::seed_spawn_lane_message(
                         req_session_id,
                         session_id,
                         lane_id,
                         independent_plan,
                         initial_message.as_deref(),
                     )?;
-                    let message = super::swarm_todo_link::spawn_lane_message(
-                        initial_message.as_deref(),
-                        &brief,
-                    );
                     persist_headed_startup_message(session_id, &message);
                 }
                 // Tag the headed window as a swarm-agent spawn so spawn hooks
@@ -782,17 +778,13 @@ pub(super) async fn spawn_swarm_agent(
     }?;
 
     if is_headless_fallback && let Some(lane_id) = lane_id.as_deref() {
-        let brief = super::swarm_todo_link::seed_spawn_lane(
+        startup_message = Some(super::swarm_todo_link::seed_spawn_lane_message(
             req_session_id,
             &new_session_id,
             lane_id,
             independent_plan,
             initial_message.as_deref(),
-        )?;
-        startup_message = Some(super::swarm_todo_link::spawn_lane_message(
-            initial_message.as_deref(),
-            &brief,
-        ));
+        )?);
     }
     {
         let mut plans = swarm_plans.write().await;

@@ -24,12 +24,11 @@ pub(super) fn render(
         .map(|row| (row.id.as_str(), row))
         .collect();
     let public = names::public_todos(after.rows)?;
-    let public_rows = public.as_array().context("todo snapshot is not an array")?;
     let mut changed = Vec::new();
-    for (row, public) in after.rows.iter().zip(public_rows) {
+    for (row, public) in after.rows.iter().zip(&public) {
         if old_map.get(row.id.as_str()).copied() != Some(row) {
             let mut public = public.clone();
-            for field in super::COMPACT_ECHO_DROPPED_TODO_FIELDS {
+            for field in super::output::COMPACT_ECHO_DROPPED_TODO_FIELDS {
                 if let Some(object) = public.as_object_mut() {
                     object.remove(*field);
                 }
@@ -72,7 +71,7 @@ pub(super) fn render(
         section.next().context("todo output is missing plan")??;
         tail = &plan[section.byte_offset()..];
     }
-    let tail = tail.replace(&format!("\n\n{}", crate::tool::TODO_COMPACT_GUIDANCE), "");
+    let tail = tail.replace(&format!("\n\n{}", super::output::TODO_COMPACT_GUIDANCE), "");
     let receipt =
         |body: &Value| format!("Todo delta:\n{body}\nUse read_result to open the snapshot.{tail}");
     // A handle is fixed-width. Skip the artifact write for small

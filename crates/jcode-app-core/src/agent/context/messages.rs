@@ -86,7 +86,16 @@ impl Agent {
         id
     }
 
-    pub(super) fn dedup_tool_status_guidance(&self, name: &str, result: &mut ToolOutput) {
+    pub(super) fn shape_tool_output_for_history(
+        &self,
+        name: &str,
+        mut result: ToolOutput,
+    ) -> ToolOutput {
+        self.dedup_tool_status_guidance(name, &mut result);
+        super::tools::cap_tool_output_for_history(name, result)
+    }
+
+    fn dedup_tool_status_guidance(&self, name: &str, result: &mut ToolOutput) {
         let metadata = result.metadata.as_ref();
         if metadata.is_some_and(|m| m["background"] == true)
             || (name == "swarm"
@@ -95,7 +104,7 @@ impl Agent {
         {
             self.dedup_status_paragraph(&mut result.output, crate::tool::BACKGROUND_WAIT_GUIDANCE);
         } else if name == "todo" && metadata.is_some_and(|m| m["todos"].is_array()) {
-            self.dedup_status_paragraph(&mut result.output, crate::tool::TODO_COMPACT_GUIDANCE);
+            self.dedup_status_paragraph(&mut result.output, crate::tool::todo::output::TODO_COMPACT_GUIDANCE);
         }
     }
 

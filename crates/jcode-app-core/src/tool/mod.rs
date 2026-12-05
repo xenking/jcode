@@ -1,6 +1,4 @@
 pub(crate) const BACKGROUND_WAIT_GUIDANCE: &str = "While this task runs, try to make progress on other useful work that does not depend on its result. If nothing independent remains, wait for completion rather than repeatedly polling. Do not duplicate the running task or change inputs it is still using.";
-pub(crate) const TODO_COMPACT_GUIDANCE: &str =
-    "(Descriptions and history omitted; call todo with no changes to read them.)";
 
 #[path = "devtools/advisor.rs"]
 mod advisor;
@@ -134,7 +132,7 @@ mod side_panel;
 #[path = "assist/skill.rs"]
 mod skill;
 #[path = "todo/todo.rs"]
-mod todo;
+pub(crate) mod todo;
 #[path = "ui/user_response.rs"]
 mod user_response;
 #[path = "web/webfetch.rs"]

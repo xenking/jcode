@@ -343,7 +343,24 @@ fn lane_brief(
 
 /// Persist a worker's linked lane before it can begin inference. Unlike the
 /// best-effort assignment hook, spawn must surface persistence failures.
-pub(crate) fn seed_spawn_lane(
+pub(crate) fn seed_spawn_lane_message(
+    coordinator_session: &str,
+    worker_session: &str,
+    lane_id: &str,
+    independent_plan: bool,
+    initial_message: Option<&str>,
+) -> anyhow::Result<String> {
+    let brief = seed_spawn_lane(
+        coordinator_session,
+        worker_session,
+        lane_id,
+        independent_plan,
+        initial_message,
+    )?;
+    Ok(spawn_lane_message(initial_message, &brief))
+}
+
+fn seed_spawn_lane(
     coordinator_session: &str,
     worker_session: &str,
     task_id: &str,

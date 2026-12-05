@@ -468,9 +468,8 @@ impl Agent {
                 }
 
                 match result {
-                    Ok(mut output) => {
-                        self.dedup_tool_status_guidance(&tc.name, &mut output);
-                        let output = cap_tool_output_for_history(&tc.name, output);
+                    Ok(output) => {
+                        let output = self.shape_tool_output_for_history(&tc.name, output);
                         let codemode =
                             crate::tool::codemode_ledger::output_summary(&tc.name, &output);
                         let ask = crate::tool::ask_output_record(&tc.name, &output);
