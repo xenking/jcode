@@ -225,7 +225,7 @@ impl AskPickerState {
         }
         let q = self.question();
         let multi = q.multi_select;
-        let mut lines = vec![q.question.clone()];
+        let mut lines: Vec<_> = q.question.lines().map(str::to_owned).collect();
         for (i, option) in q.options.iter().enumerate() {
             let pointer = if i == self.cursor { '›' } else { ' ' };
             let mark = match (multi, self.chosen[self.current].contains(&i)) {
@@ -559,6 +559,25 @@ mod tests {
             AskKeyOutcome::Done(r) => r,
             AskKeyOutcome::Pending => panic!("expected done"),
         }
+    }
+
+    #[test]
+    fn multiline_question_keeps_each_line_before_the_options() {
+        let question = AskQuestion {
+            question: "Extend the budget?\nReason: One check failed\nRemaining: Rerun it".into(),
+            ..q(false, false)
+        };
+        let picker = AskPickerState::new("r".into(), vec![question]);
+        assert_eq!(
+            picker.view().lines,
+            [
+                "Extend the budget?",
+                "Reason: One check failed",
+                "Remaining: Rerun it",
+                "› 1. A - first",
+                "  2. B"
+            ]
+        );
     }
 
     #[test]
