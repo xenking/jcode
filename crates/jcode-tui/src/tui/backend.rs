@@ -183,6 +183,7 @@ pub struct RemoteConnection {
     #[cfg(test)]
     protocol_bytes_scanned: usize,
     has_loaded_history: bool,
+    forwarded_image_history_request: Option<u64>,
     /// The connected server accepts `Request::ClientFocus`. Learned from its
     /// Pong, so an older server is never sent a request it would reject.
     server_accepts_focus: bool,
@@ -252,6 +253,9 @@ pub(crate) trait RemoteEventState {
         false
     }
     fn request_forwarded_image_history(&mut self) {}
+    fn finish_forwarded_image_history(&mut self, _id: u64) -> bool {
+        false
+    }
     fn request_context_meter(&mut self, _session_id: &str) -> Option<u64> {
         None
     }
@@ -377,6 +381,7 @@ impl RemoteConnection {
             #[cfg(test)]
             protocol_bytes_scanned: 0,
             has_loaded_history: false,
+            forwarded_image_history_request: None,
             server_accepts_focus: false,
             server_accepts_queued_prompts: false,
             server_accepts_queue_editing: false,
@@ -1549,6 +1554,7 @@ impl RemoteConnection {
             #[cfg(test)]
             protocol_bytes_scanned: 0,
             has_loaded_history: false,
+            forwarded_image_history_request: None,
             server_accepts_focus: false,
             server_accepts_queued_prompts: false,
             server_accepts_queue_editing: false,
@@ -1587,6 +1593,7 @@ impl RemoteConnection {
             self.stop_screen_context();
             self.jarvis_tools_configured = false;
             self.local_tools_request = None;
+            self.forwarded_image_history_request = None;
         }
         self.session_id = Some(id);
     }

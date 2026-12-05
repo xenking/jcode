@@ -289,7 +289,7 @@ fn restored_dm_with_an_image_stays_an_anchorable_user_prompt() {
                     crate::tui::DisplayMessage::user(marked.to_owned())];
     crate::tui::app::remote_notifications::normalize_swarm_delivery_messages(&mut rows);
     assert_eq!(rows[0].role, "swarm");
-    assert_eq!(rows[1].effective_role(), "user");
+    assert_eq!(rows[1].role, "user");
     assert_eq!(rows[1].content, marked);
 }
 
