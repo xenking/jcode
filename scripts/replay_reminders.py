@@ -8,6 +8,7 @@ from datetime import datetime
 from difflib import SequenceMatcher
 import json
 from pathlib import Path
+import re
 import sqlite3
 import tempfile
 
@@ -20,6 +21,65 @@ def compact(value):
 
 def stamp(value):
     return datetime.fromisoformat(value).timestamp() if value else 0
+
+
+REPORTS = "\nRecent outputs:\n"
+STATUS = re.compile(r"(?m)^  [✓✗] (.+) \(([^()\n]+)\)$")
+REPORT = re.compile(r"(?m)^--- (.+) \(([^()\n]+)\) ---\n")
+GUIDANCE = {
+    "A swarm await you started just resolved. Review the result and continue if useful.",
+    "A swarm await you started is still pending. Check on the members, reassign or stop stuck work, and keep waiting only if it is still useful.",
+    "A worker has reported back. Integrate its result and check the remaining todo plan. Reassign available workers to actionable work, or explicitly stop them if no work remains. Do not end coordination with an unfinished actionable plan just because this worker finished its chunk. Respect user cancellation and genuine external blockers.",
+}
+
+
+def repeated_guidance(messages):
+    seen = set()
+    for i, row in enumerate(messages):
+        if (text := reminder_text(row)) and text.startswith(PREFIX) and text.endswith("\n" + END):
+            body = text.removeprefix(PREFIX).removesuffix("\n" + END)
+            if body in GUIDANCE:
+                if body in seen:
+                    yield i
+                seen.add(body)
+
+
+def compact_await(text, previous):
+    if not text.startswith(("🐝 **Swarm await finished**", "🐝 **Swarm await still pending**")):
+        return text
+    head, sep, tail = text.partition(REPORTS)
+    statuses = dict(STATUS.findall(head))
+    entries = list(REPORT.finditer(tail))
+    if not statuses or (sep and (not entries or tail[:entries[0].start()].strip())):
+        return text
+    reports = {}
+    for index, entry in enumerate(entries):
+        label, status = entry.groups()
+        if label in reports or statuses.get(label) != status:
+            return text
+        end = entries[index + 1].start() if index + 1 < len(entries) else len(tail)
+        reports[label] = (status, tail[entry.end():end].strip(), tail[entry.start():end])
+    keep = []
+    for label, status in statuses.items():
+        prior_status, prior_report = previous.get(label, (None, None))
+        if label in reports:
+            _, report, frame = reports[label]
+            if (status, report) != (prior_status, prior_report):
+                keep.append(frame)
+            previous[label] = (status, report)
+        elif status != prior_status:
+            previous[label] = (status, None)
+    return head + (REPORTS + "\n" + "".join(keep) if keep else "") if len(keep) < len(entries) else text
+
+
+def projected_await_rows(messages):
+    previous = {}
+    for row in messages:
+        if (text := reminder_text(row)) is not None and reminder_kind(text) == "swarm await":
+            new = compact_await(text, previous)
+            if new != text:
+                row = {**row, "content": [{**row["content"][0], "text": new}]}
+        yield row
 
 
 def message_pieces(blocks):
@@ -94,15 +154,31 @@ def replay(binary, session, messages, args):
         pieces[("checkpoint", 0)] = [("text-block", checkpoint)]
     pieces.update({("row", i): row for i, row in projected.items()})
     pieces.update({("delta", i): [("text-block", text)] for i, text in deltas.items()})
+    shaped_await = {}
+    redundant_guidance = set(repeated_guidance(messages))
+    for i, (before, after) in enumerate(zip(messages, projected_await_rows(messages), strict=True)):
+        if before is not after:
+            key = ("await", i)
+            pieces[key] = list(message_pieces(after["content"]))
+            shaped_await[i] = key
+    cutoff = (session.get("compaction") or {}).get("compacted_count", 0)
+    pinned_before_cutoff = next((text for row in reversed(session["messages"][:cutoff])
+                                 if (text := reminder_text(row)) is not None
+                                 and reminder_kind(text) == "active skill"), None)
+    if pinned_before_cutoff:
+        pieces[("skill", -1)] = [("text-block", pinned_before_cutoff)]
     charges = dict(zip(pieces, estimate(binary, session.get("model"), pieces.values()), strict=True))
-    modes = ("old", "replace", "delta", "uncached tail")
+    modes = ("old", "replace", "delta", "uncached tail", "all projected")
     totals = {mode: Counter() for mode in modes}
     previous = {}
     snapshots = {}
     previous_time = None
     latest = ("checkpoint", 0) if checkpoint else None
-    skill = None
+    skill = ("skill", -1) if pinned_before_cutoff else None
+    skill_text = pinned_before_cutoff
+    skill_rows = set()
     invariant_checks = 0
+    skill_checks = 0
     for index in range(len(messages) + 1):
         row = messages[index] if index < len(messages) else None
         if row is None or row.get("role") == "assistant":
@@ -120,11 +196,21 @@ def replay(binary, session, messages, args):
             assert latest is None or latest in replace
             if row is not None and latest is not None:
                 invariant_checks += 1
+            projected_stable = [shaped_await.get(key[1], key) for key in stable
+                                if (key[1] not in skill_rows or key == skill)
+                                and key[1] not in redundant_guidance]
+            if skill and skill[0] == "skill":
+                projected_stable.insert(0, skill)
+            if skill:
+                assert sum(key == skill for key in projected_stable) == 1
+                if row is not None:
+                    skill_checks += 1
             mode_rows = {
                 "old": (base_rows + through, []),
                 "replace": (replace, []),
                 "delta": (base_rows + [("delta", i) if i in deltas else ("row", i) for _, i in through], []),
                 "uncached tail": ([("base", 0)] + stable, [latest] if latest else []),
+                "all projected": ([("base", 0)] + projected_stable, [latest] if latest else []),
             }
             for mode, (cacheable, dynamic) in mode_rows.items():
                 if row is None:
@@ -142,11 +228,14 @@ def replay(binary, session, messages, args):
         if index in plans:
             latest = ("row", index)
         if row and (text := reminder_text(row)) is not None and reminder_kind(text) == "active skill":
-            skill = index
+            skill_rows.add(index)
+            if text != skill_text:
+                skill = ("row", index)
+                skill_text = text
 
     print(f"Provider response boundaries: {len([row for row in messages if row.get('role') == 'assistant'])}. "
-          f"Single-current-plan assertions: {invariant_checks}. Active-skill rows in saved suffix: "
-          f"{sum(1 for m in messages if (t := reminder_text(m)) is not None and reminder_kind(t) == 'active skill')}.")
+          f"Single-current-plan assertions: {invariant_checks}. Single-current-skill assertions: {skill_checks}. "
+          f"Active-skill rows in saved suffix: {len(skill_rows)}.")
     print("\n| Plan layout | Latest input | Cumulative input | Cache read | Cache write | Uncached tail | Weighted cost |")
     print("|---|---:|---:|---:|---:|---:|---:|")
     for mode, charges_by_kind in totals.items():
@@ -156,9 +245,15 @@ def replay(binary, session, messages, args):
               f"{write:,} | {uncached:,} | {cost:,.0f} |")
     keep = {key[1] for key in (latest,) if key and key[0] == "row"}
     after = [row for i, row in enumerate(messages) if (i not in plans or i in keep)
-             and ((text := reminder_text(row)) is None or reminder_kind(text) != "active skill" or i == skill)]
+             and (i not in skill_rows or ("row", i) == skill)]
+    if skill == ("skill", -1):
+        after.insert(0, {"role": "user", "display_role": "system",
+                         "content": [{"type": "text", "text": pinned_before_cutoff}]})
     print("\n### With one current plan and skill\n")
     print_table(audit(binary, session, after))
+    print("\n### Also suppress unchanged await reports and repeated static guidance\n")
+    repeats = set(repeated_guidance(after))
+    print_table(audit(binary, session, (row for i, row in enumerate(projected_await_rows(after)) if i not in repeats)))
 
 
 def recorded_usage(path, session, messages):

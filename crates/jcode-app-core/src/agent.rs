@@ -4,6 +4,8 @@
 mod advisor_review;
 #[path = "agent/recovery/ask_recovery.rs"]
 mod ask_recovery;
+#[path = "agent/context/await_notices.rs"]
+mod await_notices;
 #[path = "agent/context/cache_breaker.rs"]
 mod cache_breaker;
 #[cfg(test)]
@@ -1399,7 +1401,7 @@ impl Agent {
                     }
                 }
                 Self::log_provider_message_count("compaction", &messages);
-                Self::shape_pinned_modes(&self.session, &mut messages);
+                Self::shape_context_reminders(&self.session, &mut messages);
                 let mut messages = Self::bounded_outbound_images(messages);
                 if let Some(budget) = switched_route_budget {
                     Self::fit_cold_route_request(
@@ -1416,7 +1418,7 @@ impl Agent {
 
         let all_messages = self.session.provider_messages();
         let mut messages = Self::bounded_outbound_images(all_messages.to_vec());
-        Self::shape_pinned_modes(&self.session, &mut messages);
+        Self::shape_context_reminders(&self.session, &mut messages);
         Self::log_provider_message_count("session", &messages);
         Ok((messages, None))
     }

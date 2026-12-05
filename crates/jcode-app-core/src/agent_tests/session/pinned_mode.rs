@@ -305,3 +305,45 @@ async fn saved_duplicate_modes_do_not_reach_provider_input() {
     assert!(serialized.contains("unrelated owner message"));
     assert!(serialized.contains("next owner message"));
 }
+
+#[tokio::test]
+async fn await_notices_keep_new_outputs_and_status_transitions_in_provider_input() {
+    use jcode_session_types::{WakeKind, WakeKinds};
+
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let (_project, mut agent) = mode_agent();
+    let role = StoredDisplayRole::AutomaticWake(WakeKinds::from(WakeKind::AwaitResolved));
+    let guidance = format!(
+        "<system-reminder>\n{}\n</system-reminder>",
+        crate::comm_format::AWAIT_RESOLVED_GUIDANCE,
+    );
+    for (status, report) in [
+        ("ready", "Alpha first report"),
+        ("ready", "Alpha first report"),
+        ("ready", "Alpha changed report"),
+        ("completed", "Alpha changed report"),
+    ] {
+        agent.add_message_with_display_role(
+            Role::User,
+            Message::user(&guidance).content,
+            Some(StoredDisplayRole::System),
+        );
+        agent.add_message_with_display_role(
+            Role::User,
+            Message::user(&format!(
+                "🐝 **Swarm await finished**\n\nAwait satisfied. alpha\n\nMember statuses:\n  ✓ alpha ({status})\n\nRecent outputs:\n\n--- alpha ({status}) ---\n{report}\n"
+            )).content,
+            Some(role),
+        );
+    }
+    let (messages, _) = agent.messages_for_provider(None).await.unwrap();
+    let wire = serde_json::to_string(&messages).unwrap();
+    assert_eq!(wire.matches("Alpha first report").count(), 1);
+    assert_eq!(wire.matches("Alpha changed report").count(), 2);
+    assert_eq!(wire.matches("Member statuses:").count(), 4);
+    assert_eq!(
+        wire.matches(crate::comm_format::AWAIT_RESOLVED_GUIDANCE)
+            .count(),
+        1
+    );
+}

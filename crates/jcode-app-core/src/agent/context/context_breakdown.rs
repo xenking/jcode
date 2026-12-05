@@ -539,8 +539,12 @@ impl Counts {
         // turn. Skill and MCP announcements keep their own categories; the rest
         // is reported as conversation reminders.
         let mut injected = HashSet::new();
+        let mut await_times = HashSet::new();
         let mut special = HashMap::new();
         for message in session.iter_messages() {
+            if super::await_notices::await_notice(message).is_some() {
+                await_times.insert(message.timestamp);
+            }
             if message.display_role != Some(StoredDisplayRole::System) {
                 continue;
             }
@@ -585,7 +589,9 @@ impl Counts {
             // text are on the session record.
             let reminder = match (&message.role, message.content.as_ref()) {
                 (Role::User, [ContentBlock::Text { text, .. }])
-                    if injected.contains(&(message.timestamp, text.as_str())) =>
+                    if injected.contains(&(message.timestamp, text.as_str()))
+                        || (await_times.contains(&message.timestamp)
+                            && super::await_notices::is_await_notice(text)) =>
                 {
                     Some(text.as_str())
                 }
@@ -883,7 +889,7 @@ impl Agent {
                 snapcompact_message_index: None,
             }
         };
-        Self::shape_pinned_modes(session, &mut projection.messages);
+        Self::shape_context_reminders(session, &mut projection.messages);
         projection.messages = Self::bounded_outbound_images(projection.messages);
         projection
     }
