@@ -46,10 +46,7 @@ impl Tool for UserResponseTool {
     }
 
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
-        super::interactive::require_desktop(
-            &ctx.session_id,
-            super::interactive::DesktopTool::UserResponse,
-        )?;
+        super::interactive::require_user_response(&ctx.session_id)?;
         let input: Input = serde_json::from_value(input)?;
         let mut output = ToolOutput::new(input.content);
         output.title = input.title;

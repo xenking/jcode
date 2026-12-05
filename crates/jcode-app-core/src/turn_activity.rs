@@ -186,9 +186,7 @@ impl SessionState {
         self.participants.values().all(|p| match p {
             Participant::Admission => !std::mem::replace(&mut admission, true),
             Participant::Execution => !std::mem::replace(&mut execution, true),
-            Participant::Tool {
-                name, call: owned, ..
-            } => jcode_session_types::is_ask_tool(name) && owned == call,
+            Participant::Tool { call: owned, .. } => owned == call,
             Participant::AskWait { .. } => true,
             Participant::RolloutWait { .. } | Participant::Boundary { .. } => false,
         })
