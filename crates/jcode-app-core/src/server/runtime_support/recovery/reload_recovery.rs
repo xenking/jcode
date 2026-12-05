@@ -6,12 +6,12 @@
 use crate::tool::selfdev::ReloadRecoveryDirective;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex as StdMutex};
+use std::sync::{LazyLock, Mutex as StdMutex};
 use std::time::{Duration, SystemTime};
-use tokio::sync::{Notify, RwLock};
+use tokio::sync::Notify;
 
 static STORE_LOCK: LazyLock<StdMutex<()>> = LazyLock::new(|| StdMutex::new(()));
 static CHANGED_PATHS: LazyLock<StdMutex<HashSet<PathBuf>>> =
@@ -337,24 +337,6 @@ pub(super) fn ask_owner_available(session_id: &str) {
     }
 }
 
-/// A client attached to `session_id`: reconsider its own interrupted ask and
-/// those of every session it spawned, whose cards it can now show.
-pub(super) async fn ask_owners_available(
-    members: &Arc<RwLock<HashMap<String, super::SwarmMember>>>,
-    session_id: &str,
-) {
-    ask_owner_available(session_id);
-    let members = members.read().await;
-    for id in members.keys().filter(|id| id.as_str() != session_id) {
-        if super::swarm_ancestry::swarm_ancestors(&members, id)
-            .iter()
-            .any(|ancestor| ancestor == session_id)
-        {
-            ask_owner_available(id);
-        }
-    }
-}
-
 pub(super) fn take_changed_paths() -> HashSet<PathBuf> {
     std::mem::take(
         &mut *CHANGED_PATHS
@@ -365,7 +347,7 @@ pub(super) fn take_changed_paths() -> HashSet<PathBuf> {
 
 #[path = "recovery_intent.rs"]
 mod intent;
-pub(super) use intent::{persist_boundary_intent, persist_intent, persist_wake_intent};
+pub(super) use intent::{persist_boundary_intent, persist_intent};
 
 pub(super) fn peek_for_session(session_id: &str) -> Result<Option<ReloadRecoveryRecord>> {
     let path = path_for_session(session_id)?;
@@ -854,6 +836,7 @@ pub(super) fn mark_delivered_if_matching_continuation(
 mod tests {
     use super::*;
     use crate::server::recovery_owner::RecoveryOwner;
+    use std::sync::Arc;
 
     struct IsolatedHome {
         previous: Option<std::ffi::OsString>,

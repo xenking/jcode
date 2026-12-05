@@ -1074,6 +1074,14 @@ impl Server {
                 BusEvent::SubagentStatus(event) => {
                     dispatch_swarm_runtime_status(&event, &swarm_members, &swarms_by_id).await;
                 }
+                BusEvent::SessionProviderChanged { session_id } => {
+                    super::swarm_status::broadcast_provider_change(
+                        &session_id,
+                        &swarm_members,
+                        &swarms_by_id,
+                    )
+                    .await;
+                }
                 BusEvent::BatchProgress(progress) => {
                     dispatch_swarm_batch_progress(&progress, &swarm_members, &swarms_by_id).await;
                 }

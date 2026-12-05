@@ -1171,7 +1171,7 @@ fn write_pending_user_session(
 }
 
 #[test]
-fn history_reload_recovery_infers_pending_active_user_turn_during_reload() -> Result<()> {
+fn history_reload_recovery_does_not_infer_active_user_turn_during_reload() -> Result<()> {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::TempDir::new()?;
     let runtime = tempfile::TempDir::new()?;
@@ -1185,20 +1185,7 @@ fn history_reload_recovery_infers_pending_active_user_turn_during_reload() -> Re
         Some(session_id.to_string()),
     );
 
-    let snapshot = super::history_reload_recovery_snapshot(session_id, None);
-    assert!(
-        snapshot.is_some(),
-        "pending user turn during reload should get recovery directive"
-    );
-    let Some(snapshot) = snapshot else {
-        return Ok(());
-    };
-
-    assert!(
-        snapshot
-            .continuation_message
-            .contains("interrupted by a server reload")
-    );
+    assert!(super::history_reload_recovery_snapshot(session_id).is_none());
     Ok(())
 }
 
@@ -1217,12 +1204,10 @@ fn history_reload_recovery_never_promises_a_stopped_turn() -> Result<()> {
         Some(id.into()),
     );
     drop(crate::turn_activity::global().stop(id)?);
-    for interrupted in [None, Some(true)] {
-        assert!(super::history_reload_recovery_snapshot(id, interrupted).is_none());
-    }
+    assert!(super::history_reload_recovery_snapshot(id).is_none());
     assert!(crate::turn_activity::session_is_stopped(id));
     crate::turn_activity::global().resume(id)?;
-    assert!(super::history_reload_recovery_snapshot(id, None).is_some());
+    assert!(super::history_reload_recovery_snapshot(id).is_none());
     Ok(())
 }
 
@@ -1235,12 +1220,12 @@ fn history_reload_recovery_does_not_infer_pending_user_turn_without_reload_marke
     let session_id = "session_history_no_reload_fallback";
     write_pending_user_session(session_id, crate::session::SessionStatus::Active)?;
 
-    assert!(super::history_reload_recovery_snapshot(session_id, None).is_none());
+    assert!(super::history_reload_recovery_snapshot(session_id).is_none());
     Ok(())
 }
 
 #[test]
-fn history_reload_recovery_infers_pending_assistant_tool_during_reload() -> Result<()> {
+fn history_reload_recovery_does_not_infer_pending_tool_during_reload() -> Result<()> {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::TempDir::new()?;
     let runtime = tempfile::TempDir::new()?;
@@ -1258,14 +1243,14 @@ fn history_reload_recovery_infers_pending_assistant_tool_during_reload() -> Resu
         }],
     );
     session.save()?;
-    assert!(super::history_reload_recovery_snapshot(session_id, None).is_none());
+    assert!(super::history_reload_recovery_snapshot(session_id).is_none());
     crate::server::write_reload_state(
         "reload-pending-bg",
         "test-hash",
         crate::server::ReloadPhase::SocketReady,
         None,
     );
-    assert!(super::history_reload_recovery_snapshot(session_id, None).is_some());
+    assert!(super::history_reload_recovery_snapshot(session_id).is_none());
     Ok(())
 }
 
@@ -1287,7 +1272,7 @@ fn history_reload_recovery_does_not_mark_delivered_until_continuation_is_accepte
         "test store intent",
     )?;
 
-    let Some(snapshot) = super::history_reload_recovery_snapshot(session_id, None) else {
+    let Some(snapshot) = super::history_reload_recovery_snapshot(session_id) else {
         anyhow::bail!("server-owned recovery intent should be used");
     };
     assert_eq!(snapshot.continuation_message, "stored continuation");
@@ -1296,7 +1281,7 @@ fn history_reload_recovery_does_not_mark_delivered_until_continuation_is_accepte
         "building a History payload must not consume the intent; the client may disconnect before queuing it"
     );
 
-    let Some(snapshot_again) = super::history_reload_recovery_snapshot(session_id, None) else {
+    let Some(snapshot_again) = super::history_reload_recovery_snapshot(session_id) else {
         anyhow::bail!("pending server-owned recovery intent should be re-emitted until accepted");
     };
     assert_eq!(snapshot_again.continuation_message, "stored continuation");
@@ -1336,11 +1321,11 @@ fn history_reload_recovery_does_not_mark_delivered_until_continuation_is_accepte
     }
     .save()?;
     assert!(
-        super::history_reload_recovery_snapshot(session_id, Some(true)).is_none(),
+        super::history_reload_recovery_snapshot(session_id).is_none(),
         "delivered intent must override leftover context and interruption evidence"
     );
     assert!(
-        super::history_reload_recovery_snapshot(session_id, None).is_none(),
+        super::history_reload_recovery_snapshot(session_id).is_none(),
         "delivered server-owned recovery intent should no longer be emitted"
     );
     super::super::reload_recovery::persist_intent(
@@ -1354,7 +1339,7 @@ fn history_reload_recovery_does_not_mark_delivered_until_continuation_is_accepte
         "next reload",
     )?;
     assert_eq!(
-        super::history_reload_recovery_snapshot(session_id, None)
+        super::history_reload_recovery_snapshot(session_id)
             .unwrap()
             .continuation_message,
         "new reload continuation"

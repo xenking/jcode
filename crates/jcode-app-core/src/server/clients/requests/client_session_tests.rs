@@ -2,8 +2,7 @@ use super::{
     apply_or_defer_subscribe_working_dir, claim_live_target_agent, effective_subscribe_working_dir,
     handle_clear_session, handle_reload, handle_resume_session, handle_subscribe,
     mark_remote_reload_started, prewarm_idle_agent, remove_detached_source_if_unclaimed,
-    rename_shutdown_signal, rename_swarm_member_session, restored_session_was_interrupted,
-    session_was_interrupted_by_reload, subscribe_should_mark_ready,
+    rename_shutdown_signal, rename_swarm_member_session, session_was_interrupted_by_reload,
     subscribe_working_dir_replacement,
 };
 use crate::agent::Agent;
@@ -121,24 +120,6 @@ fn test_swarm_member(session_id: &str, status: &str) -> SwarmMember {
         todo_items: Vec::new(),
         runtime: crate::protocol::SwarmMemberRuntime::default(),
     }
-}
-
-#[tokio::test]
-async fn subscribe_does_not_mark_running_startup_worker_ready() {
-    let swarm_members = Arc::new(RwLock::new(HashMap::from([(
-        "worker".to_string(),
-        test_swarm_member("worker", "running"),
-    )])));
-    assert!(!subscribe_should_mark_ready("worker", &swarm_members).await);
-}
-
-#[tokio::test]
-async fn subscribe_marks_non_running_member_ready() {
-    let swarm_members = Arc::new(RwLock::new(HashMap::from([(
-        "worker".to_string(),
-        test_swarm_member("worker", "spawned"),
-    )])));
-    assert!(subscribe_should_mark_ready("worker", &swarm_members).await);
 }
 
 #[tokio::test]

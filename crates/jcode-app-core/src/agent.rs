@@ -482,6 +482,7 @@ pub struct Agent {
     /// it never begins or ends one (that was a phantom zero-turn session plus
     /// sync file I/O on every reconnect's accept path).
     telemetry_session_deferred: bool,
+    attached_for_view: bool,
     /// Whether reasoning effort was explicitly chosen by the user or restored from a saved session.
     reasoning_effort_user_override: bool,
     /// What the chat log last said about provider, model, effort and mode.
@@ -616,6 +617,7 @@ impl Agent {
             restored_from_idle_unload: false,
             transcript_telemetry_sent: false,
             telemetry_session_deferred: false,
+            attached_for_view: false,
             reasoning_effort_user_override: false,
             setting_log: setting_log::SettingLog::default(),
             setting_cause: None,
@@ -776,6 +778,7 @@ impl Agent {
     }
 
     fn reset_runtime_state_for_session_change(&mut self) {
+        self.attached_for_view = false;
         self.refresh_tool_call_snapshot();
         self.restore_pinned_skill();
         self.last_upstream_provider = None;
@@ -1516,6 +1519,16 @@ impl Agent {
         self.repair_missing_tool_outputs_with(TOOL_OUTPUT_MISSING_TEXT, true)
     }
 
+    pub(crate) fn seal_ended_turn_tools(&mut self) {
+        if !self.is_graceful_shutdown() {
+            self.reset_tool_output_tracking();
+            self.repair_missing_tool_outputs_with(
+                "[Tool did not finish before the turn ended]",
+                false,
+            );
+        }
+    }
+
     /// Called only after the stopped turn future has been dropped. Its
     /// foreground tool has been aborted and cannot publish a result anymore.
     pub(crate) fn repair_force_stopped_tools(
@@ -1666,6 +1679,10 @@ impl Agent {
         self.session.id()
     }
 
+    pub(crate) fn is_attached_for_view(&self) -> bool {
+        self.attached_for_view
+    }
+
     /// Desktop self-development is selected by the session checkout, including
     /// restored sessions. It must not set the CLI canary/reload flags.
     pub fn is_desktop_selfdev(&self) -> bool {
@@ -1687,6 +1704,12 @@ impl Agent {
     /// Mark this agent session as closed and persist it.
     pub fn mark_closed(&mut self) {
         self.mark_closed_with_reason(crate::telemetry::SessionEndReason::NormalExit);
+    }
+
+    pub(crate) fn mark_coordinator_stopped(&mut self) {
+        self.seal_ended_turn_tools();
+        self.attached_for_view = false;
+        self.mark_closed();
     }
 
     /// Close the current session because this Agent is about to adopt another
@@ -1714,6 +1737,9 @@ impl Agent {
     }
 
     fn mark_closed_with_reason(&mut self, end_reason: crate::telemetry::SessionEndReason) {
+        if self.attached_for_view {
+            return;
+        }
         self.finish_concurrency_tracking();
         self.persist_soft_interrupt_snapshot();
         self.session.mark_closed();
@@ -1750,6 +1776,9 @@ impl Agent {
     }
 
     pub fn mark_crashed(&mut self, message: Option<String>) {
+        if self.attached_for_view {
+            return;
+        }
         self.finish_concurrency_tracking();
         self.persist_soft_interrupt_snapshot();
         self.session.mark_crashed(message);

@@ -313,7 +313,6 @@ impl SessionReservation<'_> {
     pub(super) async fn restore_new(
         &self,
         mut owner: Agent,
-        working_dir: Option<&str>,
         selfdev: bool,
     ) -> Result<(
         AgentHandle,
@@ -323,12 +322,8 @@ impl SessionReservation<'_> {
     )> {
         self.ensure_vacant()?;
         let lease = owner.claim_runtime_mutation()?;
-        let previous = super::run_blocking_io(|| {
-            owner.restore_session_deferring_save(&self.session_id, working_dir)
-        })?;
-        if selfdev {
-            owner.set_canary("self-dev");
-        }
+        let previous =
+            super::run_blocking_io(|| owner.restore_session_for_view(&self.session_id, selfdev))?;
         let is_canary = owner.is_canary();
         Ok((Arc::new(Mutex::new(owner)), previous, is_canary, lease))
     }

@@ -7,40 +7,7 @@ pub(in crate::server) fn persist_intent(
     directive: ReloadRecoveryDirective,
     reason: impl Into<String>,
 ) -> Result<()> {
-    persist_intent_with_mode(
-        reload_id,
-        session_id,
-        role,
-        directive,
-        reason,
-        RecoveryMode::Interrupted,
-    )
-}
-
-/// A system wake for an idle worker with unfinished work. Unlike a resume it
-/// has no interrupted assistant turn to continue, so its hidden reminder is
-/// delivered as the wake turn's prompt.
-pub(in crate::server) fn persist_wake_intent(
-    reload_id: &str,
-    session_id: &str,
-    role: ReloadRecoveryRole,
-    directive: ReloadRecoveryDirective,
-    reason: impl Into<String>,
-) -> Result<()> {
-    persist_intent_with_mode(
-        reload_id,
-        session_id,
-        role,
-        directive,
-        reason,
-        RecoveryMode::Wake,
-    )
-}
-
-enum RecoveryMode {
-    Interrupted,
-    Wake,
-    Boundary(Vec<String>),
+    persist_record(reload_id, session_id, role, directive, reason, None)
 }
 
 pub(in crate::server) fn persist_boundary_intent(
@@ -49,7 +16,7 @@ pub(in crate::server) fn persist_boundary_intent(
     role: ReloadRecoveryRole,
     unstarted: Vec<String>,
 ) -> Result<()> {
-    persist_intent_with_mode(
+    persist_record(
         reload_id,
         session_id,
         role,
@@ -58,17 +25,17 @@ pub(in crate::server) fn persist_boundary_intent(
             continuation_message: String::new(),
         },
         "parked at a durable turn boundary",
-        RecoveryMode::Boundary(unstarted),
+        Some(unstarted),
     )
 }
 
-fn persist_intent_with_mode(
+fn persist_record(
     reload_id: &str,
     session_id: &str,
     role: ReloadRecoveryRole,
     directive: ReloadRecoveryDirective,
     reason: impl Into<String>,
-    mode: RecoveryMode,
+    boundary_unstarted: Option<Vec<String>>,
 ) -> Result<()> {
     let _guard = lock_store()?;
     if crate::turn_activity::session_is_stopped(session_id) {
@@ -82,11 +49,8 @@ fn persist_intent_with_mode(
         reload_id: reload_id.to_string(),
         session_id: session_id.to_string(),
         role,
-        wake: matches!(mode, RecoveryMode::Wake),
-        boundary_unstarted: match mode {
-            RecoveryMode::Boundary(unstarted) => Some(unstarted),
-            _ => None,
-        },
+        wake: false,
+        boundary_unstarted,
         status: ReloadRecoveryStatus::Pending,
         directive,
         reason: reason.into(),

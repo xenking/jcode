@@ -2,6 +2,19 @@
 
 use crate::message::ContentBlock;
 
+pub(super) fn turn_needs_continuation(message: &crate::session::StoredMessage) -> bool {
+    last_message_has_pending_tool(message)
+        || message_has_reload_interruption(message)
+        || (message.role == crate::message::Role::User
+            && (!message.has_context_display_role()
+                || matches!(
+                    &message.content[..],
+                    [ContentBlock::Text { text, .. }]
+                        if message.display_role == Some(crate::session::StoredDisplayRole::System)
+                            && text.lines().next() == Some(crate::ambient::SCHEDULED_SESSION_HEADER)
+                )))
+}
+
 /// An assistant tool request is persisted before execution. If it is still the
 /// last message after restart, execution never persisted a result.
 pub(super) fn last_message_has_pending_tool(session: &crate::session::StoredMessage) -> bool {

@@ -747,6 +747,9 @@ async fn persist_reload_recovery_intents_from_snapshot(
                 reload_id, session_id, err
             ));
         } else {
+            crate::logging::info(&format!(
+                "Scheduled recovery for {session_id}: running turn interrupted by reload"
+            ));
             super::reload_trace::record_value(
                 reload_id,
                 "intent_persisted",

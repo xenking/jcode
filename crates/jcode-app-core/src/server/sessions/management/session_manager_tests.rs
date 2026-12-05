@@ -322,7 +322,7 @@ async fn accepted_turn_blocks_restore_even_before_worker_locks_agent() -> Result
     let error = manager
         .reserve("missing-target")
         .await
-        .restore_new(source, None, false)
+        .restore_new(source, false)
         .await
         .err()
         .expect("accepted turn excludes restoration");
@@ -358,7 +358,7 @@ async fn failed_cold_restore_keeps_published_and_retiring_sources_unchanged() ->
             manager
                 .reserve("missing-target")
                 .await
-                .restore_new(candidate, None, false)
+                .restore_new(candidate, false)
                 .await
                 .is_err()
         );

@@ -817,44 +817,6 @@ async fn handle_transfer(
 #[path = "actions_tests.rs"]
 mod tests;
 
-/// Decide whether an idle live session still owes the model a continuation.
-///
-/// This is the live-session analog of `restored_session_was_interrupted`: a
-/// session "would continue if resumed" when it has a pending reload-recovery
-/// directive, when it carries reload-interruption markers, or when its last
-/// model-visible message is a user/tool turn the assistant never answered
-/// (e.g. the turn errored or the process was interrupted mid-generation).
-fn live_session_owes_continuation(agent: &Agent) -> bool {
-    // Never continue an empty/fresh session.
-    if agent.visible_conversation_message_count() == 0 {
-        return false;
-    }
-
-    if super::super::reload_recovery::peek_for_session(agent.session_id())
-        .ok()
-        .flatten()
-        .map(|record| record.status == super::super::reload_recovery::ReloadRecoveryStatus::Pending)
-        .unwrap_or(false)
-    {
-        return true;
-    }
-
-    if super::super::client_session::session_was_interrupted_by_reload(agent) {
-        return true;
-    }
-
-    matches!(
-        agent.last_visible_conversation_role(),
-        Some(crate::message::Role::User)
-    )
-}
-
-/// Continue every live, idle session that would auto-resume on a reload.
-///
-/// This is the on-demand equivalent of the post-reload recovery sweep: it walks
-/// the currently-live sessions, and for each idle one that still owes the model
-/// a continuation, injects the standard "continue where you left off" reminder
-/// so the session picks back up without the user having to open each one.
 #[expect(
     clippy::too_many_arguments,
     reason = "resuming live sessions needs session, swarm membership, and status event state"
@@ -898,52 +860,14 @@ pub(super) async fn handle_resume_all_sessions(
             continue;
         };
 
-        if !live_session_owes_continuation(&agent_guard) {
+        if !super::super::reload_recovery::has_pending_for_session(&session_id) {
             drop(agent_guard);
             skipped += 1;
             continue;
         }
 
-        let reminder =
-            match super::super::reload_recovery::pending_directive_for_session(&session_id) {
-                Ok(Some(directive)) => directive.continuation_message,
-                _ => {
-                    crate::tool::selfdev::ReloadContext::interrupted_session_continuation_message()
-                }
-            };
-        let display_name = agent_guard
-            .session_short_name()
-            .map(str::to_string)
-            .unwrap_or_else(|| session_id[..8.min(session_id.len())].to_string());
-
-        // Manual resume submits intent, just like reload capture. It must not
-        // create a competing client-owned continuation path.
-        if super::super::reload_recovery::peek_for_session(&session_id)
-            .ok()
-            .flatten()
-            .is_none()
-        {
-            let reload_id = format!("manual-resume-{}", uuid::Uuid::new_v4());
-            if let Err(error) = super::super::reload_recovery::persist_intent(
-                &reload_id,
-                &session_id,
-                super::super::reload_recovery::ReloadRecoveryRole::InterruptedPeer,
-                crate::tool::selfdev::ReloadRecoveryDirective {
-                    continuation_message: reminder,
-                    reconnect_notice: None,
-                },
-                "explicit resume-all request",
-            ) {
-                crate::logging::warn(&format!(
-                    "Cannot schedule manual recovery for {session_id}: {error}"
-                ));
-                skipped += 1;
-                continue;
-            }
-        }
         drop(agent_guard);
-
-        resumed_sessions.push(display_name);
+        resumed_sessions.push(session_id);
     }
 
     let resumed = resumed_sessions.len();
@@ -951,10 +875,13 @@ pub(super) async fn handle_resume_all_sessions(
         "No interrupted sessions to resume. All live sessions are idle or already complete."
             .to_string()
     } else if resumed == 1 {
-        format!("Resuming 1 interrupted session: {}.", resumed_sessions[0])
+        format!(
+            "Recovery already scheduled for 1 session: {}.",
+            resumed_sessions[0]
+        )
     } else {
         format!(
-            "Resuming {} interrupted sessions: {}.",
+            "Recovery already scheduled for {} sessions: {}.",
             resumed,
             resumed_sessions.join(", ")
         )

@@ -562,14 +562,6 @@ pub(super) async fn persist_swarm_state_after_departure(swarm_id: &str, swarm_st
     }
 }
 
-fn headless_member_should_restore(status: &str, is_headless: bool) -> bool {
-    is_headless
-        && !matches!(
-            status,
-            "ready" | "completed" | "done" | "failed" | "stopped"
-        )
-}
-
 /// Startup changes previously ready/running members to stopped/crashed. Use
 /// the persisted status, load boundary and fresh recovery note together. Old
 /// notes alone are not evidence that the owner was live at this restart.

@@ -1,7 +1,8 @@
 #![cfg_attr(test, allow(clippy::await_holding_lock))]
 
 use super::client_state::{handle_get_history, send_resume_todos, spawn_model_prefetch_update};
-use super::reload_transcript::{last_message_has_pending_tool, message_has_reload_interruption};
+#[cfg(test)]
+use super::reload_transcript::message_has_reload_interruption;
 use super::swarm::notify_owner_of_unrestored_idle_workers;
 use super::{
     ClientConnectionInfo, ClientDebugState, FileTouchService, SessionInterruptQueues, SwarmEvent,
@@ -13,7 +14,9 @@ use super::{
     rename_session_interrupt_queue, send_swarm_plan_to_session, swarm_id_for_session,
     unregister_session_event_sender, update_member_status,
 };
-use crate::agent::{Agent, last_turn_message_for_recovery};
+use crate::agent::Agent;
+#[cfg(test)]
+use crate::agent::last_turn_message_for_recovery;
 use crate::protocol::{NotificationType, ServerEvent};
 use crate::provider::Provider;
 use crate::tool::Registry;
@@ -24,7 +27,7 @@ use jcode_agent_runtime::InterruptSignal;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc};
 
 use super::SessionAgents;
@@ -34,117 +37,16 @@ mod detached_source;
 pub(in crate::server) use detached_source::*;
 
 type ChannelSubscriptions = Arc<RwLock<HashMap<String, HashMap<String, HashSet<String>>>>>;
-const RELOAD_RESTORE_MARKER_MAX_AGE: Duration = Duration::from_secs(60);
 
+#[cfg(test)]
 pub(super) fn session_was_interrupted_by_reload(agent: &Agent) -> bool {
     last_turn_message_for_recovery(agent.iter_messages())
         .is_some_and(message_has_reload_interruption)
 }
 
-pub(super) fn restored_session_was_interrupted(
-    session_id: &str,
-    previous_status: &crate::session::SessionStatus,
-    agent: &Agent,
-) -> bool {
-    if crate::turn_activity::session_is_stopped(session_id) {
-        return false;
-    }
-    let last = last_turn_message_for_recovery(agent.iter_messages());
-    let last_is_reload_interrupted = last.is_some_and(message_has_reload_interruption);
-    let pending_turn = last.is_some_and(|message| {
-        // A scheduled turn uses the System display role but still drives the model.
-        let scheduled_turn = message.display_role
-            == Some(crate::session::StoredDisplayRole::System)
-            && matches!(
-                &message.content[..],
-                [crate::message::ContentBlock::Text { text, .. }]
-                    if text.lines().next() == Some(crate::ambient::SCHEDULED_SESSION_HEADER)
-            );
-        (message.role == crate::message::Role::User
-            && (!message.has_context_display_role() || scheduled_turn))
-            || last_message_has_pending_tool(message)
-    });
-    let closed_pending_turn_during_reload =
-        matches!(previous_status, crate::session::SessionStatus::Closed)
-            && pending_turn
-            && crate::server::reload_marker_active(RELOAD_RESTORE_MARKER_MAX_AGE);
-
-    if pending_turn && matches!(previous_status, crate::session::SessionStatus::Active) {
-        crate::logging::info(&format!(
-            "Session {} was Active with a pending user message or tool call - treating as interrupted",
-            session_id
-        ));
-    }
-
-    if last_is_reload_interrupted {
-        crate::logging::info(&format!(
-            "Session {} contains reload interruption markers - will auto-resume",
-            session_id
-        ));
-    }
-
-    if closed_pending_turn_during_reload {
-        crate::logging::info(&format!(
-            "Session {} was Closed with a pending user message or tool call during a recent reload - treating as interrupted",
-            session_id
-        ));
-    }
-
-    matches!(
-        previous_status,
-        crate::session::SessionStatus::Crashed { .. }
-    ) || (matches!(previous_status, crate::session::SessionStatus::Active) && pending_turn)
-        || last_is_reload_interrupted
-        || closed_pending_turn_during_reload
-}
-
 #[path = "session_reload_signals.rs"]
 mod session_reload_signals;
 use session_reload_signals::*;
-
-/// A restore found a turn the previous daemon never finished (it was killed,
-/// crashed, or its host slept away). Clients only observe recovery and the
-/// daemon only admits persisted intents, so without one the turn waits for a
-/// human forever. Record the obligation; the recovery owner resumes it.
-///
-/// A live record is authoritative: pending/claimed means recovery is already
-/// scheduled, and a user Stop or newer input tombstone must stay respected
-/// for the turn it was written for. A consumed record belongs to an earlier
-/// recovery and does not cover this turn.
-fn schedule_recovery_for_interrupted_restore(session_id: &str) {
-    let existing = match super::reload_recovery::peek_for_session(session_id) {
-        Ok(existing) => existing,
-        Err(error) => {
-            crate::logging::warn(&format!(
-                "Cannot read recovery intent for interrupted restore {session_id}: {error}"
-            ));
-            return;
-        }
-    };
-    if existing.is_some_and(|record| !record.status.is_consumed()) {
-        return;
-    }
-    let reload_id = format!("restore-{}", uuid::Uuid::new_v4());
-    let directive = crate::tool::selfdev::ReloadRecoveryDirective {
-        continuation_message:
-            crate::tool::selfdev::ReloadContext::interrupted_session_continuation_message(),
-        reconnect_notice: Some("Resumed after the daemon restarted".into()),
-    };
-    match super::reload_recovery::persist_intent(
-        &reload_id,
-        session_id,
-        super::reload_recovery::ReloadRecoveryRole::InterruptedPeer,
-        directive,
-        "restored session had an unfinished turn",
-    ) {
-        Ok(()) => crate::logging::info(&format!(
-            "Scheduled recovery for {session_id}: restore found an unfinished turn"
-        )),
-        Err(error) => crate::logging::warn(&format!(
-            "Cannot schedule recovery for interrupted restore {session_id}: {error}"
-        )),
-    }
-}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_clear_session(
@@ -454,7 +356,6 @@ async fn ensure_client_swarm_member(
             member
                 .event_txs
                 .insert(client_connection_id.to_string(), client_event_tx.clone());
-            member.swarm_enabled = swarm_enabled;
             // A viewer attaching to a headless worker does not take it over:
             // the server keeps driving it, and the viewer's disconnect must
             // not tear it down. `is_headless` therefore stays as spawned.
@@ -926,20 +827,6 @@ pub(super) async fn handle_subscribe(
         ],
     );
 
-    if subscribe_should_mark_ready(client_session_id, swarm_members).await {
-        update_member_status(
-            client_session_id,
-            "ready",
-            None,
-            swarm_members,
-            swarms_by_id,
-            Some(event_history),
-            Some(event_counter),
-            Some(swarm_event_tx),
-        )
-        .await;
-    }
-
     // Re-send the current swarm plan so a reconnecting client renders the
     // plan graph immediately instead of waiting for the next plan mutation.
     send_swarm_plan_to_session(client_session_id, swarm_members, swarm_plans).await;
@@ -968,7 +855,9 @@ pub(super) async fn handle_subscribe(
         session_id: client_session_id.to_string(),
     });
     let _ = client_event_tx.send(ServerEvent::Done { id });
-    prewarm_idle_agent(agent);
+    if inserted_swarm_member {
+        prewarm_idle_agent(agent);
+    }
 }
 
 fn prewarm_idle_agent(agent: &Arc<Mutex<Agent>>) -> bool {
@@ -979,16 +868,6 @@ fn prewarm_idle_agent(agent: &Arc<Mutex<Agent>>) -> bool {
         return false;
     };
     guard.prewarm_provider().now_or_never().is_some()
-}
-
-async fn subscribe_should_mark_ready(
-    client_session_id: &str,
-    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
-) -> bool {
-    let members = swarm_members.read().await;
-    members
-        .get(client_session_id)
-        .is_none_or(|member| member.status != "running")
 }
 
 /// Outcome of moving a temporary connection member onto a resumed session id.
@@ -1571,7 +1450,8 @@ pub(super) async fn handle_resume_session(
     // different session into that published Arc: doing so silently changes
     // every observer's runtime beneath its still-old session ID.
     let source_agent = agent;
-    let mut detached = Agent::new(provider.fork(), registry.clone());
+    let mut detached =
+        Agent::new_provisional_with_initial_working_dir(provider.fork(), registry.clone(), None);
     if let Ok(source) = source_agent.try_lock() {
         detached.set_debug(source.is_debug());
     }
@@ -1580,9 +1460,7 @@ pub(super) async fn handle_resume_session(
         "[TIMING] resume pre-restore: session={}, pre_lock={}ms",
         session_id, pre_lock_ms
     ));
-    let restored = resume_guard
-        .restore_new(detached, None, *client_selfdev)
-        .await;
+    let restored = resume_guard.restore_new(detached, *client_selfdev).await;
     let (restored_agent, result, is_canary, restore_lease) = match restored {
         Ok((restored_agent, previous, canary, lease)) => {
             (restored_agent, Ok(previous), canary, Some(lease))
@@ -1590,17 +1468,6 @@ pub(super) async fn handle_resume_session(
         Err(error) => (Arc::clone(source_agent), Err(error), false, None),
     };
     let agent = &restored_agent;
-
-    let was_interrupted = match &result {
-        Ok(status) => {
-            let agent_guard = agent.lock().await;
-            restored_session_was_interrupted(&session_id, status, &agent_guard)
-        }
-        Err(_) => false,
-    };
-    if was_interrupted {
-        schedule_recovery_for_interrupted_restore(&session_id);
-    }
 
     if result.is_ok() && is_canary {
         *client_selfdev = true;
@@ -1744,18 +1611,6 @@ pub(super) async fn handle_resume_session(
                     broadcast_swarm_status(stale_swarm_id, swarm_members, swarms_by_id).await;
                 }
                 lap("swarm_cleanup");
-                update_member_status(
-                    &session_id,
-                    "ready",
-                    None,
-                    swarm_members,
-                    swarms_by_id,
-                    Some(event_history),
-                    Some(event_counter),
-                    Some(swarm_event_tx),
-                )
-                .await;
-                lap("member_status");
                 let resumed_swarm_id = {
                     let members = swarm_members.read().await;
                     members
@@ -1856,7 +1711,7 @@ pub(super) async fn handle_resume_session(
                     writer,
                     server_name,
                     server_icon,
-                    Some(was_interrupted),
+                    None,
                     supports_pdf_panels,
                     supports_turn_identity,
                     history_base,
@@ -1864,13 +1719,6 @@ pub(super) async fn handle_resume_session(
                 .await
             }
             .await;
-            // Persist even if history delivery failed, but do not make inbound
-            // controls wait for a recovery turn that already owns the agent.
-            let persist_agent = Arc::clone(agent);
-            crate::runtime_activity::spawn(async move {
-                let mut guard = persist_agent.lock().await;
-                super::run_blocking_io(|| guard.persist_restored_session());
-            });
             history_result?;
             let history_sent_ms = resume_start.elapsed().as_millis();
             let _ = client_event_tx.send(ServerEvent::Done { id });
@@ -1917,7 +1765,6 @@ pub(super) async fn handle_resume_session(
                     ("old_session_id", old_session_id),
                     ("target_session_id", session_id.clone()),
                     ("client_connection_id", client_connection_id.to_string()),
-                    ("was_interrupted", was_interrupted.to_string()),
                     ("restored_ms", restored_ms.to_string()),
                     ("pre_history_ms", pre_history_ms.to_string()),
                     ("history_sent_ms", history_sent_ms.to_string()),
