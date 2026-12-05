@@ -17,7 +17,7 @@ pub(super) fn handle_user_image_ids(
             == Some(content.as_str());
         app.replace_display_message_content(index, content);
         if forwarded {
-            remote.request_forwarded_image_history();
+            remote.request_forwarded_image_history(false);
         }
     } else if let Some(index) = app.display_messages.iter().position(|message| {
         message.role == "user"
@@ -41,7 +41,7 @@ pub(super) fn handle_user_image_ids(
     } else if image_catalog::contains_markers(&original_content) {
         // Peer-forwarded images have no local composer slot or echoed prompt.
         // History owns the receiving prompt and its user-image anchors.
-        remote.request_forwarded_image_history();
+        remote.request_forwarded_image_history(true);
     }
 }
 
@@ -50,7 +50,7 @@ mod tests {
     use crate::protocol::{Request, ServerEvent};
     use crate::tui::app::remote::server_events::{DisplayMessage, handle_server_event};
     use crate::tui::app::tests::create_test_app;
-    use crate::tui::backend::RemoteConnection;
+    use crate::tui::backend::{RemoteConnection, RemoteEventState as _};
     use std::time::Duration;
     use tokio::io::{AsyncBufReadExt, BufReader};
 
@@ -81,10 +81,10 @@ mod tests {
                 .expect("a forwarded image preview needs a live history request")
                 .unwrap()
                 .unwrap();
-            assert!(matches!(
-                serde_json::from_str::<Request>(&line).unwrap(),
-                Request::GetHistory { .. }
-            ));
+            let Request::GetHistory { id } = serde_json::from_str::<Request>(&line).unwrap() else {
+                panic!("expected a history request for the image preview: {line}");
+            };
+            assert!(!remote.finish_forwarded_image_history(id));
 
             let original_content = format!("Compare [#{source}] to [#image 1]");
             let content = format!("Compare [#{source}] to [#{received}]");

@@ -252,7 +252,7 @@ pub(crate) trait RemoteEventState {
     fn finish_runtime_command(&mut self, _id: u64) -> bool {
         false
     }
-    fn request_forwarded_image_history(&mut self) {}
+    fn request_forwarded_image_history(&mut self, _refresh_transcript: bool) {}
     fn finish_forwarded_image_history(&mut self, _id: u64) -> bool {
         false
     }

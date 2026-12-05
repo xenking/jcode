@@ -18,10 +18,12 @@ impl RemoteEventState for RemoteConnection {
         Self::finish_runtime_command(self, id)
     }
 
-    fn request_forwarded_image_history(&mut self) {
+    fn request_forwarded_image_history(&mut self, refresh_transcript: bool) {
         let id = self.next_request_id;
         self.next_request_id += 1;
-        self.forwarded_image_history_request = Some(id);
+        if refresh_transcript {
+            self.forwarded_image_history_request = Some(id);
+        }
         self.send_request_detached(Request::GetHistory { id }, "forwarded image history");
     }
 
