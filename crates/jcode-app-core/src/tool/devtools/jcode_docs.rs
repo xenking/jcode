@@ -63,7 +63,7 @@ struct JcodeDocsInput {
 }
 
 fn default_action() -> String {
-    "search".to_string()
+    "search".to_owned()
 }
 
 #[derive(Debug)]
@@ -118,7 +118,8 @@ impl Tool for JcodeDocsTool {
     async fn execute(&self, input: Value, _ctx: ToolContext) -> Result<ToolOutput> {
         let params: JcodeDocsInput = serde_json::from_value(input)?;
         let docs = bundled_docs()?;
-        let output = match params.action.as_str() {
+        let action = params.action.as_str();
+        let output = match action {
             "search" => search(
                 docs,
                 params
@@ -141,7 +142,7 @@ impl Tool for JcodeDocsTool {
                 ));
             }
         };
-        Ok(ToolOutput::new(output).with_title(format!("jcode docs {}", params.action)))
+        Ok(ToolOutput::new(output).with_title(format!("jcode docs {action}")))
     }
 }
 
@@ -292,6 +293,30 @@ fn relevant_excerpt(body: &str, terms: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn explicit_null_action_uses_default_search() {
+        let registry =
+            crate::tool::Registry::new(std::sync::Arc::new(crate::tool::tests::MockProvider)).await;
+        let ctx = ToolContext {
+            session_id: "docs-test".into(),
+            message_id: "test-message".into(),
+            tool_call_id: "test-call".into(),
+            working_dir: None,
+            stdin_request_tx: None,
+            graceful_shutdown_signal: None,
+            execution_mode: crate::tool::ToolExecutionMode::Direct,
+        };
+        let mut input = json!({"query": "swarm coordination", "path": null});
+        let omitted = registry
+            .execute("jcode_docs", input.clone(), ctx.clone())
+            .await
+            .unwrap();
+        input["action"] = Value::Null;
+        let explicit = registry.execute("jcode_docs", input, ctx).await.unwrap();
+        assert_eq!(omitted.output, explicit.output);
+        assert!(explicit.output.contains("swarm"));
+    }
 
     #[test]
     fn corpus_includes_current_docs_but_not_plans() {

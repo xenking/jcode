@@ -68,18 +68,107 @@ fn current_message_index_reads_snapshot_and_journal_without_guessing() {
         );
         session.add_message(Role::Assistant, vec![text("commit 06a64d9d8")]);
         session.save().unwrap();
-        let first = current_message_by_index("indexed-message", 0).unwrap();
-        let second = current_message_by_index("indexed-message", 1).unwrap();
+        let first = current_message_by_index("indexed-message", 0.into()).unwrap();
+        let second = current_message_by_index("indexed-message", 1.into()).unwrap();
         assert!(first.contains("Never force push"));
         assert!(second.contains("06a64d9d8"));
         assert!(
-            current_message_by_index("indexed-message", 2)
+            current_message_by_index("indexed-message", 2.into())
                 .unwrap()
                 .contains("UNKNOWN")
         );
         let params: SearchInput = serde_json::from_value(json!({"message_index": 1})).unwrap();
-        assert_eq!(params.message_index, Some(1));
+        assert_eq!(params.message_index, Some(1.into()));
     });
+}
+
+fn execute_search(session_id: &str, input: Value) -> Result<ToolOutput> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let registry =
+            crate::tool::Registry::new(std::sync::Arc::new(crate::tool::tests::MockProvider)).await;
+        let ctx = ToolContext {
+            session_id: session_id.into(),
+            message_id: "search-message".into(),
+            tool_call_id: "search-call".into(),
+            working_dir: None,
+            stdin_request_tx: None,
+            graceful_shutdown_signal: None,
+            execution_mode: crate::tool::ToolExecutionMode::Direct,
+        };
+        registry.execute("session_search", input, ctx).await
+    })
+}
+
+#[test]
+fn index_lookup_accepts_omitted_and_explicit_null_query() {
+    with_temp_home(|_| {
+        let mut session = Session::create_with_id("archived-lookup".into(), None, None);
+        for _ in 0..12971 {
+            session.add_message(Role::User, vec![text("earlier transcript")]);
+        }
+        session.add_message(
+            Role::Assistant,
+            vec![ContentBlock::ToolUse {
+                id: "archived-call".into(),
+                name: "read".into(),
+                input: json!({"file_path": "archived-note.txt"}),
+                thought_signature: None,
+            }],
+        );
+        session.save().unwrap();
+        session.add_message(
+            Role::User,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: "archived-call".into(),
+                content: "archived result".into(),
+                is_error: None,
+            }],
+        );
+        session.save().unwrap();
+
+        let mut input = json!({
+            "message_index": 12971, "limit": 1, "max_per_session": 1,
+            "include_current": true, "include_tools": true, "include_system": false,
+            "include_external": false, "exhaustive": false,
+            "context_before": 0, "context_after": 0, "role": "all", "source": "all"
+        });
+        let omitted = execute_search("archived-lookup", input.clone()).unwrap();
+        assert!(omitted.output.contains("archived-note.txt"));
+
+        input["query"] = Value::Null;
+        let explicit = execute_search("archived-lookup", input.clone()).unwrap();
+        assert_eq!(omitted.output, explicit.output);
+
+        input["message_index"] = json!(12972);
+        let result = execute_search("archived-lookup", input).unwrap();
+        assert!(result.output.contains("archived result"));
+    });
+}
+
+#[test]
+fn index_lookup_reports_the_valid_range() {
+    with_temp_home(|_| {
+        save_test_session("archive-range", vec![(Role::User, vec![text("first")])]);
+        for index in [json!(1), json!(-1), json!(u64::MAX)] {
+            let output = execute_search("archive-range", json!({"message_index": index})).unwrap();
+            assert!(
+                output.output.contains("Valid indices: 0..=0"),
+                "{}",
+                output.output
+            );
+        }
+    });
+}
+
+#[test]
+fn session_search_requires_query_or_message_index() {
+    for input in [json!({}), json!({"query": null, "message_index": null})] {
+        let output = execute_search("unused", input).unwrap();
+        assert!(output.output.contains("Provide `query` or `message_index`"));
+    }
 }
 
 #[test]

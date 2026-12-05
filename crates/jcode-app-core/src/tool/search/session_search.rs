@@ -63,7 +63,7 @@ struct SearchInput {
     query: String,
     /// Read one zero-based message from the current session, including journal replay.
     #[serde(default)]
-    message_index: Option<usize>,
+    message_index: Option<serde_json::Number>,
     #[serde(default)]
     working_dir: Option<String>,
     #[serde(default)]
@@ -302,7 +302,7 @@ impl Tool for SessionSearchTool {
     }
 
     fn description(&self) -> &str {
-        "Search past chat sessions. Current session and tool noise hidden by default."
+        "Search past chat sessions by query, or read one current-session message by index."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -316,7 +316,6 @@ impl Tool for SessionSearchTool {
                 },
                 "message_index": {
                     "type": "integer",
-                    "minimum": 0,
                     "description": "Read this zero-based message from the current session, including tool content. Alternative to query."
                 },
                 "working_dir": {
@@ -425,6 +424,13 @@ impl Tool for SessionSearchTool {
                     .await??;
             return Ok(ToolOutput::new(message).with_title("session_search"));
         }
+        let query_text = &params.query;
+        let query = QueryProfile::new(query_text);
+        if query.is_empty() {
+            return Ok(
+                ToolOutput::new("Provide `query` or `message_index`.").with_title("session_search")
+            );
+        }
         let limit = match validate_bounded_usize(params.limit, DEFAULT_LIMIT, 1, MAX_LIMIT, "limit")
         {
             Ok(limit) => limit,
@@ -494,14 +500,10 @@ impl Tool for SessionSearchTool {
             Err(message) => return Ok(ToolOutput::new(message).with_title("session_search")),
         };
 
-        let query = QueryProfile::new(&params.query);
-        if query.is_empty() {
-            return Ok(ToolOutput::new("Query cannot be empty.").with_title("session_search"));
-        }
         if !query.is_actionable() {
             return Ok(ToolOutput::new(format!(
                 "Query '{}' is too generic after removing common stop words. Add at least one distinctive keyword.",
-                params.query.trim()
+                query_text.trim()
             ))
             .with_title("session_search"));
         }
@@ -541,23 +543,30 @@ impl Tool for SessionSearchTool {
         .await??;
 
         if report.results.is_empty() {
-            return Ok(ToolOutput::new(no_results_message(&params.query, &options))
+            return Ok(ToolOutput::new(no_results_message(query_text, &options))
                 .with_title("session_search"));
         }
 
         Ok(
-            ToolOutput::new(format_results(&params.query, &report, &options))
+            ToolOutput::new(format_results(query_text, &report, &options))
                 .with_title("session_search"),
         )
     }
 }
 
-fn current_message_by_index(session_id: &str, index: usize) -> Result<String> {
+fn current_message_by_index(session_id: &str, index: serde_json::Number) -> Result<String> {
     let session = Session::load(session_id)?;
-    let Some(message) = session.message_at(index) else {
+    let message = index
+        .as_u64()
+        .and_then(|index| usize::try_from(index).ok())
+        .and_then(|index| session.message_at(index));
+    let Some(message) = message else {
+        let range = match session.message_count().checked_sub(1) {
+            Some(last) => format!("Valid indices: 0..={last} (zero-based)."),
+            None => "The current session has no stored messages.".to_owned(),
+        };
         return Ok(format!(
-            "UNKNOWN: message {index} is unavailable in the current session ({} messages).",
-            session.message_count()
+            "UNKNOWN: message {index} is unavailable in the current session. {range}"
         ));
     };
     let mut value = serde_json::to_value(message)?;
