@@ -717,8 +717,8 @@ pub struct Config {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub egress: BTreeMap<String, jcode_routing_policy::config::EgressConfig>,
 
-    /// Agent-specific model defaults
     pub agents: AgentsConfig,
+    swarm: jcode_session_types::budget::WorkerBudgetConfig,
 
     /// Terminal window/pane spawning configuration
     pub terminal: TerminalConfig,

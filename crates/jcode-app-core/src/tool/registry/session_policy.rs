@@ -4,6 +4,36 @@
 use super::*;
 use std::sync::{LazyLock, RwLock as StdRwLock};
 
+pub(super) fn tool_hooks_configured() -> bool {
+    crate::config::config()
+        .hooks
+        .pre_tool_transform
+        .as_ref()
+        .is_some_and(|v| v.iter().any(|s| !s.trim().is_empty()))
+        || ["pre_tool", "post_tool", "post_tool_feedback"]
+            .iter()
+            .any(|event| crate::hooks::hook_configured(event))
+}
+
+pub(super) fn budget_reporting_call(name: &str, input: &Value) -> bool {
+    name == "todo"
+        || (name == "swarm"
+            && matches!(
+                input.get("action").and_then(Value::as_str),
+                Some(
+                    "request_budget"
+                        | "grant_budget"
+                        | "deny_budget"
+                        | "report"
+                        | "status"
+                        | "plan_status"
+                        | "list"
+                        | "message"
+                        | "dm"
+                )
+            ))
+}
+
 /// The unified schema may be exposed for a restricted MCP allowlist. That
 /// must not grant management privileges or bypass a disabled legacy surface.
 pub(super) fn ensure_mcp_action_allowed(session_id: &str, surface: &str) -> Result<()> {
