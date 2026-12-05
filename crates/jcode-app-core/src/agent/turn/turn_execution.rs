@@ -728,22 +728,7 @@ impl Agent {
     pub fn get_history(&self) -> Vec<HistoryMessage> {
         crate::session::render_messages(&self.session)
             .into_iter()
-            .map(|msg| HistoryMessage {
-                codemode: msg.codemode,
-                ask: msg.ask,
-                attachments: msg.attachments,
-                response_stats: msg.response_stats,
-                timestamp_ms: msg.timestamp_ms,
-                tool_duration_ms: msg.tool_duration_ms,
-                role: msg.role,
-                content: msg.content,
-                tool_calls: if msg.tool_calls.is_empty() {
-                    None
-                } else {
-                    Some(msg.tool_calls)
-                },
-                tool_data: msg.tool_data,
-            })
+            .map(HistoryMessage::from)
             .collect()
     }
 
@@ -751,25 +736,7 @@ impl Agent {
         &self,
     ) -> (Vec<HistoryMessage>, Vec<crate::session::RenderedImage>) {
         let (messages, images) = crate::session::render_messages_and_images(&self.session);
-        let history = messages
-            .into_iter()
-            .map(|msg| HistoryMessage {
-                codemode: msg.codemode,
-                ask: msg.ask,
-                attachments: msg.attachments,
-                response_stats: msg.response_stats,
-                timestamp_ms: msg.timestamp_ms,
-                tool_duration_ms: msg.tool_duration_ms,
-                role: msg.role,
-                content: msg.content,
-                tool_calls: if msg.tool_calls.is_empty() {
-                    None
-                } else {
-                    Some(msg.tool_calls)
-                },
-                tool_data: msg.tool_data,
-            })
-            .collect();
+        let history = messages.into_iter().map(HistoryMessage::from).collect();
         (history, images)
     }
 
@@ -786,25 +753,7 @@ impl Agent {
                 &self.session,
                 compacted_history_visible,
             );
-        let history = messages
-            .into_iter()
-            .map(|msg| HistoryMessage {
-                codemode: msg.codemode,
-                ask: msg.ask,
-                attachments: msg.attachments,
-                response_stats: msg.response_stats,
-                timestamp_ms: msg.timestamp_ms,
-                tool_duration_ms: msg.tool_duration_ms,
-                role: msg.role,
-                content: msg.content,
-                tool_calls: if msg.tool_calls.is_empty() {
-                    None
-                } else {
-                    Some(msg.tool_calls)
-                },
-                tool_data: msg.tool_data,
-            })
-            .collect();
+        let history = messages.into_iter().map(HistoryMessage::from).collect();
         (history, images, compacted_info)
     }
 
