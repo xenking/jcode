@@ -43,6 +43,10 @@ pub(crate) use ask::{
 };
 use ask::{Deferred, register, wait_for_answer};
 
+#[path = "interactive/desktop.rs"]
+mod desktop;
+pub(crate) use desktop::{applet_homes, require_user_response};
+
 type ClientTx = UnboundedSender<StdinInputRequest>;
 
 /// Tells a client that an ask it was shown no longer takes its answer.
@@ -889,29 +893,6 @@ pub(crate) fn kind_of(request_id: &str) -> Option<AskKind> {
 pub(crate) struct DesktopCapabilities {
     pub applets: bool,
     pub user_response: bool,
-}
-
-pub(super) enum DesktopTool {
-    Applet,
-    UserResponse,
-}
-
-pub(super) fn require_desktop(session_id: &str, tool: DesktopTool) -> anyhow::Result<()> {
-    let supported = state().clients.get(session_id).is_some_and(|clients| {
-        clients.iter().any(|client| {
-            client.live()
-                && match tool {
-                    DesktopTool::Applet => client.desktop.applets,
-                    DesktopTool::UserResponse => client.desktop.user_response,
-                }
-        })
-    });
-    let name = match tool {
-        DesktopTool::Applet => "applet",
-        DesktopTool::UserResponse => "user_response",
-    };
-    anyhow::ensure!(supported, "no Desktop client attached with {name} support");
-    Ok(())
 }
 
 pub(crate) struct Attachment {

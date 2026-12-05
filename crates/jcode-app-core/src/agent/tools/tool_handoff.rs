@@ -11,25 +11,23 @@ pub(super) fn automatic_handoff_reason(budget: Duration) -> String {
 
 /// No tool call may hold a turn longer than this. Waits the model asks for are
 /// capped below it, and anything still running at the ceiling moves to the
-/// background so the turn continues. Only a human decision (`ask`) is exempt:
-/// it waits for the person, not for work.
+/// background so the turn continues. Tools awaiting owner input are exempt:
+/// they wait for a person, not for work.
 pub(crate) const MAX_BLOCKING_TOOL_WAIT: Duration =
     Duration::from_secs(crate::tool::MAX_BLOCKING_TOOL_WAIT_SECS);
 const CODEMODE_APPROVAL_FOREGROUND_GRACE: Duration = Duration::from_secs(5 * 60);
 
-fn is_human_decision(name: &str) -> bool {
-    jcode_session_types::is_ask_tool(name)
-}
-
 /// How long a call may run in the foreground before it moves to the
-/// background. `None` only for a human decision. A disabled or oversized
-/// foreground budget still ends at [`MAX_BLOCKING_TOOL_WAIT`].
+/// background. `None` for an owner response or a coordinated rollout.
+/// A disabled or oversized foreground budget still ends at [`MAX_BLOCKING_TOOL_WAIT`].
 pub(super) fn handoff_budget(
     name: &str,
     input: &serde_json::Value,
     foreground: Duration,
 ) -> Option<Duration> {
-    if is_human_decision(name) || name == crate::tool::rollout_wait::NAME {
+    if crate::tool::applet::awaits_owner_input(name, input)
+        || name == crate::tool::rollout_wait::NAME
+    {
         return None;
     }
     if auto_background_allowed(name, input) && !foreground.is_zero() {
@@ -70,7 +68,7 @@ pub(crate) async fn foreground_limit(
 
 pub(super) fn auto_background_allowed(name: &str, input: &serde_json::Value) -> bool {
     // Human decisions belong to the live turn that owns the response channel.
-    !(is_human_decision(name)
+    !(crate::tool::applet::awaits_owner_input(name, input)
         || name == "macos_computer_use"
         || matches!(
             (name, input.get("action").and_then(|value| value.as_str())),

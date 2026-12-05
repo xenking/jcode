@@ -3,6 +3,7 @@
 use crate::manifest::{Capability, Manifest};
 use crate::message::Instance;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Applet id of every agent-mounted instance.
 pub const APPLET_ID: &str = "jcode.agent";
@@ -36,6 +37,11 @@ pub fn manifest() -> Manifest {
 pub struct AgentApplets {
     #[serde(default)]
     pub instances: Vec<Instance>,
+    /// Instances a worker mounted here because no Desktop shows its own
+    /// session: instance id to the worker's session id. Their actions go to
+    /// the worker, and hosts show them where they first appear.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub requesters: BTreeMap<String, String>,
 }
 
 impl AgentApplets {
