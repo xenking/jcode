@@ -7,6 +7,8 @@ use crate::wake_store::reminders::{
 use jcode_session_types::StoredDisplayRole;
 use std::time::Duration;
 
+const RELOAD_GRACE_MS: u64 = 2_000;
+
 pub(in crate::server) fn start(
     handles: &ServerHandles,
     shutdown: tokio_util::sync::CancellationToken,
@@ -24,48 +26,52 @@ pub(in crate::server) fn start(
         &handles.event_counter,
         &handles.swarm_event_tx,
     );
-    tokio::spawn(async move {
-        // An overdue persisted queue waits a fresh interval on daemon reload.
-        let startup = now_ms();
-        let mut startup_deadlines = scan_queues()
-            .into_iter()
-            .filter_map(|(id, queue)| (queue.deadline() <= startup).then_some(id))
-            .collect::<std::collections::HashSet<_>>();
-        loop {
-            let mut delay: Option<u64> = None;
-            for (session, queue) in scan_queues() {
-                let now = now_ms();
-                let deadline = if startup_deadlines.contains(&session) {
-                    queue.deadline().max(startup.saturating_add(interval))
+    tokio::spawn(run(sessions, swarm, shutdown, interval, backstop));
+}
+
+pub(super) async fn run(
+    sessions: SessionAgents,
+    swarm: LiveTurnSwarmContext,
+    shutdown: tokio_util::sync::CancellationToken,
+    interval: u64,
+    backstop: Option<u64>,
+) {
+    let startup = now_ms();
+    let grace_ends = startup.saturating_add(RELOAD_GRACE_MS);
+    loop {
+        let mut delay: Option<u64> = None;
+        for (session, queue) in scan_queues() {
+            let now = now_ms();
+            let deadline = if queue.deadline() <= startup {
+                grace_ends
+            } else {
+                queue.deadline()
+            };
+            let next = if deadline <= now {
+                let active_turn = crate::turn_cancel_registry::has_active_turn(&session);
+                if flush(&session, queue, &sessions, &swarm, now, interval, backstop).await {
+                    interval
+                } else if active_turn || crate::turn_cancel_registry::has_active_turn(&session) {
+                    1_000
                 } else {
-                    queue.deadline()
-                };
-                let next = if deadline <= now {
-                    startup_deadlines.remove(&session);
-                    if flush(&session, queue, &sessions, &swarm, now, interval, backstop).await {
-                        interval
-                    } else if crate::turn_cancel_registry::has_active_turn(&session) {
-                        1_000
-                    } else {
-                        30_000
-                    }
-                } else {
-                    deadline - now
-                };
-                delay = Some(delay.map_or(next, |delay| delay.min(next)));
-            }
-            tokio::select! {
-                _ = shutdown.cancelled() => break,
-                _ = store::changed() => {},
-                _ = async {
-                    match delay {
-                        Some(delay) => tokio::time::sleep(Duration::from_millis(delay)).await,
-                        None => std::future::pending().await,
-                    }
-                } => {},
-            }
+                    30_000
+                }
+            } else {
+                deadline - now
+            };
+            delay = Some(delay.map_or(next, |delay| delay.min(next)));
         }
-    });
+        tokio::select! {
+            _ = shutdown.cancelled() => break,
+            _ = store::changed() => {},
+            _ = async {
+                match delay {
+                    Some(delay) => tokio::time::sleep(Duration::from_millis(delay)).await,
+                    None => std::future::pending().await,
+                }
+            } => {},
+        }
+    }
 }
 
 async fn flush(

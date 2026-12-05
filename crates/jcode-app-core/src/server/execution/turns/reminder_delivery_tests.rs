@@ -139,6 +139,85 @@ async fn overlapping_reminders_admit_one_provider_turn_and_replay_in_order() {
     assert_eq!(replayed, [live[0].clone(), urgent[0].clone()]);
 }
 
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn overdue_reminder_waits_for_reload_grace_and_an_idle_turn() {
+    let _lock = crate::storage::lock_test_env();
+    let root = tempfile::tempdir().unwrap();
+    let _env = configure_test_env(&root);
+    let _wake_mode = ScopedEnvVar::set("JCODE_WAKE_MODE", "internal");
+    let provider = Arc::new(StreamingMockProvider::default());
+    provider.queue_response(vec![
+        StreamEvent::TextDelta("Restored reminder handled.".into()),
+        StreamEvent::MessageEnd { stop_reason: None },
+    ]);
+    let agent = test_agent(provider.clone()).await;
+    let session = agent.lock().await.session_id().to_owned();
+    let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
+        HashMap::from([(session.clone(), agent.clone())]),
+    ));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let members = Arc::new(RwLock::new(HashMap::from([(
+        session.clone(),
+        attached_swarm_member(&session, tx),
+    )])));
+    let (swarms, history, counter, events) = empty_swarm_status_state();
+    let swarm = LiveTurnSwarmContext::new(&members, &swarms, &history, &counter, &events);
+    store::register(
+        &session,
+        "todo".into(),
+        store::Snapshot::Todo {
+            summary: "1 open".into(),
+            text: "Check the retained work".into(),
+        },
+    );
+    let path = crate::wake_store::directory()
+        .unwrap()
+        .join("reminders")
+        .join(format!("{session}.json"));
+    let mut persisted = crate::storage::read_json::<serde_json::Value>(&path).unwrap();
+    persisted["deadline_ms"] = serde_json::json!(1);
+    crate::storage::write_json_secret_cache(&path, &persisted).unwrap();
+
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let scheduler = tokio::spawn(reminders::run(
+        sessions,
+        swarm,
+        shutdown.clone(),
+        900_000,
+        None,
+    ));
+    assert!(
+        timeout(Duration::from_millis(250), rx.recv())
+            .await
+            .is_err(),
+        "an overdue reminder must not start a turn as the daemon comes up"
+    );
+    {
+        let busy = agent.lock().await;
+        let turn = crate::turn_cancel_registry::register_active_turn(
+            &session,
+            jcode_agent_runtime::InterruptSignal::new(),
+        );
+        assert!(
+            timeout(Duration::from_millis(2_500), rx.recv())
+                .await
+                .is_err()
+        );
+        assert_eq!(provider.responses.lock().unwrap().len(), 1);
+        drop((busy, turn));
+    }
+    let wakes = observed_wakes(&mut rx).await;
+    let [wake] = wakes.as_slice() else {
+        panic!("expected one restored wake: {wakes:?}");
+    };
+    assert_eq!(wake.0, WakeKind::TodoReminder.into());
+    assert!(wake.1.contains("Check the retained work"));
+    assert!(provider.responses.lock().unwrap().is_empty());
+    shutdown.cancel();
+    scheduler.await.unwrap();
+}
+
 async fn observed_wakes(rx: &mut mpsc::UnboundedReceiver<ServerEvent>) -> Vec<(WakeKinds, String)> {
     let mut rows = Vec::new();
     timeout(Duration::from_secs(2), async {
