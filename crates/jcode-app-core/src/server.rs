@@ -1045,9 +1045,9 @@ impl Server {
         recovery_owner::RecoveryOwner::new(&self.handles)
             .spawn(runtime.cancellation_token(), recovery);
         live_turn::resume_deferred_wakes(&self.handles);
+        comm_session::worker_budget_control::resume(&self.handles);
 
-        // Keep interrupted workers busy while recovery admits their turns.
-        // Reconcile the roster before evaluating persisted awaits.
+        // Reconcile interrupted workers before evaluating persisted awaits.
         comm_await::resume_background_awaits(
             &self.handles.swarm_state.members,
             &self.handles.swarm_state.swarms_by_id,

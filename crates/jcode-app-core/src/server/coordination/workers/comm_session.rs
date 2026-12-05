@@ -26,6 +26,8 @@ mod grants;
 mod spawn_response;
 #[path = "comm_session/spawn_workspace.rs"]
 mod spawn_workspace;
+#[path = "worker_budget_control.rs"]
+pub(in crate::server) mod worker_budget_control;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex, OnceLock, Weak};
@@ -36,9 +38,7 @@ use super::SessionAgents;
 type ChannelSubscriptions = Arc<RwLock<HashMap<String, HashMap<String, HashSet<String>>>>>;
 type ClientConnections = Arc<RwLock<HashMap<String, ClientConnectionInfo>>>;
 
-/// Serialize spawn admission through member registration within one swarm.
-/// Without a reservation or lock, many recursive agents can all observe the same
-/// free slot and burst past the configured limit before any child is registered.
+/// Serialize admission and registration so nested spawns cannot claim the same slot.
 /// Weak entries avoid retaining locks for swarms that are no longer active.
 pub(super) fn spawn_admission_lock(swarm_id: &str) -> Arc<Mutex<()>> {
     static LOCKS: OnceLock<StdMutex<HashMap<String, Weak<Mutex<()>>>>> = OnceLock::new();

@@ -72,8 +72,13 @@ pub(super) async fn admit(
         )
     };
     let root = parent.is_none() && ancestry_depth == 0 && !was_spawned(session_id);
+    let defaults = crate::config::config().swarm.initial();
     if root && request.is_none() && config.nesting.is_none() {
-        return Ok(None);
+        return Ok(Some(SpawnGrant {
+            limits: defaults,
+            budget_only: true,
+            ..Default::default()
+        }));
     }
     let parent_depth = u8::try_from(ancestry_depth).unwrap_or(u8::MAX);
     let approval = if root {
@@ -141,12 +146,20 @@ pub(super) async fn admit(
             return Err(GrantError::Profile(name.into()).into());
         }
     }
-    let limits = level_limits(
-        &level,
-        parent
-            .as_ref()
-            .map_or_else(SpawnLimits::default, |grant| grant.limits),
-    )?;
+    let inherited = if let Some(parent) = parent.as_ref() {
+        jcode_base::worker_budget::effective_limits(session_id)?.unwrap_or(parent.limits)
+    } else {
+        SpawnLimits::default()
+    };
+    let limits = level_limits(&level, inherited)?;
+    request.limits.tool_calls = request
+        .limits
+        .tool_calls
+        .or(lower(limits.tool_calls, defaults.tool_calls));
+    request.limits.runtime_secs = request
+        .limits
+        .runtime_secs
+        .or(lower(limits.runtime_secs, defaults.runtime_secs));
     let mut effective = SpawnAuthority {
         rights,
         remaining_depth: MAX_SWARM_DEPTH.saturating_sub(parent_depth),
@@ -230,6 +243,7 @@ fn level_limits(level: &NestingLevel, parent: SpawnLimits) -> Result<SpawnLimits
         .transpose()?;
     Ok(SpawnLimits {
         requests: lower(parent.requests, level.requests),
+        tool_calls: lower(parent.tool_calls, level.tool_calls),
         runtime_secs: lower(parent.runtime_secs, level.runtime_secs),
         cost_usd_milli: lower(parent.cost_usd_milli, cost_usd_milli),
         context_tokens: lower(parent.context_tokens, level.context_tokens),

@@ -29,6 +29,7 @@ pub struct NestingLevel {
     pub effort_cap: Option<String>,
     pub requests: Option<u32>,
     pub runtime_secs: Option<u64>,
+    pub tool_calls: Option<u64>,
     pub cost_usd: Option<f64>,
     pub context_tokens: Option<u64>,
 }

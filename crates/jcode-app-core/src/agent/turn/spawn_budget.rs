@@ -3,16 +3,14 @@ use crate::turn_cancel_registry::{self, TurnInterruptionReason};
 use anyhow::{Context, Result, bail};
 use jcode_provider_core::request_scope::{ReplayGate, ReplayVerdicts};
 use jcode_session_types::{SpawnLimitKind as Limit, SpawnLimits, SpawnUsage};
-use std::time::Duration;
 
 const CLOSING_REQUESTS: u64 = 5;
-const RUNTIME_CLOSING_GRACE: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub(super) struct WorkerBudget {
     noticed: Option<Limit>,
     closing: Option<(Limit, u64)>,
-    _runtime: Option<tokio_util::task::AbortOnDropHandle<()>>,
+    registered: bool,
     /// How the current dispatch answers its provider's replay requests.
     replay_verdicts: Option<ReplayVerdicts>,
 }
@@ -34,34 +32,6 @@ impl WorkerRequest {
 }
 
 impl WorkerBudget {
-    pub(super) fn for_turn(agent: &Agent) -> Self {
-        let runtime = agent
-            .session
-            .spawn_grant()
-            .and_then(|grant| grant.limits.runtime_secs);
-        let _runtime = runtime.map(|limit| {
-            let session_id = agent.session.id().to_owned();
-            let hard = at_finish(limit);
-            let wait = Duration::from_secs(hard.saturating_sub(age_secs(agent)));
-            tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
-                tokio::time::sleep(wait).await;
-                turn_cancel_registry::request_finish(&session_id, &Limit::Runtime.to_string());
-                tokio::time::sleep(RUNTIME_CLOSING_GRACE).await;
-                turn_cancel_registry::mark_interruption(
-                    &session_id,
-                    TurnInterruptionReason::Cancel,
-                );
-                for signal in turn_cancel_registry::active_turn_signals(&session_id) {
-                    signal.fire();
-                }
-            }))
-        });
-        Self {
-            _runtime,
-            ..Self::default()
-        }
-    }
-
     /// A swarm worker's model and effort are pinned. A budgeted worker's
     /// provider must ask before it replays a request that failed mid-stream.
     pub(super) fn request_scope(&mut self, session: &crate::session::Session) -> WorkerRequest {
@@ -90,6 +60,10 @@ impl WorkerBudget {
         let Some(limits) = agent.session.spawn_grant().map(|grant| grant.limits) else {
             return Ok(None);
         };
+        if !self.registered {
+            jcode_base::worker_budget::register_worker(&agent.session)?;
+            self.registered = true;
+        }
         agent.session.settle_interrupted_spawn_attempts()?;
         let usage = agent.session.spawn_usage();
         // Unknown cost fails closed in every state, the closing window included.
@@ -110,10 +84,10 @@ impl WorkerBudget {
             }
             return Ok(None);
         }
-        if let Some(reason) = usage.stopped_by {
+        if let Some(reason) = usage.stopped_by.filter(|reason| *reason != Limit::Runtime) {
             bail!(reason);
         }
-        let checks = measurements(limits, usage, age_secs(agent));
+        let checks = measurements(limits, usage);
         if let Some((reason, _, max)) = checks
             .iter()
             .flatten()
@@ -139,41 +113,19 @@ impl WorkerBudget {
                 "<system-reminder>Worker budget reached ({reason}). Finish your work and report what remains.</system-reminder>"
             )));
         }
-        Ok(None)
+        jcode_base::worker_budget::take_warning(agent.session.id())
     }
-
-    pub(super) fn runtime_ended(&self, agent: &mut Agent) -> Result<()> {
-        if let Some(limit) = agent
-            .session
-            .spawn_grant()
-            .and_then(|grant| grant.limits.runtime_secs)
-            && age_secs(agent) >= at_finish(limit)
-        {
-            agent.session.stop_spawn_budget(Limit::Runtime)?;
-        }
-        Ok(())
-    }
-}
-
-fn age_secs(agent: &Agent) -> u64 {
-    let age = chrono::Utc::now().signed_duration_since(agent.session.created_at());
-    age.num_seconds().max(0).unsigned_abs()
 }
 
 fn at_finish(limit: u64) -> u64 {
     limit.saturating_add(limit.div_ceil(2))
 }
 
-fn measurements(
-    limits: SpawnLimits,
-    usage: SpawnUsage,
-    age: u64,
-) -> [Option<(Limit, u64, u64)>; 3] {
+fn measurements(limits: SpawnLimits, usage: SpawnUsage) -> [Option<(Limit, u64, u64)>; 2] {
     [
         limits
             .requests
             .map(|max| (Limit::Requests, usage.requests, u64::from(max))),
-        limits.runtime_secs.map(|max| (Limit::Runtime, age, max)),
         limits.cost_usd_milli.map(|max| {
             (
                 Limit::Cost,
@@ -213,7 +165,7 @@ mod tests {
             requests: Some(3),
             runtime_secs: Some(10),
             cost_usd_milli: Some(7),
-            context_tokens: None,
+            ..Default::default()
         };
         let usage = SpawnUsage {
             requests: 2,
@@ -221,10 +173,9 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            measurements(limits, usage, 4),
+            measurements(limits, usage),
             [
                 Some((Limit::Requests, 2, 3)),
-                Some((Limit::Runtime, 4, 10)),
                 Some((Limit::Cost, 500, 7000))
             ]
         );

@@ -19,6 +19,10 @@ use serde::Deserialize;
 
 #[derive(Clone, Deserialize)]
 pub(super) struct CommunicateInput {
+    tool_calls: Option<u64>,
+    runtime_secs: Option<u64>,
+    remaining_work: Option<String>,
+    request_id: Option<String>,
     pub(super) action: String,
     #[serde(default)]
     pub(super) key: Option<String>,
@@ -197,6 +201,7 @@ pub(super) struct Cleanup {
 }
 
 pub(super) enum Command {
+    Budget(jcode_session_types::budget::BudgetAction),
     Share {
         key: String,
         value: String,
@@ -369,6 +374,47 @@ impl CommunicateInput {
         let action = canonical_swarm_action(&self.action).to_string();
 
         Ok(match action.as_str() {
+            "request_budget" | "grant_budget" | "deny_budget" => {
+                use jcode_session_types::budget::{BudgetAction, BudgetDecision, BudgetDelta};
+                let extra = BudgetDelta {
+                    tool_calls: self.tool_calls.unwrap_or(0),
+                    runtime_secs: self.runtime_secs.unwrap_or(0),
+                };
+                let operation = if action == "request_budget" {
+                    BudgetAction::Request {
+                        extra,
+                        reason: self
+                            .reason
+                            .take()
+                            .ok_or_else(|| anyhow::anyhow!("reason is required"))?,
+                        remaining_work: self
+                            .remaining_work
+                            .take()
+                            .ok_or_else(|| anyhow::anyhow!("remaining_work is required"))?,
+                    }
+                } else {
+                    let worker = self
+                        .to_session
+                        .take()
+                        .ok_or_else(|| anyhow::anyhow!("to_session is required"))?;
+                    let decision = if action == "grant_budget" {
+                        BudgetDecision::Grant { extra }
+                    } else {
+                        BudgetDecision::Deny {
+                            reason: self
+                                .reason
+                                .take()
+                                .ok_or_else(|| anyhow::anyhow!("reason is required"))?,
+                        }
+                    };
+                    BudgetAction::Decide {
+                        worker,
+                        request_id: self.request_id.take(),
+                        decision,
+                    }
+                };
+                Command::Budget(operation)
+            }
             "share" | "share_append" => {
                 let key = self
                     .key

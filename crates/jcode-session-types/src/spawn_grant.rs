@@ -19,9 +19,18 @@ pub struct SpawnGrant {
     pub spawn: Option<SpawnRights>,
     #[serde(skip_serializing_if = "SpawnLimits::is_empty")]
     pub limits: SpawnLimits,
+    /// Set by the daemon when defaults add only a budget to an ordinary worker.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub budget_only: bool,
     /// Derived by the daemon at admission, never trusted as caller input.
     #[serde(skip_serializing_if = "SpawnModelPolicy::is_empty")]
     pub model_policy: SpawnModelPolicy,
+}
+
+impl SpawnGrant {
+    pub fn locks_policy(&self) -> bool {
+        !self.budget_only
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,11 +70,25 @@ pub struct SpawnLimits {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub requests: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub runtime_secs: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost_usd_milli: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_tokens: Option<u64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_call_budget_is_a_distinct_spawn_wire_limit() {
+        let wire = serde_json::json!({"requests": 2, "tool_calls": 6, "runtime_secs": 60});
+        let limits: SpawnLimits = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(limits).unwrap(), wire);
+    }
 }
 
 impl SpawnLimits {

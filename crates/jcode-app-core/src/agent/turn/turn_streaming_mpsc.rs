@@ -62,7 +62,7 @@ impl Agent {
         let mut consecutive_malformed_tool_rounds = 0u32;
         let mut network_recovery = crate::network_retry::NetworkRecoveryTracker::new();
         let mut finish = FinishPhase::Open;
-        let mut worker_budget = super::spawn_budget::WorkerBudget::for_turn(self);
+        let mut worker_budget = super::spawn_budget::WorkerBudget::default();
         let mut attempt_timings = Vec::new();
 
         if !unstarted.is_empty()
@@ -77,7 +77,6 @@ impl Agent {
                 ToolRoundEnd::TurnOver
             )
         {
-            worker_budget.runtime_ended(self)?;
             return Ok(());
         }
 
@@ -1929,12 +1928,10 @@ impl Agent {
                 self.run_streamed_tool_round(round).await?,
                 ToolRoundEnd::TurnOver
             ) {
-                worker_budget.runtime_ended(self)?;
                 return Ok(());
             }
         }
 
-        worker_budget.runtime_ended(self)?;
         Ok(())
     }
 }

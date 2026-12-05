@@ -1,0 +1,203 @@
+use super::*;
+
+fn db() -> Connection {
+    let db = Connection::open_in_memory().unwrap();
+    initialize(&db).unwrap();
+    db
+}
+
+fn delta(tool_calls: u64, runtime_secs: u64) -> BudgetDelta {
+    BudgetDelta {
+        tool_calls,
+        runtime_secs,
+    }
+}
+
+fn request(worker: &str, coordinator: &str, extra: BudgetDelta) -> BudgetRequest {
+    BudgetRequest {
+        id: format!("request-{worker}"),
+        worker: worker.into(),
+        coordinator: coordinator.into(),
+        extra,
+        reason: "One check remains".into(),
+        remaining_work: "Run it and report the result".into(),
+    }
+}
+
+fn calls(tool_calls: u64) -> SpawnLimits {
+    SpawnLimits {
+        tool_calls: Some(tool_calls),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn warn_once_at_eighty_percent_and_refuse_the_first_extra_call() {
+    let mut db = db();
+    register(&db, "worker", calls(5), 0).unwrap();
+    for _ in 0..3 {
+        assert!(admit(&mut db, "worker", false, 0).unwrap());
+    }
+    assert_eq!(warn(&mut db, "worker", 0).unwrap(), None);
+    admit(&mut db, "worker", false, 0).unwrap();
+    let warning = warn(&mut db, "worker", 0).unwrap().unwrap();
+    assert!(warning.contains("tool_calls: 4/5") && warning.contains("request_budget"));
+    assert_eq!(warn(&mut db, "worker", 0).unwrap(), None);
+    admit(&mut db, "worker", false, 0).unwrap();
+    let error = admit(&mut db, "worker", false, 0).unwrap_err();
+    assert!(error.is::<Exhausted>());
+    assert!(error.to_string().contains("5/5"));
+    assert!(admit(&mut db, "worker", true, 0).unwrap());
+}
+
+#[test]
+fn denial_remains_blocked_and_one_approved_extension_reopens_immediately() {
+    let mut db = db();
+    register(&db, "worker", calls(1), 0).unwrap();
+    admit(&mut db, "worker", false, 0).unwrap();
+    let requested = request("worker", "root", delta(1, 0));
+    submit_in(&mut db, requested.clone(), 1).unwrap();
+    for actor in ["worker", "sibling"] {
+        assert!(
+            decide_in(
+                &mut db,
+                "worker",
+                actor,
+                None,
+                &BudgetDecision::Grant { extra: delta(1, 0) },
+                2
+            )
+            .is_err()
+        );
+    }
+    decide_in(
+        &mut db,
+        "worker",
+        "root",
+        None,
+        &BudgetDecision::Deny {
+            reason: "Time to report".into(),
+        },
+        3,
+    )
+    .unwrap();
+    assert!(
+        admit(&mut db, "worker", false, 4)
+            .unwrap_err()
+            .to_string()
+            .contains("Time to report")
+    );
+    submit_in(
+        &mut db,
+        BudgetRequest {
+            id: "second-request".into(),
+            ..requested
+        },
+        5,
+    )
+    .unwrap();
+    let grant = BudgetDecision::Grant { extra: delta(1, 0) };
+    assert!(decide_in(&mut db, "worker", "root", Some("request-worker"), &grant, 6).is_err());
+    decide_in(&mut db, "worker", "root", Some("second-request"), &grant, 6).unwrap();
+    assert!(decide_in(&mut db, "worker", "root", None, &grant, 6).is_err());
+    assert!(admit(&mut db, "worker", false, 7).unwrap());
+    assert!(
+        admit(&mut db, "worker", false, 8)
+            .unwrap_err()
+            .to_string()
+            .contains("2/2")
+    );
+}
+
+#[test]
+fn nested_extensions_debit_the_parents_remaining_budget_across_children() {
+    let mut db = db();
+    register(&db, "parent", calls(3), 0).unwrap();
+    admit(&mut db, "parent", false, 0).unwrap();
+    for child in ["first", "second"] {
+        register(&db, child, calls(1), 0).unwrap();
+        submit_in(&mut db, request(child, "parent", delta(2, 0)), 1).unwrap();
+    }
+    let grant = BudgetDecision::Grant { extra: delta(2, 0) };
+    decide_in(&mut db, "first", "parent", None, &grant, 1).unwrap();
+    assert!(
+        decide_in(&mut db, "second", "parent", None, &grant, 1)
+            .unwrap_err()
+            .to_string()
+            .contains("remaining budget")
+    );
+    assert!(
+        admit(&mut db, "parent", false, 2)
+            .unwrap_err()
+            .is::<Exhausted>()
+    );
+}
+
+#[test]
+fn reload_preserves_runtime_usage_request_and_approved_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("budget.sqlite3");
+    let mut db = Connection::open(&path).unwrap();
+    initialize(&db).unwrap();
+    let limits = SpawnLimits {
+        runtime_secs: Some(10),
+        ..calls(2)
+    };
+    register(&db, "worker", limits, 0).unwrap();
+    admit(&mut db, "worker", false, 1).unwrap();
+    assert!(
+        warn(&mut db, "worker", 8)
+            .unwrap()
+            .unwrap()
+            .contains("runtime_secs: 8/10")
+    );
+    let requested = request("worker", "root", delta(0, 5));
+    submit_in(&mut db, requested.clone(), 10).unwrap();
+    drop(db);
+    let mut db = Connection::open(&path).unwrap();
+    assert!(
+        admit(&mut db, "worker", false, 10)
+            .unwrap_err()
+            .to_string()
+            .contains("runtime_secs 10/10")
+    );
+    let decided = decide_in(
+        &mut db,
+        "worker",
+        "root",
+        Some(&requested.id),
+        &BudgetDecision::Grant { extra: delta(0, 5) },
+        11,
+    )
+    .unwrap();
+    assert_eq!(decided, requested);
+    drop(db);
+    let mut db = Connection::open(path).unwrap();
+    register(&db, "worker", limits, 0).unwrap();
+    assert_eq!(warn(&mut db, "worker", 12).unwrap(), None);
+    assert!(admit(&mut db, "worker", false, 12).unwrap());
+    assert!(
+        admit(&mut db, "worker", false, 12)
+            .unwrap_err()
+            .to_string()
+            .contains("tool_calls 2/2")
+    );
+}
+
+#[test]
+fn zero_config_means_unlimited_but_unset_means_default() {
+    use jcode_session_types::budget::WorkerBudgetConfig;
+    let defaults: WorkerBudgetConfig = serde_json::from_value(serde_json::json!({})).unwrap();
+    assert_eq!(defaults.initial().tool_calls, Some(600));
+    assert_eq!(defaults.initial().runtime_secs, Some(28_800));
+    let unlimited: WorkerBudgetConfig = serde_json::from_value(
+        serde_json::json!({"worker_default_tool_calls": 0, "worker_default_runtime_secs": 0}),
+    )
+    .unwrap();
+    let mut db = db();
+    register(&db, "worker", unlimited.initial(), 0).unwrap();
+    for _ in 0..601 {
+        assert!(admit(&mut db, "worker", false, 28_801).unwrap());
+    }
+    assert_eq!(warn(&mut db, "worker", 28_801).unwrap(), None);
+}

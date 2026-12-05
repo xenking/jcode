@@ -621,11 +621,22 @@ pub fn dispatch_observer(event: HookEvent) {
 ///   (see [`parse_gate_stdout`]) that can deny, rewrite input, or add context
 /// - exit 2: block it; stderr becomes the error shown to the model
 /// - anything else (other exits, timeout, spawn failure): fail open
+#[cfg(test)]
 pub async fn run_pre_tool_gate(
     session_id: &str,
     working_dir: Option<&str>,
     tool_name: &str,
     tool_input_json: &str,
+) -> GateOutcome {
+    run_pre_tool_gate_with_budget(session_id, working_dir, tool_name, tool_input_json, false).await
+}
+
+pub async fn run_pre_tool_gate_with_budget(
+    session_id: &str,
+    working_dir: Option<&str>,
+    tool_name: &str,
+    tool_input_json: &str,
+    native_budget: bool,
 ) -> GateOutcome {
     let command_lines = hook_commands("pre_tool");
     let mut outcome = GateOutcome::allow();
@@ -635,6 +646,10 @@ pub async fn run_pre_tool_gate(
 
     let mut current_input = tool_input_json.to_string();
     for command_line in command_lines {
+        // Avoid enforcing the retired per-worker budget twice during rollout.
+        if native_budget && command_line.trim() == concat!("~/.", "jcode", "/hooks/worker-budget") {
+            continue;
+        }
         let mut event = HookEvent::new("pre_tool")
             .session_id(session_id)
             .field("TOOL_NAME", tool_name)

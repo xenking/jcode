@@ -320,24 +320,9 @@ enum Dispatch<'a> {
     Group(&'a RwLock<()>),
 }
 
-fn tool_hooks_configured() -> bool {
-    crate::config::config()
-        .hooks
-        .pre_tool_transform
-        .as_ref()
-        .is_some_and(|v| v.iter().any(|s| !s.trim().is_empty()))
-        || ["pre_tool", "post_tool", "post_tool_feedback"]
-            .iter()
-            .any(|event| crate::hooks::hook_configured(event))
-}
-
-fn dispatched_effect(tool: &dyn Tool, name: &str, input: &Value, ctx: &ToolContext) -> ToolEffect {
-    if remote_exec::routes(name, &ctx.session_id) || tool_hooks_configured() {
-        ToolEffect::Unknown
-    } else {
-        tool.effect(input, ctx)
-    }
-}
+#[path = "registry/dispatch_policy.rs"]
+mod dispatch_policy;
+use dispatch_policy::{budget_reporting_call, dispatched_effect};
 
 impl Registry {
     pub(crate) async fn effect(&self, name: &str, input: &Value, ctx: &ToolContext) -> ToolEffect {
@@ -919,18 +904,24 @@ impl Registry {
         // this call (exit 2 or JSON deny), rewrite its input, or attach
         // context for the model. Skipped entirely when not configured.
         let mut input = input;
+        let reporting = !is_custom && budget_reporting_call(resolved_name, &input);
+        let native_budget = jcode_base::worker_budget::admit_tool(&ctx.session_id, reporting)?;
         let mut gate_context: Vec<String> = Vec::new();
         if crate::hooks::hook_configured("pre_tool") {
             let input_json = input.to_string();
-            let outcome = crate::hooks::run_pre_tool_gate(
+            let outcome = crate::hooks::run_pre_tool_gate_with_budget(
                 &ctx.session_id,
                 working_dir.as_deref(),
                 resolved_name,
                 &input_json,
+                native_budget,
             )
             .await;
             gate_context = outcome.additional_context;
             if let Some(updated) = outcome.updated_input {
+                if reporting && !budget_reporting_call(resolved_name, &updated) {
+                    jcode_base::worker_budget::admit_tool(&ctx.session_id, false)?;
+                }
                 input = updated;
             }
             if let crate::hooks::GateDecision::Block { mut reason } = outcome.decision {

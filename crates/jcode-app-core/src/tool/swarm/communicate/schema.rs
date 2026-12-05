@@ -1,6 +1,81 @@
-use super::{ADVERTISED_SWARM_ACTIONS, apply_swarm_model_policy};
+use super::apply_swarm_model_policy;
 use crate::protocol::MAX_COMM_SUMMARY_TOOL_CALLS;
 use serde_json::{Value, json};
+
+pub(super) const ADVERTISED_SWARM_ACTIONS: &[&str] = &[
+    "spawn",
+    "message",
+    "status",
+    "plan_status",
+    "list",
+    "summary",
+    "await_members",
+    "stop",
+    "set_model",
+    "request_budget",
+    "grant_budget",
+    "deny_budget",
+    "compact",
+    "resume",
+    "retry",
+    "list_models",
+    "list_swarms",
+    "sessions",
+    "focus",
+];
+
+/// Map common action synonyms/typos to the canonical swarm action name. Models
+/// frequently invent near-miss verbs (e.g. `inbox` for reading messages, `send`
+/// for `message`), which previously produced an "Unknown action" error. Unknown
+/// inputs are returned unchanged so the normal validation path still reports them.
+pub(in crate::tool) fn canonical_swarm_action(action: &str) -> &str {
+    match action.trim().to_ascii_lowercase().as_str() {
+        "inbox" | "messages" | "check_messages" | "read_messages" | "read_inbox" => "read",
+        "send" | "msg" | "send_message" => "message",
+        // `dm` was its own action; `message` with `to_session` is identical,
+        // so route it there (one way to talk to an agent).
+        "dm" | "dm_session" | "direct_message" | "whisper" => "message",
+        "broadcast_all" | "announce" => "broadcast",
+        "agents" | "members" | "list_agents" | "list_members" | "roster" => "list",
+        "swarms" | "list_swarm" | "swarm_list" => "list_swarms",
+        "list_sessions" | "all_sessions" | "other_sessions" => "sessions",
+        "raise" | "raise_session" | "focus_session" | "show_session" | "open_session" => "focus",
+        "label_swarm" | "name_swarm" | "rename_swarm" | "set_label" => "set_swarm_label",
+        "models" | "model_list" | "list_model" | "list_providers" | "list_routes" => "list_models",
+        "plan" | "status_plan" => "plan_status",
+        "assign" => "assign_task",
+        "kill" | "terminate" => "stop",
+        _ => action,
+    }
+}
+
+pub(in crate::tool) const LEGACY_SWARM_ACTIONS: &[&str] = &[
+    "share",
+    "share_append",
+    "read",
+    "broadcast",
+    "channel",
+    "set_swarm_label",
+    "list_channels",
+    "channel_members",
+    "propose_plan",
+    "approve_plan",
+    "reject_plan",
+    "cleanup",
+    "assign_role",
+    "report",
+    "read_context",
+    "resync_plan",
+    "assign_task",
+    "assign_next",
+    "start",
+    "start_task",
+    "wake",
+    "reassign",
+    "replace",
+    "subscribe_channel",
+    "unsubscribe_channel",
+];
 
 pub(super) fn parameters() -> Value {
     let mut schema = json!({
@@ -89,11 +164,16 @@ pub(super) fn parameters() -> Value {
                     "models": {"type": "array", "items": {"type": "string"}}
                 }
             },
+            "tool_calls": {"type": "integer", "minimum": 0, "description": "Additional tool calls to request or grant."},
+            "runtime_secs": {"type": "integer", "minimum": 0, "description": "Additional wall-clock seconds to request or grant."},
+            "request_id": {"type": "string", "description": "The budget request being decided, if known."},
+            "remaining_work": {"type": "string", "description": "Work that would be completed with the extension."},
             "limits": {
                 "type": "object", "description": "Resource caps.", "additionalProperties": false,
                 "properties": {
                     "requests": {"type": "integer", "minimum": 0},
                     "runtime_secs": {"type": "integer", "minimum": 0},
+                    "tool_calls": {"type": "integer", "minimum": 0},
                     "cost_usd_milli": {"type": "integer", "minimum": 0},
                     "context_tokens": {"type": "integer", "minimum": 0}
                 }
