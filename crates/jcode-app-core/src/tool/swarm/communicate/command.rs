@@ -288,6 +288,41 @@ pub(super) enum Command {
     AwaitMembers(AwaitMembers),
 }
 
+impl SpawnLane {
+    pub(super) async fn prepare_lane(&self, session_id: &str) -> anyhow::Result<(String, usize)> {
+        if let Some(prompt) = &self.prompt {
+            crate::session::image_catalog::validate_forwarding(prompt).await?;
+        }
+        // Every spawned worker owns one lane in the coordinator's todo
+        // list: the lane named `label` in `phase` (default: the active
+        // phase). When it does not exist it is created with one todo
+        // named after the label, with the prompt as its details. The
+        // worker's own todo list is that lane and syncs only it.
+        let todos = crate::todo::load_todos(session_id)?;
+        let title =
+            super::derive_swarm_task_label(&self.label).unwrap_or_else(|| self.label.clone());
+        let (updated, lane_id) = crate::todo::stages::ensure_spawn_lane(
+            &todos,
+            &self.label,
+            self.phase,
+            &title,
+            self.prompt.as_deref(),
+            &{
+                let mut n = todos.len() + 1;
+                while todos.iter().any(|t| t.id == format!("lane-{n}")) {
+                    n += 1;
+                }
+                format!("lane-{n}")
+            },
+        );
+        if updated != todos {
+            crate::todo::save_todos(session_id, &updated)?;
+        }
+        let seeded_count = crate::todo::stages::lane_todos_for_worker(&updated, &lane_id).len();
+        Ok((lane_id, seeded_count))
+    }
+}
+
 impl CommunicateInput {
     /// The model override this call asks for, for policy checks that run
     /// before the call is interpreted.

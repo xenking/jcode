@@ -381,12 +381,20 @@ pub(super) async fn run_live_turn_if_idle(
     sessions: &SessionAgents,
     swarm: LiveTurnSwarmContext,
 ) -> bool {
-    accept_live_wake(session_id, message, system_reminder, sessions, swarm, None)
-        .await
-        .unwrap_or_else(|error| {
-            crate::logging::error(&format!("Cannot accept wake for {session_id}: {error:#}"));
-            false
-        })
+    accept_live_wake(
+        session_id,
+        message,
+        system_reminder,
+        sessions,
+        swarm,
+        None,
+        false,
+    )
+    .await
+    .unwrap_or_else(|error| {
+        crate::logging::error(&format!("Cannot accept wake for {session_id}: {error:#}"));
+        false
+    })
 }
 
 pub(super) async fn accept_live_wake(
@@ -396,15 +404,13 @@ pub(super) async fn accept_live_wake(
     sessions: &SessionAgents,
     swarm: LiveTurnSwarmContext,
     delivery_id: Option<String>,
+    forward_images: bool,
 ) -> anyhow::Result<bool> {
-    run_or_defer_wake(
-        session_id,
-        wake_input(message, system_reminder),
-        sessions,
-        swarm,
-        delivery_id,
-    )
-    .await
+    let mut input = wake_input(message, system_reminder);
+    if forward_images {
+        input.display_role = Some(crate::session::StoredDisplayRole::Swarm);
+    }
+    run_or_defer_wake(session_id, input, sessions, swarm, delivery_id).await
 }
 
 pub(super) async fn run_live_system_turn_if_idle(

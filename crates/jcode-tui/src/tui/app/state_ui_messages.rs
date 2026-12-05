@@ -32,6 +32,7 @@ fn display_message_from_stored_message(
         return Some(DisplayMessage::background_task(text));
     }
     if !matches!(message.role, Role::Assistant)
+        && message.display_role != Some(crate::session::StoredDisplayRole::Swarm)
         && let Some(swarm) = super::remote_notifications::swarm_delivery_display_message(&text)
     {
         return Some(swarm);
@@ -45,6 +46,7 @@ fn display_message_from_stored_message(
                 .or_else(|| Some(DisplayMessage::system(text)))
         }
         Some(crate::session::StoredDisplayRole::System) => Some(DisplayMessage::system(text)),
+        Some(crate::session::StoredDisplayRole::Swarm) => Some(DisplayMessage::user(text)),
         Some(crate::session::StoredDisplayRole::BackgroundTask) => {
             Some(DisplayMessage::background_task(text))
         }

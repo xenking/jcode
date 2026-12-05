@@ -180,6 +180,24 @@ pub(super) async fn handle_comm_message(
     swarm_event_tx: &broadcast::Sender<SwarmEvent>,
     _client_connections: &Arc<RwLock<HashMap<String, ClientConnectionInfo>>>,
 ) {
+    let forward_images = crate::session::image_catalog::contains_markers(&message);
+    if let Err(error) = crate::session::image_catalog::validate_forwarding(&message).await {
+        send_client_event_best_effort(
+            client_event_tx,
+            ServerEvent::Error {
+                id,
+                message: format!("{error:#}"),
+                retry_after_secs: None,
+            },
+            "client_comm_message: invalid image reference",
+        );
+        return;
+    }
+    let interrupt_source = if forward_images {
+        SoftInterruptSource::User
+    } else {
+        SoftInterruptSource::System
+    };
     let started = std::time::Instant::now();
     crate::logging::event_info(
         "COMM_LIFECYCLE",
@@ -679,7 +697,7 @@ pub(super) async fn handle_comm_message(
                             session_id,
                             notification_msg.clone(),
                             false,
-                            SoftInterruptSource::System,
+                            interrupt_source,
                             soft_interrupt_queues,
                             sessions,
                         )
@@ -722,6 +740,7 @@ pub(super) async fn handle_comm_message(
                                 swarm_event_tx,
                             ),
                             None,
+                            forward_images,
                         )
                         .await;
 
@@ -731,7 +750,7 @@ pub(super) async fn handle_comm_message(
                                 session_id,
                                 notification_msg.clone(),
                                 false,
-                                SoftInterruptSource::System,
+                                interrupt_source,
                                 soft_interrupt_queues,
                                 sessions,
                             )

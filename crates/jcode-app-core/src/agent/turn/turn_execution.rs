@@ -323,6 +323,7 @@ impl Agent {
                         crate::session::StoredDisplayRole::BackgroundTask => "background_task",
                         crate::session::StoredDisplayRole::System => "system",
                         crate::session::StoredDisplayRole::JarvisUser => "jarvis_user",
+                        crate::session::StoredDisplayRole::Swarm => "user",
                     }
                     .to_string()
                 }),
@@ -332,7 +333,10 @@ impl Agent {
             });
         }
         if !continues_turn
-            && display_role.is_none()
+            && matches!(
+                display_role,
+                None | Some(crate::session::StoredDisplayRole::Swarm)
+            )
             && let Some(event) = self.user_image_ids_event(input_start, &user_message)
         {
             let _ = event_tx.send(event);
@@ -457,6 +461,7 @@ impl Agent {
                     display_role: Some(
                         match message.display_role {
                             Some(crate::session::StoredDisplayRole::JarvisUser) => "jarvis_user",
+                            Some(crate::session::StoredDisplayRole::Swarm) => "user",
                             Some(crate::session::StoredDisplayRole::FileActivity) => {
                                 "file_activity"
                             }
@@ -548,10 +553,6 @@ impl Agent {
         queued_client_id: Option<&[String]>,
         attachment_data: Option<jcode_session_types::MessageAttachments>,
     ) -> Result<()> {
-        let mut blocks: Vec<ContentBlock> = images
-            .into_iter()
-            .map(|(media_type, data)| ContentBlock::Image { media_type, data })
-            .collect();
         let text = if continues_turn {
             user_message.to_string()
         } else {
@@ -560,18 +561,26 @@ impl Agent {
                 self.provider.reasoning_effort().as_deref(),
             )
         };
-        blocks.push(ContentBlock::Text {
-            text,
-            cache_control: None,
+        let forwarded = if images.is_empty()
+            && !continues_turn
+            && matches!(
+                display_role,
+                None | Some(crate::session::StoredDisplayRole::Swarm)
+            ) {
+            crate::session::image_catalog::compose(&text)?
+        } else {
+            None
+        };
+        let blocks = forwarded.unwrap_or_else(|| {
+            images
+                .into_iter()
+                .map(|(media_type, data)| ContentBlock::Image { media_type, data })
+                .chain([ContentBlock::Text {
+                    text,
+                    cache_control: None,
+                }])
+                .collect()
         });
-
-        if blocks.len() > 1 {
-            crate::logging::info(&format!(
-                "Agent received message with {} image(s)",
-                blocks.len() - 1
-            ));
-        }
-
         let starts_turn = !continues_turn && (blocks.len() > 1 || !user_message.trim().is_empty());
         let mut input_id = self.add_message_with_display_role(Role::User, blocks, display_role);
         if let Some(attachment_data) = attachment_data {

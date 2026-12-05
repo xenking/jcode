@@ -47,7 +47,9 @@ pub(super) async fn run_or_defer_wake(
                 return Ok(true);
             }
         }
-        if !fenced() {
+        // A peer image wake still needs a turn if the worker is already
+        // closing its current turn and can no longer drain soft interrupts.
+        if !fenced() && input.display_role != Some(crate::session::StoredDisplayRole::Swarm) {
             return Ok(false);
         }
     }

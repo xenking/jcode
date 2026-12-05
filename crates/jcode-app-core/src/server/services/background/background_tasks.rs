@@ -178,6 +178,7 @@ pub(super) async fn dispatch_background_task_completion(
                 swarm_event_tx,
             ),
             detached_delivery.map(|_| format!("wake-bg-{}", task.task_id)),
+            false,
         )
         .await
         {

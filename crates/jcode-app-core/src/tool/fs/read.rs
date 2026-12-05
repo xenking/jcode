@@ -320,7 +320,7 @@ impl Tool for ReadTool {
                 "intent": super::intent_schema_property(),
                 "file_path": {
                     "type": "string",
-                    "description": "Path to a file, or session-image://<image_id> or session-image://N for Image #N in this session."
+                    "description": "File, session-image://<image_id> from any session, or session-image://N from this session."
                 },
                 "start_line": {
                     "type": "integer",
@@ -344,10 +344,25 @@ impl Tool for ReadTool {
         }
         let params: ReadInput = super::parse_tool_args(input, ARGUMENT_EXAMPLE)?;
         if let Some(id) = params.file_path.strip_prefix("session-image://") {
-            let session = crate::session::Session::load_for_remote_startup(&ctx.session_id)?;
-            let image = session
-                .session_image(id)
-                .ok_or_else(|| anyhow::anyhow!("Session image not found: {id}"))?;
+            let selector = id.to_owned();
+            let session_id = ctx.session_id.clone();
+            let image = tokio::task::spawn_blocking(move || {
+                let local = crate::session::image_catalog::read_local(&session_id, &selector);
+                if selector.starts_with("img_") {
+                    // Preserve old occurrence aliases in the current session.
+                    match local {
+                        Ok(Some(image)) => return Ok(image),
+                        Ok(None) => {}
+                        Err(error) => crate::logging::debug(&format!(
+                            "Cannot resolve a local image alias: {error:#}"
+                        )),
+                    }
+                    crate::session::image_catalog::read(&selector)
+                } else {
+                    local?.ok_or_else(|| anyhow::anyhow!("Session image not found: {selector}"))
+                }
+            })
+            .await??;
             let id = image.info.image_id;
             let ordinal = image.info.ordinal;
             return Ok(ToolOutput::new(format!(

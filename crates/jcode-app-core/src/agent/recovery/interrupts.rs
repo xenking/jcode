@@ -504,21 +504,39 @@ impl Agent {
             }
             let content = parts.join("\n\n");
             parts.clear();
-            let mut blocks: Vec<ContentBlock> = std::mem::take(images)
-                .into_iter()
-                .map(|(media_type, data)| ContentBlock::Image { media_type, data })
-                .collect();
-            if !content.is_empty() {
-                blocks.push(ContentBlock::Text {
-                    text: content.clone(),
-                    cache_control: None,
-                });
-            }
-            agent.add_message_with_display_role(
-                Role::User,
-                blocks,
-                soft_interrupt_session_display_role(source),
-            );
+            let mut role = soft_interrupt_session_display_role(source);
+            let mut content = content;
+            let forwarded = if source == SoftInterruptSource::User && images.is_empty() {
+                match crate::session::image_catalog::compose(&content) {
+                    Ok(Some(blocks)) => {
+                        role = Some(StoredDisplayRole::Swarm);
+                        Some(blocks)
+                    }
+                    Ok(None) => None,
+                    Err(error) => {
+                        content.push_str(&format!(
+                            "\n\nImage attachment could not be loaded: {error:#}"
+                        ));
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let blocks = forwarded.unwrap_or_else(|| {
+                let mut blocks: Vec<ContentBlock> = std::mem::take(images)
+                    .into_iter()
+                    .map(|(media_type, data)| ContentBlock::Image { media_type, data })
+                    .collect();
+                if !content.is_empty() {
+                    blocks.push(ContentBlock::Text {
+                        text: content.clone(),
+                        cache_control: None,
+                    });
+                }
+                blocks
+            });
+            agent.add_message_with_display_role(Role::User, blocks, role);
             if !ids.is_empty() {
                 agent.session.rename_last_message(format!(
                     "queued:{}",
@@ -539,6 +557,9 @@ impl Agent {
 
         for message in messages {
             let has_skill = message.active_skill.is_some();
+            let has_markers = message.source == SoftInterruptSource::User
+                && message.images.is_empty()
+                && crate::session::image_catalog::contains_markers(&message.content);
             if let Some(skill) = message.active_skill.clone() {
                 if let Some(source) = current_source.take() {
                     flush_group(
@@ -619,7 +640,8 @@ impl Agent {
                     if source != message.source
                         || source != SoftInterruptSource::User
                         || !current_images.is_empty()
-                        || (!message.images.is_empty() && !current_parts.is_empty()) =>
+                        || ((has_markers || !message.images.is_empty())
+                            && !current_parts.is_empty()) =>
                 {
                     flush_group(
                         self,
@@ -637,7 +659,7 @@ impl Agent {
             current_parts.push(message.content);
             current_images.extend(message.images);
             current_ids.extend(message.client_id);
-            if has_skill {
+            if has_skill || has_markers {
                 flush_group(
                     self,
                     &mut injected,
@@ -758,6 +780,16 @@ impl Agent {
                     .session_image_references_for_message(&message.id, 0..count)
                     .map(|(id, reference)| (id, reference.map_or(0, |image| image.ordinal)))
                     .unzip();
+                if let Some(content) =
+                    crate::session::image_catalog::reanchor_markers(original, &image_ids)
+                {
+                    return Some(ServerEvent::UserImageIds {
+                        original_content: original.to_owned(),
+                        content,
+                        image_ids,
+                        image_ordinals,
+                    });
+                }
                 let mut content = original.to_string();
                 let mut missing = Vec::new();
                 for (index, id) in image_ids.iter().enumerate() {
