@@ -58,6 +58,26 @@ pub(crate) fn withdraw_worker(session_id: &str) {
     crate::tool::interactive::withdraw(session_id);
 }
 
+pub(super) async fn attached_owner_available(members: &SwarmMembers, session_id: &str) {
+    super::reload_recovery::ask_owner_available(session_id);
+    let workers = {
+        let members = members.read().await;
+        members
+            .keys()
+            .filter(|id| id.as_str() != session_id)
+            .filter(|id| {
+                super::swarm_ancestry::swarm_ancestors(&members, id)
+                    .iter()
+                    .any(|ancestor| ancestor == session_id)
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    for id in workers {
+        super::reload_recovery::ask_owner_available(&id);
+    }
+}
+
 #[cfg(test)]
 pub(in crate::server) mod tests {
     use super::*;

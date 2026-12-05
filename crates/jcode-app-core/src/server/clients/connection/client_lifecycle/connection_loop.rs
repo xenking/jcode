@@ -1159,7 +1159,7 @@ impl ClientConnection {
                     attachment.set_desktop_capabilities(self.desktop);
                 }
                 if newly_attached {
-                    super::super::reload_recovery::ask_owners_available(
+                    super::super::ask_chain::attached_owner_available(
                         &self.env.swarm_members,
                         &self.client_session_id,
                     )
