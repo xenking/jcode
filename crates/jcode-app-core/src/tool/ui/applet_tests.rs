@@ -51,7 +51,7 @@ async fn applet_requires_a_live_desktop_in_its_session() {
     let execute = |session| {
         registry.execute(
             "functions.applet",
-            json!({"action":"catalog"}),
+            json!({"action":"list"}),
             context(session, "applet-check"),
         )
     };
@@ -64,13 +64,7 @@ async fn applet_requires_a_live_desktop_in_its_session() {
             .contains("no Desktop client attached")
     );
     let desktop = crate::tool::interactive::attach_desktop(session);
-    assert!(
-        execute(session)
-            .await
-            .unwrap()
-            .output
-            .contains("ReviewChange")
-    );
+    execute(session).await.unwrap();
     drop(desktop);
     assert!(
         execute(session)
@@ -79,6 +73,25 @@ async fn applet_requires_a_live_desktop_in_its_session() {
             .to_string()
             .contains("no Desktop client attached")
     );
+}
+
+#[tokio::test]
+async fn the_catalog_needs_no_desktop() {
+    let output = AppletTool::new()
+        .execute(
+            json!({"action":"catalog"}),
+            context("applet-catalog-without-desktop", "catalog"),
+        )
+        .await
+        .expect("catalog without a Desktop client")
+        .output;
+    for constructor in [
+        "Card(title, children)",
+        "Select(bind, options)",
+        "ReviewChange",
+    ] {
+        assert!(output.contains(constructor), "{constructor} missing");
+    }
 }
 
 #[tokio::test]

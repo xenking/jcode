@@ -337,21 +337,10 @@ impl Tool for AppletTool {
             )
             .await;
         }
-        super::interactive::require_desktop(
-            &ctx.session_id,
-            super::interactive::DesktopTool::Applet,
-        )
-        .map_err(|error| {
-            anyhow!("{error}; open this session in Jcode Desktop or reply in plain text")
-        })?;
         let params: AppletInput = serde_json::from_value(input).context("invalid applet input")?;
         let action = params.action.as_deref().unwrap_or("mount");
-        if params.express.is_some() && !matches!(action, "mount" | "update") {
-            bail!("express is only supported for mount and update");
-        }
-        if params.express.is_some() && params.view.is_some() {
-            bail!("provide either view or express, not both");
-        }
+        // The catalog is documentation: an agent can learn the syntax before a
+        // Desktop is attached.
         if action == "catalog" {
             return Ok(ToolOutput::new(format!(
                 "{}\n{}\n{}",
@@ -360,6 +349,19 @@ impl Tool for AppletTool {
                 include_str!("applet_catalog.txt")
             ))
             .with_title("Native applet catalog"));
+        }
+        super::interactive::require_desktop(
+            &ctx.session_id,
+            super::interactive::DesktopTool::Applet,
+        )
+        .map_err(|error| {
+            anyhow!("{error}; open this session in Jcode Desktop or reply in plain text")
+        })?;
+        if params.express.is_some() && !matches!(action, "mount" | "update") {
+            bail!("express is only supported for mount and update");
+        }
+        if params.express.is_some() && params.view.is_some() {
+            bail!("provide either view or express, not both");
         }
         let sid = ctx.session_id.clone();
         let wait_for_seconds = params
