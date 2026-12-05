@@ -111,7 +111,11 @@ fn has_receipt(agent: &crate::agent::Agent, delivery_id: &str) -> Result<bool> {
     Ok(agent.iter_messages().any(|message| message.id == receipt))
 }
 
-pub(in crate::server) fn resume_deferred_wakes(handles: &ServerHandles) {
+pub(in crate::server) fn resume_deferred_wakes(
+    handles: &ServerHandles,
+    shutdown: tokio_util::sync::CancellationToken,
+) {
+    super::reminders::start(handles, shutdown);
     let result = (|| -> Result<()> {
         let paths = match fs::read_dir(directory()?) {
             Ok(paths) => paths,

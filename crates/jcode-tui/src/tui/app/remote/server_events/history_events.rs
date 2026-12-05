@@ -616,7 +616,10 @@ pub(super) fn handle_history_event(
                         if let Some(kinds) =
                             jcode_session_types::WakeKinds::from_display_role(&msg.role)
                         {
-                            return super::wake_display_message(kinds, msg.content);
+                            return super::injected_context::wake_display_message(
+                                kinds,
+                                msg.content,
+                            );
                         }
                         DisplayMessage {
                             role: msg.role,

@@ -1842,18 +1842,14 @@ fn is_tool_only_message(msg: &StoredMessage) -> bool {
 }
 
 fn role_label(msg: &StoredMessage) -> &'static str {
+    use crate::session::StoredDisplayRole as Display;
     match msg.display_role {
-        Some(crate::session::StoredDisplayRole::JarvisUser) => "user",
-        Some(
-            crate::session::StoredDisplayRole::System
-            | crate::session::StoredDisplayRole::AutomaticWake(_),
-        ) => "system",
-        Some(crate::session::StoredDisplayRole::BackgroundTask) => "background",
-        Some(crate::session::StoredDisplayRole::FileActivity) => "file_activity",
-        None => match msg.role {
-            crate::message::Role::User => "user",
-            crate::message::Role::Assistant => "assistant",
-        },
+        Some(Display::JarvisUser) => "user",
+        Some(Display::System | Display::AutomaticWake(_)) => "system",
+        Some(Display::BackgroundTask) => "background",
+        Some(Display::FileActivity) => "file_activity",
+        None if msg.role == crate::message::Role::User => "user",
+        None => "assistant",
     }
 }
 

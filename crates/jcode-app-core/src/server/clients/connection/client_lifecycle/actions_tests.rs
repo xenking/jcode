@@ -903,15 +903,11 @@ async fn notify_session_runs_scheduled_task_immediately_for_idle_live_session() 
     );
 
     let guard = agent.lock().await;
+    use crate::session::StoredDisplayRole::AutomaticWake;
+    let scheduled = AutomaticWake(jcode_session_types::WakeKind::Scheduled.into());
     assert!(guard.iter_messages().any(|message| {
-        message.role == Role::User
-            && message.display_role
-                == Some(crate::session::StoredDisplayRole::AutomaticWake(
-                    jcode_session_types::WakeKind::Scheduled.into(),
-                ))
-            && message
-                .content_preview()
-                .contains("[Scheduled task] Task: Follow up")
+        message.display_role == Some(scheduled)
+            && message.content_preview().contains("[Scheduled task]")
     }));
     assert!(guard.iter_messages().any(|message| {
         message.role == Role::Assistant

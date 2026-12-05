@@ -1,5 +1,69 @@
 use super::*;
 
+/// State of one durable `await-*` dependency inside a multi-target wait.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AwaitWaitStatus {
+    Running,
+    Resolved,
+    Expired,
+}
+
+impl AwaitWaitStatus {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Resolved => "completed",
+            Self::Expired => "expired",
+        }
+    }
+
+    pub(super) fn is_terminal(self) -> bool {
+        !matches!(self, Self::Running)
+    }
+
+    /// An expired wait will never resolve, so `first_failure` stops on it.
+    pub(super) fn is_failure(self) -> bool {
+        matches!(self, Self::Expired)
+    }
+}
+
+/// One durable dependency observed during a multi-target wait.
+#[derive(Clone, Debug)]
+pub(super) struct AwaitWaitState {
+    pub(super) id: String,
+    pub(super) status: AwaitWaitStatus,
+    pub(super) summary: Option<String>,
+}
+
+impl AwaitWaitState {
+    /// Read the durable state without requiring a live process. A record that
+    /// is gone (expired, superseded, or never written) is unknown, not finished.
+    pub(super) fn observe(id: &str) -> Option<Self> {
+        let dependency = crate::todo::await_dependency::load(&crate::storage::runtime_dir(), id)?;
+        let summary = dependency.outcome_summary();
+        let status = match (summary.is_some(), dependency.is_running()) {
+            (true, _) => AwaitWaitStatus::Resolved,
+            (false, true) => AwaitWaitStatus::Running,
+            (false, false) => AwaitWaitStatus::Expired,
+        };
+        Some(Self {
+            id: id.to_string(),
+            status,
+            summary,
+        })
+    }
+}
+
+/// Result of a wait over more than one target, process-backed or durable.
+#[derive(Debug)]
+struct WaitManyOutcome {
+    reason: String,
+    tasks: Vec<background::TaskStatusFile>,
+    dependencies: Vec<AwaitWaitState>,
+    /// Ids that matched neither a task nor a durable dependency.
+    unknown: Vec<String>,
+}
+
 pub(super) async fn wait_on_await_dependency(
     ctx: &ToolContext,
     id: &str,
