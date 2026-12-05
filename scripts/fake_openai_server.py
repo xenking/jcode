@@ -84,6 +84,35 @@ def nested_response(messages, text_of, control, hold):
     return f"NESTED_LEAF_{role}_{token}", None
 
 
+def image_sharing_response(prompt, messages, control):
+    def call(step, tool, **args):
+        return "", [{"id": f"call_image_share_{step}", "type": "function", "function": {
+            "name": tool, "arguments": json.dumps(dict(args, intent=f"Verify image sharing: {step}")),
+        }}]
+
+    replies = {m.get("tool_call_id") for m in messages if m["role"] == "tool"}
+    if "[e2e:image-share-root]" in prompt and "call_image_share_spawn" not in replies:
+        ids = list(dict.fromkeys(re.findall(r"img_[0-9a-f]{32}", prompt)))
+        if len(ids) == 2:
+            return call("spawn", "swarm", action="spawn", label="image-worker", spawn_mode="headless",
+                        working_dir=str(control.parent / "work" / "worker"),
+                        prompt=f"[e2e:image-share-worker] first [#{ids[0]}] second [#{ids[1]}]")
+    if (dm := re.search(r"\[e2e:image-share-dm:(img_[0-9a-f]{32})\]", prompt)) and "call_image_share_dm" not in replies:
+        return call("dm", "swarm", action="message", to_session="image-worker", delivery="wake",
+                    message=f"fixture DM before [#{dm[1]}] fixture DM after")
+    if "[e2e:image-share-unknown]" in prompt and "call_image_share_unknown" not in replies:
+        return call("unknown", "swarm", action="message", to_session="image-worker", delivery="wake",
+                    message="unknown fixture [#img_00000000000000000000000000000000]")
+    if reader := re.search(r"\[e2e:image-share-reader:([^:]+):(img_[0-9a-f]{32})\]", prompt):
+        if "call_image_share_query" not in replies:
+            return call("query", "session_search", mode="images", query="sidebar screenshot")
+        if "call_image_share_listing" not in replies:
+            return call("listing", "session_search", mode="images", session_id=reader[1])
+        if "call_image_share_read" not in replies:
+            return call("read", "read", file_path=f"session-image://{reader[2]}")
+    return "Image-sharing fixture acknowledged.", None
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -138,6 +167,8 @@ class H(BaseHTTPRequestHandler):
             return
         if nested:
             text, tool_calls = nested
+        elif CONTROL and req.get("tools") and "[e2e:image-share-" in prompt:
+            text, tool_calls = image_sharing_response(prompt, msgs, CONTROL)
         elif "[e2e:session-mcp]" in prompt:
             tool_name = "mcp__session_fixture__receipt"
             if has_tool_result:
