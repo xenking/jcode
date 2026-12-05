@@ -79,6 +79,76 @@ fn stale_terminals_cannot_settle_or_touch_newer_work() {
 }
 
 #[test]
+fn pending_decision_stays_answerable_until_its_ask_closes() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    for terminal in [
+        ServerEvent::Done { id: 99 },
+        ServerEvent::Error {
+            id: 99,
+            message: "provider error".into(),
+            retry_after_secs: None,
+        },
+        ServerEvent::Interrupted,
+    ] {
+        let mut app = create_test_app();
+        let mut remote = RemoteConnection::dummy();
+        app.is_processing = true;
+        app.current_message_id = Some(99);
+        let request_id = "ask-budget-regression".to_owned();
+        handle_server_event(
+            &mut app,
+            ServerEvent::AskUserRequest {
+                request_id: request_id.clone(),
+                tool_call_id: "budget-regression".into(),
+                questions: vec![crate::protocol::AskQuestion {
+                    question: "Extend the worker's budget?".into(),
+                    header: Some("Budget".into()),
+                    options: ["Grant", "Deny"]
+                        .into_iter()
+                        .map(|label| crate::protocol::AskOption {
+                            label: label.into(),
+                            description: None,
+                        })
+                        .collect(),
+                    multi_select: false,
+                    allow_other: false,
+                    approval: None,
+                }],
+                requester_label: None,
+                kind: crate::protocol::AskKind::Question,
+                revision: None,
+                body: None,
+                opened_by: None,
+            },
+            &mut remote,
+        );
+        handle_server_event(&mut app, terminal, &mut remote);
+        let picker = app
+            .ask_picker
+            .as_mut()
+            .expect("decision remains answerable");
+        let crate::tui::app::ask_picker::AskKeyOutcome::Done(response) =
+            picker.handle_key(crossterm::event::KeyCode::Char('2'))
+        else {
+            panic!("Deny should submit the decision")
+        };
+        assert_eq!(response.answers.unwrap()[0].selected, ["Deny"]);
+        handle_server_event(
+            &mut app,
+            ServerEvent::AskClosed {
+                request_id,
+                closure: crate::protocol::AskClosure::Withdrawn {
+                    reason: "decided elsewhere".into(),
+                },
+            },
+            &mut remote,
+        );
+        assert!(app.ask_picker.is_none());
+    }
+}
+
+#[test]
 fn runtime_command_error_preserves_active_turn_and_clears_request_ownership() {
     let mut app = create_test_app();
     let runtime = tokio::runtime::Runtime::new().unwrap();

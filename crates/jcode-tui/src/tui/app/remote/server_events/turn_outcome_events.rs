@@ -78,7 +78,6 @@ pub(super) fn handle_error_event(
     }
     if app.is_processing || app.current_message_id == Some(id) {
         app.record_rex_turn_outcome(Some(crate::tui::rex::TurnOutcome::Error));
-        app.dismiss_ask_picker();
         app.dismiss_routing_gate();
     }
     // Clamp server hints so a bogus value cannot park the turn for days.
@@ -489,7 +488,6 @@ pub(super) fn handle_done_event(
         } else {
             final_response.then_some(crate::tui::rex::TurnOutcome::Done)
         });
-        app.dismiss_ask_picker();
         auto_poked = app.schedule_turn_end_followups_after_response(final_response);
         let mut stop_fields = app.recovery_log_fields("turn_end_policy");
         stop_fields.push(("completed_request_id", id.to_string()));
