@@ -222,21 +222,36 @@ async fn open_decision_delivery(busy: bool) {
         .unwrap()
         .response;
     assert_eq!(answer.answers.as_ref().unwrap()[0].comments["B"], NOTE);
-    let restored = crate::session::Session::load(session_id).unwrap();
-    assert!(
-        crate::session::render_messages(&restored)
-            .iter()
-            .any(|message| {
-                message
-                    .tool_data
-                    .as_ref()
-                    .is_some_and(|tool| tool.id == CALL)
-                    && message
-                        .ask
-                        .as_ref()
-                        .is_some_and(|record| record.response == answer)
-            }),
-        "open row must retain the typed answer when restored"
+    send(
+        &mut writer,
+        json!({"type":"get_history_page","id":4,"limit":128}),
+    )
+    .await;
+    let ServerEvent::HistoryPage { fragments, .. } = event(&mut reader, "history page", |e| {
+        matches!(e, ServerEvent::HistoryPage { id: 4, .. })
+    })
+    .await
+    else {
+        unreachable!()
+    };
+    let restored = fragments
+        .iter()
+        .map(|fragment| {
+            serde_json::from_str::<serde_json::Value>(fragment["text"].as_str().unwrap()).unwrap()
+        })
+        .find_map(|row| {
+            let tool = &row["message"]["tool"];
+            (tool["id"].as_str() == Some(CALL)).then(|| {
+                serde_json::from_value::<jcode_harness_api::HistoryTool>(tool.clone()).unwrap()
+            })
+        })
+        .expect("open row was missing from the history page");
+    assert_eq!(
+        restored
+            .ask
+            .expect("typed answer was missing from the history page")
+            .response,
+        answer
     );
     runtime.shutdown().await;
     daemon.await.unwrap();
