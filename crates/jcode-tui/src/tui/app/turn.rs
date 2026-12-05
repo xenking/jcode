@@ -1,63 +1,14 @@
 #[path = "turn_system_reminder.rs"]
-mod system_reminder;
+pub(super) mod system_reminder;
 use super::*;
+#[path = "turn_prepared_turn.rs"]
+mod prepared_turn;
+
 use crate::message::ToolDefinition;
 
-/// Keep raw JSON separate for every in-flight call. Unkeyed providers address
-/// the most recently started call, preserving the legacy sequential behavior.
-#[derive(Default)]
-struct PendingStreamingTools {
-    calls: Vec<(ToolCall, String)>,
-}
-
-impl PendingStreamingTools {
-    fn start(&mut self, tool: ToolCall) {
-        self.calls.push((tool, String::new()));
-    }
-
-    fn input(&mut self, id: Option<&str>, delta: &str) {
-        let call = match id {
-            Some(id) => self.calls.iter_mut().find(|(tool, _)| tool.id == id),
-            None => self.calls.last_mut(),
-        };
-        if let Some((_, input)) = call {
-            input.push_str(delta);
-        }
-    }
-
-    fn finish(&mut self, id: Option<&str>) -> Option<ToolCall> {
-        let index = match id {
-            Some(id) => self.calls.iter().position(|(tool, _)| tool.id == id)?,
-            None => self.calls.len().checked_sub(1)?,
-        };
-        let (mut tool, input) = self.calls.remove(index);
-        tool.input = ToolCall::parse_streamed_input_to_object(&input);
-        tool.refresh_intent_from_input();
-        Some(tool)
-    }
-
-    fn signature(&mut self, id: &str, signature: &str) {
-        if let Some((tool, _)) = self.calls.iter_mut().find(|(tool, _)| tool.id == id) {
-            tool.thought_signature = Some(signature.to_owned());
-        }
-    }
-
-    fn drain(&mut self) -> impl Iterator<Item = ToolCall> + '_ {
-        self.calls.drain(..).map(|(mut tool, input)| {
-            tool.input = ToolCall::parse_streamed_input_to_object(&input);
-            tool.refresh_intent_from_input();
-            tool
-        })
-    }
-
-    fn is_empty(&self) -> bool {
-        self.calls.is_empty()
-    }
-
-    fn clear(&mut self) {
-        self.calls.clear();
-    }
-}
+#[path = "turn_streaming_tools.rs"]
+mod streaming_tools;
+use streaming_tools::PendingStreamingTools;
 
 impl App {
     /// Run turn with interactive input handling (redraws UI, accepts input during streaming)
@@ -109,12 +60,18 @@ impl App {
                 return Ok(());
             }
 
-            let (provider_messages, compaction_event) = self.messages_for_provider();
+            let (mut provider_messages, compaction_event) = self.messages_for_provider();
             if let Some(event) = compaction_event {
-                self.handle_compaction_event(event);
+                self.handle_compaction_event(event, None);
+                provider_messages = self.messages_for_provider().0;
             }
 
-            let tools = self.registry.definitions(None).await;
+            let mut tools = self.registry.definitions(None).await;
+            let pinned = self.session.pinned_skill_names();
+            tools.retain(|tool| {
+                !crate::agent_profile::tools_withheld_without_mode(pinned)
+                    .any(|name| name == tool.name)
+            });
             // Non-blocking memory: uses pending result from last turn, spawns check for next turn
             let memory_pending = self.build_memory_prompt_nonblocking(&provider_messages);
             // Use split prompt for better caching - static content cached, dynamic not.
@@ -143,13 +100,15 @@ impl App {
             // Clone data needed for the API call to avoid borrow issues
             // The future would hold references across the select! which conflicts with handle_key
             let provider = self.provider.clone();
-            let mut provider_messages = provider_messages;
             let cache_signature_len = provider_messages.len();
             if let Some(pending) = &memory_pending {
-                provider_messages.push(Message::user(&format!(
-                    "<system-reminder>\n{}\n</system-reminder>",
-                    pending.prompt
-                )));
+                provider_messages.push(
+                    Message::user(&format!(
+                        "<system-reminder>\n{}\n</system-reminder>",
+                        pending.prompt
+                    ))
+                    .into_request_only(),
+                );
             }
             let request_messages = if crate::config::config().features.message_timestamps {
                 Message::with_timestamps(&provider_messages)
@@ -167,6 +126,9 @@ impl App {
             );
 
             // Make API call non-blocking - poll it in select! so we can handle input while waiting
+            let mut attempt_clock =
+                jcode_session_types::AttemptClock::new(Instant::now(), chrono::Utc::now());
+            let mut attempt_timings = Vec::new();
             let mut api_future = std::pin::pin!(provider.complete_split(
                 &request_messages,
                 &tools,
@@ -325,8 +287,8 @@ impl App {
             let provider_name = self.provider.name().to_string();
             let store_reasoning_content =
                 crate::provider::stores_reasoning_content_for_context(&provider_name);
-            let mut reasoning_content = String::new();
-            let mut reasoning_signature = String::new();
+            let mut reasoning =
+                crate::message::TurnReasoning::new(&provider_name, store_reasoning_content);
             let mut openai_reasoning_items: Vec<ContentBlock> = Vec::new();
             // Provider-executed tool items (e.g. native web search), stored
             // verbatim at their position in the response for exact replay.
@@ -393,19 +355,14 @@ impl App {
                                         tool_calls.extend(pending_tools.drain());
                                         if !text_content.is_empty() || !tool_calls.is_empty() {
                                             let mut content_blocks = Vec::new();
+                                            content_blocks.extend(provider_native_items.anthropic_thinking().cloned());
                                             if !text_content.is_empty() {
                                                 content_blocks.push(ContentBlock::Text {
                                                     text: format!("{}\n\n[generation interrupted by user]", text_content),
                                                     cache_control: None,
                                                 });
                                             }
-                                            crate::message::push_reasoning_blocks(
-                                                &mut content_blocks,
-                                                &provider_name,
-                                                &reasoning_content,
-                                                Some(&reasoning_signature),
-                                                store_reasoning_content,
-                                            );
+                                            reasoning.append_history(&mut content_blocks);
                                             if store_reasoning_content {
                                                 content_blocks.extend(openai_reasoning_items.iter().cloned());
                                             }
@@ -416,7 +373,7 @@ impl App {
                                                 let content_clone = content_blocks.clone();
                                                 self.add_provider_message(Message {
                                                     role: Role::Assistant,
-                                                    content: content_blocks,
+                                                    content: content_blocks.into(),
                                                     timestamp: Some(chrono::Utc::now()),
                                                     tool_duration_ms: None,
                                                 });
@@ -437,6 +394,8 @@ impl App {
                                                     duration_secs: self.display_turn_duration_secs(),
                                                     title: None,
                                                     tool_data: None,
+                                                    codemode: None,
+                                                    ask: None,
                                                 });
                                                 }
                                             }
@@ -456,19 +415,14 @@ impl App {
                                             tool_calls.extend(pending_tools.drain());
                                             // Build content blocks for partial response
                                             let mut content_blocks = Vec::new();
+                                            content_blocks.extend(provider_native_items.anthropic_thinking().cloned());
                                             if !text_content.is_empty() {
                                                 content_blocks.push(ContentBlock::Text {
                                                     text: text_content.clone(),
                                                     cache_control: None,
                                                 });
                                             }
-                                            crate::message::push_reasoning_blocks(
-                                                &mut content_blocks,
-                                                &provider_name,
-                                                &reasoning_content,
-                                                Some(&reasoning_signature),
-                                                store_reasoning_content,
-                                            );
+                                            reasoning.append_history(&mut content_blocks);
                                             if store_reasoning_content {
                                                 content_blocks.extend(openai_reasoning_items.iter().cloned());
                                             }
@@ -479,7 +433,7 @@ impl App {
                                             if !content_blocks.is_empty() {
                                                 self.add_provider_message(Message {
                                                     role: Role::Assistant,
-                                                    content: content_blocks,
+                                                    content: content_blocks.into(),
                                                     timestamp: Some(chrono::Utc::now()),
                                                     tool_duration_ms: None,
                                                 });
@@ -496,6 +450,8 @@ impl App {
                                                     duration_secs: None,
                                                     title: None,
                                                     tool_data: None,
+                                                    codemode: None,
+                                                    ask: None,
                                                 });
                                                 }
                                             }
@@ -509,12 +465,13 @@ impl App {
                                             duration_secs: None,
                                             title: None,
                                             tool_data: None,
+                                            codemode: None,
+                                            ask: None,
                                         });
                                         // Clear streaming state and continue with new turn
                                         self.clear_streaming_render_state();
                                         self.streaming_tool_calls.clear();
                                         self.stream_buffer = StreamBuffer::new();
-                                        reasoning_content.clear();
                                         interleaved = true;
                                         // Continue to next iteration of outer loop (new API call)
                                         break;
@@ -572,6 +529,8 @@ impl App {
                     stream_event = stream.next() => {
                         match stream_event {
                             Some(Ok(event)) => {
+                                let event_at = Instant::now();
+                                attempt_clock.observe(&event, event_at);
                                 // Track activity for status display
                                 crate::logging::watchdog::beat("turn.stream");
                                 self.last_stream_activity = Some(Instant::now());
@@ -587,7 +546,7 @@ impl App {
                                         }
                                         self.status = ProcessingStatus::Streaming;
                                         text_content.push_str(&text);
-                                        self.resume_streaming_tps();
+                                        self.set_stream_output_counting(true);
                                         // The buffer queues a CloseReasoning marker ahead of real
                                         // output so any open reasoning region closes in order as
                                         // the paced stream reveals.
@@ -618,7 +577,7 @@ impl App {
                                         ) {
                                             let ops = self.stream_buffer.flush();
                                             self.apply_stream_ops(ops);
-                                            let mut corrected = self.streaming.streaming_text.clone();
+                                            let mut corrected = self.streaming.streaming_text.to_string();
                                             if crate::message::replace_text_suffix(
                                                 &mut corrected, &old_text, &new_text,
                                             ).is_some() {
@@ -631,12 +590,13 @@ impl App {
                                     }
                                     StreamEvent::ToolUseStart { id, name } => {
                                         self.streaming.response_output.tool();
+                                        self.turn_tool_call_seen = true;
                                         self.usage_reset.openai_quota_rejected = false;
                                         // Tool input JSON is still provider-generated output and is
                                         // included in provider output-token usage. Keep the TPS timer
                                         // running until the tool call has finished streaming; actual
                                         // tool execution is excluded below at ToolUseEnd.
-                                        self.resume_streaming_tps();
+                                        self.set_stream_output_counting(true);
                                         self.clear_active_experimental_feature_notice();
                                         self.broadcast_debug(crate::tui::backend::DebugEvent::ToolStart {
                                             id: id.clone(),
@@ -691,7 +651,7 @@ impl App {
                                         // collecting output-token deltas while excluding tool runtime.
                                         if let Some(tool) = pending_tools.finish(id) {
                                             if pending_tools.is_empty() {
-                                                self.pause_streaming_tps(true);
+                                                self.set_stream_output_counting(true);
                                             }
                                             if let Some(key) = Self::experimental_feature_key_for_tool(&tool) {
                                                 self.note_experimental_feature_use(key);
@@ -721,6 +681,8 @@ impl App {
                                                 duration_secs: None,
                                                 title: None,
                                                 tool_data: Some(tool.clone()),
+                                                codemode: None,
+                                                ask: None,
                                             });
 
                                             tool_calls.push(tool);
@@ -768,6 +730,7 @@ impl App {
                                             );
                                         if let Some(output) = output_tokens {
                                             self.streaming.streaming_output_tokens = output;
+                                            self.streaming.streaming_output_tps_milli = attempt_clock.output_tps_milli(output, event_at);
                                             self.accumulate_streaming_output_tokens(
                                                 output,
                                                 &mut call_output_tokens_seen,
@@ -793,6 +756,7 @@ impl App {
                                         self.update_terminal_title();
                                     }
                                     StreamEvent::ConnectionPhase { phase } => {
+                                        self.stream_message_ended = false;
                                         let was_connecting = matches!(
                                             self.status,
                                             ProcessingStatus::Connecting(_)
@@ -819,6 +783,7 @@ impl App {
                                             status_spinner_renderer.draw_full(self, terminal)?;
                                         }
                                     }
+                                    StreamEvent::SpeedReported { .. } => {}
                                     StreamEvent::ServiceTier { tier, requested } => {
                                         self.remote_reported_service_tier = Some((requested, tier.clone()));
                                         self.status_detail = Some(format!("Provider tier: {tier}"));
@@ -826,14 +791,26 @@ impl App {
                                     StreamEvent::TextDone => {}
                     StreamEvent::MessageEnd { stop_reason } => {
                                         self.streaming.response_output.finish(stop_reason.as_deref());
-                                        self.pause_streaming_tps(true);
+                                        self.set_stream_output_counting(true);
                                         self.stream_message_ended = true;
                                         saw_message_end = true;
                                         if eager_stream_redraw {
                                             status_spinner_renderer.draw_full(self, terminal)?;
                                         }
                                     }
+                                    StreamEvent::ResolvedModel { model } => {
+                                        call_usage.resolved_model = jcode_provider_core::nonempty_response_model(Some(&model)).map(str::to_string);
+                                    }
                                     StreamEvent::RetryRollback { attempt, max } => {
+                                        attempt_timings.push(attempt_clock.finish(event_at, None));
+                                        attempt_clock = jcode_session_types::AttemptClock::new(event_at, chrono::Utc::now());
+                                        // Account for any observed failed-attempt usage, then
+                                        // clear its response model before the next attempt.
+                                        crate::telemetry::record_simple_completion_usage(
+                                            Some(self.session.id()), &provider_name, &model_at_request_start,
+                                            crate::telemetry::UsageSource::Agent,
+                                            std::mem::take(&mut call_usage),
+                                        );
                                         // Transient transport fault mid-stream; the provider is
                                         // replaying the request from the top. Discard the partial
                                         // attempt (accumulators + on-screen streaming render) so
@@ -851,8 +828,7 @@ impl App {
                                         pending_tools.clear();
                                         generated_image_contexts.clear();
                                         sdk_tool_results.clear();
-                                        reasoning_content.clear();
-                                        reasoning_signature.clear();
+                                        reasoning.clear();
                                         openai_reasoning_items.clear();
                                         provider_native_items.clear();
                                         openai_native_compaction = None;
@@ -903,7 +879,7 @@ impl App {
                                     }
                                     StreamEvent::ThinkingStart => {
                                         let start = Instant::now();
-                                        self.resume_streaming_tps();
+                                        self.set_stream_output_counting(true);
                                         self.thinking_start = Some(start);
                                         self.thinking_buffer.clear();
                                         self.thinking_prefix_emitted = false;
@@ -915,12 +891,10 @@ impl App {
                                         }
                                     }
                                     StreamEvent::ThinkingSignatureDelta(signature) => {
-                                        if store_reasoning_content {
-                                            reasoning_signature.push_str(&signature);
-                                        }
+                                        reasoning.push_signature(&signature);
                                     }
                                     StreamEvent::ThinkingDelta(thinking_text) => {
-                                        self.resume_streaming_tps();
+                                        self.set_stream_output_counting(true);
                                         // Reflect active reasoning in the status line even when the
                                         // provider streams reasoning deltas without an explicit
                                         // ThinkingStart (e.g. OpenRouter, Bedrock) or when the
@@ -945,7 +919,7 @@ impl App {
                                         // Always capture reasoning text so it can be
                                         // persisted as a history-only trace, regardless
                                         // of provider replay support.
-                                        reasoning_content.push_str(&thinking_text);
+                                        reasoning.push_text(&thinking_text);
                                         // When reasoning text is hidden, the status flip to
                                         // "thinking…" is the only visible signal, so repaint
                                         // promptly on the first delta.
@@ -954,7 +928,8 @@ impl App {
                                         }
                                     }
                                     StreamEvent::ThinkingEnd => {
-                                        self.pause_streaming_tps(true);
+                                        reasoning.finish_block(&mut provider_native_items, text_content.len());
+                                        self.set_stream_output_counting(true);
                                         self.thinking_start = None;
                                         self.thinking_buffer.clear();
                                         self.broadcast_debug(crate::tui::backend::DebugEvent::ThinkingEnd);
@@ -1055,7 +1030,7 @@ impl App {
                                             )
                                             && let Some(output) = display.output
                                         {
-                                            self.pause_streaming_tps(false);
+                                            self.set_stream_output_counting(false);
                                             self.commit_pending_streaming_assistant_message();
                                             let input = display
                                                 .input
@@ -1074,6 +1049,8 @@ impl App {
                                                 duration_secs: None,
                                                 title: None,
                                                 tool_data: Some(tool_call),
+                                                codemode: None,
+                                                ask: None,
                                             });
                                             self.status = ProcessingStatus::Streaming;
                                         }
@@ -1086,7 +1063,7 @@ impl App {
                                         output_format,
                                         revised_prompt,
                                     } => {
-                                        self.pause_streaming_tps(false);
+                                        self.set_stream_output_counting(false);
                                         self.commit_pending_streaming_assistant_message();
                                         let input = crate::message::generated_image_tool_input(
                                             &path,
@@ -1112,6 +1089,8 @@ impl App {
                                             duration_secs: None,
                                             title: Some("Generated image".to_string()),
                                             tool_data: Some(tool_call),
+                                            codemode: None,
+                                            ask: None,
                                         });
                                         if let Some(image) = crate::message::generated_image_rendered_image(
                                             &id,
@@ -1150,11 +1129,12 @@ impl App {
                                             session_id: self.session_id().to_string(),
                                             message_id: self.session_id().to_string(),
                                             tool_call_id: request_id.clone(),
-                                            working_dir: self.session.working_dir.as_deref().map(PathBuf::from),
+                                            working_dir: self.session.working_dir().map(PathBuf::from),
                                             stdin_request_tx: None,
                                             graceful_shutdown_signal: None,
                                             execution_mode: crate::tool::ToolExecutionMode::AgentTurn,
                                         };
+                                        attempt_clock.pause(event_at);
                                         let tool_result = self
                                             .registry
                                             .execute(
@@ -1174,6 +1154,7 @@ impl App {
                                         if let Some(sender) = self.provider.native_result_sender() {
                                             let _ = sender.send(native_result).await;
                                         }
+                                        attempt_clock.resume(Instant::now());
                                     }
                                 }
                             }
@@ -1232,10 +1213,30 @@ impl App {
                 }
             }
 
+            let timing = attempt_clock.finish(Instant::now(), None);
+            self.streaming.streaming_output_tps_milli =
+                call_usage.output_tokens.and_then(|output| {
+                    jcode_session_types::output_tps_milli(output, timing.active_stream_ms)
+                });
+            self.streaming.attempt_timing = Some(timing.clone());
+            attempt_timings.push(timing);
+
+            // Persisted usage is what this request reported. The streaming
+            // display counters can still hold the previous request's numbers.
+            let stored_usage = crate::session::StoredTokenUsage {
+                prompt_tokens: None,
+                input_tokens: call_usage.input_tokens.unwrap_or(0),
+                output_tokens: call_usage.output_tokens.unwrap_or(0),
+                cache_read_input_tokens: call_usage.cache_read_input_tokens,
+                cache_creation_input_tokens: call_usage.cache_creation_input_tokens,
+                request_elapsed_ms: Some(api_start.elapsed().as_millis() as u64),
+                attempt_timings,
+            };
+
             // Record before the interleave early-continue: an interrupted call
             // still consumed whatever the provider reported.
             crate::telemetry::record_simple_completion_usage(
-                Some(&self.session.id),
+                Some(self.session.id()),
                 &provider_name,
                 &model_at_request_start,
                 crate::telemetry::UsageSource::Agent,
@@ -1257,13 +1258,7 @@ impl App {
                     cache_control: None,
                 });
             }
-            crate::message::push_reasoning_blocks(
-                &mut content_blocks,
-                &provider_name,
-                &reasoning_content,
-                Some(&reasoning_signature),
-                store_reasoning_content,
-            );
+            reasoning.append_history(&mut content_blocks);
             if store_reasoning_content {
                 content_blocks.extend(openai_reasoning_items.iter().cloned());
             }
@@ -1276,11 +1271,16 @@ impl App {
                 let content_clone = content_blocks.clone();
                 self.add_provider_message(Message {
                     role: Role::Assistant,
-                    content: content_blocks,
+                    content: content_blocks.into(),
                     timestamp: Some(chrono::Utc::now()),
                     tool_duration_ms: None,
                 });
-                let message_id = self.session.add_message(Role::Assistant, content_clone);
+                let message_id = self.session.add_message_ext(
+                    Role::Assistant,
+                    content_clone,
+                    None,
+                    Some(stored_usage),
+                );
                 let _ = self.session.save();
                 for tc in &tool_calls {
                     self.tool_result_ids.insert(tc.id.clone());
@@ -1319,6 +1319,8 @@ impl App {
                         duration_secs: duration,
                         title: None,
                         tool_data: None,
+                        codemode: None,
+                        ask: None,
                     });
                     self.push_turn_footer(duration);
                 }
@@ -1326,8 +1328,8 @@ impl App {
                 // Had tool calls - only display text that came AFTER the last tool
                 // (text before each tool was already committed in ToolUseEnd handler)
                 if !self.streaming.streaming_text.is_empty() {
-                    let content =
-                        self.collapse_reasoning_for_commit(self.streaming.streaming_text.clone());
+                    let content = self
+                        .collapse_reasoning_for_commit(self.streaming.streaming_text.to_string());
                     if !content.trim().is_empty() {
                         self.push_display_message(DisplayMessage {
                             role: "assistant".to_string(),
@@ -1336,6 +1338,8 @@ impl App {
                             duration_secs: duration,
                             title: None,
                             tool_data: None,
+                            codemode: None,
+                            ask: None,
                         });
                     }
                 }
@@ -1353,7 +1357,7 @@ impl App {
                     for blocks in generated_image_contexts.drain(..) {
                         self.add_provider_message(Message {
                             role: Role::User,
-                            content: blocks.clone(),
+                            content: blocks.clone().into(),
                             timestamp: Some(chrono::Utc::now()),
                             tool_duration_ms: None,
                         });
@@ -1380,13 +1384,13 @@ impl App {
 
                 let message_id = assistant_message_id
                     .clone()
-                    .unwrap_or_else(|| self.session.id.clone());
+                    .unwrap_or_else(|| self.session.id().to_owned());
 
                 // Check if SDK already executed this tool
                 if let Some((sdk_content, sdk_is_error)) = sdk_tool_results.remove(&tc.id) {
                     // Use SDK result
                     Bus::global().publish(BusEvent::ToolUpdated(ToolEvent {
-                        session_id: self.session.id.clone(),
+                        session_id: self.session.id().to_owned(),
                         message_id: message_id.clone(),
                         tool_call_id: tc.id.clone(),
                         tool_name: tc.name.clone(),
@@ -1424,7 +1428,8 @@ impl App {
                             tool_use_id: tc.id.clone(),
                             content: sdk_content,
                             is_error: if sdk_is_error { Some(true) } else { None },
-                        }],
+                        }]
+                        .into(),
                         timestamp: Some(chrono::Utc::now()),
                         tool_duration_ms: None,
                     });
@@ -1442,17 +1447,17 @@ impl App {
 
                 // Execute locally
                 let ctx = ToolContext {
-                    session_id: self.session.id.clone(),
+                    session_id: self.session.id().to_owned(),
                     message_id: message_id.clone(),
                     tool_call_id: tc.id.clone(),
-                    working_dir: self.session.working_dir.as_deref().map(PathBuf::from),
+                    working_dir: self.session.working_dir().map(PathBuf::from),
                     stdin_request_tx: None,
                     graceful_shutdown_signal: None,
                     execution_mode: crate::tool::ToolExecutionMode::AgentTurn,
                 };
 
                 Bus::global().publish(BusEvent::ToolUpdated(ToolEvent {
-                    session_id: self.session.id.clone(),
+                    session_id: self.session.id().to_owned(),
                     message_id: message_id.clone(),
                     tool_call_id: tc.id.clone(),
                     tool_name: tc.name.clone(),
@@ -1510,6 +1515,8 @@ impl App {
                                                     duration_secs: self.display_turn_duration_secs(),
                                                     title: None,
                                                     tool_data: None,
+                                                    codemode: None,
+                                                    ask: None,
                                                 });
                                                 }
                                             }
@@ -1576,7 +1583,7 @@ impl App {
                             let mut needs_redraw = false;
                             match bus_event {
                                 Ok(BusEvent::SubagentStatus(status)) => {
-                                    if status.session_id == self.session.id {
+                                    if status.session_id == self.session.id() {
                                         let display = if let Some(model) = &status.model {
                                             format!("{} · {}", status.status, model)
                                         } else {
@@ -1587,13 +1594,13 @@ impl App {
                                     }
                                 }
                                 Ok(BusEvent::BatchProgress(progress)) => {
-                                    if progress.session_id == self.session.id {
+                                    if progress.session_id == self.session.id() {
                                         self.batch_progress = Some(progress);
                                         needs_redraw = true;
                                     }
                                 }
                                 Ok(BusEvent::SidePanelUpdated(update)) => {
-                                    if update.session_id == self.session.id {
+                                    if update.session_id == self.session.id() {
                                         self.set_side_panel_snapshot(update.snapshot);
                                         needs_redraw = true;
                                     }
@@ -1624,7 +1631,7 @@ impl App {
                 let (output, is_error, tool_title) = match result {
                     Ok(o) => {
                         Bus::global().publish(BusEvent::ToolUpdated(ToolEvent {
-                            session_id: self.session.id.clone(),
+                            session_id: self.session.id().to_owned(),
                             message_id: message_id.clone(),
                             tool_call_id: tc.id.clone(),
                             tool_name: tc.name.clone(),
@@ -1636,7 +1643,7 @@ impl App {
                     }
                     Err(e) => {
                         Bus::global().publish(BusEvent::ToolUpdated(ToolEvent {
-                            session_id: self.session.id.clone(),
+                            session_id: self.session.id().to_owned(),
                             message_id: message_id.clone(),
                             tool_call_id: tc.id.clone(),
                             tool_name: tc.name.clone(),
@@ -1681,7 +1688,7 @@ impl App {
                 for blocks in generated_image_contexts.drain(..) {
                     self.add_provider_message(Message {
                         role: Role::User,
-                        content: blocks.clone(),
+                        content: blocks.clone().into(),
                         timestamp: Some(chrono::Utc::now()),
                         tool_duration_ms: None,
                     });

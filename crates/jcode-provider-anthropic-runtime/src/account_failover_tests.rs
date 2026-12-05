@@ -174,9 +174,9 @@ fn http_retry_decision_with_policy(
                 scopes: vec![],
             })
             .unwrap();
-        jcode_base::provider::clear_claude_provider_unavailability_for_account_label(Some(
-            &stored_label,
-        ));
+        jcode_base::routing_availability::clear_claude_provider_unavailability_for_account_label(
+            Some(&stored_label),
+        );
         account_labels.push(stored_label);
     }
     let mut _exhaustion_target_guard = None;
@@ -238,7 +238,7 @@ fn http_retry_decision_with_policy(
     if alternate_cooling_down {
         assert!(account_labels.len() > 1);
         jcode_base::auth::claude::set_active_account_override(Some(account_labels[1].clone()));
-        jcode_base::provider::record_provider_unavailable_for_account(
+        jcode_base::routing_availability::record_provider_unavailable_for_account(
             "claude",
             "rate limit reached",
         );
@@ -276,6 +276,7 @@ fn http_retry_decision_with_policy(
                     Err(error) => panic!("local HTTP accept failed: {error}"),
                 }
             };
+            socket.set_nonblocking(false).unwrap();
             socket
                 .set_read_timeout(Some(std::time::Duration::from_secs(3)))
                 .unwrap();
@@ -403,6 +404,7 @@ fn http_retry_decision_with_policy(
     };
     let (decision, rolled_back) = runtime.block_on(async {
         if let Some(router) = &router {
+            let mut stage = "first account request";
             tokio::time::timeout(std::time::Duration::from_secs(3), async {
                 let case = router_case.unwrap();
                 let initial_result = if case.split {
@@ -443,14 +445,14 @@ fn http_retry_decision_with_policy(
                     "prompt must not mutate global account preference"
                 );
                 assert!(
-                    jcode_base::provider::provider_unavailability_detail_for_account_label(
+                    jcode_base::routing_availability::provider_unavailability_detail_for_account_label(
                         "claude",
                         Some(&account_labels[0])
                     )
                     .is_some()
                 );
                 assert!(
-                    jcode_base::provider::provider_unavailability_detail_for_account_label(
+                    jcode_base::routing_availability::provider_unavailability_detail_for_account_label(
                         "claude",
                         Some(&account_labels[1])
                     )
@@ -475,6 +477,7 @@ fn http_retry_decision_with_policy(
                     Some(&account_labels[0]),
                     "session-local selection must not rewrite global preference"
                 );
+                stage = "second account request";
                 let result = if case.split {
                     router
                         .complete_split(&[], &[], "Test", "dynamic", None)
@@ -510,7 +513,7 @@ fn http_retry_decision_with_policy(
                     );
                     for label in &account_labels {
                         assert!(
-                            jcode_base::provider::provider_unavailability_detail_for_account_label(
+                            jcode_base::routing_availability::provider_unavailability_detail_for_account_label(
                                 "claude",
                                 Some(label)
                             )
@@ -521,6 +524,7 @@ fn http_retry_decision_with_policy(
                     assert!(!jcode_base::provider::has_eligible_alternate_account(
                         "claude"
                     ));
+                    stage = "cached exhaustion";
                     let next_error = if case.split {
                         router
                             .complete_split(&[], &[], "Test", "dynamic", None)
@@ -558,11 +562,14 @@ fn http_retry_decision_with_policy(
                 panic!("working account stream must end with MessageEnd");
             })
             .await
-            .expect("router must switch accounts without 60s sleep")
+            .unwrap_or_else(|error| {
+                panic!("router stalled at {stage} after {} requests: {error}", requests.load(Ordering::SeqCst));
+            })
         } else {
             let (tx, mut rx) = mpsc::channel(64);
             let task = tokio::spawn(run_stream_with_retries(
                 Client::builder().no_proxy().build().unwrap(),
+                jcode_base::egress::Transport::default(),
                 "test-token".into(),
                 true,
                 ApiRequest {
@@ -571,12 +578,15 @@ fn http_retry_decision_with_policy(
                     system: None,
                     messages: vec![],
                     tools: None,
+                    tool_choice: None,
                     metadata: None,
                     thinking: None,
                     output_config: None,
                     temperature: None,
                     service_tier: None,
+                    speed: None,
                     stream: true,
+                    effort_record: None,
                 },
                 tx,
                 Arc::new(RwLock::new(None)),
@@ -586,6 +596,7 @@ fn http_retry_decision_with_policy(
                 Arc::new(std::sync::RwLock::new("claude-sonnet-4-6".into())),
                 transport,
                 retry_settings,
+                None,
             ));
             let result = tokio::time::timeout(std::time::Duration::from_secs(3), async {
                 let mut rolled_back = false;

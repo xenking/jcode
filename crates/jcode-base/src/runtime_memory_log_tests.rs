@@ -59,7 +59,10 @@ fn append_server_sample_writes_jsonl_under_memory_logs_dir() {
         background: ServerRuntimeMemoryBackground { task_count: 0 },
         embeddings: ServerRuntimeMemoryEmbeddings {
             model_available: false,
-            stats: crate::embedding::stats(),
+            stats: EmbedderStats {
+                embed_calls: 17,
+                ..EmbedderStats::default()
+            },
         },
     };
 
@@ -72,6 +75,8 @@ fn append_server_sample_writes_jsonl_under_memory_logs_dir() {
     assert_eq!(parsed["source"], "test");
     assert_eq!(parsed["server"]["id"], "server_test");
     assert_eq!(parsed["kind"], "process");
+    assert_eq!(parsed["embeddings"]["model_available"], false);
+    assert_eq!(parsed["embeddings"]["embed_calls"], 17);
 
     if let Some(prev) = prev_home {
         crate::env::set_var("JCODE_HOME", prev);
@@ -177,7 +182,7 @@ fn controller_defers_attribution_until_min_spacing() {
             background: ServerRuntimeMemoryBackground { task_count: 0 },
             embeddings: ServerRuntimeMemoryEmbeddings {
                 model_available: false,
-                stats: crate::embedding::stats(),
+                stats: EmbedderStats::default(),
             },
         },
     );

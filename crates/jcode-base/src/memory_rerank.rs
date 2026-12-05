@@ -18,7 +18,9 @@
 
 use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::memory_rerank_backoff::{failure_backoff_active, record_failure_backoff};
 
 use crate::memory_types::MemoryEntry;
 use crate::sidecar::{Sidecar, SidecarErrorKind};
@@ -29,36 +31,8 @@ Order them best-first: a memory ranks high if a competent engineer would say kno
 Off-topic, generic, or keyword-only matches rank low. \
 Reply with ONLY a JSON array of candidate numbers, best first, e.g. [3,1,7]. Include only clearly useful candidates; omit ones that are not relevant. No prose.";
 
-const TRANSIENT_FAILURE_BACKOFF: Duration = Duration::from_secs(30);
-static FAILURE_BACKOFF_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
 static REPORTED_PERMANENT_FAILURES: LazyLock<Mutex<HashSet<String>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
-
-fn failure_backoff_active() -> bool {
-    let Ok(mut guard) = FAILURE_BACKOFF_UNTIL.lock() else {
-        return false;
-    };
-    match *guard {
-        Some(until) if until > Instant::now() => true,
-        Some(_) => {
-            *guard = None;
-            false
-        }
-        None => false,
-    }
-}
-
-fn record_failure_backoff() {
-    if let Ok(mut guard) = FAILURE_BACKOFF_UNTIL.lock() {
-        let candidate = Instant::now() + TRANSIENT_FAILURE_BACKOFF;
-        if match *guard {
-            Some(existing) => existing < candidate,
-            None => true,
-        } {
-            *guard = Some(candidate);
-        }
-    }
-}
 
 fn report_permanent_failure_once(error: &anyhow::Error) {
     let message = error.to_string();
@@ -71,13 +45,6 @@ fn report_permanent_failure_once(error: &anyhow::Error) {
             "Memory consensus judge permanently misconfigured; fix credentials or the configured memory model",
             [("error", message)],
         );
-    }
-}
-
-/// Clear the process-wide judge circuit breaker after real auth state changes.
-pub(crate) fn clear_failure_backoff() {
-    if let Ok(mut guard) = FAILURE_BACKOFF_UNTIL.lock() {
-        *guard = None;
     }
 }
 
@@ -107,12 +74,24 @@ fn truncate_head(s: &str, max: usize) -> String {
 /// Build the listwise rerank prompt from a focused query and `(id, content)`
 /// candidate pairs. Candidates are presented as a 1-based numbered list.
 pub fn build_rerank_prompt(focused_query: &str, candidates: &[(String, String)]) -> String {
+    build_rerank_prompt_from_contents(
+        focused_query,
+        candidates.iter().map(|(_, content)| content.as_str()),
+    )
+}
+
+// Consume borrowed contents synchronously, returning only the bounded owned prompt.
+// No candidate copies or input iterator need to survive an inference await.
+fn build_rerank_prompt_from_contents<'a>(
+    focused_query: &str,
+    contents: impl ExactSizeIterator<Item = &'a str>,
+) -> String {
     let q = truncate_tail(focused_query, MAX_QUERY_CHARS);
-    let mut p = String::with_capacity(256 + candidates.len() * 64);
+    let mut p = String::with_capacity(256 + contents.len() * 64);
     p.push_str("CURRENT REQUEST:\n");
     p.push_str(&q);
     p.push_str("\n\nCANDIDATE MEMORIES:\n");
-    for (i, (_id, content)) in candidates.iter().enumerate() {
+    for (i, content) in contents.enumerate() {
         let one_line = truncate_head(content, MAX_CANDIDATE_CHARS).replace('\n', " ");
         p.push_str(&format!("{}. {}\n", i + 1, one_line));
     }
@@ -281,19 +260,17 @@ pub async fn rerank_candidates_consensus_attributed(
     // NOTE: a single candidate is still JUDGED (no bypass). The judge is the only
     // thing allowed to surface memory, so even one item must clear it.
 
-    let pairs: Vec<(String, String)> = candidates
-        .iter()
-        .map(|(e, _)| (e.id.clone(), e.content.clone()))
-        .collect();
-    let prompt = build_rerank_prompt(focused_query, &pairs);
+    let prompt = build_rerank_prompt_from_contents(
+        focused_query,
+        candidates.iter().map(|(entry, _)| entry.content.as_str()),
+    );
     let n = candidates.len();
 
     // Fire `votes` independent reranks concurrently.
     let futures = (0..votes).map(|_| {
-        let sidecar = sidecar.clone();
-        let prompt = prompt.clone();
+        let prompt = &prompt;
         async move {
-            match sidecar.complete(LLM_RERANK_SYSTEM, &prompt).await {
+            match sidecar.complete(LLM_RERANK_SYSTEM, prompt).await {
                 Ok(resp) => extract_ranking(&resp, n), // Some([]) = nothing relevant
                 Err(e) => {
                     match crate::sidecar::classify_error(&e) {
@@ -403,11 +380,10 @@ pub async fn rerank_candidates_with_mode_attributed(
     // NOTE: a single candidate is still JUDGED (no bypass) so the judge stays the
     // only thing that can surface memory.
 
-    let pairs: Vec<(String, String)> = candidates
-        .iter()
-        .map(|(e, _)| (e.id.clone(), e.content.clone()))
-        .collect();
-    let prompt = build_rerank_prompt(focused_query, &pairs);
+    let prompt = build_rerank_prompt_from_contents(
+        focused_query,
+        candidates.iter().map(|(entry, _)| entry.content.as_str()),
+    );
     let n = candidates.len();
 
     let order = match sidecar.complete(LLM_RERANK_SYSTEM, &prompt).await {
@@ -578,6 +554,77 @@ mod tests {
         assert!(p.contains("2. second memory"));
     }
 
+    // Frozen pre-borrowing implementation, to guard byte-for-byte prompt parity.
+    fn legacy_prompt(query: &str, candidates: &[(String, String)]) -> String {
+        let count = query.chars().count();
+        let q: String = query.chars().skip(count.saturating_sub(4000)).collect();
+        let mut prompt = String::from("CURRENT REQUEST:\n");
+        prompt.push_str(&q);
+        prompt.push_str("\n\nCANDIDATE MEMORIES:\n");
+        for (i, (_, content)) in candidates.iter().enumerate() {
+            let content: String = content.chars().take(600).collect();
+            prompt.push_str(&format!("{}. {}\n", i + 1, content.replace('\n', " ")));
+        }
+        prompt.push_str("\nReturn candidate numbers ranked best-first as a JSON array.");
+        prompt
+    }
+
+    #[test]
+    fn borrowed_prompt_matches_legacy_exactly() {
+        let cases = [
+            (String::new(), vec![]),
+            (
+                "修正 🦀\nrequest\r\n".to_owned(),
+                vec![
+                    (
+                        "ignored identifier".to_owned(),
+                        "café\n記憶🦀\r\n".to_owned(),
+                    ),
+                    (String::new(), String::new()),
+                ],
+            ),
+            (
+                format!("discarded prefix{}", "界🦀".repeat(2100)),
+                vec![
+                    (
+                        "large id".repeat(1000),
+                        format!("{}TAIL", "é\n🦀".repeat(1000)),
+                    ),
+                    ("boundary".to_owned(), "界".repeat(600)),
+                    ("over boundary".to_owned(), "🦀".repeat(601)),
+                ],
+            ),
+        ];
+        for (query, candidates) in cases {
+            let expected = legacy_prompt(&query, &candidates);
+            assert_eq!(build_rerank_prompt(&query, &candidates), expected);
+            assert_eq!(
+                build_rerank_prompt_from_contents(
+                    &query,
+                    candidates.iter().map(|(_, content)| content.as_str()),
+                ),
+                expected,
+            );
+        }
+    }
+
+    #[test]
+    fn borrowed_prompt_owns_only_formatted_output() {
+        let prompt = {
+            let mut candidates = cands(&["temporary"]);
+            candidates[0].0.content = format!("{}discarded tail", "界\n".repeat(300));
+            let prompt = build_rerank_prompt_from_contents(
+                "old prefix".repeat(1000).as_str(),
+                candidates.iter().map(|(entry, _)| entry.content.as_str()),
+            );
+            // The synchronous helper's result does not retain any candidate borrow.
+            candidates.clear();
+            prompt
+        };
+        assert!(!prompt.contains("discarded tail"));
+        assert!(prompt.contains(&format!("1. {}\n", "界 ".repeat(300))));
+    }
+
     #[test]
     fn tally_consensus_requires_agreement() {
         // Two judges. Candidate 0 picked by both, 1 by one, 2 by neither.
@@ -617,17 +664,19 @@ mod tests {
 
     #[test]
     fn transient_judge_failure_backoff_arms_and_auth_invalidation_clears_it() {
-        clear_failure_backoff();
+        crate::memory_rerank_backoff::clear_failure_backoff();
         assert!(!failure_backoff_active());
         record_failure_backoff();
         assert!(failure_backoff_active());
-        clear_failure_backoff();
+        crate::auth::AuthStatus::invalidate_cached_status();
+        assert!(failure_backoff_active());
+        crate::auth::AuthStatus::invalidate_cache();
         assert!(!failure_backoff_active());
     }
 
     #[test]
     fn permanent_judge_failure_does_not_arm_backoff() {
-        clear_failure_backoff();
+        crate::memory_rerank_backoff::clear_failure_backoff();
         let error = anyhow::anyhow!("Claude API error (404 Not Found): not_found_error");
         assert_eq!(
             crate::sidecar::classify_error(&error),

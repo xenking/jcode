@@ -2,12 +2,17 @@
 //!
 //! Uses newline-delimited JSON over Unix socket.
 //! Server streams events back to clients during message processing.
+//! Session images can be listed and fetched by stable identity.
+//! Queued skill delivery is negotiated by the queued_prompt_active_skill capability.
 //!
 //! Socket types:
 //! - Main socket: TUI/client communication with agent
 //! - Agent socket: Inter-agent communication (AI-to-AI)
 
 use serde::{Deserialize, Serialize};
+
+#[cfg(test)]
+mod image_requests_tests;
 
 /// Selected model-provider OAuth identity for the telemetry notice handshake.
 /// Debug formatting must never disclose this personal information.
@@ -35,26 +40,57 @@ impl std::fmt::Debug for ProviderOAuthEmail {
     }
 }
 
-mod comm_format;
+mod routing;
+pub use routing::*;
+mod screen;
+pub use screen::*;
 mod notifications;
 
-pub use comm_format::*;
 pub use jcode_session_types::TurnStopReason;
+pub use jcode_session_types::desktop_state::{
+    DESKTOP_STATE_CAPABILITY, DesktopStateChange, DesktopStateEntry, DesktopStateRejection,
+};
 pub use jcode_session_types::{
-    ASK_DECLINED_MESSAGE, ASK_MAX_OPTIONS, ASK_MAX_QUESTIONS, ASK_MIN_OPTIONS, AskAnswer,
-    AskOption, AskQuestion, AskResponse, format_ask_answers, validate_ask_questions,
+    ASK_DECLINED_MESSAGE, ASK_MAX_OPTIONS, ASK_MAX_QUESTIONS, ASK_MIN_OPTIONS, ApprovalChoice,
+    AskAnswer, AskAnswerRejection, AskClosure, AskKind, AskOpener, AskOption, AskQuestion,
+    AskRecord, AskResponse, ClientAskResolution, OpenClientAsk, ToolApproval,
+    validate_ask_questions,
 };
 pub use notifications::{FeatureToggle, NotificationType};
+/// A native card body as the agent's `ask` tool takes it: exactly one of an
+/// applet `view` tree or `express` source. The daemon compiles and validates it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskBody {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<jcode_applet_types::View>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub express: Option<String>,
+}
+
+mod rollout;
+pub use rollout::{RolloutAdmissionHold, RolloutBlocker, RolloutHoldPhase};
+
+const EGRESS_WAIT_PREFIX: &str = "waiting for egress proxy ";
+
+pub fn waiting_for_egress_phase(name: &str, reason: std::io::ErrorKind) -> String {
+    format!("{EGRESS_WAIT_PREFIX}'{name}': {reason}")
+}
+
+pub fn is_waiting_for_egress_phase(phase: &str) -> bool {
+    phase.starts_with(EGRESS_WAIT_PREFIX)
+}
 
 use jcode_batch_types::BatchProgress;
 use jcode_message_types::{InputShellResult, ToolCall};
-use jcode_plan::{PlanItem, VersionedPlan, next_runnable_item_ids, summarize_plan_graph};
+use jcode_plan::PlanItem;
 use jcode_side_panel_types::{SidePanelSnapshot, snapshot_is_empty};
 
 fn applets_is_empty(applets: &jcode_applet_types::AgentApplets) -> bool {
     applets.instances.is_empty()
 }
-use std::collections::BTreeMap;
+mod swarm_plan;
+pub use swarm_plan::{PlanGraphStatus, SwarmPlanNode};
 
 #[path = "protocol_memory.rs"]
 mod memory_snapshots;
@@ -275,10 +311,23 @@ impl<'a> From<&'a HistoryMessage> for HistoryMessageRef<'a> {
 /// A message in conversation history (for sync)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HistoryMessage {
+    /// Unix epoch milliseconds when the stored message was recorded, so
+    /// clients show when it arrived rather than when they rendered it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_duration_ms: Option<u64>,
+    #[serde(default, flatten, skip_serializing_if = "Option::is_none")]
+    pub codemode: Option<Box<jcode_session_types::CodemodeSummary>>,
+    /// The typed answer when this row is a completed `ask`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<Box<jcode_session_types::AskRecord>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_stats: Option<jcode_session_types::ResponseStats>,
     pub role: String,
     pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<jcode_session_types::StoredAttachment>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_calls: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -307,6 +356,14 @@ pub struct TokenUsageTotals {
     pub cache_reported_input_tokens: u64,
     pub cache_read_input_tokens: u64,
     pub cache_creation_input_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub unknown_attempts: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub unknown_input_tokens_estimate: u64,
+}
+
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -403,8 +460,30 @@ impl AuthChanged {
 pub type ReloadRecoverySnapshot = jcode_selfdev_types::ReloadRecoveryDirective;
 
 mod wire;
-pub use wire::{AccountUsageSnapshot, AccountUsageWindow, Request, ServerEvent, TurnIdentity};
-pub use wire::{SessionToolConfig, SessionToolDefinition};
+pub use wire::{AccountUsageSnapshot, AccountUsageWindow, DaemonIdentity, Request, ServerEvent};
+
+/// Identity of a turn within one runtime incarnation. Request IDs are not turn IDs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnIdentity {
+    pub runtime_generation: String,
+    pub turn_id: u64,
+}
+pub use wire::{
+    QueuedPrompt, QueuedPromptEditOutcome, QueuedPromptMode, QueuedPromptRejection,
+    QueuedPromptRemovalOutcome, SessionMcpServer, SessionMcpSetting, SessionMcpTransport,
+    SessionToolConfig, SessionToolDefinition,
+};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum SwarmWorkerControl {
+    SetModel {
+        model: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+    },
+    Compact,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolCallSummary {
@@ -412,6 +491,17 @@ pub struct ToolCallSummary {
     pub brief_output: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timestamp_secs: Option<u64>,
+}
+
+pub const MAX_COMM_SUMMARY_TOOL_CALLS: usize = 50;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum CommToolCallSnapshot {
+    /// The live runtime's stored tool uses, as of its last snapshot update.
+    Available { captured_at_secs: u64 },
+    /// No live runtime snapshot. A read-only summary does not restore it.
+    Unavailable,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -451,6 +541,8 @@ pub struct ContextEntry {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AgentInfo {
     pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<jcode_session_types::SwarmUsage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub friendly_name: Option<String>,
     /// Files this agent has touched
@@ -504,6 +596,8 @@ pub struct AgentInfo {
     /// Reasoning effort the agent's provider is running with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_speed: Option<jcode_message_types::WorkerSpeedStatus>,
     /// Number of turns the agent has run this session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_count: Option<u64>,
@@ -564,98 +658,8 @@ pub struct AgentStatusSnapshot {
     pub provider_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_model: Option<String>,
-}
-
-/// Lightweight swarm plan graph summary for planner-friendly reads.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PlanGraphStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub swarm_id: Option<String>,
-    pub version: u64,
-    pub item_count: usize,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ready_ids: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub blocked_ids: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub active_ids: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub completed_ids: Vec<String>,
-    /// Terminal without completing: failed, stopped, or crashed items. A plan
-    /// whose run "finished" with entries here did not finish cleanly, so
-    /// schedulers and reports must surface these instead of reading the
-    /// terminal state as success.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub failed_ids: Vec<String>,
-    /// Recorded failure reason per failed item id (from the durable task
-    /// progress checkpoint, e.g. "task failed: Anthropic API error (401
-    /// Unauthorized)"). Lets `plan_status` and schedulers explain *why* a node
-    /// failed (and classify waves of credential failures) instead of only
-    /// listing failed ids. Only failed items with a recorded reason appear.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub failed_reasons: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub cycle_ids: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub unresolved_dependency_ids: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub next_ready_ids: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub newly_ready_ids: Vec<String>,
-}
-
-impl PlanGraphStatus {
-    pub fn empty_for_swarm(swarm_id: impl Into<String>) -> Self {
-        Self {
-            swarm_id: Some(swarm_id.into()),
-            version: 0,
-            item_count: 0,
-            ready_ids: Vec::new(),
-            blocked_ids: Vec::new(),
-            active_ids: Vec::new(),
-            completed_ids: Vec::new(),
-            failed_ids: Vec::new(),
-            failed_reasons: BTreeMap::new(),
-            cycle_ids: Vec::new(),
-            unresolved_dependency_ids: Vec::new(),
-            next_ready_ids: Vec::new(),
-            newly_ready_ids: Vec::new(),
-        }
-    }
-
-    pub fn from_versioned_plan(
-        swarm_id: impl Into<String>,
-        plan: &VersionedPlan,
-        next_ready_limit: Option<usize>,
-        newly_ready_ids: Vec<String>,
-    ) -> Self {
-        let graph = summarize_plan_graph(&plan.items);
-        let failed_reasons: BTreeMap<String, String> = graph
-            .failed_ids
-            .iter()
-            .filter_map(|id| {
-                plan.task_progress
-                    .get(id)
-                    .and_then(|progress| progress.checkpoint_summary.clone())
-                    .map(|reason| (id.clone(), reason))
-            })
-            .collect();
-        Self {
-            swarm_id: Some(swarm_id.into()),
-            version: plan.version,
-            item_count: plan.items.len(),
-            ready_ids: graph.ready_ids,
-            blocked_ids: graph.blocked_ids,
-            active_ids: graph.active_ids,
-            completed_ids: graph.completed_ids,
-            failed_ids: graph.failed_ids,
-            failed_reasons,
-            cycle_ids: graph.cycle_ids,
-            unresolved_dependency_ids: graph.unresolved_dependency_ids,
-            next_ready_ids: next_runnable_item_ids(&plan.items, next_ready_limit),
-            newly_ready_ids,
-        }
-    }
+    pub worker_speed: Option<jcode_message_types::WorkerSpeedStatus>,
 }
 
 /// Swarm member status for lifecycle updates
@@ -711,6 +715,13 @@ pub struct SwarmMemberStatus {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SwarmMemberRuntime {
+    /// Effective grant persisted on the worker session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn_grant: Option<jcode_session_types::SpawnGrant>,
+    /// Daemon publication order as monotonic Unix milliseconds. This versions
+    /// the whole swarm snapshot, not a transcript or a liveness heartbeat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_at_unix_ms: Option<u64>,
     /// Current turn's event-derived status. Absent for older producers and
     /// sessions that have not emitted live telemetry. Never session totals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -744,6 +755,9 @@ pub struct SwarmMemberRuntime {
     /// tell a working agent from one that has gone quiet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity_age_secs: Option<u64>,
+    /// Silence duration when the server watchdog considers this worker stalled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stalled_secs: Option<u64>,
     /// Tokens in the worker's context window as of its latest response.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_tokens: Option<u64>,
@@ -757,7 +771,9 @@ pub struct SwarmMemberRuntime {
 
 impl SwarmMemberRuntime {
     fn is_empty(&self) -> bool {
-        self.live_status.is_none()
+        self.spawn_grant.is_none()
+            && self.snapshot_at_unix_ms.is_none()
+            && self.live_status.is_none()
             && self.wait_reason.is_none()
             && self.todo_blocked_reason.is_none()
             && self.wait_age_secs.is_none()
@@ -768,6 +784,7 @@ impl SwarmMemberRuntime {
             && self.effort.is_none()
             && self.elapsed_secs.is_none()
             && self.activity_age_secs.is_none()
+            && self.stalled_secs.is_none()
             && self.context_tokens.is_none()
             && self.context_limit.is_none()
             && self.output_tokens.is_none()
@@ -793,6 +810,22 @@ pub struct SwarmLiveStatus {
     pub tool_intent: Option<String>,
     pub stop_reason: Option<String>,
     pub stream_message_ended: bool,
+}
+
+/// Prefix marking a `StatusDetail` as a post-response turn step (the work the
+/// server does between a provider `MessageEnd` and the turn's terminal event).
+/// Clients show the step itself instead of a vague "finalizing" label.
+pub const TURN_STEP_DETAIL_PREFIX: &str = "turn-step: ";
+
+pub fn turn_step_detail(step: &str) -> String {
+    format!("{TURN_STEP_DETAIL_PREFIX}{step}")
+}
+
+pub fn parse_turn_step_detail(detail: &str) -> Option<&str> {
+    detail
+        .strip_prefix(TURN_STEP_DETAIL_PREFIX)
+        .map(str::trim)
+        .filter(|step| !step.is_empty())
 }
 
 /// One compact todo entry crossing the swarm status boundary. Only the
@@ -848,18 +881,33 @@ impl Request {
     pub fn id(&self) -> u64 {
         match self {
             Request::RuntimeCommand { id, .. } => *id,
-            Request::ConfigureTools { id, .. }
+            Request::ScreenContext { id, .. }
+            | Request::ConfigureTools { id, .. }
             | Request::ListTools { id }
             | Request::ToolResult { id, .. } => *id,
             Request::Message { id, .. } => *id,
-            Request::Cancel { id } => *id,
+            Request::Cancel { id } | Request::FinishNow { id } | Request::RetryEgress { id } => *id,
+            Request::ForceStopTurn { id, .. } => *id,
             Request::BackgroundTool { id } => *id,
+            Request::BackgroundTasks { id, .. } => *id,
+            Request::QueuePrompt { id, .. }
+            | Request::SetQueuedPromptMode { id, .. }
+            | Request::InterruptQueuedPrompt { id, .. }
+            | Request::InterruptQueuedPrompts { id, .. }
+            | Request::CancelRollout { id, .. }
+            | Request::RemoveQueuedPrompt { id, .. }
+            | Request::ReorderQueuedPrompts { id, .. }
+            | Request::SetQueuedPromptEditing { id, .. }
+            | Request::EditQueuedPrompt { id, .. }
+            | Request::GetQueuedPrompts { id } => *id,
             Request::SoftInterrupt { id, .. } => *id,
             Request::CancelSoftInterrupts { id, .. } => *id,
             Request::Clear { id } => *id,
             Request::Rewind { id, .. } => *id,
+            Request::RewindTranscript { id, .. } => *id,
             Request::RewindUndo { id } => *id,
             Request::Ping { id } => *id,
+            Request::OpenrigHostIdentity { id } => *id,
             Request::GetState { id } => *id,
             Request::GetTodos { id } => *id,
             Request::ClientFocus { id, .. } => *id,
@@ -870,6 +918,12 @@ impl Request {
             Request::GetHistory { id } => *id,
             Request::GetModelCatalog { id, .. } => *id,
             Request::GetCompactedHistory { id, .. } => *id,
+            Request::GetHistoryPage { id, .. } => *id,
+            Request::GetHistoryImageChunk { id, .. } => *id,
+            Request::ListSessionImages { id, .. } | Request::GetSessionImage { id, .. } => *id,
+            Request::SessionContextBreakdown { id, .. } | Request::SessionShakeTools { id, .. } => {
+                *id
+            }
             Request::Reload { id, .. } => *id,
             Request::UpgradeRuntime { id, .. } => *id,
             Request::ResumeSession { id, .. } => *id,
@@ -883,21 +937,28 @@ impl Request {
             Request::CycleModel { id, .. } => *id,
             Request::RefreshModels { id } => *id,
             Request::SetModel { id, .. } => *id,
+            Request::CancelPendingModelChange { id } => *id,
             Request::SetContextCap { id, .. } => *id,
             Request::SetRoute { id, .. } => *id,
             Request::SetSubagentModel { id, .. } | Request::SetAgentModel { id, .. } => *id,
             Request::RunSubagent { id, .. } => *id,
             Request::SetReasoningEffort { id, .. } => *id,
             Request::SetServiceTier { id, .. } => *id,
+            Request::SetSpeedMode { id, .. } => *id,
             Request::SetTransport { id, .. } => *id,
             Request::SetPremiumMode { id, .. } => *id,
             Request::SetFeature { id, .. } => *id,
             Request::SetCompactionMode { id, .. } => *id,
             Request::RenameSession { id, .. } => *id,
             Request::SetSessionEnv { id, .. } => *id,
+            Request::SetSessionMcp { id, .. } => *id,
             Request::SetSessionSaved { id, .. } => *id,
             Request::PersistSession { id } => *id,
-            Request::Split { id } => *id,
+            Request::Split { id }
+            | Request::SplitSideQuestion { id }
+            | Request::ListSideQuestions { id, .. }
+            | Request::GetSideQuestionHistory { id, .. }
+            | Request::PromoteSideQuestion { id, .. } => *id,
             Request::Transfer { id } => *id,
             Request::Compact { id } => *id,
             Request::TriggerMemoryExtraction { id } => *id,
@@ -905,10 +966,22 @@ impl Request {
             Request::SwitchAnthropicAccount { id, .. } => *id,
             Request::SwitchOpenAiAccount { id, .. } => *id,
             Request::AccountUsage { id } => *id,
+            Request::ProviderUsage { id } => *id,
             Request::InvalidateOpenAiUsage { id, .. } => *id,
             Request::InvalidateAnthropicUsage { id, .. } => *id,
+            Request::RefreshAuth { id, .. } => *id,
             Request::StdinResponse { id, .. } => *id,
             Request::AskUserResponse { id, .. } => *id,
+            Request::ClientAskOpen { id, .. }
+            | Request::ClientAskUpdate { id, .. }
+            | Request::ClientAskWithdraw { id, .. }
+            | Request::ClientAskList { id } => *id,
+            Request::RoutingGateAnswer { id, .. } => *id,
+            Request::RoutingIntent { id, .. } => *id,
+            Request::RoutingView { id } => *id,
+            Request::DesktopStateGet { id, .. }
+            | Request::DesktopStateSubscribe { id, .. }
+            | Request::DesktopStatePut { id, .. } => *id,
             Request::AgentRegister { id, .. } => *id,
             Request::AgentTask { id, .. } => *id,
             Request::AgentCapabilities { id } => *id,
@@ -919,6 +992,8 @@ impl Request {
             Request::CommList { id, .. } => *id,
             Request::CommListChannels { id, .. } => *id,
             Request::CommListSwarms { id, .. } => *id,
+            Request::CommListSessions { id, .. } => *id,
+            Request::CommFocusSession { id, .. } => *id,
             Request::CommSetSwarmLabel { id, .. } => *id,
             Request::CommChannelMembers { id, .. } => *id,
             Request::CommProposePlan { id, .. } => *id,
@@ -926,7 +1001,7 @@ impl Request {
             Request::CommRejectPlan { id, .. } => *id,
             Request::CommSpawn { id, .. } => *id,
             Request::CommListModels { id, .. } => *id,
-            Request::CommStop { id, .. } => *id,
+            Request::CommStop { id, .. } | Request::CommWorkerControl { id, .. } => *id,
             Request::CommAssignRole { id, .. } => *id,
             Request::CommSummary { id, .. } => *id,
             Request::CommStatus { id, .. } => *id,
@@ -943,16 +1018,35 @@ impl Request {
         }
     }
 
+    /// A request only a dedicated Desktop state connection serves.
+    pub fn is_desktop_state_request(&self) -> bool {
+        matches!(
+            self,
+            Request::DesktopStateGet { .. }
+                | Request::DesktopStateSubscribe { .. }
+                | Request::DesktopStatePut { .. }
+        )
+    }
+
     pub fn is_lightweight_control_request(&self) -> bool {
         matches!(
             self,
             Request::Ping { .. }
+                | Request::OpenrigHostIdentity { .. }
+                | Request::SessionContextBreakdown { .. }
+                | Request::ListSideQuestions { .. }
+                | Request::RoutingView { .. }
+                | Request::GetSideQuestionHistory { .. }
+                | Request::PromoteSideQuestion { .. }
+                | Request::SessionShakeTools { .. }
                 | Request::UpgradeRuntime { .. }
                 // Usage invalidation only touches process-wide caches, so a
                 // one-shot client can send it without subscribing to a session.
                 | Request::AccountUsage { .. }
+                | Request::ProviderUsage { .. }
                 | Request::InvalidateOpenAiUsage { .. }
                 | Request::InvalidateAnthropicUsage { .. }
+                | Request::RefreshAuth { .. }
                 // One-shot login clients report new credentials without a
                 // session. Subscribed connections still take the
                 // session-local path that also switches their model.
@@ -966,6 +1060,8 @@ impl Request {
                 | Request::CommList { .. }
                 | Request::CommListChannels { .. }
                 | Request::CommListSwarms { .. }
+                | Request::CommListSessions { .. }
+                | Request::CommFocusSession { .. }
                 | Request::CommSetSwarmLabel { .. }
                 | Request::CommChannelMembers { .. }
                 | Request::CommProposePlan { .. }
@@ -974,6 +1070,7 @@ impl Request {
                 | Request::CommSpawn { .. }
                 | Request::CommListModels { .. }
                 | Request::CommStop { .. }
+                | Request::CommWorkerControl { .. }
                 | Request::CommAssignRole { .. }
                 | Request::CommSummary { .. }
                 | Request::CommStatus { .. }

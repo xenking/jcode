@@ -13,8 +13,8 @@
 //!
 //! ChatGPT and Anthropic OAuth token counts and API-equivalent estimates use
 //! separate `openai_oauth_usage.json` and `anthropic_oauth_usage.json` ledgers,
-//! written only by provider completion hooks. See [`openai_oauth_usage_summary`]
-//! and [`anthropic_oauth_usage_summary`]. These never enter API-key spend.
+//! written only by provider completion hooks. See [`crate::provider_activity_oauth`].
+//! These never enter API-key spend.
 //!
 //! Source key conventions:
 //!   - `claude:oauth:<label>` / `claude:api-key`
@@ -22,13 +22,6 @@
 //!   - `openai-compatible:<profile-id>` (DeepSeek, Moonshot, NVIDIA NIM, ...)
 //!   - `openrouter`, `jcode`, `copilot`, `gemini`, `cursor`, `bedrock`,
 //!     `antigravity`, `azure-openai`
-
-#[path = "provider_activity_oauth.rs"]
-mod oauth_usage;
-pub use oauth_usage::{
-    anthropic_oauth_usage_summary, openai_oauth_usage_summary, record_anthropic_oauth_usage,
-    record_openai_oauth_usage,
-};
 
 use chrono::{Datelike, Utc};
 use serde::{Deserialize, Serialize};
@@ -174,6 +167,13 @@ pub fn record_use(source_key: &str) {
     });
 }
 
+/// Spend recorded for one exact API-key account.
+pub fn spend_snapshot_for_account(
+    account: &jcode_routing_policy::AccountId,
+) -> Option<ProviderSpend> {
+    spend_snapshot(&crate::auth::ledger_key_for_account(account))
+}
+
 /// Accumulate locally computed API-key spend (in USD) for a credential.
 pub fn record_spend(source_key: &str, usd: f64) {
     let source_key = source_key.trim();
@@ -252,6 +252,9 @@ pub fn display_name_for_source_key(source_key: &str) -> String {
             .map(|profile| profile.display_name.to_string())
             .unwrap_or_else(|| profile_id.to_string());
         return format!("{} (API key)", name);
+    }
+    if let Some(name) = crate::auth::labelled_account_display_name(source_key) {
+        return name;
     }
     if let Some(label) = source_key.strip_prefix("claude:oauth:") {
         return format!("Anthropic (Claude) [{}]", label);

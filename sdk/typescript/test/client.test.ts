@@ -28,6 +28,48 @@ test("ndjson decoder reassembles frames split across chunks", () => {
   ]);
 });
 
+test("sendSkillMessage forwards daemon-owned skill activation without awaiting an ack", async (t) => {
+  const received: unknown[] = [];
+  const server = await startMockHarness({
+    onRequest(request) {
+      const { v, id, ...message } = request;
+      assert.equal(v, 1);
+      assert.equal(typeof id, "number");
+      received.push(message);
+    },
+  });
+  t.after(() => server.close());
+  const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  t.after(() => client.close());
+  await client.sendSkillMessage("s1", "inspect", "verify-probe", [], "keep context");
+  await waitFor(() => received.length === 1);
+  assert.deepEqual(received, [{
+    req: "send_skill_message",
+    session_id: "s1",
+    content: "inspect",
+    active_skill: "verify-probe",
+    images: [],
+    system_reminder: "keep context",
+  }]);
+});
+
+test("ndjson decoder preserves UTF-8 across every byte split", () => {
+  const frame = { v: 1, ev: "text_delta", text: "你好🙂" };
+  const bytes = Buffer.from(JSON.stringify(frame) + "\n");
+  for (let split = 1; split < bytes.length; split++) {
+    const decoder = new NdjsonDecoder();
+    assert.deepEqual(decoder.push(bytes.subarray(0, split)), []);
+    assert.deepEqual(decoder.push(bytes.subarray(split)), [frame], `split at byte ${split}`);
+  }
+});
+
+test("ndjson decoder keeps byte and string chunks in order", () => {
+  const decoder = new NdjsonDecoder();
+  assert.deepEqual(decoder.push(Buffer.concat([Buffer.from('{"text":"'), Buffer.from([0xe4])])), []);
+  assert.deepEqual(decoder.push('!"}\n'), [{ text: "\uFFFD!" }]);
+  assert.deepEqual(decoder.push(Buffer.from('{"text":"好"}\n')), [{ text: "好" }]);
+});
+
 test("handshake records server identity and capabilities", async () => {
   const server = await startMockHarness();
   const client = await JcodeClient.connect({ socketPath: server.socketPath });
@@ -59,6 +101,29 @@ test("replies are correlated by id even when out of order", async () => {
   assert.deepEqual(sessions, [{ session_id: "s1", status: "idle" }]);
   client.close();
   await server.close();
+});
+
+test("attach reports pending asks without conflating empty and unavailable snapshots", async (t) => {
+  const server = await startMockHarness({
+    onRequest(request, send) {
+      assert.equal(request.req, "attach_session");
+      const session = { session_id: request.session_id, status: "idle" };
+      const pending = request.session_id === "pending" ? ["ask-1"] : [];
+      send({
+        v: 1, reply_to: request.id, ev: "attached", session,
+        ...(request.session_id === "legacy" ? {} : { pending_ask_ids: pending }),
+      });
+    },
+  });
+  t.after(() => server.close());
+  const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  t.after(() => client.close());
+  assert.deepEqual(await client.attachSessionWithPendingAsks("pending"), {
+    session: { session_id: "pending", status: "idle" }, pendingAskIds: ["ask-1"],
+  });
+  assert.deepEqual((await client.attachSessionWithPendingAsks("empty")).pendingAskIds, []);
+  assert.equal((await client.attachSessionWithPendingAsks("legacy")).pendingAskIds, undefined);
+  assert.deepEqual(await client.attachSession("pending"), { session_id: "pending", status: "idle" });
 });
 
 test("error frames reject as HarnessError", async () => {
@@ -282,6 +347,94 @@ test("sendMessage retains the legacy images argument", async () => {
   await server.close();
 });
 
+test("sendMessage transmits file and pasted text attachments", async () => {
+  let received: unknown;
+  const server = await startMockHarness({
+    onRequest(request, send) {
+      if (request.req === "send_message") {
+        received = request.attachments;
+        send({ v: 1, ev: "message_accepted", session_id: request.session_id });
+      }
+    },
+  });
+  const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  const attachments = [
+    { type: "file", name: "a.txt", mime: "text/plain", size: 3, data: "YWJj" },
+    { type: "pasted_text", text: "one\ntwo" },
+  ];
+  try {
+    await client.sendMessage("s1", "hello", { attachments });
+    assert.deepEqual(received, attachments);
+  } finally {
+    client.close();
+    await server.close();
+  }
+});
+
+test("setQueuedPromptEditing transmits the hold and release for the same prompt", async () => {
+  const holds: Array<[string, string, string, boolean]> = [];
+  const server = await startMockHarness({
+    onRequest(request, send) {
+      if (request.req === "set_queued_prompt_editing") {
+        holds.push([request.session_id, request.client_id, request.prompt_id, request.editing]);
+        send({ v: 1, reply_to: request.id, ev: "ok" });
+      }
+    },
+  });
+  const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  try {
+    await client.setQueuedPromptEditing("s1", "c1", "p1", true);
+    await client.setQueuedPromptEditing("s1", "c1", "p1", false);
+    assert.deepEqual(holds, [["s1", "c1", "p1", true], ["s1", "c1", "p1", false]]);
+  } finally {
+    client.close();
+    await server.close();
+  }
+});
+
+test("listDraftModels requests a catalog without a session", async () => {
+  let calls = 0;
+  const server = await startMockHarness({
+    capabilities: ["draft_model_catalog"],
+    onRequest(request, send) {
+      if (request.req === "list_draft_models") {
+        calls += 1;
+        assert.equal("session_id" in request, false);
+        send({ v: 1, reply_to: request.id, ev: "draft_models", current: "current", routes: [] });
+      }
+    },
+  });
+  const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  try {
+    assert.deepEqual(await client.listDraftModels(), { current: "current", routes: [] });
+    assert.equal(calls, 1);
+  } finally {
+    client.close();
+    await server.close();
+  }
+});
+
+test("editQueuedPrompt transmits attachments", async () => {
+  let received: unknown;
+  const server = await startMockHarness({
+    onRequest(request, send) {
+      if (request.req === "edit_queued_prompt") {
+        received = request.attachments;
+        send({ v: 1, reply_to: request.id, ev: "queued_prompt_edited", session_id: request.session_id, prompt_id: request.prompt_id, outcome: "edited" });
+      }
+    },
+  });
+  const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  const attachments = [{ type: "pasted_text" as const, text: "one\ntwo" }];
+  try {
+    assert.equal(await client.editQueuedPrompt("s1", "c1", "p1", "hello", [], attachments), "edited");
+    assert.deepEqual(received, attachments);
+  } finally {
+    client.close();
+    await server.close();
+  }
+});
+
 test("sendMessage noReply waits for request ok and does not wait for turn events", async () => {
   let observed: any;
   const server = await startMockHarness({
@@ -466,6 +619,20 @@ test("GA methods send stable request shapes and map typed replies", async () => 
             truncated: true,
           });
           break;
+        case "resolve_file_references":
+          reply({
+            ev: "file_references",
+            session_id: "s1",
+            resolutions: [{ status: "found", path: "src/a.ts", kind: "text", line: 2 }],
+          });
+          break;
+        case "open_file_reference":
+          reply({
+            ev: "file_reference_opened",
+            session_id: "s1",
+            preview: { kind: "text", content: "hello" },
+          });
+          break;
         case "find_files":
           reply({ ev: "files", session_id: "s1", paths: ["src/a.ts"] });
           break;
@@ -513,6 +680,19 @@ test("GA methods send stable request shapes and map typed replies", async () => 
       size: 8,
       truncated: true,
     });
+    assert.deepEqual(await client.resolveFileReferences("s1", ["src/a.ts:2"]), [
+      { status: "found", path: "src/a.ts", kind: "text", line: 2 },
+    ]);
+    assert.deepEqual(await client.openFileReference("s1", "src/a.ts"), {
+      kind: "text",
+      content: "hello",
+    });
+    await assert.rejects(client.resolveFileReferences("s1", ["src/a.ts", "src/b.ts"]), {
+      code: "unexpected_reply",
+    });
+    await assert.rejects(client.openFileReference("s2", "src/a.ts"), {
+      code: "unexpected_reply",
+    });
     assert.deepEqual(await client.findFiles("s1", "a.ts", 4), ["src/a.ts"]);
     assert.deepEqual(await client.searchText("s1", "hello", { path: "src", limit: 2 }), [
       { path: "src/a.ts", line: 2, column: 3, preview: "  hello" },
@@ -537,6 +717,8 @@ test("GA methods send stable request shapes and map typed replies", async () => 
       { provider: "gemini-api", api_key: "secret" },
     );
     assert.equal(byKind("read_file").max_bytes, 5);
+    assert.deepEqual(byKind("resolve_file_references").references, ["src/a.ts:2"]);
+    assert.equal(byKind("open_file_reference").path, "src/a.ts");
     assert.deepEqual(
       { path: byKind("search_text").path, limit: byKind("search_text").limit },
       { path: "src", limit: 2 },

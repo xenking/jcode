@@ -1,0 +1,144 @@
+#![cfg(unix)]
+
+use futures::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::process::Command;
+use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+
+#[test]
+fn harness_gateway_serves_versioned_frames_on_a_private_daemon() -> anyhow::Result<()> {
+    let _test_env = jcode::storage::lock_test_env();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(exercise_gateway())
+}
+
+async fn exercise_gateway() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let home = root.path().join("home");
+    let data = root.path().join("data");
+    std::fs::create_dir(&home)?;
+    std::fs::create_dir(&data)?;
+    let socket = root.path().join("app.sock");
+    let reservation = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let addr = reservation.local_addr()?;
+    std::fs::write(
+        data.join("config.toml"),
+        format!(
+            "[gateway]\nharness_enabled = true\nport = {}\nbind_addr = '127.0.0.1'\n",
+            addr.port()
+        ),
+    )?;
+
+    let command = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_jcode"));
+        command
+            .env_clear()
+            .current_dir(root.path())
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &home)
+            .env("JCODE_HOME", &data)
+            .env("JCODE_RUNTIME_DIR", root.path())
+            .env("TMPDIR", root.path())
+            .env("JCODE_TEST_SESSION", "1")
+            .env("JCODE_NO_MENUBAR", "1")
+            .env("JCODE_TELEMETRY", "off")
+            .env("JCODE_GATEWAY_ENABLED", "1")
+            .env("OPENAI_COMPAT_API_KEY", "synthetic-gateway-key")
+            .env("JCODE_OPENAI_COMPAT_API_BASE", "http://127.0.0.1:1/v1")
+            .env("JCODE_OPENAI_COMPAT_DEFAULT_MODEL", "fake-model")
+            .args(["--no-update", "--no-selfdev", "--socket"])
+            .arg(&socket)
+            .kill_on_drop(true);
+        command
+    };
+    let invite = tokio::time::timeout(
+        Duration::from_secs(20),
+        command().args(["pair", "--harness"]).output(),
+    )
+    .await??;
+    let stderr = String::from_utf8(invite.stderr)?;
+    anyhow::ensure!(invite.status.success(), "pair failed: {stderr}");
+    let code = stderr
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("Desktop pairing code: ")?
+                .split_whitespace()
+                .next()
+        })
+        .ok_or_else(|| anyhow::anyhow!("pair did not produce a harness invite"))?;
+
+    let log = std::fs::File::create(root.path().join("serve.log"))?;
+    drop(reservation);
+    let mut daemon = command()
+        .args([
+            "--provider",
+            "openai-compatible",
+            "--model",
+            "fake-model",
+            "serve",
+        ])
+        .stdout(Stdio::null())
+        .stderr(log)
+        .spawn()?;
+    let result = tokio::time::timeout(Duration::from_secs(20), async {
+        while tokio::net::TcpStream::connect(addr).await.is_err() {
+            if let Some(status) = daemon.try_wait()? {
+                anyhow::bail!("serve exited before binding the gateway: {status}");
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let paired: Value = reqwest::Client::builder()
+            .no_proxy()
+            .build()?
+            .post(format!("http://{addr}/pair"))
+            .json(&json!({"code": code, "scope": "harness", "device_id": "gateway-test", "device_name": "Harness test"}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let token = paired["token"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("gateway did not return a paired token"))?;
+        let mut request = format!("ws://{addr}/harness/v1").into_client_request()?;
+        request.headers_mut().insert("Authorization", format!("Bearer {token}").parse()?);
+        let (mut ws, _) = tokio_tungstenite::connect_async(request).await?;
+
+        for (request, expected) in [
+            (json!({"v": 1, "id": 1, "req": "hello", "min_version": 1, "max_version": 1, "client": "gateway-test"}), "hello_ok"),
+            (json!({"v": 1, "id": 2, "req": "ping"}), "pong"),
+        ] {
+            ws.send(Message::Text(request.to_string())).await?;
+            let reply: Value = loop {
+                match ws.next().await.transpose()? {
+                    Some(Message::Text(text)) => break serde_json::from_str(&text)?,
+                    Some(Message::Ping(_) | Message::Pong(_)) => continue,
+                    other => anyhow::bail!("expected {expected}, got {other:?}"),
+                }
+            };
+            assert_eq!(reply["ev"], expected, "unexpected bridge reply: {reply}");
+            assert_eq!(reply["v"], 1);
+            assert_eq!(reply["reply_to"], request["id"]);
+            if expected == "hello_ok" {
+                assert_eq!(reply["version"], 1);
+            }
+        }
+        ws.close(None).await?;
+        Ok(())
+    })
+    .await;
+    if daemon.try_wait()?.is_none() {
+        daemon.kill().await?;
+    }
+    result
+        .map_err(anyhow::Error::from)
+        .and_then(|result| result)
+        .map_err(|error| {
+            let log = std::fs::read_to_string(root.path().join("serve.log")).unwrap_or_default();
+            error.context(format!("private harness gateway failed\n{log}"))
+        })
+}

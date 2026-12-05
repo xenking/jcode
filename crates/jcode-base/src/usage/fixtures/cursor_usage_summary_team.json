@@ -1,0 +1,10 @@
+{
+  "billingCycleStart": "2026-11-01T00:00:00.000Z",
+  "billingCycleEnd": "2026-12-01T00:00:00.000Z",
+  "individualUsage": {
+    "overall": {"enabled": true, "limit": 70000, "used": 400, "remaining": 69600}
+  },
+  "teamUsage": {
+    "onDemand": {"enabled": true, "limit": 2500000, "used": 0, "remaining": 2500000}
+  }
+}

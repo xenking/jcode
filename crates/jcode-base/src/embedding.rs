@@ -7,12 +7,12 @@
 
 use anyhow::Result;
 use jcode_embedding as backend;
-use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::storage::jcode_dir;
+pub use jcode_memory_types::EmbedderStats;
 
 /// LRU cache capacity for recent embeddings
 const EMBEDDING_CACHE_CAPACITY: usize = 128;
@@ -49,26 +49,6 @@ struct EmbedderCache {
     embedding_lru: std::collections::HashMap<u64, (EmbeddingVec, u64)>,
     lru_counter: u64,
     cache_hits: u64,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct EmbedderStats {
-    pub loaded: bool,
-    pub model_artifact_bytes: u64,
-    pub tokenizer_artifact_bytes: u64,
-    pub total_artifact_bytes: u64,
-    pub load_count: u64,
-    pub unload_count: u64,
-    pub embed_calls: u64,
-    pub embed_failures: u64,
-    pub total_embed_ms: u64,
-    pub avg_embed_ms: Option<f64>,
-    pub idle_secs: Option<u64>,
-    pub loaded_secs: Option<u64>,
-    pub cache_hits: u64,
-    pub cache_size: usize,
-    pub cache_bytes_estimate: u64,
-    pub embedding_dim: usize,
 }
 
 fn embedder_cache() -> &'static Mutex<EmbedderCache> {

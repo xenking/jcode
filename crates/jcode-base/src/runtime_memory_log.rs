@@ -1,5 +1,6 @@
 use anyhow::Result;
 use chrono::Utc;
+use jcode_memory_types::EmbedderStats;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -204,12 +205,13 @@ pub struct ServerRuntimeMemoryBackground {
 pub struct ServerRuntimeMemoryEmbeddings {
     pub model_available: bool,
     #[serde(flatten)]
-    pub stats: crate::embedding::EmbedderStats,
+    pub stats: EmbedderStats,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct ServerRuntimeMemorySessions {
     pub live_count: usize,
+    pub idle_eviction_count: u64,
     pub sampled_count: usize,
     pub contended_count: usize,
     pub memory_enabled_session_count: usize,

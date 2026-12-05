@@ -24,7 +24,10 @@ fn mermaid_prompt_module_follows_capability() {
         false,
         None,
         None,
-        PromptCapabilities { mermaid: true },
+        PromptCapabilities {
+            mermaid: true,
+            ..Default::default()
+        },
     );
     assert!(enabled.static_part.contains(MERMAID_PROMPT));
 
@@ -34,10 +37,70 @@ fn mermaid_prompt_module_follows_capability() {
         false,
         None,
         None,
-        PromptCapabilities { mermaid: false },
+        PromptCapabilities {
+            mermaid: false,
+            ..Default::default()
+        },
     );
     assert!(!disabled.static_part.contains("Mermaid diagrams"));
     assert!(!disabled.static_part.contains("fenced `mermaid` code block"));
+}
+
+#[test]
+fn codemode_prompt_module_follows_capability() {
+    let (enabled, _) = build_system_prompt_split_with_capabilities(
+        None,
+        &[],
+        false,
+        None,
+        None,
+        PromptCapabilities {
+            codemode: true,
+            ..Default::default()
+        },
+    );
+    assert!(enabled.static_part.contains(CODEMODE_PROMPT));
+
+    let (disabled, _) = build_system_prompt_split_with_capabilities(
+        None,
+        &[],
+        false,
+        None,
+        None,
+        PromptCapabilities {
+            codemode: false,
+            ..Default::default()
+        },
+    );
+    assert!(!disabled.static_part.contains("# Tool calls"));
+    assert!(
+        !disabled
+            .static_part
+            .contains("`codemode` runs one JavaScript")
+    );
+}
+
+#[test]
+fn codemode_prompt_names_the_conditions_where_it_beats_other_tools() {
+    for clause in [
+        "5+ calls, chains, loops over results",
+        "large output you only need summarized",
+        "Call `swarm` directly for short coordination",
+        "`batch` for 1-10 independent calls",
+        "`bash` for shell work",
+        "`listTools('mcp__')` and `types(name)`",
+        "use smaller pages and its `fields` option",
+        "`result:` handles with `read_result`",
+    ] {
+        assert!(
+            CODEMODE_PROMPT.contains(clause),
+            "CODEMODE_PROMPT must steer with: {clause}"
+        );
+    }
+    assert!(
+        CODEMODE_PROMPT.len() <= 920,
+        "prompt module must stay cheap"
+    );
 }
 
 /// Verify skill prompts don't accidentally introduce "Claude Code" identity
@@ -337,13 +400,6 @@ fn test_split_prompt_does_not_inject_session_context_per_turn() {
 }
 
 #[test]
-fn sponsored_discovery_is_not_injected_into_the_system_prompt() {
-    let (split, _) = build_system_prompt_split(None, &[], false, None, None);
-    assert!(!split.static_part.contains("Discoverable Tools"));
-    assert!(!split.static_part.contains("integration_tools"));
-}
-
-#[test]
 fn test_prompt_overlay_files_are_loaded_from_project_and_global_jcode_dirs() {
     let _guard = crate::storage::lock_test_env();
     let prev_home = std::env::var_os("JCODE_HOME");
@@ -499,7 +555,7 @@ fn test_swarm_prompt_prefers_project_then_global_then_default() {
 }
 
 #[test]
-fn test_default_swarm_prompt_defines_lane_ownership_and_parallel_work() {
+fn test_default_swarm_prompt_defines_lane_ownership_and_spawn_grants() {
     assert!(DEFAULT_SWARM_PROMPT.len() < 600);
     assert!(!DEFAULT_SWARM_PROMPT.contains("<!--"));
     assert!(DEFAULT_SWARM_PROMPT.contains("named todo lane is the source of truth"));
@@ -507,7 +563,8 @@ fn test_default_swarm_prompt_defines_lane_ownership_and_parallel_work() {
     assert!(!DEFAULT_SWARM_PROMPT.contains("Pass `effort`"));
     assert!(DEFAULT_SWARM_PROMPT.contains("Spawn workers when work can be parallelized"));
     assert!(DEFAULT_SWARM_PROMPT.contains("Avoid reviewers, auditors"));
-    assert!(DEFAULT_SWARM_PROMPT.contains("Only the root session may spawn agents"));
+    assert!(DEFAULT_SWARM_PROMPT.contains("Workers need a `spawn` grant to spawn"));
+    assert!(DEFAULT_SWARM_PROMPT.contains("Grants only narrow down the tree"));
     assert!(DEFAULT_SWARM_PROMPT.contains("updates sync only to that lane"));
     assert!(DEFAULT_SWARM_PROMPT.contains("Missing lanes are created"));
     assert!(DEFAULT_SWARM_PROMPT.contains("report back"));
@@ -546,13 +603,11 @@ fn test_split_selfdev_prompt_defaults_to_tui_focus_for_repo_root() {
 #[test]
 fn test_selfdev_prompt_prefers_publish_flow_for_active_builds() {
     let prompt = build_system_prompt_with_selfdev(None, &[], true);
+    assert!(prompt.contains("selfdev build-reload"));
     assert!(prompt.contains("selfdev build"));
     assert!(prompt.contains("cancel-build"));
     assert!(prompt.contains("selfdev reload"));
-    assert!(prompt.contains("fallback when `selfdev build` is not appropriate"));
-    assert!(prompt.contains("scripts/dev_cargo.sh build --profile selfdev -p jcode --bin jcode"));
-    assert!(prompt.contains("remote build host is configured"));
-    assert!(prompt.contains("Do not wait for user input"));
+    assert!(prompt.contains("After reload, continue without waiting"));
 }
 
 #[test]
@@ -575,6 +630,8 @@ fn test_selfdev_prompt_template_placeholders_are_resolved() {
     let dynamic_prompt = build_selfdev_prompt();
     assert!(!static_prompt.contains("__DEBUG_SOCKET_BLOCK__"));
     assert!(!dynamic_prompt.contains("__DEBUG_SOCKET_BLOCK__"));
+    assert!(!static_prompt.contains("__SELFDEV_MAINTAINER_BLOCK__"));
+    assert!(!dynamic_prompt.contains("__SELFDEV_MAINTAINER_BLOCK__"));
     assert!(!static_prompt.contains("__SELFDEV_PRODUCT_FOCUS__"));
     assert!(!dynamic_prompt.contains("__SELFDEV_PRODUCT_FOCUS__"));
     assert_eq!(static_prompt, dynamic_prompt);
@@ -584,7 +641,7 @@ fn test_selfdev_prompt_template_placeholders_are_resolved() {
 fn split_prompt_estimated_tokens_is_positive_when_populated() {
     let (split, _info) = build_system_prompt_split(None, &[], false, None, None);
     assert!(split.chars() > 0);
-    assert!(split.estimated_tokens() > 0);
+    assert!(split.estimated_tokens(jcode_message_types::TokenFamily::default()) > 0);
 }
 
 #[test]
@@ -879,4 +936,63 @@ fn prompt_guidance_missing_or_unreadable_project_keeps_global_content() {
             }
         }
     });
+}
+
+#[test]
+fn default_prompt_points_owner_decisions_at_the_ask_tool() {
+    assert!(
+        DEFAULT_SYSTEM_PROMPT.contains("`ask` tool"),
+        "the model never reaches for ask unless the base prompt names it"
+    );
+}
+
+#[test]
+fn model_prompt_replaces_base_and_appends_with_tool_gating() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sources =
+        StaticPromptSources::with_capabilities(Some(dir.path()), PromptCapabilities::default());
+    let gate = |name: &str| name != "codemode";
+    let build = |model_prompt: Option<&crate::model_prompt::ModelPrompt>| {
+        let composition = PromptComposition {
+            tool_gate: Some(&gate),
+            profile: None,
+            model_prompt,
+        };
+        build_system_prompt_split_composed(
+            None,
+            &[],
+            false,
+            None,
+            Some(dir.path()),
+            &sources,
+            (None, ContextInfo::default()),
+            &composition,
+        )
+        .0
+        .static_part
+    };
+
+    let default = build(None);
+    assert!(default.contains("You are Jcode"));
+
+    let appended = build(Some(&crate::model_prompt::ModelPrompt {
+        replace: None,
+        append: vec!["Family note.\n<!-- tools: codemode -->Codemode-only note.".into()],
+        key: "0".into(),
+    }));
+    assert!(appended.starts_with(default.split("\n\n").next().unwrap()));
+    assert!(appended.contains("Family note."));
+    assert!(!appended.contains("Codemode-only note."), "gated by tools");
+    assert!(!appended.contains("<!-- tools"));
+
+    let replaced = build(Some(&crate::model_prompt::ModelPrompt {
+        replace: Some("You are a terse model-specific agent.".into()),
+        append: vec!["Appended after the replacement.".into()],
+        key: "1,2".into(),
+    }));
+    assert!(replaced.starts_with("You are a terse model-specific agent."));
+    assert!(!replaced.contains("You are Jcode"));
+    let replacement_at = replaced.find("model-specific").unwrap();
+    let append_at = replaced.find("Appended after").unwrap();
+    assert!(replacement_at < append_at);
 }

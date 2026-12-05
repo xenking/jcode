@@ -13,7 +13,6 @@
 //! - the process-wide cache-TTL toggle, and
 //! - the static model list.
 
-use anyhow::{Context, Result};
 use std::sync::atomic::{AtomicU8, Ordering};
 use uuid::Uuid;
 
@@ -37,22 +36,6 @@ pub fn is_cache_ttl_1h() -> bool {
     }
 }
 
-/// User-Agent for Claude subscription (OAuth) requests.
-///
-/// This identifies Jcode honestly. It used to mimic the official Claude Code
-/// CLI (`claude-cli/x.y.z (external, sdk-cli)`) along with `x-app: cli`,
-/// `X-Stainless-*`, `X-Claude-Code-Session-Id` and
-/// `anthropic-dangerous-direct-browser-access`. Live probes on 2026-11-05
-/// showed none of those are needed: Opus and Sonnet accept OAuth requests with
-/// a plain Jcode User-Agent, bill them to the same subscription bucket
-/// (identical `anthropic-ratelimit-unified-*` headers), and cache prompts
-/// normally. The only required piece is the billing attribution system block,
-/// see `jcode_provider_anthropic::OAUTH_BILLING_HEADER` and
-/// docs/ANTHROPIC_OAUTH_IDENTITY_PROBE_2026_11_05.md.
-///
-/// The name is kept so existing call sites don't churn.
-pub const CLAUDE_CLI_USER_AGENT: &str = concat!("jcode/", env!("CARGO_PKG_VERSION"));
-
 pub const OAUTH_BETA_HEADERS: &str = ANTHROPIC_OAUTH_BETA_HEADERS;
 
 /// Whether a model id effectively runs with the 1M-token context beta.
@@ -67,7 +50,7 @@ pub fn new_oauth_request_id() -> String {
 /// Attach per-request headers for Claude subscription (OAuth) calls.
 ///
 /// Only a request id is sent. The Claude Code CLI impersonation headers that
-/// used to live here were not needed, see [`CLAUDE_CLI_USER_AGENT`].
+/// used to live here were not needed, see [`crate::auth::anthropic::CLAUDE_CLI_USER_AGENT`].
 /// `_session_id` is kept for call-site compatibility.
 pub fn apply_oauth_attribution_headers(
     req: reqwest::RequestBuilder,
@@ -79,56 +62,44 @@ pub fn apply_oauth_attribution_headers(
 /// Available models
 pub const AVAILABLE_MODELS: &[&str] = jcode_provider_core::ALL_CLAUDE_MODELS;
 
-pub fn load_anthropic_api_key() -> Result<String> {
-    if std::env::var("JCODE_ANTHROPIC_AUTH")
+pub const ANTHROPIC_MESSAGES_URL: &str = "https://api.anthropic.com/v1/messages";
+
+pub fn direct_api_url() -> String {
+    let base = std::env::var("JCODE_ANTHROPIC_API_BASE")
         .ok()
-        .is_some_and(|value| value.eq_ignore_ascii_case("none"))
-    {
-        return Ok(String::new());
+        .or_else(|| std::env::var("ANTHROPIC_BASE_URL").ok())
+        .map(|value| value.trim().trim_end_matches('/').to_string())
+        .filter(|value| !value.is_empty());
+    match base {
+        Some(base) if base.ends_with("/messages") => base,
+        Some(base) => format!("{base}/messages"),
+        None => ANTHROPIC_MESSAGES_URL.to_string(),
     }
-    if let Ok(env_name) = std::env::var("JCODE_ANTHROPIC_API_KEY_NAME") {
-        let env_name = env_name.trim();
-        if !env_name.is_empty() {
-            if let Ok(value) = std::env::var(env_name)
-                && !value.trim().is_empty()
-            {
-                return Ok(value);
-            }
-            if let Ok(env_file) = std::env::var("JCODE_ANTHROPIC_ENV_FILE")
-                && let Some(value) = crate::provider_catalog::load_env_value_from_config_file(
-                    env_name,
-                    env_file.trim(),
-                )
-                && !value.trim().is_empty()
-            {
-                return Ok(value);
-            }
-            anyhow::bail!(
-                "Anthropic-compatible profile credential '{}' is not configured",
-                env_name
-            );
-        }
-    }
-    if let Ok(value) = std::env::var("ANTHROPIC_AUTH_TOKEN")
-        && !value.trim().is_empty()
-    {
-        return Ok(value);
-    }
-    let key = crate::provider_catalog::load_api_key_from_env_or_config(
-        "ANTHROPIC_API_KEY",
-        "anthropic.env",
-    )
-    .context("No Anthropic API key found")?;
-    if std::env::var("JCODE_LOG_SERVICE_TIER").is_ok() {
-        let prefix: String = key.chars().take(14).collect();
-        eprintln!(
-            "[anthropic] resolved API key prefix={prefix}... (len={})",
-            key.len()
-        );
-    }
-    Ok(key)
 }
 
-pub fn has_anthropic_api_key() -> bool {
-    load_anthropic_api_key().is_ok()
+pub fn direct_auth_mode() -> String {
+    std::env::var("JCODE_ANTHROPIC_AUTH")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| {
+            if std::env::var("ANTHROPIC_AUTH_TOKEN")
+                .ok()
+                .is_some_and(|value| !value.trim().is_empty())
+            {
+                "bearer".to_string()
+            } else {
+                "header".to_string()
+            }
+        })
+        .trim()
+        .to_ascii_lowercase()
+}
+
+pub fn native_fast_api_configured() -> bool {
+    direct_api_url() == ANTHROPIC_MESSAGES_URL
+        && direct_auth_mode() == "header"
+        && std::env::var("JCODE_ANTHROPIC_AUTH_HEADER")
+            .as_deref()
+            .unwrap_or("x-api-key")
+            .eq_ignore_ascii_case("x-api-key")
 }

@@ -59,11 +59,17 @@ pub fn request_is_heavy(request: &serde_json::Value) -> bool {
         request["req"].as_str(),
         Some(
             "list_sessions"
+                | "list_project_directories"
                 | "attach_session"
                 | "create_session"
                 | "get_history"
                 | "peek_session"
+                | "session_context_breakdown"
+                | "session_shake_tools"
                 | "read_file"
+                | "resolve_file_references"
+                | "open_file_reference"
+                | "list_directory"
                 | "find_files"
                 | "search_text"
         )

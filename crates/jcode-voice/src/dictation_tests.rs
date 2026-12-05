@@ -4,6 +4,7 @@ use super::{
     ClientCandidate, extract_session_short_name_from_window_title, normalize_session_short_name,
     parse_ppid, read_resumed_session_id, run_command, select_candidate,
 };
+#[cfg(feature = "desktop-test-support")]
 use jcode_base::client_focus::{last_focused_session, remember_last_focused_session};
 #[cfg(target_os = "linux")]
 use std::ffi::OsString;
@@ -98,6 +99,67 @@ async fn run_command_trims_trailing_newlines() {
     assert_eq!(text, "hello from test");
 }
 
+/// The command hits `timeout_secs` mid-dictation. Words it already printed
+/// are the transcript, not an error, and the command is stopped.
+#[cfg(unix)]
+#[tokio::test]
+async fn run_command_timeout_keeps_what_was_already_printed() {
+    let started = std::time::Instant::now();
+    let text = run_command("echo words said so far; sleep 30", 1)
+        .await
+        .expect("output printed before the limit must survive it");
+    assert_eq!(text, "words said so far");
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
+
+/// A bridge that prints its transcript only when interrupted (like one that
+/// asks an app to stop recording) still delivers it at the limit.
+#[cfg(unix)]
+#[tokio::test]
+async fn run_command_timeout_lets_the_command_print_on_interrupt() {
+    let text = run_command(
+        "trap 'echo words from the stop; exit 0' INT; sleep 30 & wait",
+        1,
+    )
+    .await
+    .expect("interrupt handler output is the transcript");
+    assert_eq!(text, "words from the stop");
+}
+
+/// A bridge that stops its recorder on interrupt and then waits for the
+/// transcription (SuperWhisper takes seconds) is not cut short by the stop.
+#[cfg(unix)]
+#[tokio::test]
+async fn run_command_timeout_waits_for_a_transcript_that_takes_seconds() {
+    let text = run_command(
+        "trap 'sleep 4; echo transcribed after the stop; exit 0' INT; sleep 30 & wait",
+        1,
+    )
+    .await
+    .expect("a slow transcript after the interrupt is still the transcript");
+    assert_eq!(text, "transcribed after the stop");
+}
+
+/// What a stopped command said on stderr (where its recording was kept) must
+/// reach the user, not be replaced by a generic timeout message.
+#[cfg(unix)]
+#[tokio::test]
+async fn run_command_timeout_error_carries_what_the_command_said() {
+    let error = run_command("echo recording kept at /tmp/x >&2; sleep 30", 1)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("stopped after 1s"), "{error}");
+    assert!(error.contains("recording kept at /tmp/x"), "{error}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn run_command_timeout_without_output_is_a_named_error() {
+    let error = run_command("sleep 30", 1).await.unwrap_err().to_string();
+    assert!(error.contains("stopped after 1s"), "{error}");
+}
+
 #[test]
 fn select_candidate_prefers_title_match() {
     let candidates = vec![
@@ -155,6 +217,7 @@ fn normalize_session_short_name_strips_wrapping_punctuation() {
     );
 }
 
+#[cfg(feature = "desktop-test-support")]
 #[test]
 fn remember_and_read_last_focused_session() {
     let _guard = jcode_base::storage::lock_test_env();
@@ -264,4 +327,133 @@ fn focused_cli_session_ignores_unrelated_windows() {
     let _path = EnvVarGuard::set("PATH", path);
 
     assert_eq!(super::focused_cli_session().expect("resolve"), None);
+}
+
+/// kitty runs every OS window from one process, so a focused window's PID tree
+/// can hold several registered clients. The last-focused one must win, not the
+/// window title or the first candidate.
+#[cfg(target_os = "linux")]
+#[test]
+fn shared_terminal_process_routes_to_last_focused_client() {
+    let _guard = jcode_base::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().expect("tempdir");
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+
+    let first = ChildGuard::spawn_named("jcode");
+    let second = ChildGuard::spawn_named("jcode");
+    let registry = temp.path().join("client_sessions");
+    std::fs::create_dir_all(&registry).expect("create registry");
+    let active = temp.path().join("active_pids");
+    std::fs::create_dir_all(&active).expect("create active_pids");
+    for (child, session) in [(&first, "session_owl_1"), (&second, "session_tiger_2")] {
+        std::fs::write(registry.join(child.pid().to_string()), session).expect("register");
+        std::fs::write(active.join(session), child.pid().to_string()).expect("active");
+    }
+    std::fs::write(
+        temp.path().join("last_focused_client_session"),
+        "session_tiger_2",
+    )
+    .expect("last focused");
+
+    // This test process stands in for the shared kitty process.
+    let window = super::NiriFocusedWindow {
+        id: Some(44),
+        pid: std::process::id(),
+        title: Some("🌐 jcode/citadel Owl".to_string()),
+        _app_id: Some("kitty".to_string()),
+        focus_timestamp: None,
+    };
+    assert_eq!(
+        super::resolve_session_for_window(&window),
+        Some("session_tiger_2".to_string())
+    );
+}
+
+#[test]
+fn cache_title_key_ignores_live_metrics_but_keeps_tab_title() {
+    assert_eq!(
+        super::cache_title_key(Some("🌐 Fix bug · last ~18s")),
+        super::cache_title_key(Some("🌐 Fix bug · last ~45s"))
+    );
+    assert_ne!(
+        super::cache_title_key(Some("🌐 Fix bug · last ~18s")),
+        super::cache_title_key(Some("🦊 Other tab · last ~18s"))
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn focused_cli_window_invalidates_cache_when_last_focused_changes() {
+    let _guard = jcode_base::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().expect("tempdir");
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    let _no_socket = EnvVarGuard::set("NIRI_SOCKET", temp.path().join("no-niri.sock"));
+
+    // Spawn a child process standing in for a shared single-instance kitty
+    // (must have a distinct PID from this test process because `window_is_desktop`
+    // filters out `std::process::id()`), with two child processes inside it.
+    let pids_file = temp.path().join("child_pids");
+    let parent = ChildGuard(
+        std::process::Command::new("python3")
+            .args([
+                "-c",
+                "import subprocess, sys, time\n\
+                 a = subprocess.Popen(['sleep', '5'])\n\
+                 b = subprocess.Popen(['sleep', '5'])\n\
+                 open(sys.argv[1], 'w').write(f'{a.pid} {b.pid}\\n')\n\
+                 time.sleep(5)\n",
+                pids_file.to_str().unwrap(),
+            ])
+            .spawn()
+            .expect("spawn shared terminal helper"),
+    );
+    let mut child_pids = None;
+    for _ in 0..50 {
+        if let Ok(text) = std::fs::read_to_string(&pids_file) {
+            let parsed: Vec<u32> = text
+                .split_whitespace()
+                .filter_map(|part| part.parse().ok())
+                .collect();
+            if parsed.len() == 2 {
+                child_pids = Some((parsed[0], parsed[1]));
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let (pid_a, pid_b) = child_pids.expect("helper wrote two child PIDs");
+
+    let registry = temp.path().join("client_sessions");
+    std::fs::create_dir_all(&registry).expect("create registry");
+    let active = temp.path().join("active_pids");
+    std::fs::create_dir_all(&active).expect("create active_pids");
+    for (pid, session) in [(pid_a, "session_owl_10"), (pid_b, "session_tiger_20")] {
+        std::fs::write(registry.join(pid.to_string()), session).expect("register");
+        std::fs::write(active.join(session), pid.to_string()).expect("active");
+    }
+
+    let last_path = temp.path().join("last_focused_client_session");
+    std::fs::write(&last_path, "session_owl_10").expect("last focused owl");
+
+    let bin_dir = temp.path().join("bin");
+    install_fake_niri(&bin_dir, parent.pid(), "🌐 Shared kitty");
+    let prev_path = std::env::var_os("PATH").unwrap_or_default();
+    let mut path = OsString::from(bin_dir.as_os_str());
+    path.push(":");
+    path.push(prev_path);
+    let _path = EnvVarGuard::set("PATH", path);
+
+    assert_eq!(
+        super::focused_cli_session().expect("resolve owl"),
+        Some("session_owl_10".to_string())
+    );
+
+    // Simulate switching to another tab in the same kitty window (same window id & pid):
+    // updating last_focused_client_session (and bumping mtime) must invalidate the cache.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(&last_path, "session_tiger_20").expect("last focused tiger");
+    assert_eq!(
+        super::focused_cli_session().expect("resolve tiger"),
+        Some("session_tiger_20".to_string())
+    );
 }

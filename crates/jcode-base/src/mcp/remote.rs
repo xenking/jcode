@@ -49,6 +49,7 @@ pub(super) struct RemoteState {
     /// True when the config supplies its own `Authorization` header; OAuth is
     /// then never consulted.
     static_auth: bool,
+    use_saved_oauth: bool,
     /// Current OAuth bearer token, if any.
     bearer: std::sync::RwLock<Option<String>>,
     session_id: std::sync::RwLock<Option<String>>,
@@ -110,7 +111,7 @@ impl RemoteState {
     /// After a 401, try to obtain a fresh OAuth token. Returns true when a new
     /// token is available and the request should be retried once.
     async fn recover_from_unauthorized(&self, failed: Option<String>) -> bool {
-        if self.static_auth {
+        if !self.use_saved_oauth {
             return false;
         }
         match oauth::token_after_unauthorized(self.url.as_str(), failed.as_deref()).await {
@@ -135,10 +136,15 @@ impl RemoteState {
                 "MCP server '{}' rejected the configured Authorization header (HTTP 401)",
                 self.name
             )
-        } else {
+        } else if self.use_saved_oauth {
             format!(
                 "MCP server '{name}' requires authorization. Run `jcode mcp login {name}` in a terminal, then connect again",
                 name = self.name
+            )
+        } else {
+            format!(
+                "MCP server '{}' requires a client-supplied Authorization header",
+                self.name
             )
         }
     }
@@ -425,6 +431,7 @@ pub(super) async fn start(
     writer_rx: mpsc::Receiver<String>,
     pending: Pending,
     closed: Arc<AtomicBool>,
+    use_saved_oauth: bool,
 ) -> Result<RemoteConnection> {
     let raw_url = config
         .url
@@ -441,9 +448,8 @@ pub(super) async fn start(
         bail!("MCP URL must not contain userinfo or a fragment");
     }
     let (static_headers, static_auth) = build_static_headers(config)?;
-    let bearer = if static_auth {
-        None
-    } else {
+    let use_saved_oauth = use_saved_oauth && !static_auth;
+    let bearer = if use_saved_oauth {
         oauth::access_token(url.as_str())
             .await
             .unwrap_or_else(|err| {
@@ -452,6 +458,8 @@ pub(super) async fn start(
                 ));
                 None
             })
+    } else {
+        None
     };
 
     let state = Arc::new(RemoteState {
@@ -459,6 +467,7 @@ pub(super) async fn start(
         url,
         static_headers,
         static_auth,
+        use_saved_oauth,
         bearer: std::sync::RwLock::new(bearer),
         session_id: std::sync::RwLock::new(None),
         protocol_version: std::sync::RwLock::new(None),
@@ -471,7 +480,7 @@ pub(super) async fn start(
         fallback_to_sse: AtomicBool::new(false),
         // Even custom headers (not just Authorization) can contain credentials.
         // Never follow a redirect with them to a server-selected destination.
-        client: reqwest::Client::builder()
+        client: jcode_provider_core::reqwest_builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(10))
             .build()
@@ -1159,5 +1168,5 @@ impl SseParser {
 }
 
 #[cfg(test)]
-#[path = "remote_tests.rs"]
+#[path = "tests/remote.rs"]
 mod remote_tests;

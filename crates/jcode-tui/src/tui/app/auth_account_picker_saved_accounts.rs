@@ -79,6 +79,7 @@ fn new_login_account_entries() -> Vec<crate::tui::PickerEntry> {
                 detail: "Sign in with a new account label without replacing saved credentials"
                     .to_string(),
                 estimated_reference_cost_micros: None,
+                icon: None,
             }],
             action: PickerAction::Account(AccountPickerAction::Add {
                 provider_id: provider_id.to_string(),
@@ -160,6 +161,7 @@ fn saved_login_entry(
                 if active { " · active saved login" } else { "" }
             ),
             estimated_reference_cost_micros: None,
+            icon: None,
         }],
         action: PickerAction::Account(AccountPickerAction::Replace {
             provider_id: provider_id.to_string(),
@@ -256,7 +258,7 @@ impl App {
                 account.label
             ));
             for (label, value) in
-                crate::provider_activity::openai_oauth_usage_summary(&account.label)
+                crate::provider_activity_oauth::openai_oauth_usage_summary(&account.label)
             {
                 lines.push(format!("- **{label}:** {value}"));
             }
@@ -454,7 +456,9 @@ fn openai_account_usage_details(label: &str) -> Vec<(String, String)> {
         "Full usage details".to_string(),
         "/account openai settings".to_string(),
     )];
-    details.extend(crate::provider_activity::openai_oauth_usage_summary(label));
+    details.extend(crate::provider_activity_oauth::openai_oauth_usage_summary(
+        label,
+    ));
     details
 }
 

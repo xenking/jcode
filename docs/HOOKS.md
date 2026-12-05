@@ -184,10 +184,15 @@ ignored, so plain exit-code scripts keep working. Recognized fields:
 
 - `permissionDecision: "deny"` (or legacy top-level `"decision": "block"`
   with `reason`) blocks the call with that reason.
-- `permissionDecision: "ask"` also blocks, with a "requires user approval"
-  reason. jcode has no interactive approval prompt for hooks yet.
+- `permissionDecision: "ask"` blocks unless the original built-in `bash`
+  call includes a nonempty `justification`. In that case Jcode presents a
+  one-time owner approval with the exact command, working directory, hook
+  reason and agent justification. A denial or missing approval never runs
+  the command. The separate Bash risk gate still applies.
 - `updatedInput` (an object) replaces the tool input. With several gates,
-  later gates receive the rewritten input. A block discards rewrites.
+  later gates receive the rewritten input. A hard block overrides an approval
+  request and discards rewrites. Hooks cannot rewrite a call once a hook has
+  asked for approval.
 - `additionalContext` and `systemMessage` are appended to the tool result
   (or block error) under a `[pre_tool context]` marker.
 

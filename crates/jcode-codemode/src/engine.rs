@@ -1,7 +1,8 @@
 //! QuickJS engine behind [`crate::run`]. Not built on FreeBSD, where
 //! rquickjs-sys has no prebuilt bindings.
 
-use super::{CallReceipt, CallStatus, Host, Limits, RunOutput, ToolInfo};
+use super::{CallReceipt, CallStatus, Host, Limits, RunOutput, ToolError, ToolInfo, ToolResult};
+use crate::strip::Stripped;
 use rquickjs::{
     AsyncContext, AsyncRuntime, CatchResultExt, Function, Promise, Value as JsValue, prelude::Async,
 };
@@ -9,6 +10,11 @@ use serde_json::{Map, Value, json};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// Lines the engine prepends to the script when it wraps the body in an async
+/// function, so a position in the evaluated source is that many lines ahead of
+/// the script the model wrote.
+const WRAPPER_LINES: u32 = 1;
 
 const PRELUDE: &str = r#"
 (() => {
@@ -18,14 +24,19 @@ const PRELUDE: &str = r#"
     try { const s = JSON.stringify(v); return s === undefined ? String(v) : s; } catch (_) { return String(v); }
   };
   const log = (level) => (...args) => __log(level, args.map(fmt).join(" "));
+  globalThis.text = log("log");
   globalThis.console = { log: log("log"), info: log("info"), warn: log("warn"), error: log("error"), debug: log("debug") };
 
-  const call = async (name, args) => {
+  const invoke = async (name, args) => {
     const raw = await __callTool(String(name), JSON.stringify(args === undefined ? {} : args));
     const r = JSON.parse(raw);
-    if (!r.ok) throw new Error(`${name}: ${r.error}`);
-    return r.value;
+    if (!r.ok) {
+      throw Object.assign(new Error(`${name}: ${r.error.message}`), {kind:r.error.kind, data:r.error.data, tool:name});
+    }
+    return { value: r.value, artifact: r.artifact };
   };
+  const call = async (name, args) => (await invoke(name, args)).value;
+  globalThis.callToolWithResult = invoke;
   globalThis.callTool = call;
   globalThis.tools = new Proxy({}, {
     get(_, name) {
@@ -38,12 +49,14 @@ const PRELUDE: &str = r#"
       return __hasTool(String(name)) ? { enumerable: true, configurable: true } : undefined;
     },
   });
+  globalThis.tool = globalThis.tools;
   globalThis.listTools = (filter) => {
     const all = JSON.parse(__listTools());
     if (!filter) return all;
     const f = String(filter).toLowerCase();
     return all.filter((t) => t.name.toLowerCase().includes(f) || t.description.toLowerCase().includes(f));
   };
+  Object.defineProperty(globalThis, "ALL_TOOLS", { get: () => listTools() });
   globalThis.types = (filter) => __types(filter === undefined || filter === null ? "" : String(filter));
   globalThis.describeTool = (name) => {
     const raw = __describeTool(String(name));
@@ -54,6 +67,38 @@ const PRELUDE: &str = r#"
   globalThis.storedKeys = () => JSON.parse(__storeKeys());
 })();
 "#;
+
+/// Wall-clock limit of one run, extended by the time the host reports as
+/// spent waiting on a person. Cloning shares the clock.
+#[derive(Clone)]
+struct Deadline {
+    started: Instant,
+    timeout: Duration,
+    clock: Option<Arc<crate::PauseClock>>,
+}
+
+impl Deadline {
+    fn at(&self) -> Instant {
+        let paused = self.clock.as_ref().map_or(Duration::ZERO, |c| c.paused());
+        self.started + self.timeout + paused
+    }
+
+    fn expired(&self) -> bool {
+        Instant::now() >= self.at()
+    }
+
+    /// Resolves once the deadline passes. The deadline can move later while
+    /// this waits, so it re-reads it after every sleep.
+    async fn elapsed(&self) {
+        loop {
+            let at = self.at();
+            if Instant::now() >= at {
+                return;
+            }
+            tokio::time::sleep_until(at.into()).await;
+        }
+    }
+}
 
 struct Shared {
     host: Arc<dyn Host>,
@@ -109,15 +154,14 @@ impl Shared {
     fn push_log(&self, level: &str, line: String) {
         let mut guard = self.logs.lock().unwrap_or_else(|e| e.into_inner());
         let (lines, bytes, truncated) = &mut *guard;
-        if *truncated {
-            return;
-        }
         let line = if level == "log" || level == "info" {
             line
         } else {
             format!("[{level}] {line}")
         };
-        if *bytes + line.len() > self.limits.max_log_bytes {
+        if *truncated || *bytes + line.len() + 1 > self.limits.max_log_bytes {
+            self.host
+                .spill_console(if *truncated { &[] } else { lines }, &line);
             *truncated = true;
             return;
         }
@@ -205,13 +249,27 @@ async fn run_on_thread(
     shared: Arc<Shared>,
     started: Instant,
 ) -> Result<Option<Value>, String> {
+    // Erase TypeScript types before QuickJS ever sees the script. A script that
+    // does not parse as JavaScript or TypeScript returns here, so the model
+    // gets its own line and column instead of a bare `unexpected token`.
+    let stripped = crate::strip::strip(&code).map_err(|err| {
+        format!(
+            "script did not parse: {err}\ncodemode runs JavaScript and TypeScript; types are erased, so fix the syntax at that position."
+        )
+    })?;
     let rt = AsyncRuntime::new().map_err(|e| format!("failed to create JS runtime: {e}"))?;
     rt.set_memory_limit(shared.limits.memory_bytes).await;
     rt.set_max_stack_size(1024 * 1024).await;
-    let deadline = started + shared.limits.timeout;
+    let clock = shared.host.pause_clock();
+    let deadline = Deadline {
+        started,
+        timeout: shared.limits.timeout,
+        clock,
+    };
     let interrupt_cancel = shared.cancelled.clone();
+    let interrupt_deadline = deadline.clone();
     rt.set_interrupt_handler(Some(Box::new(move || {
-        interrupt_cancel.load(Ordering::Relaxed) || Instant::now() >= deadline
+        interrupt_cancel.load(Ordering::Relaxed) || interrupt_deadline.expired()
     })))
     .await;
     let ctx = AsyncContext::full(&rt)
@@ -231,16 +289,16 @@ async fn run_on_thread(
         ctx.eval::<(), _>(PRELUDE)
             .catch(&ctx)
             .map_err(|e| format!("prelude failed: {e}"))?;
-        let wrapped = format!("(async () => {{\n{code}\n}})()");
+        let wrapped = format!("(async () => {{\n{code}\n}})()", code = stripped.code);
         let promise: Promise = ctx
             .eval(wrapped)
             .catch(&ctx)
-            .map_err(|e| format_js_error(&e.to_string()))?;
+            .map_err(|e| format_js_parse_error(&stripped, &e.to_string()))?;
         let value: JsValue = promise
             .into_future::<JsValue>()
             .await
             .catch(&ctx)
-            .map_err(|e| format_js_error(&e.to_string()))?;
+            .map_err(|e| format_js_error(&stripped, &e.to_string()))?;
         if value.is_undefined() {
             return Ok(None);
         }
@@ -259,15 +317,28 @@ async fn run_on_thread(
         }
     });
 
+    let timeout_message = || {
+        format!(
+            "codemode timed out after {timeout:?} (wall-clock limit per run); split the work into shorter new codemode runs."
+        )
+    };
     let result = tokio::select! {
         result = script => result,
-        _ = tokio::time::sleep(timeout) => Err(format!("timed out after {}s", timeout.as_secs())),
+        _ = deadline.elapsed() => Err(timeout_message()),
         _ = cancelled => Err("cancelled".to_string()),
     };
     let result = match result {
-        Err(err) if err.contains("interrupted") && Instant::now() >= deadline => {
-            Err(format!("timed out after {}s", timeout.as_secs()))
+        Err(err) if err.contains("interrupted") && deadline.expired() => Err(timeout_message()),
+        Err(err) if err.contains("out of memory") || err.contains("memory limit reached") => {
+            Err(format!(
+                "{err} (codemode heap limit: {} bytes per run); process smaller batches in a new codemode run.",
+                shared.limits.memory_bytes
+            ))
         }
+        Err(err) if err.contains("Exception generated by quickjs: Null\"null\"") => Err(format!(
+            "{err}; QuickJS could not describe the exception. This can happen at the codemode heap limit ({} bytes per run); try smaller batches in a new codemode run, or inspect thrown null values.",
+            shared.limits.memory_bytes
+        )),
         other => other,
     };
     // Drop pending host-call futures before the runtime goes away.
@@ -276,12 +347,28 @@ async fn run_on_thread(
     result
 }
 
-fn format_js_error(raw: &str) -> String {
-    let trimmed = raw.trim();
+/// QuickJS reports positions in the stripped, wrapped source. Put them back on
+/// the script the model wrote before anything else looks at the message.
+fn format_js_error(stripped: &Stripped, raw: &str) -> String {
+    let trimmed = stripped.remap_error(raw.trim(), WRAPPER_LINES);
     if trimmed.contains("out of memory") {
         return format!("{trimmed} (memory limit reached)");
     }
     trimmed.to_string()
+}
+
+/// [`crate::strip`] has already produced the JavaScript QuickJS evaluates, and
+/// it only returns code the parser and codegen agree on. Reaching a parse error
+/// at this point means the stripper, not the model's script, is at fault, so
+/// say that instead of sending the model off to rewrite working code.
+fn format_js_parse_error(stripped: &Stripped, raw: &str) -> String {
+    let message = format_js_error(stripped, raw);
+    if message.contains("memory limit reached") {
+        return message;
+    }
+    format!(
+        "{message}\nThe stripped script did not parse. That is a codemode bug rather than a problem with your script: nothing about your code was rejected for its types.\n"
+    )
 }
 
 fn install_globals<'js>(ctx: &rquickjs::Ctx<'js>, shared: &Arc<Shared>) -> rquickjs::Result<()> {
@@ -328,6 +415,7 @@ fn install_globals<'js>(ctx: &rquickjs::Ctx<'js>, shared: &Arc<Shared>) -> rquic
                         "name": t.name,
                         "description": t.description,
                         "input_schema": t.input_schema,
+                        "output_schema": t.output_schema,
                         "typescript": crate::ts::declarations(std::iter::once(t)),
                     })
                     .to_string()
@@ -406,13 +494,15 @@ fn install_globals<'js>(ctx: &rquickjs::Ctx<'js>, shared: &Arc<Shared>) -> rquic
 }
 
 async fn call_tool(shared: &Arc<Shared>, name: String, raw_args: String) -> String {
-    let envelope = |result: Result<Value, String>| match result {
-        Ok(value) => json!({ "ok": true, "value": value }).to_string(),
-        Err(error) => json!({ "ok": false, "error": error }).to_string(),
+    let envelope = |result: Result<ToolResult, ToolError>| {
+        match result {
+        Ok(result) => json!({ "ok": true, "value": result.value, "artifact": result.artifact }).to_string(),
+        Err(error) => json!({ "ok": false, "error": {"message":error.message, "kind":error.kind, "data":error.data} }).to_string(),
+    }
     };
     let refuse = |name: &str, msg: String| {
         shared.record(name, CallStatus::Refused, 0, 0, Some(msg.clone()));
-        envelope(Err(msg))
+        envelope(Err(msg.into()))
     };
     if shared.cancelled.load(Ordering::Relaxed) {
         return refuse(&name, "cancelled".into());
@@ -438,7 +528,7 @@ async fn call_tool(shared: &Arc<Shared>, name: String, raw_args: String) -> Stri
     let count = shared.calls.fetch_add(1, Ordering::SeqCst) + 1;
     if count > shared.limits.max_tool_calls {
         let msg = format!(
-            "tool call limit reached ({} per run)",
+            "tool call limit reached ({} per run); split the work into a new codemode run and reuse stored results where appropriate.",
             shared.limits.max_tool_calls
         );
         return refuse(&name, msg);
@@ -446,14 +536,21 @@ async fn call_tool(shared: &Arc<Shared>, name: String, raw_args: String) -> Stri
     let args: Value = match serde_json::from_str(&raw_args) {
         Ok(Value::Null) => Value::Object(Map::new()),
         Ok(value) => value,
-        Err(err) => return refuse(&name, format!("arguments are not JSON: {err}")),
+        Err(err) => {
+            return refuse(
+                &name,
+                format!(
+                    "arguments are not JSON: {err}; pass JSON-serializable arguments and retry."
+                ),
+            );
+        }
     };
     let seq = shared.record(&name, CallStatus::InFlight, 0, 0, None);
     let started = Instant::now();
     let fut = shared.host.call_tool(name, args);
     // Abort the host call if the script is torn down (timeout or cancel)
     // while this call is still in flight.
-    struct AbortOnDrop(tokio::task::JoinHandle<Result<Value, String>>);
+    struct AbortOnDrop(tokio::task::JoinHandle<Result<ToolResult, ToolError>>);
     impl Drop for AbortOnDrop {
         fn drop(&mut self) {
             self.0.abort();
@@ -462,18 +559,24 @@ async fn call_tool(shared: &Arc<Shared>, name: String, raw_args: String) -> Stri
     let mut handle = AbortOnDrop(shared.outer.spawn(fut));
     let result = match (&mut handle.0).await {
         Ok(result) => result,
-        Err(err) => Err(format!("tool task failed: {err}")),
+        Err(err) => Err(format!("tool task failed: {err}").into()),
     };
     let elapsed_ms = started.elapsed().as_millis() as u64;
     match &result {
-        Ok(value) => {
-            let bytes = match value {
+        Ok(result) => {
+            let bytes = match &result.value {
                 Value::String(s) => s.len(),
                 other => other.to_string().len(),
             };
             shared.finish(seq, CallStatus::Ok, elapsed_ms, bytes, None);
         }
-        Err(err) => shared.finish(seq, CallStatus::Failed, elapsed_ms, 0, Some(err.clone())),
+        Err(err) => shared.finish(
+            seq,
+            CallStatus::Failed,
+            elapsed_ms,
+            0,
+            Some(err.message.clone()),
+        ),
     }
     envelope(result)
 }

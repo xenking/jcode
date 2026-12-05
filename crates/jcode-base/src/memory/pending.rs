@@ -159,17 +159,15 @@ fn snapshot_selected_memories(
     ids: &[String],
 ) -> anyhow::Result<(HashMap<String, MemorySnapshot>, Vec<super::MemoryEntry>)> {
     anyhow::ensure!(!ids.is_empty(), "scoped pending memory requires IDs");
-    let manager = match project_dir {
-        Some(project) => super::MemoryManager::new().with_project_dir(project),
-        None => super::MemoryManager::new(),
-    };
-    let project = match manager.project_memory_path()? {
-        Some(path) => read_validation_graph(&path)?,
+    let project = match project_dir {
+        Some(project) => {
+            read_validation_graph(&super::project_memory_file(std::path::Path::new(project))?)?
+        }
         None => crate::memory_graph::MemoryGraph::new(),
     };
     // Do not swallow a corrupt/unreadable store, even if the other store has
     // matching IDs. Ambiguous duplicate IDs are likewise rejected below.
-    let global = read_validation_graph(&manager.global_memory_path()?)?;
+    let global = read_validation_graph(&super::global_memory_file()?)?;
     let mut snapshots = HashMap::new();
     let mut entries = Vec::with_capacity(ids.len());
     for id in ids {
@@ -635,23 +633,18 @@ pub fn clear_all_injected_memories() {
     }
 }
 
-/// Clear any pending memory result for a session.
-pub fn clear_pending_memory(session_id: &str) {
+/// Discard an unused result without forgetting what the session has seen.
+pub(crate) fn discard_pending_memory(session_id: &str) {
     if let Ok(mut guard) = PENDING_MEMORY.lock()
         && let Some(map) = guard.as_mut()
     {
         map.remove(session_id);
     }
-    if let Ok(mut guard) = LAST_INJECTED_PROMPT_SIGNATURE.lock()
-        && let Some(map) = guard.as_mut()
-    {
-        map.remove(session_id);
-    }
-    if let Ok(mut guard) = LAST_INJECTED_MEMORY_SET.lock()
-        && let Some(map) = guard.as_mut()
-    {
-        map.remove(session_id);
-    }
+}
+
+/// Reset pending recall and its deduplication state for a session.
+pub fn clear_pending_memory(session_id: &str) {
+    discard_pending_memory(session_id);
     clear_injected_memories(session_id);
 }
 
@@ -1037,18 +1030,20 @@ mod scoped_tests {
     }
 
     #[test]
-    fn publication_and_validation_preserve_selected_id_order() {
+    fn publication_preserves_selected_id_order_and_canonicalizes_prompt_order() {
         fixture(|| {
-            let first = fact("First selected fact");
-            let second = fact("Second selected fact");
+            let mut first = fact("First selected fact");
+            first.id = "a".into();
+            let mut second = fact("Second selected fact");
+            second.id = "b".into();
             let entries = [second.clone(), first.clone()];
             save(None, true, &entries);
             publish("ordered", None, &entries);
             let pending = take_pending_memory_for_project("ordered", None).unwrap();
             assert_eq!(pending.memory_ids, [second.id, first.id]);
             assert!(
-                pending.prompt.find("Second selected").unwrap()
-                    < pending.prompt.find("First selected").unwrap()
+                pending.prompt.find("First selected").unwrap()
+                    < pending.prompt.find("Second selected").unwrap()
             );
         });
     }

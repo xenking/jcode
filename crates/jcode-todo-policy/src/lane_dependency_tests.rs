@@ -71,6 +71,7 @@ fn worker_cannot_overwrite_coordinator_prerequisites() {
         coordinator: "boss".into(),
         worker: "worker".into(),
         lane: lane_id(&coordinator[1]),
+        independent_plan: false,
     };
     let mut worker = lane_todos_for_worker(&coordinator, &link.lane);
     assert_eq!(worker[0].lane_after, Some(vec!["a".into()]));
@@ -106,6 +107,7 @@ fn worker_validation_uses_full_graph_and_rejects_dangling_downstream_edges() {
         coordinator: "boss".into(),
         worker: "worker".into(),
         lane: lane_id(&coordinator[1]),
+        independent_plan: false,
     };
     std::fs::write(
         todo_file_path(&dir, "boss", TodoFile::Todos),

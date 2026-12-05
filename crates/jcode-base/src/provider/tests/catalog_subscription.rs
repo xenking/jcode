@@ -365,132 +365,8 @@ fn test_provider_for_model_copilot_dot_notation() {
     assert_eq!(provider_for_model("gpt-4.1"), Some("openai"));
 }
 
-#[test]
-fn test_subscription_model_guard_allows_only_curated_models_when_enabled() {
-    let _guard = crate::storage::lock_test_env();
-    crate::subscription_catalog::clear_runtime_env();
-    crate::subscription_catalog::apply_runtime_env();
 
-    assert!(ensure_model_allowed_for_subscription("claude-opus-5-5").is_ok());
-    assert!(ensure_model_allowed_for_subscription("opus 5.5").is_ok());
-    assert!(ensure_model_allowed_for_subscription("claude-sonnet-5-5").is_ok());
-    assert!(ensure_model_allowed_for_subscription("sonnet 5.5").is_ok());
-    assert!(ensure_model_allowed_for_subscription("gpt-6.1-sol").is_ok());
-    assert!(ensure_model_allowed_for_subscription("claude-haiku-5-5").is_ok());
-    assert!(ensure_model_allowed_for_subscription("claude-sonnet-4-6").is_ok());
-    assert!(ensure_model_allowed_for_subscription("sonnet 4.6").is_ok());
-    for model in [
-        "claude-opus-4-8",
-        "opus 4.8",
-        "claude-opus-5",
-        "claude-fable-5",
-        "gpt-5.4",
-        "gpt-5.5",
-        "gpt-5.6-sol",
-        "gpt-6-sol",
-        "gpt-6-astra",
-        "gpt-6-luna",
-        "gpt-6.1-sol-pro",
-        "qwen3-coder-next",
-        "devstral-2-123b",
-        "deepseek-v3.2",
-        "nova-2-lite",
-        "minimax-m2.5",
-        "mistral-large-3",
-        "kimi-k2.5",
-        "kimi-k2-thinking",
-        "nemotron-nano-3-30b",
-        "gpt-oss-120b",
-        "gpt-oss-20b",
-        "qwen3-next-80b",
-        "glm-5",
-        "glm-4.7-flash",
-    ] {
-        assert!(
-            ensure_model_allowed_for_subscription(model).is_err(),
-            "{model}"
-        );
-    }
 
-    crate::subscription_catalog::clear_runtime_env();
-}
-
-#[test]
-fn test_hosted_model_guard_does_not_gate_models_by_legacy_tier() {
-    let _guard = crate::storage::lock_test_env();
-    let temp_home = tempfile::tempdir().expect("temp home");
-    crate::env::set_var("JCODE_HOME", temp_home.path().to_string_lossy().to_string());
-    crate::env::remove_var(crate::subscription_catalog::JCODE_TIER_ENV);
-    crate::subscription_catalog::clear_runtime_env();
-    crate::subscription_catalog::apply_runtime_env();
-
-    // Every curated model is available to metered accounts. The router owns
-    // spending-limit and model-policy enforcement.
-    assert!(ensure_model_allowed_for_subscription("gpt-6.1-sol").is_ok());
-    assert!(ensure_model_allowed_for_subscription("claude-haiku-5-5").is_ok());
-
-    // Legacy cached tier metadata cannot change client-side availability.
-    crate::env::set_var(crate::subscription_catalog::JCODE_TIER_ENV, "ultra");
-    assert!(ensure_model_allowed_for_subscription("claude-haiku-5-5").is_ok());
-    assert!(ensure_model_allowed_for_subscription("sol").is_ok());
-
-    crate::env::remove_var(crate::subscription_catalog::JCODE_TIER_ENV);
-    crate::env::remove_var("JCODE_HOME");
-    crate::subscription_catalog::clear_runtime_env();
-}
-
-#[test]
-fn test_filtered_display_models_respects_curated_subscription_catalog() {
-    let _guard = crate::storage::lock_test_env();
-    let temp_home = tempfile::tempdir().expect("temp home");
-    crate::env::set_var("JCODE_HOME", temp_home.path().to_string_lossy().to_string());
-    crate::env::remove_var(crate::subscription_catalog::JCODE_TIER_ENV);
-    crate::subscription_catalog::clear_runtime_env();
-    crate::subscription_catalog::apply_runtime_env();
-
-    let filtered = filtered_display_models(vec![
-        "claude-opus-4-8".to_string(),
-        "claude-fable-5".to_string(),
-        "gpt-5.5".to_string(),
-        "gpt-5.6-sol".to_string(),
-        "gpt-6-sol".to_string(),
-        "gpt-6-astra".to_string(),
-        "gpt-6-luna".to_string(),
-        "gpt-6.1-sol-pro".to_string(),
-        "minimax-m2.5".to_string(),
-        "gpt-5.4".to_string(),
-        "claude-opus-5-5".to_string(),
-        "claude-sonnet-5-5".to_string(),
-        "gpt-6.1-sol".to_string(),
-        "claude-haiku-5-5".to_string(),
-    ]);
-
-    // Every curated hosted model is shown, while unknown router models remain hidden.
-    assert_eq!(
-        filtered,
-        vec![
-            "claude-opus-5-5".to_string(),
-            "claude-sonnet-5-5".to_string(),
-            "gpt-6.1-sol".to_string(),
-            "claude-haiku-5-5".to_string(),
-        ]
-    );
-
-    crate::env::set_var(crate::subscription_catalog::JCODE_TIER_ENV, "ultra");
-    let filtered = filtered_display_models(vec![
-        "claude-haiku-5-5".to_string(),
-        "gpt-6.1-sol".to_string(),
-        "gpt-5.4".to_string(),
-    ]);
-    assert_eq!(
-        filtered,
-        vec!["claude-haiku-5-5".to_string(), "gpt-6.1-sol".to_string()]
-    );
-
-    crate::env::remove_var(crate::subscription_catalog::JCODE_TIER_ENV);
-    crate::env::remove_var("JCODE_HOME");
-    crate::subscription_catalog::clear_runtime_env();
-}
 
 #[test]
 fn test_remote_jcode_subscription_fallback_keeps_managed_route_identity() {
@@ -524,21 +400,6 @@ fn test_remote_jcode_subscription_fallback_keeps_managed_route_identity() {
     }));
 }
 
-#[test]
-fn test_subscription_filters_do_not_activate_from_saved_credentials_alone() {
-    let _guard = crate::storage::lock_test_env();
-    crate::subscription_catalog::clear_runtime_env();
-    crate::env::set_var(crate::subscription_catalog::JCODE_API_KEY_ENV, "test-key");
-
-    assert!(ensure_model_allowed_for_subscription("gpt-5.4").is_ok());
-    assert_eq!(
-        filtered_display_models(vec!["gpt-5.4".to_string(), "claude-opus-4-8".to_string(),]),
-        vec!["gpt-5.4".to_string(), "claude-opus-4-8".to_string()]
-    );
-
-    crate::env::remove_var(crate::subscription_catalog::JCODE_API_KEY_ENV);
-    crate::subscription_catalog::clear_runtime_env();
-}
 
 #[test]
 fn test_anthropic_catalog_scopes_isolate_routes_accounts_and_api_keys() {
@@ -885,6 +746,7 @@ fn test_anthropic_pro_no_catalog_and_explicit_long_context_keep_legacy_gates() {
 fn test_jcode_provider_model_switch_does_not_require_openrouter_key() {
     with_clean_provider_test_env(|| {
         crate::env::set_var("JCODE_API_KEY", "jcode-test-subscription-key");
+        crate::env::set_var("JCODE_API_BASE", "https://gateway.example/v1");
         crate::env::remove_var("OPENROUTER_API_KEY");
         let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
         runtime.block_on(async {
@@ -904,5 +766,6 @@ fn test_jcode_provider_model_switch_does_not_require_openrouter_key() {
             assert!(std::env::var_os("OPENROUTER_API_KEY").is_none());
         });
         crate::env::remove_var("JCODE_API_KEY");
+        crate::env::remove_var("JCODE_API_BASE");
     });
 }

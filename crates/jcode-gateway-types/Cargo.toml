@@ -4,5 +4,11 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[features]
+mux = ["dep:futures-util", "dep:tokio", "dep:tokio-tungstenite"]
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
+futures-util = { version = "0.3", features = ["sink"], optional = true }
+tokio = { version = "1", features = ["io-util", "macros", "rt", "sync", "time"], optional = true }
+tokio-tungstenite = { version = "0.24", default-features = false, optional = true }

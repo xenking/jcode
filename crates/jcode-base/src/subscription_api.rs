@@ -44,6 +44,11 @@ pub struct SubscriptionCapabilities {
     /// Server-verified entitlement and configured isolated build service.
     #[serde(default)]
     pub remote_compile: bool,
+    /// Whether the base serves model routes (`/models`, `/chat/completions`,
+    /// `/responses`, `/embeddings`). Absent means no, which is the shape of a
+    /// gateway that only serves account, voice and decisions.
+    #[serde(default)]
+    pub models: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -170,7 +175,7 @@ impl fmt::Display for AccountApiError {
             Self::Forbidden => write!(f, "the Jcode account request was denied"),
             Self::LegacyBackend => write!(
                 f,
-                "the configured Jcode API uses the legacy email-based login contract; update the backend or use the current https://api.jcode.sh/v1 endpoint"
+                "the configured Jcode API uses the legacy email-based login contract; update the backend to the current JCODE_API_BASE contract"
             ),
             Self::Http { status, code } => match code {
                 Some(code) => write!(f, "Jcode account API returned HTTP {status} ({code})"),
@@ -241,11 +246,12 @@ struct ApprovedAccountKeyWire {
     status: String,
 }
 
-pub fn configured_api_base() -> String {
+/// The configured account endpoint, or `None` when the user configured none.
+///
+/// There is no hosted default: callers must report "not configured" and make
+/// no request instead of resolving some public host.
+pub fn configured_api_base() -> Option<String> {
     subscription_catalog::configured_api_base()
-        .unwrap_or_else(|| subscription_catalog::DEFAULT_JCODE_API_BASE.to_string())
-        .trim_end_matches('/')
-        .to_string()
 }
 
 fn endpoint_url(api_base: &str, path: &str) -> String {
@@ -256,9 +262,9 @@ fn endpoint_url(api_base: &str, path: &str) -> String {
     )
 }
 
-/// The `/v1/me` endpoint URL for the configured (or default) API base.
-pub fn me_endpoint_url() -> String {
-    endpoint_url(&configured_api_base(), "me")
+/// The `/v1/me` endpoint URL for the configured API base, if any.
+pub fn me_endpoint_url() -> Option<String> {
+    configured_api_base().map(|base| endpoint_url(&base, "me"))
 }
 
 fn offline(error: reqwest::Error) -> AccountApiError {
@@ -274,19 +280,31 @@ fn error_code(body: &str) -> Option<String> {
         .map(|code| code.chars().take(80).collect())
 }
 
+#[derive(Serialize)]
+struct DeviceAuthorizationRequest {
+    client_name: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    requested_tier: Option<&'static str>,
+}
+
+impl DeviceAuthorizationRequest {
+    fn new(requested_tier: Option<JcodeTier>) -> Self {
+        Self {
+            client_name: "jcode-cli",
+            requested_tier: requested_tier.map(JcodeTier::as_str),
+        }
+    }
+}
+
 pub async fn request_device_authorization(
     client: &reqwest::Client,
     api_base: &str,
     requested_tier: Option<JcodeTier>,
 ) -> std::result::Result<DeviceAuthorization, AccountApiError> {
     let url = endpoint_url(api_base, "auth/device");
-    let mut payload = serde_json::json!({ "client_name": "jcode-cli" });
-    if let Some(tier) = requested_tier {
-        payload["requested_tier"] = serde_json::Value::String(tier.as_str().to_string());
-    }
     let response = client
         .post(url)
-        .json(&payload)
+        .json(&DeviceAuthorizationRequest::new(requested_tier))
         .timeout(DEVICE_REQUEST_TIMEOUT)
         .send()
         .await
@@ -328,6 +346,42 @@ pub async fn request_device_authorization(
     })
 }
 
+#[derive(Serialize)]
+struct DeviceTokenRequest<'a> {
+    device_code: &'a str,
+}
+
+#[derive(Serialize)]
+struct EmailCodeStartRequest<'a> {
+    client_name: &'static str,
+    email: &'a str,
+}
+
+impl<'a> EmailCodeStartRequest<'a> {
+    fn new(email: &'a str) -> Self {
+        Self {
+            client_name: "jcode-cli",
+            email: email.trim(),
+        }
+    }
+}
+
+// Keep fields in the sorted order emitted by the legacy JSON maps.
+#[derive(Serialize)]
+struct EmailCodeVerifyRequest<'a> {
+    code: &'a str,
+    login_token: &'a str,
+}
+
+impl<'a> EmailCodeVerifyRequest<'a> {
+    fn new(login_token: &'a str, code: &'a str) -> Self {
+        Self {
+            code: code.trim(),
+            login_token,
+        }
+    }
+}
+
 pub async fn poll_device_token_once(
     client: &reqwest::Client,
     api_base: &str,
@@ -336,7 +390,7 @@ pub async fn poll_device_token_once(
     let url = endpoint_url(api_base, "auth/token");
     let response = client
         .post(url)
-        .json(&serde_json::json!({ "device_code": device_code }))
+        .json(&DeviceTokenRequest { device_code })
         .timeout(DEVICE_REQUEST_TIMEOUT)
         .send()
         .await
@@ -428,7 +482,7 @@ pub async fn request_email_code(
 ) -> std::result::Result<EmailCodeStart, AccountApiError> {
     let response = client
         .post(endpoint_url(api_base, "auth/email/start"))
-        .json(&serde_json::json!({ "client_name": "jcode-cli", "email": email.trim() }))
+        .json(&EmailCodeStartRequest::new(email))
         .timeout(DEVICE_REQUEST_TIMEOUT)
         .send()
         .await
@@ -465,7 +519,7 @@ pub async fn verify_email_code(
 ) -> std::result::Result<EmailCodeVerifyOutcome, AccountApiError> {
     let response = client
         .post(endpoint_url(api_base, "auth/email/verify"))
-        .json(&serde_json::json!({ "login_token": login_token, "code": code.trim() }))
+        .json(&EmailCodeVerifyRequest::new(login_token, code))
         .timeout(DEVICE_REQUEST_TIMEOUT)
         .send()
         .await
@@ -533,6 +587,7 @@ pub async fn fetch_subscription_me_with(
     if let Some(tier) = me.parsed_tier() {
         let _ = subscription_catalog::store_cached_tier(Some(tier));
     }
+    subscription_catalog::store_models_served(api_base, me.capabilities.models);
     Ok(me)
 }
 
@@ -540,9 +595,10 @@ pub async fn fetch_subscription_me_with(
 pub async fn fetch_subscription_me() -> Result<SubscriptionMe> {
     let api_key = subscription_catalog::configured_api_key()
         .context("no Jcode account credential configured (run `jcode account login`)")?;
+    let api_base = configured_api_base().context(subscription_catalog::CLOUD_NOT_CONFIGURED)?;
     fetch_subscription_me_with(
-        &crate::provider::shared_http_client(),
-        &configured_api_base(),
+        &jcode_provider_core::shared_http_client(),
+        &api_base,
         &api_key,
     )
     .await
@@ -677,6 +733,16 @@ pub async fn fetch_billing_with(
         .map_err(|_| AccountApiError::InvalidResponse("malformed /v1/billing JSON"))
 }
 
+#[derive(Serialize)]
+struct MonthlyHardCapRequest {
+    monthly_hard_cap_cents: u64,
+}
+
+#[derive(Serialize)]
+struct PlanRequest {
+    plan_usd: u64,
+}
+
 /// Set the monthly spending hard cap, in whole cents. Returns the new state.
 pub async fn set_monthly_hard_cap_with(
     client: &reqwest::Client,
@@ -687,7 +753,9 @@ pub async fn set_monthly_hard_cap_with(
     let response = client
         .put(endpoint_url(api_base, "billing/hard-cap"))
         .bearer_auth(api_key)
-        .json(&serde_json::json!({ "monthly_hard_cap_cents": cents }))
+        .json(&MonthlyHardCapRequest {
+            monthly_hard_cap_cents: cents,
+        })
         .timeout(ME_FETCH_TIMEOUT)
         .send()
         .await
@@ -737,7 +805,7 @@ pub async fn start_subscription_checkout_with(
     let response = client
         .post(endpoint_url(api_base, "billing/subscribe"))
         .bearer_auth(api_key)
-        .json(&serde_json::json!({ "plan_usd": plan_usd }))
+        .json(&PlanRequest { plan_usd })
         .timeout(DEVICE_REQUEST_TIMEOUT)
         .send()
         .await
@@ -775,7 +843,7 @@ pub async fn change_plan_with(
     let response = client
         .post(endpoint_url(api_base, "billing/plan"))
         .bearer_auth(api_key)
-        .json(&serde_json::json!({ "plan_usd": plan_usd }))
+        .json(&PlanRequest { plan_usd })
         .timeout(DEVICE_REQUEST_TIMEOUT)
         .send()
         .await
@@ -799,9 +867,9 @@ pub enum SignOutOutcome {
 /// Revoke the current key (best effort) and clear local credentials.
 pub async fn sign_out_current_account(client: &reqwest::Client) -> Result<SignOutOutcome> {
     let api_key = subscription_catalog::configured_api_key();
-    let remote = match api_key.as_deref() {
-        Some(key) => Some(revoke_current_key(client, &configured_api_base(), key).await),
-        None => None,
+    let remote = match (api_key.as_deref(), configured_api_base()) {
+        (Some(key), Some(base)) => Some(revoke_current_key(client, &base, key).await),
+        _ => None,
     };
     subscription_catalog::clear_account_credentials()?;
     let _ = subscription_catalog::store_cached_tier(None);
@@ -898,5 +966,186 @@ impl PollingBackoff {
 }
 
 #[cfg(test)]
+mod scalar_payload_tests {
+    use super::*;
+
+    #[test]
+    fn account_scalar_payloads_match_exact_legacy_wire() {
+        let client = reqwest::Client::new();
+        for value in [0, 1, u64::MAX] {
+            let cap = MonthlyHardCapRequest {
+                monthly_hard_cap_cents: value,
+            };
+            let plan = PlanRequest { plan_usd: value };
+            let cap_bytes = serde_json::to_vec(&serde_json::json!({
+                "monthly_hard_cap_cents": value
+            }))
+            .unwrap();
+            let plan_bytes = serde_json::to_vec(&serde_json::json!({ "plan_usd": value })).unwrap();
+            assert_eq!(serde_json::to_vec(&cap).unwrap(), cap_bytes);
+            assert_eq!(serde_json::to_vec(&plan).unwrap(), plan_bytes);
+
+            // Build only, never send: verify reqwest retains the exact wire body.
+            for (path, body, expected) in [
+                (
+                    "billing/hard-cap",
+                    client.put("https://example.invalid").json(&cap),
+                    &cap_bytes,
+                ),
+                (
+                    "billing/subscribe",
+                    client.post("https://example.invalid").json(&plan),
+                    &plan_bytes,
+                ),
+                (
+                    "billing/plan",
+                    client.post("https://example.invalid").json(&plan),
+                    &plan_bytes,
+                ),
+            ] {
+                let request = body.build().unwrap();
+                assert_eq!(
+                    request.body().unwrap().as_bytes().unwrap(),
+                    expected,
+                    "{path}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 #[path = "subscription_api_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod login_request_tests {
+    use super::*;
+
+    #[test]
+    fn login_payloads_match_exact_legacy_wire() {
+        for value in [
+            "",
+            " \t\r\n",
+            "example",
+            "  雪😀\"\\\n\t\u{0000}  ",
+            "\u{2003}雪\u{2003}",
+        ] {
+            let cases = [
+                (
+                    serde_json::to_vec(&DeviceTokenRequest { device_code: value }).unwrap(),
+                    serde_json::json!({ "device_code": value }),
+                ),
+                (
+                    serde_json::to_vec(&EmailCodeStartRequest::new(value)).unwrap(),
+                    serde_json::json!({ "client_name": "jcode-cli", "email": value.trim() }),
+                ),
+                (
+                    serde_json::to_vec(&EmailCodeVerifyRequest::new(value, value)).unwrap(),
+                    serde_json::json!({ "login_token": value, "code": value.trim() }),
+                ),
+            ];
+            for (actual, legacy) in cases {
+                assert_eq!(actual, serde_json::to_vec(&legacy).unwrap());
+            }
+        }
+        assert_eq!(
+            serde_json::to_string(&EmailCodeVerifyRequest::new(" token ", " 123456 ")).unwrap(),
+            r#"{"code":"123456","login_token":" token "}"#,
+        );
+    }
+
+    #[test]
+    fn builders_own_login_bodies_after_borrowed_sources_end() {
+        let client = reqwest::Client::new();
+        for value in ["", " \t\r\n", "  雪😀\"\\\n\t\u{0000}  "] {
+            let cases = {
+                let source = value.to_owned();
+                let device = DeviceTokenRequest {
+                    device_code: &source,
+                };
+                let start = EmailCodeStartRequest::new(&source);
+                let verify = EmailCodeVerifyRequest::new(&source, &source);
+                [
+                    ("auth/token", client.post("http://localhost.invalid/v1/auth/token").json(&device), serde_json::to_vec(&serde_json::json!({ "device_code": source })).unwrap()),
+                    ("auth/email/start", client.post("http://localhost.invalid/v1/auth/email/start").json(&start), serde_json::to_vec(&serde_json::json!({ "client_name": "jcode-cli", "email": source.trim() })).unwrap()),
+                    ("auth/email/verify", client.post("http://localhost.invalid/v1/auth/email/verify").json(&verify), serde_json::to_vec(&serde_json::json!({ "login_token": source, "code": source.trim() })).unwrap()),
+                ]
+            };
+            for (path, builder, expected) in cases {
+                let request = builder.timeout(DEVICE_REQUEST_TIMEOUT).build().unwrap();
+                assert_eq!(request.method(), reqwest::Method::POST);
+                assert_eq!(
+                    request.url().as_str(),
+                    format!("http://localhost.invalid/v1/{path}")
+                );
+                assert_eq!(
+                    request.headers()[reqwest::header::CONTENT_TYPE],
+                    "application/json"
+                );
+                assert!(
+                    !request
+                        .headers()
+                        .contains_key(reqwest::header::AUTHORIZATION)
+                );
+                assert_eq!(request.timeout(), Some(&DEVICE_REQUEST_TIMEOUT));
+                assert_eq!(request.body().unwrap().as_bytes().unwrap(), expected);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod device_authorization_request_tests {
+    use super::*;
+
+    #[test]
+    fn metadata_matches_exact_legacy_wire_for_every_tier() {
+        for tier in std::iter::once(None).chain(JcodeTier::ALL.iter().copied().map(Some)) {
+            let mut legacy = serde_json::json!({ "client_name": "jcode-cli" });
+            if let Some(tier) = tier {
+                legacy["requested_tier"] = serde_json::Value::String(tier.as_str().to_string());
+            }
+            let bytes = serde_json::to_vec(&DeviceAuthorizationRequest::new(tier)).unwrap();
+            assert_eq!(bytes, serde_json::to_vec(&legacy).unwrap());
+            let expected = match tier {
+                Some(tier) => format!(
+                    r#"{{"client_name":"jcode-cli","requested_tier":"{}"}}"#,
+                    tier.as_str()
+                ),
+                None => r#"{"client_name":"jcode-cli"}"#.to_string(),
+            };
+            assert_eq!(bytes, expected.as_bytes());
+        }
+    }
+
+    #[test]
+    fn builder_owns_serialized_metadata_after_source_scope_ends() {
+        let client = reqwest::Client::new();
+        for tier in std::iter::once(None).chain(JcodeTier::ALL.iter().copied().map(Some)) {
+            let (builder, expected) = {
+                let metadata = DeviceAuthorizationRequest::new(tier);
+                let expected = serde_json::to_vec(&metadata).unwrap();
+                let builder = client
+                    .post("http://localhost.invalid/v1/auth/device")
+                    .json(&metadata)
+                    .timeout(DEVICE_REQUEST_TIMEOUT);
+                (builder, expected)
+            };
+            let request = builder.build().unwrap();
+            assert_eq!(request.method(), reqwest::Method::POST);
+            assert_eq!(request.url().path(), "/v1/auth/device");
+            assert_eq!(
+                request.headers()[reqwest::header::CONTENT_TYPE],
+                "application/json"
+            );
+            assert!(
+                !request
+                    .headers()
+                    .contains_key(reqwest::header::AUTHORIZATION)
+            );
+            assert_eq!(request.timeout(), Some(&DEVICE_REQUEST_TIMEOUT));
+            assert_eq!(request.body().unwrap().as_bytes().unwrap(), expected);
+        }
+    }
+}

@@ -1,0 +1,139 @@
+# Local build admission
+
+`selfdev build` (`scripts/dev_cargo.sh`), local `justrust` builds, macOS rollout
+build preparation, and Desktop's local `package-macos.sh` share a per-user
+disk budget. They check before Cargo writes artifacts, justrust seeds a slot,
+or packaging fetches Sparkle. Rollout also guards creation and checkout of its
+build worktrees.
+
+A lease reserves estimated additional bytes. It does not allocate disk blocks
+or enforce a quota. Use the same `HOME` for these entry points. The ledger at
+`~/.local/state/jcode/build-admission` is independent of `JCODE_HOME`, `TMPDIR`,
+and worktree ownership. APFS volumes in one container share a budget. Other
+local filesystems are identified by device. Cargo metadata resolves target and
+intermediate build directories. Packaging also includes output and Sparkle
+staging. The check includes temp and cache storage on other filesystems.
+
+| Local agent workload | Warm claim | Cold claim |
+| --- | ---: | ---: |
+| `check`, `clippy` | 2 GiB | 3 GiB |
+| `test` | 3 GiB | 9 GiB |
+| `build --profile selfdev` | 3 GiB | 11 GiB |
+| Other development builds | 4 GiB | 16 GiB |
+| Release builds | 24 GiB | 24 GiB |
+
+The local agent floor is 12 GiB. The November 25, 2026 guard log went from
+39 GiB to 1 GiB; the December 3 log recorded 7 GiB just before applications
+reported ENOSPC. A normal active build cycle also moved free space by 9 GiB.
+The 12 GiB floor budgets that swing plus 3 GiB for unreserved writers such as
+swap and application state. This is a host policy, not a macOS requirement or
+a promise to absorb uncontrolled drops like the November incident. In the
+measurement window, this Mac had 14 GiB allocated to swap already.
+
+The December 4, 2026 local calibration (December 3 UTC) sampled APFS free space
+every 500 ms during Jcode builds in the shared target. The check targeted `jcode-build-support`,
+the test compiled `jcode-app-core --lib --no-run`, and the selfdev wrapper built
+the `jcode` binary. Fresh profiles inherited the matching Cargo profiles. Warm
+samples touched the root source file to exercise a rebuild without changing
+the Rust source bytes. Peak APFS drawdown includes other processes. Retained
+profile bytes were measured separately with `du`; reflinked sizes are not
+exclusive bytes.
+
+| Workload | Empty profile peak (n=1) | First reflink seed peak (n=1) | Warm peak range, p95 |
+| --- | ---: | ---: | ---: |
+| Small check | 0.064 GiB | 0.003 GiB | 0–0.004 GiB, 0.004 GiB (n=4) |
+| App-core test | 5.687 GiB | 1.854 GiB | 0.036–0.875 GiB, 0.875 GiB (n=4) |
+| Selfdev build | 7.004 GiB | not slotted | 0.424–1.063 GiB, 1.063 GiB (n=6) |
+
+In the standard selfdev profile, the first build from this worktree replaced
+another worktree's binary. It drew 4.79 GiB despite existing artifacts. The
+next rebuild in the same worktree drew 1.06 GiB and is included as warm.
+
+The warm test and selfdev claims are about three times their measured p95;
+the cold claims round up 1.5 times the single observed cold peaks. The check
+claim keeps the existing 2 GiB temp/cache allowance for workloads bigger than
+the sampled crate. Warm requires a completed Cargo fingerprint for each
+selected target and, for builds and tests, its compiled artifact. A successful
+managed run records the matching fingerprints for the Cargo arguments, worktree,
+toolchain, manifests and build configuration. Artifacts from independent runs
+do not establish that the combined request is warm. The first use after the
+update is cold, as are unverified configurations, explicit features, unknown
+targets, workspace-wide commands, and tests that would run doctests. For selfdev,
+Cargo's exported dep-info must also name the current workspace. justrust falls
+back to the shared profile if it cannot seed a warm slot and lacks a compatible
+one. A native justrust toolchain selection the helper cannot verify is cold.
+
+Rollout keeps its separate 24 GiB floor, and its original 2 GiB checkout,
+16 GiB dev, 24 GiB release and 24 GiB per-architecture packaging claims. Both
+paths keep a 2 GiB claim and 1 GiB floor on separate temp/cache filesystems.
+
+Claims from concurrent builds add on the same filesystem. If removing live
+claims would make a request fit, admission names the leases once and waits up
+to 240 seconds. Local run history gave a p95 of 176 seconds for 92 selfdev builds
+and 115 seconds for 686 app-core tests. `JCODE_BUILD_WAIT_SECONDS` overrides the
+timeout (0 disables waiting). An actually short filesystem is reclaimed and
+probed once, then refused instead of waiting. Refusals name free and required
+space, build output and active owners. The ledger lock is not held during the
+wait or the sweep.
+
+A file descriptor keeps each lease live across `exec` and through child
+processes that inherit it. A nested package build validates and reuses its
+parent's lease. A later admission attempt discards closed leases automatically.
+Do not remove the ledger, its lock, or active lease files while builds run.
+
+To adjust the estimates for a host, put a JSON object with integer byte values
+at `~/.local/state/jcode/build-admission/policy.json`. Recognized keys are
+`floor`, `dev`, `release`, `desktop`, `checkout`, `aux_floor`, `aux`,
+`agent_floor`, and the `_warm` and `_cold` claims for `check`, `test`, `selfdev`
+and `build`. Omitted keys keep their defaults. Create the containing directory
+with mode `0700` if it does not already exist. `JCODE_BUILD_MIN_FREE_GIB`
+raises the floor for a single invocation, including on separate auxiliary
+filesystems.
+
+Direct `justrust` uses `~/.local/libexec/jcode-build-admission.py` when installed
+or the path given by `JUSTRUST_BUILD_ADMISSION`. Install it next to the updated
+justrust client:
+
+```bash
+install -d "$HOME/.local/libexec"
+install -m 0755 scripts/build-admission.py "$HOME/.local/libexec/jcode-build-admission.py"
+```
+
+The selfdev wrapper passes its own checkout's helper to the justrust proxy.
+justrust invokes it only after routing falls through to the local build, and
+before preparing a toolchain or seeding a slot. Cargo queries, remote compiles
+and artifact downloads, direct stock Cargo, older standalone justrust installs,
+and later rollout installation copies do not take a local compile lease.
+
+On an agent shortfall, admission examines only numeric managed justrust slots under
+the requested build directories on the short filesystem. It requires valid
+slot metadata, the native slot lock, unlocked Cargo profiles, no open files,
+and at least 30 minutes since any write in the slot. It leaves other output,
+source and worktrees alone. A busy slot stays even if the build is refused.
+The login `justrust-gc` sets cache-policy variables. The standalone
+`rust-disk-gc --guard` still runs for rollout and standalone Desktop packaging,
+as before. Agents do not call it: its `slots --clean` does not enforce this idle
+floor and its broader sweeps do not all hold the build's locks.
+
+To preview the requested budget and eligible slots without deleting or
+starting a build:
+
+```bash
+python3 scripts/build-admission.py --dry-run --owner inspect --agent --cargo -- cargo check -p jcode-build-support
+```
+
+The preview returns 75 on a shortfall. Reclaim sizes are allocated bytes before
+reflink sharing, not promised savings. Admission retries once using actual
+free space. `JCODE_BUILD_RECLAIM=''` disables reclamation, and an explicit
+`JCODE_BUILD_RECLAIM=/path/to/collector` opts into a separately managed collector.
+
+Run the small offline macOS acceptance test from a Jcode checkout with the
+matching Desktop source checkout:
+
+```bash
+python3 scripts/test_build_admission.py ../jcode-desktop/scripts/package-macos.sh
+```
+
+It compiles only fixture crates, replaces Apple packaging tools with fixture
+commands, and kills only its own wrapper. The checked-in Rust rollout adapter
+requires a new CLI build before it is active in an already installed CLI.

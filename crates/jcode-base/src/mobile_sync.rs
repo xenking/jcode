@@ -9,16 +9,23 @@
 //! reconciliation also catches saves made by other processes and retries.
 //!
 //! Only user-visible text is uploaded: user/assistant text, tool calls as a
-//! one-line summary, and tool results truncated. Hidden reasoning, images and
-//! provider-native blobs are never sent.
+//! one-line summary, and tool results truncated. Assistant markdown images in
+//! the generated-image store and visible image attachments become bounded
+//! thumbnails. Hidden reasoning, arbitrary local files and provider-native
+//! blobs are never sent.
 
 use crate::session::Session;
+#[cfg(test)]
+use crate::session_persisted::notify_session_persisted;
+use crate::session_persisted::{
+    MAX_DIRTY_SESSIONS, has_pending, mark_dirty, take_dirty, valid_session_id,
+};
 use crate::storage;
 use crate::subscription_api;
 use anyhow::{Context, Result};
 use jcode_message_types::{ContentBlock, Role};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -54,7 +61,14 @@ impl SyncTiming {
 
 impl Drop for SyncTiming {
     fn drop(&mut self) {
-        crate::logging::info(&self.record());
+        match self.outcome {
+            "success"
+            | "acquired"
+            | "skipped_unchanged"
+            | "skipped_disabled"
+            | "skipped_empty_or_debug" => crate::logging::debug_lazy(|| self.record()),
+            _ => crate::logging::info(&self.record()),
+        }
     }
 }
 
@@ -62,33 +76,68 @@ pub const SYNC_INTERVAL: Duration = Duration::from_secs(20);
 const MAX_MESSAGES_PER_UPLOAD: usize = 200;
 const MAX_TOOL_RESULT_CHARS: usize = 4_000;
 const MAX_TEXT_CHARS: usize = 100_000;
+const MAX_STRUCTURED_TOOLS: usize = 32;
+const MAX_TOOL_INPUT_BYTES: usize = 8 * 1024;
+const MAX_TOOL_ID_BYTES: usize = 256;
+const MAX_STRUCTURED_BYTES: usize = 240 * 1024;
+// Bump when existing cloud rows need replaying, even if snapshot bytes and
+// visible-message fingerprints are unchanged. Missing versions deserialize as 0.
+const WIRE_VERSION: u32 = 3;
 /// Only sessions touched within this window are synced on enable.
 const BACKFILL_WINDOW: Duration = Duration::from_secs(14 * 24 * 3600);
 const SYNC_DEBOUNCE: Duration = Duration::from_millis(150);
-// Also bounded when no background worker runs or mobile sync is disabled.
-// Evicted hints are recovered by the periodic snapshot/journal reconciliation.
-const MAX_DIRTY_SESSIONS: usize = 1024;
-static PERSISTED: tokio::sync::Notify = tokio::sync::Notify::const_new();
-static DIRTY_SESSIONS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 static SYNC_PASS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static FAILURE_BACKOFF: Mutex<Option<FailureBackoff>> = Mutex::new(None);
 
-/// Called only after a durable session write, never after sync-state writes.
-/// Notify retains a permit while an upload is running. The set also retains
-/// same-millisecond writes which the reconciliation mtime cannot distinguish.
-pub(crate) fn notify_session_persisted(id: &str) {
-    mark_dirty(id);
-    PERSISTED.notify_one();
+// Process-local only: restarting, changing account/endpoint/home, or toggling
+// sync starts fresh. Failed uploads never advance durable successful progress.
+#[derive(Default)]
+struct FailureBackoff {
+    scope: (PathBuf, u64, String, u64),
+    sessions: BTreeMap<String, FailedSession>,
 }
 
-fn mark_dirty(id: &str) {
-    if !valid_session_id(id) {
-        return;
+struct FailedSession {
+    revision: [u64; 4],
+    attempts: u32,
+    retry_at: Instant,
+}
+
+impl FailureBackoff {
+    fn deferred(&mut self, id: &str, revision: [u64; 4], fresh: bool, now: Instant) -> bool {
+        if fresh
+            || self
+                .sessions
+                .get(id)
+                .is_some_and(|failure| failure.revision != revision)
+        {
+            self.sessions.remove(id);
+        }
+        self.sessions
+            .get(id)
+            .is_some_and(|failure| now < failure.retry_at)
     }
-    let mut dirty = DIRTY_SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
-    if dirty.len() == MAX_DIRTY_SESSIONS && !dirty.contains(id) {
-        dirty.pop_first();
+
+    fn failed(&mut self, id: &str, revision: [u64; 4], now: Instant) {
+        let attempts = self
+            .sessions
+            .get(id)
+            .map_or(1, |f| f.attempts.saturating_add(1));
+        if self.sessions.len() >= MAX_DIRTY_SESSIONS && !self.sessions.contains_key(id) {
+            self.sessions.pop_first();
+        }
+        let seconds = 20u64
+            .saturating_mul(1u64 << attempts.saturating_sub(1).min(4))
+            .min(300);
+        self.sessions.insert(
+            id.to_owned(),
+            FailedSession {
+                revision,
+                attempts,
+                retry_at: now + Duration::from_secs(seconds),
+            },
+        );
     }
-    dirty.insert(id.to_owned());
 }
 
 fn state_lock() -> Result<std::fs::File> {
@@ -123,6 +172,10 @@ pub struct MobileSyncState {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct SessionProgress {
+    /// Wire schema successfully uploaded for this snapshot. Independent of file
+    /// revisions so representation upgrades cannot take the unchanged fast path.
+    #[serde(default)]
+    pub wire_version: u32,
     /// Number of transcript entries already uploaded.
     pub uploaded: usize,
     /// Snapshot+journal mtime (unix ms) at the last successful pass.
@@ -143,7 +196,35 @@ pub struct WireMessage {
     pub role: &'static str,
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_text: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<WireToolCall>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tool_results: Vec<WireToolResult>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<WireImage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Hash)]
+pub struct WireToolCall {
+    pub id: String,
+    pub name: String,
+    pub input: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Hash)]
+pub struct WireToolResult {
+    pub tool_use_id: String,
+    pub content: String,
+    pub is_error: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Hash)]
+pub struct WireImage {
+    pub media_type: String,
+    pub data: String,
 }
 
 /// Session metadata returned by the account's mobile transcript API.
@@ -160,7 +241,7 @@ pub struct SyncedSession {
 
 /// Bounded account inventory read for UI background workers.
 pub async fn discover_cloud_sessions() -> Result<Vec<SyncedSession>> {
-    let client = reqwest::Client::new();
+    let client = jcode_provider_core::reqwest_builder().build()?;
     tokio::time::timeout(Duration::from_secs(8), list_cloud_sessions(&client))
         .await
         .context("mobile session discovery timed out")?
@@ -170,8 +251,9 @@ pub async fn discover_cloud_sessions() -> Result<Vec<SyncedSession>> {
 pub async fn list_cloud_sessions(client: &reqwest::Client) -> Result<Vec<SyncedSession>> {
     let api_key = crate::subscription_catalog::configured_api_key()
         .context("no Jcode account credential is configured")?;
-    list_cloud_sessions_with_endpoint(client, &subscription_api::configured_api_base(), &api_key)
-        .await
+    let api_base = subscription_api::configured_api_base()
+        .context(crate::subscription_catalog::CLOUD_NOT_CONFIGURED)?;
+    list_cloud_sessions_with_endpoint(client, &api_base, &api_key).await
 }
 
 async fn list_cloud_sessions_with_endpoint(
@@ -316,16 +398,7 @@ fn merge_progress(
 ) -> bool {
     let mut changed = false;
     for (id, progress) in updates {
-        let version = |p: &SessionProgress| {
-            p.revision
-                .map(|r| r[0].max(r[2]))
-                .unwrap_or(p.mtime_ms.saturating_mul(1_000_000))
-        };
-        if state.sessions.get(id).is_none_or(|old| {
-            old != progress
-                && (version(old) < version(progress)
-                    || (version(old) == version(progress) && old.uploaded <= progress.uploaded))
-        }) {
+        if progress::replaces(state.sessions.get(id), progress) {
             state.sessions.insert(id.clone(), progress.clone());
             changed = true;
         }
@@ -338,10 +411,9 @@ fn commit_progress(generation: u64, updates: &BTreeMap<String, SessionProgress>)
         return Ok(());
     }
     let _lock = state_lock()?;
-    let mut current = load_state();
-    if current.enabled && current.generation == generation && merge_progress(&mut current, updates)
-    {
-        storage::write_json_secret(&state_path()?, &current)?;
+    let current = load_state_snapshot();
+    if let Some(commit) = progress::ProgressCommit::new(&current, generation, updates) {
+        storage::write_json_secret(&state_path()?, &commit)?;
     }
     Ok(())
 }
@@ -355,33 +427,9 @@ fn sync_still_enabled(generation: u64) -> bool {
     state.enabled && state.generation == generation
 }
 
-/// `cloud` when running on a Jcode Cloud machine, `local` otherwise.
-pub fn session_source() -> &'static str {
-    if std::env::var_os("JCODE_CLOUD_ENV_SESSION").is_some()
-        || std::env::var_os("JCODE_CLOUD_MACHINE").is_some()
-        || std::env::var("JCODE_SERVER_NAME").as_deref() == Ok("jcode-cloud")
-        || Path::new("/opt/jcode-cloud/ready").exists()
-    {
-        "cloud"
-    } else {
-        "local"
-    }
-}
-
-pub(crate) fn host_name() -> Option<String> {
-    std::env::var_os("HOSTNAME")
-        .map(|value| value.to_string_lossy().into_owned())
-        .or_else(|| match std::fs::read_to_string("/etc/hostname") {
-            Ok(value) => Some(value),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => {
-                crate::logging::debug(&format!("Mobile hostname unavailable: {error}"));
-                None
-            }
-        })
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-}
+mod host;
+pub(crate) use host::host_name;
+pub use host::session_source;
 
 fn truncate(text: &str, max: usize) -> String {
     let mut out = BoundedText::new(max);
@@ -455,76 +503,175 @@ fn append_tool_summary(out: &mut BoundedText, name: &str, input: &serde_json::Va
     }
 }
 
-/// Convert stored messages into the mobile wire format. One stored message
-/// becomes at most one wire message; `seq` is the stored index so uploads are
-/// stable and idempotent.
-pub fn wire_messages(session: &Session, start: usize) -> Vec<WireMessage> {
-    session
-        .messages
-        .iter()
-        .enumerate()
-        .skip(start)
-        .filter_map(|(seq, message)| {
-            let mut text = BoundedText::new(MAX_TEXT_CHARS);
-            let mut has_parts = false;
-            let mut is_tool_result = false;
-            for block in &message.content {
-                // Even after the text limit, later tool results change the role.
-                if matches!(block, ContentBlock::ToolResult { .. }) {
-                    is_tool_result = true;
-                }
-                if text.truncated {
-                    continue;
-                }
-                let part = match block {
-                    ContentBlock::Text { text, .. }
-                        if !text.trim_start().is_empty()
-                            && !text.trim_start().starts_with("<system-reminder>") =>
-                    {
-                        std::borrow::Cow::Borrowed(text.as_str())
-                    }
-                    ContentBlock::ToolUse { name, input, .. } => {
-                        if has_parts {
-                            text.push("\n\n");
-                        }
-                        append_tool_summary(&mut text, name, input);
-                        has_parts = true;
-                        continue;
-                    }
-                    ContentBlock::ToolResult { content, .. } => {
-                        std::borrow::Cow::Owned(truncate(content, MAX_TOOL_RESULT_CHARS))
-                    }
-                    _ => continue,
-                };
-                if has_parts {
-                    text.push("\n\n");
-                }
-                text.push(&part);
-                has_parts = true;
-            }
-            if !has_parts {
-                return None;
-            }
-            let role = if is_tool_result {
-                "tool"
-            } else if message.display_role.is_some() {
-                "system"
+/// Bound serialization work as well as the retained input. Large inputs become
+/// a valid JSON string preview, never an invalid/truncated JSON object.
+fn bounded_tool_input(input: &serde_json::Value) -> serde_json::Value {
+    struct Preview(Vec<u8>);
+    impl std::io::Write for Preview {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let available = MAX_TOOL_INPUT_BYTES.saturating_sub(self.0.len());
+            self.0
+                .extend_from_slice(&bytes[..bytes.len().min(available)]);
+            if bytes.len() > available {
+                Err(std::io::Error::other("tool input preview full"))
             } else {
-                match message.role {
-                    Role::User => "user",
-                    Role::Assistant => "assistant",
-                }
-            };
-            Some(WireMessage {
-                seq,
-                role,
-                text: text.text,
-                created_at: message.timestamp.map(|t| t.to_rfc3339()),
-            })
-        })
-        .collect()
+                Ok(bytes.len())
+            }
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut preview = Preview(Vec::new());
+    if serde_json::to_writer(&mut preview, input).is_ok() {
+        // Serialization proved this value fits the wire budget. Keep the
+        // original value instead of parsing our own JSON back through a fallback.
+        input.clone()
+    } else {
+        serde_json::Value::String(format!(
+            "{}\n… (truncated)",
+            String::from_utf8_lossy(&preview.0)
+        ))
+    }
 }
 
+// Use the same serializer as the wire representation without allocating and
+// copying a JSON buffer that would immediately be discarded.
+fn serialized_byte_len(value: &impl Serialize) -> serde_json::Result<usize> {
+    struct Counter(usize);
+    impl std::io::Write for Counter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+
+        fn write_all(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+            // This sink always consumes a complete slice and cannot return
+            // Interrupted or WriteZero. Avoid the generic partial-write loop.
+            self.0 += bytes.len();
+            Ok(())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = Counter(0);
+    serde_json::to_writer(&mut counter, value)?;
+    Ok(counter.0)
+}
+
+#[cfg(test)]
+#[path = "mobile_sync_byte_count_tests.rs"]
+mod byte_count_tests;
+
+#[cfg(test)]
+#[path = "mobile_sync_direct_count_tests.rs"]
+mod direct_count_tests;
+
+fn visible_wire_prose(text: &str) -> bool {
+    !text.trim_start().is_empty()
+        && !text.trim_start().starts_with("<system-reminder>")
+        && !crate::session::is_image_annotation(text)
+}
+
+fn wire_tool_result_text(content: &str) -> String {
+    let visible = content
+        .rsplit_once("\n\n")
+        .filter(|(_, suffix)| crate::session::is_image_annotation(suffix))
+        .map_or(content, |(text, _)| text);
+    truncate(visible, MAX_TOOL_RESULT_CHARS)
+}
+
+fn structured_tools(
+    blocks: &[ContentBlock],
+) -> Option<(String, Vec<WireToolCall>, Vec<WireToolResult>)> {
+    if !blocks.iter().any(|block| {
+        matches!(
+            block,
+            ContentBlock::ToolUse { .. } | ContentBlock::ToolResult { .. }
+        )
+    }) {
+        return None;
+    }
+    let mut prose = BoundedText::new(MAX_TEXT_CHARS);
+    let mut has_prose = false;
+    let mut calls = Vec::new();
+    let mut results = Vec::new();
+    for block in blocks {
+        match block {
+            ContentBlock::Text { text, .. } if visible_wire_prose(text) => {
+                if has_prose {
+                    prose.push("\n\n");
+                }
+                prose.push(text);
+                has_prose = true;
+            }
+            ContentBlock::ToolUse {
+                id, name, input, ..
+            } => {
+                // Fall back to the existing summaries as a whole if identities
+                // cannot be represented safely. Never truncate IDs into aliases.
+                if calls.len() == MAX_STRUCTURED_TOOLS
+                    || id.is_empty()
+                    || id.len() > MAX_TOOL_ID_BYTES
+                    || name.is_empty()
+                {
+                    return None;
+                }
+                calls.push(WireToolCall {
+                    id: id.clone(),
+                    name: name.chars().take(128).collect(),
+                    input: bounded_tool_input(input),
+                });
+            }
+            ContentBlock::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+            } => {
+                if results.len() == MAX_STRUCTURED_TOOLS
+                    || tool_use_id.is_empty()
+                    || tool_use_id.len() > MAX_TOOL_ID_BYTES
+                {
+                    return None;
+                }
+                results.push(WireToolResult {
+                    tool_use_id: tool_use_id.clone(),
+                    content: wire_tool_result_text(content),
+                    is_error: is_error.unwrap_or(false),
+                });
+            }
+            // Reasoning, signatures, images and hidden reminders are not wire prose.
+            _ => {}
+        }
+    }
+    if calls.is_empty() && results.is_empty() {
+        return None;
+    }
+    // Backend limits are UTF-16 code units for prose and 256 KiB serialized
+    // metadata. Reserve room for the JSON property names/envelope.
+    if prose.text.encode_utf16().count() > 200_000 {
+        return None;
+    }
+    let structured_bytes = match serialized_byte_len(&(&calls, &results)) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            crate::logging::debug(&format!("Cannot serialize mobile tool metadata: {error}"));
+            return None;
+        }
+    };
+    if structured_bytes > MAX_STRUCTURED_BYTES {
+        return None;
+    }
+    Some((prose.text, calls, results))
+}
+#[path = "mobile_sync/wire_payload.rs"]
+mod wire_payload;
+pub use wire_payload::wire_messages;
+#[cfg(test)]
+use wire_payload::{attached_images, generated_images};
+use wire_payload::{image_thumbnail, message_chunks};
 fn wire_fingerprint(messages: &[WireMessage], end: usize) -> u64 {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     for message in messages.iter().take_while(|message| message.seq < end) {
@@ -533,15 +680,11 @@ fn wire_fingerprint(messages: &[WireMessage], end: usize) -> u64 {
     hash.finish()
 }
 
+#[path = "mobile_sync_incremental_cache.rs"]
+mod incremental_cache;
+
 fn incremental_messages(session: &Session, progress: &SessionProgress) -> (Vec<WireMessage>, u64) {
-    let mut messages = wire_messages(session, 0);
-    let fingerprint = wire_fingerprint(&messages, session.messages.len());
-    let unchanged_prefix = progress.uploaded <= session.messages.len()
-        && progress.fingerprint == Some(wire_fingerprint(&messages, progress.uploaded));
-    if unchanged_prefix {
-        messages.retain(|message| message.seq >= progress.uploaded);
-    }
-    (messages, fingerprint)
+    incremental_cache::messages(session, progress)
 }
 
 fn mtime_ms(path: &Path) -> u64 {
@@ -584,7 +727,15 @@ fn session_revision(snapshot: &Path) -> [u64; 4] {
     let (journal_time, journal_len) = stamp(&crate::session::session_journal_path_from_snapshot(
         snapshot,
     ));
-    [snapshot_time, snapshot_len, journal_time, journal_len]
+    // Version the visible wire representation without changing mtime ordering.
+    // Epoch 1 (bit 63) added generated images. Epoch 2 (bits 63+62) also
+    // reconciles unchanged stored sessions with structured tool metadata.
+    [
+        snapshot_time,
+        snapshot_len ^ (3_u64 << 62),
+        journal_time,
+        journal_len,
+    ]
 }
 
 /// Candidate sessions: real (non-debug) snapshots modified since the window.
@@ -622,6 +773,24 @@ pub struct SyncReport {
     pub errors: usize,
 }
 
+// Fixed labels distinguish actionable failures without logging response bodies,
+// account identity, endpoint URLs, or credentials.
+fn upload_http_outcome(status: reqwest::StatusCode) -> &'static str {
+    match status.as_u16() {
+        401 => "unauthorized",
+        403 => "forbidden",
+        404 => "route_missing",
+        413 => "payload_too_large",
+        429 => "rate_limited",
+        500..=599 => "server_error",
+        _ => "http_error",
+    }
+}
+
+#[cfg(test)]
+#[path = "mobile_sync_diagnostics_tests.rs"]
+mod diagnostics_tests;
+
 async fn upload(
     client: &reqwest::Client,
     api_base: &str,
@@ -630,7 +799,7 @@ async fn upload(
     body: &UploadBody<'_>,
 ) -> Result<()> {
     let mut timing = SyncTiming::new("http_upload");
-    timing.outcome = "error";
+    timing.outcome = "transport_error";
     let url = format!(
         "{}/mobile/sessions/{}",
         api_base.trim_end_matches('/'),
@@ -643,10 +812,19 @@ async fn upload(
         .timeout(Duration::from_secs(30))
         .send()
         .await
+        .inspect_err(|error| {
+            timing.outcome = if error.is_timeout() {
+                "timeout"
+            } else if error.is_connect() {
+                "connect_error"
+            } else {
+                "transport_error"
+            };
+        })
         .context("mobile sync upload failed")?;
     let status = response.status();
     if !status.is_success() {
-        timing.outcome = "http_error";
+        timing.outcome = upload_http_outcome(status);
         // Response bodies can echo private content or credentials.
         anyhow::bail!("mobile sync upload returned {status}");
     }
@@ -692,14 +870,6 @@ async fn drain_upload_response(mut response: reqwest::Response) -> &'static str 
     timing.outcome
 }
 
-pub(crate) fn valid_session_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 128
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-'))
-}
-
 /// One incremental sync pass. Safe to call repeatedly.
 pub async fn sync_once(client: &reqwest::Client) -> Result<SyncReport> {
     sync_pass(client, true).await
@@ -716,14 +886,35 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
         "pass_incremental"
     });
     timing.outcome = "error";
-    let state = load_state();
+    // Keep the parsed inventory shared across unchanged passes and fences.
+    let state = load_state_snapshot();
     if !state.enabled {
         timing.outcome = "skipped_disabled";
         return Ok(SyncReport::default());
     }
-    let api_key = crate::subscription_catalog::configured_api_key()
-        .context("mobile sync needs a Jcode account: run `jcode account login`")?;
-    let api_base = subscription_api::configured_api_base();
+    let api_key = crate::subscription_catalog::configured_api_key().with_context(|| {
+        timing.outcome = "missing_account";
+        "mobile sync needs a Jcode account: run `jcode account login`"
+    })?;
+    let api_base = subscription_api::configured_api_base()
+        .context(crate::subscription_catalog::CLOUD_NOT_CONFIGURED)?;
+    let mut credential_hash = std::collections::hash_map::DefaultHasher::new();
+    api_key.hash(&mut credential_hash);
+    let scope = (
+        storage::jcode_dir()?,
+        state.generation,
+        api_base.clone(),
+        credential_hash.finish(),
+    );
+    let mut failures = FAILURE_BACKOFF
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .filter(|cache| cache.scope == scope)
+        .unwrap_or_else(|| FailureBackoff {
+            scope,
+            ..Default::default()
+        });
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -737,8 +928,12 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
     } else {
         Vec::new()
     };
-    let dirty = std::mem::take(&mut *DIRTY_SESSIONS.lock().unwrap_or_else(|e| e.into_inner()));
-    for id in &dirty {
+    let dirty = take_dirty();
+    let mut pending = dirty.clone();
+    if reconcile {
+        pending.extend(failures.sessions.keys().cloned());
+    }
+    for id in &pending {
         if valid_session_id(id) && !candidates.iter().any(|(candidate, _, _)| candidate == id) {
             let path = storage::jcode_dir()?
                 .join("sessions")
@@ -763,7 +958,14 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
             .cloned()
             .unwrap_or_else(SessionProgress::default);
         let revision = session_revision(&path);
-        if progress.revision == Some(revision) && !dirty.contains(&id) {
+        if failures.deferred(&id, revision, dirty.contains(&id), Instant::now()) {
+            unchanged_count += 1;
+            continue;
+        }
+        if progress.wire_version == WIRE_VERSION
+            && progress.revision == Some(revision)
+            && !dirty.contains(&id)
+        {
             unchanged_count += 1;
             continue;
         }
@@ -779,15 +981,17 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
             Ok(s) => s,
             Err(_) => {
                 upload_timing.outcome = "load_error";
-                mark_dirty(&id);
+                failures.failed(&id, revision, Instant::now());
                 continue;
             }
         };
-        if session.is_debug || session.messages.is_empty() {
+        if session.is_debug() || session.has_no_messages() {
+            failures.sessions.remove(&id);
             upload_timing.outcome = "skipped_empty_or_debug";
             updates.insert(
                 id,
                 SessionProgress {
+                    wire_version: WIRE_VERSION,
                     uploaded: progress.uploaded,
                     mtime_ms: mtime,
                     revision: Some(revision),
@@ -797,13 +1001,14 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
             continue;
         }
         let (messages, fingerprint) = incremental_messages(&session, &progress);
-        let title = session.custom_title.as_deref().or(session.title.as_deref());
+        let todo_title = crate::todo::load_session_title(session.id());
+        let title = synced_session_title(&session, todo_title.as_deref());
         let mut ok = true;
         // Always send at least one request so metadata (title, updated_at) refreshes.
         let chunks: Vec<&[WireMessage]> = if messages.is_empty() {
             vec![&[]]
         } else {
-            messages.chunks(MAX_MESSAGES_PER_UPLOAD).collect()
+            message_chunks(&messages)
         };
         for chunk in chunks {
             if !sync_still_enabled(state.generation) {
@@ -815,10 +1020,10 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
                 title,
                 source,
                 host: host.clone(),
-                cwd: session.working_dir.as_deref(),
-                model: session.model.as_deref(),
-                created_at: session.created_at.to_rfc3339(),
-                updated_at: session.updated_at.to_rfc3339(),
+                cwd: session.working_dir(),
+                model: session.model(),
+                created_at: session.created_at().to_rfc3339(),
+                updated_at: session.updated_at().to_rfc3339(),
                 messages: chunk,
             };
             if upload(client, &api_base, &api_key, &id, &body)
@@ -833,26 +1038,26 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
             report.messages_uploaded += chunk.len();
         }
         if ok {
+            failures.sessions.remove(&id);
             upload_timing.outcome = "success";
             report.sessions_uploaded += 1;
             updates.insert(
                 id,
                 SessionProgress {
-                    uploaded: session.messages.len(),
+                    wire_version: WIRE_VERSION,
+                    uploaded: session.message_count(),
                     mtime_ms: mtime,
                     revision: Some(revision),
                     fingerprint: Some(fingerprint),
                 },
             );
+        } else if upload_timing.outcome == "error" {
+            failures.failed(&id, revision, Instant::now());
         } else {
+            // A generation fence is not an upload failure. Preserve fresh work.
             mark_dirty(&id);
         }
-        if reconcile
-            && !DIRTY_SESSIONS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .is_empty()
-        {
+        if reconcile && has_pending() {
             // Finish this session, commit its progress, then let the event pass
             // handle fresh saves. Unvisited backlog remains discoverable on the
             // next periodic reconciliation. Preserve any consumed dirty hints.
@@ -867,6 +1072,7 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
     // Merge under a cross-process lock, never write a stale enabled flag or
     // overwrite another process's unrelated session progress.
     let mut commit = SyncTiming::new("progress_commit");
+    *FAILURE_BACKOFF.lock().unwrap_or_else(|e| e.into_inner()) = Some(failures);
     commit.outcome = "error";
     commit_progress(state.generation, &updates)?;
     commit.outcome = if updates.is_empty() {
@@ -874,10 +1080,12 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
     } else {
         "success"
     };
-    crate::logging::info(&format!(
-        "mobile_sync candidates={candidate_count} unchanged={unchanged_count} progress_updates={}",
-        updates.len()
-    ));
+    crate::logging::debug_lazy(|| {
+        format!(
+            "mobile_sync candidates={candidate_count} unchanged={unchanged_count} progress_updates={}",
+            updates.len()
+        )
+    });
     timing.outcome = if report.errors == 0 {
         "success"
     } else {
@@ -892,10 +1100,9 @@ pub async fn wipe_remote(client: &reqwest::Client) -> Result<()> {
     timing.outcome = "error";
     let api_key = crate::subscription_catalog::configured_api_key()
         .context("no Jcode account credential is configured")?;
-    let url = format!(
-        "{}/mobile/sessions",
-        subscription_api::configured_api_base().trim_end_matches('/')
-    );
+    let api_base = subscription_api::configured_api_base()
+        .context(crate::subscription_catalog::CLOUD_NOT_CONFIGURED)?;
+    let url = format!("{}/mobile/sessions", api_base.trim_end_matches('/'));
     let response = client
         .delete(url)
         .bearer_auth(api_key)
@@ -911,33 +1118,60 @@ pub async fn wipe_remote(client: &reqwest::Client) -> Result<()> {
 }
 
 /// Background loop used by the jcode server daemon.
+/// Match `RecentSessionMetadata::display_title` precedence:
+/// custom_title -> saved save_label -> todo plan title -> generated/prompt title.
+fn synced_session_title<'a>(session: &'a Session, todo_title: Option<&'a str>) -> Option<&'a str> {
+    let non_empty = |value: &'a str| {
+        let trimmed = value.trim();
+        (!trimmed.is_empty()).then_some(trimmed)
+    };
+    session
+        .custom_title()
+        .and_then(non_empty)
+        .or_else(|| {
+            session
+                .is_saved()
+                .then(|| session.save_label().and_then(non_empty))
+                .flatten()
+        })
+        .or_else(|| todo_title.and_then(non_empty))
+        .or_else(|| session.title().and_then(non_empty))
+}
+
 pub fn spawn_background_sync() {
     tokio::spawn(background_sync());
 }
 
-async fn background_sync() {
-    let client = reqwest::Client::new();
-    let mut ticks = tokio::time::interval(SYNC_INTERVAL);
-    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        let reconcile = tokio::select! {
-            _ = ticks.tick() => true,
-            _ = PERSISTED.notified() => {
-                // A bounded coalescing window, not a trailing debounce:
-                // continuous token saves cannot postpone sync forever.
-                let mut debounce = SyncTiming::new("debounce_wait");
-                tokio::time::sleep(SYNC_DEBOUNCE).await;
-                debounce.outcome = "success";
-                false
-            }
-        };
-        // sync_pass records failures and disabled skips without error text.
-        if sync_pass(&client, reconcile).await.is_err() {
-            crate::logging::debug("mobile sync pass failed (see stage timing)");
-        }
-    }
+/// The daemon mobile loops share a TLS-configured client and connection pool.
+/// Initialization stays eager at loop startup even when mobile sync is disabled.
+/// Do not use the generic provider client, which changes other HTTP defaults.
+pub(crate) fn daemon_http_client() -> reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            jcode_provider_core::reqwest_builder()
+                .build()
+                .expect("mobile daemon HTTP client should build")
+        })
+        .clone()
 }
 
+#[cfg(test)]
+#[path = "mobile_http_tests.rs"]
+mod mobile_http_tests;
+
+mod background;
+use background::background_sync;
+
+#[path = "mobile_sync_progress.rs"]
+mod progress;
+
+#[path = "mobile_sync_thumbnail_cache.rs"]
+mod thumbnail_cache;
+
+#[cfg(test)]
+#[path = "mobile_sync_backoff_tests.rs"]
+mod backoff_tests;
 #[cfg(test)]
 #[path = "mobile_sync_http_tests.rs"]
 mod http_tests;

@@ -11,7 +11,7 @@
 //! Wire format: one JSON [`CompanionRequest`] per line, answered by one JSON
 //! [`CompanionResponse`] line.
 
-use jcode_terminal_launch::RUNTIME_ENV_VARS;
+use jcode_terminal_launch::{RUNTIME_ENV_VARS, TerminalCommand};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -79,10 +79,7 @@ pub enum CompanionRequest {
 impl CompanionRequest {
     /// Build the wire-compatible terminal request, retaining the original
     /// operation for callers without explicit runtime context.
-    pub fn spawn_terminal(
-        command: &crate::terminal_launch::TerminalCommand,
-        cwd: &std::path::Path,
-    ) -> Self {
+    pub fn spawn_terminal(command: &TerminalCommand, cwd: &std::path::Path) -> Self {
         let runtime_env = command
             .runtime_env
             .iter()
@@ -179,12 +176,22 @@ impl CompanionResponse {
 /// Clients treat it like an absent companion.
 pub const DISABLED_SUFFIX: &str = "is disabled in [companion] config";
 
-/// `$JCODE_COMPANION_SOCKET`, else `jcode-companion.sock` in the runtime dir.
+/// The per-user desktop helper is shared by builds and daemon runtime dirs.
+/// Tests and alternate homes must not reach the user's helper.
 pub fn socket_path() -> PathBuf {
     if let Some(path) = std::env::var_os("JCODE_COMPANION_SOCKET") {
         return PathBuf::from(path);
     }
-    crate::storage::runtime_dir().join("jcode-companion.sock")
+    if crate::storage::running_with_sandboxed_home()
+        && let Ok(home) = crate::storage::jcode_dir()
+    {
+        return home.join("jcode-companion.sock");
+    }
+    if std::env::var("JCODE_TEST_SESSION").as_deref() == Ok("1") {
+        return crate::storage::runtime_dir()
+            .join(format!("jcode-test-companion-{}.sock", std::process::id()));
+    }
+    crate::storage::user_runtime_dir().join("jcode-companion.sock")
 }
 
 /// Why a request did not complete.
@@ -269,7 +276,7 @@ pub async fn request_async(
 /// so the local fallback is the common path there.
 pub fn open_url(url: &str) -> bool {
     // Never pop real windows (or reach a real companion) from test binaries.
-    if crate::auth::running_in_test_harness() {
+    if crate::harness_detect::running_in_test_harness() {
         return false;
     }
     match request(
@@ -323,7 +330,7 @@ mod tests {
 
     #[test]
     fn contextual_terminal_requests_use_a_distinct_filtered_wire_variant() {
-        let command = crate::terminal_launch::TerminalCommand::new(
+        let command = TerminalCommand::new(
             "/usr/bin/jcode",
             vec!["--resume".into(), "ses_context".into()],
         )
@@ -393,7 +400,7 @@ mod tests {
             serde_json::json!([["JCODE_SOCKET", "/tmp/connected.sock"]])
         );
         let old_spawn = serde_json::to_value(CompanionRequest::spawn_terminal(
-            &crate::terminal_launch::TerminalCommand::new("jcode", vec!["--resume".into()]),
+            &TerminalCommand::new("jcode", vec!["--resume".into()]),
             std::path::Path::new("/work"),
         ))
         .unwrap();
@@ -471,6 +478,10 @@ mod tests {
 }
 
 #[cfg(test)]
+#[allow(
+    dead_code,
+    reason = "legacy deserialization fixture retains the complete wire shape"
+)]
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum OldCompanionRequest {

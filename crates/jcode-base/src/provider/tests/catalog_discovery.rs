@@ -1,5 +1,81 @@
 //! Catalog refresh fanout and read-only discovery regression tests.
 use super::*;
+use crate::provider_catalog::OPENAI_COMPAT_PROFILE;
+
+fn assert_openai_compatible_route_available(provider: &MultiProvider, model: &str) {
+    let routes = provider.model_routes();
+    assert!(
+        routes.iter().any(|route| {
+            route.provider == "OpenAI-compatible"
+                && matches!(
+                    route.api_method.as_str(),
+                    "openai-compatible" | "openai-compatible:openai-compatible"
+                )
+                && route.model == model
+                && route.available
+        }),
+        "configured OpenAI-compatible model should be immediately visible after API-key setup; routes: {routes:?}"
+    );
+}
+
+#[test]
+fn openai_compatible_api_key_setup_makes_configured_model_route_available() {
+    with_clean_provider_test_env(|| {
+        save_test_openai_compatible_login_config("glm-test-login-flow");
+
+        assert!(crate::auth::openai_compatible_profile_is_configured(
+            OPENAI_COMPAT_PROFILE
+        ));
+
+        let provider = MultiProvider::new();
+        assert_openai_compatible_route_available(&provider, "glm-test-login-flow");
+
+        provider
+            .set_model_on_openai_compatible_profile(
+                crate::provider_catalog::OPENAI_COMPAT_PROFILE,
+                "glm-test-login-flow",
+            )
+            .expect("configured OpenAI-compatible model should select without requiring another provider login");
+
+        assert_eq!(provider.model(), "glm-test-login-flow");
+    });
+}
+
+#[test]
+fn openai_compatible_api_key_setup_survives_process_restart_without_relogin() {
+    with_clean_provider_test_env(|| {
+        save_test_openai_compatible_login_config("restart-visible-model");
+
+        // Simulate a fresh process: the login command wrote the config file, but
+        // none of the runtime env vars from the login process remain populated.
+        clear_openai_compatible_runtime_env();
+
+        let resolved = crate::provider_catalog::resolve_openai_compatible_profile(
+            crate::provider_catalog::OPENAI_COMPAT_PROFILE,
+        );
+        assert_eq!(
+            resolved.api_base,
+            "https://example-openai-compatible.test/v1"
+        );
+        assert_eq!(
+            resolved.default_model.as_deref(),
+            Some("restart-visible-model")
+        );
+        assert!(crate::auth::openai_compatible_profile_is_configured(
+            OPENAI_COMPAT_PROFILE
+        ));
+
+        let provider = MultiProvider::new();
+        assert_openai_compatible_route_available(&provider, "restart-visible-model");
+        provider
+            .set_model_on_openai_compatible_profile(
+                crate::provider_catalog::OPENAI_COMPAT_PROFILE,
+                "restart-visible-model",
+            )
+            .expect("saved credentials should be selectable after a fresh process restart");
+        assert_eq!(provider.model(), "restart-visible-model");
+    });
+}
 
 #[test]
 fn catalog_refresh_reaches_every_runtime_slot_and_compatible_profile() {
@@ -172,6 +248,122 @@ fn profile_catalog_cache_needs_refresh_for_missing_cache() {
         assert!(
             crate::provider::catalog_scheduler::profile_catalog_cache_needs_refresh(profile),
             "a missing catalog cache must be reported as needing a refresh"
+        );
+    });
+}
+
+#[test]
+fn api_key_binding_reaches_only_the_active_compatible_profile() {
+    #[derive(Clone, Default)]
+    struct KeyProbe {
+        label: Arc<std::sync::Mutex<Option<Option<String>>>>,
+    }
+    #[async_trait::async_trait]
+    impl Provider for KeyProbe {
+        async fn complete(
+            &self,
+            _: &[Message],
+            _: &[ToolDefinition],
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<EventStream> {
+            unreachable!("binding a key must not complete a prompt")
+        }
+        fn name(&self) -> &str {
+            "key-probe"
+        }
+        fn model(&self) -> String {
+            "m".into()
+        }
+        fn fork(&self) -> Arc<dyn Provider> {
+            Arc::new(self.clone())
+        }
+        fn set_api_key_account(&self, label: Option<&str>) -> Result<()> {
+            *self.label.lock().unwrap() = Some(label.map(str::to_string));
+            Ok(())
+        }
+        fn serving_api_key_account(&self) -> Option<String> {
+            self.label
+                .lock()
+                .unwrap()
+                .clone()
+                .flatten()
+                .map(|label| format!("probe:{label}"))
+        }
+    }
+
+    with_clean_provider_test_env(|| {
+        let provider = test_multi_provider_with_openai();
+        let probe = Arc::new(KeyProbe::default());
+        ProviderRegistry::new(&provider).install_compatible_profile("probe", probe.clone());
+        ProviderRegistry::new(&provider).set_active_compatible_profile("probe");
+
+        // Another slot is active: there is no labelled-key runtime to bind.
+        *provider.active.write().unwrap() = ActiveProvider::OpenAI;
+        assert!(provider.set_api_key_account(Some("second")).is_err());
+        assert_eq!(provider.serving_api_key_account(), None);
+        assert_eq!(*probe.label.lock().unwrap(), None);
+
+        *provider.active.write().unwrap() = ActiveProvider::OpenRouter;
+        provider.set_api_key_account(Some("second")).unwrap();
+        assert_eq!(
+            provider.serving_api_key_account().as_deref(),
+            Some("probe:second")
+        );
+        assert_eq!(*probe.label.lock().unwrap(), Some(Some("second".into())));
+    });
+}
+
+/// A session that switches to a labelled-key provider with `/model` stores no
+/// route, so routing identifies its account through the provider handle.
+#[test]
+fn the_active_compatible_profile_names_its_route_through_the_handle() {
+    #[derive(Clone)]
+    struct RouteProbe;
+    #[async_trait::async_trait]
+    impl Provider for RouteProbe {
+        async fn complete(
+            &self,
+            _: &[Message],
+            _: &[ToolDefinition],
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<EventStream> {
+            unreachable!("naming a route must not complete a prompt")
+        }
+        fn name(&self) -> &str {
+            "route-probe"
+        }
+        fn model(&self) -> String {
+            "m".into()
+        }
+        fn fork(&self) -> Arc<dyn Provider> {
+            Arc::new(self.clone())
+        }
+        fn direct_openai_compatible_route_parts(&self) -> Option<(String, String, String)> {
+            Some((
+                "Probe".into(),
+                "openai-compatible:probe".into(),
+                "https://probe.test/v1".into(),
+            ))
+        }
+    }
+
+    with_clean_provider_test_env(|| {
+        let provider = test_multi_provider_with_openai();
+        ProviderRegistry::new(&provider).install_compatible_profile("probe", Arc::new(RouteProbe));
+        ProviderRegistry::new(&provider).set_active_compatible_profile("probe");
+
+        *provider.active.write().unwrap() = ActiveProvider::OpenAI;
+        assert_eq!(provider.direct_openai_compatible_route_parts(), None);
+
+        *provider.active.write().unwrap() = ActiveProvider::OpenRouter;
+        assert_eq!(
+            provider
+                .direct_openai_compatible_route_parts()
+                .map(|(_, api_method, _)| api_method)
+                .as_deref(),
+            Some("openai-compatible:probe")
         );
     });
 }

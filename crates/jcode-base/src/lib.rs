@@ -19,6 +19,7 @@
 )]
 
 pub mod account_login;
+pub mod agent_profile;
 pub mod applets;
 pub mod auth;
 pub mod background;
@@ -27,6 +28,7 @@ pub mod browser_detect;
 pub mod bus;
 pub mod cache_invalidation;
 pub mod cache_tracker;
+pub mod catalog_generation;
 pub mod claude_live;
 pub mod client_focus;
 pub mod client_input;
@@ -35,8 +37,11 @@ pub mod compaction;
 pub mod companion_client;
 pub mod config;
 pub mod console;
+pub mod context_limits;
 pub mod copilot_usage;
+pub mod desktop_state;
 pub mod detected_emails;
+pub mod egress;
 #[cfg(feature = "embeddings")]
 pub mod embedding;
 pub mod embedding_backend;
@@ -46,10 +51,13 @@ pub mod env;
 pub mod external_auth;
 pub mod gateway;
 pub mod generated_image;
+pub mod git_inspection;
 pub mod github;
 pub mod gmail;
 pub mod goal;
 pub mod google_calendar;
+pub mod harness_detect;
+pub mod home_path;
 pub mod hooks;
 pub mod id;
 pub mod image_normalize;
@@ -67,13 +75,25 @@ pub mod memory_jev;
 pub mod memory_judge_metrics;
 pub mod memory_log;
 pub mod memory_rerank;
+mod memory_rerank_backoff;
 pub mod memory_types;
 pub mod message;
 pub mod mobile_runner;
 pub mod mobile_sync;
 pub mod model_pricing;
+pub mod model_prompt;
 pub mod model_usage;
 pub mod output_style;
+pub mod persistence_batch;
+
+/// Enable write batching for the daemon-owned stores.
+pub fn start_daemon_writeback() -> persistence_batch::DaemonWrites {
+    persistence_batch::start_daemon(|| {
+        provider_activity_oauth::flush_oauth_usage();
+        session_telemetry::flush_pending();
+        kv_cache_monitor::flush_checkpoints();
+    })
+}
 pub mod plan;
 pub mod platform;
 pub mod power_inhibit;
@@ -83,9 +103,17 @@ pub mod prompt;
 pub mod protocol;
 pub mod provider;
 pub mod provider_activity;
+pub mod provider_activity_oauth;
 pub mod provider_catalog;
 pub mod recent_session_index;
 pub mod registry;
+pub mod request_usage;
+pub mod routing_accounts;
+pub mod routing_availability;
+pub mod routing_meters;
+pub mod routing_service;
+pub mod routing_state;
+pub mod routing_view;
 pub mod runtime_activity;
 pub mod runtime_memory_log;
 pub mod safety;
@@ -93,12 +121,13 @@ pub mod scratch_maintenance;
 pub mod session;
 pub mod session_list_cache;
 pub mod session_metrics;
+mod session_persisted;
 pub mod session_telemetry;
+pub mod session_title;
 pub mod side_panel;
 pub mod sidecar;
 pub mod skill;
 pub mod soft_interrupt_store;
-pub mod sponsors;
 pub mod stdin_detect;
 pub mod storage;
 pub mod subscription_api;

@@ -9,38 +9,13 @@
 //! requests to shared server processes. Request/response correlation by
 //! ID ensures no interference between sessions.
 
-use super::client::{McpClient, McpHandle};
+use super::client::{McpClient, McpHandle, request_timeout_for};
+use super::failure_ledger;
 use super::protocol::{McpConfig, McpServerConfig, McpToolDef};
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, Notify, RwLock};
-
-const FAILED_CONNECT_RETRY_COOLDOWN: Duration = Duration::from_secs(30);
-/// Repeated failures (e.g. `mcp-remote` stuck waiting for OAuth) back off
-/// exponentially up to this cap instead of respawning `npx` every 30s.
-const MAX_FAILED_CONNECT_RETRY_COOLDOWN: Duration = Duration::from_secs(30 * 60);
-
-#[derive(Clone)]
-struct FailedConnectRecord {
-    message: String,
-    failed_at: Instant,
-    failures: u32,
-}
-
-impl FailedConnectRecord {
-    fn cooldown(&self) -> Duration {
-        failed_connect_cooldown(self.failures)
-    }
-}
-
-fn failed_connect_cooldown(failures: u32) -> Duration {
-    let shift = failures.saturating_sub(1).min(10);
-    FAILED_CONNECT_RETRY_COOLDOWN
-        .saturating_mul(1 << shift)
-        .min(MAX_FAILED_CONNECT_RETRY_COOLDOWN)
-}
 
 enum ConnectAttempt {
     Connected,
@@ -60,8 +35,7 @@ pub struct SharedMcpPool {
     /// stable across reloads because the daemon may serve sessions in many dirs.
     config_dir: Option<std::path::PathBuf>,
     ref_counts: Mutex<HashMap<String, usize>>,
-    connecting: Mutex<HashMap<String, Arc<Notify>>>,
-    last_errors: RwLock<HashMap<String, FailedConnectRecord>>,
+    connecting: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
 }
 
 impl SharedMcpPool {
@@ -77,8 +51,7 @@ impl SharedMcpPool {
             config: RwLock::new(config),
             config_dir,
             ref_counts: Mutex::new(HashMap::new()),
-            connecting: Mutex::new(HashMap::new()),
-            last_errors: RwLock::new(HashMap::new()),
+            connecting: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -126,7 +99,9 @@ impl SharedMcpPool {
                     }
                 }
                 Err(error_msg) => {
-                    crate::logging::error(&format!(
+                    // The failure ledger warns once per state change; a per-attempt
+                    // error here flooded the log on every registration.
+                    crate::logging::debug(&format!(
                         "Failed to connect to MCP server '{}': {}",
                         name, error_msg
                     ));
@@ -173,10 +148,6 @@ impl SharedMcpPool {
             let mut refs = self.ref_counts.lock().await;
             refs.remove(name);
         }
-        {
-            let mut errors = self.last_errors.write().await;
-            errors.remove(name);
-        }
     }
 
     /// Disconnect all servers
@@ -194,10 +165,6 @@ impl SharedMcpPool {
         {
             let mut refs = self.ref_counts.lock().await;
             refs.clear();
-        }
-        {
-            let mut errors = self.last_errors.write().await;
-            errors.clear();
         }
     }
 
@@ -341,34 +308,19 @@ impl SharedMcpPool {
     }
 
     async fn finish_connect(&self, name: &str, notify: Arc<Notify>, result: Result<McpClient>) {
-        match result {
-            Ok(client) => {
-                let handle = client.handle();
-                {
-                    let mut handles = self.handles.write().await;
-                    handles.insert(name.to_string(), handle);
-                }
-                {
-                    let mut clients = self.clients.lock().await;
-                    clients.insert(name.to_string(), client);
-                }
-                {
-                    let mut errors = self.last_errors.write().await;
-                    errors.remove(name);
-                }
+        // Failures are recorded by the leader in `ensure_connected`, which knows
+        // the config needed to explain them.
+        if let Ok(client) = result {
+            let handle = client.handle();
+            {
+                let mut handles = self.handles.write().await;
+                handles.insert(name.to_string(), handle);
             }
-            Err(error) => {
-                let mut errors = self.last_errors.write().await;
-                let failures = errors.get(name).map_or(0, |r| r.failures) + 1;
-                errors.insert(
-                    name.to_string(),
-                    FailedConnectRecord {
-                        message: format!("{:#}", error),
-                        failed_at: Instant::now(),
-                        failures,
-                    },
-                );
+            {
+                let mut clients = self.clients.lock().await;
+                clients.insert(name.to_string(), client);
             }
+            failure_ledger::record_success(name);
         }
 
         {
@@ -391,25 +343,19 @@ impl SharedMcpPool {
         config: McpServerConfig,
     ) -> std::result::Result<bool, String> {
         if let Some(record) = self.recent_failure(&name).await {
-            let retry_after = record
-                .cooldown()
-                .saturating_sub(record.failed_at.elapsed())
-                .as_secs()
-                .max(1);
-            crate::logging::info(&format!(
-                "MCP: Skipping reconnect to '{}' for {}s after recent failure",
-                name, retry_after
-            ));
+            // Quiet by design: the ledger already warned when the server failed.
             return Err(format!(
                 "{} (retry suppressed for ~{}s after recent failure)",
-                record.message, retry_after
+                record.message,
+                record.retry_in().as_secs().max(1)
             ));
         }
 
         match self.begin_connect(&name).await {
             ConnectAttempt::Connected => Ok(false),
             ConnectAttempt::Wait(notify) => {
-                self.wait_for_connect(&name, &notify).await;
+                self.wait_for_connect(&name, &notify, request_timeout_for(&config))
+                    .await;
                 if self
                     .handles
                     .read()
@@ -419,12 +365,8 @@ impl SharedMcpPool {
                 {
                     Ok(false)
                 } else {
-                    let error = self
-                        .last_errors
-                        .read()
-                        .await
-                        .get(&name)
-                        .map(|record| record.message.clone())
+                    let error = failure_ledger::failure(&name)
+                        .map(|record| record.message)
                         .unwrap_or_else(|| {
                             "Connection attempt did not produce a handle".to_string()
                         });
@@ -432,18 +374,36 @@ impl SharedMcpPool {
                 }
             }
             ConnectAttempt::Leader(notify) => {
+                let mut abandoned = AbandonedLeader {
+                    connecting: Arc::clone(&self.connecting),
+                    name: name.clone(),
+                    notify: Arc::clone(&notify),
+                    armed: true,
+                };
                 let result = McpClient::connect(name.clone(), &config).await;
                 let outcome = match &result {
                     Ok(_) => Ok(true),
-                    Err(error) => Err(format!("{:#}", error)),
+                    Err(error) => {
+                        let message = failure_ledger::describe_failure(
+                            &name,
+                            &config.command,
+                            self.config_dir.as_deref(),
+                            error,
+                        );
+                        failure_ledger::record_failure(&name, &message);
+                        Err(message)
+                    }
                 };
                 self.finish_connect(&name, notify, result).await;
+                abandoned.armed = false;
                 outcome
             }
         }
     }
 
-    async fn wait_for_connect(&self, name: &str, notify: &Arc<Notify>) {
+    /// Wait for the leader's attempt, but no longer than the server's request timeout: a live leader that never
+    /// finishes its handshake must not park every later session forever.
+    async fn wait_for_connect(&self, name: &str, notify: &Arc<Notify>, limit: std::time::Duration) {
         let notified = notify.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
@@ -456,11 +416,11 @@ impl SharedMcpPool {
             .get(name)
             .is_some_and(|current| Arc::ptr_eq(current, notify))
         {
-            notified.await;
+            let _ = tokio::time::timeout(limit, notified).await;
         }
     }
 
-    async fn recent_failure(&self, name: &str) -> Option<FailedConnectRecord> {
+    async fn recent_failure(&self, name: &str) -> Option<failure_ledger::FailureRecord> {
         if self
             .handles
             .read()
@@ -470,13 +430,44 @@ impl SharedMcpPool {
         {
             return None;
         }
+        failure_ledger::backoff(name)
+    }
+}
 
-        self.last_errors
-            .read()
-            .await
-            .get(name)
-            .filter(|record| record.failed_at.elapsed() < record.cooldown())
-            .cloned()
+/// Dropped with its connect future when an outer timeout or cancellation abandons the leader before
+/// `finish_connect` ran: it removes only its own `connecting` entry and wakes the waiters, so a later
+/// attempt can lead instead of waiting on a leader that no longer exists. the connect call defuses it once the handshake returns.
+struct AbandonedLeader {
+    connecting: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
+    name: String,
+    notify: Arc<Notify>,
+    armed: bool,
+}
+
+impl Drop for AbandonedLeader {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let (connecting, name, notify) = (
+            Arc::clone(&self.connecting),
+            std::mem::take(&mut self.name),
+            Arc::clone(&self.notify),
+        );
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        runtime.spawn(async move {
+            let mut connecting = connecting.lock().await;
+            if connecting
+                .get(&name)
+                .is_some_and(|current| Arc::ptr_eq(current, &notify))
+            {
+                connecting.remove(&name);
+            }
+            drop(connecting);
+            notify.notify_waiters();
+        });
     }
 }
 
@@ -584,10 +575,65 @@ mod tests {
             .await;
         tokio::time::timeout(
             std::time::Duration::from_millis(100),
-            pool.wait_for_connect("early", &waiter),
+            pool.wait_for_connect("early", &waiter, std::time::Duration::from_secs(30)),
         )
         .await
         .expect("an already-completed attempt must not wait for a lost notification");
+    }
+
+    #[tokio::test]
+    async fn waiter_is_bounded_when_the_leader_never_finishes() {
+        let pool = SharedMcpPool::new(McpConfig::default());
+        let ConnectAttempt::Leader(_leader) = pool.begin_connect("stuck").await else {
+            panic!("leader");
+        };
+        let ConnectAttempt::Wait(waiter) = pool.begin_connect("stuck").await else {
+            panic!("waiter");
+        };
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            pool.wait_for_connect("stuck", &waiter, std::time::Duration::from_millis(50)),
+        )
+        .await
+        .expect("a waiter must give up after the server request timeout");
+    }
+
+    #[tokio::test]
+    async fn cancelled_leader_releases_its_connecting_entry() {
+        let pool = SharedMcpPool::new(McpConfig::default());
+        let config = crate::mcp::protocol::McpServerConfig {
+            command: "sleep".to_string(),
+            args: vec!["30".to_string()],
+            env: Default::default(),
+            shared: true,
+            transport: None,
+            url: None,
+            headers: std::collections::HashMap::new(),
+            enabled: None,
+            disabled: None,
+            timeout_secs: None,
+            approval: Default::default(),
+            approve_free: Vec::new(),
+        };
+        // A server that never answers `initialize`; the outer timeout drops the leader mid-handshake.
+        let abandoned = tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            pool.ensure_connected("hang".to_string(), config),
+        )
+        .await;
+        assert!(abandoned.is_err(), "the handshake should still be running");
+        let released = async {
+            while !pool.connecting.lock().await.is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), released)
+            .await
+            .expect("the abandoned leader must not stay registered");
+        assert!(matches!(
+            pool.begin_connect("hang").await,
+            ConnectAttempt::Leader(_)
+        ));
     }
 
     #[tokio::test]
@@ -609,6 +655,8 @@ mod tests {
                 enabled: None,
                 disabled: None,
                 timeout_secs: None,
+                approval: Default::default(),
+                approve_free: Vec::new(),
             },
         );
         let pool = SharedMcpPool::new(config);
@@ -618,22 +666,6 @@ mod tests {
         assert!(
             failures.is_empty(),
             "non-shared server must be skipped, got failures: {failures:?}"
-        );
-    }
-}
-
-#[cfg(test)]
-mod backoff_tests {
-    use super::*;
-
-    #[test]
-    fn failed_connect_cooldown_grows_and_caps() {
-        assert_eq!(failed_connect_cooldown(1), Duration::from_secs(30));
-        assert_eq!(failed_connect_cooldown(2), Duration::from_secs(60));
-        assert_eq!(failed_connect_cooldown(4), Duration::from_secs(240));
-        assert_eq!(
-            failed_connect_cooldown(50),
-            MAX_FAILED_CONNECT_RETRY_COOLDOWN
         );
     }
 }

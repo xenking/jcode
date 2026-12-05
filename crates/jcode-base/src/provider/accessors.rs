@@ -1,6 +1,34 @@
 use super::*;
 
 impl MultiProvider {
+    pub(super) fn speed_provider(&self) -> Option<Arc<dyn Provider>> {
+        match self.active_provider() {
+            ActiveProvider::OpenAI => self.openai_provider(),
+            ActiveProvider::Claude => self.anthropic_provider(),
+            _ => None,
+        }
+    }
+
+    /// Select `model` on the runtime serving the active provider, leaving its
+    /// login, profile and route as they are.
+    pub(super) fn set_active_runtime_model(&self, model: &str) -> Result<()> {
+        let runtime = match self.active_provider() {
+            ActiveProvider::Claude => self.anthropic_provider(),
+            ActiveProvider::OpenAI => self.openai_provider(),
+            ActiveProvider::Copilot => self.copilot_provider(),
+            ActiveProvider::Antigravity => self.antigravity_provider(),
+            ActiveProvider::Gemini => self.gemini_provider(),
+            ActiveProvider::Cursor => self.cursor_provider(),
+            ActiveProvider::Bedrock => self
+                .bedrock_provider()
+                .map(|provider| provider as Arc<dyn Provider>),
+            ActiveProvider::OpenRouter => self.active_openrouter_execution_provider(),
+        };
+        runtime
+            .ok_or_else(|| anyhow::anyhow!("The active provider is not available"))?
+            .set_model(model)
+    }
+
     pub(super) fn anthropic_provider(&self) -> Option<Arc<dyn Provider>> {
         self.anthropic
             .read()
@@ -56,6 +84,14 @@ impl MultiProvider {
 
     pub(super) fn active_openrouter_execution_provider(&self) -> Option<Arc<dyn Provider>> {
         ProviderRegistry::new(self).active_openrouter_execution()
+    }
+
+    /// The runtime whose API key a session can bind: the active direct
+    /// OpenAI-compatible profile, when the OpenAI-compatible slot is active.
+    pub(super) fn active_labelled_key_runtime(&self) -> Option<Arc<dyn Provider>> {
+        (self.active_provider() == ActiveProvider::OpenRouter)
+            .then(|| self.active_openrouter_execution_provider())
+            .flatten()
     }
 
     pub(super) fn clear_active_openai_compatible_profile(&self) {

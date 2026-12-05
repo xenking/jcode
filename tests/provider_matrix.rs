@@ -1,4 +1,5 @@
 use anyhow::Result;
+use jcode::auth::openai_compatible_profile_is_configured;
 use jcode::auth::{AuthState, AuthStatus, muse};
 use jcode::cli::provider_init::{
     ProviderChoice, apply_login_provider_profile_env, choice_for_login_provider,
@@ -8,8 +9,7 @@ use jcode::provider::Provider;
 use jcode::provider_catalog::{
     LoginProviderDescriptor, LoginProviderTarget, OPENAI_COMPAT_PROFILE, OpenAiCompatibleProfile,
     apply_openai_compatible_profile_env, load_api_key_from_env_or_config, login_providers,
-    openai_compatible_profile_is_configured, openai_compatible_profiles,
-    resolve_openai_compatible_profile, save_env_value_to_env_file,
+    openai_compatible_profiles, resolve_openai_compatible_profile, save_env_value_to_env_file,
     server_bootstrap_login_providers,
 };
 use jcode_provider_openrouter_runtime::OpenRouterProvider;
@@ -77,7 +77,7 @@ async fn provider_matrix_account_switch_rebinds_real_runtime_without_changing_mo
         );
         let saved = jcode::session::Session::load(agent.session_id())?;
         assert_eq!(
-            saved.route_api_method.as_deref(),
+            saved.route_api_method(),
             Some(format!("openai-oauth@{label}").as_str())
         );
         assert_eq!(
@@ -806,7 +806,7 @@ fn provider_matrix_openai_compatible_auth_state_space_material_states_preserve_l
                         "runtime no-auth flag mismatch for {state_label}"
                     );
                     assert_eq!(
-                        jcode::provider::openrouter::has_credentials(),
+                        jcode::auth::openrouter::has_credentials(),
                         expected_configured,
                         "runtime credentials mismatch for {state_label}"
                     );
@@ -891,7 +891,7 @@ fn provider_matrix_env_credentials_activate_openrouter_runtime() -> Result<()> {
             Some("0")
         );
         assert!(
-            jcode::provider::openrouter::has_credentials(),
+            jcode::auth::openrouter::has_credentials(),
             "expected credentials for {}",
             resolved.id
         );
@@ -924,7 +924,7 @@ fn provider_matrix_file_credentials_activate_openrouter_runtime() -> Result<()> 
         AuthStatus::invalidate_cache();
 
         assert!(
-            jcode::provider::openrouter::has_credentials(),
+            jcode::auth::openrouter::has_credentials(),
             "expected file credentials for {}",
             resolved.id
         );
@@ -980,7 +980,7 @@ fn provider_matrix_custom_compat_overrides_flow_into_runtime() -> Result<()> {
         std::env::var("JCODE_OPENROUTER_ENV_FILE").ok().as_deref(),
         Some("groq.env")
     );
-    assert!(jcode::provider::openrouter::has_credentials());
+    assert!(jcode::auth::openrouter::has_credentials());
     OpenRouterProvider::new()?;
     assert_eq!(
         AuthStatus::check().openrouter,
@@ -1011,7 +1011,7 @@ fn provider_matrix_custom_local_compat_without_api_key_activates_openrouter_runt
             .as_deref(),
         Some("1")
     );
-    assert!(jcode::provider::openrouter::has_credentials());
+    assert!(jcode::auth::openrouter::has_credentials());
     OpenRouterProvider::new()?;
     assert_eq!(
         AuthStatus::check().openrouter,

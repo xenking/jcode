@@ -1,5 +1,119 @@
 use super::*;
 
+pub(super) fn handle_runtime_command_response(
+    app: &mut App,
+    remote: &mut impl RemoteEventState,
+    event: &ServerEvent,
+) -> Option<bool> {
+    if let ServerEvent::Done { id } = event
+        && remote.finish_runtime_command(*id)
+    {
+        return Some(false);
+    }
+
+    // Control failures use the shared Error wire shape, but must not end an
+    // unrelated active turn, trigger rate-limit retry, or discard draft input.
+    if let ServerEvent::Error { id, message, .. } = event
+        && remote.finish_runtime_command(*id)
+    {
+        app.push_display_message(DisplayMessage::error(message.clone()));
+        return Some(true);
+    }
+
+    // Control responses are transcript notices, never conversation-turn activity.
+    if let ServerEvent::RuntimeCommandResult {
+        id,
+        command,
+        data,
+        message,
+    } = event
+    {
+        remote.finish_runtime_command(*id);
+        if command == "mode" {
+            let names = serde_json::from_value::<Vec<String>>(data["pinned_skills"].clone())
+                .unwrap_or_else(|_| {
+                    data["pinned_skill"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .into_iter()
+                        .collect()
+                });
+            app.session.set_pinned_skill_names(names);
+            app.active_skill = app.session.pinned_skill().map(str::to_owned);
+        }
+        if command == "poke"
+            && let Some(enabled) = data["poke_enabled"].as_bool()
+        {
+            app.auto_poke_incomplete_todos = enabled;
+            app.auto_poke_default_on = enabled;
+        }
+        if !message.is_empty() {
+            app.push_display_message(DisplayMessage::system(message.clone()));
+        }
+        return Some(true);
+    }
+    None
+}
+
+pub(super) fn handle_rollout_admission(
+    app: &mut App,
+    hold: Option<crate::protocol::RolloutAdmissionHold>,
+) -> bool {
+    if let Some(hold) = &hold {
+        let help = if hold.cancellable {
+            " Use /cancel-rollout to cancel."
+        } else {
+            ""
+        };
+        app.push_display_message(DisplayMessage::system(format!(
+            "{}{}",
+            hold.message(),
+            help
+        )));
+    }
+    app.rollout_hold = hold;
+    true
+}
+
+pub(super) fn handle_ask_request(
+    app: &mut App,
+    request_id: String,
+    tool_call_id: String,
+    kind: jcode_session_types::AskKind,
+    questions: Vec<crate::protocol::AskQuestion>,
+    revision: Option<u64>,
+    body: Option<Box<jcode_applet_types::View>>,
+) -> bool {
+    if !tool_call_id.is_empty() {
+        let input = serde_json::json!({"questions": questions});
+        if let Some(tool) = app
+            .streaming_tool_calls
+            .iter_mut()
+            .find(|tool| tool.id == tool_call_id)
+        {
+            if tool.input.get("questions").is_none() {
+                tool.input = input;
+            }
+        } else {
+            app.streaming_tool_calls.push(ToolCall {
+                id: tool_call_id.clone(),
+                name: jcode_session_types::ASK_TOOL_NAME.into(),
+                input,
+                intent: None,
+                thought_signature: None,
+            });
+        }
+    }
+    app.open_ask_picker(request_id, tool_call_id, kind, questions, revision, body);
+    true
+}
+
+/// Typed data a finished tool result carries next to its text.
+pub(super) struct ToolReceipts {
+    pub(super) codemode: Option<Box<jcode_session_types::CodemodeSummary>>,
+    pub(super) ask: Option<Box<jcode_session_types::AskRecord>>,
+}
+
 pub(super) fn handle_tool_done(
     app: &mut App,
     remote: &mut impl RemoteEventState,
@@ -7,11 +121,13 @@ pub(super) fn handle_tool_done(
     name: String,
     output: String,
     error: Option<String>,
+    receipts: ToolReceipts,
 ) -> bool {
-    // Read the raw output before client-side diff rendering replaces it.
-    let observed_duration = remote.take_tool_duration(&id);
-    let duration_secs = DisplayMessage::tool_duration_from_output(&output).or(observed_duration);
-    let display_output = remote.handle_tool_done(&id, &name, &output);
+    // Prefer protocol timing from the raw output, not the rendered diff.
+    let completion = remote.tool_events().complete_tool(&id, &name, &output);
+    let duration_secs =
+        DisplayMessage::tool_duration_from_output(&output).or(completion.observed_duration);
+    let display_output = completion.display_output;
     let display_output = if error.is_some()
         && !display_output.starts_with("Error:")
         && !display_output.starts_with("error:")
@@ -38,6 +154,19 @@ pub(super) fn handle_tool_done(
     let is_batch = tool_call.name == "batch";
     app.observe_tool_result(&tool_call, &output, error.is_some(), None);
     app.note_tool_completed(&tool_call, error.is_some());
+    app.note_tool_completed_for_subscribe_nudge(
+        &tool_call,
+        duration_secs,
+        &output,
+        error.is_some(),
+    );
+    // A daemon from before ask records sends only the result text.
+    let ask = receipts.ask.or_else(|| {
+        jcode_session_types::is_ask_tool(&name)
+            .then(|| jcode_session_types::AskRecord::from_legacy(&output))
+            .flatten()
+            .map(Box::new)
+    });
     app.push_display_message(DisplayMessage {
         role: "tool".to_string(),
         content: display_output,
@@ -45,6 +174,8 @@ pub(super) fn handle_tool_done(
         duration_secs,
         title: None,
         tool_data: Some(tool_call.clone()),
+        codemode: receipts.codemode,
+        ask,
     });
     app.note_todo_gate_result(&tool_call, &output, error.is_some());
     if is_batch {
@@ -55,6 +186,7 @@ pub(super) fn handle_tool_done(
     // input/intent are still waiting for their own ToolDone; clearing the
     // whole list here made their rows render with no intent or summary.
     app.streaming_tool_calls.retain(|tc| tc.id != id);
+    app.stream_message_ended = false;
     app.status = ProcessingStatus::Streaming;
     true
 }
@@ -67,7 +199,7 @@ pub(super) fn handle_generated_image(
     output_format: String,
     revised_prompt: Option<String>,
 ) -> bool {
-    app.pause_streaming_tps(false);
+    app.set_stream_output_counting(false);
     app.commit_pending_streaming_assistant_message();
     let input = crate::message::generated_image_tool_input(
         &path,
@@ -95,7 +227,35 @@ pub(super) fn handle_generated_image(
         duration_secs: None,
         title: Some("Generated image".to_string()),
         tool_data: Some(tool_call),
+        codemode: None,
+        ask: None,
     });
     app.status = ProcessingStatus::Streaming;
     true
+}
+
+pub(super) fn handle_compact_result(app: &mut App, message: String, success: bool) -> bool {
+    if !success {
+        app.display_messages
+            .retain(|row| !row.compaction_is_running());
+    }
+    app.push_display_message(DisplayMessage::system(message));
+    if success {
+        app.set_status_notice("Context compaction queued");
+    } else {
+        app.set_status_notice("Compaction failed");
+    }
+    false
+}
+
+pub(super) fn handle_resume_all_result(app: &mut App, resumed: usize, message: String) -> bool {
+    app.push_display_message(DisplayMessage::system(message));
+    if resumed == 0 {
+        app.set_status_notice("No sessions to resume");
+    } else if resumed == 1 {
+        app.set_status_notice("Resuming 1 session");
+    } else {
+        app.set_status_notice(format!("Resuming {} sessions", resumed));
+    }
+    false
 }

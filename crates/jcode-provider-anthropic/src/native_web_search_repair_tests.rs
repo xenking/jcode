@@ -8,10 +8,28 @@ fn assistant_with_native(item: serde_json::Value) -> Message {
         content: vec![ContentBlock::ProviderNative {
             provider: jcode_message_types::provider_native::PROVIDER_NATIVE_ANTHROPIC.to_string(),
             item,
-        }],
+        }]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     }
+}
+
+#[test]
+fn redacted_thinking_replays_without_hosted_tools() {
+    let redacted = json!({"type": "redacted_thinking", "data": "opaque-fixture"});
+    let messages = [
+        Message::user("start"),
+        assistant_with_native(redacted.clone()),
+        Message::user("next"),
+    ];
+    let formatted = format_messages_with_native(&messages, false, &[], false);
+    assert_eq!(formatted.len(), 3);
+    assert_eq!(formatted[1].role, "assistant");
+    assert_eq!(
+        serde_json::to_value(&formatted[1].content).unwrap(),
+        json!([redacted])
+    );
 }
 
 #[test]
@@ -28,7 +46,8 @@ fn orphaned_server_tool_use_is_dropped_from_completed_history() {
             content: vec![ContentBlock::Text {
                 text: "continue".to_string(),
                 cache_control: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -55,7 +74,8 @@ fn unmatched_server_tool_result_is_removed() {
             content: vec![ContentBlock::Text {
                 text: "continue".to_string(),
                 cache_control: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -113,7 +133,8 @@ fn matched_server_tool_pair_is_replayed_unchanged() {
                         "content": []
                     }),
                 },
-            ],
+            ]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -122,7 +143,8 @@ fn matched_server_tool_pair_is_replayed_unchanged() {
             content: vec![ContentBlock::Text {
                 text: "continue".to_string(),
                 cache_control: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },

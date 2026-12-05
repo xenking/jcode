@@ -3,8 +3,7 @@
 //! The overscroll status line owns the identity facts: model, reasoning
 //! effort, provider, auth method, directory, and branch. This widget never
 //! repeats those. It shows only the runtime facts the line has no room for:
-//! the OpenAI service tier, the upstream route, the transport, live
-//! throughput, and which session/swarm this is.
+//! the OpenAI service tier, the upstream route, and live throughput.
 
 use super::InfoWidgetData;
 use super::frame::{self, Framed};
@@ -19,11 +18,7 @@ pub(super) fn runtime_height(data: &InfoWidgetData) -> u16 {
 
 /// Content rows in the unframed overview, which retains every runtime fact.
 pub(super) fn overview_runtime_height(data: &InfoWidgetData) -> u16 {
-    runtime_rows(data).len() as u16
-}
-
-pub(super) fn runtime_has_data(data: &InfoWidgetData) -> bool {
-    !runtime_rows(data).is_empty()
+    data.runtime_rows().len() as u16
 }
 
 /// Keep a distinct runtime fact on the border without duplicating body facts.
@@ -31,15 +26,17 @@ pub(super) fn render_model_widget(data: &InfoWidgetData, inner: Rect) -> Framed 
     let max_len = inner.width as usize;
     let (rows, footer) = runtime_frame_rows(data);
     let lines = rows.into_iter().map(|row| row.into_line(max_len)).collect();
-    Framed::body(lines)
-        .title(frame::label("Runtime"))
-        .footer_right(footer.into_line(max_len))
+    let framed = Framed::body(lines).title(frame::label("Runtime"));
+    match footer {
+        Some(footer) => framed.footer_right(footer.into_line(max_len)),
+        None => framed,
+    }
 }
 
 /// Overview section: every runtime fact as a row, no border.
 pub(super) fn render_model_info(data: &InfoWidgetData, inner: Rect) -> Vec<Line<'static>> {
     let max_len = inner.width.saturating_sub(2) as usize;
-    runtime_rows(data)
+    data.runtime_rows()
         .into_iter()
         .map(|row| row.into_line(max_len))
         .collect()
@@ -49,31 +46,18 @@ const TPS_ICON: &str = "⏱";
 
 /// Only move a fact when another nonempty fact remains, never a startup spacer.
 /// The overview still uses the complete, unchanged runtime row list.
-fn runtime_frame_rows(data: &InfoWidgetData) -> (Vec<RuntimeRow>, RuntimeRow) {
-    let mut rows = runtime_rows(data);
+fn runtime_frame_rows(data: &InfoWidgetData) -> (Vec<RuntimeRow>, Option<RuntimeRow>) {
+    let mut rows = data.runtime_rows();
     if rows.iter().filter(|row| !row.text.is_empty()).count() > 1 {
-        let index = [TPS_ICON, "↔", "⚡", "◆", "☁"]
+        let index = [TPS_ICON, "⚡", "☁"]
             .iter()
             .find_map(|icon| rows.iter().position(|row| row.icon == *icon));
         if let Some(index) = index {
             let footer = rows.remove(index);
-            return (rows, footer);
+            return (rows, Some(footer));
         }
     }
-    let has_tps = rows.iter().any(|row| row.icon == TPS_ICON);
-    let footer = RuntimeRow {
-        icon: if has_tps { "↔" } else { TPS_ICON },
-        icon_color: rgb(140, 180, 255),
-        text: if has_tps {
-            "transport n/a".into()
-        } else if data.startup_runtime_pending {
-            "tok/s pending".into()
-        } else {
-            "tok/s n/a".into()
-        },
-        text_color: rgb(140, 140, 150),
-    };
-    (rows, footer)
+    (rows, None)
 }
 
 struct RuntimeRow {
@@ -103,93 +87,103 @@ impl RuntimeRow {
     }
 }
 
-fn runtime_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
-    let accent = rgb(140, 180, 255);
-    let muted = rgb(140, 140, 150);
-    let mut rows = Vec::new();
-
-    let is_openai = data
-        .provider_name
-        .as_deref()
-        .is_some_and(|provider| provider.trim().to_ascii_lowercase().starts_with("openai"));
-    if is_openai && let Some(tier) = data.service_tier.as_deref().and_then(short_service_tier) {
-        rows.push(RuntimeRow {
-            icon: "⚡",
-            icon_color: rgb(200, 140, 255),
-            text: if tier.contains(" ← ") || tier.ends_with(" ?") {
-                tier.to_string()
-            } else {
-                format!("{tier} tier")
-            },
-            text_color: rgb(200, 140, 255),
-        });
+impl InfoWidgetData {
+    pub(super) fn has_runtime_data(&self) -> bool {
+        !self.runtime_rows().is_empty()
     }
 
-    if let Some(upstream) = non_empty(data.upstream_provider.as_deref()) {
-        rows.push(RuntimeRow {
-            icon: "☁",
-            icon_color: accent,
-            text: format!("via {upstream}"),
-            text_color: rgb(220, 190, 120),
-        });
-    }
+    fn runtime_rows(&self) -> Vec<RuntimeRow> {
+        let accent = rgb(140, 180, 255);
+        let muted = rgb(140, 140, 150);
+        let mut rows = Vec::new();
 
-    if let Some(connection) = non_empty(data.connection_type.as_deref()) {
-        rows.push(RuntimeRow {
-            icon: "↔",
-            icon_color: accent,
-            text: connection.to_lowercase(),
-            text_color: muted,
-        });
-    }
-
-    if let Some(tps) = data.tokens_per_second
-        && tps.is_finite()
-        && tps > 0.1
-    {
-        rows.push(RuntimeRow {
-            icon: TPS_ICON,
-            icon_color: accent,
-            text: format!("{tps:.0} tok/s"),
-            text_color: muted,
-        });
-    }
-
-    let mut session_parts = Vec::new();
-    if let Some(name) = non_empty(data.session_name.as_deref()) {
-        session_parts.push(name.to_string());
-    }
-    if let Some(sessions) = data.session_count.filter(|n| *n > 1) {
-        session_parts.push(format!("{sessions} sessions"));
-    }
-    if !session_parts.is_empty() {
-        rows.push(RuntimeRow {
-            icon: "◆",
-            icon_color: accent,
-            text: session_parts.join(" · "),
-            text_color: muted,
-        });
-    }
-
-    // The initial remote snapshot normally supplies the tier and session rows.
-    // Keep two transient slots so applying it does not push Changes down. Never
-    // guess either value, and never retain slots after the owner clears pending.
-    if data.startup_runtime_pending {
-        while rows.len() < 2 {
+        let is_openai = self
+            .provider_name
+            .as_deref()
+            .is_some_and(|provider| provider.trim().to_ascii_lowercase().starts_with("openai"));
+        if is_openai && let Some(tier) = self.service_tier.as_deref().and_then(short_service_tier) {
             rows.push(RuntimeRow {
-                icon: "",
-                icon_color: muted,
-                text: if rows.is_empty() {
-                    "Loading…".into()
+                icon: "⚡",
+                icon_color: rgb(200, 140, 255),
+                text: if tier.contains(" ← ") || tier.ends_with(" ?") {
+                    tier.to_string()
                 } else {
-                    String::new()
+                    format!("{tier} tier")
                 },
+                text_color: rgb(200, 140, 255),
+            });
+        }
+
+        if let Some(upstream) = non_empty(self.upstream_provider.as_deref()) {
+            rows.push(RuntimeRow {
+                icon: "☁",
+                icon_color: accent,
+                text: format!("via {upstream}"),
+                text_color: rgb(220, 190, 120),
+            });
+        }
+
+        if let Some(tps) = self.tokens_per_second
+            && tps.is_finite()
+            && tps > 0.1
+        {
+            rows.push(RuntimeRow {
+                icon: TPS_ICON,
+                icon_color: accent,
+                text: format!("{tps:.0} tok/s"),
                 text_color: muted,
             });
         }
-    }
 
-    rows
+        if let Some(timing) = &self.attempt_timing {
+            let mut add = |text| {
+                rows.push(RuntimeRow {
+                    icon: "◷",
+                    icon_color: accent,
+                    text,
+                    text_color: muted,
+                })
+            };
+            if let Some(ms) = timing.first_text_ms {
+                add(format!("TTFT {ms} ms"));
+            }
+            if let Some(ms) = timing.first_reasoning_ms {
+                add(format!("Reasoning {ms} ms"));
+            }
+            if let Some(ms) = timing.first_event_ms {
+                add(format!("First event {ms} ms"));
+            }
+            add(format!(
+                "Active {} / total {} ms",
+                timing.active_stream_ms, timing.total_ms
+            ));
+            if let (Some(accepted), Some(completed)) =
+                (timing.cancel_accepted_ms, timing.cancel_completed_ms)
+            {
+                add(format!("Cancel {accepted} → {completed} ms"));
+            }
+        }
+
+        // The initial remote snapshot normally supplies the tier row.
+        // Keep two transient slots so applying it does not push Changes down. Never
+        // guess either value, and never retain slots after the owner clears pending.
+        if self.startup_runtime_pending {
+            while rows.len() < 2 {
+                rows.push(RuntimeRow {
+                    icon: "",
+                    icon_color: muted,
+                    text: if rows.is_empty() {
+                        "Loading…".into()
+                    } else {
+                        String::new()
+                    },
+                    text_color: muted,
+                });
+            }
+        }
+
+        rows
+    }
 }
 
 fn non_empty(value: Option<&str>) -> Option<&str> {
@@ -252,7 +246,7 @@ mod tests {
             );
         }
         assert!(out.contains("fast tier"), "{out}");
-        assert!(out.contains("websocket"), "{out}");
+        assert!(!out.contains("websocket"), "{out}");
         assert!(out.contains("62 tok/s"), "{out}");
     }
 
@@ -288,7 +282,7 @@ mod tests {
         for tier in [None, Some("off"), Some("default")] {
             let mut d = data();
             d.service_tier = tier.map(str::to_string);
-            assert!(!runtime_has_data(&d), "tier {tier:?}");
+            assert!(!d.has_runtime_data(), "tier {tier:?}");
         }
     }
 
@@ -296,23 +290,23 @@ mod tests {
     fn identity_only_session_has_no_runtime_widget() {
         let mut d = data();
         d.service_tier = None;
-        assert!(!runtime_has_data(&d));
+        assert!(!d.has_runtime_data());
         assert_eq!(runtime_height(&d), 0);
     }
 
     #[test]
     fn footer_moves_facts_once_and_preserves_overview() {
-        for (connection, tps, session, expected) in [
-            (Some("websocket"), None, None, "websocket"),
-            (None, None, Some("sauropod"), "fast tier"),
-            (Some("websocket"), Some(61.7), Some("sauropod"), "62 tok/s"),
+        for (upstream, tps, expected) in [
+            (Some("fireworks"), None, "fast tier"),
+            (Some("fireworks"), Some(61.7), "62 tok/s"),
+            (None, Some(61.7), "62 tok/s"),
         ] {
             let mut d = data();
-            d.connection_type = connection.map(str::to_string);
+            d.upstream_provider = upstream.map(str::to_string);
             d.tokens_per_second = tps;
-            d.session_name = session.map(str::to_string);
             let overview = text(render_model_info(&d, Rect::new(0, 0, 80, 8)));
             let (rows, footer) = runtime_frame_rows(&d);
+            let footer = footer.expect("multiple facts should populate footer");
             assert_eq!(footer.text, expected);
             assert!(!rows.is_empty());
             assert!(rows.iter().all(|row| row.text != expected));
@@ -324,25 +318,22 @@ mod tests {
     }
 
     #[test]
-    fn single_facts_keep_body_and_use_distinct_unavailable_metric() {
-        for icon in ["⚡", "↔", "☁", "◆", TPS_ICON] {
+    fn single_facts_keep_body_without_placeholder_footer() {
+        for icon in ["⚡", "☁", TPS_ICON] {
             let mut d = data();
             d.service_tier = (icon == "⚡").then(|| "priority".into());
-            d.connection_type = (icon == "↔").then(|| "websocket".into());
             d.upstream_provider = (icon == "☁").then(|| "fireworks".into());
-            d.session_name = (icon == "◆").then(|| "sauropod".into());
             d.tokens_per_second = (icon == TPS_ICON).then_some(61.7);
             let (rows, footer) = runtime_frame_rows(&d);
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].icon, icon);
-            assert_ne!(footer.icon, icon);
-            assert!(footer.text.ends_with("n/a"));
+            assert!(footer.is_none());
             assert_eq!(runtime_height(&d), 1);
         }
     }
 
     #[test]
-    fn startup_slots_keep_height_and_report_pending_throughput() {
+    fn startup_slots_keep_height_without_placeholder_footer() {
         for tier in [None, Some("priority")] {
             let mut d = data();
             d.service_tier = tier.map(str::to_string);
@@ -350,36 +341,33 @@ mod tests {
             let (rows, footer) = runtime_frame_rows(&d);
             assert_eq!(rows.len(), 2);
             assert_eq!(runtime_height(&d), 2);
-            assert_eq!(footer.text, "tok/s pending");
-            assert!(rows.iter().all(|row| row.text != footer.text));
+            assert!(footer.is_none());
         }
     }
 
     #[test]
-    fn invalid_throughput_is_unavailable_not_a_live_metric() {
+    fn invalid_throughput_is_omitted_without_placeholder_footer() {
         for tps in [0.0, 0.1, -1.0, f32::NAN, f32::INFINITY] {
             let mut d = data();
             d.tokens_per_second = Some(tps);
             let (rows, footer) = runtime_frame_rows(&d);
             assert_eq!(rows.len(), 1);
-            assert_eq!(footer.text, "tok/s n/a");
+            assert!(footer.is_none());
         }
     }
 
     #[test]
     fn overview_height_counts_all_facts_including_moved_footer() {
         let mut d = data();
-        d.connection_type = Some("websocket".into());
+        d.upstream_provider = Some("fireworks".into());
         d.tokens_per_second = Some(61.7);
-        d.session_name = Some("sauropod".into());
         let overview = render_model_info(&d, Rect::new(0, 0, 80, 8));
         assert_eq!(overview.len() as u16, overview_runtime_height(&d));
         assert_eq!(overview_runtime_height(&d), runtime_height(&d) + 1);
         d.startup_runtime_pending = true;
         d.service_tier = None;
-        d.connection_type = None;
+        d.upstream_provider = None;
         d.tokens_per_second = None;
-        d.session_name = None;
         assert_eq!(
             render_model_info(&d, Rect::new(0, 0, 80, 8)).len() as u16,
             overview_runtime_height(&d)
@@ -388,13 +376,18 @@ mod tests {
     }
 
     #[test]
-    fn height_matches_rendered_rows() {
+    fn height_matches_rendered_rows_and_omits_connection_and_session() {
         let mut d = data();
         d.upstream_provider = Some("fireworks".to_string());
+        d.connection_type = Some("websocket".to_string());
         d.session_name = Some("sauropod".to_string());
         d.session_count = Some(3);
         let framed = render_model_widget(&d, Rect::new(0, 0, 30, 8));
         assert_eq!(framed.lines.len() as u16, runtime_height(&d));
-        assert!(text(framed.all_lines()).contains("sauropod · 3 sessions"));
+        let rendered = text(framed.all_lines());
+        assert!(rendered.contains("via fireworks"), "{rendered}");
+        assert!(!rendered.contains("websocket"), "{rendered}");
+        assert!(!rendered.contains("sauropod"), "{rendered}");
+        assert!(!rendered.contains("3 sessions"), "{rendered}");
     }
 }

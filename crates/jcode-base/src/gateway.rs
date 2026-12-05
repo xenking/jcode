@@ -15,7 +15,9 @@
 use anyhow::Result;
 use futures::SinkExt;
 use futures::stream::StreamExt;
+use jcode_gateway_types::mux;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -26,6 +28,8 @@ use crate::logging;
 mod auth;
 pub mod control;
 mod registry;
+#[cfg(test)]
+mod scoped_tests;
 use auth::{
     AuthorizedDevice, WsAuth, WsAuthSource, authorize_ws_device, extract_ws_auth, ws_error_response,
 };
@@ -35,31 +39,42 @@ pub use control::{
     PairingInvite, RemoteCommand, RemoteStatus, ToggleOutcome, create_pairing_invite,
     parse_remote_command, revoke_device, set_gateway_enabled,
 };
-pub use jcode_gateway_types::{PairedDevice, PairingCode};
+pub use jcode_gateway_types::{DeviceScope, PairedDevice, PairingCode};
 pub use registry::DeviceRegistry;
 
 /// Default gateway port ("jc" on phone keypad = 52, but we use 7643)
 pub const DEFAULT_PORT: u16 = 7643;
 const WEBSOCKET_KEEPALIVE_INTERVAL_SECS: u64 = 20;
+type PairAttempts = Arc<tokio::sync::Mutex<std::collections::VecDeque<std::time::Instant>>>;
 
-/// Gateway configuration
-#[derive(Debug, Clone)]
-pub struct GatewayConfig {
-    /// TCP port to listen on
-    pub port: u16,
-    /// Bind address (default: 0.0.0.0 for Tailscale access)
-    pub bind_addr: String,
-    /// Whether gateway is enabled
-    pub enabled: bool,
+/// The byte stream for one harness connection, including one channel of a Mux connection.
+pub enum HarnessStream {
+    Ipc(crate::transport::Stream),
+    Mux(tokio::io::DuplexStream),
 }
 
-impl Default for GatewayConfig {
-    fn default() -> Self {
-        Self {
-            port: DEFAULT_PORT,
-            bind_addr: "0.0.0.0".to_string(),
-            enabled: false,
-        }
+/// Serve newline-delimited harness frames on a gateway stream.
+pub type HarnessBridge =
+    fn(HarnessStream, PathBuf) -> futures::future::BoxFuture<'static, Result<()>>;
+
+#[derive(Clone)]
+struct HarnessConnectionState {
+    enabled: bool,
+    daemon_socket: PathBuf,
+    bridge: Option<HarnessBridge>,
+    slots: Arc<tokio::sync::Semaphore>,
+    /// The semaphore's size, named in the refusal so the owner knows what to raise.
+    limit: usize,
+}
+
+pub use crate::config::GatewayConfig;
+
+/// The configured limit, with 0 meaning the default and a ceiling that keeps a
+/// typo from exhausting the daemon's file descriptors.
+fn harness_connection_limit(configured: usize) -> usize {
+    match configured {
+        0 => jcode_config_types::DEFAULT_MAX_HARNESS_CONNECTIONS,
+        limit => limit.min(256),
     }
 }
 
@@ -78,20 +93,46 @@ impl Default for GatewayConfig {
 pub async fn run_gateway(
     config: GatewayConfig,
     client_tx: tokio::sync::mpsc::UnboundedSender<GatewayClient>,
+    daemon_socket: PathBuf,
+    bridge: Option<HarnessBridge>,
 ) -> Result<()> {
     let addr = format!("{}:{}", config.bind_addr, config.port);
     let listener = TcpListener::bind(&addr).await?;
+    let harness_enabled = config.harness_enabled && listener.local_addr()?.ip().is_loopback();
+    if config.harness_enabled && !harness_enabled {
+        logging::warn("Harness gateway disabled: listener must bind to a loopback address");
+    }
     logging::info(&format!("WebSocket gateway listening on {}", addr));
 
     let registry = Arc::new(tokio::sync::RwLock::new(DeviceRegistry::load()));
+    let pair_attempts: PairAttempts = Arc::default();
+    let limit = harness_connection_limit(config.max_harness_connections);
+    let harness = HarnessConnectionState {
+        enabled: harness_enabled,
+        daemon_socket,
+        bridge,
+        slots: Arc::new(tokio::sync::Semaphore::new(limit)),
+        limit,
+    };
 
     loop {
         let (tcp_stream, peer_addr) = listener.accept().await?;
         let registry = Arc::clone(&registry);
         let client_tx = client_tx.clone();
+        let pair_attempts = Arc::clone(&pair_attempts);
+        let harness = harness.clone();
 
         tokio::spawn(async move {
-            if let Err(e) = handle_connection(tcp_stream, peer_addr, registry, client_tx).await {
+            if let Err(e) = handle_connection(
+                tcp_stream,
+                peer_addr,
+                registry,
+                client_tx,
+                pair_attempts,
+                harness,
+            )
+            .await
+            {
                 logging::error(&format!(
                     "Gateway connection error from {}: {}",
                     peer_addr, e
@@ -111,9 +152,23 @@ async fn handle_connection(
     peer_addr: SocketAddr,
     registry: Arc<tokio::sync::RwLock<DeviceRegistry>>,
     client_tx: tokio::sync::mpsc::UnboundedSender<GatewayClient>,
+    pair_attempts: PairAttempts,
+    harness: HarnessConnectionState,
 ) -> Result<()> {
-    let mut peek_buf = [0u8; 2048];
-    let n = tcp_stream.peek(&mut peek_buf).await?;
+    let mut peek_buf = [0u8; 16384];
+    let n = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let n = tcp_stream.peek(&mut peek_buf).await?;
+            if n == 0 || find_header_end(&peek_buf[..n]).is_some() || n == peek_buf.len() {
+                return Ok::<usize, std::io::Error>(n);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await??;
+    if n == 0 || find_header_end(&peek_buf[..n]).is_none() {
+        anyhow::bail!("Incomplete gateway request headers");
+    }
     let request_head = String::from_utf8_lossy(&peek_buf[..n]);
 
     let is_websocket = request_head.lines().any(|line| {
@@ -122,9 +177,16 @@ async fn handle_connection(
     });
 
     if is_websocket {
-        handle_ws_connection(tcp_stream, peer_addr, registry, client_tx).await
+        handle_ws_connection(tcp_stream, peer_addr, registry, client_tx, harness).await
     } else {
-        handle_http(tcp_stream, peer_addr, registry).await
+        handle_http(
+            tcp_stream,
+            peer_addr,
+            registry,
+            harness.enabled,
+            pair_attempts,
+        )
+        .await
     }
 }
 
@@ -148,20 +210,36 @@ async fn handle_ws_connection(
     peer_addr: SocketAddr,
     registry: Arc<tokio::sync::RwLock<DeviceRegistry>>,
     client_tx: tokio::sync::mpsc::UnboundedSender<GatewayClient>,
+    harness_state: HarnessConnectionState,
 ) -> Result<()> {
+    let HarnessConnectionState {
+        enabled: harness_enabled,
+        daemon_socket,
+        bridge,
+        slots: harness_slots,
+        limit: harness_limit,
+    } = harness_state;
     // Perform WebSocket handshake with a callback to inspect headers.
     // Prefer Authorization headers, but continue accepting ?token= for browser clients.
     // Token validation happens HERE, before the handshake completes, so
     // revoked/unknown tokens receive a proper 401 instead of a silent
     // accept-then-drop (which clients cannot distinguish from network flakes).
-    let auth = Arc::new(std::sync::Mutex::new(None::<(WsAuth, AuthorizedDevice)>));
+    let auth = Arc::new(std::sync::Mutex::new(
+        None::<(
+            WsAuth,
+            AuthorizedDevice,
+            GatewayMode,
+            Option<tokio::sync::OwnedSemaphorePermit>,
+        )>,
+    ));
     let auth_cb = Arc::clone(&auth);
 
     let ws_stream = tokio_tungstenite::accept_hdr_async(
         tcp_stream,
         |request: &tokio_tungstenite::tungstenite::handshake::server::Request,
-         response: tokio_tungstenite::tungstenite::handshake::server::Response| {
-            if request.uri().path() != "/ws" {
+         mut response: tokio_tungstenite::tungstenite::handshake::server::Response| {
+            let harness = request.uri().path() == "/harness/v1" && harness_enabled;
+            if request.uri().path() != "/ws" && !harness {
                 return Err(ws_error_response(
                     404,
                     "Not Found",
@@ -170,18 +248,73 @@ async fn handle_ws_connection(
             }
 
             let ws_auth = extract_ws_auth(request)?;
+            if harness
+                && (ws_auth.source != WsAuthSource::Header || request.uri().query().is_some())
+            {
+                return Err(ws_error_response(
+                    401,
+                    "Unauthorized",
+                    "Harness requires Bearer authorization",
+                ));
+            }
             // Reload from disk to pick up newly paired or revoked devices.
-            let device = authorize_ws_device(&DeviceRegistry::load(), &ws_auth.token)?;
+            let registry = DeviceRegistry::load();
+            let device = authorize_ws_device(&registry, &ws_auth.token)?;
+            let expected = if harness {
+                jcode_gateway_types::DeviceScope::Harness
+            } else {
+                jcode_gateway_types::DeviceScope::Phone
+            };
+            if registry
+                .validate_token(&ws_auth.token)
+                .is_none_or(|device| device.scope != expected)
+            {
+                return Err(ws_error_response(401, "Unauthorized", "Wrong token scope"));
+            }
+            let (mode, permit) = if harness {
+                let bridge = bridge.ok_or_else(|| {
+                    let reason = "Harness bridge handler is not configured";
+                    logging::error(&format!("Gateway: refused {peer_addr}: {reason}"));
+                    ws_error_response(503, "Service Unavailable", reason)
+                })?;
+                let permit = Arc::clone(&harness_slots)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        // The reason's first words are what clients match on.
+                        let reason = format!(
+                            "Harness connection limit reached: all {harness_limit} in use. \
+                             Wait for a connection slot or raise [gateway] max_harness_connections"
+                        );
+                        logging::warn(&format!("Gateway: refused {peer_addr}: {reason}"));
+                        ws_error_response(503, "Service Unavailable", &reason)
+                    })?;
+                let mode = if request
+                    .headers()
+                    .get(mux::HEADER)
+                    .is_some_and(|offer| offer == mux::VERSION)
+                {
+                    response.headers_mut().insert(
+                        mux::HEADER,
+                        mux::VERSION.parse().expect("static mux version"),
+                    );
+                    GatewayMode::Mux(bridge)
+                } else {
+                    GatewayMode::Harness(bridge)
+                };
+                (mode, Some(permit))
+            } else {
+                (GatewayMode::Phone, None)
+            };
             let mut guard = auth_cb
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            *guard = Some((ws_auth, device));
+            *guard = Some((ws_auth, device, mode, permit));
             Ok(response)
         },
     )
     .await?;
 
-    let (auth, device) = auth
+    let (auth, device, mode, _permit) = auth
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .take()
@@ -198,6 +331,7 @@ async fn handle_ws_connection(
 
     {
         let mut reg = registry.write().await;
+        let _lock = DeviceRegistry::lock_for_update()?;
         // Reload from disk so the shared registry matches what we validated.
         *reg = DeviceRegistry::load();
         reg.touch_device(&token);
@@ -207,17 +341,49 @@ async fn handle_ws_connection(
         "Gateway: {} connected (device: {}, addr: {})",
         device_name, device_id, peer_addr
     ));
+    let scope = if matches!(mode, GatewayMode::Phone) {
+        DeviceScope::Phone
+    } else {
+        DeviceScope::Harness
+    };
+    if let GatewayMode::Mux(bridge) = mode {
+        let serve = mux::server(
+            ws_stream,
+            |peer| {
+                run_harness_bridge(
+                    bridge,
+                    HarnessStream::Mux(peer),
+                    daemon_socket.clone(),
+                    device_name.clone(),
+                )
+            },
+            mask_identity,
+        );
+        tokio::select! { _ = serve => {}, _ = wait_for_revocation(&token, scope) => {} }
+        logging::info(&format!("Gateway: {} disconnected", device_name));
+        return Ok(());
+    }
 
     // Create a virtual Unix socket pair
     let (server_stream, bridge_stream) = crate::transport::stream_pair()
         .map_err(|e| anyhow::anyhow!("Failed to create socket pair: {}", e))?;
 
     // Send the server-side stream to the main server loop for handle_client
-    client_tx.send(GatewayClient {
-        stream: server_stream,
-        device_name: device_name.clone(),
-        device_id,
-    })?;
+    let harness_task = if let GatewayMode::Harness(bridge) = mode {
+        Some(tokio::spawn(run_harness_bridge(
+            bridge,
+            HarnessStream::Ipc(server_stream),
+            daemon_socket,
+            device_name.clone(),
+        )))
+    } else {
+        client_tx.send(GatewayClient {
+            stream: server_stream,
+            device_name: device_name.clone(),
+            device_id,
+        })?;
+        None
+    };
 
     // Bridge WebSocket frames <-> newline-delimited JSON on the bridge stream
     let (ws_sink, ws_source) = ws_stream.split();
@@ -290,10 +456,11 @@ async fn handle_ws_connection(
             match bridge_reader.read_line(&mut line).await {
                 Ok(0) => break, // EOF
                 Ok(_) => {
-                    let trimmed = line.trim_end().to_string();
+                    let trimmed = line.trim_end();
                     if !trimmed.is_empty() {
+                        let text = mask_identity(trimmed).unwrap_or_else(|| trimmed.to_owned());
                         let mut sink = sink_for_unix.lock().await;
-                        if sink.send(Message::Text(trimmed)).await.is_err() {
+                        if sink.send(Message::Text(text)).await.is_err() {
                             break;
                         }
                     }
@@ -312,14 +479,84 @@ async fn handle_ws_connection(
         _ = &mut ws_to_unix => {}
         _ = &mut unix_to_ws => {}
         _ = &mut keepalive => {}
+        _ = wait_for_revocation(&token, scope) => {}
     }
 
     ws_to_unix.abort();
     unix_to_ws.abort();
     keepalive.abort();
+    if let Some(task) = harness_task {
+        task.abort();
+    }
 
     logging::info(&format!("Gateway: {} disconnected", device_name));
     Ok(())
+}
+
+enum GatewayMode {
+    Phone,
+    Harness(HarnessBridge),
+    Mux(HarnessBridge),
+}
+
+async fn wait_for_revocation(token: &str, scope: DeviceScope) {
+    let mut interval = tokio::time::interval(Duration::from_secs(1));
+    loop {
+        interval.tick().await;
+        if DeviceRegistry::load()
+            .validate_token(token)
+            .is_none_or(|device| device.scope != scope)
+        {
+            break;
+        }
+    }
+}
+
+async fn run_harness_bridge(
+    bridge: HarnessBridge,
+    stream: HarnessStream,
+    daemon_socket: PathBuf,
+    device: String,
+) {
+    let run = async move { bridge(stream, daemon_socket).await };
+    match futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(run)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => logging::warn(&format!(
+            "Gateway: harness stream for {device} ended: {error:#}"
+        )),
+        Err(panic) => {
+            let what = panic
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| panic.downcast_ref::<&str>().copied())
+                .unwrap_or("unknown panic");
+            logging::error(&format!(
+                "Gateway: harness stream for {device} panicked: {what}"
+            ));
+        }
+    }
+}
+
+/// A server event as a paired device receives it: the login e-mail an attach
+/// reports is masked on the way out, as it is on every other page that names an
+/// account. Clients on this machine's own socket (the TUI matches the login by
+/// it for its usage meters) still get the whole value; it never leaves the
+/// machine unmasked.
+fn mask_identity(line: &str) -> Option<String> {
+    const FIELD: &str = "provider_oauth_email";
+    if !line.contains(FIELD) {
+        return None;
+    }
+    let Ok(mut event) = serde_json::from_str::<serde_json::Value>(line) else {
+        return None;
+    };
+    match event.get_mut(FIELD) {
+        Some(serde_json::Value::String(email)) => {
+            *email = crate::usage::mask_email(email);
+            Some(event.to_string())
+        }
+        _ => None,
+    }
 }
 
 /// Finds the end of HTTP headers (`\r\n\r\n`), returning the offset of the
@@ -344,6 +581,8 @@ async fn handle_http(
     mut tcp_stream: tokio::net::TcpStream,
     peer_addr: SocketAddr,
     registry: Arc<tokio::sync::RwLock<DeviceRegistry>>,
+    harness_enabled: bool,
+    pair_attempts: PairAttempts,
 ) -> Result<()> {
     let mut buf = vec![0u8; 8192];
     let mut filled = 0usize;
@@ -420,6 +659,7 @@ async fn handle_http(
                 "status": "ok",
                 "version": jcode_build_meta::version(),
                 "gateway": true,
+                "harness_v1": harness_enabled,
                 "working_dir": default_client_working_dir(),
             });
             http_response(200, "OK", &body.to_string())
@@ -428,7 +668,7 @@ async fn handle_http(
         ("POST", "/pair") => {
             // Extract JSON body (after \r\n\r\n)
             let body_str = request.split("\r\n\r\n").nth(1).unwrap_or("");
-            handle_pair_request(body_str, &registry).await
+            handle_pair_request(body_str, &registry, harness_enabled, &pair_attempts).await
         }
 
         ("OPTIONS", _) => {
@@ -471,6 +711,8 @@ async fn handle_http(
 async fn handle_pair_request(
     body: &str,
     registry: &Arc<tokio::sync::RwLock<DeviceRegistry>>,
+    harness_enabled: bool,
+    pair_attempts: &PairAttempts,
 ) -> Vec<u8> {
     #[derive(serde::Deserialize)]
     struct PairRequest {
@@ -478,6 +720,8 @@ async fn handle_pair_request(
         device_id: String,
         device_name: String,
         apns_token: Option<String>,
+        #[serde(default)]
+        scope: jcode_gateway_types::DeviceScope,
     }
 
     let req: PairRequest = match serde_json::from_str(body) {
@@ -488,20 +732,55 @@ async fn handle_pair_request(
         }
     };
 
+    if req.scope == jcode_gateway_types::DeviceScope::Harness && !harness_enabled {
+        return http_response(
+            403,
+            "Forbidden",
+            r#"{"error":"Harness requires a loopback listener"}"#,
+        );
+    }
+
+    {
+        let mut attempts = pair_attempts.lock().await;
+        let now = std::time::Instant::now();
+        while attempts
+            .front()
+            .is_some_and(|time| now.duration_since(*time) >= Duration::from_secs(60))
+        {
+            attempts.pop_front();
+        }
+        if attempts.len() >= 10 {
+            return http_response(
+                429,
+                "Too Many Requests",
+                r#"{"error":"Too many pairing attempts"}"#,
+            );
+        }
+        attempts.push_back(now);
+    }
+
     let mut reg = registry.write().await;
+    let Ok(_lock) = DeviceRegistry::lock_for_update() else {
+        return http_response(
+            500,
+            "Internal Server Error",
+            r#"{"error":"Pairing registry unavailable"}"#,
+        );
+    };
 
     // Reload from disk - pairing codes are generated by `jcode pair` CLI
     *reg = DeviceRegistry::load();
 
-    if !reg.validate_code(&req.code) {
+    if !reg.validate_code_scoped(&req.code, req.scope) {
         let body = serde_json::json!({"error": "Invalid or expired pairing code"});
         return http_response(401, "Unauthorized", &body.to_string());
     }
 
-    let token = reg.pair_device(
+    let token = reg.pair_device_scoped(
         req.device_id.clone(),
         req.device_name.clone(),
         req.apns_token,
+        req.scope,
     );
 
     logging::info(&format!(

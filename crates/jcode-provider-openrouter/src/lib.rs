@@ -349,19 +349,23 @@ fn configured_cache_namespace() -> String {
     sanitize_cache_namespace(&raw)
 }
 
+/// `<jcode home>/cache`. The home comes from `jcode_storage::jcode_dir`, so
+/// `JCODE_HOME` is honored everywhere and a test build never resolves the
+/// developer's real `~/.jcode` (the models cache already did; the endpoints
+/// cache always wrote there).
+fn cache_dir() -> PathBuf {
+    jcode_storage::jcode_dir()
+        .unwrap_or_else(|_| {
+            dirs::home_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join(".jcode")
+        })
+        .join("cache")
+}
+
 fn cache_path_for_namespace(namespace: &str) -> PathBuf {
     let namespace = sanitize_cache_namespace(namespace);
-    if let Ok(path) = std::env::var("JCODE_HOME") {
-        return PathBuf::from(path)
-            .join("cache")
-            .join(format!("{}_models.json", namespace));
-    }
-
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".jcode")
-        .join("cache")
-        .join(format!("{}_models.json", namespace))
+    cache_dir().join(format!("{}_models.json", namespace))
 }
 
 fn cache_path() -> PathBuf {
@@ -559,11 +563,7 @@ fn save_disk_cache_with_source_to_path(
 fn endpoints_cache_path(model: &str) -> PathBuf {
     let safe_name = model.replace('/', "__");
     let namespace = configured_cache_namespace();
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".jcode")
-        .join("cache")
-        .join(format!("{}_endpoints_{}.json", namespace, safe_name))
+    cache_dir().join(format!("{}_endpoints_{}.json", namespace, safe_name))
 }
 
 pub fn load_endpoints_disk_cache_public(model: &str) -> Option<(Vec<EndpointInfo>, u64)> {
@@ -803,6 +803,21 @@ pub fn rank_providers_from_endpoints(endpoints: &[EndpointInfo]) -> Vec<String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_and_endpoint_caches_live_in_the_jcode_home_never_the_real_one() {
+        let real = dirs::home_dir().unwrap().join(".jcode");
+        let models = cache_path_for_namespace("unit-test");
+        let endpoints = endpoints_cache_path("vendor/model");
+        assert_eq!(models.parent(), endpoints.parent());
+        assert_eq!(models.parent(), Some(cache_dir().as_path()));
+        assert!(
+            !endpoints.starts_with(&real),
+            "a test must not write {} (real home {})",
+            endpoints.display(),
+            real.display()
+        );
+    }
 
     #[test]
     fn parse_model_spec_handles_provider_aliases_and_auto() {

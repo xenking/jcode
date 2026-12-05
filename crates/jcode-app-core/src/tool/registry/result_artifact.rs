@@ -1,0 +1,439 @@
+use super::{Tool, ToolContext, ToolEffect, ToolOutput};
+use anyhow::{Context, Result, ensure};
+use async_trait::async_trait;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+pub(super) const INLINE_BYTES: usize = 16 * 1024;
+const PAGE_BYTES: usize = 8 * 1024;
+const MAX_ROWS: usize = 256;
+
+fn path(session: &str, digest: &str) -> Result<PathBuf> {
+    ensure!(
+        digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid result handle"
+    );
+    Ok(crate::session::tool_result_dir(session)?.join(digest))
+}
+
+fn prefix(text: &str, bytes: usize) -> &str {
+    &text[..text.floor_char_boundary(bytes.min(text.len()))]
+}
+
+fn keys(value: &Value) -> Option<Vec<&str>> {
+    Some(
+        value
+            .as_object()?
+            .keys()
+            .take(6)
+            .map(|key| prefix(key, 40))
+            .collect(),
+    )
+}
+
+fn publish(path: &Path, text: &str) -> Result<()> {
+    if path.try_exists()? {
+        return Ok(());
+    }
+    let dir = path.parent().context("missing result directory")?;
+    std::fs::create_dir_all(dir)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
+    temporary.write_all(text.as_bytes())?;
+    match temporary.persist_noclobber(path) {
+        Ok(_) => Ok(()),
+        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error.error.into()),
+    }
+}
+
+pub(super) fn save(session: &str, text: &str, shape: Option<&Value>) -> Result<Value> {
+    let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
+    publish(&path(session, &digest)?, text).context("cannot store tool result")?;
+    let mut descriptor = json!({
+        "handle": format!("result:{digest}"),
+        "bytes": text.len(),
+        "type": match shape {
+            Some(Value::Object(_)) => "object",
+            Some(Value::Array(_)) => "array",
+            Some(Value::String(_)) | None => "text",
+            Some(Value::Number(_)) => "number",
+            Some(Value::Bool(_)) => "boolean",
+            Some(Value::Null) => "null",
+        },
+        "preview": prefix(text, 384),
+    });
+    if let Some(value) = shape {
+        if let Some(known) = keys(value) {
+            descriptor["keys"] = json!(known);
+        }
+        if let Some(array) = value.as_array() {
+            descriptor["length"] = json!(array.len());
+            if let Some(known) = array.iter().take(8).find_map(keys) {
+                descriptor["element_keys"] = json!(known);
+            }
+        }
+    }
+    Ok(descriptor)
+}
+
+pub(super) fn render(descriptor: &Value, bytes: usize) -> String {
+    let notice = format!(
+        "Result stored ({} bytes). Use read_result.\n",
+        descriptor["bytes"]
+    );
+    let full = format!("{notice}{descriptor}");
+    if full.len() <= bytes {
+        return full;
+    }
+    let mut compact = descriptor.clone();
+    if let Some(fields) = compact.as_object_mut() {
+        for field in ["preview", "keys", "element_keys"] {
+            fields.remove(field);
+        }
+    }
+    let compact = format!("{notice}{compact}");
+    if compact.len() <= bytes {
+        return compact;
+    }
+    // Even an exhausted context needs the handle. Never invite replay of a call
+    // that may have had side effects.
+    format!(
+        "Result stored ({} bytes): {}",
+        descriptor["bytes"],
+        descriptor["handle"].as_str().unwrap_or("")
+    )
+}
+
+pub(super) fn spool(session: &str) -> Result<tempfile::NamedTempFile> {
+    let dir = crate::session::tool_result_dir(session)?;
+    std::fs::create_dir_all(&dir)?;
+    Ok(tempfile::NamedTempFile::new_in(&dir)?)
+}
+
+pub(super) fn save_spool(session: &str, mut spool: tempfile::NamedTempFile) -> Result<Value> {
+    let bytes = spool.as_file().metadata()?.len();
+    let mut buffer = [0; 8192];
+    spool.seek(SeekFrom::Start(0))?;
+    let mut hash = Sha256::new();
+    let mut preview = Vec::new();
+    loop {
+        let count = spool.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        hash.update(&buffer[..count]);
+        let take = count.min(384usize.saturating_sub(preview.len()));
+        preview.extend_from_slice(&buffer[..take]);
+    }
+    let digest = format!("{:x}", hash.finalize());
+    match spool.persist_noclobber(path(session, &digest)?) {
+        Ok(_) => {}
+        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error.error.into()),
+    }
+    let preview = match std::str::from_utf8(&preview) {
+        Ok(text) => text,
+        Err(error) => std::str::from_utf8(&preview[..error.valid_up_to()])?,
+    };
+    Ok(json!({"handle":format!("result:{digest}"),"bytes":bytes,"type":"text","preview":preview}))
+}
+
+#[derive(Deserialize)]
+struct Request {
+    handle: String,
+    select: Selection,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Selection {
+    Bytes {
+        offset: Option<u64>,
+        limit: Option<usize>,
+    },
+    Lines {
+        offset: Option<usize>,
+        limit: Option<usize>,
+    },
+    Json {
+        pointer: Option<String>,
+        offset: Option<usize>,
+        limit: Option<usize>,
+        fields: Option<Vec<String>>,
+    },
+    Search {
+        query: String,
+        offset: Option<usize>,
+        limit: Option<usize>,
+    },
+}
+
+enum Row {
+    Value(Value),
+    Oversized,
+}
+
+fn page_rows(
+    rows: impl IntoIterator<Item = Result<Row>>,
+    limit: Option<usize>,
+    offset: usize,
+) -> Result<Value> {
+    let mut page = Vec::new();
+    let mut bytes = 0;
+    let mut next = None;
+    let limit = limit.unwrap_or(32).clamp(1, MAX_ROWS);
+    for (i, row) in rows.into_iter().enumerate() {
+        let row = row?;
+        let size = match &row {
+            Row::Value(row) => row.to_string().len() + 1,
+            Row::Oversized => PAGE_BYTES + 1,
+        };
+        if i >= limit || bytes + size > PAGE_BYTES {
+            if i == 0 {
+                return Ok(
+                    json!({"items": [], "oversized_at": offset, "next_offset": offset.saturating_add(1), "hint": "Read bytes for this item, or narrow the selection if it is JSON."}),
+                );
+            }
+            next = Some(offset.saturating_add(i));
+            break;
+        }
+        bytes += size;
+        if let Row::Value(row) = row {
+            page.push(row);
+        }
+    }
+    Ok(json!({"items": page, "next_offset": next}))
+}
+
+fn line_page(mut reader: impl BufRead, offset: usize, limit: Option<usize>) -> Result<Value> {
+    for _ in 0..offset {
+        if reader.skip_until(b'\n')? == 0 {
+            break;
+        }
+    }
+    page_rows(
+        std::iter::from_fn(|| read_bounded_line(&mut reader).transpose()),
+        limit,
+        offset,
+    )
+}
+
+fn read_bounded_line(reader: &mut impl BufRead) -> Result<Option<Row>> {
+    let mut line = Vec::new();
+    let mut over_limit = false;
+    loop {
+        let chunk = reader.fill_buf()?;
+        if chunk.is_empty() {
+            break;
+        }
+        let newline = chunk.iter().position(|byte| *byte == b'\n');
+        let size = newline.map_or(chunk.len(), |index| index + 1);
+        if !over_limit && line.len() + size <= PAGE_BYTES {
+            line.extend_from_slice(&chunk[..size]);
+        } else {
+            over_limit = true;
+        }
+        reader.consume(size);
+        if newline.is_some() {
+            break;
+        }
+    }
+    if over_limit {
+        Ok(Some(Row::Oversized))
+    } else if line.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(Row::Value(Value::String(String::from_utf8(line)?))))
+    }
+}
+
+fn search_page(
+    reader: impl BufRead,
+    query: &str,
+    offset: usize,
+    limit: Option<usize>,
+) -> Result<Value> {
+    ensure!(!query.is_empty(), "search query must not be empty");
+    let mut skipped = 0;
+    let rows = reader.lines().enumerate().filter_map(|(i, line)| {
+        let line = match line {
+            Ok(line) => line,
+            Err(error) => return Some(Err(error.into())),
+        };
+        let start = line.find(query)?;
+        if skipped < offset {
+            skipped += 1;
+            return None;
+        }
+        Some(Ok(Row::Value(json!({
+            "line": i, "byte_in_line": start, "preview": prefix(&line[start..], 256),
+        }))))
+    });
+    page_rows(rows, limit, offset)
+}
+
+fn project(value: &Value, fields: Option<&[String]>) -> Value {
+    if let (Some(fields), Some(object)) = (fields, value.as_object()) {
+        Value::Object(
+            fields
+                .iter()
+                .filter_map(|key| Some((key.clone(), object.get(key)?.clone())))
+                .collect(),
+        )
+    } else {
+        value.clone()
+    }
+}
+
+fn read(session: &str, request: Request) -> Result<Value> {
+    let digest = request
+        .handle
+        .strip_prefix("result:")
+        .context("expected a result: handle")?;
+    let mut file = std::fs::File::open(path(session, digest)?)
+        .context("result not available in this session")?;
+    if let Selection::Bytes { offset, limit } = request.select {
+        let size = file.metadata()?.len();
+        let offset = offset.unwrap_or(0).min(size);
+        file.seek(SeekFrom::Start(offset))?;
+        let mut bytes = Vec::new();
+        file.take(limit.unwrap_or(4096).clamp(1, 4096) as u64)
+            .read_to_end(&mut bytes)?;
+        let end = offset + bytes.len() as u64;
+        return Ok(
+            json!({"encoding":"base64", "offset":offset, "bytes":bytes.len(), "data":STANDARD.encode(bytes), "next_offset": (end < size).then_some(end)}),
+        );
+    }
+    match request.select {
+        Selection::Bytes { .. } => unreachable!(),
+        Selection::Lines { offset, limit } => {
+            line_page(BufReader::new(file), offset.unwrap_or(0), limit)
+        }
+        Selection::Search {
+            query,
+            offset,
+            limit,
+        } => search_page(BufReader::new(file), &query, offset.unwrap_or(0), limit),
+        Selection::Json {
+            pointer,
+            offset,
+            limit,
+            fields,
+        } => {
+            let mut text = String::new();
+            file.read_to_string(&mut text)?;
+            let json: Value = serde_json::from_str(&text).context("stored result is not JSON")?;
+            let offset = offset.unwrap_or(0);
+            let selected = json
+                .pointer(pointer.as_deref().unwrap_or(""))
+                .context("JSON pointer not found")?;
+            if let Some(array) = selected.as_array() {
+                page_rows(
+                    array
+                        .iter()
+                        .skip(offset)
+                        .map(|item| Ok(Row::Value(project(item, fields.as_deref())))),
+                    limit,
+                    offset,
+                )
+            } else {
+                let result = project(selected, fields.as_deref());
+                if result.to_string().len() > PAGE_BYTES {
+                    return Ok(
+                        json!({"oversized": true, "hint": "Narrow pointer or fields, or read bytes."}),
+                    );
+                }
+                Ok(json!({"value": result}))
+            }
+        }
+    }
+}
+
+pub(super) struct ReadResultTool;
+
+#[async_trait]
+impl Tool for ReadResultTool {
+    fn name(&self) -> &str {
+        "read_result"
+    }
+    fn description(&self) -> &str {
+        "Read a result: handle from this session. Page exact bytes (base64) or lines, select a JSON pointer and project fields, or search text. Offsets are zero-based."
+    }
+    fn effect(&self, _: &Value, _: &ToolContext) -> ToolEffect {
+        ToolEffect::HostRead
+    }
+    fn parameters_schema(&self) -> Value {
+        json!({"type":"object", "required":["handle","select"], "properties":{
+            "handle":{"type":"string"},
+            "select":{"type":"object", "required":["kind"], "properties":{
+                "kind":{"enum":["bytes","lines","json","search"],"type":"string"},
+                "offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1},
+                "pointer":{"type":"string","description":"JSON pointer; omitted means the root"},
+                "fields":{"type":"array","items":{"type":"string"}},
+                "query":{"type":"string"}
+            }}
+        }})
+    }
+    async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
+        let request = serde_json::from_value(input)?;
+        let result = tokio::task::spawn_blocking(move || read(&ctx.session_id, request)).await??;
+        Ok(ToolOutput::new(result.to_string()).with_structured(result))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct PrefixOnly(&'static [u8]);
+
+    impl Read for PrefixOnly {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.is_empty() {
+                return Err(std::io::Error::other("unexpected read past page boundary"));
+            }
+            self.0.read(out)
+        }
+    }
+
+    #[test]
+    fn text_pages_stop_after_the_required_lookahead() {
+        let line = line_page(BufReader::new(PrefixOnly(b"first\nsecond\n")), 0, Some(1)).unwrap();
+        assert_eq!(line, json!({"items":["first\n"], "next_offset":1}));
+
+        let search = search_page(
+            BufReader::new(PrefixOnly(b"needle a\nneedle b\n")),
+            "needle",
+            0,
+            Some(1),
+        )
+        .unwrap();
+        assert_eq!(search["items"][0]["preview"], "needle a");
+        assert_eq!(search["next_offset"], 1);
+    }
+
+    #[test]
+    fn oversized_line_keeps_a_continuation_and_search_uses_match_offsets() {
+        let blob = format!("first\n{}needle a\r\n\néñneedle b", "🚀".repeat(PAGE_BYTES));
+        let first = line_page(blob.as_bytes(), 0, None).unwrap();
+        assert_eq!(first, json!({"items":["first\n"], "next_offset":1}));
+        let oversized = line_page(blob.as_bytes(), 1, None).unwrap();
+        assert_eq!(oversized["oversized_at"], 1);
+        assert_eq!(oversized["next_offset"], 2);
+        let rest = line_page(blob.as_bytes(), 2, None).unwrap();
+        assert_eq!(
+            rest,
+            json!({"items":["\n", "éñneedle b"], "next_offset":null})
+        );
+
+        let search = search_page(blob.as_bytes(), "needle", 1, Some(1)).unwrap();
+        assert_eq!(
+            search,
+            json!({"items":[{"line":3,"byte_in_line":4,"preview":"needle b"}], "next_offset":null})
+        );
+    }
+}

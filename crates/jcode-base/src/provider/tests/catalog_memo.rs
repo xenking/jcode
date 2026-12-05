@@ -1,5 +1,101 @@
 use super::*;
 
+#[test]
+fn model_subset_filters_shared_catalog() {
+    with_clean_provider_test_env(|| {
+        let rt = enter_test_runtime();
+        let _runtime_guard = rt.enter();
+        let provider = test_multi_provider_with_openai();
+        let kept = "gpt-future-subset-kept";
+        let excluded = "gpt-future-subset-excluded";
+        let scope = openai_catalog_scope_for_credential(false, "sk-test-openai-api-key");
+        persist_openai_model_catalog_for_scope(
+            &scope,
+            &models::OpenAIModelCatalog {
+                available_models: vec![kept.to_string(), excluded.to_string()],
+                ..Default::default()
+            },
+        );
+        bump_catalog_generation();
+        assert!(
+            provider
+                .model_catalog_snapshot()
+                .available_models
+                .contains(&excluded.to_string())
+        );
+        std::fs::write(
+            crate::config::Config::path().unwrap(),
+            format!("[models.allowed]\nopenai = [{kept:?}]\n"),
+        )
+        .unwrap();
+        crate::config::invalidate_config_cache();
+        let snapshot = provider.model_catalog_snapshot();
+        assert!(snapshot.available_models.contains(&kept.to_string()));
+        assert!(!snapshot.available_models.contains(&excluded.to_string()));
+        assert!(
+            !snapshot
+                .model_routes
+                .iter()
+                .any(|route| route.model == excluded)
+        );
+    });
+}
+
+#[test]
+fn model_subset_preserves_explicit_excluded_model_and_reports_unmatched_id() {
+    with_clean_provider_test_env(|| {
+        let rt = enter_test_runtime();
+        let _runtime_guard = rt.enter();
+        let provider = test_multi_provider_with_openai();
+        let excluded = "gpt-6.1-sol";
+        std::fs::write(
+            crate::config::Config::path().unwrap(),
+            "[models.allowed]\nopenai = ['gpt-6.2-sol', 'not-a-real-model']\n",
+        )
+        .unwrap();
+        crate::config::invalidate_config_cache();
+        let offers = provider.model_catalog_snapshot();
+        assert!(
+            !offers
+                .available_models
+                .iter()
+                .any(|model| model == excluded)
+        );
+        provider.set_model(&format!("openai:{excluded}")).unwrap();
+        assert_eq!(provider.model(), excluded);
+        let entry = provider.fresh_routes_memo_entry();
+        let config = crate::config::config();
+        assert_eq!(
+            model_subset::unmatched(config, &entry.routes),
+            ["openai:not-a-real-model"]
+        );
+    });
+}
+
+#[test]
+fn model_subset_leaves_other_providers_and_empty_or_malformed_policy_unrestricted() {
+    let model = "claude-opus-5-5";
+    let mut route = build_anthropic_oauth_route(model, true, "");
+    route.api_method = "claude-oauth@personal".to_string();
+    for (section, offered) in [
+        ("[models.allowed]\nopenai = ['gpt-6.2-sol']", true),
+        ("[models.allowed]\nclaude = ['claude-sonnet-5-5']", false),
+        ("[models.allowed]\nclaude = []", true),
+        ("[models.allowed]", true),
+        ("[models.allowed]\nclaude = 'claude-sonnet-5-5'", true),
+        ("", true),
+    ] {
+        let config: crate::config::Config =
+            toml::from_str(&format!("[provider]\ndefault_model = '{model}'\n{section}",)).unwrap();
+        assert_eq!(config.provider.default_model.as_deref(), Some(model));
+        assert_eq!(
+            model_subset::route_is_offered(&config, &route),
+            offered,
+            "{section}"
+        );
+    }
+}
+
 /// Run explicitly with `--ignored --nocapture`. Both paths execute the real
 /// key construction, generation reads, TTL checks and instance memo lock. The
 /// baseline recreates the former two deep-cloned entries used by a snapshot,
@@ -23,10 +119,11 @@ fn benchmark_route_memo_snapshot_hit_path() {
         *provider.routes_memo.lock().unwrap() = Some(Arc::new(RoutesMemoEntry {
             built_at: std::time::Instant::now(),
             scope_key: provider.routes_memo_key(),
-            auth_generation: pricing::auth_pricing_generation(),
+            auth_generation: crate::auth::pricing_inputs::auth_pricing_generation(),
             catalog_generation: catalog_generation(),
             listable_models: listable_model_names_from_routes(&routes),
             routes,
+            offered: None,
         }));
         let baseline = || {
             let models_entry = (*provider.fresh_routes_memo_entry()).clone();
@@ -201,10 +298,10 @@ fn model_routes_memo_serves_repeats_and_invalidates_on_auth_and_model_changes() 
         // Auth invalidation bumps the pricing generation, which must make the
         // memo stale even within the TTL window (verified behaviorally by the
         // oauth/api state-space test above; here we check the memo mechanism).
-        let generation_before = crate::provider::pricing::auth_pricing_generation();
+        let generation_before = crate::auth::pricing_inputs::auth_pricing_generation();
         crate::auth::AuthStatus::invalidate_cache();
         assert!(
-            crate::provider::pricing::auth_pricing_generation() > generation_before,
+            crate::auth::pricing_inputs::auth_pricing_generation() > generation_before,
             "auth invalidation must advance the pricing generation"
         );
 
@@ -299,5 +396,80 @@ fn catalog_sharing_identity_tracks_auth_catalog_home_and_fork_scope() {
         crate::env::set_var("JCODE_HOME", alternate.path());
         assert_ne!(catalog, provider.catalog_sharing_identity());
         crate::env::set_var("JCODE_HOME", old_home);
+    });
+}
+
+/// Any provider's catalog may list one model once per reasoning level. The
+/// shared route catalog collapses those ids into one row whose levels are the
+/// effort ladder, and a selection still reaches the concrete id.
+#[test]
+fn effort_suffixed_ids_from_any_provider_collapse_to_one_row_and_select_the_concrete_id() {
+    with_clean_provider_test_env(|| {
+        let rt = enter_test_runtime();
+        let _runtime_guard = rt.enter();
+        let provider = test_multi_provider_with_openai();
+        // A runtime that serves the future ids the catalog lists.
+        let served: &'static [&'static str] = Box::leak(Box::new([
+            "gpt-future-plain",
+            "gpt-future-think-low",
+            "gpt-future-think-medium",
+            "gpt-future-think-high",
+            "gpt-future-lone-high",
+        ]));
+        *provider.openai.write().unwrap() = Some(Arc::new(StubExternalRuntime::new(
+            "openai", "OpenAI", "https", served,
+        )));
+        let scope = openai_catalog_scope_for_credential(false, "sk-test-openai-api-key");
+        persist_openai_model_catalog_for_scope(
+            &scope,
+            &models::OpenAIModelCatalog {
+                available_models: [
+                    "gpt-future-think-low",
+                    "gpt-future-think-medium",
+                    "gpt-future-think-high",
+                    "gpt-future-plain",
+                    "gpt-future-lone-high",
+                ]
+                .map(str::to_string)
+                .into(),
+                ..Default::default()
+            },
+        );
+        bump_catalog_generation();
+        let routes = provider.model_routes();
+        let rows = |name: &str| routes.iter().filter(|route| route.model == name).count();
+        assert_eq!(rows("gpt-future-think"), 1, "one row per model: {routes:?}");
+        for concrete in [
+            "gpt-future-think-low",
+            "gpt-future-think-medium",
+            "gpt-future-think-high",
+        ] {
+            assert_eq!(rows(concrete), 0, "{concrete} folded into its row");
+        }
+        let row = routes
+            .iter()
+            .find(|route| route.model == "gpt-future-think")
+            .unwrap();
+        assert_eq!(
+            row.reasoning_efforts.as_deref(),
+            Some(&["low", "medium", "high"].map(String::from)[..])
+        );
+        // Ids with no level pair stay as they are.
+        assert_eq!(rows("gpt-future-plain"), 1);
+        assert_eq!(rows("gpt-future-lone-high"), 1);
+
+        provider.set_model("gpt-future-think").unwrap();
+        assert_eq!(provider.model(), "gpt-future-think-high");
+        assert_eq!(provider.reasoning_effort().as_deref(), Some("high"));
+        assert_eq!(provider.available_efforts(), ["low", "medium", "high"]);
+        provider.set_reasoning_effort("low").unwrap();
+        assert_eq!(provider.model(), "gpt-future-think-low");
+        assert_eq!(provider.reasoning_effort().as_deref(), Some("low"));
+        // Picking the row again keeps the level the session already runs at.
+        provider.set_model("openai:gpt-future-think").unwrap();
+        assert_eq!(provider.model(), "gpt-future-think-low");
+        // A concrete id from an old session passes straight through.
+        provider.set_model("gpt-future-think-medium").unwrap();
+        assert_eq!(provider.model(), "gpt-future-think-medium");
     });
 }

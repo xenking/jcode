@@ -20,433 +20,12 @@ use crate::external_auth::{
     can_prompt_for_external_auth, external_auth_blocked_message, prompt_to_trust_external_auth,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
-pub enum ProviderChoice {
-    Jcode,
-    /// Native Claude (Anthropic OAuth/API). `claude-subprocess` is kept as a
-    /// hidden alias for old scripts; the Claude Code CLI subprocess transport
-    /// has been removed.
-    #[value(alias = "claude-subprocess")]
-    Claude,
-    #[value(alias = "claude-api", alias = "anthropic-key", alias = "claude-key")]
-    AnthropicApi,
-    Openai,
-    #[value(
-        alias = "openai-key",
-        alias = "openai-apikey",
-        alias = "openai-platform"
-    )]
-    OpenaiApi,
-    Openrouter,
-    #[value(alias = "aws-bedrock", alias = "aws_bedrock")]
-    Bedrock,
-    #[value(alias = "azure-openai", alias = "aoai")]
-    Azure,
-    #[value(alias = "opencode-zen", alias = "zen")]
-    Opencode,
-    #[value(alias = "opencodego")]
-    OpencodeGo,
-    #[value(alias = "z.ai", alias = "z-ai", alias = "zai-coding")]
-    Zai,
-    #[value(
-        alias = "kimi-code",
-        alias = "kimi-coding",
-        alias = "kimi-coding-plan",
-        alias = "kimi-for-coding",
-        alias = "moonshot-coding"
-    )]
-    Kimi,
-    #[value(alias = "302.ai")]
-    Ai302,
-    Baseten,
-    #[value(alias = "conifer-api")]
-    Conifer,
-    Cortecs,
-    #[value(alias = "cgc", alias = "comtegra-gpu-cloud")]
-    Comtegra,
-    Deepseek,
-    #[value(alias = "fpt-ai", alias = "fptcloud", alias = "fpt-cloud")]
-    Fpt,
-    Firmware,
-    #[value(alias = "hugging-face", alias = "hf")]
-    HuggingFace,
-    #[value(alias = "moonshot")]
-    MoonshotAi,
-    Nebius,
-    Scaleway,
-    Stackit,
-    Groq,
-    #[value(alias = "mistralai")]
-    Mistral,
-    #[value(alias = "pplx")]
-    Perplexity,
-    #[value(alias = "together", alias = "together-ai")]
-    TogetherAi,
-    #[value(alias = "deep-infra")]
-    Deepinfra,
-    #[value(alias = "fireworks-ai", alias = "fireworks.ai")]
-    Fireworks,
-    #[value(alias = "novita-ai", alias = "novita.ai")]
-    Novita,
-    #[value(alias = "minimax-ai", alias = "minimaxi")]
-    Minimax,
-    #[value(alias = "x.ai", alias = "x-ai", alias = "grok")]
-    Xai,
-    /// Grok Build subscription via the authenticated Grok CLI ACP transport.
-    #[value(name = "grok-build")]
-    GrokBuild,
-    #[value(alias = "nvidia", alias = "nim")]
-    NvidiaNim,
-    #[value(alias = "xiaomi", alias = "mimo", alias = "xiaomi-mimo-api")]
-    XiaomiMimo,
-    #[value(
-        alias = "meta",
-        alias = "muse",
-        alias = "muse-spark",
-        alias = "meta-model-api",
-        alias = "meta-ai"
-    )]
-    MetaMuse,
-    /// Native Muse subscription (experimental opt-in device flow). Distinct
-    /// from `MetaMuse`, which is the pay-as-you-go Model API key path; no local
-    /// Muse installation is required.
-    #[value(name = "muse-subscription", alias = "muse-sub")]
-    MuseSubscription,
-    #[value(alias = "celeris-ai", alias = "celeris1", alias = "celeris-1")]
-    Celeris,
-    #[value(alias = "venice-ai", alias = "veniceai", alias = "venice.ai")]
-    Venice,
-    YoloAuto,
-    #[value(alias = "lm-studio")]
-    Lmstudio,
-    Ollama,
-    Chutes,
-    #[value(alias = "cerebrascode", alias = "cerberascode")]
-    Cerebras,
-    #[value(alias = "belvedir.ai", alias = "belvedir-ai")]
-    Belvedir,
-    #[value(alias = "orca-router")]
-    Orcarouter,
-    #[value(
-        alias = "bailian",
-        alias = "aliyun-bailian",
-        alias = "coding-plan",
-        alias = "alibaba-coding"
-    )]
-    AlibabaCodingPlan,
-    #[value(alias = "compat", alias = "custom")]
-    OpenaiCompatible,
-    Cursor,
-    Copilot,
-    Gemini,
-    #[value(
-        alias = "gemini-key",
-        alias = "gemini-apikey",
-        alias = "google-ai-studio",
-        alias = "ai-studio"
-    )]
-    GeminiApi,
-    Antigravity,
-    Google,
-    Auto,
-}
-
-impl ProviderChoice {
-    #[allow(deprecated)]
-    pub fn as_arg_value(&self) -> &'static str {
-        match self {
-            Self::Jcode => "jcode",
-            Self::Claude => "claude",
-            Self::AnthropicApi => "anthropic-api",
-            Self::Openai => "openai",
-            Self::OpenaiApi => "openai-api",
-            Self::Openrouter => "openrouter",
-            Self::Bedrock => "bedrock",
-            Self::Azure => "azure",
-            Self::Opencode => "opencode",
-            Self::OpencodeGo => "opencode-go",
-            Self::Zai => "zai",
-            Self::Kimi => "kimi",
-            Self::Ai302 => "302ai",
-            Self::Baseten => "baseten",
-            Self::Conifer => "conifer",
-            Self::Cortecs => "cortecs",
-            Self::Comtegra => "comtegra",
-            Self::Deepseek => "deepseek",
-            Self::Fpt => "fpt",
-            Self::Firmware => "firmware",
-            Self::HuggingFace => "huggingface",
-            Self::MoonshotAi => "moonshotai",
-            Self::Nebius => "nebius",
-            Self::Scaleway => "scaleway",
-            Self::Stackit => "stackit",
-            Self::Groq => "groq",
-            Self::Mistral => "mistral",
-            Self::Perplexity => "perplexity",
-            Self::TogetherAi => "togetherai",
-            Self::Deepinfra => "deepinfra",
-            Self::Fireworks => "fireworks",
-            Self::Novita => "novita",
-            Self::Minimax => "minimax",
-            Self::Xai => "xai",
-            Self::GrokBuild => "grok-build",
-            Self::NvidiaNim => "nvidia-nim",
-            Self::XiaomiMimo => "xiaomi-mimo",
-            Self::MetaMuse => "meta-muse",
-            Self::MuseSubscription => "muse-subscription",
-            Self::Celeris => "celeris",
-            Self::Venice => "venice",
-            Self::YoloAuto => "yolo-auto",
-            Self::Lmstudio => "lmstudio",
-            Self::Ollama => "ollama",
-            Self::Chutes => "chutes",
-            Self::Cerebras => "cerebras",
-            Self::Belvedir => "belvedir",
-            Self::Orcarouter => "orcarouter",
-            Self::AlibabaCodingPlan => "alibaba-coding-plan",
-            Self::OpenaiCompatible => "openai-compatible",
-            Self::Cursor => "cursor",
-            Self::Copilot => "copilot",
-            Self::Gemini => "gemini",
-            Self::GeminiApi => "gemini-api",
-            Self::Antigravity => "antigravity",
-            Self::Google => "google",
-            Self::Auto => "auto",
-        }
-    }
-}
-
-#[allow(deprecated)]
-const PROVIDER_CHOICE_LOGIN_PROVIDERS: &[(ProviderChoice, LoginProviderDescriptor)] = &[
-    (
-        ProviderChoice::Jcode,
-        crate::provider_catalog::JCODE_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Claude,
-        crate::provider_catalog::CLAUDE_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::AnthropicApi,
-        crate::provider_catalog::ANTHROPIC_API_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Openai,
-        crate::provider_catalog::OPENAI_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::OpenaiApi,
-        crate::provider_catalog::OPENAI_API_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Openrouter,
-        crate::provider_catalog::OPENROUTER_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Bedrock,
-        crate::provider_catalog::BEDROCK_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Azure,
-        crate::provider_catalog::AZURE_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Opencode,
-        crate::provider_catalog::OPENCODE_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::OpencodeGo,
-        crate::provider_catalog::OPENCODE_GO_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Zai,
-        crate::provider_catalog::ZAI_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Kimi,
-        crate::provider_catalog::KIMI_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Ai302,
-        crate::provider_catalog::AI302_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Baseten,
-        crate::provider_catalog::BASETEN_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Conifer,
-        crate::provider_catalog::CONIFER_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Cortecs,
-        crate::provider_catalog::CORTECS_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Comtegra,
-        crate::provider_catalog::COMTEGRA_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Deepseek,
-        crate::provider_catalog::DEEPSEEK_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Fpt,
-        crate::provider_catalog::FPT_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Firmware,
-        crate::provider_catalog::FIRMWARE_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::HuggingFace,
-        crate::provider_catalog::HUGGING_FACE_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::MoonshotAi,
-        crate::provider_catalog::MOONSHOT_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Nebius,
-        crate::provider_catalog::NEBIUS_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Scaleway,
-        crate::provider_catalog::SCALEWAY_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Stackit,
-        crate::provider_catalog::STACKIT_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Groq,
-        crate::provider_catalog::GROQ_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Mistral,
-        crate::provider_catalog::MISTRAL_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Perplexity,
-        crate::provider_catalog::PERPLEXITY_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::TogetherAi,
-        crate::provider_catalog::TOGETHER_AI_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Deepinfra,
-        crate::provider_catalog::DEEPINFRA_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Fireworks,
-        crate::provider_catalog::FIREWORKS_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Novita,
-        crate::provider_catalog::NOVITA_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Minimax,
-        crate::provider_catalog::MINIMAX_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Xai,
-        crate::provider_catalog::XAI_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::GrokBuild,
-        crate::provider_catalog::GROK_BUILD_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::NvidiaNim,
-        crate::provider_catalog::NVIDIA_NIM_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::XiaomiMimo,
-        crate::provider_catalog::XIAOMI_MIMO_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::MetaMuse,
-        crate::provider_catalog::META_MUSE_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::MuseSubscription,
-        crate::provider_catalog::MUSE_SUBSCRIPTION_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Celeris,
-        crate::provider_catalog::CELERIS_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Venice,
-        crate::provider_catalog::VENICE_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::YoloAuto,
-        crate::provider_catalog::YOLO_AUTO_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Lmstudio,
-        crate::provider_catalog::LMSTUDIO_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Ollama,
-        crate::provider_catalog::OLLAMA_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Chutes,
-        crate::provider_catalog::CHUTES_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Cerebras,
-        crate::provider_catalog::CEREBRAS_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Belvedir,
-        crate::provider_catalog::BELVEDIR_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Orcarouter,
-        crate::provider_catalog::ORCAROUTER_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::AlibabaCodingPlan,
-        crate::provider_catalog::ALIBABA_CODING_PLAN_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::OpenaiCompatible,
-        crate::provider_catalog::OPENAI_COMPAT_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Cursor,
-        crate::provider_catalog::CURSOR_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Copilot,
-        crate::provider_catalog::COPILOT_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Gemini,
-        crate::provider_catalog::GEMINI_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::GeminiApi,
-        crate::provider_catalog::GEMINI_API_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Antigravity,
-        crate::provider_catalog::ANTIGRAVITY_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::Google,
-        crate::provider_catalog::GOOGLE_LOGIN_PROVIDER,
-    ),
-];
-
-pub fn login_provider_choice_mappings() -> &'static [(ProviderChoice, LoginProviderDescriptor)] {
-    PROVIDER_CHOICE_LOGIN_PROVIDERS
-}
+mod choice;
+#[cfg(test)]
+use choice::login_provider_choice_mappings;
+pub use choice::{
+    ProviderChoice, choice_for_login_provider, login_provider_for_choice, profile_for_choice,
+};
 
 /// `JCODE_OPENROUTER_MODEL` as set by the user when the process started.
 ///
@@ -486,29 +65,6 @@ fn env_model_for_choice_from<'a>(
     } else {
         None
     }
-}
-
-pub fn profile_for_choice(choice: &ProviderChoice) -> Option<OpenAiCompatibleProfile> {
-    match login_provider_for_choice(choice)?.target {
-        LoginProviderTarget::OpenAiCompatible(profile) => Some(profile),
-        _ => None,
-    }
-}
-
-#[allow(deprecated)]
-pub fn login_provider_for_choice(choice: &ProviderChoice) -> Option<LoginProviderDescriptor> {
-    PROVIDER_CHOICE_LOGIN_PROVIDERS
-        .iter()
-        .find(|(candidate, _)| candidate == choice)
-        .map(|(_, provider)| *provider)
-}
-
-#[allow(deprecated)]
-pub fn choice_for_login_provider(provider: LoginProviderDescriptor) -> Option<ProviderChoice> {
-    PROVIDER_CHOICE_LOGIN_PROVIDERS
-        .iter()
-        .find(|(_, candidate)| candidate.id == provider.id)
-        .map(|(choice, _)| *choice)
 }
 
 pub fn prompt_login_provider_selection(
@@ -706,7 +262,7 @@ fn maybe_enable_compat_provider_for_auto() -> Result<bool> {
             crate::provider_catalog::resolve_openai_compatible_profile_selection(default_provider)
         {
             apply_openai_compatible_profile_env(Some(profile));
-            return Ok(provider::openrouter::has_credentials());
+            return Ok(crate::auth::openrouter::has_credentials());
         }
 
         if cfg.providers.contains_key(default_provider) {
@@ -714,7 +270,7 @@ fn maybe_enable_compat_provider_for_auto() -> Result<bool> {
                 default_provider,
                 cfg,
             )?;
-            return Ok(provider::openrouter::has_credentials());
+            return Ok(crate::auth::openrouter::has_credentials());
         }
     }
 
@@ -724,10 +280,10 @@ fn maybe_enable_compat_provider_for_auto() -> Result<bool> {
     if let Some(profile) = crate::provider_catalog::openai_compatible_profiles()
         .iter()
         .copied()
-        .find(|profile| crate::provider_catalog::openai_compatible_profile_is_configured(*profile))
+        .find(|profile| crate::auth::openai_compatible_profile_is_configured(*profile))
     {
         apply_openai_compatible_profile_env(Some(profile));
-        return Ok(provider::openrouter::has_credentials());
+        return Ok(crate::auth::openrouter::has_credentials());
     }
 
     Ok(false)
@@ -748,7 +304,7 @@ async fn detect_auto_provider_flags() -> AutoProviderAvailability {
         has_claude: auth_status.anthropic.has_oauth || auth_status.anthropic.has_api_key,
         has_openai: auth_status.openai_has_oauth || auth_status.openai_has_api_key,
         has_copilot: auth_status.copilot_has_api_token,
-        has_antigravity: auth::antigravity::load_tokens().is_ok(),
+        has_antigravity: auth::antigravity::transport_available(),
         has_gemini: auth_status.gemini == auth::AuthState::Available,
         has_cursor: auth_status.cursor == auth::AuthState::Available,
         has_openrouter: auth_status.openrouter == auth::AuthState::Available,
@@ -858,7 +414,7 @@ fn direct_env_file_contains_key(env_key: &str, env_file: &str) -> bool {
 }
 
 fn maybe_enable_external_api_key_auth_for_auto(has_other_provider: bool) -> Result<bool> {
-    if provider::openrouter::has_credentials() {
+    if crate::auth::openrouter::has_credentials() {
         return Ok(true);
     }
     if has_other_provider {
@@ -884,7 +440,7 @@ fn maybe_enable_external_api_key_auth_for_auto(has_other_provider: bool) -> Resu
         }
         if prompt_to_trust_external_auth(&provider_name, source.display_name(), &path)? {
             auth::external::trust_external_auth_source(source)?;
-            return Ok(provider::openrouter::has_credentials());
+            return Ok(crate::auth::openrouter::has_credentials());
         }
         return Ok(false);
     }
@@ -1178,20 +734,22 @@ fn maybe_enable_gemini_auth_for_auto(has_other_provider: bool) -> Result<bool> {
 }
 
 fn ensure_antigravity_auth_allowed_for_explicit_choice() -> Result<()> {
-    if auth::antigravity::load_tokens().is_ok() {
+    if auth::antigravity::uses_official_cli() {
+        anyhow::ensure!(
+            auth::antigravity::official_cli_available(),
+            "Official Antigravity CLI not found. Check JCODE_ANTIGRAVITY_CLI."
+        );
         return Ok(());
     }
-
-    if maybe_prompt_for_generic_oauth_source(
-        "Antigravity",
-        auth::external::preferred_unconsented_antigravity_oauth_source(),
-        "jcode login --provider antigravity",
-        false,
-        || auth::antigravity::load_tokens().is_ok(),
-    )? {
-        return Ok(());
+    if !auth::antigravity::has_cached_auth() {
+        maybe_prompt_for_generic_oauth_source(
+            "Antigravity",
+            auth::external::preferred_unconsented_antigravity_oauth_source(),
+            "jcode login --provider antigravity",
+            false,
+            auth::antigravity::has_cached_auth,
+        )?;
     }
-
     Ok(())
 }
 
@@ -1247,8 +805,32 @@ fn maybe_enable_copilot_auth_for_auto(has_other_provider: bool) -> Result<bool> 
     Ok(false)
 }
 
+fn ensure_grok_build_auth_allowed_for_explicit_choice() -> Result<()> {
+    if auth::grok_build::has_cached_login() {
+        return Ok(());
+    }
+    let Some(path) = auth::grok_build::auth_json_path().filter(|path| path.exists()) else {
+        return Ok(());
+    };
+    if !can_prompt_for_external_auth() {
+        anyhow::bail!(external_auth_blocked_message(
+            "Grok Build",
+            "Grok CLI",
+            &path,
+            "jcode login --provider grok-build"
+        ));
+    }
+    if prompt_to_trust_external_auth("Grok Build", "Grok CLI", &path)? {
+        auth::grok_build::trust_cli_auth_for_future_use()?;
+        return Ok(());
+    }
+    anyhow::bail!(
+        "Skipped trusting Grok CLI credentials. Run `jcode login --provider grok-build` to authenticate jcode directly."
+    )
+}
+
 fn ensure_cursor_auth_allowed_for_explicit_choice() -> Result<()> {
-    if auth::cursor::has_cursor_native_auth() || auth::cursor::has_cursor_api_key() {
+    if auth::cursor::has_cursor_native_auth() {
         return Ok(());
     }
     let Some(source) = auth::cursor::has_unconsented_external_auth() else {
@@ -1273,7 +855,7 @@ fn ensure_cursor_auth_allowed_for_explicit_choice() -> Result<()> {
 }
 
 fn maybe_enable_cursor_auth_for_auto(has_other_provider: bool) -> Result<bool> {
-    if auth::cursor::has_cursor_native_auth() || auth::cursor::has_cursor_api_key() {
+    if auth::cursor::has_cursor_native_auth() {
         return Ok(true);
     }
     let Some(source) = auth::cursor::has_unconsented_external_auth() else {
@@ -1450,7 +1032,7 @@ pub async fn login_and_bootstrap_provider(
             disable_subscription_runtime_mode();
             clear_initial_model_provider();
             crate::env::set_var("JCODE_ACTIVE_PROVIDER", "antigravity");
-            Arc::new(jcode_provider_antigravity_runtime::AntigravityProvider::new())
+            jcode_provider_antigravity_runtime::configured_provider()
         }
         LoginProviderTarget::Google => {
             anyhow::bail!("Google login cannot be used as a model provider bootstrap");
@@ -1484,6 +1066,14 @@ pub async fn init_provider_for_serve(
     choice: &ProviderChoice,
     model: Option<&str>,
 ) -> Result<Arc<dyn provider::Provider>> {
+    if std::env::var(crate::serverless_client::SERVERLESS_GRANT_ENV)
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
+    {
+        return Ok(Arc::new(
+            crate::serverless_client::ServerlessGatewayProvider::from_env()?,
+        ));
+    }
     init_provider_with_options(choice, model, true, false, true).await
 }
 
@@ -1627,6 +1217,7 @@ async fn init_provider_with_model_policy(
             Arc::new(jcode_provider_gemini_runtime::GeminiProvider::new())
         }
         ProviderChoice::GrokBuild => {
+            ensure_grok_build_auth_allowed_for_explicit_choice()?;
             disable_subscription_runtime_mode();
             init_notice("Using Grok Build subscription (Grok CLI login, direct HTTPS)");
             clear_initial_model_provider();
@@ -1709,7 +1300,7 @@ async fn init_provider_with_model_policy(
             init_notice("Using Antigravity provider (experimental)");
             clear_initial_model_provider();
             crate::env::set_var("JCODE_ACTIVE_PROVIDER", "antigravity");
-            Arc::new(jcode_provider_antigravity_runtime::AntigravityProvider::new())
+            jcode_provider_antigravity_runtime::configured_provider()
         }
         ProviderChoice::Google => {
             disable_subscription_runtime_mode();
@@ -1927,6 +1518,18 @@ async fn init_provider_with_model_policy(
         } else {
             init_notice(&format!("Using model: {}", model_name));
         }
+    }
+
+    if model.is_none()
+        && crate::config::config().provider.default_model.is_none()
+        && std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none()
+        && !(matches!(choice, ProviderChoice::OpenaiCompatible)
+            && std::env::var_os("JCODE_OPENAI_COMPAT_DEFAULT_MODEL").is_some())
+    {
+        provider::model_subset::select_implicit_default(
+            provider.as_ref(),
+            profile_for_choice(choice).map(|profile| profile.id),
+        );
     }
 
     Ok(provider)

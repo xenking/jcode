@@ -388,13 +388,16 @@ pub(super) fn build_refactor_resume_prompt(
 
 fn current_mode_for(app: &App, predicate: impl Fn(ImproveMode) -> bool) -> Option<ImproveMode> {
     app.improve_mode
-        .or_else(|| app.session.improve_mode.map(restore_improve_mode))
+        .or_else(|| app.session.improve_mode().map(restore_improve_mode))
         .filter(|mode| predicate(*mode))
 }
 
 fn persist_improve_mode_local(app: &mut App, mode: Option<ImproveMode>) {
     app.improve_mode = mode;
-    app.session.improve_mode = mode.map(session_improve_mode_for);
+    app.session.apply_autonomy(crate::session::Autonomy {
+        improve_mode: mode.map(session_improve_mode_for),
+        ..app.session.autonomy()
+    });
     let _ = app.session.save();
 }
 
@@ -426,12 +429,10 @@ pub(super) fn start_synthetic_user_turn(app: &mut App, content: String) {
     app.kv_cache.current_api_usage_recorded = false;
     app.upstream_provider = None;
     app.status_detail = None;
-    app.streaming.streaming_tps_start = None;
-    app.streaming.streaming_tps_elapsed = std::time::Duration::ZERO;
-    app.streaming.streaming_tps_collect_output = false;
+    app.streaming.streaming_output_tps_milli = None;
+    app.streaming.attempt_timing = None;
+    app.streaming.count_stream_output = false;
     app.streaming.streaming_total_output_tokens = 0;
-    app.streaming.streaming_tps_observed_output_tokens = 0;
-    app.streaming.streaming_tps_observed_elapsed = std::time::Duration::ZERO;
     app.processing_started = Some(Instant::now());
     app.visible_turn_started = Some(Instant::now());
     app.pending_turn = true;

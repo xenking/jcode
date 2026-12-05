@@ -446,8 +446,17 @@ fn test_comm_stop_roundtrip_with_force() -> Result<()> {
 }
 
 #[test]
-fn test_comm_spawn_roundtrip_with_optional_nonce() -> Result<()> {
+fn test_comm_spawn_grant_roundtrip_with_optional_nonce() -> Result<()> {
+    let wire_grant = serde_json::json!({
+        "modes": ["swarm"],
+        "profile": "scout",
+        "tools": [],
+        "exclude_tools": ["bash"],
+        "spawn": {"depth": 1, "max_agents": 3, "profiles": ["task"], "models": ["provider:model"]},
+        "limits": {"requests": 20, "runtime_secs": 30, "cost_usd_milli": 40, "context_tokens": 50}
+    });
     let req = Request::CommSpawn {
+        grant: Some(serde_json::from_value(wire_grant.clone())?),
         id: 59,
         session_id: "sess_coord".to_string(),
         lane_id: Some("lane:1:parser".to_string()),
@@ -457,14 +466,21 @@ fn test_comm_spawn_roundtrip_with_optional_nonce() -> Result<()> {
         spawn_mode: Some("headless".to_string()),
         model: Some("openai-api:gpt-5.5".to_string()),
         effort: Some("low".to_string()),
+        speed: Some(jcode_message_types::SpeedMode::Fast),
         label: Some("review auth flow".to_string()),
+        profile: Some("scout".to_string()),
     };
     let json = serde_json::to_string(&req)?;
     assert!(json.contains("\"type\":\"comm_spawn\""));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&json)?["grant"],
+        wire_grant
+    );
     assert!(json.contains("\"lane_id\":\"lane:1:parser\""));
     assert!(json.contains("\"request_nonce\":\"planner-fresh-123\""));
     assert!(json.contains("\"spawn_mode\":\"headless\""));
     assert!(json.contains("\"effort\":\"low\""));
+    assert!(json.contains("\"speed\":\"fast\""));
     assert!(json.contains("\"label\":\"review auth flow\""));
     assert!(json.contains("\"model\":\"openai-api:gpt-5.5\""));
     let decoded = parse_request_json(&json)?;
@@ -478,7 +494,10 @@ fn test_comm_spawn_roundtrip_with_optional_nonce() -> Result<()> {
         spawn_mode,
         model,
         effort,
+        speed,
         label,
+        profile,
+        grant,
         ..
     } = decoded
     else {
@@ -492,7 +511,10 @@ fn test_comm_spawn_roundtrip_with_optional_nonce() -> Result<()> {
     assert_eq!(spawn_mode.as_deref(), Some("headless"));
     assert_eq!(model.as_deref(), Some("openai-api:gpt-5.5"));
     assert_eq!(effort.as_deref(), Some("low"));
+    assert_eq!(speed, Some(jcode_message_types::SpeedMode::Fast));
     assert_eq!(label.as_deref(), Some("review auth flow"));
+    assert_eq!(profile.as_deref(), Some("scout"));
+    assert_eq!(serde_json::to_value(grant)?, wire_grant);
     Ok(())
 }
 
@@ -639,40 +661,120 @@ fn test_reload_force_roundtrip() -> Result<()> {
 }
 
 #[test]
+fn ask_closed_wire_shape_is_stable() -> Result<()> {
+    let event = ServerEvent::AskClosed {
+        request_id: "ask-c1".to_string(),
+        closure: crate::AskClosure::Answered {
+            by: "Jcode Desktop on a remote machine".to_string(),
+        },
+    };
+    // The harness bridge parses exactly this shape.
+    assert_eq!(
+        serde_json::to_value(&event)?,
+        serde_json::json!({
+            "type": "ask_closed", "request_id": "ask-c1",
+            "closure": {"outcome": "answered", "by": "Jcode Desktop on a remote machine"}
+        })
+    );
+    let withdrawn: ServerEvent = serde_json::from_str(
+        r#"{"type":"ask_closed","request_id":"ask-c2","closure":{"outcome":"withdrawn","reason":"The turn stopped."}}"#,
+    )?;
+    assert!(matches!(
+        withdrawn,
+        ServerEvent::AskClosed {
+            closure: crate::AskClosure::Withdrawn { .. },
+            ..
+        }
+    ));
+    Ok(())
+}
+
+#[test]
 fn test_ask_user_request_and_response_roundtrip() -> Result<()> {
     let questions = vec![AskQuestion {
         question: "Which DB?".to_string(),
         header: Some("DB".to_string()),
         options: vec![
-            AskOption { label: "Postgres (Recommended)".to_string(), description: Some("default".to_string()) },
-            AskOption { label: "SQLite".to_string(), description: None },
+            AskOption {
+                label: "Postgres (Recommended)".to_string(),
+                description: Some("default".to_string()),
+            },
+            AskOption {
+                label: "SQLite".to_string(),
+                description: None,
+            },
         ],
         multi_select: true,
         allow_other: true,
+        approval: None,
     }];
+    let body = jcode_applet_types::compile_express(r#"root = Markdown("Details")"#).unwrap();
     let event = ServerEvent::AskUserRequest {
         request_id: "ask-1".to_string(),
         questions: questions.clone(),
         tool_call_id: "call_1".to_string(),
+        requester_label: Some("root > lead > leaf".into()),
+        kind: AskKind::PremiumSpawn,
+        revision: Some(4),
+        body: Some(Box::new(body.clone())),
+        opened_by: None,
     };
     let json = encode_event(&event);
     assert!(json.contains("\"type\":\"ask_user_request\""));
+    // A daemon from before ask kinds sends none, which means a plain question.
+    let old: ServerEvent = serde_json::from_str(
+        r#"{"type":"ask_user_request","request_id":"ask-0","questions":[],"tool_call_id":"c"}"#,
+    )?;
+    assert!(matches!(
+        old,
+        ServerEvent::AskUserRequest {
+            kind: AskKind::Question,
+            requester_label: None,
+            ..
+        }
+    ));
     let decoded: ServerEvent = serde_json::from_str(json.trim())?;
-    let ServerEvent::AskUserRequest { request_id, questions: q, .. } = decoded else {
+    let ServerEvent::AskUserRequest {
+        request_id,
+        questions: q,
+        kind,
+        requester_label,
+        revision,
+        body: rendered,
+        ..
+    } = decoded
+    else {
         return Err(anyhow!("expected AskUserRequest"));
     };
     assert_eq!(request_id, "ask-1");
+    assert_eq!(requester_label.as_deref(), Some("root > lead > leaf"));
+    assert_eq!(kind, AskKind::PremiumSpawn);
     assert_eq!(q, questions);
+    assert_eq!(revision, Some(4));
+    assert_eq!(rendered.as_deref(), Some(&body));
 
     let response = AskResponse {
+        fields: None,
+        revision: Some(4),
         answers: Some(vec![AskAnswer {
             selected: vec!["SQLite".to_string()],
             other: Some("libsql".to_string()),
+            comments: Default::default(),
+            other_images: vec![("image/png".into(), "YWJj".into())],
+            comment_images: [("SQLite".into(), vec![("image/jpeg".into(), "ZGVm".into())])]
+                .into_iter()
+                .collect(),
         }]),
     };
-    let req = Request::AskUserResponse { id: 7, request_id: "ask-1".to_string(), response: response.clone() };
+    let req = Request::AskUserResponse {
+        id: 7,
+        request_id: "ask-1".to_string(),
+        response: response.clone(),
+    };
     let json = serde_json::to_string(&req)?;
     assert!(json.contains("\"type\":\"ask_user_response\""));
+    assert!(json.contains("\"other_images\":[[\"image/png\",\"YWJj\"]]"));
+    assert!(json.contains("\"comment_images\":{\"SQLite\":[[\"image/jpeg\",\"ZGVm\"]]}"));
     let decoded = parse_request_json(&json)?;
     assert_eq!(decoded.id(), 7);
     let Request::AskUserResponse { response: r, .. } = decoded else {
@@ -680,14 +782,33 @@ fn test_ask_user_request_and_response_roundtrip() -> Result<()> {
     };
     assert_eq!(r, response);
     assert_eq!(
-        format_ask_answers(&questions, &r),
-        "User answers:\n1. Which DB? -> SQLite; Other: libsql\n"
+        AskRecord::new(questions.clone(), r.clone()).model_text(),
+        "User answers:\n{\n  \"question_1\": [\n    \"SQLite\",\n    \"libsql\"\n  ]\n}\n\nQuestions and notes:\n1. Which DB? -> SQLite; Other: libsql\n"
     );
-    let declined: Request = parse_request_json(r#"{"type":"ask_user_response","id":8,"request_id":"ask-1","response":{}}"#)?;
+    let legacy: Request = parse_request_json(
+        r#"{"type":"ask_user_response","id":9,"request_id":"ask-1","response":{"answers":[{"selected":["SQLite"]}]}}"#,
+    )?;
+    let Request::AskUserResponse {
+        response: legacy_response,
+        ..
+    } = &legacy
+    else {
+        return Err(anyhow!("expected legacy AskUserResponse"));
+    };
+    let answer = &legacy_response.answers.as_ref().unwrap()[0];
+    assert!(answer.other_images.is_empty() && answer.comment_images.is_empty());
+    let encoded_legacy = serde_json::to_string(&legacy)?;
+    assert!(!encoded_legacy.contains("other_images") && !encoded_legacy.contains("comment_images"));
+    let declined: Request = parse_request_json(
+        r#"{"type":"ask_user_response","id":8,"request_id":"ask-1","response":{}}"#,
+    )?;
     let Request::AskUserResponse { response, .. } = declined else {
         return Err(anyhow!("expected AskUserResponse"));
     };
-    assert_eq!(format_ask_answers(&questions, &response), ASK_DECLINED_MESSAGE);
+    assert_eq!(
+        AskRecord::new(questions.clone(), response).model_text(),
+        ASK_DECLINED_MESSAGE
+    );
     assert!(validate_ask_questions(&questions).is_ok());
     assert!(validate_ask_questions(&[]).is_err());
     Ok(())

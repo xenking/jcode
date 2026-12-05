@@ -14,10 +14,11 @@ pub async fn run_model_command(
         eprintln!("Warning: failed to refresh dynamic model list: {}", err);
     }
 
-    let routes = provider.model_routes();
+    let catalog = crate::provider::model_subset::offered_catalog(provider.as_ref());
+    let routes = catalog.model_routes;
     let filtered_routes = filter_cli_model_routes_for_choice(choice, &routes);
     let models = if filtered_routes.len() == routes.len() {
-        collect_cli_model_names(&routes, provider.available_models_display())
+        collect_cli_model_names(&routes, catalog.available_models)
     } else {
         collect_cli_model_names(&filtered_routes, Vec::new())
     };

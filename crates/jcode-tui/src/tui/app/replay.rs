@@ -92,7 +92,7 @@ pub(super) async fn run_replay(
         session_id: if app.is_remote {
             app.remote_session_id.clone()
         } else {
-            Some(app.session.id.clone())
+            Some(app.session.id().to_owned())
         },
     })
 }
@@ -419,6 +419,8 @@ pub(super) fn apply_replay_event(
                 duration_secs: None,
                 title: None,
                 tool_data: None,
+                codemode: None,
+                ask: None,
             });
         }
         ReplayEvent::StartProcessing => {
@@ -427,12 +429,10 @@ pub(super) fn apply_replay_event(
             app.is_processing = true;
             app.processing_started = Some(Instant::now());
             app.status = ProcessingStatus::Thinking(Instant::now());
-            app.streaming.streaming_tps_start = None;
-            app.streaming.streaming_tps_elapsed = Duration::ZERO;
-            app.streaming.streaming_tps_collect_output = false;
+            app.streaming.streaming_output_tps_milli = None;
+            app.streaming.attempt_timing = None;
+            app.streaming.count_stream_output = false;
             app.streaming.streaming_total_output_tokens = 0;
-            app.streaming.streaming_tps_observed_output_tokens = 0;
-            app.streaming.streaming_tps_observed_elapsed = Duration::ZERO;
             app.replay_processing_started_ms = replay_processing_started_ms;
         }
         ReplayEvent::MemoryInjection {
@@ -461,6 +461,8 @@ pub(super) fn apply_replay_event(
                 duration_secs: None,
                 title: title.clone(),
                 tool_data: None,
+                codemode: None,
+                ask: None,
             });
         }
         ReplayEvent::SwarmStatus { members } => {
@@ -587,7 +589,7 @@ mod tests {
                     },
                     Some(false),
                 );
-                pane.app.diagram_mode = crate::config::DiagramDisplayMode::None;
+                pane.app.diagram.hide();
                 pane.app.push_display_message(DisplayMessage {
                     role: "assistant".to_string(),
                     content: jcode_tui_mermaid::image_widget_placeholder_markdown(hash),
@@ -595,6 +597,8 @@ mod tests {
                     duration_secs: None,
                     title: None,
                     tool_data: None,
+                    codemode: None,
+                    ask: None,
                 });
                 pane
             })

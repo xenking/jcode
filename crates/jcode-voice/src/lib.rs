@@ -18,20 +18,35 @@ use std::{fmt, time::Duration};
 
 mod backend;
 #[cfg(feature = "desktop-config")]
+pub mod continuous;
+#[cfg(feature = "desktop-config")]
 pub mod dictation;
+#[cfg(feature = "desktop-config")]
+mod upload;
+#[cfg(feature = "desktop-config")]
+pub use upload::{UploadRoute, transcribe_upload, upload_route, upload_supported};
+mod elevenlabs;
 #[cfg(feature = "desktop-config")]
 pub mod global;
 mod nari;
+#[cfg(feature = "desktop-config")]
+mod recovery;
 mod soniox;
 pub use backend::StreamingBackend;
 #[cfg(feature = "desktop-config")]
-pub use backend::configured_backend;
+pub use backend::{
+    StreamingPlan, TriggerRoute, configured_backend, configured_label, plan_streaming,
+    trigger_route,
+};
+pub use elevenlabs::ElevenLabsSession;
 #[cfg(feature = "desktop-config")]
 pub use jcode_base::config::DictationBackend;
+pub mod speech;
 pub mod timing;
 pub use nari::{
-    NARI_PCM_CHUNK_SAMPLES, NARI_USD_PER_AUDIO_HOUR, NariEvent, NariSession, correct_transcript,
-    estimated_transcription_usd, nari_api_key, nari_pcm_channel, recognition_prompt,
+    NARI_MODEL, NARI_PCM_CHUNK_SAMPLES, NARI_USD_PER_AUDIO_HOUR, NariEvent, NariSession,
+    correct_transcript, estimated_transcription_usd, nari_api_key, nari_pcm_channel,
+    recognition_prompt,
 };
 pub use soniox::{
     SONIOX_MODEL, SONIOX_PCM_CHUNK_SAMPLES, SONIOX_URL, SonioxEvent, SonioxSession, soniox_api_key,
@@ -53,6 +68,9 @@ pub use streaming_capture::{NariRecording, PcmRecording};
 pub const NATIVE_CAPTURE: bool = cfg!(feature = "voice-capture");
 pub const MAX_AUDIO_BYTES: usize = 10 * 1024 * 1024;
 pub const MAX_RECORDING_DURATION: Duration = Duration::from_secs(5 * 60);
+/// Longest live (streaming) dictation. Provider sessions are renewed under the
+/// hood, so this is only a runaway guard, not a provider limit.
+pub const MAX_STREAMING_DURATION: Duration = Duration::from_secs(60 * 60);
 pub const TRANSCRIPTION_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 
@@ -63,6 +81,7 @@ pub enum VoiceError {
     NariCreditsExhausted,
     NariRejected,
     NotConfigured,
+    SignInRequired,
     InvalidAudio,
     InvalidLanguage,
     Unavailable,
@@ -76,12 +95,26 @@ pub enum VoiceError {
     Cancelled,
     SonioxNotConfigured,
     SonioxRejected,
+    ElevenLabsNotConfigured,
+    ElevenLabsRejected,
+    /// `[dictation] model` is not a usable model name for the backend.
+    InvalidModel,
+    /// The selected `[dictation] backend` (named here) has no live capture.
+    NotStreaming(&'static str),
+    /// The selected `[dictation] backend` (named here) records on its own, so it
+    /// cannot take audio recorded elsewhere.
+    UploadUnsupported(&'static str),
+    /// `cause` ended a dictation whose audio was kept on disk at `path`.
+    AudioKept {
+        cause: Box<VoiceError>,
+        path: std::path::PathBuf,
+    },
 }
 impl fmt::Display for VoiceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NariNotConfigured => {
-                f.write_str("Configure a valid Nari API key to use voice transcription")
+                f.write_str("Add a Nari API key in Settings > Voice")
             }
             Self::NariCreditsExhausted => {
                 f.write_str("Nari credits are exhausted. Add credits before retrying")
@@ -89,32 +122,54 @@ impl fmt::Display for VoiceError {
             Self::NariRejected => f.write_str(
                 "Nari rejected the voice session. Check your key, credits, and settings",
             ),
-            Self::NotConfigured => f.write_str("Sign in to Jcode to use voice transcription"),
+            Self::NotConfigured => f.write_str("No Jcode account server is configured. Set up a Jcode account or choose a provider in Settings > Voice"),
+            Self::SignInRequired => f.write_str("Sign in to your Jcode account to use account transcription"),
             Self::InvalidAudio => {
                 f.write_str("Audio must be a nonempty mono PCM16 WAV, at most 5 minutes and 10 MiB")
             }
             Self::InvalidLanguage => f.write_str("Invalid transcription language code"),
             Self::Unavailable => {
-                f.write_str("Voice transcription is unavailable for this subscription")
+                f.write_str("Transcription is not available on this Jcode account or server. Choose another provider in Settings > Voice")
             }
-            Self::Timeout => f.write_str("Voice transcription request timed out"),
-            Self::Network => f.write_str("Unable to reach the voice transcription service"),
-            Self::Http(status) => write!(f, "Voice transcription service returned HTTP {status}"),
+            Self::Timeout => f.write_str("Voice transcription timed out. Try again"),
+            Self::Network => f.write_str("Could not reach the voice service. Check your connection and try again"),
+            Self::Http(429) => f.write_str("The voice service is busy. Wait a moment and try again"),
+            Self::Http(status) => write!(f, "The voice service returned HTTP {status}. Try again"),
             Self::InvalidResponse => f.write_str("Invalid voice transcription response"),
             Self::ResponseTooLarge => {
                 f.write_str("Voice transcription response exceeds the size limit")
             }
             Self::MicrophoneUnavailable => {
-                f.write_str("No supported microphone is available. Check microphone permissions")
+                f.write_str("Could not open your microphone. Check microphone access in your system privacy settings and try again")
             }
-            Self::CaptureFailed => f.write_str("Microphone recording failed"),
+            Self::CaptureFailed => f.write_str("Could not record from your microphone. Check your input device and try again"),
             Self::Cancelled => f.write_str("Microphone recording was cancelled"),
             Self::SonioxNotConfigured => f.write_str(
-                "Configure a valid Soniox API key (SONIOX_API_KEY or <jcode config dir>/soniox.env)",
+                "Add a Soniox API key in Settings > Voice",
             ),
             Self::SonioxRejected => f.write_str(
                 "Soniox rejected the voice session. Check your key, balance, and settings",
             ),
+            Self::ElevenLabsNotConfigured => f.write_str(
+                "Add an ElevenLabs API key in Settings > Voice",
+            ),
+            Self::ElevenLabsRejected => f.write_str(
+                "ElevenLabs rejected the voice session. Check your Scribe access and balance",
+            ),
+            Self::InvalidModel => f.write_str(
+                "The configured speech model name is not valid for this backend. Check [dictation] model",
+            ),
+            Self::UploadUnsupported(backend) => write!(
+                f,
+                "The {backend} dictation backend cannot transcribe audio sent from another device. Pick Nari, Soniox, ElevenLabs or Jcode subscription in [dictation] backend",
+            ),
+            Self::NotStreaming(backend) => write!(
+                f,
+                "The {backend} dictation backend has no live microphone capture. Pick Nari, Soniox or ElevenLabs in Settings",
+            ),
+            Self::AudioKept { cause, path } => {
+                write!(f, "{cause}. Your recording is kept at {}", path.display())
+            }
         }
     }
 }
@@ -144,7 +199,8 @@ async fn response_bytes(mut response: reqwest::Response) -> Result<Vec<u8>, Voic
     let status = response.status();
     if !status.is_success() {
         return Err(match status.as_u16() {
-            401 | 403 | 404 => VoiceError::Unavailable,
+            401 => VoiceError::SignInRequired,
+            403 | 404 => VoiceError::Unavailable,
             status => VoiceError::Http(status),
         });
     }
@@ -180,7 +236,10 @@ pub async fn subscription_voice_available() -> bool {
         return false;
     };
     let Ok(client) = client() else { return false };
-    voice_available_with(&client, &subscription_api::configured_api_base(), &key)
+    let Some(base) = subscription_api::configured_api_base() else {
+        return false;
+    };
+    voice_available_with(&client, &base, &key)
         .await
         .unwrap_or(false)
 }
@@ -209,18 +268,71 @@ async fn voice_available_with(
 /// Dropping the future cancels the request. Neither audio nor transcripts are logged.
 #[cfg(feature = "desktop-config")]
 pub async fn transcribe_wav(wav: Vec<u8>, language: Option<&str>) -> Result<String, VoiceError> {
-    let key = subscription_catalog::configured_api_key()
-        .filter(|key| !key.trim().is_empty())
-        .ok_or(VoiceError::NotConfigured)?;
-    transcribe_with(
-        &client()?,
-        &subscription_api::configured_api_base(),
-        &key,
-        wav,
-        language,
-        TRANSCRIPTION_TIMEOUT,
-    )
-    .await
+    SubscriptionVoice::configured()?
+        .transcribe(wav, language)
+        .await
+}
+
+#[cfg(feature = "desktop-config")]
+struct SubscriptionVoice {
+    base: String,
+    key: String,
+}
+
+#[cfg(feature = "desktop-config")]
+impl SubscriptionVoice {
+    fn configured() -> Result<Self, VoiceError> {
+        let base = subscription_api::configured_api_base().ok_or(VoiceError::NotConfigured)?;
+        let key = subscription_catalog::configured_api_key()
+            .filter(|key| !key.trim().is_empty())
+            .ok_or(VoiceError::SignInRequired)?;
+        Ok(Self { base, key })
+    }
+
+    async fn transcribe(self, wav: Vec<u8>, language: Option<&str>) -> Result<String, VoiceError> {
+        transcribe_with(
+            &client()?,
+            &self.base,
+            &self.key,
+            wav,
+            language,
+            TRANSCRIPTION_TIMEOUT,
+        )
+        .await
+    }
+
+    async fn transcribe_pcm(
+        self,
+        mic: PcmRecording,
+        mut pcm: tokio::sync::mpsc::Receiver<Vec<i16>>,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<String, VoiceError> {
+        const RATE: u32 = 16_000;
+        const LIMIT: usize = RATE as usize * MAX_RECORDING_DURATION.as_secs() as usize;
+        tokio::select! {
+            biased;
+            _ = nari::cancelled(cancel) => Err(VoiceError::Cancelled),
+            result = async {
+                let mut samples = Vec::new();
+                while let Some(chunk) = pcm.recv().await {
+                    let remaining = LIMIT - samples.len();
+                    samples.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+                    if samples.len() == LIMIT {
+                        mic.stop();
+                    }
+                }
+                mic.finish()?;
+                if samples.is_empty() {
+                    return Ok(String::new());
+                }
+                let wav = encode_wav(&samples, RATE)?;
+                if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(VoiceError::Cancelled);
+                }
+                self.transcribe(wav, None).await
+            } => result,
+        }
+    }
 }
 
 #[cfg(feature = "desktop-config")]
@@ -267,8 +379,9 @@ async fn transcribe_with(
 }
 
 /// Validate the PCM16 mono WAV format emitted by capture, including duration.
+/// Returns the sample rate and the byte range of the PCM data.
 #[cfg(feature = "desktop-config")]
-fn validate_wav(bytes: &[u8]) -> Result<(), VoiceError> {
+fn validate_wav(bytes: &[u8]) -> Result<(u32, std::ops::Range<usize>), VoiceError> {
     let invalid = || VoiceError::InvalidAudio;
     if bytes.len() < 44
         || bytes.len() > MAX_AUDIO_BYTES
@@ -285,6 +398,7 @@ fn validate_wav(bytes: &[u8]) -> Result<(), VoiceError> {
     let mut pos = 12;
     let mut rate = None;
     let mut data_len = None;
+    let mut data_start = 0;
     while pos + 8 <= bytes.len() {
         let len = u32_at(pos + 4) as usize;
         let start = pos + 8;
@@ -312,21 +426,20 @@ fn validate_wav(bytes: &[u8]) -> Result<(), VoiceError> {
                     return Err(invalid());
                 }
                 data_len = Some(len);
+                data_start = start;
             }
             _ => {}
         }
         pos = end + len % 2;
     }
-    if pos != bytes.len()
-        || data_len.ok_or_else(invalid)? as u64
-            > rate.ok_or_else(invalid)? as u64 * 2 * MAX_RECORDING_DURATION.as_secs()
-    {
+    let (rate, data_len) = (rate.ok_or_else(invalid)?, data_len.ok_or_else(invalid)?);
+    if pos != bytes.len() || data_len as u64 > rate as u64 * 2 * MAX_RECORDING_DURATION.as_secs() {
         return Err(invalid());
     }
-    Ok(())
+    Ok((rate, data_start..data_start + data_len))
 }
 
-#[cfg(all(feature = "desktop-config", any(feature = "voice-capture", test)))]
+#[cfg(feature = "desktop-config")]
 fn encode_wav(samples: &[i16], sample_rate: u32) -> Result<Vec<u8>, VoiceError> {
     let len = samples
         .len()
@@ -692,7 +805,7 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
 
-    fn mock(
+    pub(super) fn mock(
         status: u16,
         headers: &str,
         body: Vec<u8>,
@@ -790,7 +903,7 @@ mod tests {
         assert!(!subscription_voice_available().await);
         assert_eq!(
             transcribe_wav(wav(), None).await,
-            Err(VoiceError::NotConfigured)
+            Err(VoiceError::SignInRequired)
         );
         jcode_base::env::set_var("JCODE_API_KEY", "public-api-test-key");
         let (base, worker) = mock(
@@ -887,7 +1000,7 @@ mod tests {
     #[tokio::test]
     async fn failures_never_expose_credentials_or_server_bodies() {
         for (status, body, expected) in [
-            (401, "jcode-secret-key", VoiceError::Unavailable),
+            (401, "jcode-secret-key", VoiceError::SignInRequired),
             (403, "groq-secret-key", VoiceError::Unavailable),
             (404, "legacy", VoiceError::Unavailable),
             (429, "groq-secret-key", VoiceError::Http(429)),
@@ -908,19 +1021,17 @@ mod tests {
 
     #[tokio::test]
     async fn requests_time_out_and_redirects_are_not_followed() {
-        let (base, worker) = mock(
-            200,
-            "",
-            br#"{"text":"late"}"#.to_vec(),
-            Duration::from_millis(100),
-        );
+        // A listening socket that never serves HTTP guarantees a timeout without
+        // a worker that could block in accept if the request expires first.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
         assert_eq!(
             upload(&base, None, Duration::from_millis(20))
                 .await
                 .unwrap_err(),
             VoiceError::Timeout
         );
-        worker.join().unwrap();
+        drop(listener);
         let (base, worker) = mock(
             307,
             "Location: http://127.0.0.1:1/secret\r\n",

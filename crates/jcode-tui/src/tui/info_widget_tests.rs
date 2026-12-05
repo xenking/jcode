@@ -3,12 +3,15 @@ use super::{
     Margins, MemoryActivity, MemoryEvent, MemoryEventKind, MemoryInfo, MemoryState, PipelineState,
     StepStatus, SwarmInfo, UsageInfo, UsageProvider, WidgetKind, calculate_placements,
     calculate_widget_height, effective_prompt_tokens, occasional_status_tip,
-    render_kv_cache_widget, render_memory_compact, render_memory_widget, render_model_widget,
-    render_usage_compact, render_usage_widget,
+    render_kv_cache_widget, render_memory_compact, render_memory_widget, render_usage_compact,
+    render_usage_widget,
 };
 use crate::protocol::SwarmMemberStatus;
 use ratatui::layout::Rect;
 use std::time::{Duration, Instant};
+
+#[path = "info_widget_runtime_tests.rs"]
+mod runtime_tests;
 
 fn lines_text_concat(lines: &[ratatui::text::Line<'_>]) -> String {
     lines
@@ -102,6 +105,8 @@ fn kv_cache_widget_shows_session_hit_ratio() {
                 missed_tokens: 69_000,
                 reason: "provider switch".to_string(),
             }],
+            expected_rewrites: Vec::new(),
+            last_was_rewrite: false,
         }),
         ..Default::default()
     };
@@ -151,6 +156,37 @@ fn kv_cache_without_reuse_baseline_shows_observed_hit_rate() {
     assert!(compact.contains("hit 4%"), "{compact}");
     assert!(compact.contains("last 4%"), "{compact}");
     assert!(!compact.contains("priming"), "{compact}");
+}
+
+#[test]
+fn kv_cache_widget_counts_expected_rewrites_on_their_own_and_calls_the_last_request_rewritten() {
+    let cache = CacheHitInfo {
+        prompt_tokens: Some(1_000_000),
+        read_tokens: 980_000,
+        creation_tokens: 130_000,
+        last_prompt_tokens: Some(130_000),
+        last_read_tokens: Some(0),
+        last_creation_tokens: Some(130_000),
+        expected_rewrites: vec![CacheMissAttribution {
+            turn_number: 7,
+            call_index: 1,
+            missed_tokens: 130_000,
+            reason: "compaction refresh".into(),
+        }],
+        last_was_rewrite: true,
+        ..Default::default()
+    };
+    let data = InfoWidgetData {
+        cache_hit_info: Some(cache),
+        ..Default::default()
+    };
+    let framed = render_kv_cache_widget(&data, Rect::new(0, 0, 50, 6));
+    let text = lines_text_concat(&framed.all_lines());
+    assert!(text.contains("1 expected rewrite · 130k written"), "{text}");
+    assert!(text.contains("no misses"), "{text}");
+    assert!(text.contains("last rewritten"), "{text}");
+    assert!(!text.contains("last 0%"), "{text}");
+    assert!(!text.contains(" miss "), "{text}");
 }
 
 #[test]
@@ -696,7 +732,8 @@ fn contextual_subgraph_prefers_memory_hub() {
         ..Default::default()
     };
 
-    let subgraph = super::select_contextual_subgraph(&info, 3, 6).expect("subgraph");
+    let subgraph =
+        super::subgraph_tests::select_contextual_subgraph(&info, 3, 6).expect("subgraph");
     assert_eq!(subgraph.nodes.len(), 3);
     assert!(
         subgraph
@@ -711,19 +748,22 @@ fn overview_requires_multiple_sections() {
     // Status-line facts (model identity) are never an overview section.
     let identity_only = InfoWidgetData {
         model: Some("gpt-test".to_string()),
+        session_name: Some("sauropod".to_string()),
+        connection_type: Some("websocket".to_string()),
         queue_mode: Some(true),
         ..Default::default()
     };
     assert!(!identity_only.has_data_for(WidgetKind::Overview));
+    assert!(!identity_only.has_data_for(WidgetKind::ModelInfo));
 
     let one_section = InfoWidgetData {
-        session_name: Some("sauropod".to_string()),
+        tokens_per_second: Some(42.0),
         ..Default::default()
     };
     assert!(!one_section.has_data_for(WidgetKind::Overview));
 
     let two_sections = InfoWidgetData {
-        session_name: Some("sauropod".to_string()),
+        tokens_per_second: Some(42.0),
         queue_mode: Some(true),
         ..Default::default()
     };
@@ -743,7 +783,7 @@ fn overview_widget_is_placed_when_space_allows() {
     }
 
     let data = InfoWidgetData {
-        session_name: Some("sauropod".to_string()),
+        tokens_per_second: Some(42.0),
         queue_mode: Some(true),
         ..Default::default()
     };
@@ -779,7 +819,7 @@ fn workspace_widget_has_high_priority_when_enabled() {
             focused_index: Some(0),
             sessions: vec![crate::tui::workspace_map::WorkspaceSessionTile::new("fox")],
         }],
-        session_name: Some("sauropod".to_string()),
+        tokens_per_second: Some(42.0),
         queue_mode: Some(true),
         ..Default::default()
     };
@@ -801,14 +841,14 @@ fn workspace_widget_has_high_priority_when_enabled() {
 }
 
 #[test]
-fn model_widget_renders_connection_type() {
+fn model_widget_renders_upstream_provider() {
     let data = InfoWidgetData {
         model: Some("gpt-5.3-codex".to_string()),
         provider_name: Some("openai".to_string()),
-        connection_type: Some("websocket".to_string()),
+        upstream_provider: Some("fireworks".to_string()),
         ..Default::default()
     };
-    let text = render_model_widget(&data, Rect::new(0, 0, 40, 10))
+    let text = super::model::render_model_widget(&data, Rect::new(0, 0, 40, 10))
         .all_lines()
         .iter()
         .flat_map(|line| line.spans.iter())
@@ -816,7 +856,7 @@ fn model_widget_renders_connection_type() {
         .collect::<Vec<_>>()
         .join("\n")
         .to_lowercase();
-    assert!(text.contains("websocket"));
+    assert!(text.contains("via fireworks"));
 }
 
 fn managed_member(id: &str, status: &str, role: Option<&str>) -> SwarmMemberStatus {
@@ -1402,7 +1442,7 @@ fn sticky_placement_clamps_width_to_current_margin() {
     }
 
     let data = InfoWidgetData {
-        session_name: Some("sauropod".to_string()),
+        tokens_per_second: Some(42.0),
         queue_mode: Some(true),
         ..Default::default()
     };
@@ -1713,7 +1753,7 @@ fn widget_gallery() {
             is_compacting: false,
             compacted_messages: 184,
             active_messages: 36,
-            summary_chars: 9_800,
+            summary_tokens: 2_450,
             mode: "semantic".into(),
         }),
         ambient_info: Some(AmbientWidgetData {
@@ -1767,6 +1807,8 @@ fn widget_gallery() {
                     reason: "system prompt changed".into(),
                 },
             ],
+            expected_rewrites: Vec::new(),
+            last_was_rewrite: false,
         }),
         provider_name: Some("openai".into()),
         service_tier: Some("priority".into()),

@@ -24,19 +24,53 @@
 //!    A false negative costs a home directory. When parsing is ambiguous we
 //!    escalate rather than allow.
 //!
-//! # Honest limitations
+//! # Trust is granted, never withdrawn
 //!
-//! This is defense in depth, not a sandbox. A determined or unlucky
-//! `sh -c "$(printf ...)"` can defeat any static parser, which is exactly why
-//! [`RiskLevel::Confirm`] is a reflection prompt rather than a hard block, and
-//! why the catastrophic tier is a small, absolute, path-based deny that does
-//! not depend on parsing the command correctly.
+//! Seven review rounds answered each way a shell construct could make a trusted
+//! spelling mean something else with a longer deny list, and each round found
+//! the next construct. The burden is therefore inverted: [`in_closed_grammar`]
+//! states the small closed language the model implements, and only a command
+//! wholly inside it may use the model. Everything else is judged
+//! conservatively, where a destructive target has to be a literal path.
+//!
+//! # Threat model
+//!
+//! The gate catches accidental destruction by a cooperative agent. It is not
+//! a sandbox and does not stop deliberate bypasses. Commands outside the closed
+//! grammar get the existing strict checks, without same-command proofs that
+//! could clear a destructive target. Unknown destructive targets require
+//! reflection. The hard deny applies only to recognized protected targets.
+//! The gate does not inspect arbitrary programs or external scripts. It does
+//! not fully model shell startup state, command lookup, or filesystem aliases
+//! such as hard links. Filesystem checks are snapshots, not protection against
+//! changes between classification and execution.
+//!
+//! # Same-command variables
+//!
+//! A target spelled `$R/out.ndjson` is unknowable in general, but the shell
+//! idiom that assigns `R` earlier on the same line is not a guess: the value is
+//! right there. The assessor follows literal assignments and checked directory
+//! changes, and models the output of `mktemp` when its success and destination
+//! are known. Unknown targets require confirmation. A temporary path is exempt
+//! only when its existing ancestors stay inside the disposable directory.
+//! The filesystem check is a snapshot, not an execution sandbox.
 
+mod assign;
+mod checkout;
+mod functions;
 mod gate;
+mod grammar;
+mod lookup;
+mod mutations;
 mod paths;
+mod shell;
 mod tokenize;
+mod unchecked_mktemp;
+mod vars;
+mod word_ops;
 
 pub use gate::{GateOutcome, Justification, gate};
+pub use grammar::in_closed_grammar;
 pub use paths::{ProtectedPaths, is_catastrophic_target};
 pub use tokenize::{Token, tokenize};
 
@@ -86,6 +120,11 @@ pub struct RiskAssessment {
 }
 
 impl RiskAssessment {
+    /// Whether the command may run without confirmation or refusal.
+    pub fn runs_immediately(&self) -> bool {
+        self.level.runs_immediately()
+    }
+
     fn safe() -> Self {
         Self {
             level: RiskLevel::Safe,
@@ -128,6 +167,8 @@ pub struct RiskContext {
     pub home_dir: Option<std::path::PathBuf>,
     /// Dedicated scratch directory supplied to the command.
     pub scratch_dir: Option<std::path::PathBuf>,
+    /// The session's private temporary directory (`TMPDIR`).
+    pub temp_dir: Option<std::path::PathBuf>,
 }
 
 impl RiskContext {
@@ -135,11 +176,16 @@ impl RiskContext {
         Self {
             working_dir,
             home_dir: dirs_home(),
-            scratch_dir: std::env::var_os("JCODE_SCRATCH_DIR")
-                .filter(|value| !value.is_empty())
-                .map(std::path::PathBuf::from),
+            scratch_dir: env_path("JCODE_SCRATCH_DIR"),
+            temp_dir: env_path("TMPDIR"),
         }
     }
+}
+
+fn env_path(name: &str) -> Option<std::path::PathBuf> {
+    std::env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
 }
 
 fn dirs_home() -> Option<std::path::PathBuf> {
@@ -204,38 +250,38 @@ const CONDITIONALLY_DESTRUCTIVE: &[(&str, &[&str])] =
 /// including garbage, produces an assessment rather than an error.
 pub fn assess(command: &str, ctx: &RiskContext) -> RiskAssessment {
     let mut findings = Vec::new();
-    // Keep the trusted context for literal protected paths, but never approve
-    // commands whose own assignments can invalidate known-variable expansion.
-    if command.contains("HOME=") || command.contains("JCODE_SCRATCH_DIR=") {
-        findings.push(RiskFinding {
-            level: RiskLevel::Confirm,
-            reason: "command reassigns a path variable used by risk assessment".into(),
-            target: None,
-        });
-    }
-
-    for segment in tokenize::split_segments(command) {
-        assess_segment(&segment, ctx, &mut findings);
-    }
-
-    // `"$(...)"`, backticks and unquoted heredoc bodies run commands the
-    // word tokenizer flattens into literals (#1753). Each body is strictly
-    // shorter than its parent, so the recursion terminates.
-    for source in tokenize::embedded_substitutions(command) {
-        for finding in assess(&source, ctx).findings {
-            if !findings.contains(&finding) {
-                findings.push(finding);
-            }
-        }
-    }
-
+    shell::collect_findings(command, ctx, &mut findings);
     if findings.is_empty() {
         return RiskAssessment::safe();
     }
     RiskAssessment::from_findings(findings)
 }
 
-fn assess_segment(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFinding>) {
+pub(crate) fn command_words(tokens: &[Token]) -> std::borrow::Cow<'_, [Token]> {
+    if tokens.iter().any(|token| token.is_redirect_target) {
+        tokens
+            .iter()
+            .filter(|token| !token.is_redirect_target)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into()
+    } else {
+        tokens.into()
+    }
+}
+
+fn push_finding(findings: &mut Vec<RiskFinding>, finding: RiskFinding) {
+    if !findings.contains(&finding) {
+        findings.push(finding);
+    }
+}
+
+fn assess_segment(
+    tokens: &[Token],
+    ctx: &RiskContext,
+    simple: bool,
+    findings: &mut Vec<RiskFinding>,
+) {
     // Shell redirects happen even when a wrapper only prints information.
     for target in tokens.iter().filter(|t| t.is_truncating_redirect_target) {
         if !is_safe_redirect_sink(&target.text) {
@@ -248,15 +294,24 @@ fn assess_segment(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFi
     // Strip wrapper programs (`sudo`, `env`, `xargs`, ...) so the destructive
     // verb underneath is the one we classify. Without this, any common prefix
     // is a complete bypass.
-    let mut tokens = tokens;
+    let words = command_words(tokens);
+    let mut tokens = words.as_ref();
     while tokens.len() > 1
-        && tokens
-            .first()
-            .is_some_and(|token| SHELL_CONTROL_PREFIXES.contains(&token.text.as_str()))
+        && tokens.first().is_some_and(|token| {
+            SHELL_CONTROL_PREFIXES.contains(&token.text.as_str())
+                // `{ rm -rf ~; }` and `! rm -rf ~` still run `rm`.
+                || matches!(token.text.as_str(), "{" | "!")
+        })
     {
         tokens = &tokens[1..];
     }
+    // `X=1 rm -rf ~` puts an assignment where the program name belongs. Skip
+    // those words, or the destructive verb is never seen at all.
+    while tokens.len() > 1 && assign::starts_with_assignment(tokens) {
+        tokens = &tokens[1..];
+    }
     let mut wrapped_by: Option<String> = None;
+    let mut chdir: Option<Option<std::path::PathBuf>> = None;
     loop {
         let Some(first) = tokens.first() else {
             // Ran off the end while unwrapping: the payload is invisible.
@@ -297,6 +352,39 @@ fn assess_segment(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFi
         let mut idx = 0;
         while idx < rest.len() {
             let token = &rest[idx];
+            // `env -C DIR` and `sudo -D DIR` run the program in DIR.
+            let chdir_flag = match name.as_str() {
+                "env" => ["-C", "--chdir"],
+                "sudo" => ["-D", "--chdir"],
+                _ => ["", ""],
+            };
+            if !chdir_flag[0].is_empty() {
+                let value = if chdir_flag.contains(&token.text.as_str()) {
+                    idx += 1;
+                    rest.get(idx).map(|value| value.text.as_str())
+                } else {
+                    token.text.strip_prefix("--chdir=").or_else(|| {
+                        token
+                            .text
+                            .strip_prefix(chdir_flag[0])
+                            .filter(|v| !v.is_empty())
+                    })
+                };
+                if let Some(value) = value {
+                    let path = paths::expand(value, ctx);
+                    // Outside the closed grammar the wrapper may not be the
+                    // program it spells, so the directory its payload runs in
+                    // is unknown rather than the named one.
+                    chdir = Some(if simple {
+                        (path.is_absolute() && !value.contains(['$', '`', '*', '?', '~']))
+                            .then_some(path)
+                    } else {
+                        None
+                    });
+                    idx += 1;
+                    continue;
+                }
+            }
             if name == "env"
                 && (token.text.starts_with("--split-string")
                     || (token.text.starts_with('-')
@@ -330,11 +418,28 @@ fn assess_segment(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFi
             }
             break;
         }
-        if name == "env" && idx == rest.len() {
+        if (matches!(name.as_str(), "env" | "time" | "exec") && idx == rest.len())
+            || (name == "sudo"
+                && rest
+                    .iter()
+                    .all(|word| matches!(word.text.as_str(), "-l" | "-n"))
+                && rest.iter().any(|word| word.text == "-l"))
+        {
             return;
         }
         tokens = &rest[idx..];
     }
+    let moved;
+    let ctx = match chdir {
+        Some(directory) => {
+            moved = RiskContext {
+                working_dir: directory,
+                ..ctx.clone()
+            };
+            &moved
+        }
+        None => ctx,
+    };
 
     let Some(program) = tokens.first() else {
         // A wrapper with nothing recognizable after it hides its payload.
@@ -352,18 +457,19 @@ fn assess_segment(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFi
     };
     let program_name = program.basename();
 
+    mutations::assess_other_mutations(&program_name, tokens, ctx, findings);
+
     if program_name == "find" {
-        assess_find(tokens, ctx, findings);
+        assess_find(tokens, ctx, simple, findings);
         return;
     }
 
     // A shell invoked with an inline script is opaque to this parser. Assess
-    // the script text too, so `sh -c "rm -rf ~"` is not a free pass.
+    // the script text too, so `sh -c "rm -rf ~"` is not a free pass. The
+    // script is shell source, so its own variables and functions count.
     if SHELL_COMMANDS.contains(&program_name.as_str()) {
         for token in tokens.iter().skip(1).filter(|t| !t.is_flag()) {
-            for segment in tokenize::split_segments(&token.text) {
-                assess_segment(&segment, ctx, findings);
-            }
+            shell::collect_findings(&token.text, ctx, findings);
         }
         return;
     }
@@ -373,6 +479,12 @@ fn assess_segment(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFi
         .iter()
         .find(|(name, _)| *name == program_name)
         .map(|(_, flags)| *flags);
+
+    if program_name == "git"
+        && let Some(finding) = irreversible_git_finding(tokens)
+    {
+        findings.push(finding);
+    }
 
     let triggered = if is_destructive {
         true
@@ -389,7 +501,7 @@ fn assess_segment(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFi
     let targets: Vec<&Token> = tokens
         .iter()
         .skip(1)
-        .filter(|t| !t.is_flag() && !t.is_operator && !t.is_truncating_redirect_target)
+        .filter(|t| !t.is_flag() && !t.is_operator)
         .collect();
 
     // A destructive command fed by a pipe takes its operands from the previous
@@ -400,10 +512,11 @@ fn assess_segment(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFi
         findings.push(RiskFinding {
             level: RiskLevel::Confirm,
             reason: format!(
-                "`{program_name}` deletes paths supplied by a pipe, so the set \
-                 of affected files cannot be checked before it runs"
+                "`{program_name}` takes its operands from the preceding pipe, so the set of \
+                 affected paths cannot be checked before it runs; list the paths explicitly \
+                 instead of piping them in"
             ),
-            target: None,
+            target: Some(program_name.clone()),
         });
     }
 
@@ -413,10 +526,10 @@ fn assess_segment(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFi
         findings.push(RiskFinding {
             level: RiskLevel::Confirm,
             reason: format!(
-                "`{program_name}` is destructive but its target could not be \
-                 determined statically, so its blast radius is unknown"
+                "`{program_name}` is destructive but no target token could be read, so its \
+                 blast radius is unknown; name the path explicitly so it can be checked"
             ),
-            target: None,
+            target: Some(program_name.clone()),
         });
         return;
     }
@@ -441,9 +554,71 @@ fn assess_segment(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFi
     }
 }
 
+/// Interactive git operations that discard work or rewrite published history.
+/// These are irreversible in the same way `rm -rf` is: the blobs are gone, and
+/// no later command brings them back.
+fn irreversible_git_finding(tokens: &[Token]) -> Option<RiskFinding> {
+    let mut args = tokens.iter().skip(1);
+    let subcommand = loop {
+        let token = args.next()?;
+        if matches!(
+            token.text.as_str(),
+            "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env"
+        ) {
+            args.next()?;
+        } else if !token.is_flag() && !token.is_operator {
+            break token;
+        }
+    };
+    match subcommand.text.as_str() {
+        "reset" if tokens.iter().any(|token| token.text == "--hard") => Some(RiskFinding {
+            level: RiskLevel::Confirm,
+            reason: "`git reset --hard` discards uncommitted work irreversibly; commit or \
+                     stash it first, or reset a narrower path instead"
+                .into(),
+            target: Some("--hard".into()),
+        }),
+        "push" => {
+            let force = tokens
+                .iter()
+                .find(|token| is_force_push_token(&token.text))?;
+            Some(RiskFinding {
+                level: RiskLevel::Confirm,
+                reason: format!(
+                    "`git push {}` rewrites published history; push a normal ref instead, or \
+                     ask the user before forcing",
+                    force.text
+                ),
+                target: Some(force.text.clone()),
+            })
+        }
+        "clean" if !args.next().is_some_and(|token| matches!(token.text.as_str(), "--dry-run" | "-n")) => Some(RiskFinding {
+            level: RiskLevel::Confirm,
+            reason: "`git clean` can permanently remove untracked files; preview it with \
+                     `git clean -n` first, or name the paths explicitly instead"
+                .into(),
+            target: Some("git clean".into()),
+        }),
+        "worktree" if args.next().is_some_and(|t| t.text == "remove") && tokens.iter().any(|t| matches!(t.text.as_str(), "--force" | "-f")) => Some(RiskFinding {
+            level: RiskLevel::Confirm,
+            reason: "`git worktree remove --force` can discard uncommitted work; inspect the worktree first instead".into(),
+            target: Some("git worktree remove".into()),
+        }),
+        _ => None,
+    }
+}
+
+fn is_force_push_token(text: &str) -> bool {
+    matches!(text, "--force" | "--force-if-includes" | "--mirror" | "--delete")
+        || (text.starts_with('-') && !text.starts_with("--") && text[1..].contains('f'))
+        || text.starts_with("--force-with-lease")
+        // `push origin +main` is a forced refspec.
+        || (text.starts_with('+') && text.len() > 1)
+}
+
 /// Find actions run a separate argv. Search roots are deletion targets only
 /// for -delete or a destructive action, not for read-only inspection.
-fn assess_find(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFinding>) {
+fn assess_find(tokens: &[Token], ctx: &RiskContext, simple: bool, findings: &mut Vec<RiskFinding>) {
     let roots: Vec<_> = tokens
         .iter()
         .skip(1)
@@ -466,7 +641,19 @@ fn assess_find(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFindi
     let mut index = 1;
     while index < tokens.len() {
         match tokens[index].text.as_str() {
-            "-delete" => classify_roots(findings),
+            "-delete" => {
+                classify_roots(findings);
+                if tokens
+                    .iter()
+                    .any(|word| matches!(word.text.as_str(), "-L" | "-follow"))
+                {
+                    findings.push(RiskFinding {
+                        level: RiskLevel::Confirm,
+                        reason: "`find -delete` may follow symlinks out of scratch; use physical traversal instead".into(),
+                        target: Some("-delete".into()),
+                    });
+                }
+            }
             "-fprint" | "-fprint0" | "-fprintf" | "-fls" => {
                 if let Some(target) = tokens.get(index + 1) {
                     if !is_safe_redirect_sink(&target.text) {
@@ -480,8 +667,10 @@ fn assess_find(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFindi
                 } else {
                     findings.push(RiskFinding {
                         level: RiskLevel::Confirm,
-                        reason: "`find` output target cannot be identified statically".into(),
-                        target: None,
+                        reason: "`find` writes its output to a target that could not be \
+                                 identified statically; name the output file explicitly"
+                            .into(),
+                        target: Some("-fprint".into()),
                     });
                 }
                 index += if tokens[index].text == "-fprintf" {
@@ -503,7 +692,9 @@ fn assess_find(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFindi
                 let payload = &tokens[start..end];
                 if !read_only_find_payload(payload) || end == tokens.len() {
                     let mut nested = Vec::new();
-                    assess_segment(payload, ctx, &mut nested);
+                    // `find -exec` runs its payload as a new program, so a
+                    // function or alias in this command cannot reach it.
+                    assess_segment(payload, ctx, simple, &mut nested);
                     if payload.iter().any(|t| t.text.contains("{}")) {
                         for root in roots
                             .iter()
@@ -518,14 +709,22 @@ fn assess_find(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFindi
                                     token
                                 })
                                 .collect();
-                            assess_segment(&substituted, ctx, &mut nested);
+                            assess_segment(&substituted, ctx, simple, &mut nested);
                         }
                     }
                     findings.extend(nested);
+                    let payload_program = payload
+                        .first()
+                        .map(|token| token.basename())
+                        .unwrap_or_default();
                     findings.push(RiskFinding {
                         level: RiskLevel::Confirm,
-                        reason: "`find` action may modify files and its full effects cannot be determined statically".into(),
-                        target: None,
+                        reason: format!(
+                            "`find -exec` runs `{payload_program}`, which may modify files, so \
+                             the effect cannot be determined statically; use a read-only program \
+                             there or list the files explicitly"
+                        ),
+                        target: Some(payload_program),
                     });
                 }
                 index = end;
@@ -536,30 +735,82 @@ fn assess_find(tokens: &[Token], ctx: &RiskContext, findings: &mut Vec<RiskFindi
     }
 }
 
+/// Programs whose only effect is to read their operands and print a
+/// description of them. A `find -exec` running one of these inspects the search
+/// roots instead of modifying them, so walking even a protected root
+/// (`~/.ssh`, `/`) stays harmless.
+///
+/// Anything that can write, rename or execute is deliberately absent: `rm`,
+/// `mv`, `cp`, `chmod`, `tee`, `xargs`, `sh`, and any unknown program.
+const READ_ONLY_FIND_PAYLOADS: &[&str] = &[
+    "cat",
+    "readlink",
+    "stat",
+    "wc",
+    "head",
+    "tail",
+    "grep",
+    "egrep",
+    "fgrep",
+    "rg",
+    "jq",
+    "ls",
+    "file",
+    "du",
+    "md5",
+    "md5sum",
+    "shasum",
+    "sha256sum",
+    "b3sum",
+    "basename",
+    "dirname",
+    "echo",
+    "printf",
+    "test",
+    "[",
+];
+
+/// Options that turn an otherwise read-only program into something that writes
+/// or executes, so the program cannot be trusted as a `find` payload.
+fn find_payload_option_escapes(program: &str, args: &[&str]) -> bool {
+    match program {
+        // `rg --pre COMMAND` runs a program for every file it searches.
+        "rg" => args
+            .iter()
+            .any(|arg| *arg == "--pre" || arg.starts_with("--pre=")),
+        // `file -C` compiles the magic database in place. Short options may be
+        // bundled (`-bC`), and `--compile` is the long spelling.
+        "file" => args.iter().any(|arg| {
+            *arg == "--compile"
+                || (arg.starts_with('-') && !arg.starts_with("--") && arg.contains('C'))
+        }),
+        _ => false,
+    }
+}
+
 fn read_only_find_payload(tokens: &[Token]) -> bool {
     let Some(program) = tokens.first() else {
         return false;
     };
-    match program.basename().as_str() {
-        "cat" | "readlink" => true,
-        // Sed can execute commands or write files even without -i. Recognize
-        // only simple print scripts rather than guessing about arbitrary code.
-        "sed" => {
-            let args: Vec<_> = tokens.iter().skip(1).map(|t| t.text.as_str()).collect();
-            let script_index = if args.first() == Some(&"-n") { 1 } else { 0 };
-            let Some(script) = args.get(script_index) else {
-                return false;
-            };
-            script.ends_with('p')
-                && script[..script.len() - 1]
-                    .chars()
-                    .all(|c| c.is_ascii_digit() || matches!(c, ',' | '$'))
-                && args[script_index + 1..]
-                    .iter()
-                    .all(|arg| !arg.starts_with('-'))
-        }
-        _ => false,
+    let args: Vec<_> = tokens.iter().skip(1).map(|t| t.text.as_str()).collect();
+    let program = program.basename();
+    // Sed can execute commands or write files even without -i. Recognize only
+    // simple print scripts rather than guessing about arbitrary code.
+    if program == "sed" {
+        let script_index = if args.first() == Some(&"-n") { 1 } else { 0 };
+        let Some(script) = args.get(script_index) else {
+            return false;
+        };
+        return script.ends_with('p')
+            && script[..script.len() - 1]
+                .chars()
+                .all(|c| c.is_ascii_digit() || matches!(c, ',' | '$'))
+            && args[script_index + 1..]
+                .iter()
+                .all(|arg| !arg.starts_with('-'));
     }
+    READ_ONLY_FIND_PAYLOADS.contains(&program.as_str())
+        && !find_payload_option_escapes(&program, &args)
 }
 
 /// Conventional bit buckets are safe *redirect* destinations. They remain
