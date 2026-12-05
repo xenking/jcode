@@ -234,7 +234,10 @@ impl Tool for AppletTool {
         super::interactive::require_desktop(
             &ctx.session_id,
             super::interactive::DesktopTool::Applet,
-        )?;
+        )
+        .map_err(|error| {
+            anyhow!("{error}; open this session in Jcode Desktop or reply in plain text")
+        })?;
         let params: AppletInput = serde_json::from_value(input).context("invalid applet input")?;
         let action = params.action.as_deref().unwrap_or("mount");
         if params.express.is_some() && !matches!(action, "mount" | "update") {
@@ -245,8 +248,9 @@ impl Tool for AppletTool {
         }
         if action == "catalog" {
             return Ok(ToolOutput::new(format!(
-                "{}\n{}",
+                "{}\n{}\n{}",
                 self.description(),
+                jcode_applet_types::express::MACRO_SIGNATURES,
                 include_str!("applet_catalog.txt")
             ))
             .with_title("Native applet catalog"));

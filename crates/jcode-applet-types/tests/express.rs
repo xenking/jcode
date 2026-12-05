@@ -80,7 +80,7 @@ fn task_table_binds_only_to_the_owning_session() {
         serde_json::from_value::<jcode_applet_types::View>(wire).unwrap(),
         node
     );
-    assert!(jcode_applet_types::express::TOOL_HINT.contains("TaskTable(title)"));
+    assert!(jcode_applet_types::express::MACRO_SIGNATURES.contains("TaskTable(title)"));
     for bad in [
         r#"root = TaskTable()"#,
         r#"root = TaskTable("x","foreign-session")"#,
@@ -108,12 +108,11 @@ fn rejects_unsupported_or_unsafe_programs() {
     assert!(compile_express(&" ".repeat(65_537)).is_err());
 }
 
-/// Every call the tool hint advertises must compile, so a model that copies a
-/// signature from the definition never gets a parse error back.
+/// Every call the catalog advertises must compile with the documented arguments.
 #[test]
 fn every_advertised_macro_compiles_with_sample_arguments() {
     let mut advertised = 0;
-    for sentence in jcode_applet_types::express::TOOL_HINT.split(". ") {
+    for sentence in jcode_applet_types::express::MACRO_SIGNATURES.split(". ") {
         let Some((name, args)) = sentence.strip_suffix(')').and_then(|s| s.split_once('(')) else {
             continue;
         };

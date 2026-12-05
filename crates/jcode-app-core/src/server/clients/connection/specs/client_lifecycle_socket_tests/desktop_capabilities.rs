@@ -38,9 +38,6 @@ pub(super) async fn assert_desktop_capability_contract(
     terminal_provider: &TerminalSocketProvider,
     home: &Path,
 ) {
-    // The applet tool is only in the catalog while the `native-ui` mode is pinned.
-    let pinned = sessions.snapshot().await.values().next().unwrap().clone();
-    pinned.lock().await.mode_command("native-ui").unwrap();
     let mut previous = None;
     let mut previous_tools_hash = None;
     terminal_provider.finish_first.notify_one();

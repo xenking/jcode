@@ -10,9 +10,8 @@ const bin = resolve(process.argv[2] ?? 'target/debug/jcode');
 const dir = await mkdtemp(join(process.platform === 'darwin' ? '/private/tmp' : tmpdir(), 'jcx-'));
 const runtime = join(dir,'r'), home = join(dir,'home'), store = join(dir,'store');
 for (const p of [runtime,home,store]) await mkdir(p, {mode:0o700});
-// Express authoring is the optional built-in `native-ui` mode; no skill file is installed.
 const sock = join(runtime,'daemon.sock'), debug = join(runtime,'daemon-debug.sock');
-const env = {PATH:process.env.PATH, HOME:home, JCODE_HOME:store, JCODE_TEST_SESSION:'1', JCODE_NO_TELEMETRY:'1', JCODE_RUNTIME_DIR:runtime, JCODE_SOCKET:sock, JCODE_DEBUG_CONTROL:'1', JCODE_TEMP_SERVER:'1', JCODE_SERVER_OWNER_PID:String(process.pid), JCODE_API_SOCKET:join(runtime,'api.sock'), ANTHROPIC_API_KEY:'test-only-no-inference', LANG:'en_US.UTF-8'};
+const env = {PATH:process.env.PATH, HOME:home, TMPDIR:runtime, JCODE_HOME:store, JCODE_TEST_SESSION:'1', JCODE_NO_TELEMETRY:'1', JCODE_RUNTIME_DIR:runtime, JCODE_SOCKET:sock, JCODE_DEBUG_CONTROL:'1', JCODE_TEMP_SERVER:'1', JCODE_SERVER_OWNER_PID:String(process.pid), JCODE_API_SOCKET:join(runtime,'api.sock'), ANTHROPIC_API_KEY:'test-only-no-inference', LANG:'en_US.UTF-8'};
 function request(path, message, retain=false) {
   return new Promise((ok, reject) => {
     const socket = createConnection(path), timer = setTimeout(() => socket.destroy(Error('private socket timed out')),30000);
@@ -43,13 +42,12 @@ try {
   await until('private daemon',async()=>(await request(sock,{type:'ping',id:2})).type==='pong');
   const {socket:client,session}=await request(sock,{type:'subscribe',id:10,working_dir:home,supports_applets:true,supports_user_response:false},true);
   daemon.exited.then(()=>client.destroy());
-  assert.ok(!(await command('tools',session)).includes('applet'), 'applet must not be advertised before the native-ui mode');
-  client.write(JSON.stringify({type:'runtime_command',id:11,command:'mode',args:['native-ui']})+'\n');
-  await until('Desktop applet capability', async () => (await command('tools',session)).includes('applet'));
-  const tool = args => command(`tool:applet ${JSON.stringify({intent:'Exercise Express applet in private daemon',...args})}`,session);
   const definitions=await command('tools:full',session);
+  if (process.env.EXPRESS_SMOKE_TOOLS) await Bun.write(process.env.EXPRESS_SMOKE_TOOLS, JSON.stringify(definitions));
+  assert.ok(definitions.some(d=>d.name==='applet'), 'applet must be advertised without a mode');
+  const tool = args => command(`tool:applet ${JSON.stringify({intent:'Exercise Express applet in private daemon',...args})}`,session);
   const applet=definitions.find(d=>d.name==='applet');
-  assert.ok(applet.description.includes('plain text'));
+  assert.ok(applet.description.includes('action=catalog'));
   assert.ok(!applet.description.includes('host.send_prompt'));
   const catalog=await tool({action:'catalog'});
   for(const signature of ['ReviewChange','GreetingButton','host.send_prompt','select{bind']) assert.ok(catalog.output.includes(signature));

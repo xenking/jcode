@@ -295,7 +295,7 @@ fn action_message_is_compact() {
 async fn documented_shapes_validate() {
     let tool = AppletTool::new();
     let _desktop = crate::tool::interactive::attach_desktop("catalog-session");
-    assert!(tool.description().contains("plain text"));
+    assert!(tool.description().contains("action=catalog"));
     assert!(!tool.description().contains("host.send_prompt"));
     let response = tool
         .execute(

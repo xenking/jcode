@@ -22,14 +22,15 @@ use serde_json::{Value, json};
 
 const MAX_SOURCE_BYTES: usize = 64 * 1024;
 
-// The tool advertises exactly the calls this dispatcher accepts.
+pub const TOOL_HINT: &str =
+    "Show native widgets in Jcode Desktop with express or view (action=catalog for syntax).";
+
+// The catalog advertises exactly the calls this dispatcher accepts.
 macro_rules! catalog {
     ($($name:ident($($arg:ident),+) => $expand:ident);+ $(;)?) => {
-        pub const TOOL_HINT: &str = concat!(
-            "Use plain text for explanations. Use native Desktop UI when a choice or editable input helps. ",
-            "Prefer express: root = Macro(\"...\", ...). ",
+
+        pub const MACRO_SIGNATURES: &str = concat!(
             $(stringify!($name), "(", stringify!($($arg),+), "). ",)+
-            "Form accepts a JSON array of native View nodes. Set wait=true for the action and state. For custom layouts use view; action=catalog gives node shapes."
         );
 
         fn expand(name: &str, parser: &mut Parser<'_>) -> Result<View, String> {
