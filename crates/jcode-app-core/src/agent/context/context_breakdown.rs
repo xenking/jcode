@@ -539,11 +539,11 @@ impl Counts {
         // turn. Skill and MCP announcements keep their own categories; the rest
         // is reported as conversation reminders.
         let mut injected = HashSet::new();
-        let mut await_times = HashSet::new();
+        let mut swarm_notice_times = HashSet::new();
         let mut special = HashMap::new();
         for message in session.iter_messages() {
-            if super::await_notices::await_notice(message).is_some() {
-                await_times.insert(message.timestamp);
+            if super::await_notices::stored_swarm_notice(message).is_some() {
+                swarm_notice_times.insert(message.timestamp);
             }
             if message.display_role != Some(StoredDisplayRole::System) {
                 continue;
@@ -590,8 +590,8 @@ impl Counts {
             let reminder = match (&message.role, message.content.as_ref()) {
                 (Role::User, [ContentBlock::Text { text, .. }])
                     if injected.contains(&(message.timestamp, text.as_str()))
-                        || (await_times.contains(&message.timestamp)
-                            && super::await_notices::is_await_notice(text)) =>
+                        || (swarm_notice_times.contains(&message.timestamp)
+                            && super::await_notices::is_swarm_notice(text)) =>
                 {
                     Some(text.as_str())
                 }

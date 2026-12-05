@@ -24,8 +24,13 @@ def stamp(value):
 
 
 REPORTS = "\nRecent outputs:\n"
-STATUS = re.compile(r"(?m)^  [✓✗] (.+) \(([^()\n]+)\)$")
+STATUS = re.compile(r"^  ([✓✗]) (.+) \(([^()\n]+)\)$")
 REPORT = re.compile(r"(?m)^--- (.+) \(([^()\n]+)\) ---\n")
+FINISHED = "🐝 **Swarm await finished**"
+PENDING = "🐝 **Swarm await still pending**"
+FINAL_REPORT = "\n\nFinal response:\n"
+REPEATED_REPORT = "Same report as above."
+WORKER = re.compile(r"^Agent (.+) (?:finished their work and is ready for more|finished with status failed|stopped|crashed while working|completed their work)\.$")
 GUIDANCE = {
     "A swarm await you started just resolved. Review the result and continue if useful.",
     "A swarm await you started is still pending. Check on the members, reassign or stop stuck work, and keep waiting only if it is still useful.",
@@ -44,13 +49,49 @@ def repeated_guidance(messages):
                 seen.add(body)
 
 
-def compact_await(text, previous):
-    if not text.startswith(("🐝 **Swarm await finished**", "🐝 **Swarm await still pending**")):
+def compact_roster(title, summary, roster):
+    done = [name for marker, name, _ in roster if marker == "✓"]
+    pending = [f"{name} ({status})" for marker, name, status in roster if marker == "✗"]
+    plural = "" if len(done) == 1 else "s"
+    names = ", ".join(done)
+    elapsed = re.fullmatch(r"Await incomplete\. Still waiting after ([0-9]+) min: (.*)", summary)
+    if title == FINISHED and summary == f"Await satisfied. Matched {len(done)} member{plural}: {names}":
+        head = f"{title} (matched)"
+    elif title == FINISHED and len(done) == len(roster) and summary == f"All members done. All {len(done)} members are done: {names}":
+        head = f"{title} (all done)"
+    elif title == FINISHED and pending and summary == f"Await incomplete. Timed out. Still waiting on: {', '.join(pending)}":
+        head = f"{title} (timed out)"
+    elif title == PENDING and elapsed and elapsed[2] == f"{len(done)} of {len(roster)} member(s) finished. The await keeps running.":
+        head = f"{title} after {elapsed[1]} min."
+    else:
+        head = f"{title}\n\n{summary}"
+    groups = {}
+    for marker, name, status in roster:
+        groups.setdefault((marker, status), []).append(name)
+    return head + "\n" + "".join(f"{marker} {status}: {', '.join(members)}\n"
+                                for (marker, status), members in groups.items())
+
+
+def compact_notice(text, previous):
+    before, sep, report = text.partition(FINAL_REPORT)
+    if sep and before and report.strip() and (worker := WORKER.fullmatch(before.splitlines()[0])):
+        status, prior = previous.get(worker[1], (None, None))
+        previous[worker[1]] = (status, report.strip())
+        return before + sep + REPEATED_REPORT if prior == report.strip() else text
+    if not text.startswith((FINISHED, PENDING)):
         return text
     head, sep, tail = text.partition(REPORTS)
-    statuses = dict(STATUS.findall(head))
+    before, found, roster_text = head.partition("\nMember statuses:\n")
+    title, _, summary = before.rstrip().partition("\n\n")
+    matches = [STATUS.fullmatch(line) for line in roster_text.rstrip().splitlines()]
+    if not found or not matches or not all(matches):
+        return text
+    roster = [row.groups() for row in matches]
+    statuses = {name: status for _, name, status in roster}
+    if len(statuses) != len(roster) or any(c in name + status for _, name, status in roster for c in ",:"):
+        return text
     entries = list(REPORT.finditer(tail))
-    if not statuses or (sep and (not entries or tail[:entries[0].start()].strip())):
+    if sep and tail and (not entries or tail[:entries[0].start()].strip()):
         return text
     reports = {}
     for index, entry in enumerate(entries):
@@ -58,25 +99,26 @@ def compact_await(text, previous):
         if label in reports or statuses.get(label) != status:
             return text
         end = entries[index + 1].start() if index + 1 < len(entries) else len(tail)
-        reports[label] = (status, tail[entry.end():end].strip(), tail[entry.start():end])
+        reports[label] = tail[entry.end():end]
     keep = []
-    for label, status in statuses.items():
+    for label, report in reports.items():
+        status = statuses[label]
         prior_status, prior_report = previous.get(label, (None, None))
-        if label in reports:
-            _, report, frame = reports[label]
-            if (status, report) != (prior_status, prior_report):
-                keep.append(frame)
-            previous[label] = (status, report)
-        elif status != prior_status:
-            previous[label] = (status, None)
-    return head + (REPORTS + "\n" + "".join(keep) if keep else "") if len(keep) < len(entries) else text
+        if report.strip() != prior_report:
+            keep.append(f"{label}:\n{report}")
+        elif prior_status is not None and prior_status != status:
+            keep.append(f"{label}: {REPEATED_REPORT}\n")
+        previous[label] = (status, report.strip())
+    for label, status in statuses.items():
+        previous[label] = (status, previous.get(label, (None, None))[1])
+    return compact_roster(title, summary, roster) + (REPORTS + "\n" + "".join(keep) if keep else "")
 
 
 def projected_await_rows(messages):
     previous = {}
     for row in messages:
-        if (text := reminder_text(row)) is not None and reminder_kind(text) == "swarm await":
-            new = compact_await(text, previous)
+        if (text := reminder_text(row)) is not None and reminder_kind(text) in {"swarm await", "worker delivery"}:
+            new = compact_notice(text, previous)
             if new != text:
                 row = {**row, "content": [{**row["content"][0], "text": new}]}
         yield row
@@ -251,7 +293,7 @@ def replay(binary, session, messages, args):
                          "content": [{"type": "text", "text": pinned_before_cutoff}]})
     print("\n### With one current plan and skill\n")
     print_table(audit(binary, session, after))
-    print("\n### Also suppress unchanged await reports and repeated static guidance\n")
+    print("\n### Also compact await rosters, report redelivery, and repeated static guidance\n")
     repeats = set(repeated_guidance(after))
     print_table(audit(binary, session, (row for i, row in enumerate(projected_await_rows(after)) if i not in repeats)))
 

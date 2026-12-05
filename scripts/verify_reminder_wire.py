@@ -250,22 +250,25 @@ def verify_requests(requests, expect_old, work):
     binary = work / "estimate"
     compile_estimator(binary)
     final = root[-1][1]
-    reminder_rows = [t for t in final if t.startswith(("<system-reminder>", "🐝 **Swarm await"))]
+    reminder_rows = [t for t in final if t.startswith(("<system-reminder>", "🐝 **Swarm await"))
+                     or (t.startswith("Agent ") and "\n\nFinal response:\n" in t)]
     tokens = estimate(binary, "fake-model", [[("text-block", t)] for t in reminder_rows])
     counts = Counter()
     for text, charge in zip(reminder_rows, tokens, strict=True):
         counts[reminder_kind(text)] += charge
     awaits = [text for text in final if text.startswith("🐝 **Swarm await finished**")]
     output_reports = Counter(re.findall(r"WORKER_RESULT_(\d+)", "\n".join(awaits)))
+    all_reports = Counter(re.findall(r"WORKER_RESULT_(\d+)", "\n".join(reminder_rows)))
     assert len(awaits) == 3, len(awaits)
-    assert set(output_reports) == {"0", "1", "2"}, output_reports
+    assert set(all_reports) == {"0", "1", "2"}, all_reports
     if not expect_old:
-        assert set(output_reports.values()) == {1}, output_reports
+        assert set(all_reports.values()) == {1}, all_reports
     pieces = [[("text-block", m["content"]) for m in request if isinstance(m.get("content"), str)]
               for request, _ in root]
     text_input = estimate(binary, "fake-model", pieces)
     return {"turns": len(turns), "workers": len(workers), "todo_updates": len(updates),
             "coordinator_requests": len(root), "await_notices": len(awaits), "await_reports": output_reports,
+            "all_report_deliveries": all_reports,
             "final_reminder_tokens": counts, "final_wire_text_estimate": text_input[-1],
             "cumulative_wire_text_estimate": sum(text_input), "cache_usage": "not emitted by fixture"}
 
@@ -277,14 +280,22 @@ def main():
     parser.add_argument("--before", type=Path)
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--session", type=Path, help="Read-only snapshot to inspect on the same isolated daemon")
+    parser.add_argument("--max-reminders", type=int, help="Exclusive limit for the after artifact's saved reminder bucket")
     args = parser.parse_args()
     if not (args.before or args.after):
         parser.error("specify --before, --after or both")
+    if args.max_reminders is not None and not (args.after and args.session):
+        parser.error("--max-reminders needs --after and --session")
     for path, name in [(args.after, "after"), (args.before, "before")]:
         if path is not None:
             output = args.evidence / name
             output.mkdir(mode=0o700, parents=True, exist_ok=True)
-            print(json.dumps({name: run(path, output, name == "before", args.session)}), flush=True)
+            result = run(path, output, name == "before", args.session)
+            if name == "after" and args.max_reminders is not None:
+                actual = next(part["tokens"] for part in result["saved_context_conversation"]
+                              if part["kind"] == "reminders")
+                assert actual < args.max_reminders, (actual, args.max_reminders)
+            print(json.dumps({name: result}), flush=True)
 
 
 if __name__ == "__main__":

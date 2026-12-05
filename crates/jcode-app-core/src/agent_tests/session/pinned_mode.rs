@@ -339,11 +339,50 @@ async fn await_notices_keep_new_outputs_and_status_transitions_in_provider_input
     let (messages, _) = agent.messages_for_provider(None).await.unwrap();
     let wire = serde_json::to_string(&messages).unwrap();
     assert_eq!(wire.matches("Alpha first report").count(), 1);
-    assert_eq!(wire.matches("Alpha changed report").count(), 2);
-    assert_eq!(wire.matches("Member statuses:").count(), 4);
+    assert_eq!(wire.matches("Alpha changed report").count(), 1);
+    assert_eq!(wire.matches("✓ ready: alpha").count(), 3);
+    assert_eq!(wire.matches("✓ completed: alpha").count(), 1);
+    assert_eq!(wire.matches("alpha: Same report as above.").count(), 1);
     assert_eq!(
         wire.matches(crate::comm_format::AWAIT_RESOLVED_GUIDANCE)
             .count(),
         1
     );
+}
+
+#[tokio::test]
+async fn compact_await_preserves_member_states_and_first_report_delivery() {
+    use jcode_session_types::{WakeKind, WakeKinds};
+
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let (_project, mut agent) = mode_agent();
+    let messages = [
+        (
+            WakeKind::WorkerReported,
+            "Agent alpha finished their work and is ready for more.\n\nFinal response:\nAlpha delivered evidence.",
+        ),
+        (
+            WakeKind::AwaitResolved,
+            "🐝 **Swarm await finished**\n\nAwait satisfied. Matched 1 member: alpha\n\nMember statuses:\n  ✓ alpha (ready)\n  ✗ beta (running)\n  ✗ gamma (running)\n\nRecent outputs:\n\n--- alpha (ready) ---\nAlpha delivered evidence.\n",
+        ),
+        (
+            WakeKind::AwaitResolved,
+            "🐝 **Swarm await finished**\n\nAwait satisfied. Matched 1 member: beta\n\nMember statuses:\n  ✗ alpha (running)\n  ✓ beta (ready)\n  ✗ gamma (running)\n\nRecent outputs:\n\n--- beta (ready) ---\nDifferent new report.\n",
+        ),
+    ];
+    for (kind, text) in messages {
+        agent.add_message_with_display_role(
+            Role::User,
+            Message::user(text).content,
+            Some(StoredDisplayRole::AutomaticWake(WakeKinds::from(kind))),
+        );
+    }
+    let (messages, _) = agent.messages_for_provider(None).await.unwrap();
+    let wire = serde_json::to_string(&messages).unwrap();
+    assert_eq!(wire.matches("Alpha delivered evidence.").count(), 1);
+    assert_eq!(wire.matches("Different new report.").count(), 1);
+    assert!(wire.contains("✗ running: beta, gamma"));
+    assert!(wire.contains("✗ running: alpha, gamma"));
+    assert!(wire.contains("✓ ready: alpha"));
+    assert!(wire.contains("✓ ready: beta"));
 }
