@@ -269,6 +269,7 @@ async fn spawn_live_turn(
             Err(_) => {
                 for (id, name) in agent.repair_force_stopped_tools(start_message_index) {
                     let _ = event_tx.send(ServerEvent::ToolDone {
+                        memory: None,
                         codemode: None,
                         ask: None,
                         id,

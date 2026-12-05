@@ -448,6 +448,40 @@ export interface HistoryMessage {
   tool?: HistoryTool;
   /** On a "system" row recording an ask an attached client opened. */
   ask?: AskRecord;
+  /** On "memory" rows and `memory` tool rows: the entries read or written. */
+  memory?: MemoryDisplay;
+}
+
+export type MemoryDisplayAction =
+  | "auto_recalled"
+  | "recalled"
+  | "searched"
+  | "listed"
+  | "related"
+  | "saved"
+  | "tagged"
+  | "linked"
+  | "forgot";
+
+/** Display-only entries of one memory operation. Draw entries from `items`;
+ * never split the model-visible text into entries. */
+export interface MemoryDisplay {
+  action: MemoryDisplayAction;
+  query?: string;
+  items?: MemoryDisplayItem[];
+}
+
+export interface MemoryDisplayItem {
+  id?: string;
+  /** `fact`, `preference`, `correction`, `entity` or a custom name. */
+  category?: string;
+  /** Markdown. */
+  content?: string;
+  tags?: string[];
+  updated_at?: string;
+  scope?: string;
+  /** 0 to 100. */
+  relevance?: number;
 }
 
 export type CodemodeStatus = "success" | "error";
@@ -938,7 +972,7 @@ export type ApiEvent =
   | { ev: "side_question_forked"; topic: SideQuestionTopic }
   | { ev: "side_questions"; topics: SideQuestionTopic[] }
   | { ev: "history"; session_id: string; messages: HistoryMessage[]; images?: RenderedImage[] }
-  | { ev: "memory_injected"; session_id: string; count: number; content: string }
+  | { ev: "memory_injected"; session_id: string; count: number; content: string; memory?: MemoryDisplay }
   | { ev: "memory_activity"; session_id: string; activity: MemoryActivitySnapshot }
   | { ev: "compacted_history"; session_id: string; messages: HistoryMessage[]; images?: RenderedImage[]; compacted_total: number; compacted_visible: number; compacted_remaining: number; compacted_hidden_prompts?: number }
   | { ev: "history_page"; session_id: string; fragments: HistoryFragment[]; before: string | null }
@@ -1002,6 +1036,8 @@ export type ApiEvent =
       report_body_bytes?: number;
       /** The typed answer when this is a completed `ask`. */
       ask?: AskRecord;
+      /** What a completed `memory` call read or wrote, as entries. */
+      memory?: MemoryDisplay;
     }
   | { ev: "side_panel_state"; session_id: string; snapshot: SidePanelSnapshot }
   | { ev: "applet_state"; session_id: string; snapshot: AgentApplets }

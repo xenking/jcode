@@ -230,6 +230,7 @@ impl Agent {
                 self.refuse_finish_tools(unstarted)?;
                 for call in unstarted {
                     let _ = event_tx.send(ServerEvent::ToolDone {
+                        memory: None,
                         id: call.id.clone(),
                         name: call.name.clone(),
                         output: super::turn_loop_policy::FINISH_TOOL_REFUSAL.into(),
@@ -269,6 +270,7 @@ impl Agent {
                 });
                 logging::warn(&error_msg);
                 let _ = event_tx.send(ServerEvent::ToolDone {
+                    memory: None,
                     codemode: None,
                     ask: None,
                     id: tc.id.clone(),
@@ -473,6 +475,7 @@ impl Agent {
                         let codemode =
                             crate::tool::codemode_ledger::output_summary(&tc.name, &output);
                         let ask = crate::tool::ask_output_record(&tc.name, &output);
+                        let memory = crate::tool::memory_output_display(&tc.name, &output);
                         let mut side_pane_images =
                             tool_output_side_pane_images(&tc.id, &tc.name, &tc.input, &output);
                         let mut blocks = tool_output_to_content_blocks(tc.id.clone(), output);
@@ -489,6 +492,7 @@ impl Agent {
                             tool_elapsed.as_millis() as u64,
                             codemode.clone(),
                             ask.clone(),
+                            memory.clone(),
                         );
                         label_session_images(&self.session, &message_id, 0, &mut side_pane_images);
                         if !side_pane_images.is_empty() {
@@ -512,6 +516,7 @@ impl Agent {
                         let _ = event_tx.send(ServerEvent::ToolDone {
                             codemode,
                             ask,
+                            memory,
                             id: tc.id.clone(),
                             name: tc.name.clone(),
                             output: output_text,
@@ -538,6 +543,7 @@ impl Agent {
                         let _ = event_tx.send(ServerEvent::ToolDone {
                             codemode: codemode.clone(),
                             ask: None,
+                            memory: None,
                             id: tc.id.clone(),
                             name: tc.name.clone(),
                             output: error_msg.clone(),
@@ -552,6 +558,7 @@ impl Agent {
                             }],
                             tool_elapsed.as_millis() as u64,
                             codemode,
+                            None,
                             None,
                         );
                         tool_results_dirty = true;
@@ -602,6 +609,7 @@ impl Agent {
                 // but do not publish a false ToolDone to live clients.
                 if !(is_reload && jcode_session_types::is_ask_tool(&tc.name)) {
                     let _ = event_tx.send(ServerEvent::ToolDone {
+                        memory: None,
                         codemode: None,
                         ask: None,
                         id: tc.id.clone(),
@@ -699,6 +707,7 @@ impl Agent {
                 );
 
                 let _ = event_tx.send(ServerEvent::ToolDone {
+                    memory: None,
                     codemode: None,
                     ask: None,
                     id: tc.id.clone(),

@@ -270,6 +270,9 @@ pub enum ApiEvent {
         /// The typed answer when this is a completed `ask`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ask: Option<Box<jcode_session_types::AskRecord>>,
+        /// What a completed `memory` call read or wrote, as entries.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        memory: Option<Box<jcode_session_types::MemoryDisplay>>,
     },
 
     /// Images the model just received from a tool result or image generator.
@@ -576,6 +579,10 @@ pub enum ApiEvent {
         count: usize,
         /// Row body: label, blank line, display text.
         content: String,
+        /// The injected entries. Clients draw entries from these, never by
+        /// parsing `content`. Absent from older daemons.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        memory: Option<Box<jcode_session_types::MemoryDisplay>>,
     },
 
     /// Complete memory pipeline activity for the attached session. Display-only:
@@ -1224,6 +1231,10 @@ pub struct HistoryMessage {
     /// typed decision (`opened_by`, questions, answer, `answered_by`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<Box<jcode_session_types::AskRecord>>,
+    /// On "memory" rows and `memory` tool rows: the entries read or written.
+    /// Absent from older servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<Box<jcode_session_types::MemoryDisplay>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

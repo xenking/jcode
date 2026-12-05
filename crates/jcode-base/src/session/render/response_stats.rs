@@ -107,6 +107,7 @@ mod tests {
 
     fn text(role: Role, text: &str, usage: Option<StoredTokenUsage>) -> StoredMessage {
         StoredMessage {
+            memory: None,
             codemode: None,
             ask: None,
             attachment_data: None,
@@ -136,6 +137,7 @@ mod tests {
     }
     fn row(index: usize) -> RenderedMessage {
         RenderedMessage {
+            memory: None,
             codemode: None,
             ask: None,
             attachments: Vec::new(),

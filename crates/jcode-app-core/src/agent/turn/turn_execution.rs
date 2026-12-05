@@ -732,6 +732,7 @@ impl Agent {
             .map(|msg| HistoryMessage {
                 codemode: msg.codemode,
                 ask: msg.ask,
+                memory: msg.memory,
                 attachments: msg.attachments,
                 response_stats: msg.response_stats,
                 timestamp_ms: msg.timestamp_ms,
@@ -757,6 +758,7 @@ impl Agent {
             .map(|msg| HistoryMessage {
                 codemode: msg.codemode,
                 ask: msg.ask,
+                memory: msg.memory,
                 attachments: msg.attachments,
                 response_stats: msg.response_stats,
                 timestamp_ms: msg.timestamp_ms,
@@ -792,6 +794,7 @@ impl Agent {
             .map(|msg| HistoryMessage {
                 codemode: msg.codemode,
                 ask: msg.ask,
+                memory: msg.memory,
                 attachments: msg.attachments,
                 response_stats: msg.response_stats,
                 timestamp_ms: msg.timestamp_ms,
@@ -974,6 +977,7 @@ impl Agent {
                 }
                 for (id, name, content) in self.append_interrupted_tool_results(&interrupted)? {
                     let _ = event_tx.send(ServerEvent::ToolDone {
+                        memory: None,
                         codemode: None,
                         ask: None,
                         id,

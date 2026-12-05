@@ -1616,6 +1616,7 @@ impl Agent {
                         let codemode =
                             crate::tool::codemode_ledger::output_summary(&tc.name, &output);
                         let ask = crate::tool::ask_output_record(&tc.name, &output);
+                        let memory = crate::tool::memory_output_display(&tc.name, &output);
                         let mut blocks = tool_output_to_content_blocks(tc.id, output);
                         if self.provider.name().eq_ignore_ascii_case("openai")
                             && self.native_deferred_mcp()
@@ -1630,6 +1631,7 @@ impl Agent {
                             tool_elapsed.as_millis() as u64,
                             codemode,
                             ask,
+                            memory,
                         );
                         tool_results_dirty = true;
                     }
@@ -1663,6 +1665,7 @@ impl Agent {
                             }],
                             tool_elapsed.as_millis() as u64,
                             crate::tool::codemode_ledger::error_summary(&e),
+                            None,
                             None,
                         );
                         tool_results_dirty = true;

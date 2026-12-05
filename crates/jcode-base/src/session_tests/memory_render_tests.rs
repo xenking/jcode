@@ -19,6 +19,7 @@ fn a_stored_memory_injection_renders_before_the_message_it_preceded() {
         2,
         5,
         Vec::new(),
+        Vec::new(),
     );
     session.add_message(Role::User, user("second prompt"));
 
@@ -46,10 +47,86 @@ fn a_stored_memory_injection_renders_before_the_message_it_preceded() {
 }
 
 #[test]
+fn stored_memory_entries_survive_reload_for_injections_and_tool_rows() {
+    let item = |content: &str| jcode_session_types::MemoryDisplayItem {
+        id: format!("mem_{}", content.len()),
+        category: "fact".into(),
+        content: content.into(),
+        tags: Vec::new(),
+        updated_at: None,
+        scope: None,
+        relevance: None,
+    };
+    let numbered = "Deploy order:\n1. build\n2. test";
+    let mut session =
+        Session::create_with_id("session_memory_render_items".to_string(), None, None);
+    session.record_memory_injection(
+        "summary".to_string(),
+        format!("## Facts\n1. {numbered}\n2. Second"),
+        2,
+        0,
+        Vec::new(),
+        vec![item(numbered), item("Second")],
+    );
+    let recalled = jcode_session_types::MemoryDisplay {
+        action: jcode_session_types::MemoryDisplayAction::Recalled,
+        query: None,
+        items: vec![item(numbered)],
+    };
+    session.add_message(
+        Role::Assistant,
+        vec![ContentBlock::ToolUse {
+            id: "recall".to_string(),
+            name: "memory".to_string(),
+            input: serde_json::json!({"action": "recall"}),
+            thought_signature: None,
+        }],
+    );
+    session.add_tool_result(
+        vec![ContentBlock::ToolResult {
+            tool_use_id: "recall".into(),
+            content: format!("Recent memories:\n## Facts\n1. {numbered}"),
+            is_error: None,
+        }],
+        1,
+        None,
+        None,
+        Some(Box::new(recalled.clone())),
+    );
+    let rendered = render_messages(&session);
+    let injection = rendered.iter().find(|row| row.role == "memory").unwrap();
+    let injected = injection.memory.as_ref().expect("injection entries");
+    assert_eq!(
+        injected.action,
+        jcode_session_types::MemoryDisplayAction::AutoRecalled
+    );
+    assert_eq!(injected.items.len(), 2);
+    assert_eq!(injected.items[0].content, numbered);
+    let tool_row = rendered.iter().find(|row| row.role == "tool").unwrap();
+    assert_eq!(tool_row.memory.as_deref(), Some(&recalled));
+    // Both survive the stored form a reload reads.
+    let stored = session.messages.last().unwrap();
+    let stored: jcode_session_types::StoredMessage =
+        serde_json::from_value(serde_json::to_value(stored).unwrap()).unwrap();
+    assert_eq!(stored.memory.as_deref(), Some(&recalled));
+    let injection = &session.memory_injections[0];
+    let injection: jcode_session_types::StoredMemoryInjection =
+        serde_json::from_value(serde_json::to_value(injection).unwrap()).unwrap();
+    assert_eq!(injection.items.len(), 2);
+}
+
+#[test]
 fn an_injection_without_display_text_is_only_its_label() {
     let mut session =
         Session::create_with_id("session_memory_render_label".to_string(), None, None);
-    session.record_memory_injection("summary".to_string(), "   ".to_string(), 1, 0, Vec::new());
+    session.record_memory_injection(
+        "summary".to_string(),
+        "   ".to_string(),
+        1,
+        0,
+        Vec::new(),
+        Vec::new(),
+    );
 
     let rendered = render_messages(&session);
     assert_eq!(rendered.len(), 1);
@@ -66,6 +143,7 @@ fn injections_hidden_behind_the_compacted_window_are_not_resurrected() {
         "- [fact] old".to_string(),
         1,
         0,
+        Vec::new(),
         Vec::new(),
     );
     session.add_message(Role::User, user("old prompt"));

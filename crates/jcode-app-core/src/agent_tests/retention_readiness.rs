@@ -301,6 +301,7 @@ async fn retention_readiness_scorecard() {
         1,
         0,
         vec!["retention-memory-v1".to_string()],
+        Vec::new(),
     );
     let session_id = d0.session_id().to_string();
     let d0_answer = d0

@@ -170,6 +170,7 @@ mod cached_size_tests {
     #[test]
     fn stored_sizes_match_full_serialization_after_metadata_and_content_changes() {
         let mut message = super::super::StoredMessage {
+            memory: None,
             codemode: None,
             ask: None,
             attachment_data: None,

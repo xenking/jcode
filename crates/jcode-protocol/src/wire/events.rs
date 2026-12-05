@@ -189,6 +189,9 @@ pub enum ServerEvent {
         /// The typed answer when this is a completed `ask`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ask: Option<Box<jcode_session_types::AskRecord>>,
+        /// Display-only memory entries of a memory call or injection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        memory: Option<Box<jcode_session_types::MemoryDisplay>>,
     },
 
     /// Rendered images produced during the live turn, including image-bearing
@@ -556,6 +559,9 @@ pub enum ServerEvent {
         /// Age of the precomputed memory payload at injection time
         #[serde(default)]
         computed_age_ms: u64,
+        /// Display-only memory entries of a memory call or injection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        memory: Option<Box<jcode_session_types::MemoryDisplay>>,
     },
 
     /// Memory activity state update for remote clients.

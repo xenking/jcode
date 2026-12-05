@@ -50,6 +50,7 @@ pub(super) fn emit_ndjson_event(
             error,
             codemode,
             ask,
+            memory: _,
         } => {
             let mut row = serde_json::json!({
                 "type": "tool_done",

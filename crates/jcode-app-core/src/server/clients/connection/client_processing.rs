@@ -619,6 +619,7 @@ pub(super) async fn start_processing_message(
                     .repair_force_stopped_tools(start_message_index);
                 for (id, name) in stopped_tools {
                     let _ = tx.send(ServerEvent::ToolDone {
+                        memory: None,
                         codemode: None,
                         ask: None,
                         id,

@@ -733,6 +733,7 @@ fn event_mapper_maps_tool_lifecycle() {
     assert_eq!(input[0]["rawInput"]["command"], "true");
 
     let done = mapper.map_event(ServerEvent::ToolDone {
+        memory: None,
         codemode: None,
         ask: None,
         id: "tool1".to_string(),

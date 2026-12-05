@@ -158,6 +158,7 @@ async fn restore_session_rehydrates_injected_memory_ids() {
         1,
         5,
         vec!["memory-persisted".to_string()],
+        Vec::new(),
     );
     restored_session
         .save_prepared()
@@ -279,6 +280,7 @@ async fn memory_injection_message_can_opt_out_of_persisting_to_history() {
     let mut agent = Agent::new(provider, registry);
     let before = agent.session.message_count();
     let memory = crate::memory::PendingMemory {
+        display_items: Vec::new(),
         prompt: "# Memory\n\n## Facts\n1. Use ephemeral mode".to_string(),
         display_prompt: None,
         computed_at: Instant::now(),
@@ -314,6 +316,7 @@ async fn memory_injection_message_can_persist_to_history() {
     let mut agent = Agent::new(provider, registry);
     let before = agent.session.message_count();
     let memory = crate::memory::PendingMemory {
+        display_items: Vec::new(),
         prompt: "# Memory\n\n## Facts\n1. Persist for cache".to_string(),
         display_prompt: None,
         computed_at: Instant::now(),
@@ -399,6 +402,7 @@ async fn env_snapshot_detail_is_minimal_for_empty_sessions_and_full_after_histor
     agent
         .session
         .append_stored_message(crate::session::StoredMessage {
+            memory: None,
             codemode: None,
             ask: None,
             attachment_data: None,

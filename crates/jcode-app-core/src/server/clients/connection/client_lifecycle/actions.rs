@@ -248,6 +248,7 @@ fn handle_run_subagent(
             Ok(output) => {
                 let output_text = output.output.clone();
                 let _ = tx.send(ServerEvent::ToolDone {
+                    memory: None,
                     codemode: None,
                     ask: None,
                     id: tool_call_id.clone(),
@@ -272,6 +273,7 @@ fn handle_run_subagent(
             Err(error) => {
                 let error_msg = format!("Error: {}", error);
                 let _ = tx.send(ServerEvent::ToolDone {
+                    memory: None,
                     codemode: None,
                     ask: None,
                     id: tool_call_id.clone(),

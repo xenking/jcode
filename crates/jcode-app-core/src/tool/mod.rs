@@ -14,6 +14,7 @@ mod apply_patch;
 mod ask;
 pub(crate) use ask::compile_body as compile_ask_body;
 pub(crate) use ask::output_record as ask_output_record;
+pub(crate) use memory::output_display as memory_output_display;
 #[path = "bash/bash.rs"]
 mod bash;
 #[path = "fs/line_anchor.rs"]

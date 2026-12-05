@@ -598,6 +598,7 @@ mod auth_tool_smoke_tests {
         content: Vec<crate::message::ContentBlock>,
     ) -> crate::session::StoredMessage {
         crate::session::StoredMessage {
+            memory: None,
             codemode: None,
             ask: None,
             attachment_data: None,

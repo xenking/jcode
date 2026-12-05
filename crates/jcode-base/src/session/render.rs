@@ -80,6 +80,7 @@ fn display_replay_rows(
             Some((
                 timestamp,
                 RenderedMessage {
+                    memory: None,
                     role: role.clone(),
                     content: content.clone(),
                     codemode: None,
@@ -589,6 +590,7 @@ fn render_messages_and_images_internal(
             ));
         }
         rendered.push(RenderedMessage {
+            memory: None,
             codemode: None,
             ask: None,
             attachments: Vec::new(),
@@ -683,6 +685,7 @@ fn render_messages_and_images_internal(
         // check happened, so replace the body with a one-liner.
         if let Some(summary) = auto_poke_user_message_display_summary(msg) {
             rendered.push(RenderedMessage {
+                memory: None,
                 codemode: None,
                 ask: None,
                 attachments: Vec::new(),
@@ -818,6 +821,7 @@ fn render_messages_and_images_internal(
                             &mut text_boundaries,
                             reasoning_len,
                             RenderedMessage {
+                                memory: None,
                                 codemode: None,
                                 ask: None,
                                 attachments: Vec::new(),
@@ -880,6 +884,7 @@ fn render_messages_and_images_internal(
                                     .cloned()
                             })
                             .or_else(|| msg.ask.clone()),
+                        memory: msg.memory.clone(),
                         attachments: Vec::new(),
                         response_stats: None,
                         tool_duration_ms: msg.tool_duration_ms,
@@ -957,6 +962,7 @@ fn render_messages_and_images_internal(
                             &mut text_boundaries,
                             reasoning_len,
                             RenderedMessage {
+                                memory: None,
                                 codemode: None,
                                 ask: None,
                                 attachments: Vec::new(),
@@ -982,6 +988,7 @@ fn render_messages_and_images_internal(
                         }
                     });
                     rendered.push(RenderedMessage {
+                        memory: None,
                         codemode: None,
                         ask: None,
                         attachments: Vec::new(),
@@ -1023,6 +1030,7 @@ fn render_messages_and_images_internal(
                 &mut text_boundaries,
                 reasoning_len,
                 RenderedMessage {
+                    memory: None,
                     codemode: None,
                     // A client-opened ask's record rides on its own decision row.
                     ask: msg.ask.clone().filter(|record| record.opened_by.is_some()),
@@ -1095,6 +1103,7 @@ fn memory_injection_row(injection: &StoredMemoryInjection) -> RenderedMessage {
     RenderedMessage {
         codemode: None,
         ask: None,
+        memory: jcode_session_types::MemoryDisplay::auto_recalled(&injection.items),
         attachments: Vec::new(),
         response_stats: None,
         tool_duration_ms: None,
@@ -1342,6 +1351,7 @@ fn compaction_divider_row(
     idle: bool,
 ) -> RenderedMessage {
     RenderedMessage {
+        memory: None,
         codemode: None,
         ask: None,
         attachments: Vec::new(),

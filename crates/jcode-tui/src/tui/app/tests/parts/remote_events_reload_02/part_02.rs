@@ -482,6 +482,7 @@ fn test_tool_done_preserves_sibling_streaming_tool_inputs_and_intents() {
     // First result arrives. This must not erase tool_b's streamed input.
     app.handle_server_event(
         crate::protocol::ServerEvent::ToolDone {
+            memory: None,
             codemode: None,
             ask: None,
             id: "tool_a".to_string(),
@@ -504,6 +505,7 @@ fn test_tool_done_preserves_sibling_streaming_tool_inputs_and_intents() {
     // Second result arrives and its display message keeps the intent/url.
     app.handle_server_event(
         crate::protocol::ServerEvent::ToolDone {
+            memory: None,
             codemode: None,
             ask: None,
             id: "tool_b".to_string(),
@@ -610,6 +612,7 @@ fn send_native_search_row(
     );
     app.handle_server_event(
         ServerEvent::ToolDone {
+            memory: None,
             codemode: None,
             ask: None,
             id: id.to_string(),
@@ -655,6 +658,7 @@ fn test_retry_rollback_discards_native_search_rows_from_aborted_attempt() {
     );
     app.handle_server_event(
         ServerEvent::ToolDone {
+            memory: None,
             codemode: None,
             ask: None,
             id: "toolu_earlier".to_string(),
@@ -731,6 +735,7 @@ fn test_native_search_rows_from_completed_attempt_survive_later_rollback() {
     );
     app.handle_server_event(
         ServerEvent::ToolDone {
+            memory: None,
             codemode: None,
             ask: None,
             id: "toolu_bash".to_string(),

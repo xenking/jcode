@@ -706,6 +706,7 @@ mod tests {
     #[test]
     fn tool_duration_restored_metadata_wins_and_missing_stays_unknown() {
         let mut row = RenderedMessage {
+            memory: None,
             codemode: None,
             ask: None,
             attachments: Vec::new(),
@@ -743,6 +744,7 @@ mod tests {
     #[test]
     fn rendered_attachments_are_collapsed_in_transcript() {
         let rendered = RenderedMessage {
+            memory: None,
             codemode: None,
             ask: None,
             attachments: vec![
@@ -796,6 +798,7 @@ mod tests {
     #[test]
     fn rendered_messages_convert_to_display_messages() {
         let rendered = RenderedMessage {
+            memory: None,
             codemode: None,
             ask: None,
             attachments: Vec::new(),

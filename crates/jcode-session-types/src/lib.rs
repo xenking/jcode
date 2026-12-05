@@ -39,7 +39,10 @@ pub use jcode_message_types::ask::{
     AskOption, AskQuestion, AskRecord, AskResponse, ClientAskResolution, OpenClientAsk,
     ToolApproval, is_ask_tool, validate_ask_questions,
 };
-pub use memory::{memory_injection_content, memory_injection_label};
+pub use memory::{
+    MemoryDisplay, MemoryDisplayAction, MemoryDisplayItem, memory_injection_content,
+    memory_injection_label,
+};
 mod transcription;
 pub use title::{
     AUTO_LANE_START, DEFAULT_TITLE_MODELS, TITLE_CHAR_MAX, TITLE_SYSTEM_PROMPT, TITLE_WORD_MAX,
@@ -150,6 +153,9 @@ pub struct RenderedMessage {
     /// The typed answer of an `ask` result; the result text is derived from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<Box<AskRecord>>,
+    /// Display-only memory entries of a memory call or injection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<Box<MemoryDisplay>>,
     /// Present only on the final visible assistant row of a completed stored
     /// user turn. Tool-only intermediate rounds contribute to these totals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -378,6 +384,9 @@ pub struct StoredMemoryInjection {
     /// Message index this injection occurred before (for replay timing)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before_message: Option<usize>,
+    /// The injected entries, in the order `content` lists them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<MemoryDisplayItem>,
     /// Timestamp when injection occurred
     pub timestamp: DateTime<Utc>,
 }
@@ -413,6 +422,9 @@ pub struct StoredMessage {
     /// The typed answer of an `ask` result; the result text is derived from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<Box<AskRecord>>,
+    /// Display-only memory entries of a memory call or injection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<Box<MemoryDisplay>>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

@@ -1636,6 +1636,7 @@ impl BridgeState {
                 content,
                 tool: None,
                 ask: None,
+                memory: None,
             });
         };
         for message in value["messages"].as_array().into_iter().flatten() {

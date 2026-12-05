@@ -1391,6 +1391,7 @@ fn test_create_transfer_session_from_parent_copies_todos_and_uses_compacted_cont
         app.session
             .messages_mut_for_tests()
             .push(crate::session::StoredMessage {
+                memory: None,
                 codemode: None,
                 ask: None,
                 attachment_data: None,

@@ -1064,6 +1064,7 @@ fn history_response_stats_cross_real_render_protocol_and_sdk_boundary() {
     let legacy: Vec<_> = jcode_base::session::render_messages(&session)
         .into_iter()
         .map(|row| jcode_base::protocol::HistoryMessage {
+            memory: None,
             attachments: Vec::new(),
             role: row.role,
             content: row.content,

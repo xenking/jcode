@@ -14,6 +14,7 @@ fn at(seconds: i64) -> chrono::DateTime<Utc> {
 
 fn user_message(second: i64) -> StoredMessage {
     StoredMessage {
+        memory: None,
         codemode: None,
         ask: None,
         attachment_data: None,
@@ -33,6 +34,7 @@ fn user_message(second: i64) -> StoredMessage {
 
 fn assistant_message(second: i64, prompt_tokens: u64) -> StoredMessage {
     StoredMessage {
+        memory: None,
         codemode: None,
         ask: None,
         attachment_data: None,

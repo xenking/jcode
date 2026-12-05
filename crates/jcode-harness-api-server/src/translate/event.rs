@@ -603,6 +603,7 @@ impl BridgeState {
                 name: event["name"].as_str().unwrap_or("").to_string(),
                 output: event["output"].as_str().unwrap_or("").to_string(),
                 error: event["error"].as_str().map(str::to_string),
+                memory: Self::memory_display(event),
             })],
             "side_panel_state" => {
                 let session_id = event["session_id"].as_str().or(self.session_id.as_deref());
@@ -892,6 +893,7 @@ impl BridgeState {
                         content: m["content"].as_str().unwrap_or("").to_string(),
                         tool: Self::history_tool(m),
                         ask: Self::history_client_ask(m),
+                        memory: Self::memory_display(m),
                     })
                     .collect();
                 let images = match Self::daemon_list(event, "images") {
@@ -1124,6 +1126,7 @@ impl BridgeState {
                                 content: m["content"].as_str().unwrap_or("").to_string(),
                                 tool: Self::history_tool(m),
                                 ask: Self::history_client_ask(m),
+                                memory: Self::memory_display(m),
                             })
                             .collect()
                     })
@@ -1458,6 +1461,7 @@ impl BridgeState {
                     session_id: session(self),
                     count,
                     content: jcode_session_types::memory_injection_content(count, &display),
+                    memory: Self::memory_display(event),
                 })]
             }
             "memory_activity" => {

@@ -724,6 +724,7 @@ impl Agent {
             count as u32,
             age_ms,
             memory.memory_ids.clone(),
+            memory.display_items.clone(),
         );
     }
 
@@ -1637,6 +1638,7 @@ impl Agent {
                     is_error: Some(true),
                 };
                 let stored_message = StoredMessage {
+                    memory: None,
                     codemode: None,
                     ask: None,
                     attachment_data: None,

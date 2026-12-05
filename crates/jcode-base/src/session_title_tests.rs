@@ -98,6 +98,7 @@ impl Provider for TitleProvider {
 
 fn user(text: &str) -> StoredMessage {
     StoredMessage {
+        memory: None,
         codemode: None,
         ask: None,
         attachment_data: None,
@@ -117,6 +118,7 @@ fn user(text: &str) -> StoredMessage {
 
 fn assistant(text: &str) -> StoredMessage {
     StoredMessage {
+        memory: None,
         codemode: None,
         ask: None,
         attachment_data: None,

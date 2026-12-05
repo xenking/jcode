@@ -689,33 +689,62 @@ fn selected_recall_entries(entries: &[MemoryEntry], limit: usize) -> Vec<&Memory
     selected
 }
 
+/// The entries [`format_entries_for_prompt`] lists, in the order it lists
+/// them, for a display that must agree with the formatted text.
+pub fn prompt_entries(entries: &[MemoryEntry], limit: usize) -> Vec<&MemoryEntry> {
+    sections(selected_entries_for_prompt(entries, limit))
+        .into_iter()
+        .flat_map(|(_, items)| items)
+        .collect()
+}
+
+/// The entries [`format_relevant_prompt`] lists, in the order it lists them.
+pub fn relevant_prompt_entries(entries: &[MemoryEntry], limit: usize) -> Vec<&MemoryEntry> {
+    sections(selected_recall_entries(entries, limit))
+        .into_iter()
+        .flat_map(|(_, items)| items)
+        .collect()
+}
+
+/// Entries grouped under their section titles in prompt order: the built-in
+/// categories first, then custom ones by name.
+fn sections(entries: Vec<&MemoryEntry>) -> Vec<(String, Vec<&MemoryEntry>)> {
+    let mut by_category: HashMap<MemoryCategory, Vec<&MemoryEntry>> = HashMap::new();
+    for entry in entries {
+        by_category
+            .entry(entry.category.clone())
+            .or_default()
+            .push(entry);
+    }
+    let mut ordered = Vec::new();
+    for (category, title) in [
+        (MemoryCategory::Correction, "Corrections"),
+        (MemoryCategory::Fact, "Facts"),
+        (MemoryCategory::Preference, "Preferences"),
+        (MemoryCategory::Entity, "Entities"),
+    ] {
+        if let Some(items) = by_category.remove(&category) {
+            ordered.push((title.to_owned(), items));
+        }
+    }
+    let custom: BTreeMap<String, Vec<&MemoryEntry>> = by_category
+        .into_iter()
+        .map(|(category, items)| match category {
+            MemoryCategory::Custom(name) => (name, items),
+            other => (other.to_string(), items),
+        })
+        .collect();
+    ordered.extend(custom);
+    ordered
+}
+
 fn format_selected_entries(
     entries: Vec<&MemoryEntry>,
     include_header: bool,
     include_updated_at_comments: bool,
 ) -> Option<String> {
-    let mut sections: HashMap<MemoryCategory, Vec<&MemoryEntry>> = HashMap::new();
-
-    for entry in entries {
-        sections
-            .entry(entry.category.clone())
-            .or_default()
-            .push(entry);
-    }
-
-    if sections.is_empty() {
-        return None;
-    }
-
     let mut output = String::new();
-    let order = [
-        MemoryCategory::Correction,
-        MemoryCategory::Fact,
-        MemoryCategory::Preference,
-        MemoryCategory::Entity,
-    ];
-
-    let mut write_section = |title: &str, items: Vec<&MemoryEntry>| {
+    for (title, items) in sections(entries) {
         if !output.is_empty() {
             output.push('\n');
         }
@@ -729,34 +758,6 @@ fn format_selected_entries(
                 ));
             }
         }
-    };
-
-    for cat in &order {
-        if let Some(items) = sections.remove(cat) {
-            let title = match cat {
-                MemoryCategory::Correction => "Corrections",
-                MemoryCategory::Fact => "Facts",
-                MemoryCategory::Preference => "Preferences",
-                MemoryCategory::Entity => "Entities",
-                MemoryCategory::Custom(_) => "Custom",
-            };
-            write_section(title, items);
-        }
-    }
-
-    let mut custom_sections: BTreeMap<String, Vec<&MemoryEntry>> = BTreeMap::new();
-    for (cat, items) in sections {
-        match cat {
-            MemoryCategory::Custom(name) => {
-                custom_sections.insert(name, items);
-            }
-            other => {
-                custom_sections.insert(other.to_string(), items);
-            }
-        }
-    }
-    for (name, items) in custom_sections {
-        write_section(&name, items);
     }
 
     if output.is_empty() {

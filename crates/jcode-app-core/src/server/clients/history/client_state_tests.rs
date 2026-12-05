@@ -883,6 +883,7 @@ async fn assert_history_service_tier_and_pdf_capability(
         ..session.route()
     });
     session.append_stored_message(crate::session::StoredMessage {
+        memory: None,
         codemode: None,
         ask: None,
         attachment_data: None,
@@ -1379,6 +1380,7 @@ async fn assert_busy_attach_identity() {
         ..session.route()
     });
     session.append_stored_message(crate::session::StoredMessage {
+        memory: None,
         codemode: None,
         ask: None,
         attachment_data: None,

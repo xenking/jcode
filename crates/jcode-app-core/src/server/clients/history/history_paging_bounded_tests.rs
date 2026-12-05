@@ -463,6 +463,7 @@ fn bounded_history_keeps_tool_and_client_ask_records() {
         1,
         None,
         Some(Box::new(tool.clone())),
+        None,
     );
     session.add_client_ask_record(client.clone());
 

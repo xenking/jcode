@@ -519,6 +519,7 @@ fn normalize_imported_history(session: &mut Session, apply_limits: bool) -> bool
             kept_reversed.insert(
                 0,
                 StoredMessage {
+                    memory: None,
                     codemode: None,
                     ask: None,
                     attachment_data: None,
@@ -801,6 +802,7 @@ fn import_session_from_file_with_target(
                 .unwrap_or_else(|| crate::id::new_id("msg"));
 
             imported_messages.push(StoredMessage {
+                memory: None,
                 codemode: None,
                 ask: None,
                 attachment_data: None,
@@ -965,6 +967,7 @@ fn append_text_message(
         return;
     }
     session.append_stored_message(StoredMessage {
+        memory: None,
         codemode: None,
         ask: None,
         attachment_data: None,

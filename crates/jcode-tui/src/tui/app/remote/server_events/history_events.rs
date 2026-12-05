@@ -85,6 +85,7 @@ pub(super) fn handle_history_event(
         messages.reserve(prefix.len() + tail.len());
         messages.extend(prefix.into_iter().map(|msg| {
             crate::protocol::HistoryMessage {
+                memory: None,
                 codemode: None,
                 ask: None,
                 attachments: Vec::new(),

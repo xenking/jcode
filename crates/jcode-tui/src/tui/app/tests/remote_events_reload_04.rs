@@ -759,6 +759,7 @@ fn test_new_for_remote_uses_startup_stub_without_loading_full_transcript() {
         ..session.route()
     });
     session.append_stored_message(crate::session::StoredMessage {
+        memory: None,
         codemode: None,
         ask: None,
         attachment_data: None,
@@ -2690,6 +2691,7 @@ fn resumed_history_restores_last_provider_reported_context_usage() {
             session_id: "ses_restore_context_tokens".to_string(),
             messages: vec![
                 crate::protocol::HistoryMessage {
+                    memory: None,
                     codemode: None,
                     ask: None,
                     tool_duration_ms: None,
@@ -2702,6 +2704,7 @@ fn resumed_history_restores_last_provider_reported_context_usage() {
                     tool_data: None,
                 },
                 crate::protocol::HistoryMessage {
+                    memory: None,
                     codemode: None,
                     ask: None,
                     tool_duration_ms: None,

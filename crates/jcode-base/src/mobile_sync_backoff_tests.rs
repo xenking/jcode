@@ -82,6 +82,7 @@ async fn failed_uploads_skip_unchanged_reloads_but_retry_changes_deadlines_and_g
     session
         .messages_mut_for_tests()
         .push(jcode_session_types::StoredMessage {
+            memory: None,
             codemode: None,
             ask: None,
             attachment_data: None,

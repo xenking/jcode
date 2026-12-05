@@ -72,7 +72,8 @@ pub use jcode_session_types::{
     TurnStopReason,
 };
 pub use jcode_session_types::{
-    CodemodeCall, CodemodeCallStatus, CodemodeDirection, CodemodeStatus, CodemodeSummary,
+    CodemodeCall, CodemodeCallStatus, CodemodeDirection, CodemodeStatus, CodemodeSubject,
+    CodemodeSummary, MemoryDisplay, MemoryDisplayAction, MemoryDisplayItem,
 };
 pub use jcode_session_types::{SIDE_QUESTIONS_CAPABILITY, SideQuestionTopic};
 pub use jcode_side_panel_types::{

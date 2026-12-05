@@ -474,6 +474,7 @@ pub(super) fn recent_history_window(
     }
     messages = messages.split_off(start);
     messages.insert(0, HistoryMessage {
+        memory: None,
         codemode: None,
         ask: None,
         attachments: Vec::new(),
@@ -591,6 +592,7 @@ fn rendered_to_history_message(msg: crate::session::RenderedMessage) -> HistoryM
     HistoryMessage {
         codemode: msg.codemode,
         ask: msg.ask,
+        memory: msg.memory,
         attachments: msg.attachments,
         response_stats: msg.response_stats,
         timestamp_ms: msg.timestamp_ms,

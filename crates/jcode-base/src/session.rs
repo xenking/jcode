@@ -444,6 +444,7 @@ struct MessageMeta {
     display_role: Option<StoredDisplayRole>,
     codemode: Option<Box<jcode_session_types::CodemodeSummary>>,
     ask: Option<Box<jcode_session_types::AskRecord>>,
+    memory: Option<Box<jcode_session_types::MemoryDisplay>>,
 }
 
 impl Session {
@@ -1686,6 +1687,7 @@ impl Session {
         duration_ms: u64,
         codemode: Option<Box<jcode_session_types::CodemodeSummary>>,
         ask: Option<Box<jcode_session_types::AskRecord>>,
+        memory: Option<Box<jcode_session_types::MemoryDisplay>>,
     ) -> String {
         self.push_message(
             Role::User,
@@ -1694,6 +1696,7 @@ impl Session {
                 tool_duration_ms: Some(duration_ms),
                 codemode,
                 ask,
+                memory,
                 ..MessageMeta::default()
             },
         )
@@ -1711,6 +1714,7 @@ impl Session {
             display_role,
             codemode,
             ask,
+            memory,
         } = meta;
         let id = new_id("message");
         self.append_stored_message(StoredMessage {
@@ -1724,6 +1728,7 @@ impl Session {
             token_usage,
             codemode,
             ask,
+            memory,
         });
         id
     }
@@ -1954,6 +1959,7 @@ impl Session {
         count: u32,
         age_ms: u64,
         memory_ids: Vec<String>,
+        items: Vec<jcode_session_types::MemoryDisplayItem>,
     ) {
         let injection = StoredMemoryInjection {
             summary,
@@ -1962,6 +1968,7 @@ impl Session {
             memory_ids,
             age_ms: Some(age_ms),
             before_message: Some(self.messages.len()),
+            items,
             timestamp: Utc::now(),
         };
         self.memory_profile_cache.memory_injections_count += 1;

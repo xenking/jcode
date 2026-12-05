@@ -1232,6 +1232,7 @@ fn context_occupancy_wire_shape() {
 #[test]
 fn memory_events_wire_shape() {
     let injected = ServerFrame::event(ApiEvent::MemoryInjected {
+        memory: None,
         session_id: "s".into(),
         count: 2,
         content: "auto-recalled 2 memories\n\n- [fact] the build uses mold".into(),

@@ -162,6 +162,9 @@ impl Agent {
                     display_prompt: memory.display_prompt.clone(),
                     prompt_chars: memory.prompt.chars().count(),
                     computed_age_ms,
+                    memory: jcode_session_types::MemoryDisplay::auto_recalled(
+                        &memory.display_items,
+                    ),
                 });
                 if persisted {
                     messages_with_memory.push(message);
@@ -801,6 +804,7 @@ impl Agent {
                                     });
                                 }
                                 let _ = event_tx.send(ServerEvent::ToolDone {
+                                    memory: None,
                                     codemode: None,
                                     ask: None,
                                     id,
@@ -951,6 +955,7 @@ impl Agent {
                             .cloned()
                             .unwrap_or_default();
                         let _ = event_tx.send(ServerEvent::ToolDone {
+                            memory: None,
                             codemode: None,
                             ask: None,
                             id: tool_use_id.clone(),
@@ -1736,6 +1741,7 @@ impl Agent {
                 self.refuse_finish_tools(&tool_calls)?;
                 for call in &tool_calls {
                     let _ = event_tx.send(ServerEvent::ToolDone {
+                        memory: None,
                         id: call.id.clone(),
                         name: call.name.clone(),
                         output: FINISH_TOOL_REFUSAL.into(),

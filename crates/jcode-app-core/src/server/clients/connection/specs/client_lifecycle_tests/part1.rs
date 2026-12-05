@@ -1207,6 +1207,7 @@ async fn text_framing_keeps_order_across_active_attachments_and_journal_replay()
             message: "Incoming DM".into(),
         },
         ServerEvent::MemoryInjected {
+            memory: None,
             count: 1,
             prompt: "One recalled memory".into(),
             display_prompt: None,

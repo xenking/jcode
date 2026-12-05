@@ -63,6 +63,7 @@ fn fixtures(home: &Path, count: usize) -> Vec<SessionInfo> {
             if i == count / 2 { NEEDLE } else { "padding" }
         );
         local.append_stored_message(crate::session::StoredMessage {
+            memory: None,
             codemode: None,
             ask: None,
             attachment_data: None,

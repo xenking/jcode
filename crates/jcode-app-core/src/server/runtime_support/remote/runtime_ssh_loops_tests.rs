@@ -821,6 +821,7 @@ fn server_loop_stops_after_a_poke_turn_without_tool_calls() {
 
 fn stored(content: Vec<ContentBlock>) -> crate::session::StoredMessage {
     crate::session::StoredMessage {
+        memory: None,
         codemode: None,
         ask: None,
         attachment_data: None,

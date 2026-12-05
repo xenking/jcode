@@ -54,6 +54,42 @@ fn running_codemode_receipts_reach_the_client_with_their_parent_call() {
 }
 
 #[test]
+fn memory_entries_reach_the_client_with_tool_results_and_injections() {
+    let mut state = state_with_session();
+    let memory = json!({"action": "recalled", "query": "deploy", "items": [
+        {"id": "mem_1", "category": "fact", "content": "Deploy order:\n1. build\n2. test"}
+    ]});
+    let frames = state.legacy_event_to_api(&json!({
+        "type": "tool_done", "id": "recall", "name": "memory",
+        "output": "Recent memories:\n## Facts\n1. Deploy order:\n1. build\n2. test",
+        "memory": memory
+    }));
+    let ApiEvent::ToolDone {
+        memory: Some(live), ..
+    } = &frames[0].event
+    else {
+        panic!("expected memory entries: {frames:?}")
+    };
+    assert_eq!(live.items.len(), 1);
+    assert_eq!(serde_json::to_value(live).unwrap(), memory);
+
+    let injected = json!({"action": "auto_recalled", "items": [
+        {"id": "mem_2", "category": "preference", "content": "Terse"}
+    ]});
+    let frames = state.legacy_event_to_api(&json!({
+        "type": "memory_injected", "count": 1, "prompt": "## Preferences\n1. Terse",
+        "display_prompt": "## Preferences\n1. Terse", "memory": injected
+    }));
+    let ApiEvent::MemoryInjected {
+        memory: Some(live), ..
+    } = &frames[0].event
+    else {
+        panic!("expected injected entries: {frames:?}")
+    };
+    assert_eq!(serde_json::to_value(live).unwrap(), injected);
+}
+
+#[test]
 fn legacy_swarm_statuses_have_distinct_receive_order_stamps() {
     let mut state = state_with_session();
     let stamps = ["ready", "running"].map(|status| {

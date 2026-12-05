@@ -283,6 +283,7 @@ fn run_collects_one_turn() {
             );
             push(
                 ApiEvent::ToolDone {
+                    memory: None,
                     codemode: None,
                     ask: None,
                     session_id: s.clone(),

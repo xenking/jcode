@@ -490,6 +490,7 @@ fn test_new_for_remote_fresh_spawn_restores_local_transcript() {
             ..session.route()
         });
         session.append_stored_message(crate::session::StoredMessage {
+            memory: None,
             codemode: None,
             ask: None,
             attachment_data: None,
@@ -564,6 +565,7 @@ fn test_new_for_remote_restores_display_history_without_retaining_session_transc
             ..session.route()
         });
         session.append_stored_message(crate::session::StoredMessage {
+            memory: None,
             codemode: None,
             ask: None,
             attachment_data: None,
@@ -602,6 +604,7 @@ fn test_remote_startup_restores_swarm_delivery_as_compact_card() {
             crate::session::Session::create_with_id(session_id.to_string(), None, None);
         let body = "Detailed implementation report. ".repeat(40);
         session.append_stored_message(crate::session::StoredMessage {
+            memory: None,
             codemode: None,
             ask: None,
             attachment_data: None,

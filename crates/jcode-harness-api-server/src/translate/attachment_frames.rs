@@ -17,6 +17,12 @@ impl BridgeState {
         serde::Deserialize::deserialize(event).ok()
     }
 
+    /// Memory entries of a `memory` tool result, injection event or history
+    /// row. Display-only: a malformed payload drops the entries, not the row.
+    pub(super) fn memory_display(event: &Value) -> Option<Box<jcode_session_types::MemoryDisplay>> {
+        serde_json::from_value(event.get("memory")?.clone()).ok()
+    }
+
     /// The typed answer of an `ask` row or event; sessions saved before records
     /// existed carry only the result text, which is rebuilt here.
     pub(super) fn ask_record(

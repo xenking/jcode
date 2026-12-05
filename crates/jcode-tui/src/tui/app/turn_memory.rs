@@ -70,6 +70,7 @@ impl App {
             count as u32,
             age_ms,
             memory_ids,
+            Vec::new(),
         );
         if let Err(err) = self.session.save() {
             crate::logging::warn(&format!(
