@@ -32,6 +32,12 @@ WAIT_GUIDANCE = (
     "Do not duplicate the running task or change inputs it is still using."
 )
 TODO_FOOTER = "(Descriptions and history omitted; call todo with no changes to read them.)"
+# Later copies keep these pointers; the request restores the paragraph when
+# compaction folds every full copy, which this window-free replay never does.
+POINTERS = {
+    WAIT_GUIDANCE: "(Same background-task guidance as above.)",
+    TODO_FOOTER: "(Descriptions omitted as above.)",
+}
 LANE_HEADER = "\n\nAuthoritative assigned todo lane:\n"
 
 
@@ -52,7 +58,7 @@ def dedup_result_instruction(text, tool, seen):
     if paragraph not in seen:
         seen.add(paragraph)
         return text
-    return text[:start].rstrip("\n") + text[end:]
+    return text[:start].rstrip("\n") + "\n\n" + POINTERS[paragraph] + text[end:]
 
 
 def dedup_assigned_lane(text):
@@ -90,6 +96,11 @@ def todo_delta(text, prior, args):
         "plan_changed": plan_text != old_plan,
         "snapshot": f"result:{digest(text)}",
     }
+    open_items = {}
+    for name, row in rows_by_name.items():
+        if row.get("status") not in ("completed", "cancelled"):
+            open_items.setdefault(row.get("status"), []).append(name)
+    receipt["open"] = open_items
     previous_order = [name for name in old if name in rows_by_name]
     current_order = [name for name in rows_by_name if name in old]
     if previous_order != current_order:
