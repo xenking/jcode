@@ -54,16 +54,6 @@ impl AwaitWaitState {
     }
 }
 
-/// Result of a wait over more than one target, process-backed or durable.
-#[derive(Debug)]
-struct WaitManyOutcome {
-    reason: String,
-    tasks: Vec<background::TaskStatusFile>,
-    dependencies: Vec<AwaitWaitState>,
-    /// Ids that matched neither a task nor a durable dependency.
-    unknown: Vec<String>,
-}
-
 pub(super) async fn wait_on_await_dependency(
     ctx: &ToolContext,
     id: &str,

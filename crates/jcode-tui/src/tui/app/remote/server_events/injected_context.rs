@@ -5,7 +5,7 @@ pub(super) fn handle(
     content: String,
     display_role: Option<String>,
     point: String,
-    tools_skipped: Option<u32>,
+    tools_skipped: Option<usize>,
 ) -> bool {
     crate::logging::info(&format!(
         "REMOTE_INTERRUPT_EVENT_RECEIVED kind=soft_interrupt_injected session={:?} point={} display_role={:?} tools_skipped={:?} content_bytes={} content_chars={} pending_soft_interrupts={}",
