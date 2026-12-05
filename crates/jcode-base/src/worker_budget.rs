@@ -277,7 +277,7 @@ fn warn(db: &mut Connection, worker: &str, now: i64) -> Result<Option<String>> {
 pub fn decide(
     worker: &str,
     actor: &str,
-    request_id: Option<&str>,
+    request_id: &str,
     decision: &BudgetDecision,
 ) -> Result<BudgetRequest> {
     let mut db = open(false)?.context("worker budget ledger unavailable")?;
@@ -295,7 +295,7 @@ fn decide_in(
     db: &mut Connection,
     worker: &str,
     actor: &str,
-    request_id: Option<&str>,
+    request_id: &str,
     decision: &BudgetDecision,
     now: i64,
 ) -> Result<BudgetRequest> {
@@ -310,10 +310,7 @@ fn decide_in(
         pending.coordinator == actor,
         "only the coordinator receiving this request can decide it"
     );
-    ensure!(
-        request_id.is_none_or(|id| pending.id == id),
-        "budget request has changed"
-    );
+    ensure!(pending.id == request_id, "budget request has changed");
     if let Some(since) = budget.paused_since.take() {
         budget.started_at = budget
             .started_at

@@ -453,8 +453,10 @@ fn test_comm_budget_wire_tag_is_independent_of_spawn() -> anyhow::Result<()> {
         session_id: "coordinator".into(),
         operation: BudgetAction::Decide {
             worker: "worker".into(),
-            request_id: Some("budget-1".into()),
-            decision: BudgetDecision::Deny { reason: "Already done".into() },
+            request_id: "budget-1".into(),
+            decision: BudgetDecision::Deny {
+                reason: "Already done".into(),
+            },
         },
     };
     let wire = serde_json::to_value(&request)?;

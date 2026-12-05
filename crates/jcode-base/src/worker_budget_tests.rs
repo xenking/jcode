@@ -55,7 +55,7 @@ fn warn_once_at_eighty_percent_and_refuse_the_first_extra_call() {
         &mut db,
         "worker",
         "root",
-        None,
+        "request-worker",
         &BudgetDecision::Grant { extra: delta(5, 0) },
         2,
     )
@@ -85,7 +85,7 @@ fn denial_remains_blocked_and_one_approved_extension_reopens_immediately() {
                 &mut db,
                 "worker",
                 actor,
-                None,
+                &requested.id,
                 &BudgetDecision::Grant { extra: delta(1, 0) },
                 2
             )
@@ -96,7 +96,7 @@ fn denial_remains_blocked_and_one_approved_extension_reopens_immediately() {
         &mut db,
         "worker",
         "root",
-        None,
+        &requested.id,
         &BudgetDecision::Deny {
             reason: "Time to report".into(),
         },
@@ -119,9 +119,9 @@ fn denial_remains_blocked_and_one_approved_extension_reopens_immediately() {
     )
     .unwrap();
     let grant = BudgetDecision::Grant { extra: delta(1, 0) };
-    assert!(decide_in(&mut db, "worker", "root", Some("request-worker"), &grant, 6).is_err());
-    decide_in(&mut db, "worker", "root", Some("second-request"), &grant, 6).unwrap();
-    assert!(decide_in(&mut db, "worker", "root", None, &grant, 6).is_err());
+    assert!(decide_in(&mut db, "worker", "root", "request-worker", &grant, 6).is_err());
+    decide_in(&mut db, "worker", "root", "second-request", &grant, 6).unwrap();
+    assert!(decide_in(&mut db, "worker", "root", "second-request", &grant, 6).is_err());
     assert!(admit(&mut db, "worker", false, 7).unwrap());
     assert!(
         admit(&mut db, "worker", false, 8)
@@ -141,9 +141,9 @@ fn nested_extensions_debit_the_parents_remaining_budget_across_children() {
         submit_in(&mut db, request(child, "parent", delta(2, 0)), 1).unwrap();
     }
     let grant = BudgetDecision::Grant { extra: delta(2, 0) };
-    decide_in(&mut db, "first", "parent", None, &grant, 1).unwrap();
+    decide_in(&mut db, "first", "parent", "request-first", &grant, 1).unwrap();
     assert!(
-        decide_in(&mut db, "second", "parent", None, &grant, 1)
+        decide_in(&mut db, "second", "parent", "request-second", &grant, 1)
             .unwrap_err()
             .to_string()
             .contains("remaining budget")
@@ -183,9 +183,9 @@ fn rerouting_pending_budget_revokes_the_old_coordinator_and_request() {
     assert_eq!(persisted[0].meter.usage.tool_calls, 1);
     assert_eq!(persisted[0].meter.tool_call_limit, Some(1));
     let decision = BudgetDecision::Grant { extra: delta(1, 0) };
-    assert!(decide("worker", "parent", Some(&fallback.id), &decision).is_err());
-    assert!(decide("worker", "root", Some(&pending.request.id), &decision).is_err());
-    decide("worker", "root", Some(&fallback.id), &decision).unwrap();
+    assert!(decide("worker", "parent", &fallback.id, &decision).is_err());
+    assert!(decide("worker", "root", &pending.request.id, &decision).is_err());
+    decide("worker", "root", &fallback.id, &decision).unwrap();
     assert!(pending_requests().unwrap().is_empty());
     assert!(admit_tool("worker", false).unwrap());
     assert!(admit_tool("worker", false).unwrap_err().is::<Exhausted>());
@@ -219,8 +219,8 @@ fn unchanged_request_does_not_notify_again_and_replacement_revokes_old_id() {
     assert_eq!(update.replaced, Some(original));
     assert_eq!(update.pending.request, replacement);
     let grant = BudgetDecision::Grant { extra: delta(2, 0) };
-    assert!(decide_in(&mut db, "worker", "root", Some("request-worker"), &grant, 4).is_err());
-    decide_in(&mut db, "worker", "root", Some("replacement"), &grant, 4).unwrap();
+    assert!(decide_in(&mut db, "worker", "root", "request-worker", &grant, 4).is_err());
+    decide_in(&mut db, "worker", "root", "replacement", &grant, 4).unwrap();
 }
 
 #[test]
@@ -255,7 +255,7 @@ fn reload_preserves_runtime_usage_request_and_approved_limit() {
         &mut db,
         "worker",
         "root",
-        Some(&requested.id),
+        &requested.id,
         &BudgetDecision::Grant { extra: delta(0, 5) },
         11,
     )
@@ -299,7 +299,7 @@ fn time_grant_adds_usable_time_even_after_an_overdue_request_and_wait() {
         &mut db,
         "worker",
         "root",
-        None,
+        "request-worker",
         &BudgetDecision::Grant { extra: delta(0, 5) },
         37,
     )

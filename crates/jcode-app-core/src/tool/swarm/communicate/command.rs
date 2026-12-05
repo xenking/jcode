@@ -409,7 +409,11 @@ impl CommunicateInput {
                     };
                     BudgetAction::Decide {
                         worker,
-                        request_id: self.request_id.take(),
+                        request_id: self
+                            .request_id
+                            .take()
+                            .filter(|id| !id.trim().is_empty())
+                            .ok_or_else(|| anyhow::anyhow!("request_id is required"))?,
                         decision,
                     }
                 };

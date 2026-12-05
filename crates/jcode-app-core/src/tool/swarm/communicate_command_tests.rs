@@ -69,7 +69,7 @@ fn worker_budget_actions_keep_terms_and_target_typed() {
         panic!("expected a budget decision");
     };
     assert_eq!(worker, "worker");
-    assert_eq!(request_id.as_deref(), Some("budget-1"));
+    assert_eq!(request_id, "budget-1");
     assert_eq!(
         decision,
         BudgetDecision::Grant {
@@ -91,6 +91,14 @@ fn error(input: Value) -> String {
 #[test]
 fn missing_required_fields_report_the_action_specific_message() {
     let cases = [
+        (
+            json!({"action": "grant_budget", "to_session": "worker", "tool_calls": 2}),
+            "request_id is required",
+        ),
+        (
+            json!({"action": "deny_budget", "to_session": "worker", "reason": "Done"}),
+            "request_id is required",
+        ),
         (
             json!({"action": "share"}),
             "'key' is required for share action",

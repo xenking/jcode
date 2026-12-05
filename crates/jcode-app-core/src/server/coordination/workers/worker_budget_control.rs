@@ -157,7 +157,7 @@ impl Delivery {
                 self.resolve(
                     &request.worker,
                     &request.coordinator,
-                    Some(&request.id),
+                    &request.id,
                     &BudgetDecision::Deny {
                         reason: TIMEOUT_REASON.into(),
                     },
@@ -212,7 +212,7 @@ impl Delivery {
                 request_id,
                 decision,
             } => {
-                self.resolve(&worker, session, request_id.as_deref(), &decision, false)
+                self.resolve(&worker, session, &request_id, &decision, false)
                     .await
             }
         }
@@ -309,7 +309,7 @@ impl Delivery {
         &self,
         worker: &str,
         coordinator: &str,
-        id: Option<&str>,
+        id: &str,
         decision: &BudgetDecision,
         owner: bool,
     ) -> Result<Value> {

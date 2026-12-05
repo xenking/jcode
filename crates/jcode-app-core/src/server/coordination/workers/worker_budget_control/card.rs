@@ -72,7 +72,7 @@ impl Delivery {
                 .resolve(
                     &request.worker,
                     &request.coordinator,
-                    Some(&request.id),
+                    &request.id,
                     &decision,
                     true,
                 )

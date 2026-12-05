@@ -164,7 +164,7 @@ pub(super) fn parameters() -> Value {
             },
             "tool_calls": {"type": "integer", "minimum": 0, "description": "Extra calls to request or grant."},
             "runtime_secs": {"type": "integer", "minimum": 0, "description": "Extra seconds to request or grant."},
-            "request_id": {"type": "string", "description": "Budget request ID."},
+            "request_id": {"type": "string", "description": "Required for grant_budget and deny_budget."},
             "reason": {"type": "string", "description": "Required for request_budget and deny_budget."},
             "remaining_work": {"type": "string", "description": "Required work summary for request_budget."},
             "limits": {

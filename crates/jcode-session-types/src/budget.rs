@@ -89,7 +89,7 @@ pub enum BudgetAction {
     },
     Decide {
         worker: String,
-        request_id: Option<String>,
+        request_id: String,
         decision: BudgetDecision,
     },
 }
