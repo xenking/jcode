@@ -443,6 +443,30 @@ fn deliver_reminders(session: &str) -> Option<String> {
 }
 
 #[tokio::test]
+async fn user_cancel_drops_a_queued_todo_reminder() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    crate::env::set_var("JCODE_HOME", home.path());
+    crate::config::Config::invalidate_cache();
+    let provider = RecordingProvider::default();
+    let mut agent = Agent::new_with_initial_working_dir(
+        Arc::new(provider.clone()),
+        crate::tool::Registry::empty(),
+        home.path().to_str(),
+    );
+    let session = agent.session_id().to_owned();
+    todo::save_todos(&session, &open_snapshot().todos).unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    run_followups(&mut agent, tx).await.unwrap();
+    assert!(crate::server::reminders::deadline(&session).is_some());
+    // A protocol Cancel stops continuation until the user writes again.
+    set_user_stopped(&session, true);
+    assert_eq!(deliver_reminders(&session), None);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn resolved_await_reminds_once_about_its_waiting_todo() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();

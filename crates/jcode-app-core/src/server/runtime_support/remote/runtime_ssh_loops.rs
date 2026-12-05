@@ -144,8 +144,12 @@ pub(super) fn initialize_remote_session(session_id: &str, enabled: bool) -> Resu
 }
 
 /// A user cancel pauses daemon continuation; new user input resumes it. Never
-/// creates a disabled state file for a session that has none yet.
+/// creates a disabled state file for a session that has none yet. A todo
+/// reminder queued before the cancel is continuation too, so it is dropped.
 pub(in crate::server) fn set_user_stopped(session_id: &str, stopped: bool) {
+    if stopped {
+        cancel_todo_reminders(session_id);
+    }
     let result = initialize_remote_session(session_id, crate::config::config().features.auto_poke)
         .and_then(|()| {
             update_state(session_id, |state| {
