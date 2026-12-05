@@ -142,10 +142,11 @@ impl BackgroundTaskManager {
     /// and with no output or task event for its whole window. A task that
     /// recovered makes a stall warning about it stale.
     pub fn is_still_stalled(&self, task_id: &str) -> bool {
-        let Some(status) = std::fs::read_to_string(self.status_path_for(task_id))
-            .ok()
-            .and_then(|content| serde_json::from_str::<TaskStatusFile>(&content).ok())
-        else {
+        // A missing or unreadable status means the task is gone, not stalled.
+        let Ok(content) = std::fs::read_to_string(self.status_path_for(task_id)) else {
+            return false;
+        };
+        let Ok(status) = serde_json::from_str::<TaskStatusFile>(&content) else {
             return false;
         };
         let Some(window) = status
@@ -154,15 +155,19 @@ impl BackgroundTaskManager {
         else {
             return false;
         };
-        let output_at = std::fs::metadata(self.output_path_for(task_id))
+        // No output file yet means no output activity yet.
+        let output_at = match std::fs::metadata(self.output_path_for(task_id))
             .and_then(|meta| meta.modified())
-            .ok()
-            .map(DateTime::<Utc>::from);
-        let event_at = status
-            .event_history
-            .last()
-            .and_then(|event| DateTime::parse_from_rfc3339(&event.timestamp).ok())
-            .map(|at| at.with_timezone(&Utc));
+        {
+            Ok(at) => Some(DateTime::<Utc>::from(at)),
+            Err(_) => None,
+        };
+        let event_at = status.event_history.last().and_then(|event| {
+            match DateTime::parse_from_rfc3339(&event.timestamp) {
+                Ok(at) => Some(at.with_timezone(&Utc)),
+                Err(_) => None,
+            }
+        });
         output_at.max(event_at).is_none_or(|at| {
             (Utc::now() - at)
                 .to_std()
