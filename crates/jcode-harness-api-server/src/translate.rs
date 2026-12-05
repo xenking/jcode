@@ -171,6 +171,8 @@ pub struct BridgeState {
     pub(crate) side_questions_supported: bool,
     /// The daemon carries routing events, gate answers and intents.
     pub(crate) routing_supported: bool,
+    /// The daemon takes `client_ask_*` requests.
+    pub(crate) client_asks_supported: bool,
     /// The daemon serves `desktop_state_*` on a dedicated connection.
     pub(crate) desktop_state_supported: bool,
     /// Legacy id -> API id of in-flight Desktop state requests.
@@ -245,6 +247,7 @@ impl BridgeState {
             session_tools_supported: daemon.session_tools(),
             side_questions_supported: daemon.side_questions(),
             routing_supported: daemon.routing(),
+            client_asks_supported: daemon.client_asks(),
             desktop_state_supported: daemon.desktop_state(),
             force_stop_turn_supported: daemon.force_stop_turn(),
             supports_user_response: hello["supports_user_response"].as_bool().unwrap_or(false),
@@ -1632,6 +1635,7 @@ impl BridgeState {
                 role: role.to_owned(),
                 content,
                 tool: None,
+                ask: None,
             });
         };
         for message in value["messages"].as_array().into_iter().flatten() {

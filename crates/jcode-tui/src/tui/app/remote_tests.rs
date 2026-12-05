@@ -89,6 +89,7 @@ fn rex_status_tracks_question_resume_success_and_acknowledgement() {
             revision: None,
             body: None,
             requester_label: None,
+            opened_by: None,
         },
         &mut remote,
     );

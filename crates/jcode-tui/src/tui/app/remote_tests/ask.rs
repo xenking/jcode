@@ -12,7 +12,7 @@ fn approval_snapshots_queue_and_peer_close_removes_only_the_matching_request() {
         let event = ServerEvent::AskUserRequest {
             request_id: id.into(), tool_call_id: id.into(),
             questions: serde_json::from_value(serde_json::json!([{"question":"Allow?", "options":[{"label":"Deny"},{"label":"Allow once"}]}])).unwrap(),
-            kind: crate::protocol::AskKind::McpApproval, revision: Some(0), body: None, requester_label: None,
+            kind: crate::protocol::AskKind::McpApproval, revision: Some(0), body: None, requester_label: None, opened_by: None,
         };
         handle_server_event(&mut app, event, &mut remote);
     }
@@ -55,6 +55,7 @@ fn live_ask_result_preserves_questions_without_tool_input_event() {
             revision: None,
             body: None,
             requester_label: None,
+            opened_by: None,
         },
         &mut remote,
     );

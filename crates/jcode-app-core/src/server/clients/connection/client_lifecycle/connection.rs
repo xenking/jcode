@@ -377,6 +377,7 @@ impl ClientConnection {
                                         kind,
                                         revision: None,
                                         body: None,
+                                        opened_by: None,
                                     },
                                     "client_lifecycle: AskUserRequest",
                                 );

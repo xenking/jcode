@@ -1,6 +1,8 @@
 mod response_stats;
 
 #[cfg(test)]
+mod client_ask_tests;
+#[cfg(test)]
 mod image_context_tests;
 #[cfg(test)]
 mod prompt_count_tests;
@@ -1022,7 +1024,8 @@ fn render_messages_and_images_internal(
                 reasoning_len,
                 RenderedMessage {
                     codemode: None,
-                    ask: None,
+                    // A client-opened ask's record rides on its own decision row.
+                    ask: msg.ask.clone().filter(|record| record.opened_by.is_some()),
                     attachments: msg
                         .attachment_data
                         .as_ref()

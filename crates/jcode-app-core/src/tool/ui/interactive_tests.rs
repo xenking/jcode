@@ -750,3 +750,144 @@ async fn the_newest_live_client_is_the_one_stdin_requests_go_to() {
     drop(first_guard);
     assert!(sender("latest-client-session").is_none());
 }
+
+#[tokio::test]
+async fn a_client_ask_is_shown_to_every_client_and_only_its_opener_path_changes_it() {
+    let session = "client-ask-session";
+    let opener = AskOpener {
+        client: "Review hub".into(),
+        key: "merge:batch-1".into(),
+    };
+    let (legacy_tx, _legacy_rx) = mpsc::unbounded_channel();
+    let (event_tx, mut desktop) = mpsc::unbounded_channel();
+    let first = attach_connection(session, legacy_tx, false, "Desktop".into(), Some(event_tx));
+    let (legacy_tx, _paired_legacy_rx) = mpsc::unbounded_channel();
+    let (event_tx, mut paired) = mpsc::unbounded_channel();
+    let _second = attach_connection(session, legacy_tx, false, "Paired".into(), Some(event_tx));
+
+    let opened = open_client(session, opener.clone(), vec![question("Merge?")], None)
+        .await
+        .unwrap();
+    let answer = opened.answer.expect("a new ask has a waiter");
+    for queue in [&mut desktop, &mut paired] {
+        let Ok(ServerEvent::AskUserRequest {
+            request_id,
+            requester_label,
+            opened_by,
+            ..
+        }) = queue.try_recv()
+        else {
+            panic!("client ask card")
+        };
+        assert_eq!(request_id, opened.request_id);
+        assert_eq!(requester_label.as_deref(), Some("Review hub"));
+        assert_eq!(opened_by.as_ref(), Some(&opener));
+    }
+
+    // Opening the key again changes nothing and shows nothing new.
+    let again = open_client(session, opener.clone(), vec![question("Other?")], None)
+        .await
+        .unwrap();
+    assert_eq!(again.request_id, opened.request_id);
+    assert!(again.answer.is_none());
+    assert!(desktop.try_recv().is_err());
+
+    // Not the turn's question: chat text and the agent's ask tool leave it alone.
+    assert!(!answer_with_text(session, "Go", Vec::new()));
+    assert!(owned_pending(session).is_empty());
+    assert!(withdraw_ask(session, &opened.request_id, "agent".into()).is_err());
+    assert!(
+        update(
+            session,
+            &opened.request_id,
+            Some(vec![question("x?")]),
+            None
+        )
+        .is_err()
+    );
+    assert_eq!(list_client(session).len(), 1);
+
+    assert_eq!(
+        update_client(
+            session,
+            &opened.request_id,
+            Some(vec![question("Merge now?")]),
+            None
+        )
+        .unwrap(),
+        1
+    );
+    assert!(matches!(
+        paired.try_recv(),
+        Ok(ServerEvent::AskUserRequest {
+            revision: Some(1),
+            ..
+        })
+    ));
+    let _ = desktop.try_recv();
+    first
+        .answer(
+            &opened.request_id,
+            AskResponse {
+                revision: Some(1),
+                answers: Some(vec![AskAnswer {
+                    selected: vec!["B".into()],
+                    ..AskAnswer::default()
+                }]),
+                fields: None,
+            },
+        )
+        .unwrap();
+    let answered = answer.await.unwrap().unwrap();
+    assert_eq!(answered.by, "Desktop");
+    assert_eq!(answered.questions[0].question, "Merge now?");
+    assert!(matches!(
+        paired.try_recv(),
+        Ok(ServerEvent::AskClosed { closure: AskClosure::Answered { by }, .. }) if by == "Desktop"
+    ));
+    assert!(list_client(session).is_empty());
+
+    // Withdrawal reaches the opener's waiter with its reason.
+    let withdrawn = open_client(session, opener, vec![question("Again?")], None)
+        .await
+        .unwrap();
+    withdraw_client(session, &withdrawn.request_id, "Batch changed".into()).unwrap();
+    assert!(matches!(
+        withdrawn.answer.unwrap().await,
+        Ok(Err(AskFailure::WithdrawnWithReason(reason))) if reason == "Batch changed"
+    ));
+}
+
+#[tokio::test]
+async fn a_stopped_session_drops_its_client_asks_so_the_opener_hears_session_gone() {
+    let session = "client-ask-stopped-session";
+    let (legacy_tx, _legacy_rx) = mpsc::unbounded_channel();
+    let (event_tx, mut desktop) = mpsc::unbounded_channel();
+    let _client = attach_connection(session, legacy_tx, false, "Desktop".into(), Some(event_tx));
+    let opened = open_client(
+        session,
+        AskOpener {
+            client: "Review hub".into(),
+            key: "merge:gone".into(),
+        },
+        vec![question("Merge?")],
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        desktop.try_recv(),
+        Ok(ServerEvent::AskUserRequest { .. })
+    ));
+    withdraw(session);
+    assert!(matches!(
+        desktop.try_recv(),
+        Ok(ServerEvent::AskClosed {
+            closure: AskClosure::Withdrawn { .. },
+            ..
+        })
+    ));
+    // No answer and no reason: the waiter is dropped, which the server reports as session_gone.
+    assert!(opened.answer.unwrap().await.is_err());
+    assert!(list_client(session).is_empty());
+}

@@ -446,6 +446,8 @@ export interface HistoryMessage {
   content: string;
   attachments?: StoredAttachment[];
   tool?: HistoryTool;
+  /** On a "system" row recording an ask an attached client opened. */
+  ask?: AskRecord;
 }
 
 export type CodemodeStatus = "success" | "error";
@@ -687,6 +689,24 @@ export type ApiRequest =
       /** Omit answers to decline. */
       response: AskResponse;
     }
+  | {
+      /** Put an ask in front of a person in the session for this client, with no model turn. Requires `client_asks`. */
+      req: "open_client_ask";
+      session_id: string;
+      opened_by: AskOpener;
+      questions?: AskQuestion[];
+      body?: AskBody;
+    }
+  | {
+      req: "update_client_ask";
+      session_id: string;
+      request_id: string;
+      questions?: AskQuestion[];
+      body?: AskBody;
+      clear_body?: boolean;
+    }
+  | { req: "withdraw_client_ask"; session_id: string; request_id: string; reason: string }
+  | { req: "list_client_asks"; session_id: string }
   | {
       req: "permission_response";
       session_id: string;
@@ -1084,6 +1104,17 @@ export type ApiEvent =
       body?: { type: string; [key: string]: unknown };
       /** Who may answer; omitted means a plain question. */
       kind?: "mcp_approval" | "worker_mcp_approval" | "premium_spawn" | "cold_wake" | "computer_use";
+      /** Set when an attached client opened the ask, not the session's agent. */
+      opened_by?: AskOpener;
+    }
+  | { ev: "client_ask_state"; session_id: string; request_id: string; revision: number; created: boolean }
+  | { ev: "client_asks"; session_id: string; open: OpenClientAsk[]; resolved: AskRecord[] }
+  | {
+      ev: "client_ask_resolved";
+      session_id: string;
+      request_id: string;
+      opened_by: AskOpener;
+      resolution: ClientAskResolution;
     }
   | { ev: "ask_closed"; session_id: string; request_id: string; closure: AskClosure }
   | {
@@ -1296,6 +1327,9 @@ export const KNOWN_EVENT_KINDS = [
   "background_tasks",
   "message_accepted",
   "ask_request",
+  "client_ask_state",
+  "client_asks",
+  "client_ask_resolved",
   "ask_closed",
   "permission_request",
   "session_status",
@@ -1375,6 +1409,10 @@ export const KNOWN_REQUEST_KINDS = [
   "rewind",
   "rewind_transcript",
   "ask_response",
+  "open_client_ask",
+  "update_client_ask",
+  "withdraw_client_ask",
+  "list_client_asks",
   "permission_response",
   "list_models",
   "get_runtime_info",
@@ -1472,4 +1510,32 @@ export interface AskResponse {
 export interface AskRecord {
   questions: AskQuestion[];
   response: AskResponse;
+  /** Set when an attached client, not the agent, opened the ask. */
+  opened_by?: AskOpener;
+  /** Where the person answered, e.g. "Jcode Desktop on the host machine". */
+  answered_by?: string;
 }
+
+/** The attached client that opened an ask: its display name and its own key. */
+export interface AskOpener {
+  client: string;
+  key: string;
+}
+
+/** A native card body: exactly one of an applet view tree or Express source. */
+export interface AskBody {
+  view?: { type: string; [key: string]: unknown };
+  express?: string;
+}
+
+export interface OpenClientAsk {
+  request_id: string;
+  opened_by: AskOpener;
+  revision: number;
+  questions: AskQuestion[];
+}
+
+export type ClientAskResolution =
+  | { outcome: "answered"; record: AskRecord }
+  | { outcome: "withdrawn"; reason: string }
+  | { outcome: "session_gone" };

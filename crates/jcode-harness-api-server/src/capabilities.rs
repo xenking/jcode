@@ -35,6 +35,7 @@ pub struct DaemonCapabilities {
     bounded_history: bool,
     ask_response_images: bool,
     ask_live_cards: bool,
+    client_asks: bool,
     background_tasks: bool,
     routing: bool,
     side_questions: bool,
@@ -64,6 +65,7 @@ impl DaemonCapabilities {
             bounded_history: has("bounded_history_v1"),
             ask_response_images: has("ask_response_images"),
             ask_live_cards: has("ask_live_cards"),
+            client_asks: has("client_asks"),
             background_tasks: has(BACKGROUND_TASKS_CAPABILITY),
             routing: has(ROUTING_CAPABILITY),
             side_questions: has(SIDE_QUESTIONS_CAPABILITY),
@@ -143,6 +145,10 @@ impl DaemonCapabilities {
         self.bounded_history
     }
 
+    pub fn client_asks(&self) -> bool {
+        self.client_asks
+    }
+
     pub fn background_tasks(&self) -> bool {
         self.background_tasks
     }
@@ -188,6 +194,7 @@ impl DaemonCapabilities {
             (self.bounded_history, "bounded_history_v1"),
             (self.ask_response_images, "ask_response_images"),
             (self.ask_live_cards, "ask_live_cards"),
+            (self.client_asks, "client_asks"),
             (self.background_tasks, BACKGROUND_TASKS_CAPABILITY),
             (self.side_questions, SIDE_QUESTIONS_CAPABILITY),
             (self.routing, ROUTING_CAPABILITY),

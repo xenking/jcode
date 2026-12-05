@@ -419,9 +419,16 @@ impl BridgeState {
                         .transpose()?;
                     let revision = serde_json::from_value(event["revision"].clone())?;
                     let body = serde_json::from_value(event["body"].clone())?;
-                    Ok((questions, kind.unwrap_or_default(), revision, body))
+                    let opened_by = serde_json::from_value(event["opened_by"].clone())?;
+                    Ok((
+                        questions,
+                        kind.unwrap_or_default(),
+                        revision,
+                        body,
+                        opened_by,
+                    ))
                 }) {
-                    Ok((questions, kind, revision, body)) => {
+                    Ok((questions, kind, revision, body, opened_by)) => {
                         vec![ServerFrame::event(ApiEvent::AskRequest {
                             // The daemon can replay a pending ask before the correlated
                             // state reply establishes this new connection's identity.
@@ -433,6 +440,7 @@ impl BridgeState {
                             kind,
                             revision,
                             body,
+                            opened_by,
                         })]
                     }
                     Err(error) => Self::invalid_daemon_event(
@@ -450,6 +458,66 @@ impl BridgeState {
                 Err(error) => {
                     Self::invalid_daemon_event(None, format!("invalid decision record: {error}"))
                 }
+            },
+            "client_ask_state" => {
+                let id = event["id"].as_u64().unwrap_or(0);
+                let Some(api_id) = self.take_simple(id, SimpleKind::ClientAsk) else {
+                    return vec![];
+                };
+                vec![ServerFrame::reply(
+                    api_id,
+                    ApiEvent::ClientAskState {
+                        session_id: self.event_session_id(),
+                        request_id: event["request_id"].as_str().unwrap_or("").to_string(),
+                        revision: event["revision"].as_u64().unwrap_or(0),
+                        created: event["created"].as_bool().unwrap_or(false),
+                    },
+                )]
+            }
+            "client_asks" => {
+                let id = event["id"].as_u64().unwrap_or(0);
+                let Some(api_id) = self.take_simple(id, SimpleKind::ClientAskList) else {
+                    return vec![];
+                };
+                match serde_json::from_value(event["open"].clone())
+                    .and_then(|open| Ok((open, serde_json::from_value(event["resolved"].clone())?)))
+                {
+                    Ok((open, resolved)) => vec![ServerFrame::reply(
+                        api_id,
+                        ApiEvent::ClientAsks {
+                            session_id: self.event_session_id(),
+                            open,
+                            resolved,
+                        },
+                    )],
+                    Err(error) => Self::invalid_daemon_event(
+                        Some(api_id),
+                        format!("invalid daemon client ask list: {error}"),
+                    ),
+                }
+            }
+            "client_ask_resolved" => match serde_json::from_value(event["opened_by"].clone())
+                .and_then(|opened_by| {
+                    Ok((
+                        opened_by,
+                        serde_json::from_value(event["resolution"].clone())?,
+                    ))
+                }) {
+                Ok((opened_by, resolution)) => {
+                    vec![ServerFrame::event(ApiEvent::ClientAskResolved {
+                        session_id: event["session_id"]
+                            .as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| self.event_session_id()),
+                        request_id: event["request_id"].as_str().unwrap_or("").to_string(),
+                        opened_by,
+                        resolution,
+                    })]
+                }
+                Err(error) => Self::invalid_daemon_event(
+                    None,
+                    format!("invalid daemon client ask resolution: {error}"),
+                ),
             },
             "ask_closed" => match serde_json::from_value(event["closure"].clone()) {
                 Ok(closure) => vec![ServerFrame::event(ApiEvent::AskClosed {
@@ -813,6 +881,7 @@ impl BridgeState {
                         role: m["role"].as_str().unwrap_or("").to_string(),
                         content: m["content"].as_str().unwrap_or("").to_string(),
                         tool: Self::history_tool(m),
+                        ask: Self::history_client_ask(m),
                     })
                     .collect();
                 let images = match Self::daemon_list(event, "images") {
@@ -1044,6 +1113,7 @@ impl BridgeState {
                                 role: m["role"].as_str().unwrap_or("").to_string(),
                                 content: m["content"].as_str().unwrap_or("").to_string(),
                                 tool: Self::history_tool(m),
+                                ask: Self::history_client_ask(m),
                             })
                             .collect()
                     })

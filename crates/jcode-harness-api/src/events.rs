@@ -696,6 +696,37 @@ pub enum ApiEvent {
         revision: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         body: Option<Box<jcode_applet_types::View>>,
+        /// Set when an attached client opened the ask, not the session's agent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opened_by: Option<crate::AskOpener>,
+    },
+
+    /// Reply to `OpenClientAsk` or `UpdateClientAsk`. `created` is false when
+    /// the key was already open; nothing changed then.
+    ClientAskState {
+        session_id: String,
+        request_id: String,
+        revision: u64,
+        created: bool,
+    },
+
+    /// Reply to `ListClientAsks`.
+    ClientAsks {
+        session_id: String,
+        open: Vec<crate::OpenClientAsk>,
+        /// Records of answered client asks, oldest first, from the stored
+        /// transcript, so they survive a daemon restart.
+        resolved: Vec<jcode_session_types::AskRecord>,
+    },
+
+    /// A client-opened ask in this session ended. Sent to every attached
+    /// client; the opener matches `request_id` or `opened_by.key`. An answered
+    /// ask's record is already stored when this arrives.
+    ClientAskResolved {
+        session_id: String,
+        request_id: String,
+        opened_by: crate::AskOpener,
+        resolution: crate::ClientAskResolution,
     },
 
     /// The settled display record of a previously opened decision.
@@ -1179,6 +1210,10 @@ pub struct HistoryMessage {
     /// older servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<HistoryTool>,
+    /// On a "system" row recording an ask an attached client opened: the
+    /// typed decision (`opened_by`, questions, answer, `answered_by`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<Box<jcode_session_types::AskRecord>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

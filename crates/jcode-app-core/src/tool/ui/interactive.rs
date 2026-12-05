@@ -21,8 +21,8 @@
 
 use super::StdinInputRequest;
 use crate::protocol::{
-    ApprovalChoice, AskAnswer, AskAnswerRejection, AskClosure, AskKind, AskQuestion, AskResponse,
-    ServerEvent,
+    ApprovalChoice, AskAnswer, AskAnswerRejection, AskClosure, AskKind, AskOpener, AskQuestion,
+    AskResponse, ServerEvent,
 };
 use jcode_applet_types::View;
 use jcode_applet_types::form::{self, Field, FieldError};
@@ -37,7 +37,10 @@ use tokio_util::sync::CancellationToken;
 
 #[path = "interactive/ask.rs"]
 mod ask;
-pub(crate) use ask::{AnsweredAsk, ask_with_body, open, owned_pending, update, wait, withdraw_ask};
+pub(crate) use ask::{
+    AnswerRx, AnsweredAsk, ask_with_body, list_client, open, open_client, owned_pending, update,
+    update_client, wait, withdraw_ask, withdraw_client,
+};
 use ask::{Deferred, register, wait_for_answer};
 
 type ClientTx = UnboundedSender<StdinInputRequest>;
@@ -144,13 +147,18 @@ struct Pending {
     context_reply: Option<oneshot::Sender<Result<AnsweredAsk, AskFailure>>>,
     mcp_scope: Option<super::mcp_approval::Scope>,
     closed: CancellationToken,
+    /// The attached client that opened this ask, when the session's agent
+    /// did not. Only that path may update or withdraw it, and a message typed
+    /// in the chat never answers it: it is not the turn's question.
+    opener: Option<AskOpener>,
 }
 
 impl Pending {
-    fn complete(self, response: Result<AskResponse, AskFailure>) {
+    fn complete(self, response: Result<AskResponse, AskFailure>, by: &str) {
         let result = response.map(|response| AnsweredAsk {
             questions: self.questions,
             response,
+            by: by.to_owned(),
         });
         if let Some(context_reply) = self.context_reply {
             let _ = context_reply.send(result.clone());
@@ -232,15 +240,27 @@ impl Pending {
         questions
     }
 
+    /// What a card shown on `session` names as its asker: the opening client,
+    /// and the worker when it is shown away from the worker's own session.
+    fn requester_label(&self, session: &str) -> Option<String> {
+        let away = session != self.requester;
+        match &self.opener {
+            Some(opener) if away => Some(format!("{} for {}", opener.client, self.worker)),
+            Some(opener) => Some(opener.client.clone()),
+            None => away.then(|| self.worker.clone()),
+        }
+    }
+
     fn snapshot(&self, session: &str) -> ServerEvent {
         ServerEvent::AskUserRequest {
             request_id: self.request_id.clone(),
             questions: self.questions_for(session),
             tool_call_id: self.call.clone(),
-            requester_label: (session != self.requester).then(|| self.worker.clone()),
+            requester_label: self.requester_label(session),
             kind: self.kind,
             revision: Some(self.revision),
             body: self.body.clone(),
+            opened_by: self.opener.clone(),
         }
     }
 }
@@ -412,7 +432,7 @@ fn dispatch(pending: &Pending, session: &str, (client, target): &Target) -> bool
         prompt: pending.call.clone(),
         is_password: false,
         ask_questions: Some(questions),
-        ask_requester_label: (session != pending.requester).then(|| pending.worker.clone()),
+        ask_requester_label: pending.requester_label(session),
         response_tx,
     };
     if target.send(request).is_err() {
@@ -511,7 +531,7 @@ fn finish_answer(
         ),
         Answerer::Text => ("a message typed in the chat".to_owned(), None),
     };
-    let closure = AskClosure::Answered { by };
+    let closure = AskClosure::Answered { by: by.clone() };
     let mut response = response;
     if let Some(scope) = &pending.mcp_scope
         && let Ok(answer) = &response
@@ -541,7 +561,7 @@ fn finish_answer(
                             .remove(&id)
                             .expect("matching pending approval");
                         let resolved = covered_reply(other.revision, answer.approval_note());
-                        close_answer(state, other, Ok(resolved), &closure, None);
+                        close_answer(state, other, Ok(resolved), &closure, None, &by);
                     }
                 }
                 Err(error) => {
@@ -555,7 +575,7 @@ fn finish_answer(
             }
         }
     }
-    close_answer(state, pending, response, &closure, except);
+    close_answer(state, pending, response, &closure, except, &by);
 }
 
 fn close_answer(
@@ -564,6 +584,7 @@ fn close_answer(
     response: Result<AskResponse, AskFailure>,
     closure: &AskClosure,
     except: Option<u64>,
+    by: &str,
 ) {
     if pending.deferred
         && let Ok(response) = &response
@@ -583,7 +604,7 @@ fn close_answer(
     }
     announce_closed(state, &pending, closure, except);
     pending.closed.cancel();
-    pending.complete(response);
+    pending.complete(response, by);
 }
 
 fn settle_open_ask(state: &State, pending: &Pending, record: &crate::protocol::AskRecord) {
@@ -728,7 +749,7 @@ pub(crate) async fn ask(request: AskRequest) -> Result<AskResponse, AskFailure> 
 pub(super) async fn present_ask(
     request: AskRequest,
 ) -> Result<impl Future<Output = Result<AskResponse, AskFailure>>, AskFailure> {
-    let (entry, answer_rx) = register(request, None, false, None).await?;
+    let (entry, answer_rx) = register(request, None, false, None, None).await?;
     if state()
         .pending
         .get(&entry.request_id)
@@ -758,7 +779,7 @@ pub(super) async fn prepare_ask(
         request.attach_wait,
         request.parks_turn,
     );
-    let (entry, answer_rx) = register(request, body, false, mcp_scope).await?;
+    let (entry, answer_rx) = register(request, body, false, mcp_scope, None).await?;
     let Some(answer_rx) = answer_rx else {
         return Err(AskFailure::Invalid(
             "a blocking ask must register an answer receiver".into(),
@@ -1129,6 +1150,7 @@ pub(crate) fn answer_with_text(
             && pending.kind.accepts_typed_text()
             && !pending.questions.is_empty()
             && pending.revision == 0
+            && pending.opener.is_none()
             && !state.deferred.contains_key(&pending.request_id)
     })
     .into_iter()
@@ -1137,6 +1159,21 @@ pub(crate) fn answer_with_text(
     };
     finish_answer(&mut state, &request_id, Ok(response), Answerer::Text);
     true
+}
+
+/// Send `event` to every live client attached to `session_id` that takes
+/// events. Returns how many were sent to.
+pub(crate) fn tell_session(session_id: &str, event: &ServerEvent) -> usize {
+    let state = state();
+    state
+        .clients
+        .get(session_id)
+        .into_iter()
+        .flatten()
+        .filter(|client| client.live())
+        .filter_map(|client| client.events.as_ref())
+        .filter(|events| events.send(event.clone()).is_ok())
+        .count()
 }
 
 /// How other clients name a client that answered, from the name it connected

@@ -1329,6 +1329,39 @@ pub enum ServerEvent {
         revision: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         body: Option<Box<jcode_applet_types::View>>,
+        /// Set when an attached client opened the ask, not the session's agent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opened_by: Option<AskOpener>,
+    },
+
+    /// Reply to `client_ask_open` or `client_ask_update`. `created` is false
+    /// when the key was already open; nothing changed then.
+    #[serde(rename = "client_ask_state")]
+    ClientAskState {
+        id: u64,
+        request_id: String,
+        revision: u64,
+        created: bool,
+    },
+
+    /// Reply to `client_ask_list`.
+    #[serde(rename = "client_asks")]
+    ClientAsks {
+        id: u64,
+        open: Vec<crate::OpenClientAsk>,
+        /// Records of answered client asks, oldest first, from the stored
+        /// transcript, so they survive a daemon restart.
+        resolved: Vec<AskRecord>,
+    },
+
+    /// An ask a client opened in this session ended. Pushed to every client
+    /// attached to the session; the opener matches `request_id` or `key`.
+    #[serde(rename = "client_ask_resolved")]
+    ClientAskResolved {
+        session_id: String,
+        request_id: String,
+        opened_by: AskOpener,
+        resolution: crate::ClientAskResolution,
     },
 
     /// An `ask_user_request` this client was shown no longer takes an answer:

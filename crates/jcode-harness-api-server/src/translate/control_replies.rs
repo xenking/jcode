@@ -49,6 +49,11 @@ pub(super) enum SimpleKind {
     BackgroundTool,
     /// Awaiting `soft_interrupts_cancelled`.
     SoftInterruptCancel,
+    /// Awaiting `client_ask_state`, the answer to opening or updating a
+    /// client ask.
+    ClientAsk,
+    /// Awaiting `client_asks`.
+    ClientAskList,
     Credential {
         provider: String,
         configured: bool,
@@ -81,6 +86,8 @@ impl BridgeState {
                             | SimpleKind::SessionImage
                             | SimpleKind::ContextBreakdown
                             | SimpleKind::ShakeTools
+                            | SimpleKind::ClientAsk
+                            | SimpleKind::ClientAskList
                     )
             })?;
         let (_, api_id, _) = self.pending_simple.remove(index);

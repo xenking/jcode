@@ -1661,6 +1661,25 @@ impl Session {
         )
     }
 
+    /// Append the record of an ask an attached client opened and a person
+    /// answered: a context message the model reads (labelled with its
+    /// origin), rendered as a decision row and never as the user's prompt.
+    pub fn add_client_ask_record(&mut self, record: jcode_session_types::AskRecord) -> String {
+        let text = record.model_text();
+        self.push_message(
+            Role::User,
+            vec![ContentBlock::Text {
+                text,
+                cache_control: None,
+            }],
+            MessageMeta {
+                display_role: Some(StoredDisplayRole::System),
+                ask: Some(Box::new(record)),
+                ..MessageMeta::default()
+            },
+        )
+    }
+
     pub fn add_tool_result(
         &mut self,
         content: impl Into<crate::message::SharedContent>,

@@ -267,6 +267,7 @@ pub(super) fn connection_presence_pong(
             "bounded_history_v1".into(),
             "ask_response_images".into(),
             "ask_live_cards".into(),
+            "client_asks".into(),
             "runtime_commands".into(),
             jcode_session_types::CONTEXT_BREAKDOWN_CAPABILITY.into(),
             jcode_session_types::SIDE_QUESTIONS_CAPABILITY.into(),

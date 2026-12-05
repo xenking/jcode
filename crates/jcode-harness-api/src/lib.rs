@@ -47,6 +47,7 @@ pub use events::*;
 pub use jcode_applet_types;
 pub use jcode_message_types::ConversationPart;
 pub use jcode_message_types::{SpeedAvailability, SpeedMode, SpeedOption};
+pub use jcode_protocol::AskBody;
 pub use jcode_selfdev_types::ServingIdentity;
 pub use jcode_session_types::SessionImageRef;
 pub use jcode_session_types::desktop_state::{
@@ -65,6 +66,7 @@ pub use jcode_session_types::{
     ContextOccupancySource, SHAKE_TOOLS_CAPABILITY, SessionCatalogActivity, SessionCatalogContext,
     SessionOrigin, ShakeToolsAction, ShakeToolsResult, ShakeToolsStats, ToolApproval,
 };
+pub use jcode_session_types::{AskOpener, ClientAskResolution, OpenClientAsk};
 pub use jcode_session_types::{
     Attachment, FILE_ATTACHMENTS_CAPABILITY, RewindAnchor, RewindMessageKey, StoredAttachment,
     TurnStopReason,

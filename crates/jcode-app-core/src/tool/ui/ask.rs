@@ -45,6 +45,16 @@ struct Body {
     express: Option<String>,
 }
 
+/// Compile and validate a card body exactly as the `ask` tool does, for asks
+/// that attached clients open.
+pub(crate) fn compile_body(body: crate::protocol::AskBody) -> Result<Box<View>> {
+    Body {
+        view: body.view,
+        express: body.express,
+    }
+    .compile()
+}
+
 impl Body {
     fn compile(self) -> Result<Box<View>> {
         let view = match (self.view, self.express) {

@@ -12,6 +12,7 @@ pub mod ambient {
 mod apply_patch;
 #[path = "ui/ask.rs"]
 mod ask;
+pub(crate) use ask::compile_body as compile_ask_body;
 pub(crate) use ask::output_record as ask_output_record;
 #[path = "bash/bash.rs"]
 mod bash;

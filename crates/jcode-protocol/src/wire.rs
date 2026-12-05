@@ -916,6 +916,49 @@ pub enum Request {
         response: AskResponse,
     },
 
+    /// Put an ask in front of a person in the attached session on this
+    /// client's behalf, with no model turn. It goes through the same pending
+    /// ask registry as the agent's `ask` tool, so every attached client shows
+    /// the card. Answered with `client_ask_state`; its end is pushed to every
+    /// client of the session as `client_ask_resolved`. Opening a key that is
+    /// still open returns that ask unchanged.
+    #[serde(rename = "client_ask_open")]
+    ClientAskOpen {
+        id: u64,
+        opened_by: AskOpener,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        questions: Vec<AskQuestion>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<AskBody>,
+    },
+
+    /// Replace the questions or body of an ask this session's clients opened.
+    /// Answered with `client_ask_state` carrying the new revision.
+    #[serde(rename = "client_ask_update")]
+    ClientAskUpdate {
+        id: u64,
+        request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        questions: Option<Vec<AskQuestion>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<AskBody>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        clear_body: bool,
+    },
+
+    /// Take back an ask a client opened; `reason` replaces the card.
+    #[serde(rename = "client_ask_withdraw")]
+    ClientAskWithdraw {
+        id: u64,
+        request_id: String,
+        reason: String,
+    },
+
+    /// The client-opened asks of the attached session: still open, and the
+    /// answered ones the transcript records. Answered with `client_asks`.
+    #[serde(rename = "client_ask_list")]
+    ClientAskList { id: u64 },
+
     /// Answer a `routing_gate` the daemon raised for the attached session.
     #[serde(rename = "routing_gate_answer")]
     RoutingGateAnswer {

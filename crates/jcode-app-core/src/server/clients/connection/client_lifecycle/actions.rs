@@ -1229,6 +1229,18 @@ impl<'a> ActionCx<'a> {
                 };
                 let _ = self.client_event_tx.send(event);
             }
+            request @ (Request::ClientAskOpen { .. }
+            | Request::ClientAskUpdate { .. }
+            | Request::ClientAskWithdraw { .. }
+            | Request::ClientAskList { .. }) => {
+                super::super::client_asks::handle(
+                    request,
+                    self.client_session_id,
+                    &self.env.sessions,
+                    self.client_event_tx,
+                )
+                .await;
+            }
             Request::AgentTask { id, task, .. } => {
                 handle_agent_task(
                     id,

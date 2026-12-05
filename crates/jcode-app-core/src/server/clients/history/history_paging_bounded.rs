@@ -91,12 +91,23 @@ pub(super) fn records(session: &crate::session::Session) -> Result<Vec<String>, 
                 codemode: message.codemode,
                 ask: message.ask,
             });
-        records.push(serde_json::json!({
-            "message": { "role": message.role, "content": message.content,
-                "timestamp_ms": message.timestamp_ms, "response_stats": message.response_stats, "tool": tool },
-            "images": std::mem::take(&mut image_rows[index]),
-            "prompt_offset": prompt_offset,
-        }).to_string());
+        // A client-opened ask's decision row carries its typed record.
+        let client_ask = message
+            .ask
+            .filter(|record| message.role != "tool" && record.opened_by.is_some());
+        let mut row = serde_json::json!({ "role": message.role, "content": message.content,
+            "timestamp_ms": message.timestamp_ms, "response_stats": message.response_stats, "tool": tool });
+        if let Some(record) = client_ask {
+            row["ask"] = serde_json::json!(record);
+        }
+        records.push(
+            serde_json::json!({
+                "message": row,
+                "images": std::mem::take(&mut image_rows[index]),
+                "prompt_offset": prompt_offset,
+            })
+            .to_string(),
+        );
         prompt_offset += usize::from(is_prompt);
     }
     if records.is_empty() && !image_rows[0].is_empty() {

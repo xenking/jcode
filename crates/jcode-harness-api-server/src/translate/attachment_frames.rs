@@ -57,6 +57,19 @@ impl BridgeState {
         }]
     }
 
+    /// The decision record on a history row that records an ask an attached
+    /// client opened. Tool rows carry their own record in `tool`.
+    pub(super) fn history_client_ask(
+        message: &Value,
+    ) -> Option<Box<jcode_session_types::AskRecord>> {
+        if message["role"] == "tool" {
+            return None;
+        }
+        serde_json::from_value::<Box<jcode_session_types::AskRecord>>(message["ask"].clone())
+            .ok()
+            .filter(|record| record.opened_by.is_some())
+    }
+
     /// Tool identity of a daemon `tool` history row, if it carries one.
     pub(super) fn history_tool(message: &Value) -> Option<jcode_harness_api::HistoryTool> {
         let data = &message["tool_data"];
