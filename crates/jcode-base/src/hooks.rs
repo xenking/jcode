@@ -661,13 +661,17 @@ pub async fn run_pre_tool_gate(
                     current_input = updated.to_string();
                     outcome.updated_input = Some(updated);
                 }
-                GateDecision::Ask { .. } if updated.to_string() != current_input => {
-                    outcome.decision = GateDecision::Block {
-                        reason: "a later pre_tool hook tried to rewrite a call pending approval"
-                            .into(),
-                    };
+                GateDecision::Ask { .. } => {
+                    let rewritten = updated.to_string();
+                    if rewritten != current_input {
+                        outcome.decision = GateDecision::Block {
+                            reason:
+                                "a later pre_tool hook tried to rewrite a call pending approval"
+                                    .into(),
+                        };
+                    }
                 }
-                _ => {}
+                GateDecision::Block { .. } => {}
             }
         }
         if let Some(context) = verdict.context {
