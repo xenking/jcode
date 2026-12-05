@@ -446,17 +446,20 @@ async fn express_mount_update_and_wait_through_registry() {
     }
     let waiter_registry = registry.clone();
     let waiter = tokio::spawn(async move {
-        waiter_registry
-            .execute(
-                "functions.applet",
-                json!({
-                    "action":"update", "instance":"express-test", "wait":true,
-                    "express":"root = GreetingButton(\"Go\", \"go\", \"Ada\")"
-                }),
-                context("express-session", "update"),
-            )
-            .await
-            .unwrap()
+        let mut ctx = context("express-session", "update");
+        ctx.execution_mode = crate::tool::ToolExecutionMode::AgentTurn;
+        crate::agent::execute_callback_tool_for_test(
+            waiter_registry.as_ref().clone(),
+            "functions.applet".into(),
+            json!({
+                "action":"update", "instance":"express-test", "wait":true,
+                "express":"root = GreetingButton(\"Go\", \"go\", \"Ada\")"
+            }),
+            ctx,
+            Duration::ZERO,
+        )
+        .await
+        .unwrap()
     });
     let mut delivered = false;
     for _ in 0..100 {
@@ -499,7 +502,6 @@ async fn express_mount_update_and_wait_through_registry() {
         "{output}"
     );
     let input = json!({"action":"update", "wait":true});
-    clear_completed_wait("express-session", "update", "functions.applet", &input);
     let (_, route) =
         crate::applets::record_action("express-session", "express-test", json!({}), |_, _| {
             "clicked again".into()

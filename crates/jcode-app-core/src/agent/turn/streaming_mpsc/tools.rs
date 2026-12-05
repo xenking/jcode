@@ -375,6 +375,10 @@ impl Agent {
                                 crate::tool::rollout_wait::SOLE_CALL
                                     .scope((), execution)
                                     .await
+                            } else if awaits_owner {
+                                crate::tool::applet::RECOVERABLE_WAIT
+                                    .scope((), execution)
+                                    .await
                             } else {
                                 execution.await
                             }

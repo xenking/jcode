@@ -117,8 +117,8 @@ impl Agent {
                     }
                     (crate::tool::ToolOutput::new(format!("[Tool '{}' cancelled by the user]", ask.name)), true)
                 }
-                result = self.registry
-                    .execute(&ask.name, ask.input.clone(), ctx) => {
+                result = crate::tool::applet::RECOVERABLE_WAIT
+                    .scope((), self.registry.execute(&ask.name, ask.input.clone(), ctx)) => {
                     // No attached user or another transient failure is not an answer.
                     // Leave the durable marker intact for the next recovery attempt.
                     let output = result?;
@@ -537,6 +537,7 @@ mod tests {
                     execution_mode: ToolExecutionMode::AgentTurn,
                 },
             );
+            let wait = crate::tool::applet::RECOVERABLE_WAIT.scope((), wait);
             tokio::pin!(wait);
             tokio::select! {
                 result = &mut wait => panic!("owner wait finished without action: {result:?}"),

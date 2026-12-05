@@ -19,6 +19,11 @@ const MAX_ACTION_MESSAGE: usize = 4000;
 const OWNER_WAIT_MAX_SECONDS: u64 = 3600;
 static OWNER_ACTION: LazyLock<Notify> = LazyLock::new(Notify::new);
 
+tokio::task_local! {
+    // The caller has a durable tool use and retires the wait after saving its result.
+    pub(crate) static RECOVERABLE_WAIT: ();
+}
+
 pub(crate) fn wake_owner_waits() {
     OWNER_ACTION.notify_waiters();
 }
@@ -52,8 +57,8 @@ async fn owner_result(
     revision: u64,
     remaining: Duration,
 ) -> Result<ToolOutput> {
-    let recoverable = ctx.execution_mode == crate::tool::ToolExecutionMode::AgentTurn
-        && ctx.root_invocation_id() == ctx.tool_call_id;
+    let recoverable =
+        RECOVERABLE_WAIT.try_with(|_| ()).is_ok() && ctx.root_invocation_id() == ctx.tool_call_id;
     let wait = wait_for_owner(ctx, id, revision, remaining, recoverable);
     if recoverable {
         crate::turn_activity::global()
