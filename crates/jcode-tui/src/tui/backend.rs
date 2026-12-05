@@ -251,6 +251,7 @@ pub(crate) trait RemoteEventState {
     fn finish_runtime_command(&mut self, _id: u64) -> bool {
         false
     }
+    fn request_forwarded_image_history(&mut self) {}
     fn request_context_meter(&mut self, _session_id: &str) -> Option<u64> {
         None
     }
@@ -756,14 +757,7 @@ impl RemoteConnection {
         Ok(id)
     }
 
-    /// Re-request the session history payload from the server.
-    ///
-    /// Used by the client-side history-recovery watchdog: if the bootstrap
-    /// `History` event never arrives after a (re)connect (e.g. it was dropped
-    /// during a reload handoff, or the server was momentarily busy), the client
-    /// would otherwise be stuck forever on "loading session…" with every prompt
-    /// gated behind `has_loaded_history()`. Sending a fresh `GetHistory` lets the
-    /// server resend the payload so the session can recover without a `/restart`.
+    /// Retry a missing history payload after reconnect without restarting the TUI.
     pub async fn request_history(&mut self) -> Result<u64> {
         let id = self.next_request_id;
         self.next_request_id += 1;

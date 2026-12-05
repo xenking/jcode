@@ -8,6 +8,12 @@ impl RemoteEventState for RemoteConnection {
         Self::finish_runtime_command(self, id)
     }
 
+    fn request_forwarded_image_history(&mut self) {
+        let id = self.next_request_id;
+        self.next_request_id += 1;
+        self.send_request_detached(Request::GetHistory { id }, "forwarded image history");
+    }
+
     fn request_context_meter(&mut self, session_id: &str) -> Option<u64> {
         let id = self.next_request_id;
         self.next_request_id += 1;
