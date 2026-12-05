@@ -341,12 +341,9 @@ impl Agent {
         {
             let _ = event_tx.send(event);
         }
-        if continues_turn
-            || display_role
-                .is_some_and(|role| role != crate::session::StoredDisplayRole::JarvisUser)
-        {
-            self.emit_context_messages_since(input_start, &event_tx);
-        }
+        let only_context = !continues_turn
+            && matches!(display_role, None | Some(crate::session::StoredDisplayRole::JarvisUser));
+        self.emit_input_messages_since(input_start, only_context, &event_tx);
         // The per-turn reminder (swarm DM wake, mission continuation, ...) goes
         // into the transcript after the prompt, never into the system prompt.
         // The system prompt precedes every message, so changing it for one turn
@@ -445,7 +442,19 @@ impl Agent {
         start: usize,
         event_tx: &mpsc::UnboundedSender<ServerEvent>,
     ) {
+        self.emit_input_messages_since(start, false, event_tx);
+    }
+
+    fn emit_input_messages_since(
+        &self,
+        start: usize,
+        only_context: bool,
+        event_tx: &mpsc::UnboundedSender<ServerEvent>,
+    ) {
         for message in self.session.iter_messages_from(start) {
+            if only_context && !message.has_context_display_role() {
+                continue;
+            }
             let content = message
                 .content
                 .iter()
@@ -561,13 +570,21 @@ impl Agent {
                 self.provider.reasoning_effort().as_deref(),
             )
         };
+        let mut warning = None;
         let forwarded = if images.is_empty()
             && !continues_turn
             && matches!(
                 display_role,
                 None | Some(crate::session::StoredDisplayRole::Swarm)
             ) {
-            crate::session::image_catalog::compose(self.session_id(), &text)?
+            match crate::session::image_catalog::compose(self.session_id(), &text) {
+                Ok(blocks) => blocks,
+                Err(error) if display_role.is_none() => {
+                    warning = Some(format!("No session images attached. {error:#}"));
+                    None
+                }
+                Err(error) => return Err(error),
+            }
         } else {
             None
         };
@@ -592,6 +609,16 @@ impl Agent {
         }
         if starts_turn {
             self.begin_model_usage_turn(&input_id);
+        }
+        if let Some(text) = warning {
+            self.add_message_with_display_role(
+                Role::User,
+                vec![ContentBlock::Text {
+                    text,
+                    cache_control: None,
+                }],
+                Some(crate::session::StoredDisplayRole::System),
+            );
         }
         Ok(())
     }

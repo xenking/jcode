@@ -1,5 +1,28 @@
 use super::*;
 
+#[tokio::test]
+async fn rejects_broken_image_markers_but_preserves_literal_markdown() {
+    for text in [
+        "use [#img_12345]",
+        "use [#img_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz]",
+        "use [#image 1]",
+        "use [#img_abcdef\nthen [#42]",
+    ] {
+        let error = validate_forwarding("unused", text).await.unwrap_err();
+        assert!(error.to_string().contains("Invalid session image marker"));
+    }
+    for text in [
+        "issues [#42] and [#image-processing]",
+        "inline `[#img_12345]` and `[#image 1]`",
+        "```rust\nlet x = \"[#img_12345]\";\n```",
+        "~~~\n[#image 1]\n~~~",
+        "    [#img_12345]\n",
+    ] {
+        validate_forwarding("unused", text).await.unwrap();
+        assert!(compose("unused", text).unwrap().is_none());
+    }
+}
+
 #[test]
 fn owner_catalog_reads_legacy_images_but_never_crosses_tenant_boundaries() -> Result<()> {
     let _lock = crate::storage::lock_test_env();
@@ -39,7 +62,7 @@ fn owner_catalog_reads_legacy_images_but_never_crosses_tenant_boundaries() -> Re
         if archive {
             storage::write_text_secret(&home.path().join("session-image-blobs").join(&id), &png)?;
             session.messages[0].content[1] = ContentBlock::Text {
-                text: super::super::archive_marker(&id, "image/png"),
+                text: super::super::images::archive_marker(&id, "image/png"),
                 cache_control: None,
             };
         }

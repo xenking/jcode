@@ -7,8 +7,6 @@ use super::{ContentBlock, Session};
 
 #[path = "image_blobs.rs"]
 pub(super) mod image_blobs;
-#[path = "image_catalog.rs"]
-pub mod image_catalog;
 use chrono::{DateTime, Utc};
 use jcode_session_types::SessionImageRef;
 use serde::{Deserialize, Serialize};

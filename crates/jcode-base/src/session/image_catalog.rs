@@ -1,5 +1,5 @@
 //! Owner-scoped image occurrences, separate from the content-addressed bytes.
-use super::{SessionImage, SessionImageInfo, image_blobs};
+use super::images::{SessionImage, SessionImageInfo, image_blobs};
 use crate::session::{
     ContentBlock, Role, Session, session_journal_path_from_snapshot, session_path,
 };
@@ -110,9 +110,9 @@ fn shard(session_id: &str) -> Result<Vec<Entry>> {
         .entries
         .into_iter()
         .filter_map(|index| {
-            let message = session.messages.get(index.info.message_index)?;
+            let message = session.message_at(index.info.message_index)?;
             let block = message.content.get(index.block_index)?;
-            let payload = super::read_image_block(&index.info.image_id, block)?;
+            let payload = super::images::read_image_block(&index.info.image_id, block)?;
             let bytes = match STANDARD.decode(&payload) {
                 Ok(bytes) => bytes,
                 Err(error) => {
@@ -166,7 +166,8 @@ fn shard(session_id: &str) -> Result<Vec<Entry>> {
                 .iter()
                 .filter_map(|block| match block {
                     ContentBlock::Text { text, .. }
-                        if !super::is_image_annotation(text) && !super::is_archive_marker(text) =>
+                        if !super::images::is_image_annotation(text)
+                            && !super::images::is_archive_marker(text) =>
                     {
                         Some(text.as_str())
                     }
@@ -343,10 +344,56 @@ struct Marker<'a> {
 }
 
 fn markers(text: &str) -> impl Iterator<Item = Marker<'_>> {
-    text.match_indices("[#img_").filter_map(|(start, _)| {
-        let end = start + text[start..].find(']')? + 1;
-        let id = &text[start + 2..end - 1];
-        is_image_id(id).then_some(Marker { start, end, id })
+    parse_markers(text).filter_map(Result::ok)
+}
+
+// Reserve `[#img_` and the composer's `[#image` followed by whitespace or
+// `]`. An image marker must close on the same line and contain a stable ID.
+// Markdown code and every other `[#` occurrence are literal.
+fn parse_markers(text: &str) -> impl Iterator<Item = Result<Marker<'_>>> {
+    use pulldown_cmark::{Event, Parser, Tag};
+    let mut code = text.contains("[#").then(|| {
+        Parser::new(text)
+            .into_offset_iter()
+            .filter_map(|(event, span)| match event {
+                Event::Start(Tag::CodeBlock(_)) | Event::Code(_) => Some(span),
+                _ => None,
+            })
+            .peekable()
+    });
+    text.match_indices("[#").filter_map(move |(start, _)| {
+        let rest = &text[start + 2..];
+        let candidate = rest.starts_with("img_")
+            || rest.strip_prefix("image").is_some_and(|rest| {
+                rest.starts_with(|ch: char| ch.is_ascii_whitespace() || ch == ']')
+                    || rest.is_empty()
+            });
+        if !candidate {
+            return None;
+        }
+        if let Some(code) = code.as_mut() {
+            while code.peek().is_some_and(|span| span.end <= start) {
+                code.next();
+            }
+            if code.peek().is_some_and(|span| span.contains(&start)) {
+                return None;
+            }
+        }
+        let token = rest.split_once(['\n', '\r']).map_or(rest, |(line, _)| line);
+        match token.split_once(']') {
+            Some((id, _)) if is_image_id(id) => Some(Ok(Marker {
+                start,
+                end: start + id.len() + 3,
+                id,
+            })),
+            _ => {
+                let token = token.find(']').map_or(token, |end| &token[..=end]);
+                let token: String = token.chars().take(64).collect();
+                Some(Err(anyhow::anyhow!(
+                    "Invalid session image marker [#{token}. Use [#img_<32 hex digits>] with an ID from session_search."
+                )))
+            }
+        }
     })
 }
 
@@ -394,7 +441,7 @@ pub fn describe_markers(text: &str) -> String {
 /// Resolve explicit markers before acknowledging a send. The queued body itself
 /// stays small and keeps the same durable text protocol.
 pub async fn validate_forwarding(requester: &str, text: &str) -> Result<()> {
-    if !contains_markers(text) {
+    if parse_markers(text).next().transpose()?.is_none() {
         return Ok(());
     }
     let requester = requester.to_owned();
@@ -405,8 +452,8 @@ pub async fn validate_forwarding(requester: &str, text: &str) -> Result<()> {
 /// Return real model blocks at each explicit marker. The marker stays in the
 /// text for the model, and preserves the source occurrence on disk.
 pub fn compose(requester: &str, text: &str) -> Result<Option<Vec<ContentBlock>>> {
-    let mut markers = markers(text).peekable();
-    if markers.peek().is_none() {
+    let markers = parse_markers(text).collect::<Result<Vec<_>>>()?;
+    if markers.is_empty() {
         return Ok(None);
     }
     let entries = all_entries(requester)?;
