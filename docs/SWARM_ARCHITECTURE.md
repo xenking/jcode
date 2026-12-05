@@ -136,6 +136,10 @@ The daemon records usage, pending requests and both decisions in its persistent
 worker budget ledger. An approved worker continues with the same session and
 history. A tool allowlist that excludes `swarm` also excludes budget requests.
 
+The daemon skips the standard `worker-budget` pre-tool entry only for workers
+with a native ledger. Keep the hook configured while older workers are still
+running or while you need to roll back to a build without native budgets.
+
 The spawn/parent edge is encoded by `report_back_to_session_id`: a child spawned
 by `P` reports back to `P`. Walking that chain reconstructs ancestry and depth,
 so each agent "owns" the subtree it spawned. An agent may stop any agent in its
