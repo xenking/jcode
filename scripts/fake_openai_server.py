@@ -169,8 +169,8 @@ class H(BaseHTTPRequestHandler):
                 label = "Index complete" if update else "Indexing"
                 express = ('root = Card("Index status", [Stack([Text("' + label + '"), Chip("Ready")]), '
                            'List([ListItem("Report.md", {"leading":Icon("file"),"subtitle":"draft"})]), '
-                           'Input("note", "Optional note", {"key":"worker_note"}), '
-                           'Button("Refresh status", "status.refresh", {"key":"worker_refresh"})])')
+                           'Input("note", "Optional note", {"key":"worker-note"}), '
+                           'Button("Refresh status", "status.refresh", {"key":"agent-message:worker-refresh"})])')
                 tool_calls = [{"id": "call_worker_update" if update else "call_worker_mount",
                                "type": "function", "function": {"name": "applet", "arguments": json.dumps({
                                    "intent": "Show the owner a worker's native card",
