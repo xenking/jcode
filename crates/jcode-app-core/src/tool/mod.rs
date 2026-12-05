@@ -173,12 +173,14 @@ pub(crate) use session_policy::{
     SessionToolPolicyRegistration, register_granted_tool_policy, session_allows_tool,
     session_delegable_tool_selection, session_mcp_alias_is_allowed,
 };
+use session_policy::{
+    budget_reporting_call, dispatched_effect, ensure_mcp_action_allowed, session_tool_policy,
+};
 #[cfg(test)]
 pub(crate) use session_policy::{
     clear_session_tool_policy, register_session_tool_policy, session_mcp_dispatch_is_allowed,
     session_tool_policy_allows_tool_for_test, set_session_tool_policy,
 };
-use session_policy::{ensure_mcp_action_allowed, session_tool_policy};
 
 /// No tool call may hold a turn longer than this many seconds. Model-requested
 /// waits are capped to it, and work still running at the ceiling moves to the
@@ -319,10 +321,6 @@ enum Dispatch<'a> {
     Replay,
     Group(&'a RwLock<()>),
 }
-
-#[path = "registry/dispatch_policy.rs"]
-mod dispatch_policy;
-use dispatch_policy::{budget_reporting_call, dispatched_effect};
 
 impl Registry {
     pub(crate) async fn effect(&self, name: &str, input: &Value, ctx: &ToolContext) -> ToolEffect {
