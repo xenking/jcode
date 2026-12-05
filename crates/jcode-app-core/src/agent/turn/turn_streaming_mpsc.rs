@@ -1,12 +1,10 @@
 use super::response_recovery::MalformedToolCallInfo;
-use super::streaming::AttemptRecorder;
-use super::streaming::NetworkRecoveryAction;
+use super::spawn_budget::{WorkerBudget, reserve_request};
+use super::streaming::{AttemptEnd, AttemptRecorder, NetworkRecoveryAction, StreamUsageRecorder};
 use super::turn_loop_policy::{FINISH_TOOL_REFUSAL, FinishPhase, FinishRequest};
 use super::*;
 use crate::turn_cancel_registry::StopIntent;
 use jcode_base::egress::RequiredProxyUnavailable;
-
-use super::streaming::{AttemptEnd, StreamUsageRecorder};
 
 #[path = "streaming_mpsc/request.rs"]
 mod stream_request_preparation;
@@ -62,7 +60,7 @@ impl Agent {
         let mut consecutive_malformed_tool_rounds = 0u32;
         let mut network_recovery = crate::network_retry::NetworkRecoveryTracker::new();
         let mut finish = FinishPhase::Open;
-        let mut worker_budget = super::spawn_budget::WorkerBudget::default();
+        let mut worker_budget = WorkerBudget::default();
         let mut attempt_timings = Vec::new();
 
         if !unstarted.is_empty()
@@ -95,7 +93,7 @@ impl Agent {
             if !self.wait_at_rollout_boundary(&[]).await? {
                 break;
             }
-            let budget_notice = worker_budget.before_round(self)?;
+            let budget_notice = worker_budget.before_round(&mut self.session)?;
             let finish_request = finish.start(&turn_cancel_guard);
             let finish_mode = finish_request.as_ref().map(|(mode, _)| *mode);
             let tools_forbidden = finish_mode == Some(FinishRequest::NoTools);
@@ -225,7 +223,7 @@ impl Agent {
                 &tools,
                 &split_prompt,
             );
-            self.reserve_swarm_request(usage_recorder.estimated_prompt_tokens())?;
+            reserve_request(&mut self.session, usage_recorder.estimated_prompt_tokens())?;
             let provider = Arc::clone(&self.provider);
             // Capture the model id the request was issued with. A provider may
             // transparently switch models mid-request (e.g. Anthropic's retired

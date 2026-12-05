@@ -1,4 +1,4 @@
-use super::Agent;
+use crate::session::Session;
 use crate::turn_cancel_registry::{self, TurnInterruptionReason};
 use anyhow::{Context, Result, bail};
 use jcode_provider_core::request_scope::{ReplayGate, ReplayVerdicts};
@@ -33,7 +33,7 @@ impl WorkerRequest {
 impl WorkerBudget {
     /// A swarm worker's model and effort are pinned. A budgeted worker's
     /// provider must ask before it replays a request that failed mid-stream.
-    pub(super) fn request_scope(&mut self, session: &crate::session::Session) -> WorkerRequest {
+    pub(super) fn request_scope(&mut self, session: &Session) -> WorkerRequest {
         let (gate, verdicts) = jcode_provider_core::request_scope::replay_gate();
         let budgeted = session.spawn_grant().is_some();
         self.replay_verdicts = budgeted.then_some(verdicts);
@@ -45,38 +45,42 @@ impl WorkerBudget {
 
     /// A provider replay is another billable request: it passes the same
     /// admission and reservation as a new round before the provider sends it.
-    pub(super) fn admit_replay(&mut self, agent: &mut Agent, estimated_tokens: u64) -> Result<()> {
+    pub(super) fn admit_replay(
+        &mut self,
+        session: &mut Session,
+        estimated_tokens: u64,
+    ) -> Result<()> {
         let admitted = self
-            .before_round(agent)
-            .and_then(|_| agent.reserve_swarm_request(estimated_tokens));
+            .before_round(session)
+            .and_then(|_| reserve_request(session, estimated_tokens));
         if let Some(verdicts) = &self.replay_verdicts {
             let _ = verdicts.send(admitted.is_ok());
         }
         admitted
     }
 
-    pub(super) fn before_round(&mut self, agent: &mut Agent) -> Result<Option<String>> {
-        let Some(limits) = agent.session.spawn_grant().map(|grant| grant.limits) else {
-            return if agent.session.is_swarm_worker() {
-                jcode_base::worker_budget::take_warning(agent.session.id())
+    pub(super) fn before_round(&mut self, session: &mut Session) -> Result<Option<String>> {
+        let Some(limits) = session.spawn_grant().map(|grant| grant.limits) else {
+            return if session.is_swarm_worker() {
+                jcode_base::worker_budget::take_warning(session.id())
             } else {
                 Ok(None)
             };
         };
-        agent.session.settle_interrupted_spawn_attempts()?;
-        let usage = agent.session.spawn_usage();
+        session.settle_interrupted_spawn_attempts()?;
+        let usage = session.spawn_usage();
         // Unknown cost fails closed in every state, the closing window included.
         if usage.unknown_cost_attempts > 0 && limits.cost_usd_milli.is_some() {
-            agent.session.stop_spawn_budget(Limit::Cost)?;
+            session.stop_spawn_budget(Limit::Cost)?;
             bail!("{} (previous attempt has unknown cost)", Limit::Cost);
         }
         if let Some((reason, started_at)) = self.closing {
             if usage.requests.saturating_sub(started_at) >= CLOSING_REQUESTS {
                 turn_cancel_registry::mark_interruption(
-                    agent.session.id(),
+                    session.id(),
                     TurnInterruptionReason::Cancel,
                 );
-                for signal in turn_cancel_registry::active_turn_signals(agent.session.id()) {
+                for signal in turn_cancel_registry::active_turn_signals(session.id()) {
                     signal.fire();
                 }
                 bail!(reason);
@@ -92,13 +96,13 @@ impl WorkerBudget {
             .flatten()
             .find(|(_, used, max)| *used >= at_finish(*max))
         {
-            agent.session.stop_spawn_budget(*reason)?;
+            session.stop_spawn_budget(*reason)?;
             // A zero limit granted no request, so there is no work to close.
             if *max == 0 {
                 bail!(*reason);
             }
             self.closing = Some((*reason, usage.requests));
-            turn_cancel_registry::request_finish(agent.session.id(), &reason.to_string());
+            turn_cancel_registry::request_finish(session.id(), &reason.to_string());
             return Ok(None);
         }
         if let Some((reason, _, _)) = checks
@@ -112,7 +116,7 @@ impl WorkerBudget {
                 "<system-reminder>Worker budget reached ({reason}). Finish your work and report what remains.</system-reminder>"
             )));
         }
-        jcode_base::worker_budget::take_warning(agent.session.id())
+        jcode_base::worker_budget::take_warning(session.id())
     }
 }
 
@@ -135,23 +139,21 @@ fn measurements(limits: SpawnLimits, usage: SpawnUsage) -> [Option<(Limit, u64, 
     ]
 }
 
-impl Agent {
-    pub(super) fn reserve_swarm_request(&mut self, estimated_prompt_tokens: u64) -> Result<()> {
-        let Some(grant) = self.session.spawn_grant() else {
-            return Ok(());
-        };
-        if grant
-            .limits
-            .context_tokens
-            .is_some_and(|cap| estimated_prompt_tokens > cap)
-        {
-            self.session.stop_spawn_budget(Limit::Context)?;
-            bail!(Limit::Context);
-        }
-        self.session
-            .reserve_spawn_request()
-            .context("could not persist worker request reservation")
+pub(super) fn reserve_request(session: &mut Session, estimated_prompt_tokens: u64) -> Result<()> {
+    let Some(grant) = session.spawn_grant() else {
+        return Ok(());
+    };
+    if grant
+        .limits
+        .context_tokens
+        .is_some_and(|cap| estimated_prompt_tokens > cap)
+    {
+        session.stop_spawn_budget(Limit::Context)?;
+        bail!(Limit::Context);
     }
+    session
+        .reserve_spawn_request()
+        .context("could not persist worker request reservation")
 }
 
 #[cfg(test)]
