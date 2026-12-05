@@ -309,6 +309,140 @@ fn listed_rows(request: Value) -> Vec<SessionInfo> {
 }
 
 #[test]
+fn session_catalog_rows_do_not_depend_on_the_page_limit() {
+    let home = ScopedJcodeHome::new("catalog-page-invariance");
+    let mut root = jcode_base::session::Session::create_with_id("indexed_root".into(), None, None);
+    root.apply_route(jcode_base::session::Route {
+        model: Some("coordinator-model".into()),
+        ..root.route()
+    });
+    jcode_base::recent_session_index::upsert_session(&root).unwrap();
+    let context = json!({
+        "model": "coordinator-model", "reasoning_effort": "high", "modes": ["swarm"],
+        "cache_expires_at_ms": 1_704_067_501_000_i64,
+        "activity": {"origin": "agent", "last_agent_activity_at_ms": 1_704_067_201_000_i64,
+                     "last_message_at_ms": 1_704_067_201_000_i64},
+    });
+    let worker = |parent| json!({"is_swarm_worker": true, "parent_id": parent});
+    write_records_newest_first(
+        &home,
+        &[
+            ("new_worker", worker("expired_parent")),
+            ("other_worker", worker("archived_parent")),
+            ("unrelated", json!({})),
+            ("archived_parent", worker("indexed_root")),
+            ("expired_parent", worker("indexed_root")),
+            ("indexed_root", json!({"agent_started": true})),
+            ("connected", json!({})),
+            ("attached", json!({})),
+        ],
+    );
+    for id in ["expired_parent", "connected", "attached"] {
+        std::fs::File::options()
+            .write(true)
+            .open(home.path.join(format!("sessions/{id}.json")))
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(SystemTime::now() - std::time::Duration::from_secs(3 * 86_400)),
+            )
+            .unwrap();
+    }
+    assert_eq!(BridgeState::stored_session_ids(None).len(), 8);
+    Connection::open(BridgeState::recent_session_index_path().unwrap())
+        .unwrap()
+        .execute(
+            "UPDATE recent_sessions SET catalog_context = ?2, updated_at_ms = ?3,
+             last_active_at_ms = ?3 WHERE session_id = ?1",
+            params![
+                root.id(),
+                context.to_string(),
+                BridgeState::session_modified_ms(root.id())
+            ],
+        )
+        .unwrap();
+    let archive_path = home.path.join("sdk-archive.json");
+    let mut mismatches = Vec::new();
+    for retention in [Some(1), None] {
+        for include_archived in [false, true] {
+            let list = |limit: Option<usize>| {
+                // Each page starts with the same archive state so a wider
+                // request cannot archive the expired parent for a smaller one.
+                std::fs::write(
+                    &archive_path,
+                    json!({"archive_after_days": retention, "sessions": {"archived_parent": 1}})
+                        .to_string(),
+                )
+                .unwrap();
+                let mut bridge = BridgeState::default();
+                bridge.session_id = Some("attached".into());
+                bridge.user_connected_sessions.insert("connected".into());
+                let ApiEvent::Sessions { sessions, .. } = only_reply_event(
+                    bridge.api_request_to_legacy(&json!({"req": "list_sessions", "id": 1,
+                        "limit": limit, "include_archived": include_archived})),
+                ) else {
+                    panic!("expected sessions reply");
+                };
+                let mut rows = BTreeMap::new();
+                for row in sessions {
+                    let mut wire = serde_json::to_value(&row).unwrap();
+                    if row.session_id == "expired_parent" && row.archived {
+                        // The timestamp is set to this request's clock. Verify
+                        // it is persisted, then compare the rest of the row.
+                        let archive: Value =
+                            serde_json::from_slice(&std::fs::read(&archive_path).unwrap()).unwrap();
+                        assert_eq!(
+                            wire["archived_at_ms"],
+                            archive["sessions"]["expired_parent"]
+                        );
+                        assert!(wire["archived_at_ms"].is_u64());
+                        wire["archived_at_ms"] = json!(0);
+                    }
+                    assert!(rows.insert(row.session_id, wire).is_none());
+                }
+                rows
+            };
+            let unbounded = list(None);
+            assert_eq!(unbounded["indexed_root"]["context"], context);
+            for id in ["attached", "connected"] {
+                assert!(unbounded.contains_key(id));
+                assert!(unbounded[id].get("archived").is_none(), "{id}");
+            }
+            assert_eq!(unbounded.contains_key("archived_parent"), include_archived);
+            assert_eq!(
+                unbounded.contains_key("expired_parent"),
+                retention.is_none() || include_archived
+            );
+            for limit in [1, 2, 5] {
+                let rows = list(Some(limit));
+                assert_eq!(rows["new_worker"]["parent_session_id"], "expired_parent");
+                assert_eq!(rows["connected"]["user_connected"], true);
+                if retention.is_none() || include_archived {
+                    assert!(rows.contains_key("expired_parent"));
+                    assert!(rows.contains_key("indexed_root"));
+                }
+                for (id, row) in rows {
+                    if unbounded.get(&id) != Some(&row) {
+                        mismatches.push((
+                            retention,
+                            include_archived,
+                            limit,
+                            id.clone(),
+                            row,
+                            unbounded.get(&id).cloned(),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "page-dependent rows: {mismatches:#?}"
+    );
+}
+
+#[test]
 fn session_catalog_keeps_archived_ancestors_out_unless_asked() {
     let home = ScopedJcodeHome::new("catalog-archived-ancestor");
     write_records_newest_first(

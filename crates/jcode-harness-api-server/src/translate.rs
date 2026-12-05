@@ -2,7 +2,6 @@
 //! internal protocol. Kept side-effect free so it is trivially unit-testable.
 
 mod assistant_text;
-mod catalog_activity;
 mod control_replies;
 mod credentials;
 mod desktop_state;
@@ -11,7 +10,7 @@ mod event;
 mod prompt_queue;
 mod request;
 mod search_hooks;
-mod session_list_swarm;
+mod session_catalog;
 mod swarm_status;
 mod turn_identity;
 #[cfg(test)]
