@@ -262,31 +262,30 @@ pub(super) fn store_pending_for_user_turn(
     agent: &mut crate::agent::Agent,
     session_id: &str,
 ) -> Vec<DeferredMessage> {
-    let deferred = pending_for_user_turn(session_id);
-    let deferred: Vec<_> = deferred
-        .into_iter()
-        .filter(|message| {
-            let (blocks, role) =
-                match crate::session::image_catalog::compose(session_id, &message.text) {
-                    Ok(Some(blocks)) => (blocks, jcode_session_types::StoredDisplayRole::Swarm),
-                    Ok(None) => (
-                        vec![crate::message::ContentBlock::Text {
-                            text: message.text.clone(),
-                            cache_control: None,
-                        }],
-                        jcode_session_types::StoredDisplayRole::System,
-                    ),
-                    Err(error) => {
-                        crate::logging::warn(&format!(
-                            "Cannot deliver deferred image message: {error:#}"
-                        ));
-                        return false;
-                    }
-                };
-            agent.add_message_with_display_role(crate::message::Role::User, blocks, Some(role));
-            true
-        })
-        .collect();
+    let mut deferred = pending_for_user_turn(session_id);
+    for message in &mut deferred {
+        use jcode_session_types::StoredDisplayRole;
+        let blocks = match crate::session::image_catalog::compose(session_id, &message.text) {
+            Ok(blocks) => blocks,
+            Err(error) => {
+                message.text.push_str(&format!(
+                    "\n\n[Session image unavailable in deferred message: {error:#}]"
+                ));
+                None
+            }
+        };
+        let (blocks, role) = match blocks {
+            Some(blocks) => (blocks, StoredDisplayRole::Swarm),
+            None => (
+                vec![crate::message::ContentBlock::Text {
+                    text: message.text.clone(),
+                    cache_control: None,
+                }],
+                StoredDisplayRole::System,
+            ),
+        };
+        agent.add_message_with_display_role(crate::message::Role::User, blocks, Some(role));
+    }
     if !deferred.is_empty()
         && let Err(error) = agent
             .persist_session_now()

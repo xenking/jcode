@@ -6,6 +6,11 @@ use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 
 const BLOB_PREFIX: &str = "jcode-blob:sha256:";
+const UNAVAILABLE_PREFIX: &str = "\n[Session image unavailable: ";
+
+pub(in crate::session) fn is_unavailable_placeholder(text: &str) -> bool {
+    text.starts_with(UNAVAILABLE_PREFIX)
+}
 
 pub(in crate::session) fn is_reference(data: &str) -> bool {
     data.starts_with(BLOB_PREFIX)
@@ -25,8 +30,17 @@ pub(in crate::session) fn resolve(data: &str) -> Result<String> {
     match data.strip_prefix(BLOB_PREFIX) {
         Some(digest) => {
             let path = blob_path(digest)?;
-            std::fs::read_to_string(&path)
-                .with_context(|| format!("session image blob {digest} is unavailable"))
+            let data = std::fs::read_to_string(&path)
+                .with_context(|| format!("cannot read session image blob {}", path.display()))?;
+            let bytes = STANDARD.decode(&data).with_context(|| {
+                format!("invalid base64 in session image blob {}", path.display())
+            })?;
+            anyhow::ensure!(
+                !bytes.is_empty() && format!("{:x}", Sha256::digest(&bytes)) == digest,
+                "empty or corrupt session image blob {}",
+                path.display()
+            );
+            Ok(data)
         }
         None => Ok(data.to_owned()),
     }
@@ -66,7 +80,7 @@ pub(in crate::session) fn cache(messages: &[StoredMessage]) {
     }
 }
 
-pub(in crate::session) fn hydrate(messages: &mut [StoredMessage]) -> bool {
+pub(in crate::session) fn hydrate(session_id: &str, messages: &mut [StoredMessage]) -> bool {
     let mut changed = false;
     for message in messages {
         if !message.content.iter().any(|block| {
@@ -75,19 +89,63 @@ pub(in crate::session) fn hydrate(messages: &mut [StoredMessage]) -> bool {
             continue;
         }
         changed = true;
+        let mut ordinal = 0;
         for block in &mut message.content {
-            if let ContentBlock::Image { data, .. } = block
-                && data.starts_with(BLOB_PREFIX)
-            {
-                match resolve(data) {
-                    Ok(payload) => *data = payload,
-                    Err(error) => {
-                        crate::logging::warn(&format!("{error:#}"));
-                        data.clear();
-                    }
+            let data = match block {
+                ContentBlock::Image { data, .. } => data,
+                ContentBlock::Text { text, .. } if super::consumes_image_ordinal(text) => {
+                    ordinal += 1;
+                    continue;
+                }
+                _ => continue,
+            };
+            let image_ordinal = ordinal;
+            ordinal += 1;
+            if !is_reference(data) {
+                continue;
+            }
+            match resolve(data) {
+                Ok(payload) => *data = payload,
+                Err(error) => {
+                    let id = super::image_id(session_id, &message.id, image_ordinal);
+                    *block = ContentBlock::Text {
+                        text: format!("{UNAVAILABLE_PREFIX}{id}. {error:#}]\n"),
+                        cache_control: None,
+                    };
                 }
             }
         }
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_legacy_blob_is_text_not_an_empty_image() {
+        let reference = reference(uuid::Uuid::new_v4().as_bytes());
+        let mut messages = [serde_json::from_value::<StoredMessage>(serde_json::json!({
+            "id": "message",
+            "role": "user",
+            "content": [
+                {"type":"image", "media_type":"image/png", "data": reference},
+                {"type":"image", "media_type":"image/png", "data":"aW1hZ2U="}
+            ]
+        }))
+        .unwrap()];
+        assert!(hydrate("missing-legacy-blob", &mut messages));
+        let id = super::super::image_id("missing-legacy-blob", "message", 0);
+        let digest = reference.strip_prefix(BLOB_PREFIX).unwrap();
+        let path = blob_path(digest).unwrap();
+        assert!(
+            matches!(&messages[0].content[0], ContentBlock::Text { text, .. }
+            if text.contains(&id) && text.contains(&path.display().to_string()))
+        );
+        assert!(
+            matches!(&messages[0].content[1], ContentBlock::Image { data, .. }
+            if data == "aW1hZ2U=")
+        );
+    }
 }

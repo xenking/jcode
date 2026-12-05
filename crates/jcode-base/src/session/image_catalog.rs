@@ -307,9 +307,15 @@ fn load_entry(entry: &Entry) -> Result<SessionImage> {
         });
     }
     let session = Session::load_for_image_catalog(&row.session_id)?;
-    session
-        .session_image(&row.info.image_id)
-        .context("session image has no accessible bytes")
+    session.session_image(&row.info.image_id).with_context(|| {
+        format!(
+            "session image has no accessible bytes in {}",
+            session_path(&row.session_id).map_or_else(
+                |_| row.session_id.clone(),
+                |path| path.display().to_string(),
+            )
+        )
+    })
 }
 
 pub fn read_local(session_id: &str, selector: &str) -> Result<Option<SessionImage>> {

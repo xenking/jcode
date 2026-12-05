@@ -721,6 +721,9 @@ fn render_messages_and_images_internal(
         for (block_index, block) in msg.content.iter().enumerate() {
             match block {
                 ContentBlock::Text { text: t, .. } => {
+                    if super::images::image_blobs::is_unavailable_placeholder(t) {
+                        image_ordinal += 1;
+                    }
                     if super::images::is_archive_marker(t) {
                         let id = super::images::image_id(&session.id, &msg.id, image_ordinal);
                         image_ordinal += 1;

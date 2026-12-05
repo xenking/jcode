@@ -94,6 +94,10 @@ pub(super) fn is_archive_marker(text: &str) -> bool {
     parse_archive_marker(text).is_some()
 }
 
+pub(super) fn consumes_image_ordinal(text: &str) -> bool {
+    is_archive_marker(text) || image_blobs::is_unavailable_placeholder(text)
+}
+
 pub(super) fn archived_image_media_type(text: &str, id: &str) -> Option<String> {
     let reference = parse_archive_marker(text)?;
     (reference.image_id == id).then_some(reference.media_type)
@@ -222,7 +226,7 @@ pub(super) fn annotate_message(session_id: &str, stored: &mut super::StoredMessa
                 ids.push(image_id(session_id, &stored.id, ordinal));
                 ordinal += 1;
             }
-            ContentBlock::Text { text, .. } if is_archive_marker(text) => ordinal += 1,
+            ContentBlock::Text { text, .. } if consumes_image_ordinal(text) => ordinal += 1,
             ContentBlock::Text { text, .. }
                 if text.starts_with(
                     "[Attached image associated with the preceding tool result: Question ",
@@ -357,6 +361,10 @@ impl Session {
                 let media_type = match block {
                     ContentBlock::Image { media_type, .. } => media_type.clone(),
                     ContentBlock::Text { text, .. } => {
+                        if image_blobs::is_unavailable_placeholder(text) {
+                            local_ordinal += 1;
+                            continue;
+                        }
                         let Some(reference) = parse_archive_marker(text) else {
                             continue;
                         };

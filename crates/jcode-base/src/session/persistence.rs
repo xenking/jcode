@@ -452,7 +452,7 @@ impl Session {
         session.reset_persist_state(path.exists());
         session.reset_provider_messages_cache();
         session.mark_memory_profile_dirty();
-        if super::images::image_blobs::hydrate(&mut session.messages) {
+        if super::images::image_blobs::hydrate(&session.id, &mut session.messages) {
             session.mark_messages_full_dirty();
         }
         // Sessions written before tool screenshots were bounded (#1680) can

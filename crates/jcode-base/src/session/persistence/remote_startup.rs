@@ -43,7 +43,7 @@ impl Session {
         session.reset_provider_messages_cache();
         session.mark_memory_profile_dirty();
         if hydrate_images {
-            crate::session::images::image_blobs::hydrate(&mut session.messages);
+            crate::session::images::image_blobs::hydrate(&session.id, &mut session.messages);
             session.migrate_image_markers();
         }
         let finalize_ms = finalize_start.elapsed().as_millis();
