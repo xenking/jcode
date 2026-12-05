@@ -107,11 +107,7 @@ fn compacted_replay_preserves_and_refreshes_phased_todo_plan() {
     let refreshed = manager
         .messages_for_api_session(&mut session, false, false)
         .messages;
-    assert_eq!(
-        text(&refreshed[1]),
-        snapshot,
-        "checkpoint cache prefix changed"
-    );
+    assert!(!refreshed.iter().any(|message| text(message) == snapshot));
     assert!(text(refreshed.last().unwrap()).contains("[x]"));
 
     todo.status = "in_progress".into();
@@ -123,8 +119,8 @@ fn compacted_replay_preserves_and_refreshes_phased_todo_plan() {
         &native[0].content[..],
         [ContentBlock::OpenAICompaction { .. }]
     ));
-    assert!(text(native.last().unwrap()).contains("[x]"));
-    assert!(!native.iter().any(|message| text(message).contains("[>]")));
+    assert!(text(native.last().unwrap()).contains("[>]"));
+    assert!(!native.iter().any(|message| text(message).contains("[x]")));
 
     crate::todo::save_todos(&session_id, &[]).unwrap();
     let cleared = manager
@@ -134,7 +130,7 @@ fn compacted_replay_preserves_and_refreshes_phased_todo_plan() {
 }
 
 #[test]
-fn compacted_todo_update_keeps_responses_wire_prefix_across_tool_rounds() {
+fn compacted_todo_update_stays_after_the_stable_responses_prefix() {
     let _guard = crate::storage::lock_test_env();
     let mut session = crate::session::Session::create(None, None);
     let mut manager = CompactionManager::new();
@@ -156,17 +152,31 @@ fn compacted_todo_update_keeps_responses_wire_prefix_across_tool_rounds() {
         ..Default::default()
     };
     crate::todo::save_todos(session.id(), std::slice::from_ref(&todo)).unwrap();
-    let request = |manager: &mut CompactionManager,
-                   session: &mut crate::session::Session,
-                   nudge: bool| {
-        let mut messages = manager
-            .messages_for_api_session(session, false, true)
-            .messages;
-        if nudge {
-            messages.push(Message::user("Request-only test nudge").into_request_only());
-        }
-        jcode_provider_openai::request::build_responses_input(&Message::with_timestamps(&messages))
-    };
+    let request =
+        |manager: &mut CompactionManager, session: &mut crate::session::Session, nudge: bool| {
+            let mut messages = manager
+                .messages_for_api_session(session, false, true)
+                .messages;
+            assert!(messages.last().is_some_and(Message::is_request_only));
+            if nudge {
+                messages.push(Message::user("Request-only test nudge").into_request_only());
+            }
+            let wire = jcode_provider_openai::request::build_responses_input(
+                &Message::with_timestamps(&messages),
+            );
+            assert_eq!(
+                wire.iter()
+                    .filter(|item| {
+                        item["content"][0]["text"].as_str().is_some_and(|text| {
+                            text.contains("## Current todo plan")
+                                || text.contains("## Plan status at the compaction checkpoint")
+                        })
+                    })
+                    .count(),
+                1
+            );
+            wire
+        };
     let first = request(&mut manager, &mut session, false);
     assert!(
         first.last().unwrap()["content"][0]["text"]
@@ -202,16 +212,17 @@ fn compacted_todo_update_keeps_responses_wire_prefix_across_tool_rounds() {
     );
     let second = request(&mut manager, &mut session, false);
     assert!(
-        second.starts_with(&first),
-        "the sent plan was moved after the tool round"
+        second.starts_with(&first[..first.len() - 1]),
+        "stable history changed"
     );
     assert_eq!(
-        second[first.len()..]
+        second[first.len() - 1..second.len() - 1]
             .iter()
             .map(|item| item["type"].as_str().unwrap())
             .collect::<Vec<_>>(),
         ["reasoning", "function_call", "function_call_output"],
     );
+    assert_eq!(first.last(), second.last());
 
     session.save().unwrap();
     let mut session = crate::session::Session::load(session.id()).unwrap();
@@ -228,8 +239,8 @@ fn compacted_todo_update_keeps_responses_wire_prefix_across_tool_rounds() {
     todo.status = "completed".into();
     crate::todo::save_todos(session.id(), &[todo]).unwrap();
     let completed = request(&mut manager, &mut session, false);
-    assert!(completed.starts_with(&second));
-    assert_eq!(completed.len(), second.len() + 1);
+    assert!(completed.starts_with(&second[..second.len() - 1]));
+    assert_eq!(completed.len(), second.len());
     assert!(
         completed.last().unwrap()["content"][0]["text"]
             .as_str()
@@ -239,8 +250,8 @@ fn compacted_todo_update_keeps_responses_wire_prefix_across_tool_rounds() {
 
     crate::todo::save_todos(session.id(), &[]).unwrap();
     let cleared = request(&mut manager, &mut session, false);
-    assert!(cleared.starts_with(&completed));
-    assert_eq!(cleared.len(), completed.len() + 1);
+    assert!(cleared.starts_with(&completed[..completed.len() - 1]));
+    assert_eq!(cleared.len(), completed.len());
     assert!(
         cleared.last().unwrap()["content"][0]["text"]
             .as_str()

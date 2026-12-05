@@ -1,7 +1,7 @@
 use super::{ContentBlock, Message, Role};
 use crate::session::{StoredDisplayRole, StoredMessage};
 use jcode_compaction_core::truncate_str_boundary;
-use std::fmt::Write;
+use std::{collections::HashSet, fmt::Write};
 
 const RECENT_USER_TEXT_BYTES: usize = 12 * 1024;
 const PLAN_BYTES: usize = 4 * 1024;
@@ -98,16 +98,8 @@ pub fn format_compaction_plan(session_id: &str) -> anyhow::Result<String> {
 pub(super) fn current_plan_update(
     plan: &str,
     checkpoint: &str,
-    active_messages: &[Message],
+    latest: Option<&str>,
 ) -> Option<Message> {
-    let latest = active_messages.iter().rev().find_map(|message| {
-        match (&message.role, message.content.as_ref()) {
-            (Role::User, [ContentBlock::Text { text, .. }]) => {
-                text.strip_prefix(CURRENT_PLAN_PREFIX)
-            }
-            _ => None,
-        }
-    });
     if latest.is_none() && checkpoint == plan {
         return None;
     }
@@ -115,6 +107,61 @@ pub(super) fn current_plan_update(
         .strip_prefix(PLAN_PREFIX)
         .unwrap_or("The todo plan is now empty.\n</system-reminder>");
     (latest != Some(content)).then(|| checkpoint_text(&format!("{CURRENT_PLAN_PREFIX}{content}")))
+}
+
+pub(super) fn stored_plan_update(message: &StoredMessage) -> Option<&str> {
+    match (
+        &message.role,
+        message.display_role,
+        message.content.as_ref(),
+    ) {
+        (Role::User, Some(StoredDisplayRole::System), [ContentBlock::Text { text, .. }]) => {
+            text.strip_prefix(CURRENT_PLAN_PREFIX)
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn project_current_plan<'a>(
+    messages: &mut Vec<Message>,
+    checkpoint_index: Option<usize>,
+    active: impl Iterator<Item = &'a StoredMessage>,
+) {
+    let updates: HashSet<_> = active
+        .filter_map(|row| Some((row.timestamp, stored_plan_update(row)?)))
+        .collect();
+    let mut index = 0;
+    let mut latest = None;
+    messages.retain(|message| {
+        let is_update = matches!(
+            (&message.role, message.content.as_ref()),
+            (Role::User, [ContentBlock::Text { text, .. }])
+                if text.strip_prefix(CURRENT_PLAN_PREFIX)
+                    .is_some_and(|body| updates.contains(&(message.timestamp, body)))
+        );
+        let is_plan = checkpoint_index == Some(index) || is_update;
+        index += 1;
+        if is_plan {
+            latest = Some(message.clone());
+        }
+        !is_plan
+    });
+    if let Some(plan) = latest {
+        use jcode_message_types::provider_native as native;
+        let paused_native = messages.last().is_some_and(|message| {
+            message.role == Role::Assistant
+                && matches!(message.content.last(), Some(ContentBlock::ProviderNative { provider, item })
+                    if provider == native::PROVIDER_NATIVE_ANTHROPIC
+                        && item.get("type").and_then(|kind| kind.as_str())
+                            .is_some_and(native::is_anthropic_server_tool_block))
+        });
+        if paused_native {
+            // Anthropic must receive the paused assistant message last.
+            messages.insert(messages.len() - 1, plan);
+        } else {
+            messages.push(plan.into_request_only());
+        }
+    }
 }
 
 pub(super) fn checkpoint_text(text: &str) -> Message {
