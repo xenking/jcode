@@ -347,14 +347,56 @@ struct State {
 }
 
 impl State {
-    fn boundary(&self) -> Option<&BoundaryRequest> {
-        self.boundary.as_ref()
+    fn start_boundary(&mut self, initiator: Option<&str>) -> Result<u64> {
+        let token = self.start_hold(None, None)?;
+        self.boundary = Some(BoundaryRequest {
+            token,
+            initiator: initiator.map(str::to_owned),
+        });
+        Ok(token)
     }
-
-    fn set_boundary(&mut self, boundary: Option<BoundaryRequest>) {
-        self.boundary = boundary;
+    fn boundary_token(&self, session: &str) -> Option<u64> {
+        let drain = self.boundary.as_ref()?;
+        (drain.initiator.as_deref() != Some(session)).then_some(drain.token)
     }
-
+    fn parked_turns(&self, token: u64) -> BTreeMap<String, Vec<String>> {
+        let Some(request) = self.boundary.as_ref().filter(|request| request.owns(token)) else {
+            return BTreeMap::new();
+        };
+        self.sessions
+            .iter()
+            .filter_map(|(id, session)| {
+                request
+                    .parked(session)
+                    .map(|unstarted| (id.clone(), unstarted.to_vec()))
+            })
+            .collect()
+    }
+    fn end_boundary(&mut self, token: u64) -> bool {
+        if !self
+            .boundary
+            .as_ref()
+            .is_some_and(|request| request.owns(token))
+        {
+            return false;
+        }
+        self.boundary = None;
+        self.next();
+        true
+    }
+    fn rollout_hold_available(&self) -> bool {
+        self.hold
+            .as_ref()
+            .is_none_or(|hold| self.boundary.as_ref().is_some_and(|d| d.owns(hold.token)))
+    }
+    fn checkpoint_hold(&mut self, hold: RolloutAdmissionHold) -> Result<(u64, bool)> {
+        if let Some(active) = self.hold.as_mut() {
+            active.rollout = Some(hold);
+            Ok((active.token, false))
+        } else {
+            Ok((self.start_hold(None, Some(hold))?, true))
+        }
+    }
     fn next(&mut self) -> u64 {
         loop {
             self.next_token = self.next_token.wrapping_add(1);
@@ -454,15 +496,7 @@ pub struct ActivityRegistry {
 impl ActivityRegistry {
     pub(crate) fn begin_boundary_drain(&self, initiator: Option<&str>) -> Result<BoundaryDrain> {
         let mut state = self.lock();
-        ensure!(
-            state.boundary().is_none(),
-            "a boundary drain is already active"
-        );
-        let token = state.start_hold(None, None)?;
-        state.set_boundary(Some(BoundaryRequest {
-            token,
-            initiator: initiator.map(str::to_owned),
-        }));
+        let token = state.start_boundary(initiator)?;
         Ok(BoundaryDrain {
             registry: self.clone(),
             token,
@@ -474,9 +508,7 @@ impl ActivityRegistry {
     }
 
     pub(crate) fn boundary_request(&self, session: &str) -> Option<u64> {
-        let state = self.lock();
-        let drain = state.boundary()?;
-        (drain.initiator.as_deref() != Some(session)).then_some(drain.token)
+        self.lock().boundary_token(session)
     }
 
     pub(crate) fn park_boundary(
@@ -486,7 +518,7 @@ impl ActivityRegistry {
         unstarted: Vec<String>,
     ) -> Option<AdmissionGuard> {
         let mut state = self.lock();
-        if state.boundary()?.token != drain {
+        if state.boundary_token(session) != Some(drain) {
             return None;
         }
         Some(self.insert(
@@ -868,13 +900,7 @@ impl ActivityRegistry {
             now < deadline,
             "no checkpointable rollout window before deadline"
         );
-        let drain_hold = state.boundary.as_ref().is_some_and(|request| {
-            state
-                .hold
-                .as_ref()
-                .is_some_and(|hold| request.owns(hold.token))
-        });
-        if state.fence.is_some() || (state.hold.is_some() && !drain_hold) {
+        if state.fence.is_some() || !state.rollout_hold_available() {
             return Ok(None);
         }
         let snapshot = state.snapshot();
@@ -906,15 +932,7 @@ impl ActivityRegistry {
             deadline_unix_ms,
             cancellable,
         };
-        let token = if drain_hold {
-            let Some(active) = state.hold.as_mut() else {
-                anyhow::bail!("boundary drain lost its admission hold");
-            };
-            active.rollout = Some(hold);
-            active.token
-        } else {
-            state.start_hold(None, Some(hold))?
-        };
+        let (token, owns_hold) = state.checkpoint_hold(hold)?;
         state.fence = Some(token);
         state.parked_asks_fenced = !force;
         Ok(Some(RolloutWindow {
@@ -923,7 +941,7 @@ impl ActivityRegistry {
                 registry: self.clone(),
                 token,
             },
-            _hold: (!drain_hold).then(|| NewTurnHold {
+            _hold: owns_hold.then(|| NewTurnHold {
                 registry: self.clone(),
                 token,
             }),
@@ -1089,34 +1107,13 @@ pub(crate) struct BoundaryDrain {
 
 impl BoundaryDrain {
     pub(crate) fn parked_turns(&self) -> BTreeMap<String, Vec<String>> {
-        let state = self.registry.lock();
-        let Some(request) = state
-            .boundary()
-            .filter(|request| request.token == self.token)
-        else {
-            return BTreeMap::new();
-        };
-        state
-            .sessions
-            .iter()
-            .filter_map(|(id, session)| {
-                request
-                    .parked(session)
-                    .map(|unstarted| (id.clone(), unstarted.to_vec()))
-            })
-            .collect()
+        self.registry.lock().parked_turns(self.token)
     }
 }
 
 impl Drop for BoundaryDrain {
     fn drop(&mut self) {
-        let mut state = self.registry.lock();
-        if state
-            .boundary()
-            .is_some_and(|request| request.token == self.token)
-        {
-            state.set_boundary(None);
-            state.next();
+        if self.registry.lock().end_boundary(self.token) {
             self.registry.changed.notify_waiters();
         }
     }
