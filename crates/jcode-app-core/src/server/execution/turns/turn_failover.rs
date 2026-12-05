@@ -11,6 +11,7 @@
 //! be in countdown (automatic) mode.
 
 use super::routing_turn::{self, error_wants_failover};
+use super::turn_execution::MessageTurn;
 use crate::agent::Agent;
 use crate::protocol::ServerEvent;
 use crate::provider::RouteSelection;
@@ -286,18 +287,10 @@ pub(super) async fn process_reserved_message_with_server_failover(
     let reminder = system_reminder.clone();
     let mut guard = agent.lock().await;
     let attempt_start = guard.message_count();
-    let result = super::turn_execution::process_reserved_message_with_role(
-        &mut guard,
-        lease,
-        content,
-        images,
-        system_reminder,
-        event_tx.clone(),
-        display_role,
-        queued_client_id,
-        attachment_data,
-    )
-    .await;
+    let (result, pending) = MessageTurn::new(content, images, system_reminder)
+        .with_provenance(display_role, queued_client_id, attachment_data)
+        .attempt(&mut guard, lease, event_tx.clone())
+        .await;
     let fallbacks = effective_worker_fallbacks(&guard);
     // The routing policy handles account failures for every client, not just
     // the ones that asked for server-side failover.
@@ -325,7 +318,7 @@ pub(super) async fn process_reserved_message_with_server_failover(
         lease,
         result,
         attempt_start,
-        reminder.clone(),
+        pending,
         event_tx.clone(),
         WorkerFallbackPolicy {
             fallbacks: &fallbacks,
@@ -455,17 +448,9 @@ pub(super) async fn process_reserved_locked_message_with_swarm_fallbacks(
     agent.validate_server_turn(lease)?;
     let reminder = system_reminder.clone();
     let attempt_start = agent.message_count();
-    let result = super::turn_execution::process_reserved_message_streaming_mpsc(
-        agent,
-        lease,
-        content,
-        images,
-        system_reminder,
-        event_tx.clone(),
-        None,
-        None,
-    )
-    .await;
+    let (result, pending) = MessageTurn::new(content, images, system_reminder)
+        .attempt(agent, lease, event_tx.clone())
+        .await;
     let result = retry_turn_with_server_failover(
         agent,
         lease,
@@ -481,7 +466,7 @@ pub(super) async fn process_reserved_locked_message_with_swarm_fallbacks(
         lease,
         result,
         attempt_start,
-        reminder.clone(),
+        pending,
         event_tx.clone(),
         WorkerFallbackPolicy {
             fallbacks,
@@ -661,7 +646,7 @@ async fn retry_turn_with_model_fallbacks(
     lease: &crate::agent::TurnLease,
     result: anyhow::Result<()>,
     mut attempt_start: usize,
-    reminder: Option<String>,
+    mut pending: Option<MessageTurn<'_>>,
     event_tx: mpsc::UnboundedSender<ServerEvent>,
     WorkerFallbackPolicy {
         fallbacks,
@@ -713,7 +698,10 @@ async fn retry_turn_with_model_fallbacks(
             continue;
         }
         agent.reset_provider_session();
-        match routing_turn::before_turn(agent, &event_tx, 0).await {
+        let pending_tokens = pending
+            .as_ref()
+            .map_or(0, |turn| turn.pending_tokens(agent));
+        match routing_turn::before_turn(agent, &event_tx, pending_tokens).await {
             Ok(routing_turn::RoutingAdmission::Ready) => {}
             Ok(routing_turn::RoutingAdmission::Cancelled) => return Ok(()),
             Err(error) => {
@@ -733,11 +721,19 @@ async fn retry_turn_with_model_fallbacks(
             phase: format!("retrying on fallback {fallback}"),
         });
         attempt_start = agent.message_count();
-        let result = agent
-            .continue_turn_after_failover(lease, reminder.clone(), event_tx.clone())
-            .await;
+        let result = match pending.take() {
+            Some(turn) => turn.run_admitted(agent, lease, event_tx.clone()).await,
+            None => {
+                let result = agent
+                    .continue_turn_after_failover(lease, None, event_tx.clone())
+                    .await;
+                if result.is_ok() {
+                    routing_turn::after_turn(agent);
+                }
+                result
+            }
+        };
         let Err(error) = result else {
-            routing_turn::after_turn(agent);
             return Ok(());
         };
         failure = crate::util::format_error_chain(&error);
@@ -823,7 +819,7 @@ pub(super) async fn process_reserved_locked_context_with_server_failover(
         lease,
         result,
         attempt_start,
-        reminder.clone(),
+        None,
         event_tx.clone(),
         WorkerFallbackPolicy {
             fallbacks: &fallbacks,

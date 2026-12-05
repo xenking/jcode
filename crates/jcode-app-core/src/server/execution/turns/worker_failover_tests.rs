@@ -231,3 +231,28 @@ fn spawn_skips_a_sibling_model_on_the_same_blocked_quota() {
     assert_eq!(outcome.requested_models(), [PRIMARY]);
     outcome.result.unwrap();
 }
+
+#[test]
+fn failover_regression_first_request_contains_the_spawn_brief_once() {
+    use crate::message::{ContentBlock, Role};
+
+    let outcome = worker_turn(SPENT, &["openai:gpt-6.2-sol"], &[(SPENT, QUOTA)], true);
+    outcome.result.unwrap();
+    let (model, messages) = outcome
+        .calls
+        .first()
+        .expect("first worker completion request");
+    assert_eq!(model, PRIMARY);
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|message| message.role == Role::User)
+            .flat_map(|message| message.content.iter())
+            .filter(
+                |block| matches!(block, ContentBlock::Text { text, .. } if text.contains(BRIEF))
+            )
+            .count(),
+        1,
+        "the first provider must receive the brief exactly once"
+    );
+}
