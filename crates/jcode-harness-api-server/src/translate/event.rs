@@ -594,6 +594,25 @@ impl BridgeState {
                 output: event["output"].as_str().unwrap_or("").to_string(),
                 error: event["error"].as_str().map(str::to_string),
             })],
+            "tool_token_usage" => match (
+                event["call_id"].as_str(),
+                event["argument_tokens"]
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok()),
+                event["result_tokens"]
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok()),
+            ) {
+                (Some(call_id), Some(argument_tokens), Some(result_tokens)) => {
+                    vec![ServerFrame::event(ApiEvent::ToolTokenUsage {
+                        session_id: session(self),
+                        call_id: call_id.to_owned(),
+                        argument_tokens,
+                        result_tokens,
+                    })]
+                }
+                _ => vec![],
+            },
             "side_panel_state" => {
                 let session_id = event["session_id"].as_str().or(self.session_id.as_deref());
                 match (session_id, event.get("snapshot")) {

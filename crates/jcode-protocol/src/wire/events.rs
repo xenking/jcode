@@ -191,6 +191,14 @@ pub enum ServerEvent {
         ask: Option<Box<jcode_session_types::AskRecord>>,
     },
 
+    /// The tool call and result charges in the provider conversation estimate.
+    #[serde(rename = "tool_token_usage")]
+    ToolTokenUsage {
+        call_id: String,
+        argument_tokens: usize,
+        result_tokens: usize,
+    },
+
     /// Rendered images produced during the live turn, including image-bearing
     /// tool results and provider-native image generation. Lets remote clients
     /// render them inline immediately instead of waiting for History reload.

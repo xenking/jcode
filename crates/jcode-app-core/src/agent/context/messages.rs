@@ -122,6 +122,36 @@ impl Agent {
         }
     }
 
+    pub(super) fn emit_tool_token_usage(
+        &self,
+        events: &crate::stream_batching::BatchingSender,
+        call_id: &str,
+    ) {
+        let mut blocks = self
+            .session
+            .iter_messages()
+            .rev()
+            .flat_map(|m| m.content.iter().rev());
+        let Some(result) = blocks.find(|block| matches!(block, ContentBlock::ToolResult { tool_use_id, .. } if tool_use_id == call_id)) else {
+            return;
+        };
+        let Some(call) =
+            blocks.find(|block| matches!(block, ContentBlock::ToolUse { id, .. } if id == call_id))
+        else {
+            return;
+        };
+        let family = crate::message::TokenFamily::from_model(&self.provider_model());
+        let (_, argument_tokens) =
+            crate::compaction::conversation_block_tokens(family, Role::Assistant, call, false);
+        let (_, result_tokens) =
+            crate::compaction::conversation_block_tokens(family, Role::User, result, false);
+        let _ = events.send(ServerEvent::ToolTokenUsage {
+            call_id: call_id.to_owned(),
+            argument_tokens,
+            result_tokens,
+        });
+    }
+
     pub(crate) fn add_message_ext(
         &mut self,
         role: Role,

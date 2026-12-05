@@ -1431,6 +1431,30 @@ pub(super) fn tool_usage_spans(
     ]
 }
 
+pub(super) fn tool_token_pair(tool: &ToolCall, result: &str) -> (usize, usize) {
+    use crate::message::{ContentBlock, Role, TokenFamily};
+    let family = TokenFamily::default();
+    let call = ContentBlock::ToolUse {
+        id: String::new(),
+        name: tool.name.clone(),
+        input: tool.input.clone(),
+        thought_signature: None,
+    };
+    let (_, arguments) =
+        crate::compaction::conversation_block_tokens(family, Role::Assistant, &call, false);
+    (arguments, crate::message::estimate_text(family, result))
+}
+
+pub(super) fn tool_token_pair_label(arguments: usize, result: usize) -> String {
+    let args = crate::util::format_approx_token_count(arguments);
+    let result = crate::util::format_approx_token_count(result);
+    format!(
+        "{}/{} args/result",
+        args.trim_end_matches(" tok"),
+        result.trim_end_matches(" tok")
+    )
+}
+
 pub(super) fn render_batch_subcall_line(
     tool: &ToolCall,
     icon: &str,
@@ -1441,18 +1465,14 @@ pub(super) fn render_batch_subcall_line(
 ) -> Line<'static> {
     let display_name = resolve_display_tool_name(&tool.name).to_string();
     let token_badge = output_content.map(|content| {
-        let tokens = crate::message::estimate_text(crate::message::TokenFamily::default(), content);
-        let color = match crate::util::approx_tool_output_token_severity(tokens) {
+        let (arguments, result) = tool_token_pair(tool, content);
+        let color = match crate::util::approx_tool_output_token_severity(arguments.max(result)) {
             crate::util::ApproxTokenSeverity::Normal => rgb(118, 118, 118),
             crate::util::ApproxTokenSeverity::Warning => rgb(214, 184, 92),
             crate::util::ApproxTokenSeverity::Danger => rgb(224, 118, 118),
         };
         (
-            tool_usage_label(
-                &crate::util::format_approx_token_count(tokens),
-                None,
-                content,
-            ),
+            tool_usage_label(&tool_token_pair_label(arguments, result), None, content),
             color,
         )
     });

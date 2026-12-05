@@ -518,6 +518,7 @@ impl Agent {
                             output: output_text,
                             error: None,
                         });
+                        self.emit_tool_token_usage(event_tx, &tc.id);
 
                         if !side_pane_images.is_empty() {
                             logging::info(&format!(
@@ -555,6 +556,7 @@ impl Agent {
                             codemode,
                             None,
                         );
+                        self.emit_tool_token_usage(event_tx, &tc.id);
                         tool_results_dirty = true;
                     }
                 }
@@ -632,6 +634,7 @@ impl Agent {
                     }],
                     Some(tool_elapsed.as_millis() as u64),
                 );
+                self.emit_tool_token_usage(event_tx, &tc.id);
                 self.session.save()?;
 
                 // Add results for any remaining tools too
@@ -718,6 +721,7 @@ impl Agent {
                     }],
                     Some(tool_elapsed.as_millis() as u64),
                 );
+                self.emit_tool_token_usage(event_tx, &tc.id);
                 self.session.save()?;
 
                 self.background_tool_signal.reset();

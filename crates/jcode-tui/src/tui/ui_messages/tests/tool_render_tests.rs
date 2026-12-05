@@ -114,10 +114,9 @@ fn render_tool_message_groups_duration_and_tokens() {
                 },
             );
             msg.duration_secs = Some(2.4);
-            let tokens = crate::util::format_approx_token_count(crate::message::estimate_text(
-                crate::message::TokenFamily::default(),
-                content,
-            ));
+            let (arguments, result) =
+                tools_ui::tool_token_pair(msg.tool_data.as_ref().unwrap(), content);
+            let tokens = tools_ui::tool_token_pair_label(arguments, result);
             for width in [32, 60, 120] {
                 let lines = render_tool_message(&msg, width, crate::config::DiffDisplayMode::Off);
                 let row = extract_line_text(&lines[0]);
@@ -148,7 +147,7 @@ fn batch_subcall_groups_duration_and_tokens() {
     );
     let text = extract_line_text(&line);
     assert!(text.contains(" · 73ms, "), "{text}");
-    assert!(text.ends_with(" tok"), "{text}");
+    assert!(text.ends_with(" args/result"), "{text}");
     assert!(line.width() <= 80);
 }
 
@@ -205,7 +204,10 @@ fn render_tool_message_colors_duration_independently_from_tokens() {
                 },
             );
             msg.duration_secs = Some(seconds);
-            let badge = tool_output_token_badge(&msg.content);
+            let (arguments, result) =
+                tools_ui::tool_token_pair(msg.tool_data.as_ref().unwrap(), &msg.content);
+            let mut badge = token_badge_for_count(arguments.max(result));
+            badge.label = tools_ui::tool_token_pair_label(arguments, result);
             for width in [32, 120] {
                 let lines = render_tool_message(&msg, width, crate::config::DiffDisplayMode::Off);
                 let spans = &lines[0].spans;
@@ -257,7 +259,7 @@ fn batch_subcall_colors_duration_independently_from_tokens() {
         let tokens = line
             .spans
             .iter()
-            .find(|span| span.content.ends_with(" tok"))
+            .find(|span| span.content.ends_with(" args/result"))
             .expect("missing token span");
         assert_eq!(tokens.style.fg, Some(rgb(224, 118, 118)));
         assert!(line.width() <= 60);
@@ -287,7 +289,7 @@ fn render_tool_message_colors_high_token_badge() {
     let badge_span = lines[0]
         .spans
         .iter()
-        .find(|span| span.content.contains("12k tok"))
+        .find(|span| span.content.contains("12k args/result"))
         .expect("missing token badge");
 
     assert_eq!(badge_span.style.fg, Some(rgb(224, 118, 118)));

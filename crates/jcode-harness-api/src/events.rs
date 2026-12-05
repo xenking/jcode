@@ -262,6 +262,14 @@ pub enum ApiEvent {
         ask: Option<Box<jcode_session_types::AskRecord>>,
     },
 
+    /// Estimated provider context charge of both sides of a completed tool call.
+    ToolTokenUsage {
+        session_id: String,
+        call_id: String,
+        argument_tokens: usize,
+        result_tokens: usize,
+    },
+
     /// Images the model just received from a tool result or image generator.
     /// Clients should render these at their transcript anchor immediately.
     SidePaneImages {

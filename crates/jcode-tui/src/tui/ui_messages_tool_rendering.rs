@@ -162,7 +162,16 @@ pub(crate) fn render_tool_message(
     }
 
     let centered = markdown::center_code_blocks();
-    let mut token_badge = tool_output_token_badge(&msg.content);
+    let mut token_badge = if let Some(tool) = &msg.tool_data {
+        let (arguments, result) = tools_ui::tool_token_pair(tool, &msg.content);
+        let mut badge = token_badge_for_count(arguments.max(result));
+        badge.label = tools_ui::tool_token_pair_label(arguments, result);
+        badge
+    } else {
+        let mut badge = tool_output_token_badge(&msg.content);
+        badge.label = format!("result {}", badge.label);
+        badge
+    };
     token_badge.label =
         tools_ui::tool_usage_label(&token_badge.label, msg.duration_secs, &msg.content);
 

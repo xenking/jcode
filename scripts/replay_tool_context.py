@@ -177,6 +177,7 @@ def count_history(session, lo, hi, count):
     seen = set()
     todo_state = None
     todo_savings = Counter(writes=0, saved=0)
+    short_result_example = None
     for message in session["messages"]:
         time = stamp(message.get("timestamp"))
         if not lo <= time <= hi:
@@ -185,18 +186,22 @@ def count_history(session, lo, hi, count):
             kind = block["type"]
             if kind == "tool_use":
                 name, args = block["name"], block.get("input")
-                calls[block["id"]] = (name, args)
                 if name == "exec" and isinstance(args, dict):
                     args = args.get("code", args)
                 tokens = count(args if name == "exec" and isinstance(args, str) else compact(args))
+                calls[block["id"]] = (name, args, tokens)
                 categories["arguments"] += tokens
                 if name in OPTIONAL_TOOL_FIELDS:
                     saved_arguments[name] += tokens - count(compact(omit_tool_defaults(name, args)))
             elif kind == "tool_result" and block["tool_use_id"] in calls:
                 output = block["content"]
                 text = output if isinstance(output, str) else compact(output)
-                name, args = calls[block["tool_use_id"]]
+                name, args, argument_tokens = calls[block["tool_use_id"]]
                 size = count(text)
+                if name in ("exec", "codemode") and 55 <= size <= 80 and (
+                    not short_result_example or argument_tokens > short_result_example["argument_tokens"]
+                ):
+                    short_result_example = {"argument_tokens": argument_tokens, "result_tokens": size}
                 categories["results"] += size
                 error = bool(block.get("is_error"))
                 results.append((time, name, size, error))
@@ -215,7 +220,7 @@ def count_history(session, lo, hi, count):
                 elif LANE_HEADER in body:
                     projected = dedup_assigned_lane(body)
                     saved_instructions["lane"] += count(body) - count(projected) if projected != body else 0
-    return categories, results, saved_arguments, saved_instructions, todo_savings
+    return categories, results, saved_arguments, saved_instructions, todo_savings, short_result_example
 
 
 def boundary_ceiling(results, boundary):
@@ -266,7 +271,7 @@ def main():
             if not session.get("working_dir") or str(Path(session["working_dir"]).resolve()).casefold() != workspace:
                 continue
             load_journal(session, path.with_suffix(".journal.jsonl"))
-            categories, results, saved_arguments, saved_instructions, todo_savings = count_history(session, lo, hi, count)
+            categories, results, saved_arguments, saved_instructions, todo_savings, example = count_history(session, lo, hi, count)
             if not categories["arguments"]:
                 continue
             requests = [
@@ -308,6 +313,7 @@ def main():
                 "dedup_saved_by_category": saved_instructions,
                 "todo_delta_projection": todo_savings,
                 "pressure_projection": pressure_projection,
+                "short_tool_result_example": example,
                 "requests": len(requests),
                 "provider_models": sorted({(p, m) for _, p, m, _, _ in requests}),
                 "cached_input": sum(c for _, _, _, c, _ in requests),
