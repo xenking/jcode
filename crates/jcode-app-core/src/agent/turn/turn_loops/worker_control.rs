@@ -9,6 +9,8 @@ static MAILBOX: Mutex<()> = Mutex::new(());
 struct PendingControl {
     id: String,
     control: SwarmWorkerControl,
+    #[serde(default)]
+    requester: Option<String>,
 }
 
 fn path(session_id: &str) -> Result<PathBuf> {
@@ -47,12 +49,17 @@ fn update(session_id: &str, change: impl FnOnce(&mut Vec<PendingControl>) -> boo
     Ok(())
 }
 
-pub(crate) fn schedule(session_id: &str, control: SwarmWorkerControl) -> Result<()> {
+pub(crate) fn schedule(
+    session_id: &str,
+    requester: &str,
+    control: SwarmWorkerControl,
+) -> Result<()> {
     update(session_id, |pending| {
         pending.retain(|entry| !same_kind(&entry.control, &control));
         pending.push(PendingControl {
             id: uuid::Uuid::new_v4().to_string(),
             control,
+            requester: Some(requester.to_owned()),
         });
         true
     })
@@ -274,6 +281,16 @@ impl Agent {
                 let detail = format!("Scheduled worker control could not apply: {error}");
                 self.record_swarm_worker_notice(&detail);
                 send(event_tx, ServerEvent::StatusDetail { detail });
+                if let Some(requester) = entry.requester {
+                    crate::bus::Bus::global().publish(crate::bus::BusEvent::WorkerControlFailed {
+                        requester,
+                        worker: session_id.clone(),
+                        message: crate::util::truncate_str(
+                            &error.to_string().replace('\n', " "),
+                            240,
+                        ),
+                    });
+                }
             }
         }
         Ok(())

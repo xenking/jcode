@@ -75,6 +75,8 @@ def provider():
             elif marker.startswith('switch') or marker == 'no-op':
                 target = re.search(rf'\[boundary:{marker}\] (session_[\w-]+)', prompt).group(1)
                 route = 'anthropic-api:' + OLD if marker == 'switch-back' else 'openai-api:' + NEW
+                if marker == 'switch' and (fixture.CONTROL / 'reject-switch').exists():
+                    route = 'openai-api:fixture-missing-model'
                 args = dict(action='set_model', to_session=target, model=route)
             elif marker == 'compact':
                 target = re.search(r'\[boundary:compact\] (session_[\w-]+)', prompt).group(1)
@@ -159,6 +161,7 @@ def journey(binary, evidence, *flags):
     verify = load('verify', REPO / '.jcode/skills/verify-jcode/scripts/verify-jcode')
     spawn = verify.Harness.spawn
     compact = '--compact' in flags
+    rejected = '--reject-switch' in flags
 
     def spawn_with_routes(harness, name, argv, env=None):
         if name == 'provider':
@@ -181,7 +184,7 @@ openai_transport = 'https'
 [agents]
 swarm_model_selection = true
 swarm_model = "anthropic-api:{OLD}"
-swarm_model_allowlist = ["anthropic-api:{OLD}", "openai-api:{NEW}"]
+swarm_model_allowlist = ["anthropic-api:{OLD}", "openai-api:{NEW}", "openai-api:fixture-missing-model"]
 spawn_allowed_models = []
 ''')
         if compact:
@@ -197,16 +200,18 @@ spawn_allowed_models = []
         control = harness.root / 'control'
         reverse = '--switch-back' in flags
         interrupt = '--interrupt' in flags
-        assert sum(('--reload' in flags, reverse, interrupt, compact)) <= 1, flags
+        assert sum(('--reload' in flags, reverse, interrupt, compact, rejected)) <= 1, flags
         if reverse:
             (control / 'reverse').touch()
         if compact:
             (control / 'compact').touch()
+        if rejected:
+            (control / 'reject-switch').touch()
         harness.send('[boundary:start]')
         held = control / 'round3.held'
         verify.wait_for(held.exists, 'worker reached held tool in round 3', timeout=40)
         worker = next(m['session_id'] for m in harness.debug('swarm:members') if m['is_headless'])
-        observe_wire = not flags
+        observe_wire = not flags or rejected
         if observe_wire:
             coordinator = harness.observe('state')['remote_session_id']
             peer = observers.enter_context(socket.socket(socket.AF_UNIX))
@@ -245,7 +250,8 @@ spawn_allowed_models = []
         roster = call('list-before')
         verify.dump(harness.evidence / 'roster-before.json', roster)
         if observe_wire and 'at the next provider request' in reply:
-            verify.dump(harness.evidence / 'wire-pending.json', wire_state(OLD, 'openai-api:' + NEW))
+            pending = 'openai-api:fixture-missing-model' if rejected else 'openai-api:' + NEW
+            verify.dump(harness.evidence / 'wire-pending.json', wire_state(OLD, pending))
         if interrupt:
             with socket.socket(socket.AF_UNIX) as peer:
                 peer.settimeout(10)
@@ -297,6 +303,19 @@ spawn_allowed_models = []
         verify.dump(harness.evidence / 'round-summary.json', summary)
         verify.dump(harness.evidence / 'after.json', harness.debug('swarm:members'))
         after = next(r for r in rounds if r['round'] == 4)
+        if rejected:
+            assert after['route'] == '/v1/messages' and after['body']['model'] == OLD, summary
+            try:
+                for line in events:
+                    event = json.loads(line)
+                    if event['type'] == 'notification' and 'worker control failed:' in event['message']:
+                        assert 'boundary-probe' in event['message'], event
+                        assert 'fixture-missing-model' in event['message'], event
+                        verify.dump(harness.evidence / 'coordinator-control-failure.json', event)
+                        return
+            except TimeoutError as error:
+                raise AssertionError('Coordinator did not receive the rejected worker control') from error
+            raise AssertionError('Coordinator did not receive the rejected worker control')
         if compact:
             assert 'compaction scheduled at the next provider request' in reply, reply
             assert [r['round'] for r in rounds[:5]] == [1, 2, 3, 'summary', 4], summary

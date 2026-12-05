@@ -52,37 +52,8 @@ impl WorkerTarget {
             .unwrap_or_else(|| self.worker.clone()))
     }
 
-    async fn notice(&self, session_id: &str, message: String) {
-        fanout_session_event(
-            &self.members,
-            session_id,
-            ServerEvent::Notification {
-                from_session: "jcode".into(),
-                from_name: Some("Jcode".into()),
-                notification_type: NotificationType::Message {
-                    scope: Some("swarm_worker_control".into()),
-                    channel: None,
-                    tldr: None,
-                },
-                message,
-            },
-        )
-        .await;
-    }
-
     async fn coordinator_notice(&self, message: String) {
-        let owner = { self.sessions.get(&self.coordinator).await };
-        if let Some(owner) = owner {
-            let id = self.coordinator.clone();
-            let message = message.clone();
-            crate::runtime_activity::spawn(async move {
-                let mut owner = owner.lock().await;
-                if owner.session_id() == id {
-                    owner.record_swarm_worker_notice(&message);
-                }
-            });
-        }
-        self.notice(&self.coordinator, message).await;
+        coordinator_notice(&self.sessions, &self.members, &self.coordinator, message).await;
     }
 
     async fn apply(
@@ -132,7 +103,7 @@ impl WorkerTarget {
                 broadcast_swarm_status(&self.swarm, &self.members, &self.swarms).await;
                 let worker_notice = format!("Worker model set to {detail}");
                 agent.record_swarm_worker_notice(&worker_notice);
-                self.notice(&self.worker, worker_notice).await;
+                notice(&self.members, &self.worker, worker_notice).await;
                 let message = format!("{name}: model set to {detail}");
                 self.coordinator_notice(message.clone()).await;
                 Ok(message)
@@ -229,7 +200,7 @@ pub(super) async fn handle(
                 format!("{name}: already using {model}; no model change"),
             )
         } else {
-            worker_control::schedule(&target.worker, control)?;
+            worker_control::schedule(&target.worker, &target.coordinator, control)?;
             let action = if compact {
                 "compaction"
             } else {
@@ -257,6 +228,71 @@ pub(super) async fn handle(
             retry_after_secs: None,
         },
     });
+}
+
+pub(super) async fn report_scheduled_failure(
+    sessions: &SessionAgents,
+    members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+    requester: &str,
+    worker: &str,
+    message: &str,
+) {
+    let name = members
+        .read()
+        .await
+        .get(worker)
+        .and_then(|member| member.task_label.clone().or(member.friendly_name.clone()));
+    coordinator_notice(
+        sessions,
+        members,
+        requester,
+        format!(
+            "{}: worker control failed: {message}",
+            name.as_deref().unwrap_or(worker)
+        ),
+    )
+    .await;
+}
+
+async fn coordinator_notice(
+    sessions: &SessionAgents,
+    members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+    requester: &str,
+    message: String,
+) {
+    if let Some(owner) = sessions.get(requester).await {
+        let id = requester.to_owned();
+        let message = message.clone();
+        crate::runtime_activity::spawn(async move {
+            let mut owner = owner.lock().await;
+            if owner.session_id() == id {
+                owner.record_swarm_worker_notice(&message);
+            }
+        });
+    }
+    notice(members, requester, message).await;
+}
+
+async fn notice(
+    members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+    session_id: &str,
+    message: String,
+) {
+    fanout_session_event(
+        members,
+        session_id,
+        ServerEvent::Notification {
+            from_session: "jcode".into(),
+            from_name: Some("Jcode".into()),
+            notification_type: NotificationType::Message {
+                scope: Some("swarm_worker_control".into()),
+                channel: None,
+                tldr: None,
+            },
+            message,
+        },
+    )
+    .await;
 }
 
 fn monitor_compaction(target: WorkerTarget, agent: Arc<Mutex<Agent>>, name: String) {
