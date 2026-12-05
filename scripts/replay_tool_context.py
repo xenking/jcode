@@ -25,6 +25,25 @@ import tiktoken
 AGED_TOOLS = {"bash", "bg", "read", "batch", "codemode"}
 PREVIEW_BUDGET = 800
 RESULTS_TO_KEEP = 10
+OPTIONAL_TOOL_FIELDS = {
+    "bash": {"timeout", "run_in_background", "notify", "wake", "stall_wake_seconds", "justification"},
+    "bg": {
+        "task_id", "task_ids", "latest", "session_only", "status_filter", "max_age_hours",
+        "dry_run", "notify", "wake", "stall_wake_seconds", "max_wait_seconds", "return_on_progress",
+        "wait_mode", "tail_lines", "lines", "include_output_preview", "graceful_timeout_ms",
+    },
+}
+
+
+def omit_tool_defaults(tool, args):
+    optional = OPTIONAL_TOOL_FIELDS.get(tool)
+    if not optional or not isinstance(args, dict):
+        return args
+    return {
+        key: value for key, value in args.items()
+        if not (key in optional and value is None)
+        and not (tool == "bash" and key == "run_in_background" and value is False)
+    }
 
 
 def stamp(value):
@@ -78,6 +97,7 @@ def recorded_boundaries(requests, session, openai_min_ttl, claude_min_ttl):
 def count_history(session, lo, hi, count):
     calls, results = {}, []
     categories = Counter(arguments=0, results=0, reminders=0)
+    saved_arguments = Counter()
     for message in session["messages"]:
         time = stamp(message.get("timestamp"))
         if not lo <= time <= hi:
@@ -89,7 +109,10 @@ def count_history(session, lo, hi, count):
                 calls[block["id"]] = name
                 if name == "exec" and isinstance(args, dict):
                     args = args.get("code", args)
-                categories["arguments"] += count(args if name == "exec" and isinstance(args, str) else compact(args))
+                tokens = count(args if name == "exec" and isinstance(args, str) else compact(args))
+                categories["arguments"] += tokens
+                if name in OPTIONAL_TOOL_FIELDS:
+                    saved_arguments[name] += tokens - count(compact(omit_tool_defaults(name, args)))
             elif kind == "tool_result" and block["tool_use_id"] in calls:
                 output = block["content"]
                 text = output if isinstance(output, str) else compact(output)
@@ -99,7 +122,7 @@ def count_history(session, lo, hi, count):
                 results.append((time, name, size, bool(block.get("is_error"))))
             elif kind == "text" and message.get("role") == "user" and block["text"].startswith("<system-reminder>"):
                 categories["reminders"] += count(block["text"])
-    return categories, results
+    return categories, results, saved_arguments
 
 
 def boundary_ceiling(results, boundary):
@@ -148,7 +171,7 @@ def main():
             if not session.get("working_dir") or str(Path(session["working_dir"]).resolve()).casefold() != workspace:
                 continue
             load_journal(session, path.with_suffix(".journal.jsonl"))
-            categories, results = count_history(session, lo, hi, count)
+            categories, results, saved_arguments = count_history(session, lo, hi, count)
             if not categories["arguments"]:
                 continue
             requests = [
@@ -168,6 +191,10 @@ def main():
             report[digest(session["id"])[:12]] = {
                 "before": categories,
                 "after_at_800_ceiling": {**categories, "results": categories["results"] - saved},
+                "after_optional_args_projection": {
+                    **categories, "arguments": categories["arguments"] - saved_arguments.total(),
+                },
+                "optional_args_saved_by_tool": saved_arguments,
                 "requests": len(requests),
                 "provider_models": sorted({(p, m) for _, p, m, _, _ in requests}),
                 "cached_input": sum(c for _, _, _, c, _ in requests),

@@ -66,7 +66,23 @@ pub fn build_tool(t: &ToolDefinition) -> Value {
         return tool;
     }
     let compatible_schema = openai_compatible_schema(&t.input_schema);
-    let supports_strict = schema_supports_strict(&compatible_schema);
+    let omission_hint = match t.name.as_str() {
+        "bash" => Some(
+            "Omit unused options. Foreground is the default; omit run_in_background unless true.",
+        ),
+        "bg" => Some(
+            "Omit unused options and defaults. Include only the options for the selected action.",
+        ),
+        _ => None,
+    };
+    // Responses strict mode makes every property required. These built-ins
+    // already validate and fill omitted options locally; keep the original
+    // required fields while opting these two definitions out explicitly.
+    let supports_strict = omission_hint.is_none() && schema_supports_strict(&compatible_schema);
+    let description = omission_hint.map_or_else(
+        || t.description.clone(),
+        |hint| format!("{} {hint}", t.description),
+    );
     let parameters = if supports_strict {
         strict_normalize_schema(&compatible_schema)
     } else {
@@ -77,7 +93,7 @@ pub fn build_tool(t: &ToolDefinition) -> Value {
         "name": t.name,
         // Prompt-visible. Approximate token cost for this field:
         // t.description_token_estimate().
-        "description": t.description,
+        "description": description,
         "strict": supports_strict,
         "parameters": parameters,
     })
@@ -854,10 +870,12 @@ mod tests {
                 .filter(|msg| msg.role == Role::Assistant)
                 .count();
             assert_eq!(items.len(), calls * 2);
-            for pair in items.chunks_exact(2) {
-                assert_eq!(pair[0]["type"], "function_call");
-                assert_eq!(pair[1]["type"], "function_call_output");
-                assert_eq!(pair[0]["call_id"], pair[1]["call_id"]);
+            let (pairs, remainder) = items.as_chunks::<2>();
+            assert!(remainder.is_empty());
+            for [call, output] in pairs {
+                assert_eq!(call["type"], "function_call");
+                assert_eq!(output["type"], "function_call_output");
+                assert_eq!(call["call_id"], output["call_id"]);
             }
         }
     }
@@ -1116,6 +1134,47 @@ mod tests {
             timestamp: None,
             tool_duration_ms: None,
         }
+    }
+
+    #[test]
+    fn responses_hot_tools_accept_omissions_without_relaxing_other_tools() {
+        let definition = |name: &str, primary: &str| {
+            ToolDefinition::new(
+                name,
+                "d",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        (primary): {"type": "string"},
+                        "intent": {"type": "string"},
+                        "notify": {"type": "boolean"}
+                    },
+                    "required": [primary, "intent"],
+                    "additionalProperties": false
+                }),
+            )
+        };
+        let tools = build_tools(&[
+            definition("bash", "command"),
+            definition("bg", "action"),
+            definition("write", "file_path"),
+        ]);
+        for (tool, required) in tools.iter().zip(["command", "action"]) {
+            assert_eq!(tool["strict"], false);
+            assert_eq!(tool["parameters"]["required"], json!([required, "intent"]));
+            assert_eq!(
+                tool["parameters"]["properties"]["notify"]["type"],
+                "boolean"
+            );
+            assert!(tool["description"].as_str().unwrap().contains("Omit"));
+        }
+        assert_eq!(tools[2]["strict"], true);
+        assert!(
+            tools[2]["parameters"]["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("notify"))
+        );
     }
 
     #[test]
