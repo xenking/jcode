@@ -258,8 +258,8 @@ async fn first_turn(grant: SpawnGrant, probe_tool: bool) -> FirstTurn {
     let provider: Arc<dyn Provider> = Arc::new(CountingProvider(Arc::clone(&calls)));
     let registry = crate::tool::Registry::new(provider.clone()).await;
     let mut worker = crate::agent::Agent::new(provider, registry.clone());
-    let persisted: SpawnGrant =
-        serde_json::from_str(&serde_json::to_string(&grant).unwrap()).unwrap();
+    let id = worker.session_id().to_owned();
+    let persisted = jcode_base::worker_budget::register_spawn(&id, Some(&grant)).unwrap();
     worker
         .prepare_swarm_worker(
             None,
@@ -273,17 +273,20 @@ async fn first_turn(grant: SpawnGrant, probe_tool: bool) -> FirstTurn {
                 },
                 speed_selection: None,
                 profile: None,
-                grant: Some(persisted),
+                grant: persisted,
             },
         )
         .unwrap();
-    let id = worker.session_id().to_owned();
     worker.restore_session(&id).unwrap();
-    let restored = Session::load(&id)
+    let policy_limits = Session::load(&id)
         .unwrap()
         .spawn_grant()
         .map(|grant| grant.limits)
         .unwrap_or_default();
+    assert_eq!(policy_limits.tool_calls, None);
+    let restored = jcode_base::worker_budget::effective_limits(&id)
+        .unwrap()
+        .unwrap_or(policy_limits);
     let response = worker.run_once_capture("go").await;
     let read = if probe_tool {
         let directory = tempfile::tempdir().unwrap();
