@@ -1354,14 +1354,4 @@ mod history_delta;
 #[path = "client_state_tests/session_identity.rs"]
 mod session_identity;
 
-#[test]
-fn a_busy_attach_names_the_session_by_its_own_record_not_the_daemons_provider() {
-    let _guard = crate::storage::lock_test_env();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("create test runtime")
-        .block_on(assert_busy_attach_identity());
-}
-
 include!("busy_attach_identity_tests.rs");
