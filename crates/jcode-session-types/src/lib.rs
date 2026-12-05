@@ -23,6 +23,7 @@ mod shake_tools;
 pub use shake_tools::{
     SHAKE_TOOLS_CAPABILITY, ShakeToolsAction, ShakeToolsResult, ShakeToolsStats,
 };
+pub mod budget;
 mod rewind;
 pub mod routing;
 pub mod routing_acct;
@@ -66,10 +67,7 @@ pub use attachments::{
     Attachment, MessageAttachments, StoredAttachment, paste_label, paste_marker,
 };
 
-/// Identifies a session to resume, across the agent backends jcode can import
-/// from. This is pure data (only ids/paths) with no UI dependency; it lives in
-/// `jcode-session-types` so the foundation/import layer can match on it without
-/// depending on any `jcode-tui-*` crate. The session-picker UI re-exports it.
+/// Identifies a local or imported session to resume.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ResumeTarget {
     JcodeSession {

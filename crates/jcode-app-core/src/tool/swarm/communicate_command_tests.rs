@@ -30,6 +30,57 @@ fn spawn_grant_is_parsed_from_the_swarm_tool_arguments() {
     assert_eq!(grant.limits.requests, Some(20));
 }
 
+#[test]
+fn worker_budget_actions_keep_terms_and_target_typed() {
+    use jcode_session_types::budget::{BudgetAction, BudgetDecision, BudgetDelta};
+
+    let Command::Budget(BudgetAction::Request {
+        extra,
+        reason,
+        remaining_work,
+    }) = parse(json!({
+        "action": "request_budget", "tool_calls": 4, "runtime_secs": 30,
+        "reason": "tests remain", "remaining_work": "run integration"
+    }))
+    .unwrap()
+    else {
+        panic!("expected a budget request");
+    };
+    assert_eq!(
+        extra,
+        BudgetDelta {
+            tool_calls: 4,
+            runtime_secs: 30
+        }
+    );
+    assert_eq!(reason, "tests remain");
+    assert_eq!(remaining_work, "run integration");
+
+    let Command::Budget(BudgetAction::Decide {
+        worker,
+        request_id,
+        decision,
+    }) = parse(json!({
+        "action": "grant_budget", "tool_calls": 3,
+        "to_session": "worker", "request_id": "budget-1"
+    }))
+    .unwrap()
+    else {
+        panic!("expected a budget decision");
+    };
+    assert_eq!(worker, "worker");
+    assert_eq!(request_id, "budget-1");
+    assert_eq!(
+        decision,
+        BudgetDecision::Grant {
+            extra: BudgetDelta {
+                tool_calls: 3,
+                runtime_secs: 0
+            }
+        }
+    );
+}
+
 fn error(input: Value) -> String {
     match parse(input) {
         Ok(_) => panic!("expected an error"),
@@ -40,6 +91,14 @@ fn error(input: Value) -> String {
 #[test]
 fn missing_required_fields_report_the_action_specific_message() {
     let cases = [
+        (
+            json!({"action": "grant_budget", "to_session": "worker", "tool_calls": 2}),
+            "request_id is required",
+        ),
+        (
+            json!({"action": "deny_budget", "to_session": "worker", "reason": "Done"}),
+            "request_id is required",
+        ),
         (
             json!({"action": "share"}),
             "'key' is required for share action",

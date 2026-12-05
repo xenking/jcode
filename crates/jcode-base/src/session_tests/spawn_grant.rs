@@ -25,6 +25,7 @@ fn spawn_grant_survives_snapshot_journal_and_startup_restore() -> Result<()> {
             requests: Some(40),
             ..SpawnLimits::default()
         },
+        budget_only: false,
         model_policy: SpawnModelPolicy {
             route_allowlists: vec![vec!["provider:model".into()]],
             effort_cap: Some("low".into()),

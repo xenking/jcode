@@ -1390,7 +1390,6 @@ impl<'a> ActionCx<'a> {
                 handle_input_shell(id, command, self.agent, self.client_event_tx);
             }
 
-            // === Agent communication ===
             request @ (Request::CommShare { .. }
             | Request::CommRead { .. }
             | Request::CommMessage { .. }
@@ -1404,6 +1403,7 @@ impl<'a> ActionCx<'a> {
             | Request::CommProposePlan { .. }
             | Request::CommApprovePlan { .. }
             | Request::CommRejectPlan { .. }
+            | Request::CommBudget { .. }
             | Request::CommSpawn { .. }
             | Request::CommListModels { .. }
             | Request::CommStop { .. }

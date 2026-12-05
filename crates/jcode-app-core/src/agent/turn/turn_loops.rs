@@ -1,7 +1,6 @@
 use super::response_recovery::MalformedToolCallInfo;
-use super::streaming::AttemptRecorder;
-use super::streaming::NetworkRecoveryAction;
-use super::streaming::{AttemptEnd, StreamUsageRecorder};
+use super::spawn_budget::{WorkerBudget, reserve_request};
+use super::streaming::{AttemptEnd, AttemptRecorder, NetworkRecoveryAction, StreamUsageRecorder};
 use super::turn_loop_policy::{FINISH_TOOL_REFUSAL, FinishPhase, FinishRequest};
 use super::*;
 use crate::turn_cancel_registry::StopIntent;
@@ -51,7 +50,7 @@ impl Agent {
         let mut consecutive_malformed_tool_rounds = 0u32;
         let mut network_recovery = crate::network_retry::NetworkRecoveryTracker::new();
         let mut finish = FinishPhase::Open;
-        let mut worker_budget = super::spawn_budget::WorkerBudget::for_turn(self);
+        let mut worker_budget = WorkerBudget::for_turn(&self.session)?;
         let mut attempt_timings = Vec::new();
 
         'turn_loop: loop {
@@ -68,7 +67,7 @@ impl Agent {
                 ));
                 break;
             }
-            let budget_notice = worker_budget.before_round(self)?;
+            let budget_notice = worker_budget.before_round(&mut self.session)?;
             let finish_request = finish.start(&_turn_cancel_guard);
             let finish_mode = finish_request.as_ref().map(|(mode, _)| *mode);
             let tools_forbidden = finish_mode == Some(FinishRequest::NoTools);
@@ -255,7 +254,7 @@ impl Agent {
                 &tools,
                 &split_prompt,
             );
-            self.reserve_swarm_request(usage_recorder.estimated_prompt_tokens())?;
+            reserve_request(&mut self.session, usage_recorder.estimated_prompt_tokens())?;
             self.last_status_detail = None;
             self.provider.set_session_id(self.session.id());
             let cache_capture = cache_turn
@@ -1715,7 +1714,7 @@ impl Agent {
             }
         }
 
-        worker_budget.runtime_ended(self)?;
+        worker_budget.runtime_ended(&mut self.session)?;
         Ok(final_text)
     }
 }

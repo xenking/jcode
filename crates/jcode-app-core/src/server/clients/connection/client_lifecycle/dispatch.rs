@@ -127,6 +127,7 @@ fn route_of(request: &Request) -> Route {
         | Request::CommResyncPlan { .. }
         | Request::CommSetSwarmLabel { .. }
         | Request::CommShare { .. }
+        | Request::CommBudget { .. }
         | Request::CommSpawn { .. }
         | Request::CommStatus { .. }
         | Request::CommStop { .. }

@@ -285,6 +285,27 @@ pub(super) async fn dispatch_comm_request(
             .await;
         }
 
+        Request::CommBudget {
+            id,
+            session_id,
+            operation,
+        } => {
+            let wake = crate::server::live_turn::LiveTurnSwarmContext::new(
+                swarm_members,
+                swarms_by_id,
+                event_history,
+                event_counter,
+                swarm_event_tx,
+            );
+            crate::server::comm_session::worker_budget_control::Delivery::new(
+                sessions,
+                wake,
+                soft_interrupt_queues,
+                swarm_coordinators,
+            )
+            .handle(id, &session_id, operation, client_event_tx)
+            .await;
+        }
         Request::CommSpawn {
             id,
             session_id: req_session_id,
