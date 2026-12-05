@@ -18,7 +18,7 @@ pub struct TodoTool;
 
 #[path = "todo_names.rs"]
 mod names;
-#[path = "todo_receipt.rs"]
+#[path = "output/receipt.rs"]
 mod receipt;
 
 #[cfg(test)]
@@ -1009,7 +1009,7 @@ fn record_reframe_observations(
 /// descriptions alone were 80% of all todo result characters. A read is the
 /// model explicitly asking for the state, so it still gets every field. Both
 /// keep the JSON-then-labelled-sections shape the TUI todo card parses.
-#[path = "todo_output.rs"]
+#[path = "output/full.rs"]
 pub(crate) mod output;
 use output::{TodoEcho, build_todo_output};
 

@@ -2,8 +2,6 @@
 
 use super::*;
 
-mod tool_completion;
-
 impl BridgeState {
     pub(super) fn translate_event(&mut self, event: &Value, legacy_text: bool) -> Vec<ServerFrame> {
         let history_activity = if self.turn_fence.scoped() {
@@ -583,8 +581,8 @@ impl BridgeState {
                 }));
                 frames
             }
-            "tool_done" => tool_completion::done(event, session(self)),
-            "tool_token_usage" => tool_completion::usage(event, session(self)),
+            "tool_done" => Self::tool_done(event, session(self)),
+            "tool_token_usage" => Self::tool_token_usage(event, session(self)),
             "side_panel_state" => {
                 let session_id = event["session_id"].as_str().or(self.session_id.as_deref());
                 match (session_id, event.get("snapshot")) {
