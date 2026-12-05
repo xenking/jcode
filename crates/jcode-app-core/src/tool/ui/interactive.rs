@@ -746,6 +746,7 @@ pub(crate) async fn ask(request: AskRequest) -> Result<AskResponse, AskFailure> 
 
 /// Present an ask now, then hand the waiter to its caller. Dropping the waiter
 /// withdraws the card, including if it was never polled.
+#[cfg(target_os = "macos")]
 pub(super) async fn present_ask(
     request: AskRequest,
 ) -> Result<impl Future<Output = Result<AskResponse, AskFailure>>, AskFailure> {
