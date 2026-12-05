@@ -4,7 +4,7 @@
 use super::*;
 use std::sync::{LazyLock, RwLock as StdRwLock};
 
-fn tool_hooks_configured() -> bool {
+pub(super) fn tool_hooks_configured() -> bool {
     crate::config::config()
         .hooks
         .pre_tool_transform
@@ -32,19 +32,6 @@ pub(super) fn budget_reporting_call(name: &str, input: &Value) -> bool {
                         | "dm"
                 )
             ))
-}
-
-pub(super) fn dispatched_effect(
-    tool: &dyn Tool,
-    name: &str,
-    input: &Value,
-    ctx: &ToolContext,
-) -> ToolEffect {
-    if remote_exec::routes(name, &ctx.session_id) || tool_hooks_configured() {
-        ToolEffect::Unknown
-    } else {
-        tool.effect(input, ctx)
-    }
 }
 
 /// The unified schema may be exposed for a restricted MCP allowlist. That
