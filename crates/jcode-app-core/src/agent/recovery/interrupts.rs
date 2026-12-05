@@ -47,6 +47,7 @@ fn soft_interrupt_protocol_display_role(source: SoftInterruptSource) -> Option<S
 pub(super) struct InjectedSoftInterrupt {
     pub(super) content: String,
     pub(super) source: SoftInterruptSource,
+    swarm_delivery: bool,
     image_ids_event: Option<ServerEvent>,
     /// Caller ids of the queued messages combined into this injection, in
     /// queue order. Messages queued without an id contribute nothing.
@@ -550,6 +551,7 @@ impl Agent {
             injected.push(InjectedSoftInterrupt {
                 content,
                 source,
+                swarm_delivery: role == Some(StoredDisplayRole::Swarm),
                 image_ids_event,
                 client_ids: std::mem::take(ids),
             });
@@ -751,7 +753,11 @@ impl Agent {
             .flat_map(|(idx, interrupt)| {
                 let delivery = ServerEvent::SoftInterruptInjected {
                     content: interrupt.content,
-                    display_role: soft_interrupt_protocol_display_role(interrupt.source),
+                    display_role: if interrupt.swarm_delivery {
+                        Some("system".to_string())
+                    } else {
+                        soft_interrupt_protocol_display_role(interrupt.source)
+                    },
                     point: point.to_string(),
                     tools_skipped: if idx == 0 { tools_skipped } else { None },
                     client_ids: interrupt.client_ids,

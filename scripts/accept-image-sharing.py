@@ -163,7 +163,7 @@ def proof(binary, evidence, root):
                         read = observe(log, f"Attached image associated with the preceding tool result: [#{ids[0]}]")
                         assert any(part["type"] == "image_url" and image_part(part) == hashes[0] for part in read), read
                 spawn_result = observe(log, "Spawned new agent:", "tool", "call_image_share_spawn")
-                worker_id = re.search(r"Spawned new agent: (session_\w+)", spawn_result)[1]
+                worker_id = re.search(r"Spawned new agent: (session_[\w-]+)", spawn_result)[1]
                 with Client(sock, work / "worker", worker_id) as worker:
                     assert worker.session == worker_id
                     worker.send(type="get_history", id=5)
@@ -178,14 +178,23 @@ def proof(binary, evidence, root):
                     assert len(local_images) == 2 and all(
                         image["source"]["kind"] == "user_input" and image["anchor"]["kind"] == "user_prompt"
                         for image in local_images), local_images
+                    dm_index, dm_row = next((index, message) for index, message in enumerate(history["messages"])
+                                            if "fixture DM before" in message["content"])
+                    assert dm_row["role"] == "system", dm_row
+                    dm_image = next(image for image in history["images"]
+                                    if image.get("history_message_index") == dm_index
+                                    and f'[#{image["session_image"]["image_id"]}]' in dm_row["content"])
+                    assert dm_image.get("anchor") is None, dm_image
                 assert not any("unknown fixture [#img_00000000000000000000000000000000]" in str(message["content"])
                                for line in log.read_text().splitlines() for message in json.loads(line)["messages"]
                                if message["role"] == "user"), "unknown image message was delivered"
                 # Only decoded content-addressed payloads have a SHA-256 file name.
                 blobs = [p for p in jcode.rglob("*") if p.is_file() and p.name in hashes]
                 assert sorted(p.name for p in blobs) == sorted(hashes), blobs
-                for transcript in (jcode / "sessions").glob("*.json*"):
-                    assert all(encoded not in transcript.read_text() for _, encoded in attachments), transcript
+                transcripts = [path.read_text() for path in (jcode / "sessions").glob("*.json*")]
+                assert all(any(encoded in transcript for transcript in transcripts) for _, encoded in attachments)
+                assert not any("jcode-blob:sha256:" in transcript or '"display_role":"swarm"' in transcript
+                               for transcript in transcripts)
                 evidence.write_text(json.dumps({"root": sender.session, "reader": reader.session,
                     "ids": ids, "spawn_request_user_content": spawn, "dm_request_user_content": dm,
                     "nested_lane_request_user_content": nested,

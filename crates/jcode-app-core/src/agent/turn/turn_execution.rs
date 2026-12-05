@@ -321,9 +321,9 @@ impl Agent {
                     match role {
                         crate::session::StoredDisplayRole::FileActivity => "file_activity",
                         crate::session::StoredDisplayRole::BackgroundTask => "background_task",
-                        crate::session::StoredDisplayRole::System => "system",
+                        crate::session::StoredDisplayRole::System
+                        | crate::session::StoredDisplayRole::Swarm => "system",
                         crate::session::StoredDisplayRole::JarvisUser => "jarvis_user",
-                        crate::session::StoredDisplayRole::Swarm => "user",
                     }
                     .to_string()
                 }),
@@ -342,7 +342,10 @@ impl Agent {
             let _ = event_tx.send(event);
         }
         let only_context = !continues_turn
-            && matches!(display_role, None | Some(crate::session::StoredDisplayRole::JarvisUser));
+            && matches!(
+                display_role,
+                None | Some(crate::session::StoredDisplayRole::JarvisUser)
+            );
         self.emit_input_messages_since(input_start, only_context, &event_tx);
         // The per-turn reminder (swarm DM wake, mission continuation, ...) goes
         // into the transcript after the prompt, never into the system prompt.
@@ -470,7 +473,6 @@ impl Agent {
                     display_role: Some(
                         match message.display_role {
                             Some(crate::session::StoredDisplayRole::JarvisUser) => "jarvis_user",
-                            Some(crate::session::StoredDisplayRole::Swarm) => "user",
                             Some(crate::session::StoredDisplayRole::FileActivity) => {
                                 "file_activity"
                             }

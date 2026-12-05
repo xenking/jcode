@@ -666,10 +666,10 @@ fn render_messages_and_images_internal(
         }
         let msg_timestamp_ms = msg.timestamp.map(|at| at.timestamp_millis());
 
+        let swarm_delivery = msg.display_role == Some(StoredDisplayRole::Swarm);
         let role = match msg.display_role {
             Some(StoredDisplayRole::JarvisUser) => "jarvis_user",
-            Some(StoredDisplayRole::Swarm) => "user",
-            Some(StoredDisplayRole::System) => "system",
+            Some(StoredDisplayRole::Swarm | StoredDisplayRole::System) => "system",
             Some(StoredDisplayRole::BackgroundTask) => "background_task",
             Some(StoredDisplayRole::FileActivity) => "file_activity",
             None if is_auto_poke_user_message(msg) => "system",
@@ -747,7 +747,8 @@ fn render_messages_and_images_internal(
                             let is_pending_prompt_anchor = current_tool.is_none() && role == "user";
                             images.push(RenderedImage {
                                 session_image,
-                                history_message_index: current_tool.map(|_| rendered.len()),
+                                history_message_index: (swarm_delivery || current_tool.is_some())
+                                    .then_some(rendered.len()),
                                 media_type,
                                 data: format!("jcode-lazy:{id}"),
                                 label: current_tool.and_then(fallback_image_label_for_tool),
@@ -780,7 +781,7 @@ fn render_messages_and_images_internal(
                         }
                         continue;
                     }
-                    if role == "user"
+                    if (role == "user" || swarm_delivery)
                         && super::images::is_image_annotation(t)
                         && t.split_once(": ").is_some_and(|(_, markers)| {
                             markers.split(", ").all(|marker| text.contains(marker))
@@ -798,7 +799,7 @@ fn render_messages_and_images_internal(
                         matches!(next, ContentBlock::Image { .. })
                             || matches!(next, ContentBlock::Text { text, .. } if super::images::is_archive_marker(text))
                     });
-                    if role == "user"
+                    if (role == "user" || swarm_delivery)
                         && next_is_image
                         && let Some(source) = super::image_catalog::trailing_marker(body)
                     {
@@ -941,7 +942,8 @@ fn render_messages_and_images_internal(
                         current_tool.is_none() && matches!(role, "user" | "jarvis_user");
                     images.push(RenderedImage {
                         session_image,
-                        history_message_index: current_tool.map(|_| rendered.len()),
+                        history_message_index: (swarm_delivery || current_tool.is_some())
+                            .then_some(rendered.len()),
                         media_type: media_type.clone(),
                         data: data.clone(),
                         label: current_tool.and_then(fallback_image_label_for_tool),
