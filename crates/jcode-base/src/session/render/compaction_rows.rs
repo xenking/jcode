@@ -75,11 +75,6 @@ fn compaction_divider_row(
     idle: bool,
 ) -> RenderedMessage {
     RenderedMessage {
-        codemode: None,
-        ask: None,
-        attachments: Vec::new(),
-        response_stats: None,
-        tool_duration_ms: None,
         role: "compaction".to_string(),
         content: compaction_divider_content(
             method,
@@ -93,9 +88,7 @@ fn compaction_divider_row(
             summary,
             idle,
         ),
-        tool_calls: Vec::new(),
-        tool_data: None,
-        stored_index: None,
         timestamp_ms: Some(0),
+        ..Default::default()
     }
 }

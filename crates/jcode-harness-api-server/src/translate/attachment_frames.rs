@@ -82,6 +82,7 @@ impl BridgeState {
                 message["content"].as_str().unwrap_or(""),
             ),
             duration_ms: message["tool_duration_ms"].as_u64(),
+            is_error: message["is_error"].as_bool().unwrap_or(false),
             id: id.to_string(),
             name: data["name"].as_str().unwrap_or("").to_string(),
             input: data["input"].clone(),

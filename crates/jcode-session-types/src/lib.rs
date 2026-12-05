@@ -2,7 +2,7 @@ mod attempt_timing;
 pub use attempt_timing::{AttemptClock, AttemptTiming, output_tps_milli};
 
 use chrono::{DateTime, Utc};
-use jcode_message_types::{ContentBlock, Message, Role, SharedContent, ToolCall};
+use jcode_message_types::{ContentBlock, Message, Role, SharedContent};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -106,67 +106,8 @@ impl ResumeTarget {
     }
 }
 
-/// Durable usage for one user turn, summed across its assistant/tool rounds.
-/// Input is the raw provider-reported count, not normalized across providers.
-/// Cache reads may be included in input (OpenAI) or separate (Anthropic).
-/// Missing telemetry is unknown, not zero. Counts are absent if any assistant
-/// round lacks that metric. This is not a session total or a billing estimate.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-pub struct ResponseStats {
-    /// Whole-turn wall-clock seconds, including tools. Currently not persisted,
-    /// so restored history leaves this absent. Never inferred from tool timings.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub duration_secs: Option<f64>,
-    /// Full prompt size of this turn's final provider request, resolved with
-    /// the provider that actually served it. Unlike the summed `input_tokens`
-    /// field this is the current context size, not the sum of every tool round,
-    /// so clients can restore it after a restart without a local transcript.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prompt_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub input_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_read_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_creation_tokens: Option<u64>,
-    /// Distinct tool calls in the completed turn, when available.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_calls: Option<u64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RenderedMessage {
-    /// Unix epoch milliseconds when the stored message was recorded, so
-    /// clients show when it arrived rather than when they rendered it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timestamp_ms: Option<i64>,
-    /// Execution duration for a completed tool row, when recorded by the runner.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_duration_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub codemode: Option<Box<CodemodeSummary>>,
-    /// The typed answer of an `ask` result; the result text is derived from it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ask: Option<Box<AskRecord>>,
-    /// Present only on the final visible assistant row of a completed stored
-    /// user turn. Tool-only intermediate rounds contribute to these totals.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub response_stats: Option<ResponseStats>,
-    pub role: String,
-    pub content: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub attachments: Vec<StoredAttachment>,
-    pub tool_calls: Vec<String>,
-    pub tool_data: Option<ToolCall>,
-    /// Index of the stored session message this rendered message came from.
-    /// `None` for synthetic UI-only messages (e.g. the compacted-history
-    /// notice). Used to map user-facing rewind targets back to the stored
-    /// transcript (issue #432).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stored_index: Option<usize>,
-}
+mod rendered_message;
+pub use rendered_message::{RenderedMessage, ResponseStats};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RenderedCompactedHistoryInfo {

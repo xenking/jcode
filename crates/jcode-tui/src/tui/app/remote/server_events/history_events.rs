@@ -86,11 +86,6 @@ pub(super) fn handle_history_event(
         messages.reserve(prefix.len() + tail.len());
         messages.extend(prefix.into_iter().map(|msg| {
             crate::protocol::HistoryMessage {
-                codemode: None,
-                ask: None,
-                attachments: Vec::new(),
-                response_stats: None,
-                timestamp_ms: None,
                 tool_duration_ms: (msg.role == "tool")
                     .then_some(msg.duration_secs)
                     .flatten()
@@ -103,6 +98,7 @@ pub(super) fn handle_history_event(
                 content: msg.content,
                 tool_calls: (!msg.tool_calls.is_empty()).then_some(msg.tool_calls),
                 tool_data: msg.tool_data,
+                ..Default::default()
             }
         }));
         messages.extend(tail);
