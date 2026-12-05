@@ -57,6 +57,83 @@ fn changed_names(receipt: &Value) -> Vec<String> {
         .collect()
 }
 
+#[tokio::test]
+async fn todo_receipt_preserves_the_card_after_session_reload() {
+    use crate::message::{ContentBlock, Role};
+    use crate::session::{Session, render_messages};
+
+    let _guard = crate::storage::lock_test_env();
+    let directory = tempfile::TempDir::new().unwrap();
+    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    crate::env::set_var("JCODE_HOME", directory.path());
+    let mut session = Session::create(None, None);
+    let id = session.id().to_owned();
+    let tool = TodoTool::new();
+    tool.execute(seed(), model(&id)).await.unwrap();
+    tool.execute(update("receipt task 0", "in_progress"), model(&id))
+        .await
+        .unwrap();
+    tool.execute(json!({
+        "plan": {"user_intention": "Old plan"},
+        "goals": [{"group": "default", "closed_feedback_loop": "usable", "feedback_loop": "Old check", "delivery_state": "change_made"}]
+    }), model(&id)).await.unwrap();
+    let input = json!({
+        "plan": {"user_intention": "Preserve the saved plan"},
+        "goals": [{"group": "default", "closed_feedback_loop": "strong", "feedback_loop": "Restore the goal card", "delivery_state": "change_made"}]
+    });
+    let delta = tool
+        .execute(input.clone(), model(&id))
+        .await
+        .unwrap()
+        .output;
+    assert!(changed_names(&receipt(&delta)).is_empty());
+    assert!(
+        delta.contains("Plan updates:\n") && delta.contains("Goal updates:\n"),
+        "{delta}"
+    );
+    session.add_message(
+        Role::Assistant,
+        vec![ContentBlock::ToolUse {
+            id: "test".into(),
+            name: "todo".into(),
+            input,
+            thought_signature: None,
+        }],
+    );
+    session.add_tool_result(
+        vec![ContentBlock::ToolResult {
+            tool_use_id: "test".into(),
+            content: delta.clone(),
+            is_error: None,
+        }],
+        0,
+        None,
+        None,
+    );
+    session.save().unwrap();
+    tool.execute(update("receipt task 0", "completed"), model(&id))
+        .await
+        .unwrap();
+
+    let restored = Session::load(&id).unwrap();
+    let rendered = render_messages(&restored);
+    let card = &rendered
+        .iter()
+        .find(|row| row.role == "tool")
+        .unwrap()
+        .content;
+    let mut rows = serde_json::Deserializer::from_str(card).into_iter::<Vec<TodoItem>>();
+    let rows = rows.next().unwrap().unwrap();
+    assert_eq!(rows.len(), 10);
+    assert_eq!(rows[0].content, "receipt task 0");
+    assert_eq!(rows[0].status, "in_progress");
+    assert!(card.contains("Plan updates:\n") && card.contains("Preserve the saved plan"));
+    assert!(card.contains("Goal updates:\n") && card.contains("Restore the goal card"));
+    assert!(restored.messages_for_provider_uncached().last().unwrap().content.iter().any(
+        |block| matches!(block, ContentBlock::ToolResult { content, .. } if content == &delta)
+    ));
+}
+
 /// A write by another writer between two model writes reaches the model in
 /// the next receipt, so its folded picture of the plan never goes stale.
 #[tokio::test]

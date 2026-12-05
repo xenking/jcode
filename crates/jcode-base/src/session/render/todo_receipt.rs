@@ -1,0 +1,87 @@
+use crate::todo::TodoItem;
+use serde::Deserialize;
+use serde_json::{Value, value::RawValue};
+use std::{borrow::Cow, fs::File, io::Read};
+
+const MAX_SNAPSHOT_BYTES: u64 = 2 * 1024 * 1024;
+
+#[derive(Deserialize)]
+struct Receipt {
+    snapshot: String,
+}
+
+#[derive(Deserialize)]
+struct Snapshot {
+    todos: Vec<serde_json::Map<String, Value>>,
+    plan: Box<RawValue>,
+}
+
+/// Expand a model-only todo receipt for clients, using the immutable snapshot
+/// from that write, not the current plan. The receipt itself stays in history
+/// for provider replay. Missing snapshots leave the original result visible.
+pub fn tool_result_for_display<'a>(session: &str, name: &str, content: &'a str) -> Cow<'a, str> {
+    if name == "todo"
+        && let Some((receipt, tail)) = content
+            .strip_prefix("Todo delta:\n")
+            .and_then(|s| s.split_once('\n'))
+        && let Some(updates) = tail.strip_prefix("Use read_result to open the snapshot.")
+    {
+        match render(session, receipt, updates) {
+            Ok(Some(card)) => return Cow::Owned(card),
+            Ok(None) => {}
+            Err(error) => {
+                crate::logging::warn(&format!("Could not render todo receipt: {error:#}"))
+            }
+        }
+    }
+    Cow::Borrowed(content)
+}
+
+fn render(session: &str, receipt: &str, updates: &str) -> anyhow::Result<Option<String>> {
+    let Receipt { snapshot } = serde_json::from_str(receipt)?;
+    let Some(digest) = snapshot
+        .strip_prefix("result:")
+        .filter(|digest| digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    else {
+        return Ok(None);
+    };
+    let path = super::super::tool_result_dir(session)?.join(digest);
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_SNAPSHOT_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_SNAPSHOT_BYTES {
+        return Ok(None);
+    }
+    let Snapshot { todos, plan } = serde_json::from_slice(&bytes)?;
+    let todos = serde_json::to_string(&card_rows(todos)?)?;
+    let plan = plan.get();
+    Ok(Some(if plan == "{}" {
+        format!("{todos}{updates}")
+    } else {
+        format!("{todos}\n\nPlan:\n{plan}{updates}")
+    }))
+}
+
+fn card_rows(rows: Vec<serde_json::Map<String, Value>>) -> serde_json::Result<Vec<TodoItem>> {
+    rows.into_iter()
+        .map(|mut row| {
+            if let Some(name) = row.remove("name") {
+                row.insert("id".into(), name.clone());
+                row.insert("content".into(), name);
+            }
+            for (public, card) in [
+                ("description", "details"),
+                ("lane_dependencies", "lane_after"),
+            ] {
+                if let Some(value) = row.remove(public) {
+                    row.insert(card.into(), value);
+                }
+            }
+            serde_json::from_value(Value::Object(row))
+        })
+        .collect()
+}

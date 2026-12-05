@@ -1,13 +1,13 @@
-mod response_stats;
-
 #[cfg(test)]
 mod client_ask_tests;
 #[cfg(test)]
 mod image_context_tests;
 #[cfg(test)]
 mod prompt_count_tests;
+mod response_stats;
 #[cfg(test)]
 mod setting_rows_tests;
+mod todo_receipt;
 
 use super::{Session, StoredDisplayRole, StoredMemoryInjection};
 use crate::message::{ContentBlock, Role, ToolCall};
@@ -17,7 +17,7 @@ pub use jcode_session_types::{
     RenderedMessage,
 };
 use std::collections::HashMap;
-
+pub use todo_receipt::tool_result_for_display;
 /// Causes older daemons wrote for settings the user changed himself, also the
 /// deferred forms ("you chose it while the agent was busy; …"). The writer now
 /// drops such changes by their typed cause; sessions saved before still hold them.
@@ -833,24 +833,23 @@ fn render_messages_and_images_internal(
                         );
                     }
 
-                    let tool_data = tool_map.get(tool_use_id).cloned().or_else(|| {
-                        Some(ToolCall {
+                    let tool = tool_map
+                        .get(tool_use_id)
+                        .cloned()
+                        .unwrap_or_else(|| ToolCall {
                             id: tool_use_id.clone(),
                             name: "tool".to_string(),
                             input: serde_json::Value::Null,
                             intent: None,
                             thought_signature: None,
-                        })
-                    });
+                        });
                     current_tool = Some(rendered.len());
 
                     // This is a durable recovery marker, not an answer. The
                     // original ask is re-presented after reconnect and its
                     // result replaces the marker in the stored conversation.
                     if is_error.unwrap_or(false)
-                        && tool_data
-                            .as_ref()
-                            .is_some_and(|tool| jcode_session_types::is_ask_tool(&tool.name))
+                        && jcode_session_types::is_ask_tool(&tool.name)
                         && content.starts_with("[Tool 'ask' interrupted by server reload after ")
                     {
                         continue;
@@ -858,12 +857,9 @@ fn render_messages_and_images_internal(
 
                     rendered.push(RenderedMessage {
                         codemode: msg.codemode.clone(),
-                        ask: tool_data
-                            .as_ref()
-                            .filter(|tool| {
-                                jcode_session_types::is_ask_tool(&tool.name)
-                                    && tool.input["action"] == "open"
-                            })
+                        ask: (jcode_session_types::is_ask_tool(&tool.name)
+                            && tool.input["action"] == "open")
+                            .then_some(&tool)
                             .and_then(|tool| {
                                 open_ask_history
                                     .get_or_insert_with(|| {
@@ -884,9 +880,10 @@ fn render_messages_and_images_internal(
                         response_stats: None,
                         tool_duration_ms: msg.tool_duration_ms,
                         role: "tool".to_string(),
-                        content: content.clone(),
+                        content: tool_result_for_display(&session.id, &tool.name, content)
+                            .into_owned(),
                         tool_calls: Vec::new(),
-                        tool_data,
+                        tool_data: Some(tool),
                         stored_index: Some(stored_index),
                         timestamp_ms: msg_timestamp_ms,
                     });

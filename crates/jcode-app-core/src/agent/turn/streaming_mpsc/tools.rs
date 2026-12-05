@@ -504,7 +504,14 @@ impl Agent {
                                         tool_use_id,
                                         content,
                                         ..
-                                    } if tool_use_id == &tc.id => Some(content.clone()),
+                                    } if tool_use_id == &tc.id => Some(
+                                        crate::session::tool_result_for_display(
+                                            self.session.id(),
+                                            &tc.name,
+                                            content,
+                                        )
+                                        .into_owned(),
+                                    ),
                                     _ => None,
                                 })
                             })
