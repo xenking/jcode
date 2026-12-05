@@ -20,9 +20,7 @@ pub(super) fn register_session_selection(
         session.id(),
         allowed.clone(),
         disabled.clone(),
-        session
-            .spawn_grant()
-            .is_some_and(jcode_session_types::SpawnGrant::locks_policy),
+        session.spawn_grant().is_some(),
     );
     ((allowed, disabled), registration)
 }
@@ -122,9 +120,7 @@ impl Agent {
             self.session.id(),
             self.allowed_tools.clone(),
             self.disabled_tools.clone(),
-            self.session
-                .spawn_grant()
-                .is_some_and(jcode_session_types::SpawnGrant::locks_policy),
+            self.session.spawn_grant().is_some(),
         );
         if changed {
             // The cached tool surface was computed for the old policy. The

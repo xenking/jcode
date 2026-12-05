@@ -1,3 +1,4 @@
+use super::pending::submit_in;
 use super::*;
 
 fn db() -> Connection {
@@ -48,6 +49,27 @@ fn warn_once_at_eighty_percent_and_refuse_the_first_extra_call() {
     assert!(error.is::<Exhausted>());
     assert!(error.to_string().contains("5/5"));
     assert!(admit(&mut db, "worker", true, 0).unwrap());
+
+    submit_in(&mut db, request("worker", "root", delta(5, 0)), 1).unwrap();
+    decide_in(
+        &mut db,
+        "worker",
+        "root",
+        None,
+        &BudgetDecision::Grant { extra: delta(5, 0) },
+        2,
+    )
+    .unwrap();
+    assert_eq!(warn(&mut db, "worker", 2).unwrap(), None);
+    for _ in 0..3 {
+        admit(&mut db, "worker", false, 2).unwrap();
+    }
+    assert!(
+        warn(&mut db, "worker", 2)
+            .unwrap()
+            .unwrap()
+            .contains("8/10")
+    );
 }
 
 #[test]
@@ -141,30 +163,64 @@ fn rerouting_pending_budget_revokes_the_old_coordinator_and_request() {
     drop(db);
     admit_tool("worker", false).unwrap();
 
-    let request = submit(request("worker", "parent", delta(1, 0))).unwrap();
-    let fallback = BudgetRequest {
-        id: "fallback-request".into(),
-        coordinator: "root".into(),
-        ..request.clone()
-    };
+    let pending = submit(request("worker", "parent", delta(1, 0)))
+        .unwrap()
+        .pending;
+    let route = || Some(("fallback-request".into(), "root".into()));
+    let fallback = advance_notice(&pending, BudgetPhase::Escalated, route())
+        .unwrap()
+        .unwrap()
+        .request;
     assert!(
-        reroute("unrelated-request", fallback.clone())
+        advance_notice(&pending, BudgetPhase::Escalated, route())
             .unwrap()
             .is_none()
     );
-    assert_eq!(
-        reroute(&request.id, fallback.clone()).unwrap(),
-        Some(fallback.clone())
-    );
-    assert!(reroute(&request.id, fallback.clone()).unwrap().is_none());
-    assert_eq!(pending_requests().unwrap(), [fallback.clone()]);
+    let persisted = pending_requests().unwrap();
+    assert_eq!(persisted.len(), 1);
+    assert_eq!(persisted[0].request, fallback);
+    assert_eq!(persisted[0].phase(), BudgetPhase::Escalated);
+    assert_eq!(persisted[0].meter.usage.tool_calls, 1);
+    assert_eq!(persisted[0].meter.tool_call_limit, Some(1));
     let decision = BudgetDecision::Grant { extra: delta(1, 0) };
     assert!(decide("worker", "parent", Some(&fallback.id), &decision).is_err());
-    assert!(decide("worker", "root", Some(&request.id), &decision).is_err());
+    assert!(decide("worker", "root", Some(&pending.request.id), &decision).is_err());
     decide("worker", "root", Some(&fallback.id), &decision).unwrap();
     assert!(pending_requests().unwrap().is_empty());
     assert!(admit_tool("worker", false).unwrap());
     assert!(admit_tool("worker", false).unwrap_err().is::<Exhausted>());
+}
+
+#[test]
+fn unchanged_request_does_not_notify_again_and_replacement_revokes_old_id() {
+    let mut db = db();
+    register(&db, "worker", calls(1), 0).unwrap();
+    let original = request("worker", "root", delta(1, 0));
+    assert!(submit_in(&mut db, original.clone(), 1).unwrap().notify);
+    let duplicate = submit_in(
+        &mut db,
+        BudgetRequest {
+            id: "duplicate".into(),
+            ..original.clone()
+        },
+        2,
+    )
+    .unwrap();
+    assert!(!duplicate.notify);
+    assert_eq!(duplicate.pending.request, original);
+    let replacement = BudgetRequest {
+        id: "replacement".into(),
+        extra: delta(2, 0),
+        reason: "Two checks now remain".into(),
+        ..original.clone()
+    };
+    let update = submit_in(&mut db, replacement.clone(), 3).unwrap();
+    assert!(update.notify);
+    assert_eq!(update.replaced, Some(original));
+    assert_eq!(update.pending.request, replacement);
+    let grant = BudgetDecision::Grant { extra: delta(2, 0) };
+    assert!(decide_in(&mut db, "worker", "root", Some("request-worker"), &grant, 4).is_err());
+    decide_in(&mut db, "worker", "root", Some("replacement"), &grant, 4).unwrap();
 }
 
 #[test]
@@ -219,6 +275,44 @@ fn reload_preserves_runtime_usage_request_and_approved_limit() {
 }
 
 #[test]
+fn time_grant_adds_usable_time_even_after_an_overdue_request_and_wait() {
+    let mut db = db();
+    register(
+        &db,
+        "worker",
+        SpawnLimits {
+            runtime_secs: Some(20),
+            ..Default::default()
+        },
+        0,
+    )
+    .unwrap();
+    let request = request("worker", "root", delta(0, 5));
+    submit_in(&mut db, request, 23).unwrap();
+    assert!(
+        admit(&mut db, "worker", false, 36)
+            .unwrap_err()
+            .to_string()
+            .contains("23/20")
+    );
+    decide_in(
+        &mut db,
+        "worker",
+        "root",
+        None,
+        &BudgetDecision::Grant { extra: delta(0, 5) },
+        37,
+    )
+    .unwrap();
+    assert!(admit(&mut db, "worker", false, 41).unwrap());
+    assert!(
+        admit(&mut db, "worker", false, 42)
+            .unwrap_err()
+            .is::<Exhausted>()
+    );
+}
+
+#[test]
 fn zero_config_means_unlimited_but_unset_means_default() {
     use jcode_session_types::budget::WorkerBudgetConfig;
     let defaults: WorkerBudgetConfig = serde_json::from_value(serde_json::json!({})).unwrap();
@@ -234,4 +328,18 @@ fn zero_config_means_unlimited_but_unset_means_default() {
         assert!(admit(&mut db, "worker", false, 28_801).unwrap());
     }
     assert_eq!(warn(&mut db, "worker", 28_801).unwrap(), None);
+}
+
+#[tokio::test]
+async fn native_budget_still_guards_config_and_allows_reporting() {
+    use crate::hooks::{GateDecision, run_pre_tool_gate_with_budget};
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let path = crate::storage::jcode_dir().unwrap().join("config.toml");
+    let input = serde_json::json!({"path": path}).to_string();
+    let guarded = run_pre_tool_gate_with_budget("worker", None, "write", &input, true).await;
+    assert!(matches!(guarded.decision, GateDecision::Block { .. }));
+    let reporter = run_pre_tool_gate_with_budget("worker", None, "swarm", &input, true).await;
+    assert_eq!(reporter.decision, GateDecision::Allow);
+    let root = run_pre_tool_gate_with_budget("root", None, "write", &input, false).await;
+    assert_eq!(root.decision, GateDecision::Allow);
 }

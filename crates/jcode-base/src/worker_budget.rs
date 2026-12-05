@@ -2,10 +2,39 @@
 //! One transaction admits a call or records both sides of a delegation.
 use anyhow::{Context, Result, ensure};
 use chrono::Utc;
-use jcode_session_types::SpawnLimits;
-use jcode_session_types::budget::{BudgetDecision, BudgetDelta, BudgetRequest, BudgetUsage};
+use jcode_session_types::budget::{
+    BudgetDecision, BudgetDelta, BudgetMeter, BudgetRequest, BudgetUsage,
+};
+use jcode_session_types::{SpawnGrant, SpawnLimits};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
+
+mod pending;
+use pending::Notice;
+pub use pending::{
+    BudgetPhase, BudgetStatus, PendingBudget, advance_notice, is_pending, pending_requests,
+    status_for, submit,
+};
+
+pub(crate) fn targets_protected_files(tool: &str, input: &str) -> bool {
+    if matches!(tool, "swarm" | "todo") {
+        return false;
+    }
+    if input.contains("worker-budgets.sqlite3")
+        || input.match_indices("worker-budget").any(|(offset, stem)| {
+            let rest = &input[offset + stem.len()..];
+            rest.starts_with(".json") || rest.starts_with("-state.json")
+        })
+    {
+        return true;
+    }
+    matches!(tool, "edit" | "write" | "apply_patch")
+        && ["hooks", "config.toml"].iter().any(|name| {
+            input.contains(&format!(".jcode/{name}"))
+                || crate::storage::jcode_dir()
+                    .is_ok_and(|home| input.contains(&*home.join(name).to_string_lossy()))
+        })
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Budget {
@@ -13,6 +42,10 @@ struct Budget {
     started_at: i64,
     usage: BudgetUsage,
     pending: Option<BudgetRequest>,
+    #[serde(default)]
+    notice: Notice,
+    #[serde(default)]
+    paused_since: Option<i64>,
     denial: Option<String>,
 }
 
@@ -28,7 +61,7 @@ impl std::fmt::Display for Exhausted {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "worker_budget_exhausted: {} {}/{}. Use swarm action=request_budget",
+            "worker_budget_exhausted: {} {}/{}. Use swarm action=request_budget with an amount, reason, and remaining_work",
             self.resource, self.used, self.limit
         )?;
         if let Some(reason) = &self.denial {
@@ -95,6 +128,8 @@ fn register(db: &Connection, id: &str, limits: SpawnLimits, started_at: i64) -> 
         started_at,
         usage: BudgetUsage::default(),
         pending: None,
+        notice: Notice::default(),
+        paused_since: None,
         denial: None,
     };
     db.execute(
@@ -104,22 +139,11 @@ fn register(db: &Connection, id: &str, limits: SpawnLimits, started_at: i64) -> 
     Ok(())
 }
 
-pub fn register_worker(session: &crate::session::Session) -> Result<()> {
-    if session.is_swarm_worker()
-        && let Some(grant) = session.spawn_grant()
-    {
-        let db = open(true)?.context("worker budget ledger unavailable")?;
-        if load(&db, session.id())?.is_some() {
-            return Ok(());
-        }
-        register(
-            &db,
-            session.id(),
-            grant.limits,
-            session.created_at().timestamp(),
-        )?;
-    }
-    Ok(())
+pub fn register_spawn(id: &str, grant: Option<&SpawnGrant>) -> Result<Option<SpawnGrant>> {
+    let Some(grant) = grant else { return Ok(None) };
+    let db = open(true)?.context("worker budget ledger unavailable")?;
+    register(&db, id, grant.limits, Utc::now().timestamp())?;
+    Ok(grant.persisted_policy())
 }
 
 pub fn effective_limits(worker: &str) -> Result<Option<SpawnLimits>> {
@@ -131,7 +155,12 @@ pub fn effective_limits(worker: &str) -> Result<Option<SpawnLimits>> {
 
 impl Budget {
     fn measurements(&self, now: i64) -> [(&'static str, u64, Option<u64>); 2] {
-        let age = now.saturating_sub(self.started_at).max(0).unsigned_abs();
+        let age = self
+            .paused_since
+            .unwrap_or(now)
+            .saturating_sub(self.started_at)
+            .max(0)
+            .unsigned_abs();
         [
             (
                 "tool_calls",
@@ -153,6 +182,21 @@ impl Budget {
         BudgetDelta {
             tool_calls: calls.map_or(u64::MAX, |limit| limit.saturating_sub(used_calls)),
             runtime_secs: secs.map_or(u64::MAX, |limit| limit.saturating_sub(used_secs)),
+        }
+    }
+
+    fn meter(&self, now: i64) -> BudgetMeter {
+        let [
+            (_, tool_calls, tool_call_limit),
+            (_, runtime_secs, runtime_secs_limit),
+        ] = self.measurements(now);
+        BudgetMeter {
+            usage: BudgetDelta {
+                tool_calls,
+                runtime_secs,
+            },
+            tool_call_limit,
+            runtime_secs_limit,
         }
     }
 }
@@ -230,104 +274,6 @@ fn warn(db: &mut Connection, worker: &str, now: i64) -> Result<Option<String>> {
     )))
 }
 
-pub fn is_pending(request: &BudgetRequest) -> Result<bool> {
-    let Some(db) = open(false)? else {
-        return Ok(false);
-    };
-    Ok(load(&db, &request.worker)?
-        .and_then(|budget| budget.pending)
-        .is_some_and(|pending| pending.id == request.id))
-}
-
-pub fn pending_requests() -> Result<Vec<BudgetRequest>> {
-    let Some(db) = open(false)? else {
-        return Ok(Vec::new());
-    };
-    let mut statement = db.prepare("SELECT state FROM worker_budgets")?;
-    let mut pending = Vec::new();
-    for row in statement.query_map([], |row| row.get::<_, String>(0))? {
-        if let Some(request) = serde_json::from_str::<Budget>(&row?)?.pending {
-            pending.push(request);
-        }
-    }
-    Ok(pending)
-}
-
-pub fn reroute(previous_id: &str, request: BudgetRequest) -> Result<Option<BudgetRequest>> {
-    let mut db = open(false)?.context("worker budget ledger unavailable")?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let Some(mut budget) = load(&tx, &request.worker)? else {
-        return Ok(None);
-    };
-    if budget
-        .pending
-        .as_ref()
-        .is_none_or(|pending| pending.id != previous_id)
-    {
-        return Ok(None);
-    }
-    audit(&tx, &request, None, Utc::now().timestamp())?;
-    budget.pending = Some(request.clone());
-    store(&tx, &request.worker, &budget)?;
-    tx.commit()?;
-    Ok(Some(request))
-}
-
-pub fn submit(request: BudgetRequest) -> Result<BudgetRequest> {
-    let mut db = open(false)?.context("worker budget ledger unavailable")?;
-    submit_in(&mut db, request, Utc::now().timestamp())
-}
-
-fn submit_in(db: &mut Connection, mut request: BudgetRequest, now: i64) -> Result<BudgetRequest> {
-    ensure!(
-        request.worker != request.coordinator,
-        "a worker cannot request budget from itself"
-    );
-    ensure!(
-        request.extra != BudgetDelta::default() && request.extra.fits(BudgetDelta::MAX_EXTENSION),
-        "extension must be positive and at most {} calls / {} seconds",
-        BudgetDelta::MAX_EXTENSION.tool_calls,
-        BudgetDelta::MAX_EXTENSION.runtime_secs
-    );
-    ensure!(
-        [&request.reason, &request.remaining_work]
-            .into_iter()
-            .all(|s| !s.trim().is_empty() && s.len() <= 2000),
-        "reason and remaining_work each require 1 to 2000 bytes"
-    );
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let mut budget =
-        load(&tx, &request.worker)?.context("only a budgeted worker can request an extension")?;
-    if let Some(pending) = budget.pending.take() {
-        ensure!(
-            pending.extra == request.extra,
-            "a budget request is already pending: {}",
-            pending.id
-        );
-        if pending.coordinator == request.coordinator {
-            return Ok(pending);
-        }
-        request = BudgetRequest {
-            id: request.id,
-            coordinator: request.coordinator,
-            ..pending
-        };
-    }
-    ensure!(
-        request.extra.tool_calls == 0 || budget.limits.tool_calls.is_some(),
-        "tool_calls is already unlimited"
-    );
-    ensure!(
-        request.extra.runtime_secs == 0 || budget.limits.runtime_secs.is_some(),
-        "runtime_secs is already unlimited"
-    );
-    audit(&tx, &request, None, now)?;
-    budget.pending = Some(request.clone());
-    store(&tx, &request.worker, &budget)?;
-    tx.commit()?;
-    Ok(request)
-}
-
 pub fn decide(
     worker: &str,
     actor: &str,
@@ -368,6 +314,11 @@ fn decide_in(
         request_id.is_none_or(|id| pending.id == id),
         "budget request has changed"
     );
+    if let Some(since) = budget.paused_since.take() {
+        budget.started_at = budget
+            .started_at
+            .saturating_add(now.saturating_sub(since).max(0));
+    }
     match decision {
         BudgetDecision::Grant { extra } => {
             ensure!(
@@ -392,7 +343,13 @@ fn decide_in(
                 store(&tx, actor, &parent)?;
             }
             extend(&mut budget.limits.tool_calls, extra.tool_calls)?;
+            if extra.runtime_secs != 0 {
+                let [_, (_, used, _)] = budget.measurements(now);
+                budget.limits.runtime_secs =
+                    budget.limits.runtime_secs.map(|limit| limit.max(used));
+            }
             extend(&mut budget.limits.runtime_secs, extra.runtime_secs)?;
+            budget.usage.warned = false;
             budget.denial = None;
         }
         BudgetDecision::Deny { reason } => {

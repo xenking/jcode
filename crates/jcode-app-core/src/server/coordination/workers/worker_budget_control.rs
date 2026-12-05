@@ -1,25 +1,24 @@
-use crate::protocol::{AskKind, AskOption, AskQuestion, ServerEvent};
+use crate::protocol::ServerEvent;
 use crate::server::live_turn::{LiveTurnSwarmContext, accept_live_wake};
 use crate::server::{
     SessionAgents, SessionInterruptQueues, SwarmEvent, SwarmEventType,
     queue_soft_interrupt_for_session,
 };
-use crate::tool::interactive::{self, AskRequest};
 use anyhow::{Context, Result};
 use jcode_agent_runtime::SoftInterruptSource;
-use jcode_base::worker_budget;
+use jcode_base::worker_budget::{self, BudgetPhase, PendingBudget};
 use jcode_session_types::budget::{BudgetAction, BudgetDecision, BudgetRequest, BudgetWake};
 use serde_json::{Value, json};
-use std::{collections::HashMap, sync::Arc};
-use tokio::sync::{RwLock, broadcast, mpsc};
+use std::{collections::HashMap, sync::Arc, time::Duration};
+use tokio::sync::{Notify, RwLock, broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
-#[derive(Clone, Copy)]
-enum Reconcile<'a> {
-    Startup,
-    CoordinatorLost(&'a str),
-    MissedEvents,
-}
+#[path = "worker_budget_control/card.rs"]
+mod card;
+use card::close_card;
+
+static PENDING_CHANGED: Notify = Notify::const_new();
+const TIMEOUT_REASON: &str = "Budget request timed out. Report what is done and what remains.";
 
 #[derive(Clone)]
 pub(in crate::server) struct Delivery {
@@ -73,79 +72,113 @@ impl Delivery {
 
     fn start(self, mut events: broadcast::Receiver<SwarmEvent>, stop: CancellationToken) {
         tokio::spawn(async move {
-            self.reconcile_pending(Reconcile::Startup).await;
+            let mut restore = true;
             loop {
-                let event = tokio::select! {
-                    _ = stop.cancelled() => break,
-                    event = events.recv() => event,
+                let next = self.reconcile(restore).await;
+                restore = false;
+                let timer = async {
+                    match next {
+                        Some(at) => {
+                            let delay = at.saturating_sub(now()).max(0).unsigned_abs();
+                            tokio::time::sleep(Duration::from_secs(delay)).await;
+                        }
+                        None => std::future::pending::<()>().await,
+                    }
                 };
-                match event {
-                    Ok(event) if coordinator_lost(&event.event) => {
-                        self.reconcile_pending(Reconcile::CoordinatorLost(&event.session_id))
-                            .await;
+                tokio::pin!(timer);
+                loop {
+                    tokio::select! {
+                        _ = stop.cancelled() => return,
+                        _ = PENDING_CHANGED.notified() => break,
+                        _ = &mut timer => break,
+                        event = events.recv() => match event {
+                            Ok(event) if coordinator_lost(&event.event) => break,
+                            Ok(_) => {},
+                            Err(broadcast::error::RecvError::Lagged(_)) => break,
+                            Err(broadcast::error::RecvError::Closed) => return,
+                        }
                     }
-                    Ok(_) => {}
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        self.reconcile_pending(Reconcile::MissedEvents).await;
-                    }
-                    Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
         });
     }
 
-    async fn reconcile_pending(&self, trigger: Reconcile<'_>) {
-        let requests = match worker_budget::pending_requests() {
-            Ok(requests) => requests,
+    async fn reconcile(&self, restore: bool) -> Option<i64> {
+        let pending = match worker_budget::pending_requests() {
+            Ok(pending) => pending,
             Err(error) => {
                 crate::logging::warn(&format!(
                     "Could not load pending budget requests: {error:#}"
                 ));
-                return;
+                return Some(now() + 5);
             }
         };
-        for mut request in requests {
-            if matches!(trigger, Reconcile::CoordinatorLost(id) if id != request.coordinator) {
-                continue;
-            }
-            let (worker_available, coordinator_live) = {
-                let members = self.swarm.members.read().await;
-                (
-                    members
-                        .get(&request.worker)
-                        .is_some_and(coordinator_available),
-                    members
-                        .get(&request.coordinator)
-                        .is_some_and(coordinator_available),
-                )
-            };
-            if !matches!(trigger, Reconcile::Startup) && (!worker_available || coordinator_live) {
-                continue;
-            }
-            let live = if coordinator_live {
-                true
-            } else {
-                let Ok((coordinator, live)) = self.coordinator(&request.worker).await else {
-                    continue;
-                };
-                match reassign(&mut request, coordinator) {
-                    Ok(true) => live,
-                    Ok(false) => continue,
-                    Err(error) => {
-                        crate::logging::warn(&format!(
-                            "Could not reroute budget request: {error:#}"
-                        ));
-                        continue;
-                    }
+        let mut next = None;
+        for request in pending {
+            let deadline = match self.reconcile_request(&request, restore).await {
+                Ok(deadline) => deadline,
+                Err(error) => {
+                    crate::logging::warn(&format!(
+                        "Could not reconcile budget request {}: {error:#}",
+                        request.request.id
+                    ));
+                    Some(now() + 1)
                 }
             };
-            if let Err(error) = self.deliver_request(&request, live).await {
-                crate::logging::warn(&format!(
-                    "Could not deliver budget request {}: {error:#}",
-                    request.id
-                ));
+            if let Some(at) = deadline {
+                next = Some(next.map_or(at, |previous: i64| previous.min(at)));
             }
         }
+        next
+    }
+
+    async fn reconcile_request(
+        &self,
+        pending: &PendingBudget,
+        restore: bool,
+    ) -> Result<Option<i64>> {
+        use BudgetPhase::{Escalated, Reminded, Requested};
+
+        let config = crate::config::config().swarm;
+        let deadline = pending.deadline(config);
+        let request = &pending.request;
+        let lost = pending.phase() != Escalated && !self.available(&request.coordinator).await;
+        let (phase, reassign) = match pending.phase() {
+            Requested | Reminded if lost => (Escalated, self.root_route(request).await),
+            _ if deadline > now() => {
+                if restore {
+                    self.announce(pending, true).await;
+                }
+                return Ok(Some(deadline));
+            }
+            Requested => (Reminded, None),
+            Reminded => (Escalated, self.root_route(request).await),
+            Escalated => {
+                self.resolve(
+                    &request.worker,
+                    &request.coordinator,
+                    Some(&request.id),
+                    &BudgetDecision::Deny {
+                        reason: TIMEOUT_REASON.into(),
+                    },
+                    false,
+                )
+                .await?;
+                return Ok(None);
+            }
+        };
+        let reassigned = reassign.is_some();
+        let Some(updated) = worker_budget::advance_notice(pending, phase, reassign)? else {
+            // A replacement or decision won the transaction. Refresh the schedule.
+            return Ok(Some(now()));
+        };
+        if reassigned {
+            close_card(request, "Budget request moved to the root coordinator");
+        }
+        if phase == Reminded || reassigned || restore {
+            self.announce(&updated, reassigned || restore).await;
+        }
+        Ok(Some(updated.deadline(config)))
     }
 
     async fn execute(&self, session: &str, action: BudgetAction) -> Result<Value> {
@@ -155,22 +188,23 @@ impl Delivery {
                 reason,
                 remaining_work,
             } => {
-                let (coordinator, _) = self.coordinator(session).await?;
-                let mut request = worker_budget::submit(BudgetRequest {
+                let submitted = worker_budget::submit(BudgetRequest {
                     id: crate::id::new_id("budget"),
                     worker: session.to_owned(),
-                    coordinator,
+                    coordinator: self.coordinator(session).await?,
                     extra,
                     reason,
                     remaining_work,
                 })?;
-                // A loss event can arrive before the request is visible to the observer.
-                let (coordinator, live) = self.coordinator(session).await?;
-                if reassign(&mut request, coordinator)? {
-                    self.deliver_request(&request, live).await?;
+                if let Some(previous) = submitted.replaced {
+                    close_card(&previous, "Worker replaced this budget request");
+                }
+                if submitted.notify {
+                    self.announce(&submitted.pending, true).await;
+                    PENDING_CHANGED.notify_one();
                 }
                 Ok(
-                    json!({"status": "pending", "request": request, "next": "End this turn without abandoning the task. You will be woken when your coordinator decides."}),
+                    json!({"status": "pending", "request": submitted.pending.request, "next": "End this turn without abandoning the task. You will be woken with a grant or denial."}),
                 )
             }
             BudgetAction::Decide {
@@ -178,109 +212,161 @@ impl Delivery {
                 request_id,
                 decision,
             } => {
-                self.decide(&worker, session, request_id.as_deref(), &decision)
+                self.resolve(&worker, session, request_id.as_deref(), &decision, false)
                     .await
             }
         }
     }
 
-    async fn deliver_request(&self, request: &BudgetRequest, live: bool) -> Result<()> {
-        let attached = interactive::has_reachable_client(&request.coordinator).await;
-        let busy = crate::turn_activity::global()
-            .snapshot()
-            .busy_sessions()
-            .contains(&request.coordinator);
-        let delivered = live
-            && (!attached || busy)
-            && self
-                .wake(
-                    &request.coordinator,
-                    BudgetWake::BudgetRequest { request },
-                    &request.id,
-                )
-                .await?;
-        if attached || !delivered {
-            self.offer_card(request.clone(), delivered && busy);
+    async fn announce(&self, pending: &PendingBudget, offer_card: bool) {
+        let request = &pending.request;
+        match worker_budget::is_pending(request) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                crate::logging::warn(&format!(
+                    "Could not check budget request {}: {error:#}",
+                    request.id
+                ));
+                return;
+            }
         }
-        Ok(())
+        if offer_card {
+            self.offer_card(pending);
+        }
+        let payload = BudgetWake::BudgetRequest {
+            request,
+            meter: pending.meter,
+        };
+        let (suffix, prefix) = match pending.phase() {
+            BudgetPhase::Requested => ("", ""),
+            BudgetPhase::Reminded => ("-reminder", "Reminder. "),
+            BudgetPhase::Escalated => ("-escalated", "Escalated to the root coordinator. "),
+        };
+        let guidance = format!(
+            "{prefix}Weigh progress so far, the work remaining, and the amount requested. Resolve with swarm grant_budget and an amount, or deny_budget and a reason. Use to_session and request_id from this request. Keep the worker's existing session."
+        );
+        self.deliver(
+            &request.coordinator,
+            payload,
+            &guidance,
+            &format!("{}{suffix}", request.id),
+            true,
+        )
+        .await;
     }
 
-    async fn coordinator(&self, worker: &str) -> Result<(String, bool)> {
-        let (swarm_id, ancestor) = {
-            let members = self.swarm.members.read().await;
-            let member = members
-                .get(worker)
-                .context("budget worker is not in the swarm")?;
-            let parent = member
-                .report_back_to_session_id
-                .as_deref()
-                .context("only a spawned worker can request budget")?;
-            if members.get(parent).is_some_and(coordinator_available) {
-                return Ok((parent.to_owned(), true));
-            }
-            (
-                member.swarm_id.clone(),
-                crate::server::swarm_ancestry::swarm_ancestors(&members, worker).pop(),
-            )
-        };
-        let root = match swarm_id {
-            Some(swarm_id) => self.roots.read().await.get(&swarm_id).cloned().or(ancestor),
-            None => ancestor,
-        }
-        .context("no coordinator for budget request")?;
-        let root_live = self
+    async fn available(&self, session: &str) -> bool {
+        !crate::turn_activity::session_is_stopped(session)
+            && self
+                .swarm
+                .members
+                .read()
+                .await
+                .get(session)
+                .is_some_and(|member| !unavailable(&member.status))
+    }
+
+    async fn coordinator(&self, worker: &str) -> Result<String> {
+        let parent = self
             .swarm
             .members
             .read()
             .await
-            .get(&root)
-            .is_some_and(coordinator_available);
-        Ok((root, root_live))
+            .get(worker)
+            .and_then(|member| member.report_back_to_session_id.clone())
+            .context("only a spawned worker can request budget")?;
+        if self.available(&parent).await {
+            Ok(parent)
+        } else {
+            self.root(worker)
+                .await
+                .context("no coordinator for budget request")
+        }
     }
 
-    async fn decide(
+    async fn root(&self, worker: &str) -> Option<String> {
+        let (swarm_id, ancestor) = {
+            let members = self.swarm.members.read().await;
+            let swarm_id = members.get(worker)?.swarm_id.clone();
+            let ancestor = crate::server::swarm_ancestry::swarm_ancestors(&members, worker).pop();
+            (swarm_id, ancestor)
+        };
+        match swarm_id {
+            Some(id) => self.roots.read().await.get(&id).cloned().or(ancestor),
+            None => ancestor,
+        }
+    }
+
+    async fn root_route(&self, request: &BudgetRequest) -> Option<(String, String)> {
+        self.root(&request.worker)
+            .await
+            .filter(|root| *root != request.coordinator && *root != request.worker)
+            .map(|root| (crate::id::new_id("budget"), root))
+    }
+
+    async fn resolve(
         &self,
         worker: &str,
-        session: &str,
+        coordinator: &str,
         id: Option<&str>,
         decision: &BudgetDecision,
+        owner: bool,
     ) -> Result<Value> {
-        let request = worker_budget::decide(worker, session, id, decision)?;
-        close_card(session, &request.id, "Budget decision recorded");
-        let wake_id = format!("{}-decision", request.id);
-        // Approval is already durable. A wake error must not tell the caller the
-        // grant failed, because a retry must never apply it twice.
-        let woke = match self
-            .wake(
-                worker,
-                BudgetWake::BudgetDecision {
-                    request: &request,
-                    outcome: decision,
-                },
-                &wake_id,
-            )
-            .await
-        {
-            Ok(woke) => woke,
-            Err(error) => {
-                crate::logging::warn(&format!("Could not wake budget worker {worker}: {error:#}"));
-                false
-            }
+        let request = worker_budget::decide(worker, coordinator, id, decision)?;
+        close_card(
+            &request,
+            match decision {
+                BudgetDecision::Grant { .. } => "Budget extension granted",
+                BudgetDecision::Deny { reason } => reason,
+            },
+        );
+        PENDING_CHANGED.notify_one();
+        let wake = || BudgetWake::BudgetDecision {
+            request: &request,
+            outcome: decision,
         };
+        let woke = self.deliver(worker, wake(), "Continue the same task if granted. If denied, wrap up and report what is done and what remains.", &format!("{}-decision", request.id), false).await;
+        if owner {
+            self.deliver(
+                coordinator,
+                wake(),
+                "The owner already resolved this request. Do not decide it again.",
+                &format!("{}-owner", request.id),
+                false,
+            )
+            .await;
+        }
         Ok(
             json!({"request_id": request.id, "worker": worker, "outcome": decision, "wake_delivered": woke}),
         )
     }
 
-    async fn wake(&self, target: &str, payload: BudgetWake<'_>, id: &str) -> Result<bool> {
-        let guidance = match payload {
-            BudgetWake::BudgetRequest { .. } => {
-                "Resolve this request with swarm grant_budget or deny_budget. Keep the worker's existing session."
+    async fn deliver(
+        &self,
+        target: &str,
+        wake: BudgetWake<'_>,
+        guidance: &str,
+        id: &str,
+        urgent: bool,
+    ) -> bool {
+        match self.wake(target, wake, guidance, id, urgent).await {
+            Ok(delivered) => delivered,
+            Err(error) => {
+                crate::logging::warn(&format!("Could not deliver budget wake {id}: {error:#}"));
+                false
             }
-            BudgetWake::BudgetDecision { .. } => {
-                "Read the budget decision. Continue the same task if granted, or report the remaining work if denied."
-            }
-        };
+        }
+    }
+
+    async fn wake(
+        &self,
+        target: &str,
+        payload: BudgetWake<'_>,
+        guidance: &str,
+        id: &str,
+        urgent: bool,
+    ) -> Result<bool> {
         let content = format!("{}\n{guidance}", serde_json::to_string(&payload)?);
         if accept_live_wake(
             target,
@@ -297,104 +383,17 @@ impl Delivery {
         Ok(queue_soft_interrupt_for_session(
             target,
             content,
-            true,
+            urgent,
             SoftInterruptSource::System,
             &self.interrupts,
             &self.sessions,
         )
         .await)
     }
-
-    fn offer_card(&self, request: BudgetRequest, after_turn: bool) {
-        let delivery = self.clone();
-        tokio::spawn(async move {
-            if after_turn {
-                crate::turn_activity::global()
-                    .wait_until_idle(&request.coordinator)
-                    .await;
-            }
-            match worker_budget::is_pending(&request) {
-                Ok(true) if interactive::kind_of(&format!("ask-{}", request.id)).is_none() => {}
-                Ok(_) => return,
-                Err(error) => {
-                    crate::logging::warn(&format!(
-                        "Could not check budget request {}: {error:#}",
-                        request.id
-                    ));
-                    return;
-                }
-            }
-            let response = interactive::ask(AskRequest {
-                requester: request.coordinator.clone(),
-                call: request.id.clone(),
-                questions: vec![AskQuestion {
-                    question: format!(
-                        "Grant {} tools and {} seconds to {}?\nReason: {}\nRemaining: {}",
-                        request.extra.tool_calls,
-                        request.extra.runtime_secs,
-                        request.worker,
-                        request.reason,
-                        request.remaining_work
-                    ),
-                    header: Some("Budget".into()),
-                    options: ["Grant", "Deny"]
-                        .into_iter()
-                        .map(|label| AskOption {
-                            label: label.into(),
-                            description: None,
-                        })
-                        .collect(),
-                    multi_select: false,
-                    allow_other: false,
-                    approval: None,
-                }],
-                kind: AskKind::Question,
-                chain: Some(Vec::new()),
-                direct: None,
-                attach_wait: None,
-                parks_turn: false,
-            })
-            .await;
-            let Ok(response) = response else { return };
-            let Some(answer) = response.answers.as_ref().and_then(|a| a.first()) else {
-                return;
-            };
-            let decision = match answer.selected.as_slice() {
-                [choice] if choice == "Grant" => BudgetDecision::Grant {
-                    extra: request.extra,
-                },
-                [choice] if choice == "Deny" => BudgetDecision::Deny {
-                    reason: answer
-                        .comments
-                        .get("Deny")
-                        .filter(|comment| !comment.trim().is_empty())
-                        .cloned()
-                        .unwrap_or_else(|| "Owner declined the extension".into()),
-                },
-                _ => return,
-            };
-            if let Err(error) = delivery
-                .execute(
-                    &request.coordinator,
-                    BudgetAction::Decide {
-                        worker: request.worker,
-                        request_id: Some(request.id.clone()),
-                        decision,
-                    },
-                )
-                .await
-            {
-                crate::logging::warn(&format!(
-                    "Could not apply budget decision {}: {error:#}",
-                    request.id
-                ));
-            }
-        });
-    }
 }
 
-fn coordinator_available(member: &crate::server::SwarmMember) -> bool {
-    !unavailable(&member.status)
+fn now() -> i64 {
+    chrono::Utc::now().timestamp()
 }
 
 fn unavailable(status: &str) -> bool {
@@ -410,38 +409,6 @@ fn coordinator_lost(event: &SwarmEventType) -> bool {
         SwarmEventType::MemberChange { action } => action == "left",
         _ => false,
     }
-}
-
-fn close_card(coordinator: &str, request_id: &str, reason: &str) {
-    let card_id = format!("ask-{request_id}");
-    if interactive::kind_of(&card_id).is_some()
-        && let Err(error) = interactive::withdraw_ask(coordinator, &card_id, reason.into())
-    {
-        crate::logging::debug(&format!(
-            "Budget card {card_id} closed concurrently: {error:#}"
-        ));
-    }
-}
-
-fn reassign(request: &mut BudgetRequest, coordinator: String) -> Result<bool> {
-    if coordinator == request.coordinator {
-        return Ok(true);
-    }
-    let next = BudgetRequest {
-        id: crate::id::new_id("budget"),
-        coordinator,
-        ..request.clone()
-    };
-    let Some(next) = worker_budget::reroute(&request.id, next)? else {
-        return Ok(false);
-    };
-    close_card(
-        &request.coordinator,
-        &request.id,
-        "Budget request was reassigned",
-    );
-    *request = next;
-    Ok(true)
 }
 
 pub(in crate::server) fn start(handles: &crate::server::ServerHandles, stop: CancellationToken) {

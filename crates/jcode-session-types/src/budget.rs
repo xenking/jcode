@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 pub struct WorkerBudgetConfig {
     pub worker_default_tool_calls: u64,
     pub worker_default_runtime_secs: u64,
+    pub worker_budget_retry_secs: u32,
+    pub worker_budget_escalate_secs: u32,
+    pub worker_budget_timeout_secs: u32,
 }
 
 impl Default for WorkerBudgetConfig {
@@ -13,6 +16,9 @@ impl Default for WorkerBudgetConfig {
         Self {
             worker_default_tool_calls: 600,
             worker_default_runtime_secs: 480 * 60,
+            worker_budget_retry_secs: 30,
+            worker_budget_escalate_secs: 30,
+            worker_budget_timeout_secs: 60,
         }
     }
 }
@@ -66,6 +72,13 @@ pub struct BudgetRequest {
     pub remaining_work: String,
 }
 
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct BudgetMeter {
+    pub usage: BudgetDelta,
+    pub tool_call_limit: Option<u64>,
+    pub runtime_secs_limit: Option<u64>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum BudgetAction {
@@ -86,6 +99,8 @@ pub enum BudgetAction {
 pub enum BudgetWake<'a> {
     BudgetRequest {
         request: &'a BudgetRequest,
+        #[serde(flatten)]
+        meter: BudgetMeter,
     },
     BudgetDecision {
         request: &'a BudgetRequest,

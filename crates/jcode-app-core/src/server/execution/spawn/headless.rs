@@ -98,8 +98,12 @@ pub(super) async fn create_headless_session(
         working_dir_string.as_deref(),
         report_back_to_session_id.clone(),
     );
-    let spawn_grant = prepared.as_ref().and_then(|worker| worker.grant.clone());
+    let mut spawn_grant = None;
     if let Some(worker) = prepared {
+        spawn_grant = jcode_base::worker_budget::register_spawn(
+            new_agent.session_id(),
+            worker.grant.as_ref(),
+        )?;
         new_agent.prepare_swarm_worker(
             worker.provider_key,
             worker.route_api_method,
@@ -108,7 +112,7 @@ pub(super) async fn create_headless_session(
                 speed: worker.speed,
                 speed_selection: worker.speed_selection,
                 profile: worker.profile,
-                grant: worker.grant,
+                grant: spawn_grant.clone(),
             },
         )?;
     } else if report_back_to_session_id.is_some() {

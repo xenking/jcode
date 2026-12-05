@@ -20,7 +20,7 @@ pub struct SpawnGrant {
     #[serde(skip_serializing_if = "SpawnLimits::is_empty")]
     pub limits: SpawnLimits,
     /// Set by the daemon when defaults add only a budget to an ordinary worker.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(skip_serializing)]
     pub budget_only: bool,
     /// Derived by the daemon at admission, never trusted as caller input.
     #[serde(skip_serializing_if = "SpawnModelPolicy::is_empty")]
@@ -28,8 +28,14 @@ pub struct SpawnGrant {
 }
 
 impl SpawnGrant {
-    pub fn locks_policy(&self) -> bool {
-        !self.budget_only
+    /// Project spawn admission onto the policy format known by older builds.
+    pub fn persisted_policy(&self) -> Option<Self> {
+        if self.budget_only {
+            return None;
+        }
+        let mut policy = self.clone();
+        policy.limits.tool_calls = None;
+        Some(policy)
     }
 }
 
@@ -79,6 +85,12 @@ pub struct SpawnLimits {
     pub context_tokens: Option<u64>,
 }
 
+impl SpawnLimits {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,11 +100,23 @@ mod tests {
         let wire = serde_json::json!({"requests": 2, "tool_calls": 6, "runtime_secs": 60});
         let limits: SpawnLimits = serde_json::from_value(wire.clone()).unwrap();
         assert_eq!(serde_json::to_value(limits).unwrap(), wire);
-    }
-}
-
-impl SpawnLimits {
-    pub fn is_empty(&self) -> bool {
-        *self == Self::default()
+        let grant = SpawnGrant {
+            limits,
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_value(grant.persisted_policy()).unwrap(),
+            serde_json::json!({
+                "limits": {"requests": 2, "runtime_secs": 60}
+            })
+        );
+        assert!(
+            SpawnGrant {
+                budget_only: true,
+                ..grant
+            }
+            .persisted_policy()
+            .is_none()
+        );
     }
 }

@@ -10,7 +10,6 @@ const CLOSING_REQUESTS: u64 = 5;
 pub(super) struct WorkerBudget {
     noticed: Option<Limit>,
     closing: Option<(Limit, u64)>,
-    registered: bool,
     /// How the current dispatch answers its provider's replay requests.
     replay_verdicts: Option<ReplayVerdicts>,
 }
@@ -58,12 +57,12 @@ impl WorkerBudget {
 
     pub(super) fn before_round(&mut self, agent: &mut Agent) -> Result<Option<String>> {
         let Some(limits) = agent.session.spawn_grant().map(|grant| grant.limits) else {
-            return Ok(None);
+            return if agent.session.is_swarm_worker() {
+                jcode_base::worker_budget::take_warning(agent.session.id())
+            } else {
+                Ok(None)
+            };
         };
-        if !self.registered {
-            jcode_base::worker_budget::register_worker(&agent.session)?;
-            self.registered = true;
-        }
         agent.session.settle_interrupted_spawn_attempts()?;
         let usage = agent.session.spawn_usage();
         // Unknown cost fails closed in every state, the closing window included.

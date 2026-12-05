@@ -26,6 +26,8 @@ const REQUEST_ID: u64 = 1;
 mod transport;
 use transport::{send_request, send_request_with_timeout};
 
+#[path = "communicate/budget.rs"]
+mod budget;
 #[path = "communicate/command.rs"]
 mod command;
 #[path = "communicate/schema.rs"]
@@ -368,7 +370,11 @@ fn format_context_entries(entries: &[ContextEntry]) -> ToolOutput {
 }
 
 fn format_members(ctx: &ToolContext, members: &[AgentInfo]) -> ToolOutput {
-    ToolOutput::new(format_comm_members(&ctx.session_id, members))
+    let text = format_comm_members(&ctx.session_id, members);
+    budget::with_status(
+        text,
+        members.iter().map(|member| member.session_id.as_str()),
+    )
 }
 
 fn format_tool_summary(
@@ -408,7 +414,10 @@ fn format_tool_summary(
 }
 
 fn format_status_snapshot(snapshot: &AgentStatusSnapshot) -> ToolOutput {
-    ToolOutput::new(format_comm_status_snapshot(snapshot))
+    budget::with_status(
+        format_comm_status_snapshot(snapshot),
+        [snapshot.session_id.as_str()],
+    )
 }
 
 fn format_plan_status(summary: &PlanGraphStatus) -> ToolOutput {
@@ -699,21 +708,7 @@ impl Tool for CommunicateTool {
             .map_err(anyhow::Error::msg)?;
 
         match params.into_command(&ctx.session_id)? {
-            Command::Budget(operation) => {
-                let response = send_request(Request::CommBudget {
-                    id: REQUEST_ID,
-                    session_id: ctx.session_id.clone(),
-                    operation,
-                })
-                .await?;
-                ensure_success(&response)?;
-                match response {
-                    ServerEvent::RuntimeCommandResult { data, .. } => {
-                        Ok(ToolOutput::new(data.to_string()).with_structured(data))
-                    }
-                    _ => anyhow::bail!("Missing budget action result"),
-                }
-            }
+            Command::Budget(operation) => budget::execute(ctx.session_id, operation).await,
             Command::Share { key, value, append } => {
                 let request = Request::CommShare {
                     id: REQUEST_ID,

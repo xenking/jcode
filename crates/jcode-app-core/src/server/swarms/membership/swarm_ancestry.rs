@@ -46,13 +46,9 @@ pub(super) fn swarm_is_self_or_ancestor(
 }
 
 pub(super) fn scoped_to_subtree(members: &HashMap<String, SwarmMember>, requester: &str) -> bool {
-    members.get(requester).is_some_and(|member| {
-        member
-            .runtime
-            .spawn_grant
-            .as_ref()
-            .is_some_and(jcode_session_types::SpawnGrant::locks_policy)
-    })
+    members
+        .get(requester)
+        .is_some_and(|member| member.runtime.spawn_grant.is_some())
 }
 
 pub(super) fn visible_to(

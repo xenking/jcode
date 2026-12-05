@@ -638,14 +638,9 @@ pub async fn run_pre_tool_gate_with_budget(
     tool_input_json: &str,
     native_budget: bool,
 ) -> GateOutcome {
-    let command_lines = hook_commands("pre_tool");
     let mut outcome = GateOutcome::allow();
-    if command_lines.is_empty() {
-        return outcome;
-    }
-
     let mut current_input = tool_input_json.to_string();
-    for command_line in command_lines {
+    for command_line in hook_commands("pre_tool") {
         // Avoid enforcing the retired per-worker budget twice during rollout.
         if native_budget && command_line.trim() == concat!("~/.", "jcode", "/hooks/worker-budget") {
             continue;
@@ -692,6 +687,14 @@ pub async fn run_pre_tool_gate_with_budget(
         if let Some(context) = verdict.context {
             outcome.additional_context.push(context);
         }
+    }
+    if native_budget
+        && !matches!(outcome.decision, GateDecision::Block { .. })
+        && crate::worker_budget::targets_protected_files(tool_name, &current_input)
+    {
+        outcome.decision = GateDecision::Block {
+            reason: "Workers may not change their budget, hooks or Jcode config".into(),
+        };
     }
     if matches!(outcome.decision, GateDecision::Block { .. }) {
         outcome.updated_input = None;

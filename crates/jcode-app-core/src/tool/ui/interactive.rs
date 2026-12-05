@@ -768,6 +768,13 @@ pub(super) async fn present_ask(
     })
 }
 
+pub(crate) async fn prepare_question(
+    request: AskRequest,
+) -> Result<impl Future<Output = Result<AskResponse, AskFailure>> + use<>, AskFailure> {
+    let answer = prepare_ask(request, None, None).await?;
+    Ok(async move { Ok(answer.await?.response) })
+}
+
 /// Register an ask and hand its waiter to the caller.
 pub(super) async fn prepare_ask(
     request: AskRequest,

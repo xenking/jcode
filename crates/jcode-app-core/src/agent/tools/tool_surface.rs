@@ -323,11 +323,7 @@ impl Agent {
             self.apply_mcp_tool_exposure(&mut tools);
         }
         let mut tools = crate::tool::sdk::apply_definitions(self.session.id(), tools);
-        if self
-            .session
-            .spawn_grant()
-            .is_some_and(jcode_session_types::SpawnGrant::locks_policy)
-        {
+        if self.session.spawn_grant().is_some() {
             tools.retain(|tool| self.allows_granted_tool(&tool.name));
         }
         if let Some(config) = sdk.as_ref() {
@@ -637,11 +633,7 @@ impl Agent {
         } else {
             Registry::resolve_tool_name(unqualified_name)
         };
-        if self
-            .session
-            .spawn_grant()
-            .is_some_and(jcode_session_types::SpawnGrant::locks_policy)
-        {
+        if self.session.spawn_grant().is_some() {
             anyhow::ensure!(
                 self.allows_granted_tool(name),
                 "Tool '{name}' is not allowed by the spawn grant"

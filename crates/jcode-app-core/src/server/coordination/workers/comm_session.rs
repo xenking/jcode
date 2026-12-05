@@ -96,7 +96,7 @@ fn create_visible_spawn_session(
             speed: worker.speed.clone(),
             speed_selection: worker.speed_selection.clone(),
             profile: worker.profile.clone(),
-            grant: worker.grant.clone(),
+            grant: jcode_base::worker_budget::register_spawn(session.id(), worker.grant.as_ref())?,
         });
     }
     session.apply_workspace(crate::session::Workspace {
@@ -126,9 +126,6 @@ fn create_visible_spawn_session(
         });
     }
     if let Some(effort) = effort_override.map(str::trim).filter(|e| !e.is_empty()) {
-        // Persisted effort is restored (and validated against the resolved
-        // provider/model) by `restore_reasoning_effort_from_session` when the
-        // headed client attaches to this session.
         session.apply_limits(crate::session::Limits {
             reasoning_effort: Some(effort.to_string()),
             ..session.limits()
@@ -689,7 +686,10 @@ pub(super) async fn spawn_swarm_agent(
         None
     };
 
-    let visible_grant = prepared.grant.clone();
+    let visible_grant = prepared
+        .grant
+        .as_ref()
+        .and_then(SpawnGrant::persisted_policy);
     let visible_spawn = match resolved_spawn_mode {
         // Inline workers run in-process like headless ones; the difference is
         // purely how the coordinator renders them (a live inline gallery).

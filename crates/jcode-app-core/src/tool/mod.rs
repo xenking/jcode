@@ -900,14 +900,11 @@ impl Registry {
         )
         .await;
 
-        // User-configured pre_tool gate: external policy hook that can block
-        // this call (exit 2 or JSON deny), rewrite its input, or attach
-        // context for the model. Skipped entirely when not configured.
         let mut input = input;
         let reporting = !is_custom && budget_reporting_call(resolved_name, &input);
         let native_budget = jcode_base::worker_budget::admit_tool(&ctx.session_id, reporting)?;
         let mut gate_context: Vec<String> = Vec::new();
-        if crate::hooks::hook_configured("pre_tool") {
+        if native_budget || crate::hooks::hook_configured("pre_tool") {
             let input_json = input.to_string();
             let outcome = crate::hooks::run_pre_tool_gate_with_budget(
                 &ctx.session_id,
