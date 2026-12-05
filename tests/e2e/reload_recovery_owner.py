@@ -115,7 +115,8 @@ class Fixture:
                     owner.calls.append(messages)
                     ordinal = len(owner.calls)
                 ask_first = ordinal == 1 and owner.case.startswith('ask')
-                applet_first = ordinal == 1 and owner.case == 'applet'
+                applet_first = ordinal == 1 and owner.case.startswith('applet')
+                replace_applet = ordinal == 2 and owner.case == 'applet-new-prompt'
                 if ordinal == 1 and not (ask_first or applet_first):
                     owner.release.wait(120)
                 self.send_response(200)
@@ -125,12 +126,13 @@ class Fixture:
                     {'id': 'fixture', 'object': 'chat.completion.chunk', 'model': 'fake-model', 'choices': [{'index': 0, 'delta': {'role': 'assistant', 'content': 'recovery completed'}}]},
                     {'id': 'fixture', 'object': 'chat.completion.chunk', 'model': 'fake-model', 'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'stop'}]},
                 ]
-                if ask_first or applet_first:
-                    name = 'applet' if applet_first else 'ask'
-                    arguments = ({'express': 'root = Button("Refresh", "status.refresh")', 'wait': True}
-                                 if applet_first else {'questions': [{'question': 'Continue recovery?', 'header': 'Recovery', 'options': [{'label': 'Continue (Recommended)'}, {'label': 'Cancel'}]}]})
+                if ask_first or applet_first or replace_applet:
+                    name = 'ask' if ask_first else 'applet'
+                    arguments = ({'instance': 'fixture-status', 'express': 'root = Button("Refresh", "status.refresh")', 'wait': True}
+                                 if not ask_first else {'questions': [{'question': 'Continue recovery?', 'header': 'Recovery', 'options': [{'label': 'Continue (Recommended)'}, {'label': 'Cancel'}]}]})
+                    call_id = 'fixture-app-replacement' if replace_applet else f'fixture-{name}'
                     chunks = [
-                        {'id': 'fixture', 'choices': [{'index': 0, 'delta': {'role': 'assistant', 'tool_calls': [{'index': 0, 'id': f'fixture-{name}', 'type': 'function', 'function': {'name': name, 'arguments': json.dumps(arguments)}}]}}]},
+                        {'id': 'fixture', 'choices': [{'index': 0, 'delta': {'role': 'assistant', 'tool_calls': [{'index': 0, 'id': call_id, 'type': 'function', 'function': {'name': name, 'arguments': json.dumps(arguments)}}]}}]},
                         {'id': 'fixture', 'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'tool_calls'}]},
                     ]
                 try:
@@ -176,7 +178,7 @@ class Fixture:
         req = {'type': 'subscribe', 'id': 1, 'working_dir': str(self.root),
                'continue_on_disconnect': True, 'supports_turn_identity': True,
                'history_base': {'count': 0, 'fingerprint': 0, 'recent_messages': 0}}
-        if self.case == 'applet':
+        if self.case.startswith('applet'):
             req['supports_applets'] = True
         if target:
             req['target_session_id'] = target
@@ -192,7 +194,7 @@ class Fixture:
         eventually('original inference held', lambda: len(self.calls) == 1)
         if self.case.startswith('ask'):
             wire.event(lambda e: e.get('type') == 'ask_user_request')
-        elif self.case == 'applet':
+        elif self.case.startswith('applet'):
             self.before = eventually('applet mounted before reload', lambda: self.applets(session))
             time.sleep(4)
             assert self.continuation_count() == 0, 'waiting applet moved to the background before reload'
@@ -266,20 +268,33 @@ def run(binary, case):
         session = fixture.interrupt_and_reload()
         if case == 'no-client':
             eventually('continuation with no clients', lambda: fixture.continuation_count() == 1, 10)
-        elif case == 'applet':
+        elif case.startswith('applet'):
             eventually('applet recovery intent', lambda: fixture.record(session))
             assert fixture.continuation_count() == 0, 'applet must not resume inference without a response'
             wire, _ = fixture.connect(session)
             instance, = fixture.before
             assert fixture.applets(session) == fixture.before, 'reload must reuse the mounted instance'
+            if case == 'applet-new-prompt':
+                wire.send({'type': 'message', 'id': 99, 'content': 'New authoritative user prompt'})
+                eventually('old wait superseded', lambda: fixture.record(session)['status'] == 'superseded')
+                eventually('new wait replaces the old wait on the same card',
+                           lambda: fixture.applets(session)[0]['document']['revision'] == 2)
             wire.send({'type': 'applet_action', 'id': 88, 'session_id': session, 'instance': instance['id'],
                        'action': {'action': 'status.refresh'}, 'state': {'note': 'after reload'}})
             wire.event(lambda e: e.get('id') == 88 and e.get('type') == 'done')
-            eventually('applet answer reaches original tool call', lambda: fixture.continuation_count() == 1)
-            results = [m for m in fixture.calls[1] if m.get('tool_call_id') == 'fixture-applet']
+            replacing = case == 'applet-new-prompt'
+            index, call_id = (2, 'fixture-app-replacement') if replacing else (1, 'fixture-applet')
+            eventually('applet answer reaches the waiting tool call', lambda: fixture.continuation_count() == index)
+            results = [m for m in fixture.calls[index] if m.get('tool_call_id') == call_id]
             assert len(results) == 1 and 'status.refresh' in results[0]['content'] and 'after reload' in results[0]['content'], results
             after, = fixture.applets(session)
-            assert (after['id'], after['document']['revision']) == (instance['id'], 1), after
+            assert (after['id'], after['document']['revision']) == (instance['id'], index), after
+            if replacing:
+                assert fixture.record(session)['status'] == 'superseded'
+                assert not any(m.get('tool_call_id') == 'fixture-applet' and 'status.refresh' in m['content']
+                               for m in fixture.calls[index])
+                print(json.dumps({'case': case, 'result': 'PASS', 'status': 'superseded'}))
+                return
         elif case.startswith('ask'):
             eventually('ask recovery intent', lambda: fixture.record(session))
             time.sleep(1)
@@ -382,5 +397,5 @@ if __name__ == '__main__':
             for chunk in iter(lambda: artifact.read(1024 * 1024), b''):
                 digest.update(chunk)
         print(json.dumps({'candidate_sha256': digest.hexdigest()}), flush=True)
-        for case in sys.argv[2:] or ['desktop', 'no-client', 'two-clients', 'stop', 'new-prompt', 'crash-claimed', 'ask', 'ask-cancel', 'ask-new-prompt', 'applet']:
+        for case in sys.argv[2:] or ['desktop', 'no-client', 'two-clients', 'stop', 'new-prompt', 'crash-claimed', 'ask', 'ask-cancel', 'ask-new-prompt', 'applet', 'applet-new-prompt']:
             run(str(pinned), case)

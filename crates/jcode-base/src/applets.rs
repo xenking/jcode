@@ -53,6 +53,10 @@ impl OwnerWait {
             shown_in: None,
         }
     }
+
+    fn pending_at(&self, now_ms: i64) -> bool {
+        matches!(self.outcome, OwnerWaitOutcome::Pending) && self.deadline_ms > now_ms
+    }
 }
 
 pub enum ActionRoute {
@@ -262,6 +266,18 @@ pub fn clear_owner_wait(session_id: &str, call_id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Retire the abandoned turn's waits without removing its cards. A later
+/// action on those cards belongs to the requester, not the interrupted call.
+pub fn retire_owner_waits(session_id: &str) -> Result<()> {
+    let _guard = LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let mut state = load(session_id)?;
+    if !state.owner_waits.is_empty() {
+        state.owner_waits.clear();
+        save(session_id, &state)?;
+    }
+    Ok(())
+}
+
 pub fn expire_owner_wait(session_id: &str, call_id: &str) -> Result<()> {
     update(session_id, |state| {
         if let Some(wait) = state
@@ -420,12 +436,12 @@ pub fn record_action(
     update_shown(session_id, id, |snapshot, waits, home| {
         let local = home.local_id(id);
         if let Some(wait) = waits.get_mut(id) {
+            if wait.pending_at(chrono::Utc::now().timestamp_millis()) {
+                let inst = replace_state(snapshot, id, value)?;
+                wait.outcome = OwnerWaitOutcome::Answered(message(&inst, local));
+                return Ok(ActionRoute::OwnerWait);
+            }
             if matches!(wait.outcome, OwnerWaitOutcome::Pending) {
-                if wait.deadline_ms > chrono::Utc::now().timestamp_millis() {
-                    let inst = replace_state(snapshot, id, value)?;
-                    wait.outcome = OwnerWaitOutcome::Answered(message(&inst, local));
-                    return Ok(ActionRoute::OwnerWait);
-                }
                 wait.outcome = OwnerWaitOutcome::Expired;
             }
             if !matches!(wait.outcome, OwnerWaitOutcome::Expired) {
@@ -462,7 +478,7 @@ fn begin_wait(
         anyhow::ensure!(
             !waits
                 .get(id)
-                .is_some_and(|wait| matches!(wait.outcome, OwnerWaitOutcome::Pending)),
+                .is_some_and(|wait| wait.pending_at(chrono::Utc::now().timestamp_millis())),
             "applet `{}` already has a pending owner response",
             home.local_id(id)
         );
@@ -515,22 +531,29 @@ mod tests {
         }
     }
 
+    struct Restore(Option<std::ffi::OsString>, tempfile::TempDir);
+
+    impl Restore {
+        fn new() -> Self {
+            let home = Self(std::env::var_os("JCODE_HOME"), tempfile::tempdir().unwrap());
+            crate::env::set_var("JCODE_HOME", home.1.path());
+            home
+        }
+    }
+
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(v) => crate::env::set_var("JCODE_HOME", v),
+                None => crate::env::remove_var("JCODE_HOME"),
+            }
+        }
+    }
+
     #[test]
     fn lifecycle() {
         let _env = crate::storage::lock_test_env();
-        let dir = tempfile::tempdir().unwrap();
-        let prev = std::env::var_os("JCODE_HOME");
-        crate::env::set_var("JCODE_HOME", dir.path());
-        struct Restore(Option<std::ffi::OsString>);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                match &self.0 {
-                    Some(v) => crate::env::set_var("JCODE_HOME", v),
-                    None => crate::env::remove_var("JCODE_HOME"),
-                }
-            }
-        }
-        let _home = Restore(prev);
+        let _home = Restore::new();
         let sid = "sess_applets_test";
         assert!(snapshot_for_session(sid).unwrap().instances.is_empty());
         mount(sid, inst("a", "A")).unwrap();
@@ -562,6 +585,27 @@ mod tests {
         assert!(existed);
         assert_eq!(snap.instances.len(), 1);
         assert_eq!(snapshot_for_session(sid).unwrap(), snap);
+    }
+
+    #[test]
+    fn a_wait_can_replace_an_expired_wait_but_not_a_live_one() {
+        let _guard = crate::storage::lock_test_env();
+        let _home = Restore::new();
+        let session = "applet-expired-wait";
+        let home = Home::own(session);
+        let now = chrono::Utc::now().timestamp_millis();
+        let card = inst("status", "Status");
+        mount_waiting(&home, card.clone(), Some(OwnerWait::new("old".into(), now))).unwrap();
+        let live = OwnerWait::new("new".into(), now + 60_000);
+        mount_waiting(&home, card.clone(), Some(live.clone())).unwrap();
+        assert!(owner_wait_for_call(session, "old").unwrap().is_none());
+        assert!(mount_waiting(&home, card, Some(live)).is_err());
+        retire_owner_waits(session).unwrap();
+        let (_, route) = record_action(session, "status", serde_json::json!({}), |_, _| {
+            "later click".into()
+        })
+        .unwrap();
+        assert!(matches!(route, ActionRoute::Notify { session_id, .. } if session_id == session));
     }
 
     /// A worker's card is shown in the root's snapshot under a worker-tagged
