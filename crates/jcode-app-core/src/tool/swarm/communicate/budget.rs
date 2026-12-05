@@ -2,7 +2,6 @@ use super::{REQUEST_ID, Request, ServerEvent, ToolOutput, ensure_success, send_r
 use anyhow::Result;
 use jcode_base::worker_budget;
 use jcode_session_types::budget::BudgetAction;
-use std::fmt::Write;
 
 pub(super) async fn execute(session_id: String, operation: BudgetAction) -> Result<ToolOutput> {
     let response = send_request(Request::CommBudget {
@@ -31,24 +30,22 @@ pub(super) fn with_status<'a>(
                 let cap = |limit: Option<u64>| {
                     limit.map_or_else(|| "unlimited".into(), |n| n.to_string())
                 };
-                let _ = write!(
-                    text,
+                text.push_str(&format!(
                     "\nBudget {}: tool_calls {}/{}, runtime_secs {}/{}",
                     status.worker,
                     meter.usage.tool_calls,
                     cap(meter.tool_call_limit),
                     meter.usage.runtime_secs,
                     cap(meter.runtime_secs_limit)
-                );
+                ));
                 if let Some(request) = status.request {
-                    let _ = write!(
-                        text,
+                    text.push_str(&format!(
                         "; pending {} with {} (+{} calls, +{} seconds)",
                         request.id,
                         request.coordinator,
                         request.extra.tool_calls,
                         request.extra.runtime_secs
-                    );
+                    ));
                 }
             }
         }

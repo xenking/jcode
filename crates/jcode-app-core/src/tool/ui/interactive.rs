@@ -37,11 +37,12 @@ use tokio_util::sync::CancellationToken;
 
 #[path = "interactive/ask.rs"]
 mod ask;
+pub(super) use ask::prepare_ask;
 pub(crate) use ask::{
-    AnswerRx, AnsweredAsk, ask_with_body, list_client, open, open_client, owned_pending, update,
-    update_client, wait, withdraw_ask, withdraw_client,
+    AnswerRx, AnsweredAsk, ask_with_body, list_client, open, open_client, owned_pending,
+    prepare_question, update, update_client, wait, withdraw_ask, withdraw_client,
 };
-use ask::{Deferred, register, wait_for_answer};
+use ask::{Deferred, register};
 
 type ClientTx = UnboundedSender<StdinInputRequest>;
 
@@ -765,36 +766,6 @@ pub(super) async fn present_ask(
             .await
             .map_err(|_| AskFailure::Withdrawn)??
             .response)
-    })
-}
-
-pub(crate) async fn prepare_question(
-    request: AskRequest,
-) -> Result<impl Future<Output = Result<AskResponse, AskFailure>> + use<>, AskFailure> {
-    let answer = prepare_ask(request, None, None).await?;
-    Ok(async move { Ok(answer.await?.response) })
-}
-
-/// Register an ask and hand its waiter to the caller.
-pub(super) async fn prepare_ask(
-    request: AskRequest,
-    body: Option<Box<View>>,
-    mcp_scope: Option<super::mcp_approval::Scope>,
-) -> Result<impl Future<Output = Result<AnsweredAsk, AskFailure>> + use<>, AskFailure> {
-    let (requester, call, attach_wait, parks_turn) = (
-        request.requester.clone(),
-        request.call.clone(),
-        request.attach_wait,
-        request.parks_turn,
-    );
-    let (entry, answer_rx) = register(request, body, false, mcp_scope, None).await?;
-    let Some(answer_rx) = answer_rx else {
-        return Err(AskFailure::Invalid(
-            "a blocking ask must register an answer receiver".into(),
-        ));
-    };
-    Ok(async move {
-        wait_for_answer(entry, answer_rx, &requester, &call, attach_wait, parks_turn).await
     })
 }
 
