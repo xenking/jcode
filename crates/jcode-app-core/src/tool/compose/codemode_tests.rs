@@ -836,3 +836,52 @@ async fn a_warm_session_never_waits() {
         .await;
     assert!(started.elapsed() < Duration::from_secs(1));
 }
+
+/// The report budget only sizes model-visible output. Out-of-range values run
+/// at the nearest bound instead of rejecting the script.
+#[tokio::test]
+async fn out_of_range_output_budget_is_clamped_not_rejected() {
+    let registry = registry().await;
+    let code = "console.log('🦀'.repeat(5000)); return 'done';";
+    let floor = registry
+        .execute(
+            "codemode",
+            json!({"max_output_tokens": 400, "code": code}),
+            ctx("codemode-budget-floor"),
+        )
+        .await
+        .expect("a low budget runs at the minimum")
+        .output;
+    assert!(floor.len() <= 2048, "{} bytes", floor.len());
+    for tokens in [-5, 0] {
+        let clamped = registry
+            .execute(
+                "codemode",
+                json!({"max_output_tokens": tokens, "code": code}),
+                ctx("codemode-budget-negative"),
+            )
+            .await
+            .expect("a non-positive budget runs at the minimum")
+            .output;
+        assert!(clamped.len() <= 2048, "{tokens}: {} bytes", clamped.len());
+    }
+    registry
+        .execute(
+            "codemode",
+            json!({"max_output_tokens": 1_000_000, "code": "return 'ok';"}),
+            ctx("codemode-budget-ceiling"),
+        )
+        .await
+        .expect("a high budget runs at the maximum");
+    let wrong_type = registry
+        .execute(
+            "codemode",
+            json!({"max_output_tokens": "many", "code": "return 'ok';"}),
+            ctx("codemode-budget-type"),
+        )
+        .await;
+    assert!(
+        wrong_type.is_err(),
+        "a non-integer budget is still rejected"
+    );
+}

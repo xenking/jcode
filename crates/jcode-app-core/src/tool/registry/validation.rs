@@ -14,7 +14,13 @@ pub(super) enum Contract {
     Advertised,
 }
 
-type Compiled = OnceLock<Option<Validator>>;
+type Compiled = OnceLock<Option<Prepared>>;
+
+/// A compiled validator and the adapted schema its error pointers refer to.
+struct Prepared {
+    validator: Validator,
+    schema: Value,
+}
 
 #[derive(Default)]
 pub(super) struct Validators(Mutex<HashMap<Definition, Arc<Compiled>>>);
@@ -71,7 +77,7 @@ impl Validators {
             let mut schema = schema.as_ref().clone();
             prepare(&mut schema, name, contract);
             match jsonschema::validator_for(&schema) {
-                Ok(validator) => Some(validator),
+                Ok(validator) => Some(Prepared { validator, schema }),
                 Err(error) => {
                     crate::logging::warn(&format!(
                         "Tool schema for '{name}' could not compile. Skipping argument validation (rule {}).",
@@ -81,7 +87,7 @@ impl Validators {
                 }
             }
         });
-        let Some(validator) = validator else {
+        let Some(Prepared { validator, schema }) = validator else {
             return Ok(false);
         };
         let input = match contract {
@@ -89,7 +95,9 @@ impl Validators {
             _ => Cow::Borrowed(input),
         };
         validator.validate(&input).map_err(|error| {
-            Rejection::from(error).with_example(match name {
+            let mut rejection = Rejection::from(error);
+            rejection.bounds = numeric_bounds(schema, &rejection);
+            rejection.with_example(match name {
                 "agentgrep" => Some(super::agentgrep::example_for_mode(
                     input["mode"].as_str().unwrap_or_default(),
                 )),
@@ -380,7 +388,36 @@ pub(super) struct Rejection {
     pointer: String,
     schema_pointer: String,
     keyword: String,
+    /// The allowed range when a numeric bound was violated.
+    bounds: Option<String>,
     example: Option<&'static str>,
+}
+
+/// Name every numeric bound beside the violated one, so a caller can fix the
+/// value in one retry. Bounds come from the schema, never from the input.
+fn numeric_bounds(schema: &Value, rejection: &Rejection) -> Option<String> {
+    const BOUNDS: [(&str, &str); 4] = [
+        ("minimum", "at least"),
+        ("exclusiveMinimum", "greater than"),
+        ("maximum", "at most"),
+        ("exclusiveMaximum", "less than"),
+    ];
+    if !BOUNDS
+        .iter()
+        .any(|(keyword, _)| *keyword == rejection.keyword)
+    {
+        return None;
+    }
+    let (parent, _) = rejection.schema_pointer.rsplit_once('/')?;
+    let node = schema.pointer(parent)?;
+    let parts: Vec<String> = BOUNDS
+        .iter()
+        .filter_map(|(keyword, phrase)| {
+            let limit = node.get(*keyword).filter(|limit| limit.is_number())?;
+            Some(format!("{phrase} {limit}"))
+        })
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" and "))
 }
 
 impl From<ValidationError<'_>> for Rejection {
@@ -399,6 +436,7 @@ impl From<ValidationError<'_>> for Rejection {
             },
             schema_pointer: error.schema_path().to_string(),
             keyword: error.kind().keyword().to_owned(),
+            bounds: None,
             example: None,
         }
     }
@@ -418,6 +456,9 @@ impl fmt::Display for Rejection {
             "Invalid tool arguments at JSON pointer {:?}: violates '{}' (schema pointer {:?})",
             self.pointer, self.keyword, self.schema_pointer
         )?;
+        if let Some(bounds) = &self.bounds {
+            write!(f, "; allowed values are {bounds}")?;
+        }
         if let Some(example) = self.example {
             write!(f, "\nExample: {example}")?;
         }

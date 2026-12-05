@@ -310,3 +310,37 @@ async fn replay_tool_schema_history() {
     );
     assert_eq!(after, 0, "previously successful calls were rejected");
 }
+
+#[test]
+fn numeric_bound_rejections_name_the_allowed_range() {
+    let validators = Validators::default();
+    let schema = json!({
+        "type":"object", "properties": {
+            "count":{"type":"integer", "minimum": 1, "maximum": 10},
+            "ratio":{"type":"number", "exclusiveMinimum": 0},
+            "name":{"type":"string", "maxLength": 3}
+        }
+    });
+    for (input, bounds) in [
+        (
+            json!({"count": 0}),
+            "allowed values are at least 1 and at most 10",
+        ),
+        (
+            json!({"count": 11}),
+            "allowed values are at least 1 and at most 10",
+        ),
+        (json!({"ratio": 0}), "allowed values are greater than 0"),
+    ] {
+        let error = validators
+            .check("probe", schema.clone(), Contract::Builtin, &input)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(bounds), "{error}");
+    }
+    let error = validators
+        .check("probe", schema, Contract::Builtin, &json!({"name": "long"}))
+        .unwrap_err()
+        .to_string();
+    assert!(!error.contains("allowed values"), "{error}");
+}

@@ -53,7 +53,7 @@ impl CodemodeTool {
 struct CodemodeInput {
     #[serde(alias = "script", alias = "source", alias = "js")]
     code: String,
-    max_output_tokens: Option<usize>,
+    max_output_tokens: Option<i64>,
 }
 
 struct RegistryHost {
@@ -400,9 +400,7 @@ impl Tool for CodemodeTool {
                 },
                 "max_output_tokens": {
                     "type": "integer",
-                    "minimum": MIN_OUTPUT_TOKENS,
-                    "maximum": MAX_OUTPUT_TOKENS,
-                    "description": "Model-visible report budget, not a limit on data read inside the script."
+                    "description": format!("Model-visible report budget, not a limit on data read inside the script. Values outside {MIN_OUTPUT_TOKENS}-{MAX_OUTPUT_TOKENS} are clamped to that range.")
                 }
             }
         })
@@ -417,13 +415,13 @@ impl Tool for CodemodeTool {
         if params.code.trim().is_empty() {
             anyhow::bail!("code is empty");
         }
-        if let Some(max_tokens) = params.max_output_tokens
-            && !(MIN_OUTPUT_TOKENS..=MAX_OUTPUT_TOKENS).contains(&max_tokens)
-        {
-            anyhow::bail!(
-                "max_output_tokens must be between {MIN_OUTPUT_TOKENS} and {MAX_OUTPUT_TOKENS}"
-            );
-        }
+        // The budget only sizes the report, so an out-of-range value runs at
+        // the nearest bound instead of costing the model a resend of the script.
+        let max_output_tokens = params.max_output_tokens.map(|tokens| {
+            usize::try_from(tokens.max(0))
+                .unwrap_or(MAX_OUTPUT_TOKENS)
+                .clamp(MIN_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS)
+        });
 
         // A server that was never listed has no cached tools to advertise and
         // connects in the background at session start. A script launched during
@@ -475,13 +473,11 @@ impl Tool for CodemodeTool {
             out.error.as_deref().unwrap_or("none")
         ));
 
-        let max_bytes = params
-            .max_output_tokens
-            .map_or(result_artifact::INLINE_BYTES, |tokens| {
-                jcode_message_types::TokenFamily::default()
-                    .bytes_for_tokens(tokens)
-                    .min(result_artifact::INLINE_BYTES)
-            });
+        let max_bytes = max_output_tokens.map_or(result_artifact::INLINE_BYTES, |tokens| {
+            jcode_message_types::TokenFamily::default()
+                .bytes_for_tokens(tokens)
+                .min(result_artifact::INLINE_BYTES)
+        });
         let console = console.lock().unwrap_or_else(|e| e.into_inner()).take();
         let RenderedReport { text: mut report, body_bytes } = budget_report(&mut out, &ctx.session_id, max_bytes, console)
             .context("script ran but its oversized output could not be stored; do not replay solely to recover it")?;
