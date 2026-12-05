@@ -17,7 +17,9 @@ fn interrupted_ask(session: &Session) -> Option<InterruptedAsk> {
         message.role == Role::User
             && message.display_role.is_none()
             && message.content.iter().any(|block| matches!(block, ContentBlock::Text { text, .. }
-                if !text.trim().is_empty() && !text.starts_with("[auto] ") && !text.starts_with("<system-reminder>")))
+                if !text.trim().is_empty() && !text.starts_with("[auto] ") && !text.starts_with("<system-reminder>")
+                    // A worker's todo poke after the interruption is not the owner's reply.
+                    && !crate::todo::is_auto_poke_message(text)))
     }) {
         return None;
     }
@@ -317,6 +319,39 @@ mod tests {
                 input,
                 result_index: Some(1)
             })
+        );
+    }
+
+    #[test]
+    fn a_workers_todo_poke_does_not_cancel_an_interrupted_owner_wait() {
+        let mut session = Session::create_with_id("applet-worker-poke".into(), None, None);
+        session.add_message(
+            Role::Assistant,
+            vec![ContentBlock::ToolUse {
+                id: "applet-1".into(),
+                name: "applet".into(),
+                input: json!({"express":"root = Text(\"x\")","wait":true}),
+                thought_signature: None,
+            }],
+        );
+        session.add_message(
+            Role::User,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: "applet-1".into(),
+                content: "[Tool 'applet' interrupted by server reload after 4.3s]".into(),
+                is_error: Some(true),
+            }],
+        );
+        session.add_message(
+            Role::User,
+            vec![ContentBlock::Text {
+                text: "You have 1 incomplete todo. Continue working, or update the todo tool.\nActionable todos:\n- \"lane\"".into(),
+                cache_control: None,
+            }],
+        );
+        assert_eq!(
+            interrupted_ask(&session).map(|ask| ask.id).as_deref(),
+            Some("applet-1")
         );
     }
 
