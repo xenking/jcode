@@ -139,7 +139,7 @@ impl Delivery {
     ) -> Result<Option<i64>> {
         use BudgetPhase::{Escalated, Reminded, Requested};
 
-        let config = crate::config::config().swarm;
+        let config = crate::config::config().worker_budget();
         let deadline = pending.deadline(config);
         let request = &pending.request;
         let lost = pending.phase() != Escalated && !self.available(&request.coordinator).await;

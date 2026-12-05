@@ -72,7 +72,7 @@ pub(super) async fn admit(
         )
     };
     let root = parent.is_none() && ancestry_depth == 0 && !was_spawned(session_id);
-    let defaults = crate::config::config().swarm.initial();
+    let defaults = crate::config::config().worker_budget().initial();
     if root && request.is_none() && config.nesting.is_none() {
         return Ok(Some(SpawnGrant {
             limits: defaults,

@@ -718,7 +718,7 @@ pub struct Config {
     pub egress: BTreeMap<String, jcode_routing_policy::config::EgressConfig>,
 
     pub agents: AgentsConfig,
-    pub swarm: jcode_session_types::budget::WorkerBudgetConfig,
+    swarm: jcode_session_types::budget::WorkerBudgetConfig,
 
     /// Terminal window/pane spawning configuration
     pub terminal: TerminalConfig,
