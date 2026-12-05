@@ -1587,6 +1587,8 @@ impl Agent {
                         {
                             ambient_cycle_ended = true;
                         }
+                        let mut output = output;
+                        self.dedup_tool_status_guidance(&tc.name, &mut output);
                         let output = cap_tool_output_for_history(&tc.name, output);
                         Bus::global().publish(BusEvent::ToolUpdated(ToolEvent {
                             session_id: self.session.id().to_owned(),

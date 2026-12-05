@@ -1,4 +1,5 @@
 use super::*;
+use crate::tool::ToolOutput;
 
 impl Agent {
     pub(crate) fn record_swarm_worker_notice(&mut self, message: &str) {
@@ -85,6 +86,42 @@ impl Agent {
         id
     }
 
+    pub(super) fn dedup_tool_status_guidance(&self, name: &str, result: &mut ToolOutput) {
+        let metadata = result.metadata.as_ref();
+        if metadata.is_some_and(|m| m["background"] == true)
+            || (name == "swarm"
+                && (result.output.contains("\n\n(You can keep working; this wait runs in the background.)\n\n")
+                    || result.output.contains("\n\n(Blocking member waits are no longer supported; this wait was started asynchronously.)\n\n")))
+        {
+            self.dedup_status_paragraph(&mut result.output, crate::tool::BACKGROUND_WAIT_GUIDANCE);
+        } else if name == "todo" && metadata.is_some_and(|m| m["todos"].is_array()) {
+            self.dedup_status_paragraph(&mut result.output, crate::tool::TODO_COMPACT_GUIDANCE);
+        }
+    }
+
+    pub(super) fn dedup_status_paragraph(&self, text: &mut String, paragraph: &str) {
+        let Some((start, end)) = status_paragraph_range(text, paragraph) else {
+            return;
+        };
+        let active_start = self.session.compaction().map_or(0, |c| c.compacted_count);
+        let already_visible = self
+            .session
+            .iter_messages_from(active_start)
+            .any(|message| {
+                message.content.iter().any(|block| match block {
+                    ContentBlock::ToolResult {
+                        content, is_error, ..
+                    } if *is_error != Some(true) => {
+                        status_paragraph_range(content, paragraph).is_some()
+                    }
+                    _ => false,
+                })
+            });
+        if already_visible {
+            text.replace_range(start..end, "");
+        }
+    }
+
     pub(crate) fn add_message_ext(
         &mut self,
         role: Role,
@@ -119,6 +156,17 @@ impl Agent {
             }
         }
     }
+}
+
+fn status_paragraph_range(text: &str, paragraph: &str) -> Option<(usize, usize)> {
+    let (start, _) = text.rmatch_indices(paragraph).find(|(start, _)| {
+        let end = start + paragraph.len();
+        text[..*start].ends_with('\n') && (end == text.len() || text[end..].starts_with('\n'))
+    })?;
+    Some((
+        text[..start].trim_end_matches('\n').len(),
+        start + paragraph.len(),
+    ))
 }
 
 impl Agent {
@@ -267,6 +315,67 @@ mod durable_error_tests {
         fn fork(&self) -> Arc<dyn crate::provider::Provider> {
             Arc::new(Self)
         }
+    }
+
+    #[test]
+    fn provider_history_keeps_only_first_unchanged_tool_guidance() {
+        let _lock = crate::storage::lock_test_env();
+        let mut agent = Agent::new_provisional_with_initial_working_dir(
+            Arc::new(NoNetworkProvider),
+            Registry::empty(),
+            None,
+        );
+        let guidance = crate::tool::BACKGROUND_WAIT_GUIDANCE;
+        let first =
+            format!("Tool 'bash' was moved to background by the user (task_id: 1).\n\n{guidance}");
+        let later =
+            format!("Tool 'bash' was moved to background by the user (task_id: 2).\n\n{guidance}");
+        for (index, mut content, is_error) in [
+            (0, first.clone(), None),
+            (1, later.clone(), None),
+            (2, later.clone(), Some(true)),
+        ] {
+            if is_error.is_none() {
+                let mut output =
+                    ToolOutput::new(content).with_metadata(serde_json::json!({"background": true}));
+                agent.dedup_tool_status_guidance("bash", &mut output);
+                content = output.output;
+            }
+            agent.add_tool_result(
+                vec![ContentBlock::ToolResult {
+                    tool_use_id: format!("call_{index}"),
+                    content,
+                    is_error,
+                }],
+                10,
+                None,
+                None,
+            );
+        }
+        agent.add_message(Role::User, Message::user(&later).content);
+        let messages = agent.session.provider_messages();
+        let texts: Vec<_> = messages
+            .iter()
+            .flat_map(|message| message.content.iter())
+            .filter_map(|block| match block {
+                ContentBlock::ToolResult { content, .. } => Some(content.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                first.as_str(),
+                "Tool 'bash' was moved to background by the user (task_id: 2).",
+                later.as_str()
+            ]
+        );
+        assert!(
+            matches!(&messages.last().unwrap().content[0], ContentBlock::Text { text, .. } if text == &later)
+        );
+        let mut command_stdout = ToolOutput::new(later.clone());
+        agent.dedup_tool_status_guidance("bash", &mut command_stdout);
+        assert_eq!(command_stdout.output, later);
     }
 
     #[test]

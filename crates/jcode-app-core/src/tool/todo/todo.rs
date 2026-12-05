@@ -1099,9 +1099,8 @@ fn build_todo_output(
         text.push_str(&render_section(goal_changes, echo)?);
     }
     if omitted_descriptions {
-        text.push_str(
-            "\n\n(Descriptions and history omitted; call todo with no changes to read them.)",
-        );
+        text.push_str("\n\n");
+        text.push_str(crate::tool::TODO_COMPACT_GUIDANCE);
     }
     for continuation in continuations {
         text.push_str("\n\n");

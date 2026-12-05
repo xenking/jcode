@@ -468,7 +468,8 @@ impl Agent {
                 }
 
                 match result {
-                    Ok(output) => {
+                    Ok(mut output) => {
+                        self.dedup_tool_status_guidance(&tc.name, &mut output);
                         let output = cap_tool_output_for_history(&tc.name, output);
                         let codemode =
                             crate::tool::codemode_ledger::output_summary(&tc.name, &output);
@@ -690,13 +691,14 @@ impl Agent {
                 } else {
                     "by the user".to_string()
                 };
-                let bg_msg = format!(
+                let mut bg_msg = format!(
                     "Tool '{}' was moved to background {} (task_id: {}).\n\n{}",
                     tc.name,
                     reason,
                     bg_info.task_id,
                     crate::tool::BACKGROUND_WAIT_GUIDANCE
                 );
+                self.dedup_status_paragraph(&mut bg_msg, crate::tool::BACKGROUND_WAIT_GUIDANCE);
 
                 let _ = event_tx.send(ServerEvent::ToolDone {
                     codemode: None,

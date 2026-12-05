@@ -243,7 +243,7 @@ async fn wait_for_started_tool(
             Ok(crate::tool::ToolOutput::new(format!(
                 "Tool '{}' was moved to background {} (task_id: {}).\n\n{}",
                 name, automatic_handoff_reason(handoff.unwrap_or_default()), info.task_id, crate::tool::BACKGROUND_WAIT_GUIDANCE
-            )))
+            )).with_metadata(serde_json::json!({"background": true})))
         }
     }
 }

@@ -712,6 +712,7 @@ pub(super) async fn spawn_swarm_agent(
                         session_id,
                         lane_id,
                         independent_plan,
+                        initial_message.as_deref(),
                     )?;
                     let message = super::swarm_todo_link::spawn_lane_message(
                         initial_message.as_deref(),
@@ -786,6 +787,7 @@ pub(super) async fn spawn_swarm_agent(
             &new_session_id,
             lane_id,
             independent_plan,
+            initial_message.as_deref(),
         )?;
         startup_message = Some(super::swarm_todo_link::spawn_lane_message(
             initial_message.as_deref(),

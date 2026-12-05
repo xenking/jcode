@@ -307,10 +307,14 @@ pub(crate) fn assignment_brief(
     if lane.is_empty() {
         return None;
     }
-    Some(lane_brief(&lane, false))
+    Some(lane_brief(&lane, false, None))
 }
 
-fn lane_brief(lane: &[TodoItem], independent_plan: bool) -> String {
+fn lane_brief(
+    lane: &[TodoItem],
+    independent_plan: bool,
+    already_in_prompt: Option<&str>,
+) -> String {
     let mut brief = String::from(
         "Your todo list is this lane, in order. It stays in sync with the coordinator: \
          update it with the todo tool as you work (mark items in progress and done, add \
@@ -328,6 +332,7 @@ fn lane_brief(lane: &[TodoItem], independent_plan: bool) -> String {
             .as_deref()
             .map(str::trim)
             .filter(|d| !d.is_empty())
+            .filter(|details| Some(*details) != already_in_prompt)
         {
             brief.push_str(&format!(": {details}"));
         }
@@ -343,6 +348,7 @@ pub(crate) fn seed_spawn_lane(
     worker_session: &str,
     task_id: &str,
     independent_plan: bool,
+    already_in_prompt: Option<&str>,
 ) -> anyhow::Result<String> {
     anyhow::ensure!(is_lane_task(task_id), "Invalid todo lane id: {task_id}");
     let mut todos = crate::todo::load_todos(coordinator_session)?;
@@ -357,7 +363,7 @@ pub(crate) fn seed_spawn_lane(
         independent_plan,
     )?;
     anyhow::ensure!(!seeded.is_empty(), "Todo lane {task_id} has no open tasks");
-    Ok(lane_brief(&seeded, independent_plan))
+    Ok(lane_brief(&seeded, independent_plan, already_in_prompt))
 }
 
 pub(super) fn spawn_lane_speed(
@@ -718,7 +724,14 @@ mod tests {
         ];
         crate::todo::save_todos("early-coordinator", &todos).unwrap();
         let before = plan_items_from_todos(&todos);
-        seed_spawn_lane("early-coordinator", "early-worker", "lane:1:api", false).unwrap();
+        seed_spawn_lane(
+            "early-coordinator",
+            "early-worker",
+            "lane:1:api",
+            false,
+            None,
+        )
+        .unwrap();
         let mut worker = crate::todo::load_todos("early-worker").unwrap();
         worker[0].status = "completed".into();
         crate::todo::save_todos("early-worker", &worker).unwrap();
@@ -961,8 +974,22 @@ mod tests {
     }
 
     #[test]
+    fn spawned_lane_keeps_original_prompt_and_omits_its_duplicate_details() {
+        let prompt = "Work from the source.\nKeep the diagnostic logs.";
+        let mut first = laned("first", 1, "parser");
+        first.details = Some(prompt.into());
+        let mut second = laned("second", 1, "parser");
+        second.details = Some("Keep logs".into());
+        let rendered = lane_brief(&[first, second], false, Some(prompt));
+        let startup = spawn_lane_message(Some(prompt), &rendered);
+        assert_eq!(startup.matches(prompt).count(), 1);
+        assert!(startup.starts_with(prompt));
+        assert!(startup.contains("Keep logs"));
+    }
+
+    #[test]
     fn spawn_lane_message_starts_without_a_duplicate_prompt() {
-        let brief = lane_brief(&[laned("p1", 1, "parser")], false);
+        let brief = lane_brief(&[laned("p1", 1, "parser")], false, None);
         let startup = spawn_lane_message(None, &brief);
         assert!(startup.starts_with("Begin your assigned todo lane."));
         assert!(startup.contains("task p1"));
@@ -987,8 +1014,14 @@ mod tests {
             ],
         )
         .unwrap();
-        let brief =
-            seed_spawn_lane("spawn-coordinator", "spawn-worker", "lane:1:parser", false).unwrap();
+        let brief = seed_spawn_lane(
+            "spawn-coordinator",
+            "spawn-worker",
+            "lane:1:parser",
+            false,
+            None,
+        )
+        .unwrap();
         let seeded = crate::todo::load_todos("spawn-worker").unwrap();
         assert_eq!(seeded.len(), 2);
         assert!(brief.contains("task p1"));
@@ -997,9 +1030,18 @@ mod tests {
         assert_eq!(coordinator[0].assigned_to.as_deref(), Some("spawn-worker"));
         assert_eq!(coordinator[2].assigned_to, None);
         assert!(
-            seed_spawn_lane("spawn-coordinator", "empty-worker", "lane:3:parser", false).is_err()
+            seed_spawn_lane(
+                "spawn-coordinator",
+                "empty-worker",
+                "lane:3:parser",
+                false,
+                None
+            )
+            .is_err()
         );
-        assert!(seed_spawn_lane("spawn-coordinator", "empty-worker", "parser", false).is_err());
+        assert!(
+            seed_spawn_lane("spawn-coordinator", "empty-worker", "parser", false, None).is_err()
+        );
         let mut updated = seeded;
         updated[0].status = "completed".into();
         crate::todo::save_todos("spawn-worker", &updated).unwrap();
@@ -1014,7 +1056,8 @@ mod tests {
                 "spawn-coordinator",
                 "blocked-worker",
                 "lane:2:parser",
-                false
+                false,
+                None,
             )
             .is_err()
         );
@@ -1030,7 +1073,7 @@ mod tests {
         let mut todos = vec![laned("p1", 1, "parser"), laned("p2", 1, "parser")];
         todos[1].details = Some("touch src/lexer.rs".into());
         let lane = crate::todo::stages::lane_todos_for_worker(&todos, "lane:1:parser");
-        let brief = lane_brief(&lane, false);
+        let brief = lane_brief(&lane, false, None);
         assert!(brief.starts_with("Your todo list is this lane"), "{brief}");
         assert!(brief.contains("- [pending] task p1\n"), "{brief}");
         assert!(
