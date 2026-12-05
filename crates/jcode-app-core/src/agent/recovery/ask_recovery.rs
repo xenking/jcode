@@ -514,7 +514,7 @@ mod tests {
         drop(desktop);
         for response in ["first response", "duplicate response"] {
             let (_, route) =
-                crate::applets::record_action(sid, &id, json!({"note":response}), |_| {
+                crate::applets::record_action(sid, &id, json!({"note":response}), |_, _| {
                     response.into()
                 })
                 .unwrap();

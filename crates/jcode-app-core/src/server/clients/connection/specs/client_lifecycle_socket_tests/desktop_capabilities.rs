@@ -90,7 +90,7 @@ pub(super) async fn assert_desktop_capability_contract(
             ("user_response", json!({"content":"# Hello"}), capability),
             (
                 "applet",
-                json!({"action":"catalog"}),
+                json!({"action":"list"}),
                 applets.unwrap_or(capability),
             ),
         ] {

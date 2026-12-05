@@ -94,7 +94,8 @@ pub(in crate::server) async fn handle_notify_session(
 }
 
 /// A user pressed something in an agent applet: store its state, publish, then
-/// resolve a waiting `applet` tool call or wake the agent like a notification.
+/// resolve a waiting `applet` tool call or wake the agent that mounted it (a
+/// worker, for a card it showed here) like a notification.
 pub(in crate::server) async fn handle_applet_action(
     id: u64,
     session_id: String,
@@ -104,9 +105,9 @@ pub(in crate::server) async fn handle_applet_action(
     source_key: Option<String>,
     ctx: NotifySessionContext<'_>,
 ) {
-    let message_for = |inst: &jcode_applet_types::Instance| {
+    let message_for = |inst: &jcode_applet_types::Instance, local: &str| {
         crate::tool::applet::format_action_message(
-            &instance,
+            local,
             &inst.document.title,
             &action,
             &inst.document.state,
@@ -131,8 +132,11 @@ pub(in crate::server) async fn handle_applet_action(
             crate::tool::applet::wake_owner_waits();
             let _ = ctx.client_event_tx.send(ServerEvent::Done { id });
         }
-        crate::applets::ActionRoute::Notify(message) => {
-            handle_notify_session(id, session_id, message, ctx).await;
+        crate::applets::ActionRoute::Notify {
+            session_id: requester,
+            message,
+        } => {
+            handle_notify_session(id, requester, message, ctx).await;
         }
     }
 }

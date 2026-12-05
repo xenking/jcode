@@ -165,7 +165,7 @@ async fn mount_patch_wait_and_close() {
             .unwrap()
             .is_some()
         {
-            let (_, route) = crate::applets::record_action("s1", &id, json!({}), |_| {
+            let (_, route) = crate::applets::record_action("s1", &id, json!({}), |_, _| {
                 "[applet action] go".into()
             })
             .unwrap();
@@ -186,6 +186,147 @@ async fn mount_patch_wait_and_close() {
             .unwrap()
             .instances
             .is_empty()
+    );
+}
+
+fn spawned_by(worker: &str, ancestors: &[&str], label: &str) {
+    let ancestors: Vec<String> = ancestors.iter().map(|s| (*s).to_owned()).collect();
+    let label = label.to_owned();
+    crate::tool::interactive::set_spawn_chain(
+        worker,
+        Arc::new(move |_| {
+            let info = crate::tool::interactive::SpawnInfo {
+                ancestors: ancestors.clone(),
+                label: Some(label.clone()),
+            };
+            Box::pin(async move { info })
+        }),
+    );
+}
+
+/// A headless worker's card is shown in the Desktop attached to its swarm
+/// root, named for the worker, and the owner's click returns to the worker's
+/// waiting call once.
+#[tokio::test]
+async fn a_workers_card_is_shown_on_the_root_desktop_and_answers_the_worker() {
+    let _guard = crate::storage::lock_test_env();
+    let _home = temp_home();
+    let (root, worker, nested) = ("fwd-root-s", "fwd-worker-s", "fwd-nested-s");
+    spawned_by(worker, &[root], "review lane");
+    spawned_by(nested, &[worker, root], "root > review lane > deep");
+    let mount = |session: &'static str, call: &'static str| async move {
+        AppletTool::new()
+            .execute(
+                json!({"instance":"pick","title":"Pick","wait":true,"timeout_seconds":30,
+                       "express":"root = Card(\"Pick\", [Button(\"Go\", \"go\")])"}),
+                context(session, call),
+            )
+            .await
+    };
+    let refused = mount(worker, "w-call-0").await.unwrap_err().to_string();
+    assert!(refused.contains("no Desktop client attached"), "{refused}");
+
+    let _desktop = crate::tool::interactive::attach_desktop(root);
+    for (session, call) in [(worker, "w-call-1"), (nested, "n-call-1")] {
+        let waiter = tokio::spawn(mount(session, call));
+        let shown_id = crate::applets::Home {
+            shown_in: root,
+            requester: session,
+        }
+        .shown_id("pick");
+        let mut delivered = 0;
+        for _ in 0..200 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            if crate::applets::owner_wait_for_call(session, call)
+                .unwrap()
+                .is_some_and(|(_, wait)| matches!(wait.outcome, OwnerWaitOutcome::Pending))
+            {
+                for _ in 0..2 {
+                    let (_, route) =
+                        crate::applets::record_action(root, &shown_id, json!({}), |_, local| {
+                            format!("[applet action] {local} go")
+                        })
+                        .unwrap();
+                    assert!(matches!(route, crate::applets::ActionRoute::OwnerWait));
+                    delivered += 1;
+                }
+                wake_owner_waits();
+                break;
+            }
+        }
+        assert_eq!(delivered, 2, "{session} never waited");
+        let output = waiter.await.unwrap().unwrap().output;
+        assert_eq!(
+            output.matches("[applet action] pick go").count(),
+            1,
+            "{output}"
+        );
+        let root_view = crate::applets::snapshot_for_session(root).unwrap();
+        let card = root_view.get(&shown_id).expect("card shown on the root");
+        assert!(
+            card.document.title.starts_with("Worker \""),
+            "{}",
+            card.document.title
+        );
+        assert_eq!(
+            root_view.requesters.get(&shown_id).map(String::as_str),
+            Some(session)
+        );
+        assert!(matches!(
+            &card.placement,
+            Placement::Inline { session_id, anchor: Anchor::End } if session_id == root
+        ));
+        assert!(
+            crate::applets::snapshot_for_session(session)
+                .unwrap()
+                .instances
+                .is_empty()
+        );
+    }
+    let titles: Vec<String> = crate::applets::snapshot_for_session(root)
+        .unwrap()
+        .instances
+        .iter()
+        .map(|i| i.document.title.clone())
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            "Worker \"review lane\": Pick",
+            "Worker \"root > review lane > deep\": Pick"
+        ]
+    );
+
+    // The worker updates its card in place; the root's own agent cannot.
+    let listed = AppletTool::new()
+        .execute(json!({"action":"list"}), context(worker, "w-list"))
+        .await
+        .unwrap()
+        .output;
+    assert!(listed.contains("`pick` rev 1"), "{listed}");
+    AppletTool::new()
+        .execute(
+            json!({"action":"update","instance":"pick","express":"root = Text(\"done\")"}),
+            context(worker, "w-call-2"),
+        )
+        .await
+        .unwrap();
+    let shown_id = crate::applets::Home {
+        shown_in: root,
+        requester: worker,
+    }
+    .shown_id("pick");
+    let card = crate::applets::snapshot_for_session(root).unwrap();
+    assert_eq!(card.get(&shown_id).unwrap().document.revision, 2);
+    assert_eq!(card.instances.len(), 2);
+    assert!(
+        AppletTool::new()
+            .execute(
+                json!({"action":"close","instance":shown_id}),
+                context(root, "r-close")
+            )
+            .await
+            .is_err()
     );
 }
 
@@ -286,7 +427,7 @@ async fn express_mount_update_and_wait_through_registry() {
                 "express-session",
                 "express-test",
                 json!({"answer":"changed"}),
-                |updated| {
+                |updated, _| {
                     format_action_message(
                         "express-test",
                         &updated.document.title,
