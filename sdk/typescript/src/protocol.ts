@@ -1116,6 +1116,7 @@ export type ApiEvent =
       opened_by: AskOpener;
       resolution: ClientAskResolution;
     }
+  | { ev: "ask_settled"; session_id: string; tool_call_id: string; record: AskRecord }
   | { ev: "ask_closed"; session_id: string; request_id: string; closure: AskClosure }
   | {
       ev: "permission_request";
@@ -1330,6 +1331,7 @@ export const KNOWN_EVENT_KINDS = [
   "client_ask_state",
   "client_asks",
   "client_ask_resolved",
+  "ask_settled",
   "ask_closed",
   "permission_request",
   "session_status",
@@ -1510,6 +1512,7 @@ export interface AskResponse {
 export interface AskRecord {
   questions: AskQuestion[];
   response: AskResponse;
+  withdrawal_reason?: string;
   /** Set when an attached client, not the agent, opened the ask. */
   opened_by?: AskOpener;
   /** Where the person answered, e.g. "Jcode Desktop on the host machine". */
