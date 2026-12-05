@@ -37,12 +37,12 @@ use tokio_util::sync::CancellationToken;
 
 #[path = "interactive/ask.rs"]
 mod ask;
+use ask::Deferred;
 pub(super) use ask::prepare_ask;
 pub(crate) use ask::{
     AnswerRx, AnsweredAsk, ask_with_body, list_client, open, open_client, owned_pending,
     prepare_question, update, update_client, wait, withdraw_ask, withdraw_client,
 };
-use ask::{Deferred, register};
 
 type ClientTx = UnboundedSender<StdinInputRequest>;
 
@@ -751,7 +751,7 @@ pub(crate) async fn ask(request: AskRequest) -> Result<AskResponse, AskFailure> 
 pub(super) async fn present_ask(
     request: AskRequest,
 ) -> Result<impl Future<Output = Result<AskResponse, AskFailure>>, AskFailure> {
-    let (entry, answer_rx) = register(request, None, false, None, None).await?;
+    let (entry, answer_rx) = ask::register(request, None, false, None, None).await?;
     if state()
         .pending
         .get(&entry.request_id)
