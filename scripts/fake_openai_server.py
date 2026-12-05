@@ -121,6 +121,13 @@ class H(BaseHTTPRequestHandler):
                 and "[e2e:worker-step:" in text_of(msgs[last_user - 1])):
             last_user -= 1
             prompt = text_of(msgs[last_user])
+        if CONTROL and "[Open decision card " in prompt:
+            previous_user = next((i for i in range(last_user - 1, -1, -1)
+                                  if msgs[i].get("role") == "user"), None)
+            if previous_user is not None:
+                previous_prompt = text_of(msgs[previous_user])
+                if re.search(r"\[e2e:ask-(live|form):", previous_prompt):
+                    last_user, prompt = previous_user, previous_prompt
         has_tool_result = any(m.get("role") == "tool" for m in msgs[last_user + 1:])
         tool_calls = None
         if CONTROL and (next_turn := re.search(r"\[e2e:stream-next:([a-z0-9_]+)\]", prompt)):
