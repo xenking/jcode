@@ -234,7 +234,7 @@ fn mixed_dependencies_poke_only_actionable_todos() {
 }
 
 #[test]
-fn unchanged_todo_set_is_not_poked_again_when_a_dependency_finishes() {
+fn dependency_finishing_reminds_once_about_newly_actionable_todos() {
     let mut state = snapshot(vec![
         todo("independent", "pending"),
         TodoItem {
@@ -247,7 +247,16 @@ fn unchanged_todo_set_is_not_poked_again_when_a_dependency_finishes() {
     let message = policy.decide(&state).follow_up.unwrap().message;
     assert!(message.contains("independent"));
     assert!(!message.contains("waiting"));
+    assert_eq!(policy.decide(&state), Decision::default());
     state.running_background_tasks.clear();
+    let message = policy
+        .decide(&state)
+        .follow_up
+        .expect("the finished dependency makes its todo actionable")
+        .message;
+    assert!(message.contains(r#""waiting" (waiting_on: await-1, no longer running)"#));
+    // Later turns over the same actionable work stay quiet, in any order.
+    assert_eq!(policy.decide(&state), Decision::default());
     state.todos.reverse();
     assert_eq!(policy.decide(&state), Decision::default());
     state.todos[0].content.push_str(" updated");

@@ -426,6 +426,80 @@ async fn delegated_work_durable_await_survives_process_task_refresh() {
     assert!(crate::server::reminders::deadline(&session).is_some());
 }
 
+/// Mark the session's pending reminders delivered, as a flush does, and
+/// return the digest text, or `None` when nothing changed since the last one.
+fn deliver_reminders(session: &str) -> Option<String> {
+    let (_, queue) = crate::wake_store::reminders::scan_queues()
+        .into_iter()
+        .find(|(id, _)| id == session)?;
+    let now = queue.deadline();
+    let pending = queue.prepare(session, now, None, |_| true);
+    if !pending.needs_turn() {
+        return None;
+    }
+    let (_, text, _) = pending.message_if_due(session).unwrap()?;
+    pending.acknowledge(session, 900_000);
+    Some(text)
+}
+
+#[tokio::test]
+async fn resolved_await_reminds_once_about_its_waiting_todo() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    crate::env::set_var("JCODE_HOME", home.path());
+    crate::config::Config::invalidate_cache();
+    let provider = RecordingProvider::default();
+    let mut agent = Agent::new_with_initial_working_dir(
+        Arc::new(provider.clone()),
+        crate::tool::Registry::empty(),
+        home.path().to_str(),
+    );
+    let session = agent.session_id().to_owned();
+    let key = format!("loop-{session}");
+    let wait = todo::await_dependency::dependency_id(&key, 1);
+    let path = crate::storage::runtime_dir()
+        .join(todo::await_dependency::STATE_DIR)
+        .join(format!("{key}.json"));
+    crate::storage::write_json_fast(&path, &json!({"key":key,"session_id":session,"created_at_unix_ms":1,"deadline_unix_ms":u64::MAX,"background":true})).unwrap();
+    let mut todos = open_snapshot().todos;
+    todos.push(todo::TodoItem {
+        id: "after-await".into(),
+        content: "wait on await".into(),
+        status: "pending".into(),
+        priority: "high".into(),
+        waiting_on: vec![wait.clone()],
+        ..Default::default()
+    });
+    todo::save_todos(&session, &todos).unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    run_followups(&mut agent, tx.clone()).await.unwrap();
+    let first = deliver_reminders(&session).expect("independent work is reminded");
+    assert!(first.contains("finish remote work"));
+    assert!(!first.contains("wait on await"), "{first}");
+    run_followups(&mut agent, tx.clone()).await.unwrap();
+    assert_eq!(deliver_reminders(&session), None);
+
+    std::fs::remove_file(path).unwrap();
+    run_followups(&mut agent, tx.clone()).await.unwrap();
+    let resolved = deliver_reminders(&session).expect("the resolved await's todo is reminded");
+    assert!(
+        resolved.contains(&format!(
+            r#""wait on await" (waiting_on: {wait}, no longer running)"#
+        )),
+        "{resolved}"
+    );
+    for _ in 0..3 {
+        run_followups(&mut agent, tx.clone()).await.unwrap();
+        assert_eq!(
+            deliver_reminders(&session),
+            None,
+            "sent once, not every turn"
+        );
+    }
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+}
+
 #[tokio::test]
 async fn ordinary_session_registers_followups_without_client_opt_in() {
     let _lock = crate::storage::lock_test_env();
