@@ -134,6 +134,40 @@ fn nested_extensions_debit_the_parents_remaining_budget_across_children() {
 }
 
 #[test]
+fn rerouting_pending_budget_revokes_the_old_coordinator_and_request() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let db = open(true).unwrap().unwrap();
+    register(&db, "worker", calls(1), Utc::now().timestamp()).unwrap();
+    drop(db);
+    admit_tool("worker", false).unwrap();
+
+    let request = submit(request("worker", "parent", delta(1, 0))).unwrap();
+    let fallback = BudgetRequest {
+        id: "fallback-request".into(),
+        coordinator: "root".into(),
+        ..request.clone()
+    };
+    assert!(
+        reroute("unrelated-request", fallback.clone())
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        reroute(&request.id, fallback.clone()).unwrap(),
+        Some(fallback.clone())
+    );
+    assert!(reroute(&request.id, fallback.clone()).unwrap().is_none());
+    assert_eq!(pending_requests().unwrap(), [fallback.clone()]);
+    let decision = BudgetDecision::Grant { extra: delta(1, 0) };
+    assert!(decide("worker", "parent", Some(&fallback.id), &decision).is_err());
+    assert!(decide("worker", "root", Some(&request.id), &decision).is_err());
+    decide("worker", "root", Some(&fallback.id), &decision).unwrap();
+    assert!(pending_requests().unwrap().is_empty());
+    assert!(admit_tool("worker", false).unwrap());
+    assert!(admit_tool("worker", false).unwrap_err().is::<Exhausted>());
+}
+
+#[test]
 fn reload_preserves_runtime_usage_request_and_approved_limit() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("budget.sqlite3");
