@@ -6,6 +6,7 @@ fn delta_test_messages() -> Vec<crate::protocol::HistoryMessage> {
             codemode: None,
             ask: None,
             tool_duration_ms: None,
+            is_error: false,
             attachments: Vec::new(),
             response_stats: None,
             timestamp_ms: None,
@@ -24,6 +25,7 @@ fn rendered_tool_history_preserves_timing_on_wire() {
         ask: None,
         timestamp_ms: Some(20_000),
         tool_duration_ms: Some(7_000),
+        is_error: true,
         response_stats: None,
         role: "tool".into(),
         content: "ok".into(),
@@ -32,9 +34,10 @@ fn rendered_tool_history_preserves_timing_on_wire() {
         tool_data: None,
         stored_index: Some(1),
     };
-    let wire = serde_json::to_value(super::super::rendered_to_history_message(row)).unwrap();
+    let wire = serde_json::to_value(crate::protocol::HistoryMessage::from(row)).unwrap();
     assert_eq!(wire["timestamp_ms"], 20_000);
     assert_eq!(wire["tool_duration_ms"], 7_000);
+    assert_eq!(wire["is_error"], true);
 }
 
 fn delta_test_base(
@@ -62,6 +65,7 @@ fn recent_history_counts_ask_answers_but_preserves_image_ordinals() {
             codemode: None,
             ask: None,
             tool_duration_ms: None,
+            is_error: false,
             attachments: Vec::new(),
             response_stats: None,
             timestamp_ms: None,
@@ -169,6 +173,7 @@ fn recent_history_bounds_seven_thousand_message_bootstrap() {
             codemode: None,
             ask: None,
             tool_duration_ms: None,
+            is_error: false,
             attachments: Vec::new(),
             response_stats: None,
             timestamp_ms: None,
@@ -205,6 +210,7 @@ fn recent_history_preserves_archive_prompt_offset_and_rebases_images() {
             codemode: None,
             ask: None,
             tool_duration_ms: None,
+            is_error: false,
         attachments: Vec::new(),
         response_stats: None, timestamp_ms: None, role: "system".to_owned(),
         content: "Earlier conversation compacted - 10 historical messages hidden from the UI. Scroll to the top to load older history. Hidden user prompts: 7.".to_owned(),

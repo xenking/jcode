@@ -250,7 +250,7 @@ pub(in crate::server) async fn handle_get_compacted_history(
             };
             let messages = rendered_messages
                 .into_iter()
-                .map(rendered_to_history_message)
+                .map(HistoryMessage::from)
                 .collect();
             let (messages, images, info) = if recent_history {
                 let (messages, images, info) =
