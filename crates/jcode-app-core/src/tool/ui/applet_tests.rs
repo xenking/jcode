@@ -10,7 +10,7 @@ fn context(session: &str, call: &str) -> ToolContext {
         working_dir: None,
         stdin_request_tx: None,
         graceful_shutdown_signal: None,
-        execution_mode: crate::tool::ToolExecutionMode::AgentTurn,
+        execution_mode: crate::tool::ToolExecutionMode::Direct,
     }
 }
 
@@ -51,7 +51,7 @@ async fn applet_requires_a_live_desktop_in_its_session() {
     let execute = |session| {
         registry.execute(
             "functions.applet",
-            json!({"action":"catalog"}),
+            json!({"action":"list"}),
             context(session, "applet-check"),
         )
     };
@@ -64,13 +64,7 @@ async fn applet_requires_a_live_desktop_in_its_session() {
             .contains("no Desktop client attached")
     );
     let desktop = crate::tool::interactive::attach_desktop(session);
-    assert!(
-        execute(session)
-            .await
-            .unwrap()
-            .output
-            .contains("ReviewChange")
-    );
+    execute(session).await.unwrap();
     drop(desktop);
     assert!(
         execute(session)
@@ -79,6 +73,25 @@ async fn applet_requires_a_live_desktop_in_its_session() {
             .to_string()
             .contains("no Desktop client attached")
     );
+}
+
+#[tokio::test]
+async fn the_catalog_needs_no_desktop() {
+    let output = AppletTool::new()
+        .execute(
+            json!({"action":"catalog"}),
+            context("applet-catalog-without-desktop", "catalog"),
+        )
+        .await
+        .expect("catalog without a Desktop client")
+        .output;
+    for constructor in [
+        "Card(title, children)",
+        "Select(bind, options)",
+        "ReviewChange",
+    ] {
+        assert!(output.contains(constructor), "{constructor} missing");
+    }
 }
 
 #[tokio::test]
@@ -148,7 +161,16 @@ async fn mount_patch_wait_and_close() {
     let mut delivered = false;
     for _ in 0..100 {
         tokio::time::sleep(Duration::from_millis(10)).await;
-        if deliver_to_waiter("s1", &id, "[applet action] go".into()) {
+        if crate::applets::owner_wait_for_call("s1", "call-4")
+            .unwrap()
+            .is_some()
+        {
+            let (_, route) = crate::applets::record_action("s1", &id, json!({}), |_, _| {
+                "[applet action] go".into()
+            })
+            .unwrap();
+            assert!(matches!(route, crate::applets::ActionRoute::OwnerWait));
+            wake_owner_waits();
             delivered = true;
             break;
         }
@@ -167,6 +189,195 @@ async fn mount_patch_wait_and_close() {
     );
 }
 
+fn spawned_by(worker: &str, ancestors: &[&str], label: &str) {
+    let ancestors: Vec<String> = ancestors.iter().map(|s| (*s).to_owned()).collect();
+    let label = label.to_owned();
+    crate::tool::interactive::set_spawn_chain(
+        worker,
+        Arc::new(move |_| {
+            let info = crate::tool::interactive::SpawnInfo {
+                ancestors: ancestors.clone(),
+                label: Some(label.clone()),
+            };
+            Box::pin(async move { info })
+        }),
+    );
+}
+
+/// A headless worker's card is shown in the Desktop attached to its swarm
+/// root, named for the worker, and the owner's click returns to the worker's
+/// waiting call once.
+#[tokio::test]
+async fn a_workers_card_is_shown_on_the_root_desktop_and_answers_the_worker() {
+    let _guard = crate::storage::lock_test_env();
+    let _home = temp_home();
+    let (root, worker, nested) = ("fwd-root-s", "fwd-worker-s", "fwd-nested-s");
+    spawned_by(worker, &[root], "review lane");
+    spawned_by(nested, &[worker, root], "root > review lane > deep");
+    let mount = |session: &'static str, call: &'static str| async move {
+        AppletTool::new()
+            .execute(
+                json!({"instance":"pick","title":"Pick","wait":true,"timeout_seconds":30,
+                       "express":"root = Card(\"Pick\", [Button(\"Go\", \"go\")])"}),
+                context(session, call),
+            )
+            .await
+    };
+    let refused = mount(worker, "w-call-0").await.unwrap_err().to_string();
+    assert!(refused.contains("no Desktop client attached"), "{refused}");
+
+    let _desktop = crate::tool::interactive::attach_desktop(root);
+    for (session, call) in [(worker, "w-call-1"), (nested, "n-call-1")] {
+        let waiter = tokio::spawn(mount(session, call));
+        let shown_id = crate::applets::Home {
+            shown_in: root,
+            requester: session,
+        }
+        .shown_id("pick");
+        let mut delivered = 0;
+        for _ in 0..200 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            if crate::applets::owner_wait_for_call(session, call)
+                .unwrap()
+                .is_some_and(|(_, wait)| matches!(wait.outcome, OwnerWaitOutcome::Pending))
+            {
+                for _ in 0..2 {
+                    let (_, route) =
+                        crate::applets::record_action(root, &shown_id, json!({}), |_, local| {
+                            format!("[applet action] {local} go")
+                        })
+                        .unwrap();
+                    assert!(matches!(route, crate::applets::ActionRoute::OwnerWait));
+                    delivered += 1;
+                }
+                wake_owner_waits();
+                break;
+            }
+        }
+        assert_eq!(delivered, 2, "{session} never waited");
+        let output = waiter.await.unwrap().unwrap().output;
+        assert_eq!(
+            output.matches("[applet action] pick go").count(),
+            1,
+            "{output}"
+        );
+        let root_view = crate::applets::snapshot_for_session(root).unwrap();
+        let card = root_view.get(&shown_id).expect("card shown on the root");
+        assert!(
+            card.document.title.starts_with("Worker \""),
+            "{}",
+            card.document.title
+        );
+        assert_eq!(
+            root_view.requesters.get(&shown_id).map(String::as_str),
+            Some(session)
+        );
+        assert!(matches!(
+            &card.placement,
+            Placement::Inline { session_id, anchor: Anchor::End } if session_id == root
+        ));
+        assert!(
+            crate::applets::snapshot_for_session(session)
+                .unwrap()
+                .instances
+                .is_empty()
+        );
+    }
+    let titles: Vec<String> = crate::applets::snapshot_for_session(root)
+        .unwrap()
+        .instances
+        .iter()
+        .map(|i| i.document.title.clone())
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            "Worker \"review lane\": Pick",
+            "Worker \"root > review lane > deep\": Pick"
+        ]
+    );
+
+    // Opening the worker in Desktop must not change where its old card lives.
+    let _worker_desktop = crate::tool::interactive::attach_desktop(worker);
+    AppletTool::new()
+        .execute(
+            json!({"instance":"local","express":"root = Text(\"local\")"}),
+            context(worker, "w-local"),
+        )
+        .await
+        .unwrap();
+    let listed = AppletTool::new()
+        .execute(json!({"action":"list"}), context(worker, "w-list"))
+        .await
+        .unwrap()
+        .output;
+    assert!(listed.contains("`pick` rev 1"), "{listed}");
+    assert!(listed.contains("`local` rev 1"), "{listed}");
+    AppletTool::new()
+        .execute(
+            json!({"action":"update","instance":"pick","express":"root = Text(\"done\")"}),
+            context(worker, "w-call-2"),
+        )
+        .await
+        .unwrap();
+    let shown_id = crate::applets::Home {
+        shown_in: root,
+        requester: worker,
+    }
+    .shown_id("pick");
+    let card = crate::applets::snapshot_for_session(root).unwrap();
+    assert_eq!(card.get(&shown_id).unwrap().document.revision, 2);
+    assert_eq!(card.instances.len(), 2);
+    assert!(
+        AppletTool::new()
+            .execute(
+                json!({"action":"close","instance":shown_id}),
+                context(root, "r-close")
+            )
+            .await
+            .is_err()
+    );
+    let tool = AppletTool::new();
+    tool.execute(
+        json!({"action":"patch","instance":"pick","ops":[]}),
+        context(worker, "w-patch"),
+    )
+    .await
+    .unwrap();
+    tool.execute(
+        json!({"action":"move","instance":"pick","placement":"sidebar"}),
+        context(worker, "w-move"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        crate::applets::snapshot_for_session(root)
+            .unwrap()
+            .get(&shown_id)
+            .unwrap()
+            .placement,
+        Placement::Sidebar
+    );
+    tool.execute(
+        json!({"action":"close","instance":"pick"}),
+        context(worker, "w-close"),
+    )
+    .await
+    .unwrap();
+    assert!(
+        crate::applets::snapshot_for_session(root)
+            .unwrap()
+            .get(&shown_id)
+            .is_none()
+    );
+    assert!(
+        crate::applets::snapshot_for_session(worker)
+            .unwrap()
+            .get("local")
+            .is_some()
+    );
+}
+
 #[tokio::test]
 async fn express_mount_update_and_wait_through_registry() {
     let _guard = crate::storage::lock_test_env();
@@ -182,7 +393,21 @@ async fn express_mount_update_and_wait_through_registry() {
         .into_iter()
         .find(|definition| definition.name == "applet")
         .unwrap();
-    assert!(definition.description.contains("ReviewChange"));
+    assert!(definition.description.contains("action=catalog"));
+    assert!(!definition.description.contains("ReviewChange"));
+    let catalog = registry
+        .execute(
+            "applet",
+            json!({"action":"catalog"}),
+            context("express-session", "catalog"),
+        )
+        .await
+        .unwrap();
+    assert!(
+        catalog
+            .output
+            .contains("ReviewChange(title, body, change_id)")
+    );
     let mount = registry
         .execute(
             "functions.applet",
@@ -221,17 +446,20 @@ async fn express_mount_update_and_wait_through_registry() {
     }
     let waiter_registry = registry.clone();
     let waiter = tokio::spawn(async move {
-        waiter_registry
-            .execute(
-                "functions.applet",
-                json!({
-                    "action":"update", "instance":"express-test", "wait":true,
-                    "express":"root = GreetingButton(\"Go\", \"go\", \"Ada\")"
-                }),
-                context("express-session", "update"),
-            )
-            .await
-            .unwrap()
+        let mut ctx = context("express-session", "update");
+        ctx.execution_mode = crate::tool::ToolExecutionMode::AgentTurn;
+        crate::agent::execute_callback_tool_for_test(
+            waiter_registry.as_ref().clone(),
+            "functions.applet".into(),
+            json!({
+                "action":"update", "instance":"express-test", "wait":true,
+                "express":"root = GreetingButton(\"Go\", \"go\", \"Ada\")"
+            }),
+            ctx,
+            Duration::ZERO,
+        )
+        .await
+        .unwrap()
     });
     let mut delivered = false;
     for _ in 0..100 {
@@ -246,23 +474,25 @@ async fn express_mount_update_and_wait_through_registry() {
             assert_eq!(actions[0].args, json!({"recipient":"Ada"}));
             let action = actions[0].clone();
             let key = doc.view.key.clone();
-            let (_, updated) = crate::applets::set_state(
+            let (_, route) = crate::applets::record_action(
                 "express-session",
                 "express-test",
                 json!({"answer":"changed"}),
+                |updated, _| {
+                    format_action_message(
+                        "express-test",
+                        &updated.document.title,
+                        &action,
+                        &updated.document.state,
+                        key.as_deref(),
+                    )
+                },
             )
             .unwrap();
-            let message = format_action_message(
-                "express-test",
-                &updated.document.title,
-                &action,
-                &updated.document.state,
-                key.as_deref(),
-            );
-            if deliver_to_waiter("express-session", "express-test", message) {
-                delivered = true;
-                break;
-            }
+            assert!(matches!(route, crate::applets::ActionRoute::OwnerWait));
+            wake_owner_waits();
+            delivered = true;
+            break;
         }
     }
     assert!(delivered);
@@ -271,6 +501,14 @@ async fn express_mount_update_and_wait_through_registry() {
         output.contains("revision 2") && output.contains("`go`") && output.contains("changed"),
         "{output}"
     );
+    let input = json!({"action":"update", "wait":true});
+    let (_, route) =
+        crate::applets::record_action("express-session", "express-test", json!({}), |_, _| {
+            "clicked again".into()
+        })
+        .unwrap();
+    assert!(matches!(route, crate::applets::ActionRoute::Notify { .. }));
+    assert!(awaits_owner_input("functions.applet", &input));
 }
 
 #[test]
@@ -295,7 +533,7 @@ fn action_message_is_compact() {
 async fn documented_shapes_validate() {
     let tool = AppletTool::new();
     let _desktop = crate::tool::interactive::attach_desktop("catalog-session");
-    assert!(tool.description().contains("plain text"));
+    assert!(tool.description().contains("action=catalog"));
     assert!(!tool.description().contains("host.send_prompt"));
     let response = tool
         .execute(
@@ -331,6 +569,43 @@ async fn documented_shapes_validate() {
         &Default::default(),
     )
     .expect("documented shapes validate");
+}
+
+#[tokio::test]
+async fn express_and_typed_view_share_placement_and_action_policy() {
+    let _guard = crate::storage::lock_test_env();
+    let _home = temp_home();
+    let _desktop = crate::tool::interactive::attach_desktop("applet-express-policy");
+    let tool = AppletTool::new();
+    let context = || context("applet-express-policy", "call-express");
+    for mut input in [
+        json!({"express":r#"root = Card("Status", [Text("Indexing")])"#}),
+        json!({"view":{"type":"card","title":"Status","children":[{"type":"text","text":"Indexing"}]}}),
+    ] {
+        input["placement"] = json!({"kind":"inline","session_id":"other-session","anchor":{"kind":"after_message","message_id":"foreign"}});
+        let error = tool.execute(input, context()).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("must belong to the current session")
+        );
+    }
+    for input in [
+        json!({"express":r#"root = Button("Read", "host.open_file")"#}),
+        json!({"view":{"type":"button","label":"Read","on_press":{"action":"host.open_file"}}}),
+    ] {
+        let error = tool.execute(input, context()).await.unwrap_err();
+        assert!(
+            error.to_string().contains("MissingCapability(ReadFiles)"),
+            "{error}"
+        );
+    }
+    assert!(
+        crate::applets::snapshot_for_session("applet-express-policy")
+            .unwrap()
+            .instances
+            .is_empty()
+    );
 }
 
 /// A rejected view must say why. Tool errors are rendered with `{}`, so a

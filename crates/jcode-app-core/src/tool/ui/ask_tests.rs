@@ -104,6 +104,27 @@ async fn corrupt_client_reply_is_not_a_user_decline() {
 }
 
 #[tokio::test]
+async fn ask_compact_body_accepts_native_field_values() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let task = tokio::spawn(AskTool.execute(
+        json!({
+            "body":{"express":r#"root = Card("Profile", [Text("Choose a display name"), Input("name", "Name", {"field":{"label":"Name","required":true}})])"#},
+        }),
+        ctx("ask-compact", Some(tx)),
+    ));
+    let request = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    request
+        .response_tx
+        .send(r#"{"fields":{"name":"Ada"}}"#.into())
+        .unwrap();
+    let result = task.await.unwrap().unwrap();
+    assert!(result.output.contains("Ada"), "{}", result.output);
+}
+
+#[tokio::test]
 async fn invalid_questions_are_rejected() {
     let bad = json!({"questions": [{"question": "Which?", "options": [{"label": "A"}]}]});
     assert!(
