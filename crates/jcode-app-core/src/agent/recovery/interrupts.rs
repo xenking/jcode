@@ -46,6 +46,12 @@ fn soft_interrupt_protocol_display_role(source: SoftInterruptSource) -> Option<S
     }
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) enum InputImageOrigin {
+    Attached,
+    Forwarded,
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct InjectedSoftInterrupt {
     pub(super) content: String,
@@ -541,6 +547,11 @@ impl Agent {
             } else {
                 None
             };
+            let image_origin = if forwarded.is_some() {
+                InputImageOrigin::Forwarded
+            } else {
+                InputImageOrigin::Attached
+            };
             let blocks = forwarded.unwrap_or_else(|| {
                 let mut blocks: Vec<ContentBlock> = std::mem::take(images)
                     .into_iter()
@@ -563,8 +574,11 @@ impl Agent {
                     )
                 ));
             }
-            let image_ids_event =
-                agent.user_image_ids_event(agent.session.message_count() - 1, &content);
+            let image_ids_event = agent.user_image_ids_event(
+                agent.session.message_count() - 1,
+                &content,
+                image_origin,
+            );
             injected.push(InjectedSoftInterrupt {
                 content,
                 source,
@@ -645,8 +659,11 @@ impl Agent {
                     );
                 }
                 if let Some(event) = injected.last_mut() {
-                    event.image_ids_event = self
-                        .user_image_ids_event(self.session.message_count() - 1, &display_content);
+                    event.image_ids_event = self.user_image_ids_event(
+                        self.session.message_count() - 1,
+                        &display_content,
+                        InputImageOrigin::Attached,
+                    );
                     event.content = display_content;
                 }
                 continue;
@@ -781,7 +798,12 @@ impl Agent {
 }
 
 impl Agent {
-    pub(super) fn user_image_ids_event(&self, index: usize, original: &str) -> Option<ServerEvent> {
+    pub(super) fn user_image_ids_event(
+        &self,
+        index: usize,
+        original: &str,
+        origin: InputImageOrigin,
+    ) -> Option<ServerEvent> {
         if let Some(message) = self.session.message_at(index) {
             let original = message
                 .attachment_data
@@ -798,8 +820,9 @@ impl Agent {
                     .session_image_references_for_message(&message.id, 0..count)
                     .map(|(id, reference)| (id, reference.map_or(0, |image| image.ordinal)))
                     .unzip();
-                if let Some(content) =
-                    crate::session::image_catalog::reanchor_markers(original, &image_ids)
+                if origin == InputImageOrigin::Forwarded
+                    && let Some(content) =
+                        crate::session::image_catalog::reanchor_markers(original, &image_ids)
                 {
                     return Some(ServerEvent::UserImageIds {
                         original_content: original.to_owned(),

@@ -371,6 +371,41 @@ fn has_image(message: &crate::session::StoredMessage) -> bool {
 }
 
 #[tokio::test]
+async fn pasted_steering_image_preserves_existing_stable_reference() {
+    let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
+    let registry = Registry::new(provider.clone()).await;
+    let _guard = crate::storage::lock_test_env();
+    let home = SharedImageHome::new();
+    let mut agent = Agent::new(provider, registry);
+    let existing = home.image_id.as_str();
+    let original = format!("Compare [#image 1] with [#{existing}]");
+
+    agent.queue_soft_interrupt(
+        original.clone(),
+        vec![("image/png".into(), "bmV3LWltYWdl".into())],
+        false,
+        SoftInterruptSource::User,
+    );
+    let injected = agent.inject_soft_interrupts();
+    let events = Agent::build_soft_interrupt_events(injected, "D", None);
+    let ServerEvent::UserImageIds {
+        original_content,
+        content,
+        image_ids,
+        ..
+    } = &events[1]
+    else {
+        panic!("expected pasted image IDs");
+    };
+    assert_eq!(original_content, &original);
+    let [pasted] = image_ids.as_slice() else {
+        panic!("expected exactly one attached image");
+    };
+    assert_ne!(pasted, existing);
+    assert_eq!(content, &format!("Compare [#{pasted}] with [#{existing}]"));
+}
+
+#[tokio::test]
 async fn user_steering_with_an_image_reference_stays_a_user_prompt() {
     let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
     let registry = Registry::new(provider.clone()).await;
@@ -393,6 +428,17 @@ async fn user_steering_with_an_image_reference_stays_a_user_prompt() {
         matches!(&events[0], ServerEvent::SoftInterruptInjected { content: text, display_role: None, .. } if *text == content),
         "{events:?}"
     );
+    let ServerEvent::UserImageIds {
+        content, image_ids, ..
+    } = &events[1]
+    else {
+        panic!("expected forwarded image IDs");
+    };
+    let [forwarded] = image_ids.as_slice() else {
+        panic!("expected exactly one forwarded image");
+    };
+    assert_ne!(forwarded, &home.image_id);
+    assert_eq!(content, &format!("compare with [#{forwarded}]"));
 }
 
 #[tokio::test]
