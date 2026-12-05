@@ -25,7 +25,12 @@ fn wake_display_message(kinds: jcode_session_types::WakeKinds, content: String) 
     {
         DisplayMessage::background_task(content)
     } else if kinds.iter().all(WakeKind::is_batched) {
-        DisplayMessage::system(content.lines().next().unwrap_or_default().to_owned())
+        DisplayMessage::system(
+            content
+                .lines()
+                .next()
+                .map_or_else(String::new, str::to_owned),
+        )
     } else {
         DisplayMessage::system(format!("{}\n\n{content}", kinds.label()))
     }

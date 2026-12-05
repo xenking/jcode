@@ -90,7 +90,10 @@ impl WakeKinds {
     }
 
     pub fn from_display_role(role: &str) -> Option<Self> {
-        let kinds = Self(role.strip_prefix("wake:")?.parse().ok()?);
+        let Ok(bits) = role.strip_prefix("wake:")?.parse() else {
+            return None;
+        };
+        let kinds = Self(bits);
         kinds.iter().next().map(|_| kinds)
     }
 }

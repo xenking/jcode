@@ -131,7 +131,11 @@ pub fn last_activity_unix_ms(session_id: &str) -> Option<u64> {
     } else {
         wall.checked_sub(anchor.duration_since(activity))?
     };
-    u64::try_from(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis()).ok()
+    let Ok(since_epoch) = at.duration_since(std::time::UNIX_EPOCH) else {
+        return None;
+    };
+    // Unix timestamps are bounded by SystemTime, well below u64 milliseconds.
+    Some(since_epoch.as_millis() as u64)
 }
 
 /// Seconds since the session's last recorded activity.

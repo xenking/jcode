@@ -1,12 +1,13 @@
 use super::{LiveTurnSwarmContext, idle_live_agent, spawn_live_turn, wake_input};
 use crate::server::{ServerHandles, SessionAgents};
+use crate::todo::await_dependency::now_unix_ms as now_ms;
 use anyhow::Result;
 use jcode_session_types::{StoredDisplayRole, WakeKind, WakeKinds};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tokio::sync::Notify;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,13 +149,6 @@ impl Queue {
 
 static LOCK: LazyLock<Mutex<()>> = LazyLock::new(Mutex::default);
 static CHANGED: Notify = Notify::const_new();
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
 
 fn interval_ms() -> Option<u64> {
     let minutes = crate::config::config().server.reminder_interval_minutes;
@@ -304,6 +298,16 @@ fn queues() -> Result<Vec<(String, Queue)>> {
     Ok(queues)
 }
 
+fn scan_queues() -> Vec<(String, Queue)> {
+    match queues() {
+        Ok(queues) => queues,
+        Err(error) => {
+            crate::logging::warn(&format!("Cannot scan deferred reminders: {error:#}"));
+            Vec::new()
+        }
+    }
+}
+
 pub(in crate::server) fn start(
     handles: &ServerHandles,
     shutdown: tokio_util::sync::CancellationToken,
@@ -324,14 +328,13 @@ pub(in crate::server) fn start(
     tokio::spawn(async move {
         // An overdue persisted queue waits a fresh interval on daemon reload.
         let startup = now_ms();
-        let mut startup_deadlines = queues()
-            .unwrap_or_default()
+        let mut startup_deadlines = scan_queues()
             .into_iter()
             .filter_map(|(id, queue)| (queue.deadline_ms <= startup).then_some(id))
             .collect::<std::collections::HashSet<_>>();
         loop {
             let mut delay: Option<u64> = None;
-            for (session, queue) in queues().unwrap_or_default() {
+            for (session, queue) in scan_queues() {
                 let now = now_ms();
                 let deadline = if startup_deadlines.contains(&session) {
                     queue.deadline_ms.max(startup.saturating_add(interval))
@@ -342,8 +345,10 @@ pub(in crate::server) fn start(
                     startup_deadlines.remove(&session);
                     if flush(&session, queue, &sessions, &swarm, now, interval, backstop).await {
                         interval
-                    } else {
+                    } else if crate::turn_cancel_registry::has_active_turn(&session) {
                         1_000
+                    } else {
+                        30_000
                     }
                 } else {
                     deadline - now
