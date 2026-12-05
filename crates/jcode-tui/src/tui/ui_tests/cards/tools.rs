@@ -88,7 +88,8 @@ fn test_patch_headers_preserve_line_counts_and_token_severity() {
                 Some(120),
                 Some(&output),
             );
-            let label = crate::util::format_approx_token_count(tokens);
+            let label =
+                tools_ui::tool_token_pair_label(tools_ui::tool_token_pair(&tool, "").0, tokens);
             for line in [&standalone[0], &batch] {
                 let text = line_plain_text(line);
                 assert!(
@@ -166,7 +167,8 @@ fn test_token_badges_survive_full_terminal_draw() {
                     let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
                     terminal.draw(|frame| draw(frame, &state)).expect("draw");
                     let buffer = terminal.backend().buffer();
-                    let label = crate::util::format_approx_token_count(tokens);
+                    let suffix = tools_ui::tool_token_pair_label(0, tokens);
+                    let label = suffix.split_once('/').expect("token pair").1;
                     let rows: Vec<String> = (0..24)
                         .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
                         .collect();
@@ -176,16 +178,14 @@ fn test_token_badges_survive_full_terminal_draw() {
                         .unwrap_or_else(|| panic!("missing tool row: {rows:#?}"))
                         as u16;
                     let row = &rows[y as usize];
-                    // A standalone patch's summary lives on the inline diff
-                    // header, so only batch subcall rows still carry it.
-                    assert_eq!(row.contains("(6 lines)"), batch, "{row}");
-                    assert!(row.trim_end().ends_with(&label), "{row}");
+                    assert_eq!(row.contains("src/lib.rs"), batch, "{row}");
+                    assert!(row.trim_end().ends_with(label), "{row}");
                     let x = (0..width)
                         .find(|&x| {
                             (x..width)
                                 .map(|x| buffer[(x, y)].symbol())
                                 .collect::<String>()
-                                .starts_with(&label)
+                                .starts_with(label)
                         })
                         .expect("visible token label");
                     for column in x..x + label.len() as u16 {
@@ -380,7 +380,7 @@ fn test_render_tool_message_batch_subcalls_show_individual_token_badges() {
     assert!(
         rendered[1].contains("read src/session.rs:0-1")
             && rendered[1].contains(&format!(
-                "{} tok",
+                "/{} args/result",
                 crate::message::estimate_text(crate::message::TokenFamily::default(), "1234")
             )),
         "rendered={rendered:?}"
@@ -388,7 +388,7 @@ fn test_render_tool_message_batch_subcalls_show_individual_token_badges() {
     assert!(
         rendered[2].contains("grep 'TODO' in src")
             && rendered[2].contains(&format!(
-                "{} tok",
+                "/{} args/result",
                 crate::message::estimate_text(crate::message::TokenFamily::default(), "12345678")
             )),
         "rendered={rendered:?}"
@@ -425,7 +425,7 @@ fn test_render_tool_message_batch_first_subcall_token_badge_with_timing_prefix()
     assert!(
         rendered[1].contains("bash $ echo first")
             && rendered[1].contains(&format!(
-                "{} tok",
+                "/{} args/result",
                 crate::message::estimate_text(crate::message::TokenFamily::default(), "12345678")
             )),
         "first subcall should keep its token badge despite timing prefix: {rendered:?}"
@@ -433,7 +433,7 @@ fn test_render_tool_message_batch_first_subcall_token_badge_with_timing_prefix()
     assert!(
         rendered[2].contains("bash $ echo second")
             && rendered[2].contains(&format!(
-                "{} tok",
+                "/{} args/result",
                 crate::message::estimate_text(crate::message::TokenFamily::default(), "12345678")
             )),
         "rendered={rendered:?}"
@@ -471,13 +471,13 @@ fn test_render_tool_message_batch_last_subcall_keeps_token_badge_without_trailin
     assert!(
         rendered[1].contains("read src/session.rs:0-1")
             && rendered[1].contains(&format!(
-                "{} tok",
+                "/{} args/result",
                 crate::message::estimate_text(crate::message::TokenFamily::default(), "1234")
             )),
         "rendered={rendered:?}"
     );
     assert!(
-        rendered[2].contains("grep 'TODO' in src") && rendered[2].contains("0 tok"),
+        rendered[2].contains("grep 'TODO' in src") && rendered[2].contains("/0 args/result"),
         "rendered={rendered:?}"
     );
 }
@@ -1023,7 +1023,7 @@ fn test_render_batch_subcall_line_shows_first_subcall_token_badge() {
         rendered.contains("agentgrep grep 'pending_soft_interrupt'"),
         "rendered={rendered:?}"
     );
-    assert!(rendered.contains("tok"), "rendered={rendered:?}");
+    assert!(rendered.contains("args/result"), "rendered={rendered:?}");
 }
 
 #[test]
@@ -1320,7 +1320,7 @@ fn test_render_tool_message_batch_rows_do_not_soft_wrap_on_narrow_width() {
         "rendered={rendered:?}"
     );
     assert!(rendered[1].contains('…'), "rendered={rendered:?}");
-    assert!(rendered[1].contains("tok"), "rendered={rendered:?}");
+    assert!(rendered[1].contains("args/result"), "rendered={rendered:?}");
 }
 
 #[test]
@@ -1353,7 +1353,7 @@ fn test_render_tool_message_keeps_token_badge_when_intent_is_truncated() {
     assert!(!rendered.is_empty(), "rendered={rendered:?}");
     assert!(rendered[0].width() <= 47, "rendered={rendered:?}");
     assert!(rendered[0].contains('…'), "rendered={rendered:?}");
-    assert!(rendered[0].contains("tok"), "rendered={rendered:?}");
+    assert!(rendered[0].contains("args/result"), "rendered={rendered:?}");
 }
 
 /// With an intent present, the bash command preview must never spill onto a

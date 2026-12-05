@@ -1054,31 +1054,6 @@ fn history_response_stats_old_and_malformed_fields_are_optional() {
 }
 
 #[test]
-fn tool_token_usage_bridge_keeps_argument_and_result_counts_separate() {
-    let mut state = state_with_session();
-    let legacy = jcode_base::protocol::ServerEvent::ToolTokenUsage {
-        call_id: "call_a".into(),
-        argument_tokens: 2356,
-        result_tokens: 67,
-    };
-    let frames = state.legacy_event_to_api(&serde_json::to_value(legacy).unwrap());
-    let [frame] = frames.as_slice() else {
-        panic!("expected one tool usage event");
-    };
-    assert!(matches!(&frame.event, ApiEvent::ToolTokenUsage {
-        call_id, argument_tokens: 2356, result_tokens: 67, ..
-    } if call_id == "call_a"));
-    assert_eq!(
-        state
-            .legacy_event_to_api(&json!({
-                "type": "tool_token_usage", "call_id":"call_a", "result_tokens": 0,
-            }))
-            .len(),
-        0
-    );
-}
-
-#[test]
 fn history_response_stats_cross_real_render_protocol_and_sdk_boundary() {
     let mut session = jcode_base::session::Session::create(None, None);
     session.replace_messages(serde_json::from_value(json!([

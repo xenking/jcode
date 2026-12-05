@@ -145,11 +145,16 @@ impl Agent {
             crate::compaction::conversation_block_tokens(family, Role::Assistant, call, false);
         let (_, result_tokens) =
             crate::compaction::conversation_block_tokens(family, Role::User, result, false);
-        let _ = events.send(ServerEvent::ToolTokenUsage {
-            call_id: call_id.to_owned(),
-            argument_tokens,
-            result_tokens,
-        });
+        if events
+            .send(ServerEvent::ToolTokenUsage {
+                call_id: call_id.to_owned(),
+                argument_tokens,
+                result_tokens,
+            })
+            .is_err()
+        {
+            crate::logging::info("Tool token usage has no active event receiver");
+        }
     }
 
     pub(crate) fn add_message_ext(
