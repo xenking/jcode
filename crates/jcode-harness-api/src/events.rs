@@ -1228,6 +1228,9 @@ pub struct HistoryMessage {
 pub struct HistoryTool {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
+    /// The stored result was an error, so a reload shows the live failure.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_error: bool,
     pub id: String,
     pub name: String,
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
@@ -1238,10 +1241,6 @@ pub struct HistoryTool {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<Box<jcode_session_types::AskRecord>>,
 }
-
-#[cfg(test)]
-#[path = "events/codemode_tests.rs"]
-mod codemode_tests;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -1278,27 +1277,7 @@ pub struct RenderedImage {
 }
 
 #[cfg(test)]
-mod image_history_tests {
-    use super::*;
-
-    #[test]
-    fn image_history_boundary_is_optional_and_round_trips() {
-        let legacy = serde_json::json!({"media_type": "image/png", "data": "bytes", "label": null,
-            "source": {"kind": "tool_result", "tool_name": "read"}, "anchor": {"kind": "tool_call", "id": "read-1"}});
-        let mut image: RenderedImage = serde_json::from_value(legacy.clone()).unwrap();
-        assert_eq!(image.history_message_index, None);
-        assert_eq!(serde_json::to_value(&image).unwrap(), legacy);
-        for boundary in [0, 3] {
-            image.history_message_index = Some(boundary);
-            let encoded = serde_json::to_value(&image).unwrap();
-            assert_eq!(encoded["history_message_index"], boundary);
-            assert_eq!(
-                serde_json::from_value::<RenderedImage>(encoded).unwrap(),
-                image
-            );
-        }
-    }
-}
+mod image_history_tests;
 
 #[cfg(test)]
 mod response_stats_tests;

@@ -1,4 +1,6 @@
-use super::*;
+//! Wire shape of the tool identity a stored history row carries.
+
+use crate::*;
 
 #[test]
 fn codemode_live_and_history_metadata_round_trip_without_touching_output() {
@@ -35,6 +37,7 @@ fn codemode_live_and_history_metadata_round_trip_without_touching_output() {
         name: "codemode".into(),
         input: serde_json::Value::Null,
         duration_ms: None,
+        is_error: false,
         codemode: Some(codemode),
         ask: None,
     };
@@ -53,5 +56,24 @@ fn codemode_live_and_history_metadata_round_trip_without_touching_output() {
     assert_eq!(
         serde_json::from_value::<HistoryTool>(history).unwrap(),
         history_tool
+    );
+}
+
+#[test]
+fn a_failed_history_tool_says_so_and_older_rows_read_as_succeeded() {
+    let failed: HistoryTool = serde_json::from_value(serde_json::json!({
+        "id": "call", "name": "memory", "is_error": true
+    }))
+    .unwrap();
+    assert!(failed.is_error);
+    assert_eq!(serde_json::to_value(&failed).unwrap()["is_error"], true);
+    let older: HistoryTool =
+        serde_json::from_value(serde_json::json!({"id": "call", "name": "memory"})).unwrap();
+    assert!(!older.is_error);
+    assert!(
+        serde_json::to_value(&older)
+            .unwrap()
+            .get("is_error")
+            .is_none()
     );
 }

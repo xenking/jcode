@@ -75,6 +75,8 @@ pub(super) fn records(session: &crate::session::Session) -> Result<Vec<String>, 
             name: String,
             input: serde_json::Value,
             duration_ms: Option<u64>,
+            #[serde(skip_serializing_if = "std::ops::Not::not")]
+            is_error: bool,
             #[serde(flatten, skip_serializing_if = "Option::is_none")]
             codemode: Option<Box<jcode_session_types::CodemodeSummary>>,
             #[serde(skip_serializing_if = "Option::is_none")]
@@ -96,6 +98,7 @@ pub(super) fn records(session: &crate::session::Session) -> Result<Vec<String>, 
                 name: tool.name,
                 input: tool.input,
                 duration_ms: message.tool_duration_ms,
+                is_error: message.is_error,
                 codemode: message.codemode,
                 ask: tool_ask,
             });
