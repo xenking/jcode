@@ -4,6 +4,11 @@
 //! ordinal counts only image blocks, making identities independent of text
 //! inserted alongside them. A session namespace prevents cross-session aliases.
 use super::{ContentBlock, Session};
+
+#[path = "image_blobs.rs"]
+pub(super) mod image_blobs;
+#[path = "image_catalog.rs"]
+pub mod image_catalog;
 use chrono::{DateTime, Utc};
 use jcode_session_types::SessionImageRef;
 use serde::{Deserialize, Serialize};
@@ -107,17 +112,22 @@ fn archive_path(id: &str) -> anyhow::Result<std::path::PathBuf> {
 pub(super) fn write_archived_image(id: &str, data: &str) -> anyhow::Result<()> {
     let path = archive_path(id)?;
     match std::fs::read_to_string(&path) {
-        Ok(existing) if existing == data => return Ok(()),
+        Ok(existing) if image_blobs::resolve(&existing).is_ok_and(|value| value == data) => {
+            return Ok(());
+        }
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
-    crate::storage::write_text_secret(&path, data)?;
+    let reference = image_blobs::store(data)?;
+    crate::storage::write_text_secret(&path, reference.as_deref().unwrap_or(data))?;
     Ok(())
 }
 
 fn read_archived_image(id: &str) -> Option<String> {
-    let result = archive_path(id).and_then(|path| Ok(std::fs::read_to_string(path)?));
+    let result = archive_path(id)
+        .and_then(|path| Ok(std::fs::read_to_string(path)?))
+        .and_then(|data| image_blobs::resolve(&data));
     match result {
         Ok(data) => Some(data),
         Err(error) => {
@@ -307,16 +317,16 @@ pub(super) fn provider_message(session_id: &str, stored: &super::StoredMessage) 
     message.to_message()
 }
 
-struct IndexedImage {
-    info: SessionImageInfo,
-    block_index: usize,
+pub(super) struct IndexedImage {
+    pub(super) info: SessionImageInfo,
+    pub(super) block_index: usize,
 }
 
 /// Derived from the durable transcript, never from a provider projection or UI page.
 /// Aliases preserve lookups for IDs recorded before re-reads shared an identity.
 #[derive(Default)]
 pub(super) struct SessionImageIndex {
-    entries: Vec<IndexedImage>,
+    pub(super) entries: Vec<IndexedImage>,
     by_id: HashMap<String, usize>,
 }
 
@@ -448,15 +458,25 @@ impl Session {
             .get(entry.info.message_index)?
             .content
             .get(entry.block_index)?;
-        let data = match block {
-            ContentBlock::Image { data, .. } => data.clone(),
-            ContentBlock::Text { .. } => read_archived_image(&entry.info.image_id)?,
-            _ => return None,
-        };
+        let data = read_image_block(&entry.info.image_id, block)?;
         Some(SessionImage {
             info: entry.info.clone(),
             data,
         })
+    }
+}
+
+pub(super) fn read_image_block(id: &str, block: &ContentBlock) -> Option<String> {
+    match block {
+        ContentBlock::Image { data, .. } => image_blobs::resolve(data).map_or_else(
+            |error| {
+                crate::logging::debug(&format!("Cannot read session image {id}: {error:#}"));
+                None
+            },
+            Some,
+        ),
+        ContentBlock::Text { .. } => read_archived_image(id),
+        _ => None,
     }
 }
 

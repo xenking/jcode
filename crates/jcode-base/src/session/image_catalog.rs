@@ -1,0 +1,413 @@
+//! Owner-scoped image occurrences, separate from the content-addressed bytes.
+use super::{SessionImage, SessionImageInfo, image_blobs};
+use crate::session::{
+    ContentBlock, Role, Session, session_journal_path_from_snapshot, session_path,
+};
+use crate::storage;
+use anyhow::{Context, Result};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::io::Cursor;
+use std::path::Path;
+use std::time::SystemTime;
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ImageOrigin {
+    OwnerPaste,
+    ToolResult,
+    Forwarded {
+        image_id: String,
+        session_id: Option<String>,
+    },
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ImageOccurrence {
+    #[serde(flatten)]
+    pub info: SessionImageInfo,
+    pub session_id: String,
+    pub role: Role,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub bytes: usize,
+    pub origin: ImageOrigin,
+    pub snippet: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Entry {
+    occurrence: ImageOccurrence,
+    blob: Option<String>,
+}
+
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+struct FileStamp {
+    modified: SystemTime,
+    bytes: u64,
+}
+
+impl FileStamp {
+    fn read(path: &Path) -> std::io::Result<Option<Self>> {
+        match path.metadata() {
+            Ok(meta) => Ok(Some(Self {
+                modified: meta.modified()?,
+                bytes: meta.len(),
+            })),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+struct Stamp {
+    snapshot: FileStamp,
+    journal: Option<FileStamp>,
+}
+
+impl Stamp {
+    fn read(path: &Path) -> std::io::Result<Option<Self>> {
+        let Some(snapshot) = FileStamp::read(path)? else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            snapshot,
+            journal: FileStamp::read(&session_journal_path_from_snapshot(path))?,
+        }))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Shard {
+    stamp: Stamp,
+    entries: Vec<Entry>,
+}
+
+fn shard(session_id: &str) -> Result<Vec<Entry>> {
+    let snapshot = session_path(session_id)?;
+    let Some(stamp) = Stamp::read(&snapshot)? else {
+        return Ok(Vec::new());
+    };
+    let cache = snapshot.with_extension("image-index-v1");
+    if let Ok(cached) = storage::read_json::<Shard>(&cache)
+        && cached.stamp == stamp
+    {
+        return Ok(cached.entries);
+    }
+    let session = Session::load_for_image_catalog(session_id)?;
+    if session.is_ephemeral() || session.id() != session_id {
+        return Ok(Vec::new());
+    }
+    let entries = session
+        .image_index()
+        .entries
+        .into_iter()
+        .filter_map(|index| {
+            let message = session.messages.get(index.info.message_index)?;
+            let block = message.content.get(index.block_index)?;
+            let payload = super::read_image_block(&index.info.image_id, block)?;
+            let bytes = match STANDARD.decode(&payload) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    crate::logging::debug(&format!(
+                        "Invalid base64 for session image {}: {error}",
+                        index.info.image_id
+                    ));
+                    return None;
+                }
+            };
+            let dimensions = image::ImageReader::new(Cursor::new(&bytes))
+                .with_guessed_format()
+                .map_err(image::ImageError::IoError)
+                .and_then(image::ImageReader::into_dimensions)
+                .map_or_else(
+                    |error| {
+                        crate::logging::debug(&format!(
+                            "Unknown dimensions for session image {}: {error}",
+                            index.info.image_id
+                        ));
+                        None
+                    },
+                    Some,
+                );
+            let blob = match block {
+                ContentBlock::Image { data, .. } if image_blobs::is_reference(data) => {
+                    Some(data.clone())
+                }
+                _ => None,
+            };
+            let source = index.block_index.checked_sub(1).and_then(|previous| {
+                let ContentBlock::Text { text, .. } = message.content.get(previous)? else {
+                    return None;
+                };
+                trailing_marker(text)
+                    .filter(|id| *id != index.info.image_id)
+                    .map(str::to_owned)
+            });
+            let tool_result = message
+                .content
+                .iter()
+                .any(|block| matches!(block, ContentBlock::ToolResult { .. }));
+            let origin = match source {
+                Some(image_id) if !tool_result => ImageOrigin::Forwarded {
+                    image_id,
+                    session_id: None,
+                },
+                _ if tool_result || message.role != Role::User => ImageOrigin::ToolResult,
+                _ => ImageOrigin::OwnerPaste,
+            };
+            let snippet = message
+                .content
+                .iter()
+                .filter_map(|block| match block {
+                    ContentBlock::Text { text, .. }
+                        if !super::is_image_annotation(text) && !super::is_archive_marker(text) =>
+                    {
+                        Some(text.as_str())
+                    }
+                    ContentBlock::ToolResult { content, .. } => Some(content.as_str()),
+                    _ => None,
+                })
+                .flat_map(str::chars)
+                .take(512)
+                .collect();
+            Some(Entry {
+                occurrence: ImageOccurrence {
+                    info: index.info,
+                    session_id: session_id.to_owned(),
+                    role: message.role.clone(),
+                    width: dimensions.map(|d| d.0),
+                    height: dimensions.map(|d| d.1),
+                    bytes: bytes.len(),
+                    origin,
+                    snippet,
+                },
+                blob,
+            })
+        })
+        .collect();
+    // A concurrent append invalidates the snapshot we just scanned. Never
+    // publish the old rows with the new stamp.
+    if Stamp::read(&snapshot)?.as_ref() == Some(&stamp) {
+        let cached = Shard { stamp, entries };
+        if let Err(error) = storage::write_json_secret_cache(&cache, &cached) {
+            crate::logging::debug(&format!(
+                "Could not cache image catalog for {session_id}: {error:#}"
+            ));
+        }
+        return Ok(cached.entries);
+    }
+    Ok(entries)
+}
+
+fn all_entries() -> Result<Vec<Entry>> {
+    let directory = storage::jcode_dir()?.join("sessions");
+    let files = match std::fs::read_dir(directory) {
+        Ok(files) => files,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut entries = Vec::new();
+    for file in files.flatten() {
+        let path = file.path();
+        if path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let Some(session_id) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        match shard(session_id) {
+            Ok(rows) => entries.extend(rows),
+            Err(error) => crate::logging::debug(&format!(
+                "Could not list images for {session_id}: {error:#}"
+            )),
+        }
+    }
+    Ok(entries)
+}
+
+pub fn search(
+    session_id: Option<&str>,
+    query: Option<&str>,
+    after: Option<DateTime<Utc>>,
+    before: Option<DateTime<Utc>>,
+    limit: usize,
+) -> Result<Vec<ImageOccurrence>> {
+    let entries = all_entries()?;
+    let sessions: HashMap<_, _> = entries
+        .iter()
+        .map(|entry| {
+            (
+                entry.occurrence.info.image_id.clone(),
+                entry.occurrence.session_id.clone(),
+            )
+        })
+        .collect();
+    let query = query.map(str::to_lowercase);
+    let mut matches = Vec::new();
+    for entry in entries {
+        let mut row = entry.occurrence;
+        if session_id.is_some_and(|id| row.session_id != id)
+            || after.is_some_and(|after| row.info.timestamp.is_none_or(|time| time < after))
+            || before.is_some_and(|before| row.info.timestamp.is_none_or(|time| time > before))
+            || query
+                .as_ref()
+                .is_some_and(|query| !row.snippet.to_lowercase().contains(query))
+        {
+            continue;
+        }
+        if let ImageOrigin::Forwarded {
+            image_id,
+            session_id,
+        } = &mut row.origin
+        {
+            *session_id = sessions.get(image_id).cloned();
+        }
+        matches.push(row);
+    }
+    matches.sort_by(|left, right| {
+        right
+            .info
+            .timestamp
+            .cmp(&left.info.timestamp)
+            .then_with(|| left.info.image_id.cmp(&right.info.image_id))
+    });
+    matches.truncate(limit);
+    Ok(matches)
+}
+
+fn load_entry(entry: &Entry) -> Result<SessionImage> {
+    let row = &entry.occurrence;
+    if let Some(blob) = &entry.blob {
+        return Ok(SessionImage {
+            info: row.info.clone(),
+            data: image_blobs::resolve(blob)?,
+        });
+    }
+    let session = Session::load_for_image_catalog(&row.session_id)?;
+    session
+        .session_image(&row.info.image_id)
+        .context("session image has no accessible bytes")
+}
+
+pub fn read_local(session_id: &str, selector: &str) -> Result<Option<SessionImage>> {
+    Ok(Session::load_for_image_catalog(session_id)?.session_image(selector))
+}
+
+pub fn read(id: &str) -> Result<SessionImage> {
+    anyhow::ensure!(is_image_id(id), "Invalid session image ID: {id}");
+    let entry = all_entries()?
+        .into_iter()
+        .find(|entry| entry.occurrence.info.image_id == id)
+        .with_context(|| format!("Unknown or inaccessible session image {id}"))?;
+    load_entry(&entry).with_context(|| format!("Session image {id} is inaccessible"))
+}
+
+pub fn is_image_id(id: &str) -> bool {
+    id.strip_prefix("img_")
+        .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+struct Marker<'a> {
+    start: usize,
+    end: usize,
+    id: &'a str,
+}
+
+fn markers(text: &str) -> impl Iterator<Item = Marker<'_>> {
+    text.match_indices("[#img_").filter_map(|(start, _)| {
+        let end = start + text[start..].find(']')? + 1;
+        let id = &text[start + 2..end - 1];
+        is_image_id(id).then_some(Marker { start, end, id })
+    })
+}
+
+/// Rewrite source markers to this transcript's stable occurrence IDs without
+/// changing their order or touching lookalike prose.
+pub fn reanchor_markers(text: &str, ids: &[String]) -> Option<String> {
+    if ids.is_empty() || markers(text).count() != ids.len() {
+        return None;
+    }
+    let mut anchored = String::with_capacity(text.len());
+    let mut previous = 0;
+    for (marker, id) in markers(text).zip(ids) {
+        anchored.push_str(&text[previous..marker.start]);
+        anchored.push_str(&format!("[#{id}]"));
+        previous = marker.end;
+    }
+    anchored.push_str(&text[previous..]);
+    Some(anchored)
+}
+
+pub(in crate::session) fn trailing_marker(text: &str) -> Option<&str> {
+    markers(text)
+        .last()
+        .filter(|marker| marker.end == text.len())
+        .map(|marker| marker.id)
+}
+
+pub fn contains_markers(text: &str) -> bool {
+    markers(text).next().is_some()
+}
+
+/// Keep the reference name when a generated summary repeats an already attached image.
+pub fn describe_markers(text: &str) -> String {
+    let mut description = String::new();
+    let mut previous = 0;
+    for marker in markers(text) {
+        description.push_str(&text[previous..marker.start]);
+        description.push_str(marker.id);
+        previous = marker.end;
+    }
+    description.push_str(&text[previous..]);
+    description
+}
+
+/// Resolve explicit markers before acknowledging a send. The queued body itself
+/// stays small and keeps the same durable text protocol.
+pub async fn validate_forwarding(text: &str) -> Result<()> {
+    if !contains_markers(text) {
+        return Ok(());
+    }
+    let text = text.to_owned();
+    tokio::task::spawn_blocking(move || compose(&text).map(|_| ())).await?
+}
+
+/// Return real model blocks at each explicit marker. The marker stays in the
+/// text for the model, and preserves the source occurrence on disk.
+pub fn compose(text: &str) -> Result<Option<Vec<ContentBlock>>> {
+    let mut markers = markers(text).peekable();
+    if markers.peek().is_none() {
+        return Ok(None);
+    }
+    let entries = all_entries()?;
+    let mut blocks = Vec::new();
+    let mut previous = 0;
+    for marker in markers {
+        let entry = entries
+            .iter()
+            .find(|entry| entry.occurrence.info.image_id == marker.id)
+            .with_context(|| format!("Unknown or inaccessible session image {}", marker.id))?;
+        let image = load_entry(entry)
+            .with_context(|| format!("Session image {} is inaccessible", marker.id))?;
+        blocks.push(ContentBlock::Text {
+            text: text[previous..marker.end].to_owned(),
+            cache_control: None,
+        });
+        blocks.push(ContentBlock::Image {
+            media_type: image.info.media_type,
+            data: image.data,
+        });
+        previous = marker.end;
+    }
+    if previous < text.len() {
+        blocks.push(ContentBlock::Text {
+            text: text[previous..].to_owned(),
+            cache_control: None,
+        });
+    }
+    Ok(Some(blocks))
+}
