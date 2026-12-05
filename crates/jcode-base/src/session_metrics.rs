@@ -119,8 +119,26 @@ pub fn record_activity(session_id: &str) {
     });
 }
 
-/// Seconds since the session's last recorded activity, or `None` if the
-/// session has never recorded any activity.
+/// Stable wall-clock revision of the last recorded activity.
+pub fn last_activity_unix_ms(session_id: &str) -> Option<u64> {
+    static EPOCH: std::sync::LazyLock<(Instant, std::time::SystemTime)> =
+        std::sync::LazyLock::new(|| (Instant::now(), std::time::SystemTime::now()));
+    let (anchor, wall) = *EPOCH;
+    let activity =
+        with_registry(|map| map.get(session_id).and_then(|entry| entry.last_activity)).flatten()?;
+    let at = if activity >= anchor {
+        wall.checked_add(activity.duration_since(anchor))?
+    } else {
+        wall.checked_sub(anchor.duration_since(activity))?
+    };
+    let Ok(since_epoch) = at.duration_since(std::time::UNIX_EPOCH) else {
+        return None;
+    };
+    // Unix timestamps are bounded by SystemTime, well below u64 milliseconds.
+    Some(since_epoch.as_millis() as u64)
+}
+
+/// Seconds since the session's last recorded activity.
 pub fn last_activity_age_secs(session_id: &str) -> Option<u64> {
     with_registry(|map| {
         map.get(session_id)

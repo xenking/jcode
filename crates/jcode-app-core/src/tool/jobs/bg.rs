@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 #[path = "bg_dependency_wait.rs"]
 mod dependency_wait;
+use dependency_wait::AwaitWaitState;
 use dependency_wait::wait_on_await_dependency;
 
 fn default_watch_notify() -> bool {
@@ -541,61 +542,6 @@ fn task_wait_reason(task: &background::TaskStatusFile) -> String {
 
 const USER_MESSAGE_NOTE: &str = "A user message arrived while waiting, so the wait ended early. The user's message is delivered right after this result: handle it first. The task keeps running; resume the wait later if still needed.";
 
-/// State of one durable `await-*` dependency inside a multi-target wait.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AwaitWaitStatus {
-    Running,
-    Resolved,
-    Expired,
-}
-
-impl AwaitWaitStatus {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Running => "running",
-            Self::Resolved => "completed",
-            Self::Expired => "expired",
-        }
-    }
-
-    fn is_terminal(self) -> bool {
-        !matches!(self, Self::Running)
-    }
-
-    /// An expired wait will never resolve, so `first_failure` stops on it.
-    fn is_failure(self) -> bool {
-        matches!(self, Self::Expired)
-    }
-}
-
-/// One durable dependency observed during a multi-target wait.
-#[derive(Clone, Debug)]
-struct AwaitWaitState {
-    id: String,
-    status: AwaitWaitStatus,
-    summary: Option<String>,
-}
-
-impl AwaitWaitState {
-    /// Read the durable state without requiring a live process. A record that
-    /// is gone (expired, superseded, or never written) is unknown, not finished.
-    fn observe(id: &str) -> Option<Self> {
-        let dependency = crate::todo::await_dependency::load(&crate::storage::runtime_dir(), id)?;
-        let summary = dependency.outcome_summary();
-        let status = match (summary.is_some(), dependency.is_running()) {
-            (true, _) => AwaitWaitStatus::Resolved,
-            (false, true) => AwaitWaitStatus::Running,
-            (false, false) => AwaitWaitStatus::Expired,
-        };
-        Some(Self {
-            id: id.to_string(),
-            status,
-            summary,
-        })
-    }
-}
-
-/// Result of a wait over more than one target, process-backed or durable.
 #[derive(Debug)]
 struct WaitManyOutcome {
     reason: String,
@@ -726,7 +672,11 @@ async fn wait_many(
                         .join(", ")
                 ),
             };
-            crate::wait_registry::register(session_id, &reason)
+            crate::wait_registry::register_background(
+                session_id,
+                &reason,
+                running.iter().map(|task| task.task_id.clone()).collect(),
+            )
         });
         // External writers and detached process exits cannot signal our watches.
         let reconcile_external = !unknown.is_empty()
@@ -1149,8 +1099,13 @@ impl Tool for BgTool {
                     .as_ref()
                     .map(task_wait_reason)
                     .unwrap_or_else(|| "Waiting for background task".to_string());
-                let wait_guard =
-                    blocking.then(|| crate::wait_registry::register(&ctx.session_id, &wait_reason));
+                let wait_guard = blocking.then(|| {
+                    crate::wait_registry::register_background(
+                        &ctx.session_id,
+                        &wait_reason,
+                        vec![task_id.clone()],
+                    )
+                });
                 let incoming = crate::incoming_message::watch(&ctx.session_id);
                 let wait_result = if blocking {
                     tokio::select! {

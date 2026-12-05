@@ -1758,9 +1758,7 @@ impl BridgeState {
             | "queued_prompt_removed"
             | "queued_prompt_edited" => self.translate_prompt_queue_event(kind, event, session),
             "soft_interrupt_injected" => {
-                // Daemon-originated injections (background task results,
-                // system notes) are also turn boundaries an embedder may care
-                // about, so forward every injection, not only id-bearing ones.
+                // Injections without client IDs also mark a response boundary.
                 let client_ids = event["client_ids"]
                     .as_array()
                     .map(|ids| {
@@ -1777,6 +1775,7 @@ impl BridgeState {
                 frames.push(ServerFrame::event(ApiEvent::SoftInterruptInjected {
                     session_id: session(self),
                     content: event["content"].as_str().map(str::to_string),
+                    timestamp_ms: event["timestamp_ms"].as_i64(),
                     client_ids,
                     point: event["point"].as_str().unwrap_or("").to_string(),
                     tools_skipped: event["tools_skipped"].as_u64().map(|n| n as u32),

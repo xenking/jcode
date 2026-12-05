@@ -1072,6 +1072,8 @@ export type ApiEvent =
       ev: "soft_interrupt_injected";
       session_id: string;
       content?: string;
+      /** UTC Unix milliseconds of the stored message. Older daemons omit it. */
+      timestamp_ms?: number;
       client_ids: string[];
       point: string;
       tools_skipped?: number;

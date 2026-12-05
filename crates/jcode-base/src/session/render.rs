@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod client_ask_tests;
+mod context_messages;
 #[cfg(test)]
 mod image_context_tests;
 #[cfg(test)]
@@ -11,6 +12,9 @@ mod todo_receipt;
 
 use super::{Session, StoredDisplayRole, StoredMemoryInjection};
 use crate::message::{ContentBlock, Role, ToolCall};
+use context_messages::{
+    auto_poke_user_message_display_summary, is_auto_poke_user_message, is_internal_system_reminder,
+};
 use jcode_config_types::ReasoningDisplayMode;
 pub use jcode_session_types::{
     RenderedCompactedHistoryInfo, RenderedImage, RenderedImageAnchor, RenderedImageSource,
@@ -130,51 +134,6 @@ fn format_reasoning_markup(text: &str) -> String {
     ));
     out.push('\n');
     out
-}
-
-fn is_internal_system_reminder(msg: &super::StoredMessage) -> bool {
-    msg.content
-        .iter()
-        .find_map(|block| match block {
-            ContentBlock::Text { text, .. } => Some(text.trim_start()),
-            _ => None,
-        })
-        .is_some_and(|text| text.starts_with("<system-reminder>"))
-}
-
-/// True when a stored user message is a synthetic auto-poke continuation
-/// (incomplete-todos poke or todo confidence summary). These are persisted as
-/// `Role::User` so the model treats them as a normal continuation turn, but
-/// the live UI never shows them as user prompts (it shows an "Auto-poking..."
-/// notice instead). Re-rendered history must not resurrect them as the user's
-/// "last prompt" after a reload/resume/remote attach, so they render with the
-/// system role.
-fn is_auto_poke_user_message(msg: &super::StoredMessage) -> bool {
-    matches!(msg.role, Role::User)
-        && msg.display_role.is_none()
-        && msg
-            .content
-            .iter()
-            .find_map(|block| match block {
-                ContentBlock::Text { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .is_some_and(jcode_todo_policy::is_auto_poke_message)
-}
-
-/// Short user-facing stand-in for a synthetic gate continuation, when one
-/// exists. `None` means render the stored text as-is.
-fn auto_poke_user_message_display_summary(msg: &super::StoredMessage) -> Option<&'static str> {
-    if !is_auto_poke_user_message(msg) {
-        return None;
-    }
-    msg.content
-        .iter()
-        .find_map(|block| match block {
-            ContentBlock::Text { text, .. } => Some(text.as_str()),
-            _ => None,
-        })
-        .and_then(jcode_todo_policy::auto_poke_display_summary)
 }
 
 fn stored_message_renders_visible_message(msg: &super::StoredMessage) -> bool {
@@ -650,7 +609,12 @@ fn render_messages_and_images_internal(
         }
         let msg_timestamp_ms = msg.timestamp.map(|at| at.timestamp_millis());
 
+        let wake_role;
         let role = match msg.display_role {
+            Some(StoredDisplayRole::AutomaticWake(kinds)) => {
+                wake_role = kinds.display_role();
+                &wake_role
+            }
             Some(StoredDisplayRole::JarvisUser) => "jarvis_user",
             Some(StoredDisplayRole::System) => "system",
             Some(StoredDisplayRole::BackgroundTask) => "background_task",

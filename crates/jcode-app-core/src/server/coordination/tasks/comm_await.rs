@@ -6,6 +6,7 @@ use super::{AwaitMembersRuntime, SwarmEvent, SwarmMember};
 use crate::bus::{Bus, BusEvent, SwarmAwaitCompleted, UiActivity};
 use crate::comm_format::format_comm_awaited_members_with_reports;
 use crate::protocol::{AwaitedMemberStatus, ServerEvent};
+use crate::wake_store::reminders::{self, AwaitMember, Snapshot};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -267,51 +268,6 @@ fn background_completion_notification(
     format!("🐝 **Swarm await finished**\n\n{}", body)
 }
 
-/// Interval between progress check-ins for a pending background await, or
-/// `None` when disabled (`server.await_checkin_minutes = 0`).
-fn checkin_interval() -> Option<tokio::time::Interval> {
-    let minutes = crate::config::config().server.await_checkin_minutes;
-    if minutes == 0 {
-        return None;
-    }
-    let period = Duration::from_secs(minutes.saturating_mul(60));
-    let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    Some(interval)
-}
-
-async fn next_checkin(interval: &mut Option<tokio::time::Interval>) {
-    match interval {
-        Some(interval) => {
-            interval.tick().await;
-        }
-        None => std::future::pending().await,
-    }
-}
-
-fn checkin_event(
-    state: &PersistedAwaitMembersState,
-    members: &[AwaitedMemberStatus],
-) -> SwarmAwaitCompleted {
-    let done = members.iter().filter(|member| member.done).count();
-    let waited_minutes =
-        super::durable_state::now_unix_ms().saturating_sub(state.created_at_unix_ms) / 60_000;
-    let summary = format!(
-        "Still waiting after {waited_minutes} min: {done} of {} member(s) finished. The await keeps running.",
-        members.len()
-    );
-    let body = format_comm_awaited_members_with_reports(false, &summary, members, &HashMap::new());
-    SwarmAwaitCompleted {
-        session_id: state.session_id.clone(),
-        completed: false,
-        summary,
-        notification: format!("🐝 **Swarm await still pending**\n\n{body}"),
-        notify: state.notify,
-        wake: state.wake,
-        checkin: true,
-    }
-}
-
 /// Reload the latest persisted pending state for `state.key`, if any. Delivery
 /// prefs (background/notify/wake) can be updated by duplicate requests after a
 /// watcher captured its own copy at spawn, so re-reading before exit/finalize
@@ -356,6 +312,7 @@ pub(super) async fn finish_await(
     let (state, newly_finalized) =
         persist_final_response(&state, completed, members.clone(), summary.clone());
 
+    reminders::remove_subject(&state.session_id, &state.dependency_id());
     let event = if newly_finalized
         && state.background
         && (state.notify || state.wake)
@@ -439,7 +396,7 @@ pub(super) async fn spawn_or_resume_await_members(
         recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         recheck.tick().await;
         let mut cache_wait = None;
-        let mut checkin = checkin_interval();
+        let mut last_reminder = None;
 
         loop {
             let mut snapshot = awaited_member_snapshot(
@@ -452,6 +409,7 @@ pub(super) async fn spawn_or_resume_await_members(
             )
             .await;
             let Some(latest) = refresh_pending_state(&state) else {
+                reminders::remove_subject(&req_session_id, &key);
                 return;
             };
             include_stopped_swarm_members(&mut snapshot, &latest);
@@ -481,6 +439,35 @@ pub(super) async fn spawn_or_resume_await_members(
             if !latest.background && await_members_runtime.retain_open_waiters(&key).await == 0 {
                 await_members_runtime.clear_active(&key).await;
                 return;
+            }
+
+            if latest.background && latest.wake && !member_statuses.is_empty() {
+                let members = member_statuses
+                    .iter()
+                    .filter(|member| !member.done)
+                    .map(|member| AwaitMember {
+                        id: member.session_id.clone(),
+                        name: short_member_name(member),
+                        status: member.status.clone(),
+                        activity_ms: crate::session_metrics::last_activity_unix_ms(
+                            &member.session_id,
+                        ),
+                        stalled: crate::server::swarm_watchdog::stalled_for_secs(
+                            &member.session_id,
+                        )
+                        .is_some(),
+                    })
+                    .collect::<Vec<_>>();
+                if last_reminder.as_ref() != Some(&members) {
+                    reminders::register(
+                        &req_session_id,
+                        key.clone(),
+                        Snapshot::Await(members.clone()),
+                    );
+                    last_reminder = Some(members);
+                }
+            } else if last_reminder.take().is_some() {
+                reminders::remove_subject(&req_session_id, &key);
             }
 
             // Both forms of waiting on one's own workers keep the cache warm.
@@ -513,18 +500,7 @@ pub(super) async fn spawn_or_resume_await_members(
                 // Re-resolve even without an event: a restored member can appear
                 // without broadcasting a change, or belong to another swarm.
                 _ = recheck.tick() => {}
-                // A long wait must not silence its coordinator: wake it with
-                // progress while the await keeps running.
-                _ = next_checkin(&mut checkin) => {
-                    if latest.background
-                        && (latest.notify || latest.wake)
-                        && !crate::turn_activity::session_is_stopped(&latest.session_id)
-                    {
-                        Bus::global().publish(BusEvent::SwarmAwaitCompleted(
-                            checkin_event(&latest, &member_statuses),
-                        ));
-                    }
-                }
+
                 event = event_rx.recv() => {
                     match event {
                         Ok(event) => {

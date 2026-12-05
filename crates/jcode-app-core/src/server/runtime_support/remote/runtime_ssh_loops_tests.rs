@@ -314,8 +314,10 @@ async fn delivered_reload_turn_does_not_launch_followup() {
     .await
     .unwrap();
     assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(crate::server::reminders::deadline(&id), None);
     run_followups(&mut agent, tx).await.unwrap();
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    assert!(crate::server::reminders::deadline(&id).is_some());
 }
 
 #[test]
@@ -353,7 +355,7 @@ fn headless_startup_does_not_resume_a_lane_waiting_on_a_pending_await() {
 }
 
 #[tokio::test]
-async fn productive_remote_campaign_exceeds_old_turn_cap_then_stops_on_no_progress() {
+async fn productive_remote_campaign_updates_one_pending_reminder() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
     let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
@@ -361,8 +363,6 @@ async fn productive_remote_campaign_exceeds_old_turn_cap_then_stops_on_no_progre
     crate::config::Config::invalidate_cache();
     let calls = Arc::new(AtomicUsize::new(0));
     let progress_session = Arc::new(std::sync::Mutex::new(None));
-    // Allocate a session first so the provider can publish durable progress
-    // exactly as a model's todo tool would during each real continuation.
     let mut agent = Agent::new_with_initial_working_dir(
         Arc::new(RecordingProvider {
             calls: Arc::clone(&calls),
@@ -379,18 +379,18 @@ async fn productive_remote_campaign_exceeds_old_turn_cap_then_stops_on_no_progre
     let (tx, rx) = mpsc::unbounded_channel();
     drop(rx);
     run_followups(&mut agent, tx.clone()).await.unwrap();
-    // 40 productive pokes, then one tool-less reply ends the cycle at once.
-    assert_eq!(calls.load(Ordering::SeqCst), 41);
-    let state = read_state(&state_path(&session_id).unwrap()).unwrap();
-    assert!(state.poke_enabled, "productive work must not disable poke");
-    assert_eq!(state.turns, 41);
-    initialize_remote_session(&session_id, true).unwrap();
-    run_followups(&mut agent, tx).await.unwrap();
-    assert_eq!(
-        calls.load(Ordering::SeqCst),
-        41,
-        "no-progress budget survives reattach"
-    );
+    let deadline = crate::server::reminders::deadline(&session_id).expect("initial reminder");
+    for i in 0..40 {
+        let mut snapshot = open_snapshot();
+        snapshot.todos[0].content.push_str(&format!(" step {i}"));
+        todo::save_todos(&session_id, &snapshot.todos).unwrap();
+        run_followups(&mut agent, tx.clone()).await.unwrap();
+        assert_eq!(
+            crate::server::reminders::deadline(&session_id),
+            Some(deadline)
+        );
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -418,14 +418,114 @@ async fn delegated_work_durable_await_survives_process_task_refresh() {
     todo::save_todos(&session, &todos).unwrap();
     let (tx, _rx) = mpsc::unbounded_channel();
     run_followups(&mut agent, tx.clone()).await.unwrap();
+    assert_eq!(crate::server::reminders::deadline(&session), None);
     std::fs::remove_file(path).unwrap();
     assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
     run_followups(&mut agent, tx).await.unwrap();
-    assert!(provider.calls.load(Ordering::SeqCst) > 0);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+    assert!(crate::server::reminders::deadline(&session).is_some());
+}
+
+/// Mark the session's pending reminders delivered, as a flush does, and
+/// return the digest text, or `None` when nothing changed since the last one.
+fn deliver_reminders(session: &str) -> Option<String> {
+    let (_, queue) = crate::wake_store::reminders::scan_queues()
+        .into_iter()
+        .find(|(id, _)| id == session)?;
+    let now = queue.deadline();
+    let pending = queue.prepare(session, now, None, |_| true);
+    if !pending.needs_turn() {
+        return None;
+    }
+    let (_, text, _) = pending.message_if_due(session).unwrap()?;
+    pending.acknowledge(session, 900_000);
+    Some(text)
 }
 
 #[tokio::test]
-async fn ordinary_session_enables_real_followups_without_client_opt_in() {
+async fn user_cancel_drops_a_queued_todo_reminder() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    crate::env::set_var("JCODE_HOME", home.path());
+    crate::config::Config::invalidate_cache();
+    let provider = RecordingProvider::default();
+    let mut agent = Agent::new_with_initial_working_dir(
+        Arc::new(provider.clone()),
+        crate::tool::Registry::empty(),
+        home.path().to_str(),
+    );
+    let session = agent.session_id().to_owned();
+    todo::save_todos(&session, &open_snapshot().todos).unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    run_followups(&mut agent, tx).await.unwrap();
+    assert!(crate::server::reminders::deadline(&session).is_some());
+    // A protocol Cancel stops continuation until the user writes again.
+    set_user_stopped(&session, true);
+    assert_eq!(deliver_reminders(&session), None);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn resolved_await_reminds_once_about_its_waiting_todo() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    crate::env::set_var("JCODE_HOME", home.path());
+    crate::config::Config::invalidate_cache();
+    let provider = RecordingProvider::default();
+    let mut agent = Agent::new_with_initial_working_dir(
+        Arc::new(provider.clone()),
+        crate::tool::Registry::empty(),
+        home.path().to_str(),
+    );
+    let session = agent.session_id().to_owned();
+    let key = format!("loop-{session}");
+    let wait = todo::await_dependency::dependency_id(&key, 1);
+    let path = crate::storage::runtime_dir()
+        .join(todo::await_dependency::STATE_DIR)
+        .join(format!("{key}.json"));
+    crate::storage::write_json_fast(&path, &json!({"key":key,"session_id":session,"created_at_unix_ms":1,"deadline_unix_ms":u64::MAX,"background":true})).unwrap();
+    let mut todos = open_snapshot().todos;
+    todos.push(todo::TodoItem {
+        id: "after-await".into(),
+        content: "wait on await".into(),
+        status: "pending".into(),
+        priority: "high".into(),
+        waiting_on: vec![wait.clone()],
+        ..Default::default()
+    });
+    todo::save_todos(&session, &todos).unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    run_followups(&mut agent, tx.clone()).await.unwrap();
+    let first = deliver_reminders(&session).expect("independent work is reminded");
+    assert!(first.contains("finish remote work"));
+    assert!(!first.contains("wait on await"), "{first}");
+    run_followups(&mut agent, tx.clone()).await.unwrap();
+    assert_eq!(deliver_reminders(&session), None);
+
+    std::fs::remove_file(path).unwrap();
+    run_followups(&mut agent, tx.clone()).await.unwrap();
+    let resolved = deliver_reminders(&session).expect("the resolved await's todo is reminded");
+    assert!(
+        resolved.contains(&format!(
+            r#""wait on await" (waiting_on: {wait}, no longer running)"#
+        )),
+        "{resolved}"
+    );
+    for _ in 0..3 {
+        run_followups(&mut agent, tx.clone()).await.unwrap();
+        assert_eq!(
+            deliver_reminders(&session),
+            None,
+            "sent once, not every turn"
+        );
+    }
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn ordinary_session_registers_followups_without_client_opt_in() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
     let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
@@ -445,7 +545,9 @@ async fn ordinary_session_enables_real_followups_without_client_opt_in() {
     // client-specific subscription or an explicit /poke command.
     drop(rx);
     run_followups(&mut agent, tx.clone()).await.unwrap();
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+    let due = crate::server::reminders::deadline(&session_id)
+        .expect("the daemon registers without an observer");
     let persisted = std::fs::read(state_path(&session_id).unwrap()).unwrap();
     initialize_remote_session(&session_id, true).unwrap();
     assert_eq!(
@@ -455,9 +557,10 @@ async fn ordinary_session_enables_real_followups_without_client_opt_in() {
     run_followups(&mut agent, tx.clone()).await.unwrap();
     assert_eq!(
         provider.calls.load(Ordering::SeqCst),
-        1,
-        "reattaching must not reset retry budgets"
+        0,
+        "reattaching must not dispatch the pending reminder"
     );
+    assert_eq!(crate::server::reminders::deadline(&session_id), Some(due));
 
     control(&session_id, "poke", &["off".into()])
         .unwrap()
@@ -469,7 +572,8 @@ async fn ordinary_session_enables_real_followups_without_client_opt_in() {
             .poke_enabled
     );
     run_followups(&mut agent, tx.clone()).await.unwrap();
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(crate::server::reminders::deadline(&session_id), None);
 
     // Arming needs no Agent lock and does not launch an overlapping turn.
     let (data, _) = control(&session_id, "poke", &["on".into()])
@@ -478,7 +582,8 @@ async fn ordinary_session_enables_real_followups_without_client_opt_in() {
     assert_eq!(data["poke_enabled"], true);
     assert!(data.get("next_prompt").is_none());
     run_followups(&mut agent, tx).await.unwrap();
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+    assert!(crate::server::reminders::deadline(&session_id).is_some());
 
     initialize_remote_session("remote-disabled", false).unwrap();
     initialize_remote_session("remote-disabled", true).unwrap();
@@ -558,26 +663,16 @@ async fn ordinary_session_respects_host_default_off_and_explicit_on() {
             .poke_enabled
     );
     assert!(rx.try_recv().is_err(), "disabled continuation is silent");
+    assert_eq!(crate::server::reminders::deadline(&session_id), None);
 
     control(&session_id, "poke", &["on".into()])
         .unwrap()
         .unwrap();
     run_followups(&mut agent, tx.clone()).await.unwrap();
     run_followups(&mut agent, tx).await.unwrap();
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 3);
-    let mut notices = 0;
-    while let Ok(event) = rx.try_recv() {
-        match event {
-            ServerEvent::Notification { from_name, .. }
-                if from_name.as_deref() == Some("daemon continuation") =>
-            {
-                notices += 1
-            }
-            ServerEvent::Done { .. } => panic!("internal continuation must not publish Done"),
-            _ => {}
-        }
-    }
-    assert_eq!(notices, 3, "observers see every daemon-owned continuation");
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+    assert!(crate::server::reminders::deadline(&session_id).is_some());
+    assert!(rx.try_recv().is_err(), "registration is not model output");
 }
 
 #[tokio::test]
@@ -652,13 +747,14 @@ async fn remote_loop_runtime_executes_turns_persists_controls_and_recovers_actua
     )
     .await
     .unwrap();
-    // One launch plus one follow-up: a tool-less reply blocks further pokes.
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+    // The explicit launch is urgent; its todo follow-up waits for the timer.
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    assert!(crate::server::reminders::deadline(&session_id).is_some());
     run_followups(&mut agent, tx.clone()).await.unwrap();
     assert_eq!(
         provider.calls.load(Ordering::SeqCst),
-        2,
-        "persisted budget cannot reset at each turn"
+        1,
+        "pending reminders do not start model work at a turn boundary"
     );
 
     // Busy-safe controls take only a session ID and work while Agent is locked.
@@ -680,7 +776,7 @@ async fn remote_loop_runtime_executes_turns_persists_controls_and_recovers_actua
             .active
     );
     run_followups(&mut guard, tx.clone()).await.unwrap();
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
     let (resumed, _) = execute(&mut guard, "improve", &["resume".into()])
         .await
         .unwrap();
@@ -704,7 +800,7 @@ async fn remote_loop_runtime_executes_turns_persists_controls_and_recovers_actua
             .contains("Do not edit files")
     );
     run_followups(&mut guard, tx.clone()).await.unwrap();
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
     // Stopping an unrelated workflow must not clobber the active refactor.
     control(&session_id, "improve", &["stop".into()])
         .unwrap()

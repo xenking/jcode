@@ -30,6 +30,9 @@ fn soft_interrupt_session_display_role(source: SoftInterruptSource) -> Option<St
         SoftInterruptSource::System => Some(StoredDisplayRole::System),
         SoftInterruptSource::FileActivity => Some(StoredDisplayRole::FileActivity),
         SoftInterruptSource::BackgroundTask => Some(StoredDisplayRole::BackgroundTask),
+        SoftInterruptSource::AutomaticWake(kind) => {
+            Some(StoredDisplayRole::AutomaticWake(kind.into()))
+        }
     }
 }
 
@@ -39,6 +42,9 @@ fn soft_interrupt_protocol_display_role(source: SoftInterruptSource) -> Option<S
         SoftInterruptSource::JarvisUser => Some("jarvis_user".to_string()),
         SoftInterruptSource::System => Some("system".to_string()),
         SoftInterruptSource::BackgroundTask => Some("background_task".to_string()),
+        SoftInterruptSource::AutomaticWake(kind) => {
+            Some(jcode_session_types::WakeKinds::from(kind).display_role())
+        }
         SoftInterruptSource::FileActivity => Some("file_activity".to_string()),
     }
 }
@@ -47,6 +53,7 @@ fn soft_interrupt_protocol_display_role(source: SoftInterruptSource) -> Option<S
 pub(super) struct InjectedSoftInterrupt {
     pub(super) content: String,
     pub(super) source: SoftInterruptSource,
+    timestamp_ms: Option<i64>,
     image_ids_event: Option<ServerEvent>,
     /// Caller ids of the queued messages combined into this injection, in
     /// queue order. Messages queued without an id contribute nothing.
@@ -532,6 +539,11 @@ impl Agent {
             injected.push(InjectedSoftInterrupt {
                 content,
                 source,
+                timestamp_ms: agent
+                    .session
+                    .last_message()
+                    .and_then(|message| message.timestamp)
+                    .map(|timestamp| timestamp.timestamp_millis()),
                 image_ids_event,
                 client_ids: std::mem::take(ids),
             });
@@ -729,6 +741,7 @@ impl Agent {
             .flat_map(|(idx, interrupt)| {
                 let delivery = ServerEvent::SoftInterruptInjected {
                     content: interrupt.content,
+                    timestamp_ms: interrupt.timestamp_ms,
                     display_role: soft_interrupt_protocol_display_role(interrupt.source),
                     point: point.to_string(),
                     tools_skipped: if idx == 0 { tools_skipped } else { None },
