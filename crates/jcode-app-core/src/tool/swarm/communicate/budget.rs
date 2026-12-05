@@ -56,3 +56,48 @@ pub(super) fn with_status<'a>(
     }
     ToolOutput::new(text)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jcode_session_types::budget::{BudgetDelta, BudgetRequest};
+    use jcode_session_types::{SpawnGrant, SpawnLimits};
+
+    #[test]
+    fn status_shows_pending_terms_only_for_visible_sessions() {
+        let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let grant = SpawnGrant {
+            limits: SpawnLimits {
+                tool_calls: Some(2),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        for worker in ["visible-worker", "other-worker"] {
+            worker_budget::register_spawn(worker, Some(&grant)).unwrap();
+            assert!(worker_budget::admit_tool(worker, false).unwrap());
+            worker_budget::submit(BudgetRequest {
+                id: format!("budget-{worker}"),
+                worker: worker.into(),
+                coordinator: "root".into(),
+                extra: BudgetDelta {
+                    tool_calls: 1,
+                    ..Default::default()
+                },
+                reason: "Need one more check".into(),
+                remaining_work: "Run the check".into(),
+            })
+            .unwrap();
+        }
+        let output = with_status("Swarm status".into(), ["root", "visible-worker"]).output;
+        assert!(
+            output.contains("Budget visible-worker: tool_calls 1/2"),
+            "{output}"
+        );
+        assert!(
+            output.contains("pending budget-visible-worker with root"),
+            "{output}"
+        );
+        assert!(!output.contains("other-worker"), "{output}");
+    }
+}

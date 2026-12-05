@@ -370,11 +370,7 @@ fn format_context_entries(entries: &[ContextEntry]) -> ToolOutput {
 }
 
 fn format_members(ctx: &ToolContext, members: &[AgentInfo]) -> ToolOutput {
-    let text = format_comm_members(&ctx.session_id, members);
-    budget::with_status(
-        text,
-        members.iter().map(|member| member.session_id.as_str()),
-    )
+    ToolOutput::new(format_comm_members(&ctx.session_id, members))
 }
 
 fn format_tool_summary(
@@ -414,10 +410,7 @@ fn format_tool_summary(
 }
 
 fn format_status_snapshot(snapshot: &AgentStatusSnapshot) -> ToolOutput {
-    budget::with_status(
-        format_comm_status_snapshot(snapshot),
-        [snapshot.session_id.as_str()],
-    )
+    ToolOutput::new(format_comm_status_snapshot(snapshot))
 }
 
 fn format_plan_status(summary: &PlanGraphStatus) -> ToolOutput {
@@ -871,9 +864,10 @@ impl Tool for CommunicateTool {
                 };
 
                 match send_request(request).await {
-                    Ok(ServerEvent::CommMembers { members, .. }) => {
-                        Ok(format_members(&ctx, &members))
-                    }
+                    Ok(ServerEvent::CommMembers { members, .. }) => Ok(budget::with_status(
+                        format_members(&ctx, &members).output,
+                        members.iter().map(|member| member.session_id.as_str()),
+                    )),
                     Ok(response) => {
                         ensure_success(&response)?;
                         Ok(ToolOutput::new("No agents found."))
@@ -1257,7 +1251,11 @@ impl Tool for CommunicateTool {
                     };
                     match send_request(request).await {
                         Ok(ServerEvent::CommStatusResponse { snapshot, .. }) => {
-                            sections.push(format_status_snapshot(&snapshot).output);
+                            let status = format_status_snapshot(&snapshot);
+                            sections.push(
+                                budget::with_status(status.output, [snapshot.session_id.as_str()])
+                                    .output,
+                            );
                         }
                         Ok(response) => {
                             ensure_success(&response)?;
