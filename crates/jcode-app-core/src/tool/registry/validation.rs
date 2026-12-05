@@ -95,15 +95,15 @@ impl Validators {
             _ => Cow::Borrowed(input),
         };
         validator.validate(&input).map_err(|error| {
-            let mut rejection = Rejection::from(error);
-            rejection.bounds = numeric_bounds(schema, &rejection);
-            rejection.with_example(match name {
-                "agentgrep" => Some(super::agentgrep::example_for_mode(
-                    input["mode"].as_str().unwrap_or_default(),
-                )),
-                "read" => Some(super::read::ARGUMENT_EXAMPLE),
-                _ => None,
-            })
+            Rejection::from(error)
+                .with_bounds(schema)
+                .with_example(match name {
+                    "agentgrep" => Some(super::agentgrep::example_for_mode(
+                        input["mode"].as_str().unwrap_or_default(),
+                    )),
+                    "read" => Some(super::read::ARGUMENT_EXAMPLE),
+                    _ => None,
+                })
         })?;
         Ok(true)
     }
@@ -393,33 +393,6 @@ pub(super) struct Rejection {
     example: Option<&'static str>,
 }
 
-/// Name every numeric bound beside the violated one, so a caller can fix the
-/// value in one retry. Bounds come from the schema, never from the input.
-fn numeric_bounds(schema: &Value, rejection: &Rejection) -> Option<String> {
-    const BOUNDS: [(&str, &str); 4] = [
-        ("minimum", "at least"),
-        ("exclusiveMinimum", "greater than"),
-        ("maximum", "at most"),
-        ("exclusiveMaximum", "less than"),
-    ];
-    if !BOUNDS
-        .iter()
-        .any(|(keyword, _)| *keyword == rejection.keyword)
-    {
-        return None;
-    }
-    let (parent, _) = rejection.schema_pointer.rsplit_once('/')?;
-    let node = schema.pointer(parent)?;
-    let parts: Vec<String> = BOUNDS
-        .iter()
-        .filter_map(|(keyword, phrase)| {
-            let limit = node.get(*keyword).filter(|limit| limit.is_number())?;
-            Some(format!("{phrase} {limit}"))
-        })
-        .collect();
-    (!parts.is_empty()).then(|| parts.join(" and "))
-}
-
 impl From<ValidationError<'_>> for Rejection {
     fn from(error: ValidationError<'_>) -> Self {
         Self {
@@ -443,6 +416,36 @@ impl From<ValidationError<'_>> for Rejection {
 }
 
 impl Rejection {
+    /// Name every numeric bound beside the violated one, so a caller can fix
+    /// the value in one retry. Bounds come from the schema, never the input.
+    fn with_bounds(mut self, schema: &Value) -> Self {
+        const BOUNDS: [(&str, &str); 4] = [
+            ("minimum", "at least"),
+            ("exclusiveMinimum", "greater than"),
+            ("maximum", "at most"),
+            ("exclusiveMaximum", "less than"),
+        ];
+        if !BOUNDS.iter().any(|(keyword, _)| *keyword == self.keyword) {
+            return self;
+        }
+        let Some(node) = self
+            .schema_pointer
+            .rsplit_once('/')
+            .and_then(|(parent, _)| schema.pointer(parent))
+        else {
+            return self;
+        };
+        let parts: Vec<String> = BOUNDS
+            .iter()
+            .filter_map(|(keyword, phrase)| {
+                let limit = node.get(*keyword).filter(|limit| limit.is_number())?;
+                Some(format!("{phrase} {limit}"))
+            })
+            .collect();
+        self.bounds = (!parts.is_empty()).then(|| parts.join(" and "));
+        self
+    }
+
     fn with_example(mut self, example: Option<&'static str>) -> Self {
         self.example = example;
         self

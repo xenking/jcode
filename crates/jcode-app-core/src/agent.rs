@@ -1347,7 +1347,7 @@ impl Agent {
                     supports_archive,
                     accepts_native,
                 );
-                let mut messages = messages::restore_folded_guidance(replay.messages);
+                let mut messages = Self::restore_folded_guidance(replay.messages);
                 self.compaction_persist_pending |= replay.appended_plan_update.is_some();
                 if self.compaction_persist_pending
                     || discarded_oversized_native
@@ -1381,7 +1381,7 @@ impl Agent {
                             supports_archive,
                             accepts_native,
                         );
-                        messages = messages::restore_folded_guidance(replay.messages);
+                        messages = Self::restore_folded_guidance(replay.messages);
                         if replay.appended_plan_update.is_some() {
                             self.compaction_persist_pending = true;
                             self.persist_compaction_checkpoint(&manager)?;
