@@ -807,7 +807,7 @@ pub struct OpenAIProvider {
     /// True when this runtime was created without API credentials. It can still
     /// serve browser-backed models and upgrades in place after a successful login.
     browser_only: Arc<AtomicBool>,
-    model_selected_since_request: AtomicBool,
+    continuation_reset_pending: AtomicBool,
 }
 
 impl OpenAIProvider {
@@ -966,7 +966,7 @@ impl OpenAIProvider {
             prewarm: Arc::new(openai_websocket_prewarm::PrewarmSlot::default()),
             chatgpt_web: Arc::new(chatgpt_web::ChatGptWebState::new()),
             browser_only: Arc::new(AtomicBool::new(browser_only)),
-            model_selected_since_request: AtomicBool::new(false),
+            continuation_reset_pending: AtomicBool::new(false),
         };
         provider.revalidate_reasoning_effort();
         provider.warn_unsupported_service_tier();

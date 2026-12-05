@@ -21,7 +21,7 @@ async fn swarm_worker_control_keeps_busy_worker_identity_and_respects_owner_poli
         r#"
         [agents]
         swarm_model_selection = true
-        swarm_pool = { "openai:beta" = ["low", "medium", "high"], "openai:gamma" = ["low"] }
+        swarm_pool = { "openai:alpha" = ["low"], "openai:beta" = ["low", "medium", "high"], "openai:gamma" = ["low"] }
         swarm_effort_caps = { "openai:beta" = "medium" }
         [compaction]
         snapcompact = false
@@ -193,10 +193,10 @@ async fn swarm_worker_control_keeps_busy_worker_identity_and_respects_owner_poli
         persisted.compaction().is_some(),
         "manual compaction must be applied, not only acknowledged"
     );
+    let requests = requests.lock().unwrap();
+    assert!(!requests.is_empty());
     assert!(
         requests
-            .lock()
-            .unwrap()
             .iter()
             .all(|(model, effort, _)| model == "beta" && effort == "medium")
     );

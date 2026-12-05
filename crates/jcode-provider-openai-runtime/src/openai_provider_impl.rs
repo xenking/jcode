@@ -56,13 +56,14 @@ impl Provider for OpenAIProvider {
             *current = session_id.to_owned();
             drop(current);
             self.canonical_input_cache.clear();
-            self.prewarm.clear();
             *self.turn_id.write().unwrap_or_else(|p| p.into_inner()) = None;
-            *self.turn_state.lock().unwrap_or_else(|p| p.into_inner()) = None;
-            self.clear_persistent_ws_try("OpenAI session changed");
+            self.reset_active_route_continuation("OpenAI session changed");
         }
     }
 
+    fn reset_request_continuation(&self) {
+        self.reset_active_route_continuation("active provider changed");
+    }
     fn set_oauth_account(&self, label: Option<&str>) -> Result<()> {
         let selected = label
             .map(jcode_base::auth::codex::load_credentials_for_account)
@@ -214,7 +215,7 @@ impl Provider for OpenAIProvider {
         let model_id = openai_request_model(&request);
         let is_chatgpt_mode = Self::is_chatgpt_mode(&*self.credentials.read().await);
 
-        self.discard_ws_state_after_model_selection().await;
+        self.finish_pending_continuation_reset().await;
         let persistent_ws = Arc::clone(&self.persistent_ws);
         let turn_state = Arc::clone(&self.turn_state);
         let transport_mode_snapshot = self
@@ -1382,7 +1383,7 @@ impl Provider for OpenAIProvider {
             prewarm: Arc::new(openai_websocket_prewarm::PrewarmSlot::default()),
             chatgpt_web: Arc::new(chatgpt_web::ChatGptWebState::new()),
             browser_only: Arc::new(AtomicBool::new(self.is_browser_only())),
-            model_selected_since_request: AtomicBool::new(false),
+            continuation_reset_pending: AtomicBool::new(false),
         })
     }
 

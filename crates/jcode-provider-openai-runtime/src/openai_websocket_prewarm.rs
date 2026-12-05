@@ -7,6 +7,37 @@ use std::sync::Mutex as StdMutex;
 use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::http::Request;
 
+impl OpenAIProvider {
+    pub(super) fn reset_active_route_continuation(&self, reason: &str) {
+        *self.turn_state.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        self.clear_persistent_ws_try(reason);
+    }
+
+    pub(super) fn clear_persistent_ws_try(&self, reason: &str) {
+        self.prewarm.clear();
+        if let Ok(mut persistent_ws) = self.persistent_ws.try_lock() {
+            if persistent_ws.take().is_some() {
+                jcode_base::logging::info(&format!(
+                    "Clearing persistent OpenAI WS state: {reason}"
+                ));
+            }
+        } else {
+            self.continuation_reset_pending
+                .store(true, AtomicOrdering::Release);
+        }
+    }
+
+    pub(super) async fn finish_pending_continuation_reset(&self) {
+        if self
+            .continuation_reset_pending
+            .swap(false, AtomicOrdering::AcqRel)
+        {
+            self.clear_persistent_ws("deferred continuation reset")
+                .await;
+        }
+    }
+}
+
 pub(super) const WEBSOCKET_V2_BETA: &str = "responses_websockets=2026-02-06";
 const PREWARM_TIMEOUT: Duration = Duration::from_secs(5);
 const PREWARM_TTL: Duration = Duration::from_secs(30);
