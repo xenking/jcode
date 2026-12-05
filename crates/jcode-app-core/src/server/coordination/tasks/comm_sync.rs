@@ -122,21 +122,28 @@ async fn member_provider_extras(
             };
         }
     }
-    // A visible worker may not have published identity into the roster yet.
+    let live = super::SessionControlHandle::serving_model_identity(session_id);
+    if let Some((provider, model, effort)) = &live {
+        retained.name = Some(provider.clone());
+        retained.model = Some(model.clone());
+        retained.effort.clone_from(effort);
+    }
+    // An unloaded worker still has a saved route and speed state.
     if (is_worker || retained.name.is_none() || retained.model.is_none())
         && let Some(session) =
             super::run_blocking_io(|| crate::session::Session::load_startup_stub(session_id).ok())
     {
-        if retained.name.is_none() {
-            retained.name = session.provider_key().and_then(|key| {
-                crate::provider::models::provider_for_model_with_hint("", Some(key))
-                    .map(str::to_owned)
-            });
+        if live.is_none()
+            && let Some(model) = session.model()
+        {
+            retained.model = Some(model.to_owned());
+            retained.effort = session.reasoning_effort().map(str::to_owned);
+            if let Some(provider) = session.provider_key().and_then(|key| {
+                crate::provider::models::provider_for_model_with_hint(model, Some(key))
+            }) {
+                retained.name = Some(provider.to_owned());
+            }
         }
-        retained.model = retained.model.or(session.model().map(str::to_owned));
-        retained.effort = retained
-            .effort
-            .or(session.reasoning_effort().map(str::to_owned));
         if is_worker {
             retained.worker_speed = session.speed_state().worker;
         }

@@ -2330,9 +2330,8 @@ fn process_sse_event(
                             events.push(StreamEvent::ThinkingDelta(_thinking));
                         }
                     }
-                    ApiContentBlockStart::RedactedThinking { .. } => {
-                        state.current_thinking_block = true;
-                        events.push(StreamEvent::ThinkingStart);
+                    ApiContentBlockStart::RedactedThinking { data } => {
+                        events.extend(sse_types::redacted_thinking(data));
                     }
                     ApiContentBlockStart::ToolUse { id, name } => {
                         let mapped_name = if is_oauth {

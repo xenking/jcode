@@ -1066,13 +1066,25 @@ async fn harness_default_message_targets_parent_or_coordinator() {
     let (reply_tx, mut reply_rx) = mpsc::unbounded_channel();
     let (events, _) = broadcast::channel(16);
 
-    for (sender, expected_scope, recipients) in [
-        ("nested", "dm", &["parent"][..]),
-        ("orphan", "dm", &["coordinator"][..]),
+    for (sender, expected_scope, recipients, delivery) in [
+        ("nested", "dm", &["parent"][..], None),
+        (
+            "nested",
+            "dm",
+            &["parent"][..],
+            Some(CommDeliveryMode::Notify),
+        ),
+        (
+            "orphan",
+            "dm",
+            &["coordinator"][..],
+            Some(CommDeliveryMode::Notify),
+        ),
         (
             "coordinator",
             "broadcast",
             &["parent", "nested", "orphan"][..],
+            None,
         ),
     ] {
         handle_comm_message(
@@ -1081,7 +1093,7 @@ async fn harness_default_message_targets_parent_or_coordinator() {
             format!("update from {sender}"),
             None,
             None,
-            None,
+            delivery,
             None,
             None,
             None,
@@ -1100,18 +1112,26 @@ async fn harness_default_message_targets_parent_or_coordinator() {
         .await;
 
         let mut reply = reply_rx.try_recv().unwrap();
-        if expected_scope == "dm" {
+        if expected_scope == "dm" && delivery.is_none() {
             assert!(
-                matches!(
-                    reply,
-                    ServerEvent::RuntimeCommandResult { ref data, .. }
-                        if data["default_target"] == recipients[0]
-                ),
+                matches!(reply, ServerEvent::Error { id: 1, .. }),
                 "{reply:?}"
             );
-            reply = reply_rx.try_recv().unwrap();
+        } else {
+            if expected_scope == "dm" {
+                assert!(
+                    matches!(
+                        reply,
+                        ServerEvent::RuntimeCommandResult { ref data, .. }
+                            if data["default_target"] == recipients[0]
+                    ),
+                    "{reply:?}"
+                );
+                reply = reply_rx.try_recv().unwrap();
+            }
+            assert!(matches!(reply, ServerEvent::Done { id: 1 }), "{reply:?}");
         }
-        assert!(matches!(reply, ServerEvent::Done { id: 1 }), "{reply:?}");
+        assert!(reply_rx.try_recv().is_err());
         for (id, receiver) in &mut receivers {
             let event = receiver.try_recv();
             if recipients.contains(id) {

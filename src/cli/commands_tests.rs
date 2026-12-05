@@ -1287,6 +1287,7 @@ fn list_cli_providers_includes_conifer() {
 #[test]
 fn version_command_plain_output_includes_core_fields() {
     let report = super::report_info::VersionReport {
+        boundary_reload_v1: true,
         version: "v1.2.3 (abc1234)".to_string(),
         semver: "1.2.3".to_string(),
         base_semver: "1.2.0".to_string(),
@@ -1309,7 +1310,6 @@ fn version_command_plain_output_includes_core_fields() {
         report.git_date,
         report.release_build
     );
-
     assert!(text.contains("version\tv1.2.3 (abc1234)"));
     assert!(text.contains("semver\t1.2.3"));
     assert!(text.contains("git_hash\tabc1234"));

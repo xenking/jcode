@@ -28,6 +28,8 @@ pub enum AskKind {
     McpApproval,
     /// An MCP call approval for a swarm worker, shown on its root's client.
     WorkerMcpApproval,
+    /// Approval to run a call a `pre_tool` hook asked the owner about.
+    HookApproval,
     /// Approval to spend on a premium worker or to nest a swarm deeper; only
     /// the owner's local UI answers.
     PremiumSpawn,
@@ -50,7 +52,7 @@ impl AskKind {
 
     /// Only the owner's local UI, the TUI or a Desktop panel, may answer.
     pub fn is_owner_approval(self) -> bool {
-        self == Self::PremiumSpawn
+        matches!(self, Self::PremiumSpawn | Self::HookApproval)
     }
 
     /// Chat sends never decide a human approval.
@@ -312,6 +314,8 @@ impl AskAnswer {
 pub struct AskRecord {
     pub questions: Vec<AskQuestion>,
     pub response: AskResponse,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdrawal_reason: Option<String>,
     /// Set when an attached client, not the session's agent, opened the ask.
     /// Such a record is a transcript row of its own, never a tool result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -395,8 +399,16 @@ impl AskRecord {
         Self {
             questions,
             response,
+            withdrawal_reason: None,
             opened_by: None,
             answered_by: None,
+        }
+    }
+
+    pub fn withdrawn(questions: Vec<AskQuestion>, reason: String) -> Self {
+        Self {
+            withdrawal_reason: Some(reason),
+            ..Self::new(questions, AskResponse::declined())
         }
     }
 
@@ -415,7 +427,11 @@ impl AskRecord {
     }
 
     pub fn declined(&self) -> bool {
-        self.response.is_declined()
+        self.withdrawal_reason.is_none() && self.response.is_declined()
+    }
+
+    pub fn answered(&self) -> bool {
+        self.withdrawal_reason.is_none() && !self.response.is_declined()
     }
 
     /// The one field-keyed answer model. Both the original question UI and
@@ -451,6 +467,9 @@ impl AskRecord {
     /// context message the model reads instead: who asked, the questions and
     /// the answers, labelled so it is never mistaken for its own question.
     pub fn model_text(&self) -> String {
+        if let Some(reason) = &self.withdrawal_reason {
+            return format!("Ask withdrawn: {reason}");
+        }
         if let Some(opener) = &self.opened_by {
             return self.client_text(opener);
         }
@@ -514,6 +533,9 @@ impl AskRecord {
     /// A compact human turn for search and history. `None` when no question
     /// has an answer line to show.
     pub fn human_turn(&self) -> Option<String> {
+        if self.withdrawal_reason.is_some() {
+            return None;
+        }
         if self.response.fields.is_some() && self.response.answers.is_none() {
             return Some(self.model_text());
         }

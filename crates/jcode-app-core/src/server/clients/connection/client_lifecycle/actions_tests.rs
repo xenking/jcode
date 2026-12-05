@@ -1049,7 +1049,7 @@ fn live_member(session_id: &str) -> (SwarmMember, mpsc::UnboundedReceiver<Server
 }
 
 #[tokio::test]
-async fn resume_all_continues_interrupted_idle_live_session() {
+async fn resume_all_reports_recovery_already_scheduled_for_live_session() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
     struct RestoreEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
@@ -1106,11 +1106,6 @@ async fn resume_all_continues_interrupted_idle_live_session() {
         .unwrap();
     let runtime = server.runtime();
     let accept = runtime.spawn_main_accept_loop(crate::transport::Listener::bind(&socket).unwrap());
-    // Resume-all records durable intent. The same daemon owner used at startup
-    // admits it, not the requesting client or a second continuation path.
-    let recovery = crate::server::recovery_owner::RecoveryOwner::new(&server.handles);
-    let startup = recovery.reconcile_once().await;
-    recovery.spawn(runtime.cancellation_token(), startup);
     let mut client = crate::server::Client::connect_with_path(socket)
         .await
         .unwrap();
@@ -1131,6 +1126,18 @@ async fn resume_all_continues_interrupted_idle_live_session() {
             }
         }
     }).await.expect("subscribe should complete");
+    use crate::server::reload_recovery;
+    reload_recovery::persist_intent(
+        "resume-all-reload",
+        &session_id,
+        reload_recovery::ReloadRecoveryRole::InterruptedPeer,
+        crate::tool::selfdev::ReloadRecoveryDirective {
+            reconnect_notice: None,
+            continuation_message: "Continue the interrupted turn".into(),
+        },
+        "test running turn captured by reload",
+    )
+    .unwrap();
     let request = client.resume_all_sessions().await.unwrap();
     timeout(Duration::from_secs(2), async {
         let mut streamed = String::new();
@@ -1146,6 +1153,10 @@ async fn resume_all_continues_interrupted_idle_live_session() {
                 } if id == request => {
                     assert_eq!((resumed, skipped), (1, 0));
                     summary = true;
+                    let recovery =
+                        crate::server::recovery_owner::RecoveryOwner::new(&server.handles);
+                    let startup = recovery.reconcile_once().await;
+                    recovery.spawn(runtime.cancellation_token(), startup);
                 }
                 ServerEvent::Done { id: 0 } => {
                     assert!(summary, "resume summary must precede completion");

@@ -316,9 +316,16 @@ fn gate_stdout_json_decisions_parse_codex_shapes() {
 
     let ask = parse_gate_stdout(r#"{"hookSpecificOutput":{"permissionDecision":"ask"}}"#);
     assert_eq!(
-        ask.block.as_deref(),
-        Some("requires user approval (pre_tool hook asked)")
+        ask.ask.as_deref(),
+        Some("pre_tool hook requests owner approval")
     );
+    assert_eq!(ask.block, None);
+
+    let ask_reason = parse_gate_stdout(
+        r#"{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"destructive branch delete"}}"#,
+    );
+    assert_eq!(ask_reason.ask.as_deref(), Some("destructive branch delete"));
+    assert_eq!(ask_reason.block, None);
 
     let rewrite = parse_gate_stdout(
         r#"{"systemMessage":"note","hookSpecificOutput":{"permissionDecision":"allow","updatedInput":{"command":"ls"},"additionalContext":"rewrote"}}"#,
@@ -333,6 +340,48 @@ fn gate_stdout_json_decisions_parse_codex_shapes() {
     // Non-object updatedInput is ignored.
     let bad = parse_gate_stdout(r#"{"hookSpecificOutput":{"updatedInput":"ls"}}"#);
     assert_eq!(bad.updated_input, None);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn pre_tool_gate_ask_is_superseded_by_a_hard_block() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let ask = write_executable_script(
+        temp.path(),
+        "ask.sh",
+        "#!/bin/sh\nprintf '%s' '{\"hookSpecificOutput\":{\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"needs owner\"}}'\n",
+    );
+    let block = write_executable_script(
+        temp.path(),
+        "block.sh",
+        "#!/bin/sh\necho 'hard block' >&2\nexit 2\n",
+    );
+    for (paths, expected) in [
+        (
+            vec![&ask],
+            GateDecision::Ask {
+                reason: "needs owner".into(),
+            },
+        ),
+        (
+            vec![&ask, &block],
+            GateDecision::Block {
+                reason: "hard block".into(),
+            },
+        ),
+        (
+            vec![&block, &ask],
+            GateDecision::Block {
+                reason: "hard block".into(),
+            },
+        ),
+    ] {
+        let config = serde_json::to_string(&paths).unwrap();
+        let _env = gate_test_config(&config, 5000);
+        let outcome = run_pre_tool_gate("ses_ask", None, "bash", "{}").await;
+        assert_eq!(outcome.decision, expected);
+    }
 }
 
 #[cfg(unix)]

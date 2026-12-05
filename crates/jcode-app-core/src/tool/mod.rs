@@ -95,6 +95,8 @@ pub mod background_worker;
 #[path = "jobs/detached_jobs.rs"]
 pub mod detached_jobs;
 pub mod env;
+#[path = "ui/hook_approval.rs"]
+mod hook_approval;
 #[path = "mcp/mcp.rs"]
 pub mod mcp;
 #[path = "ui/mcp_approval.rs"]
@@ -845,18 +847,18 @@ impl Registry {
         // Drop the lock before executing
         drop(tools);
 
-        let schema = custom_definition.map_or_else(
+        let schema = Arc::new(custom_definition.map_or_else(
             || validation::builtin_definition(tool.as_ref(), resolved_name),
             |definition| definition.parameters,
-        );
+        ));
         let contract = if is_custom {
             validation::Contract::Sdk
         } else {
             validation::Contract::Builtin
         };
-        if let Err(error) = self
-            .validators
-            .check(resolved_name, schema, contract, &input)
+        if let Err(error) =
+            self.validators
+                .check(resolved_name, Arc::clone(&schema), contract, &input)
         {
             let rejected = Err(error.into());
             if let Some((ledger, seq)) = codemode {
@@ -899,6 +901,12 @@ impl Registry {
             .working_dir
             .as_ref()
             .map(|dir| dir.display().to_string());
+        let requested_approval = input
+            .get("justification")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|reason| !reason.is_empty())
+            .map(str::to_owned);
         let input = crate::hooks::transform_tool_input(
             &ctx.session_id,
             working_dir.as_deref(),
@@ -938,6 +946,28 @@ impl Registry {
                     "Tool call blocked by pre_tool hook: {reason}"
                 ));
             }
+            if let crate::hooks::GateDecision::Ask { reason } = outcome.decision {
+                if resolved_name != "bash" || is_custom {
+                    anyhow::bail!(
+                        "Tool call blocked by pre_tool hook: requires user approval: {reason}"
+                    );
+                }
+                let Some(justification) = requested_approval.as_deref() else {
+                    anyhow::bail!(
+                        "Tool call blocked by pre_tool hook: {reason}. To request owner approval, re-issue the same bash command with a nonempty `justification` field naming the user request it serves."
+                    );
+                };
+                let Some(command) = input.get("command").and_then(Value::as_str) else {
+                    anyhow::bail!(
+                        "Tool call blocked by pre_tool hook: missing bash command for approval"
+                    );
+                };
+                hook_approval::require(&ctx, command, &reason, justification).await?;
+            }
+        }
+
+        if !is_custom && tool.mcp_identity().is_none() {
+            validation::normalize_optional_nulls(&mut input, &schema);
         }
 
         let tool_trace = crate::logging::LogLevel::Debug.is_enabled();

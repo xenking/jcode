@@ -487,11 +487,7 @@ pub(super) fn control(command: &str) -> Result<String> {
         return Ok("true".into());
     }
     if command == "rollout_status" {
-        let Some(journal) = status()? else {
-            return Ok("null".into());
-        };
-        let snapshot = crate::turn_activity::global().snapshot();
-        return Ok(status_value(&journal, &snapshot, &super::socket_path())?.to_string());
+        return named_status(&std::collections::HashMap::new());
     }
     if is_capability_probe(command) {
         return Ok("true".into());
@@ -501,6 +497,24 @@ pub(super) fn control(command: &str) -> Result<String> {
         .context("unknown rollout control command")?;
     let intent: Intent = serde_json::from_str(raw).context("invalid rollout intent")?;
     Ok(serde_json::to_string(&submit(intent)?)?)
+}
+
+pub(super) fn named_status(names: &std::collections::HashMap<String, String>) -> Result<String> {
+    let Some(journal) = status()? else {
+        return Ok("null".into());
+    };
+    let snapshot = crate::turn_activity::global().snapshot();
+    let mut value = status_value(&journal, &snapshot, &super::socket_path())?;
+    for field in ["blockers", "retry_blockers"] {
+        if let Some(blockers) = value[field].as_array_mut() {
+            for blocker in blockers {
+                if let Some(name) = blocker["session_id"].as_str().and_then(|id| names.get(id)) {
+                    blocker["session_name"] = serde_json::Value::String(name.clone());
+                }
+            }
+        }
+    }
+    Ok(value.to_string())
 }
 
 fn status_value(
@@ -780,7 +794,10 @@ async fn execute(
     // Draining is also accepted for a journal written by an older daemon.
     if matches!(journal.phase, Phase::Waiting | Phase::Draining) {
         let deadline = tokio::time::Instant::now() + timeout;
-        loop {
+        // Without CLI replacement there is no successor to own a parked turn.
+        while same_commit(jcode_build_meta::git_hash(), &journal.intent.cli)
+            && !(journal.intent.reviewed && journal.intent.now)
+        {
             let snapshot = crate::turn_activity::global().snapshot();
             let busy = drain_blockers(&snapshot, journal, jcode_build_meta::git_hash());
             if busy.is_empty() {

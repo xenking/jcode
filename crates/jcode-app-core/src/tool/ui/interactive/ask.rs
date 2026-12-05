@@ -211,6 +211,7 @@ pub(super) async fn register(
                 direct,
                 presented_to: None,
                 shown_on: Vec::new(),
+                deferred,
                 answer: answer_tx,
                 context_reply: None,
                 mcp_scope,

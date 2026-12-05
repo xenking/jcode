@@ -1020,6 +1020,21 @@ impl Server {
                     )
                     .await;
                 }
+                BusEvent::AskAnswered(event) => {
+                    background_tasks::dispatch_ask_answered(
+                        &event,
+                        &sessions,
+                        &soft_interrupt_queues,
+                        live_turn::LiveTurnSwarmContext::new(
+                            &swarm_members,
+                            &swarms_by_id,
+                            &event_history,
+                            &event_counter,
+                            &swarm_event_tx,
+                        ),
+                    )
+                    .await;
+                }
                 BusEvent::CacheKeepalive { session_id, usage } => {
                     fanout_session_event(
                         &swarm_members,
@@ -1058,6 +1073,14 @@ impl Server {
                 }
                 BusEvent::SubagentStatus(event) => {
                     dispatch_swarm_runtime_status(&event, &swarm_members, &swarms_by_id).await;
+                }
+                BusEvent::SessionProviderChanged { session_id } => {
+                    super::swarm_status::broadcast_provider_change(
+                        &session_id,
+                        &swarm_members,
+                        &swarms_by_id,
+                    )
+                    .await;
                 }
                 BusEvent::BatchProgress(progress) => {
                     dispatch_swarm_batch_progress(&progress, &swarm_members, &swarms_by_id).await;

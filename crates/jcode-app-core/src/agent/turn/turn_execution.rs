@@ -157,6 +157,7 @@ impl Agent {
         self.ensure_cache_protection_allows_request()?;
         let _runtime_activity =
             crate::runtime_activity::global().try_enter_session(self.session.id())?;
+        self.activate_viewed_session_for_turn();
         // Inject any pending notifications before the user message
         let alert_start = self.session.message_count();
         let alerts = self.take_alerts();
@@ -925,13 +926,19 @@ impl Agent {
         lease: &TurnLease,
         event_tx: mpsc::UnboundedSender<ServerEvent>,
         durable_intent: bool,
+        boundary: Option<&[String]>,
     ) -> Result<ResumeOutcome> {
         self.validate_server_turn(lease)?;
         self.ensure_cache_protection_allows_request()?;
         if self.is_graceful_shutdown() {
             return Ok(ResumeOutcome::NothingToResume);
         }
-        let plan = self.reload_resume_plan(durable_intent);
+        self.activate_viewed_session_for_turn();
+        let plan = if boundary.is_some() {
+            ResumePlan::AssistantText
+        } else {
+            self.reload_resume_plan(durable_intent)
+        };
         match &plan {
             ResumePlan::Nothing => return Ok(ResumeOutcome::NothingToResume),
             ResumePlan::ToolResults(pending) => {
@@ -988,7 +995,13 @@ impl Agent {
         let start_unknown_spend = self.session.unknown_spend_totals();
         self.fire_turn_start_hook("reload_resume");
         let title_event_tx = event_tx.clone();
-        let result = self.run_turn_streaming_mpsc(event_tx).await;
+        let result = match boundary {
+            Some(unstarted) => {
+                self.run_turn_streaming_from_boundary(event_tx, unstarted)
+                    .await
+            }
+            None => self.run_turn_streaming_mpsc(event_tx).await,
+        };
         self.acknowledge_requested_checkpoint();
         self.fire_turn_end_hook(
             &result,

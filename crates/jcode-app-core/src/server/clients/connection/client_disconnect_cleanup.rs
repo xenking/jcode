@@ -221,9 +221,15 @@ pub(super) async fn cleanup_client_connection(
         && sessions
             .turn_observer(client_session_id)
             .is_some_and(|observer| observer.snapshot().1.is_some());
+    let viewer = sessions.get(client_session_id).await.is_some_and(|agent| {
+        agent
+            .try_lock()
+            .is_ok_and(|agent| agent.is_attached_for_view())
+    });
     if continue_on_disconnect
         || server_owned_worker
         || server_owned_turn
+        || viewer
         || crate::turn_activity::session_is_stopped(client_session_id)
     {
         // Remote continuation is a session lifetime policy, not merely a

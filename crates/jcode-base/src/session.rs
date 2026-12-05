@@ -59,6 +59,8 @@ mod catalog_activity;
 mod crash;
 pub use agent_models::AgentModelOverrides;
 mod journal;
+mod open_ask_history;
+pub use open_ask_history::store_open_ask;
 mod load_telemetry;
 mod maintenance;
 mod memory_profile;

@@ -1,10 +1,133 @@
-use super::{Contract, Validators, builtin_definition};
-use crate::tool::{Registry, Tool};
+use super::{Contract, Validators, builtin_definition, normalize_optional_nulls};
+use crate::tool::{Registry, Tool, ToolContext, ToolOutput};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, BufRead};
 use std::sync::Arc;
+
+#[path = "null_arguments.rs"]
+mod null_arguments;
+
+#[test]
+fn null_normalization_preserves_required_nullable_and_opaque_values() {
+    let schema = json!({
+        "type":"object", "required":["required"], "properties": {
+            "required":{"type":"string"},
+            "enum":{"enum":["default"]},
+            "nullable":{"anyOf":[{"type":"string"},{"type":"null"}]},
+            "items":{"type":"array", "items":{"type":["object","null"], "properties":{
+                "drop":{"type":"string"}, "keep":{"type":["string","null"]}
+            }}},
+            "opaque":{"type":"object"}
+        }
+    });
+    let mut input = json!({"required":null, "enum":null, "nullable":null,
+        "items":[null, {"drop":null, "keep":null}], "opaque":{"drop":null}});
+    normalize_optional_nulls(&mut input, &schema);
+    assert_eq!(
+        input,
+        json!({"required":null, "nullable":null,
+        "items":[null, {"keep":null}], "opaque":{"drop":null}})
+    );
+}
+
+struct ArgumentEcho {
+    name: &'static str,
+    schema: Value,
+    remote: bool,
+}
+
+#[async_trait::async_trait]
+impl Tool for ArgumentEcho {
+    fn name(&self) -> &str {
+        self.name
+    }
+    fn description(&self) -> &str {
+        "Echo exactly what reached dispatch"
+    }
+    fn parameters_schema(&self) -> Value {
+        self.schema.clone()
+    }
+    fn mcp_identity(&self) -> Option<(&str, &str)> {
+        self.remote.then_some(("fixture", self.name))
+    }
+    async fn execute(&self, input: Value, _: ToolContext) -> anyhow::Result<ToolOutput> {
+        Ok(ToolOutput::new(input.to_string()))
+    }
+}
+
+#[tokio::test]
+async fn dispatch_keeps_todo_clear_values_and_remote_mcp_arguments() {
+    let registry = Registry::new(Arc::new(crate::tool::tests::MockProvider)).await;
+    let todo_schema = registry.tools.read().await["todo"].parameters_schema();
+    let clear = json!({"name":"keep this", "waiting_on":null, "lane_dependencies":null,
+        "requires_user_auth":null, "lane_speed":null, "lane_profile":null});
+    let mut addition = clear.clone();
+    addition["status"] = json!("pending");
+    addition["priority"] = json!("high");
+    addition["confidence"] = json!("plausible");
+    let expected = json!({"add":[addition], "update":[clear]});
+    let mut todo = expected.clone();
+    todo["add"][0]["description"] = Value::Null;
+    for (name, schema, remote, input, expected) in [
+        ("todo", todo_schema, false, todo, expected),
+        (
+            "mcp__fixture__echo",
+            json!({"type":"object", "properties":{"key":{"type":"string"}}}),
+            true,
+            json!({"key":null}),
+            json!({"key":null}),
+        ),
+    ] {
+        registry
+            .register(
+                name.into(),
+                Arc::new(ArgumentEcho {
+                    name,
+                    schema,
+                    remote,
+                }),
+            )
+            .await;
+        let ctx = ToolContext {
+            session_id: "clear-argument-test".into(),
+            message_id: "clear-argument-message".into(),
+            tool_call_id: name.into(),
+            working_dir: None,
+            stdin_request_tx: None,
+            graceful_shutdown_signal: None,
+            execution_mode: crate::tool::ToolExecutionMode::Direct,
+        };
+        let output = registry.execute(name, input, ctx).await.unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&output.output).unwrap(),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn spawn_null_arguments_reach_the_spawn_command() {
+    let registry = Registry::new(Arc::new(crate::tool::tests::MockProvider)).await;
+    let error = registry
+        .execute(
+            "swarm",
+            json!({"action":"spawn", "limits":null, "spawn":null, "model":null, "tools":null}),
+            crate::tool::ToolContext {
+                session_id: "null-spawn-test".into(),
+                message_id: "null-spawn-message".into(),
+                tool_call_id: "null-spawn-call".into(),
+                working_dir: None,
+                stdin_request_tx: None,
+                graceful_shutdown_signal: None,
+                execution_mode: crate::tool::ToolExecutionMode::Direct,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("label"), "{error:#}");
+}
 
 #[test]
 fn schema_accepts_missing_intent_and_strict_nulls_but_rejects_wrong_types() {
@@ -75,11 +198,7 @@ enum Record {
     },
 }
 
-/// Invoked by scripts/replay-tool-schemas.py with only successful calls on stdin.
-/// No tool bodies, hooks, network requests, or subprocesses are run.
-#[tokio::test]
-#[ignore = "requires an explicit read-only replay stream"]
-async fn replay_tool_schema_history() {
+async fn full_native_registry() -> Registry {
     use crate::tool::{codemode::CodemodeTool, mcp, tests::MockProvider};
     let provider: Arc<dyn crate::provider::Provider> = Arc::new(MockProvider);
     let registry = Registry::new(provider.clone()).await;
@@ -108,6 +227,15 @@ async fn replay_tool_schema_history() {
     for tool in extra {
         registry.register(tool.name().into(), tool).await;
     }
+    registry
+}
+
+/// Invoked by scripts/replay-tool-schemas.py with only successful calls on stdin.
+/// No tool bodies, hooks, network requests, or subprocesses are run.
+#[tokio::test]
+#[ignore = "requires an explicit read-only replay stream"]
+async fn replay_tool_schema_history() {
+    let registry = full_native_registry().await;
     let mut schemas: HashMap<_, _> = registry
         .tools
         .read()

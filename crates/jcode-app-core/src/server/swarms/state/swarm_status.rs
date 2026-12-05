@@ -57,6 +57,7 @@ pub(super) async fn broadcast_swarm_status_now(
         let Some(member) = members_guard.get_mut(sid) else {
             continue;
         };
+        member.refresh_runtime_model();
         member.event_txs.retain(|_, tx| !tx.is_closed());
         if let Some((_, tx)) = member.event_txs.iter().next() {
             member.event_tx = tx.clone();
@@ -160,6 +161,26 @@ pub(super) async fn broadcast_swarm_status_now(
     // Unbounded queue sends never await. Do not route through the generic
     // event projector: SwarmStatus itself cannot change a live projection.
     super::state::send_event_to_targets(&targets, event);
+}
+
+pub(super) async fn broadcast_provider_change(
+    session_id: &str,
+    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+    swarms_by_id: &Arc<RwLock<HashMap<String, HashSet<String>>>>,
+) {
+    let swarm_id = {
+        let mut members = swarm_members.write().await;
+        members.get_mut(session_id).and_then(|member| {
+            if member.refresh_runtime_model() {
+                member.swarm_id.clone()
+            } else {
+                None
+            }
+        })
+    };
+    if let Some(swarm_id) = swarm_id {
+        broadcast_swarm_status(&swarm_id, swarm_members, swarms_by_id).await;
+    }
 }
 
 /// Publish wait transitions immediately and refresh elapsed wait ages while a

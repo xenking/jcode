@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise a real daemon exec reload with a pending background swarm await.
 
-Usage: python3 tests/e2e/reload_await_daemon.py /absolute/path/to/jcode [--stop-tree]
+Usage: python3 tests/e2e/reload_await_daemon.py BINARY [--stop-tree | --boundary | --pending-wake | --pending-user | --pending-background | --pending-ask | --pending-todo]
 All inference is served by an in-process fake HTTP provider. Runtime, HOME and
 socket are isolated under JCODE_SCRATCH_DIR. No shared daemon is contacted.
 """
@@ -29,7 +29,8 @@ def eventually(label, f, seconds=45):
     raise AssertionError('timeout: ' + label)
 
 
-def main(binary, stop_tree=False):
+def main(binary, stop_tree=False, boundary=False, pending_wake=False, pending_user=False,
+         pending_background=False, pending_ask=False, pending_todo=False):
     scratch = Path(os.environ['JCODE_SCRATCH_DIR'])
     with tempfile.TemporaryDirectory(prefix='sr2-reload-', dir=scratch) as tmp:
         root = Path(tmp)
@@ -39,6 +40,7 @@ def main(binary, stop_tree=False):
             path.mkdir()
         calls = []
         lock = threading.Lock()
+        todo_dependency = None
 
         class Provider(BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -63,6 +65,36 @@ def main(binary, stop_tree=False):
                         (controls / (name + '.held')).touch()
                         eventually('release ' + name, lambda: (controls / (name + '.release')).exists(), 180)
                 tool = None
+                if pending_todo and '[set-todo-dependency]' in all_text and 'call_deferred_todo' not in all_text:
+                    tool = ('call_deferred_todo', 'todo', {'add': [{
+                        'name': 'Work waits for the worker', 'status': 'in_progress',
+                        'priority': 'high', 'confidence': 'validated',
+                        'waiting_on': {'ids': [todo_dependency], 'reason': 'Await the running worker'},
+                    }]})
+                if (pending_todo and 'call_deferred_todo' in all_text and 'call_complete_deferred_todo' not in all_text
+                        and (controls / 'new.tool.release').exists()):
+                    tool = ('call_complete_deferred_todo', 'todo', {'update': [{
+                        'name': 'Work waits for the worker', 'status': 'completed',
+                    }]})
+                if pending_ask and '[ask-during-drain]' in all_text and 'call_deferred_ask' not in all_text:
+                    tool = ('call_deferred_ask', 'ask', {'questions': [{
+                        'question': 'Choose your option?', 'options': [{'label': 'A'}, {'label': 'B'}],
+                    }]})
+                if pending_background and '[hold:old]' in all_text and 'call_deferred_bg' not in all_text:
+                    started, release = (shlex.quote(str(controls / name))
+                                        for name in ('bg.started', 'bg.release'))
+                    tool = ('call_deferred_bg', 'bash', {
+                        'command': f'touch {started}; while [ ! -f {release} ]; do sleep 0.05; done; printf "%s%s\\n" background-finished -in-drain',
+                        'intent': 'Complete an existing background task during the drain',
+                        'run_in_background': True, 'notify': True, 'wake': True,
+                    })
+                if boundary and '[hold:new]' in all_text and 'call_boundary_await' not in all_text:
+                    started, release = (shlex.quote(str(controls / name))
+                                        for name in ('new.tool.started', 'new.tool.release'))
+                    tool = ('call_boundary_await', 'bash', {
+                        'command': f'echo once >> {started}; while [ ! -f {release} ]; do sleep 0.05; done; echo worker-finished',
+                        'intent': 'Hold the awaited worker after replacement',
+                    })
                 if stop_tree and not explicit_resume and '[stop-tree-parent]' in all_text:
                     previous = {call['id'] for msg in messages for call in msg.get('tool_calls', []) or []}
                     if 'stop-tree-todo' not in previous:
@@ -197,7 +229,15 @@ def main(binary, stop_tree=False):
                 return result
             def wake_count():
                 with lock:
-                    return sum('Swarm await finished' in json.dumps([m for m in msgs if m.get('role') == 'user'][-2:]) for msgs in calls)
+                    users = [[m for m in msgs if m.get('role') == 'user'] for msgs in calls
+                             if 'call_complete_deferred_todo' not in json.dumps(msgs)]
+                    return sum('Swarm await finished' in json.dumps(msgs[-2:])
+                               and 'user-typed-in-drain' not in json.dumps(msgs[-1:]) for msgs in users)
+
+            def requests_with(marker, include_history=False):
+                with lock:
+                    return sum(marker in json.dumps(msgs if include_history else [m for m in msgs if m.get('role') == 'user'][-1:])
+                               for msgs in calls)
             def debug_command(command, session_id=None):
                 with socket.socket(socket.AF_UNIX) as debug:
                     debug.settimeout(10)
@@ -220,14 +260,42 @@ def main(binary, stop_tree=False):
                 event(lambda e: e.get('type') in ('history', 'session') and e.get('session_id') == coordinator,
                       'resubscribe')
 
-            def restart(id):
+            def restart(id, at_boundary=False, ask_request_id=None):
                 nonlocal sock
                 # Dispatch the same non-selfdev pinned exec handler as rollout,
                 # without staging or promoting a different installed version.
-                response = debug_command('server:reload:verify-exec')
+                response = debug_command('reload:verify-boundary' if at_boundary else 'server:reload:verify-exec')
                 assert response['ok'], response
                 reload_id = json.loads(response['output'])['request_id']
                 trace = jhome / 'reload-traces' / (reload_id + '.jsonl')
+                if at_boundary:
+                    eventually('requested safe boundary', lambda: trace.exists() and 'boundary_drain_requested' in trace.read_text())
+                    assert not (controls / 'new.tool.started').exists()
+                    if pending_wake:
+                        send({'type': 'comm_message', 'id': 30, 'from_session': coordinator, 'to_session': old,
+                              'message': 'private-wake-during-rollout', 'wake': True})
+                        event(lambda e: e.get('type') == 'ack' and e.get('id') == 30, 'wake accepted before exec', 3)
+                        event(lambda e: e.get('type') == 'done' and e.get('id') == 30, 'wake recorded before exec', 3)
+                        assert not requests_with('private-wake-during-rollout', include_history=True)
+                    if pending_user:
+                        send({'type': 'message', 'id': 31, 'content': 'user-typed-in-drain'})
+                        event(lambda e: e.get('type') == 'done' and e.get('id') == 31, 'prompt parked before exec', 3)
+                        assert not requests_with('user-typed-in-drain')
+                    if pending_background:
+                        (controls / 'bg.release').touch()
+                        def completed_wake_owned():
+                            return any('background-finished-in-drain' in path.read_text()
+                                       for path in (jhome / 'deferred-wakes').glob('*.json'))
+                        eventually('completed Bash wake recorded before exec', completed_wake_owned, 5)
+                        assert not requests_with('background-finished-in-drain', include_history=True)
+                    if ask_request_id:
+                        send({'type': 'ask_user_response', 'id': 32, 'request_id': ask_request_id,
+                              'response': {'answers': [{'selected': ['B']}]}})
+                        event(lambda e: e.get('type') == 'done' and e.get('id') == 32, 'answer accepted before exec', 3)
+                        event(lambda e: e.get('type') == 'tool_done' and e.get('name') == 'ask'
+                              and 'Choose your option? -> B' in str(e.get('output')), 'ask result before checkpoint', 3)
+                        assert not requests_with('Choose your option? -> B', include_history=True)
+                    (controls / 'new.release').touch()
                 # Keep the old connection attached until exec is committed.
                 eventually('exec marker', lambda: trace.exists() and '"exec_start"' in trace.read_text())
                 stream.close()
@@ -367,27 +435,78 @@ def main(binary, stop_tree=False):
             (controls / 'old.release').touch()
             eventually('old completion', lambda: any(s.get('final_response', {}).get('completed') for s in states() if s.get('final_response')))
             eventually('old wake', lambda: wake_count() == 1)
+            if pending_background:
+                eventually('original Bash starts', (controls / 'bg.started').exists)
             new = spawn(4, 'new')
             pending = await_all(5)
             assert pending['background_started'], pending
             assert {m['session_id'] for m in pending['members']} == {old, new}, pending
             eventually('pending persisted', lambda: any(s.get('final_response') is None for s in states()))
+            if pending_todo:
+                todo_dependency = pending['summary'].split('Dependency ID: `', 1)[1].split('`', 1)[0]
+                send({'type': 'message', 'id': 34, 'content': '[set-todo-dependency]'})
+                event(lambda e: e.get('type') == 'done' and e.get('id') == 34, 'todo saved')
+                todo_path = jhome / 'todos' / (coordinator + '.json')
+                assert json.loads(todo_path.read_text())[0]['waiting_on'] == [todo_dependency]
+            ask_request_id = None
+            if pending_ask:
+                send({'type': 'message', 'id': 33, 'content': '[ask-during-drain]'})
+                ask_request_id = event(lambda e: e.get('type') == 'ask_user_request', 'ask shown')['request_id']
             def held_calls():
                 with lock:
                     return sum('[hold:new] do work' in json.dumps(msgs) for msgs in calls)
-            restart(7)
-            eventually('worker reaches the provider in the new generation', lambda: held_calls() == 2)
+            restart(7, at_boundary=boundary, ask_request_id=ask_request_id)
+            if boundary:
+                eventually('deferred tool starts', (controls / 'new.tool.started').exists)
+                assert held_calls() == 1, 'boundary reload repeated the held request'
+            else:
+                eventually('worker reaches the provider in the new generation', lambda: held_calls() == 2)
             assert next(m for m in members(8) if m['session_id'] == new)['status'] == 'running'
             time.sleep(2)
             assert wake_count() == 1, 'old completion replayed on reload'
             assert any(s.get('final_response') is None for s in states()), f'pending await vanished during reload: {states()}'
+            if pending_todo:
+                assert json.loads(todo_path.read_text())[0]['waiting_on'] == [todo_dependency]
             assert not any(m['session_id'] == new and m['status'] == 'ready' for m in observed_members), observed_members
-            (controls / 'new.release').touch()
+            (controls / ('new.tool.release' if boundary else 'new.release')).touch()
             final = eventually('resumed await completes', lambda: next((s for s in states() if s.get('final_response') and s['final_response'].get('completed') and any(m['session_id'] == new for m in s['final_response']['members'])), None), 60)
             assert {m['session_id'] for m in final['final_response']['members']} == {old, new}, final
             eventually('new wake', lambda: wake_count() == 2, 60)
+            if pending_todo:
+                eventually('restored todo completes after its dependency',
+                           lambda: json.loads(todo_path.read_text())[0]['status'] == 'completed')
             time.sleep(3)
             assert wake_count() == 2, 'completion replayed more than once'
+            if boundary:
+                assert (controls / 'new.tool.started').read_text().splitlines() == ['once']
+                with lock:
+                    tool_results = [m for msgs in calls for m in msgs
+                                    if m.get('tool_call_id') == 'call_boundary_await']
+                assert any('worker-finished' in str(m.get('content')) for m in tool_results), tool_results
+            if pending_wake:
+                def dm_requests():
+                    return requests_with('private-wake-during-rollout', include_history=True)
+                eventually('ready worker receives pre-exec DM', dm_requests, 10)
+                eventually('deferred wake acknowledged in the transcript',
+                           lambda: not list((jhome / 'deferred-wakes').glob('*.json')))
+                assert dm_requests() == 1, 'deferred wake delivered twice'
+            if pending_background:
+                def background_requests():
+                    return requests_with('background-finished-in-drain', include_history=True)
+                eventually('worker receives Bash completion', background_requests, 10)
+                assert background_requests() == 1, 'background completion delivered twice'
+            if pending_user:
+                eventually('coordinator receives queued user prompt on reconnect',
+                           lambda: requests_with('user-typed-in-drain'), 10)
+                assert requests_with('user-typed-in-drain') == 1, 'user prompt delivered twice'
+            if pending_ask:
+                def answer_calls():
+                    with lock:
+                        return [msgs for msgs in calls if any(
+                            m.get('tool_call_id') == 'call_deferred_ask' and 'Choose your option? -> B' in str(m.get('content'))
+                            for m in msgs)]
+                received = eventually('replacement receives the ask answer', answer_calls, 10)
+                assert all(sum(m.get('tool_call_id') == 'call_deferred_ask' for m in msgs) == 1 for msgs in received)
             for id, worker in enumerate((old, new), 9):
                 send({'type': 'comm_stop', 'id': id, 'session_id': coordinator,
                       'target_session': worker, 'force': True})
@@ -405,7 +524,7 @@ def main(binary, stop_tree=False):
             print('runtime files:', [str(p.relative_to(root)) for p in root.rglob('*') if p.is_file()], file=sys.stderr)
             raise
         finally:
-            for name in ('old', 'new', 'stop-tree'):
+            for name in ('old', 'new', 'new.tool', 'stop-tree', 'bg'):
                 (controls / (name + '.release')).touch()
             if sock:
                 sock.close()
@@ -420,4 +539,9 @@ def main(binary, stop_tree=False):
 
 
 if __name__ == '__main__':
-    main(str(Path(sys.argv[1]).resolve()), stop_tree='--stop-tree' in sys.argv[2:])
+    flags = sys.argv[2:]
+    main(str(Path(sys.argv[1]).resolve()), stop_tree='--stop-tree' in flags,
+         boundary='--boundary' in flags or any(flag.startswith('--pending-') for flag in flags),
+         pending_wake='--pending-wake' in flags, pending_user='--pending-user' in flags,
+         pending_background='--pending-background' in flags, pending_ask='--pending-ask' in flags,
+         pending_todo='--pending-todo' in flags)

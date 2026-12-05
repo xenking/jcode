@@ -195,6 +195,25 @@ pub struct SwarmMember {
     pub runtime: crate::protocol::SwarmMemberRuntime,
 }
 
+impl SwarmMember {
+    pub(super) fn refresh_runtime_model(&mut self) -> bool {
+        let Some((provider, model, effort)) =
+            super::SessionControlHandle::serving_model_identity(&self.session_id)
+        else {
+            return false;
+        };
+        let changed = self.runtime.provider.as_ref() != Some(&provider)
+            || self.runtime.model.as_ref() != Some(&model)
+            || self.runtime.effort != effort;
+        if changed {
+            self.runtime.provider = Some(provider);
+            self.runtime.model = Some(model);
+            self.runtime.effort = effort;
+        }
+        changed
+    }
+}
+
 #[async_trait::async_trait]
 impl crate::cache_keepalive::Workers for RwLock<HashMap<String, SwarmMember>> {
     async fn has_live_workers(&self, session_id: &str) -> bool {

@@ -1,16 +1,17 @@
 use super::*;
 use anyhow::{Result, anyhow};
 
+fn transcript_needs_continuation(agent: &Agent) -> bool {
+    crate::agent::last_turn_message_for_recovery(agent.iter_messages())
+        .is_some_and(crate::server::reload_transcript::turn_needs_continuation)
+}
+
 #[test]
 fn restored_active_bootstrap_context_is_not_an_interrupted_turn() {
     let mut session = crate::session::Session::create(None, None);
     assert!(session.ensure_initial_session_context_message());
     let agent = test_agent(session.cloned_messages());
-    assert!(!restored_session_was_interrupted(
-        session.id(),
-        &crate::session::SessionStatus::Active,
-        &agent,
-    ));
+    assert!(!transcript_needs_continuation(&agent));
     assert_eq!(
         agent.reload_resume_plan(true),
         crate::agent::ResumePlan::Nothing
@@ -25,11 +26,7 @@ fn restored_active_bootstrap_context_is_not_an_interrupted_turn() {
         Some(crate::session::StoredDisplayRole::System),
     );
     let agent = test_agent(session.cloned_messages());
-    assert!(restored_session_was_interrupted(
-        session.id(),
-        &crate::session::SessionStatus::Active,
-        &agent,
-    ));
+    assert!(transcript_needs_continuation(&agent));
     assert_eq!(
         agent.reload_resume_plan(true),
         crate::agent::ResumePlan::UserPrompt
@@ -57,11 +54,7 @@ fn restored_active_pending_tool_counts_as_interrupted() {
         token_usage: None,
     };
     let agent = test_agent(vec![message]);
-    assert!(restored_session_was_interrupted(
-        "session_pending_bg",
-        &crate::session::SessionStatus::Active,
-        &agent,
-    ));
+    assert!(transcript_needs_continuation(&agent));
 }
 
 #[test]
@@ -82,11 +75,7 @@ fn restored_active_completed_assistant_does_not_count_as_interrupted() {
         tool_duration_ms: None,
         token_usage: None,
     }]);
-    assert!(!restored_session_was_interrupted(
-        "session_done",
-        &crate::session::SessionStatus::Active,
-        &agent,
-    ));
+    assert!(!transcript_needs_continuation(&agent));
 }
 
 #[test]
@@ -201,200 +190,6 @@ fn ignores_normal_tool_errors() {
     }]);
 
     assert!(!session_was_interrupted_by_reload(&agent));
-}
-
-#[test]
-fn restored_closed_session_with_reload_marker_still_counts_as_interrupted() {
-    let agent = test_agent(vec![crate::session::StoredMessage {
-        codemode: None,
-        ask: None,
-        attachment_data: None,
-        id: "msg_5".to_string(),
-        role: crate::message::Role::Assistant,
-        content: vec![ContentBlock::Text {
-            text: "partial\n\n[generation interrupted - server reloading]".to_string(),
-            cache_control: None,
-        }]
-        .into(),
-        display_role: None,
-        timestamp: None,
-        tool_duration_ms: None,
-        token_usage: None,
-    }]);
-
-    assert!(restored_session_was_interrupted(
-        "session_test_reload",
-        &crate::session::SessionStatus::Closed,
-        &agent,
-    ));
-}
-
-#[test]
-fn restored_closed_session_with_pending_user_message_during_reload_should_count_as_interrupted()
--> Result<()> {
-    let _guard = crate::storage::lock_test_env();
-    let runtime = tempfile::TempDir::new().map_err(|e| anyhow!(e))?;
-    let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
-    crate::env::set_var("JCODE_RUNTIME_DIR", runtime.path());
-    crate::server::write_reload_state(
-        "reload-pending-user",
-        "test-hash",
-        crate::server::ReloadPhase::Starting,
-        Some("session_test_reload".to_string()),
-    );
-
-    let agent = test_agent(vec![crate::session::StoredMessage {
-        codemode: None,
-        ask: None,
-        attachment_data: None,
-        id: "msg_pending_reload".to_string(),
-        role: crate::message::Role::User,
-        content: vec![ContentBlock::Text {
-            text: "continue this after reload".to_string(),
-            cache_control: None,
-        }]
-        .into(),
-        display_role: None,
-        timestamp: None,
-        tool_duration_ms: None,
-        token_usage: None,
-    }]);
-
-    let interrupted = restored_session_was_interrupted(
-        "session_test_reload",
-        &crate::session::SessionStatus::Closed,
-        &agent,
-    );
-
-    crate::server::clear_reload_marker();
-    if let Some(prev_runtime) = prev_runtime {
-        crate::env::set_var("JCODE_RUNTIME_DIR", prev_runtime);
-    } else {
-        crate::env::remove_var("JCODE_RUNTIME_DIR");
-    }
-
-    assert!(
-        interrupted,
-        "a session closed by reload cleanup while processing should be auto-resumed"
-    );
-    Ok(())
-}
-
-#[test]
-fn restored_closed_session_with_pending_user_message_during_socket_ready_handoff_counts_as_interrupted()
--> Result<()> {
-    let _guard = crate::storage::lock_test_env();
-    let runtime = tempfile::TempDir::new().map_err(|e| anyhow!(e))?;
-    let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
-    crate::env::set_var("JCODE_RUNTIME_DIR", runtime.path());
-    crate::server::write_reload_state(
-        "reload-pending-user-ready",
-        "test-hash",
-        crate::server::ReloadPhase::SocketReady,
-        Some("session_test_reload".to_string()),
-    );
-
-    let agent = test_agent(vec![crate::session::StoredMessage {
-        codemode: None,
-        ask: None,
-        attachment_data: None,
-        id: "msg_pending_reload_ready".to_string(),
-        role: crate::message::Role::User,
-        content: vec![ContentBlock::Text {
-            text: "continue this after socket-ready handoff".to_string(),
-            cache_control: None,
-        }]
-        .into(),
-        display_role: None,
-        timestamp: None,
-        tool_duration_ms: None,
-        token_usage: None,
-    }]);
-
-    let interrupted = restored_session_was_interrupted(
-        "session_test_reload",
-        &crate::session::SessionStatus::Closed,
-        &agent,
-    );
-
-    crate::server::clear_reload_marker();
-    if let Some(prev_runtime) = prev_runtime {
-        crate::env::set_var("JCODE_RUNTIME_DIR", prev_runtime);
-    } else {
-        crate::env::remove_var("JCODE_RUNTIME_DIR");
-    }
-
-    assert!(
-        interrupted,
-        "a pending user turn closed during socket-ready handoff should still be auto-resumed"
-    );
-    Ok(())
-}
-
-#[test]
-fn restored_closed_session_with_pending_user_message_without_reload_marker_is_not_interrupted() {
-    let _guard = crate::storage::lock_test_env();
-    let runtime = tempfile::TempDir::new().expect("runtime dir");
-    let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
-    crate::env::set_var("JCODE_RUNTIME_DIR", runtime.path());
-    crate::server::clear_reload_marker();
-
-    let agent = test_agent(vec![crate::session::StoredMessage {
-        codemode: None,
-        ask: None,
-        attachment_data: None,
-        id: "msg_pending_normal_close".to_string(),
-        role: crate::message::Role::User,
-        content: vec![ContentBlock::Text {
-            text: "normal pending user text".to_string(),
-            cache_control: None,
-        }]
-        .into(),
-        display_role: None,
-        timestamp: None,
-        tool_duration_ms: None,
-        token_usage: None,
-    }]);
-
-    let interrupted = restored_session_was_interrupted(
-        "session_test_reload",
-        &crate::session::SessionStatus::Closed,
-        &agent,
-    );
-
-    if let Some(prev_runtime) = prev_runtime {
-        crate::env::set_var("JCODE_RUNTIME_DIR", prev_runtime);
-    } else {
-        crate::env::remove_var("JCODE_RUNTIME_DIR");
-    }
-
-    assert!(!interrupted);
-}
-
-#[test]
-fn restored_closed_session_without_reload_marker_is_not_interrupted() {
-    let agent = test_agent(vec![crate::session::StoredMessage {
-        codemode: None,
-        ask: None,
-        attachment_data: None,
-        id: "msg_6".to_string(),
-        role: crate::message::Role::Assistant,
-        content: vec![ContentBlock::Text {
-            text: "finished normally".to_string(),
-            cache_control: None,
-        }]
-        .into(),
-        display_role: None,
-        timestamp: None,
-        tool_duration_ms: None,
-        token_usage: None,
-    }]);
-
-    assert!(!restored_session_was_interrupted(
-        "session_test_reload",
-        &crate::session::SessionStatus::Closed,
-        &agent,
-    ));
 }
 
 #[test]

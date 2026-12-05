@@ -1105,20 +1105,15 @@ async fn wake_during_a_drain_waits_and_starts_once_after_release() {
     let hold = crate::turn_activity::global()
         .hold_new_turns_for(&[&session_id])
         .unwrap();
-    let wake = super::live_turn::run_live_turn_if_idle(
+    let accepted = super::live_turn::run_live_turn_if_idle(
         &session_id,
         "wake me",
         None,
         &sessions,
         super::live_turn::LiveTurnSwarmContext::new(&members, &swarms, &history, &counter, &events),
-    );
-    tokio::pin!(wake);
-    assert!(
-        timeout(Duration::from_millis(300), &mut wake)
-            .await
-            .is_err(),
-        "a wake must wait for the drain"
-    );
+    )
+    .await;
+    assert!(accepted, "the wake must be accepted during the drain");
     assert!(
         crate::turn_activity::global()
             .snapshot()
@@ -1128,12 +1123,6 @@ async fn wake_during_a_drain_waits_and_starts_once_after_release() {
     );
 
     drop(hold);
-    assert!(
-        timeout(Duration::from_secs(5), &mut wake)
-            .await
-            .expect("released wake must start"),
-        "the released wake starts its turn"
-    );
     timeout(Duration::from_secs(5), async {
         loop {
             if matches!(

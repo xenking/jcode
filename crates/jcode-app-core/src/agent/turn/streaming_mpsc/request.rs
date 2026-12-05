@@ -3,6 +3,42 @@
 use super::*;
 
 impl Agent {
+    pub(super) fn stream_cache_request_event(
+        &self,
+        send_messages: &[Message],
+        durable_message_count: usize,
+        tools: &[ToolDefinition],
+        split_prompt: &crate::prompt::SplitSystemPrompt,
+    ) -> ServerEvent {
+        let dynamic_is_tail = matches!(
+            jcode_provider_core::parse_provider_hint(self.provider.name()),
+            Some(jcode_provider_core::ActiveProvider::Claude)
+        );
+        // Claude receives the dynamic block after the transcript, so it
+        // belongs to the request-only tail of the cache signature.
+        let mut ephemeral_signature_messages: Vec<Message> =
+            send_messages[durable_message_count..].to_vec();
+        if dynamic_is_tail && !split_prompt.dynamic_part.is_empty() {
+            let mut dynamic = Message::user(&split_prompt.dynamic_part);
+            dynamic.timestamp = None;
+            ephemeral_signature_messages.push(dynamic);
+        }
+        let system_signature_text = if dynamic_is_tail || split_prompt.dynamic_part.is_empty() {
+            std::borrow::Cow::Borrowed(split_prompt.static_part.as_str())
+        } else {
+            std::borrow::Cow::Owned(format!(
+                "{}\n\n{}",
+                split_prompt.static_part, split_prompt.dynamic_part
+            ))
+        };
+        kv_cache_request_event(
+            &send_messages[..durable_message_count],
+            tools,
+            &system_signature_text,
+            &ephemeral_signature_messages,
+        )
+    }
+
     /// ACP owns conversation state and tool execution. Only forward the latest
     /// visible user input, never harness reminders or a synthesized inference prompt.
     pub(in crate::agent) fn native_agent_messages(&self) -> Vec<Message> {

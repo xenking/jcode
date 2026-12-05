@@ -41,7 +41,7 @@ async fn resume_keeps_persisted_member_swarm_and_drops_temporary_swarm() {
     assert!(!members.contains_key(temp));
     let member = members.get(resumed).expect("resumed member");
     assert_eq!(member.swarm_id, Some(format!("session:{resumed}")));
-    assert_eq!(member.status, "ready");
+    assert_eq!(member.status, "stopped");
     drop(members);
     let swarms = swarms_by_id.read().await;
     assert!(

@@ -16,6 +16,23 @@ fn assistant_with_native(item: serde_json::Value) -> Message {
 }
 
 #[test]
+fn redacted_thinking_replays_without_hosted_tools() {
+    let redacted = json!({"type": "redacted_thinking", "data": "opaque-fixture"});
+    let messages = [
+        Message::user("start"),
+        assistant_with_native(redacted.clone()),
+        Message::user("next"),
+    ];
+    let formatted = format_messages_with_native(&messages, false, &[], false);
+    assert_eq!(formatted.len(), 3);
+    assert_eq!(formatted[1].role, "assistant");
+    assert_eq!(
+        serde_json::to_value(&formatted[1].content).unwrap(),
+        json!([redacted])
+    );
+}
+
+#[test]
 fn orphaned_server_tool_use_is_dropped_from_completed_history() {
     let messages = vec![
         assistant_with_native(json!({

@@ -52,7 +52,15 @@ const GATE_CONTEXT_LIMIT: usize = 8 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GateDecision {
     Allow,
-    Block { reason: String },
+    Block {
+        reason: String,
+    },
+    /// The hook asked for the owner to approve the call. jcode turns this into
+    /// one approval card naming the call and the reason. No card is shown
+    /// unless a gate emitted an `ask` verdict.
+    Ask {
+        reason: String,
+    },
 }
 
 /// Full result of running every configured `pre_tool` gate.
@@ -81,6 +89,7 @@ impl GateOutcome {
 #[derive(Debug, Default, PartialEq)]
 struct CommandVerdict {
     block: Option<String>,
+    ask: Option<String>,
     updated_input: Option<Value>,
     context: Option<String>,
 }
@@ -108,7 +117,7 @@ fn json_str<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 /// `hookSpecificOutput.permissionDecision` (`allow`, `deny`, or `ask`) with
 /// `permissionDecisionReason`; `hookSpecificOutput.updatedInput`;
 /// `hookSpecificOutput.additionalContext`; and top-level `systemMessage`.
-/// jcode has no interactive approval for hooks, so `ask` blocks. Stdout that
+/// An `ask` verdict becomes one owner approval card for the call. Stdout that
 /// is not a JSON object is ignored, preserving the plain exit-code contract.
 fn parse_gate_stdout(stdout: &str) -> CommandVerdict {
     let trimmed = stdout.trim();
@@ -142,11 +151,9 @@ fn parse_gate_stdout(stdout: &str) -> CommandVerdict {
         }
         Some("ask") => {
             let reason = json_str(specific, "permissionDecisionReason")
-                .or_else(|| json_str(&value, "reason"));
-            verdict.block = Some(match reason {
-                Some(reason) => format!("requires user approval: {reason}"),
-                None => "requires user approval (pre_tool hook asked)".to_string(),
-            });
+                .or_else(|| json_str(&value, "reason"))
+                .unwrap_or("pre_tool hook requests owner approval");
+            verdict.ask = Some(truncate_bytes(reason, BLOCK_REASON_LIMIT).to_string());
         }
         _ => {}
     }
@@ -640,20 +647,38 @@ pub async fn run_pre_tool_gate(
         }
         let verdict = run_pre_tool_command(&command_line, &event, tool_name, &current_input).await;
         if let Some(reason) = verdict.block {
-            if outcome.decision == GateDecision::Allow {
+            // A hard block overrides an earlier ask and wins over any later one.
+            if !matches!(outcome.decision, GateDecision::Block { .. }) {
                 outcome.decision = GateDecision::Block { reason };
             }
-        } else if outcome.decision == GateDecision::Allow
-            && let Some(updated) = verdict.updated_input
-        {
-            current_input = updated.to_string();
-            outcome.updated_input = Some(updated);
+        } else if let Some(reason) = verdict.ask {
+            if outcome.decision == GateDecision::Allow {
+                outcome.decision = GateDecision::Ask { reason };
+            }
+        } else if let Some(updated) = verdict.updated_input {
+            match outcome.decision {
+                GateDecision::Allow => {
+                    current_input = updated.to_string();
+                    outcome.updated_input = Some(updated);
+                }
+                GateDecision::Ask { .. } => {
+                    let rewritten = updated.to_string();
+                    if rewritten != current_input {
+                        outcome.decision = GateDecision::Block {
+                            reason:
+                                "a later pre_tool hook tried to rewrite a call pending approval"
+                                    .into(),
+                        };
+                    }
+                }
+                GateDecision::Block { .. } => {}
+            }
         }
         if let Some(context) = verdict.context {
             outcome.additional_context.push(context);
         }
     }
-    if outcome.decision != GateDecision::Allow {
+    if matches!(outcome.decision, GateDecision::Block { .. }) {
         outcome.updated_input = None;
     }
     outcome

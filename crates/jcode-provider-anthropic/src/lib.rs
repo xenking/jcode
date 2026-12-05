@@ -78,16 +78,7 @@ pub fn format_messages_with_native(
 ) -> Vec<ApiMessage> {
     use std::collections::HashSet;
     let available: HashSet<&str> = api_tools.iter().map(|tool| tool.name.as_str()).collect();
-    // Pre-pass: drop duplicate tool_results for the same tool_use_id.
-    //
-    // Anthropic rejects the whole request (400 "unexpected `tool_use_id` found
-    // in `tool_result` blocks") when a tool_use_id appears twice, because after
-    // same-role merging only the first result lines up with the tool_use in the
-    // preceding assistant message. Duplicates are produced by the missing
-    // tool-output repair racing a still-running tool: the repair inserts a
-    // synthetic placeholder result, then the real result lands moments later,
-    // and the conversation is permanently unsendable. Prefer the real output
-    // over the synthetic placeholder, and otherwise keep the first occurrence.
+    // Anthropic rejects duplicate tool results; prefer the real result over a recovery placeholder.
     // Repair persisted provider-native Anthropic server-tool history before replay.
     // Ordinary ToolUse blocks already have a synthetic-result repair below, but
     // server_tool_use / web_search_tool_result pairs are stored as ProviderNative
@@ -389,11 +380,7 @@ pub fn format_content_blocks(blocks: &[ContentBlock], is_oauth: bool) -> Vec<Api
     format_content_blocks_with_native(blocks, is_oauth, false)
 }
 
-/// True when an assistant message ends on a raw server tool block, i.e. the
-/// shape of a provider-native turn paused with `pause_turn`. Anthropic resumes
-/// such a turn when it is resent as-is. A turn that searched and then went on to
-/// produce text (e.g. interrupted mid-answer) ends on that text instead, and
-/// still needs the continuation user turn to avoid a prefill rejection.
+/// A trailing server-tool block is the provider's `pause_turn` resume shape.
 fn is_paused_server_tool_turn(message: &ApiMessage) -> bool {
     matches!(message.content.last(), Some(ApiContentBlock::Raw(_)))
 }
@@ -414,17 +401,22 @@ pub fn format_content_blocks_with_native(
         match block {
             ContentBlock::ProviderNative { provider, item } => {
                 use jcode_message_types::provider_native;
-                // Replay raw blocks without constructing discarded result summaries.
-                // Call starts must still update the shared same-id map, including
-                // collisions with later cross-provider items.
+                let block_type = item.get("type").and_then(Value::as_str);
+                let anthropic = provider == provider_native::PROVIDER_NATIVE_ANTHROPIC;
+                if anthropic
+                    && block_type == Some("redacted_thinking")
+                    && let Some(data) = item.get("data").and_then(Value::as_str)
+                {
+                    result.push(ApiContentBlock::RedactedThinking {
+                        data: data.to_owned(),
+                    });
+                    continue;
+                }
                 let replay = native_replay
-                    && provider == provider_native::PROVIDER_NATIVE_ANTHROPIC
-                    && item
-                        .get("type")
-                        .and_then(Value::as_str)
-                        .is_some_and(provider_native::is_anthropic_server_tool_block);
+                    && anthropic
+                    && block_type.is_some_and(provider_native::is_anthropic_server_tool_block);
                 if replay {
-                    if item.get("type").and_then(Value::as_str) == Some("server_tool_use")
+                    if block_type == Some("server_tool_use")
                         && let Some(id) = item.get("id").and_then(Value::as_str)
                     {
                         native_call_inputs.insert(
@@ -907,6 +899,8 @@ pub enum ApiContentBlock {
     },
     #[serde(rename = "thinking")]
     Thinking { thinking: String, signature: String },
+    #[serde(rename = "redacted_thinking")]
+    RedactedThinking { data: String },
     #[serde(rename = "image")]
     Image {
         source: ApiImageSource,
@@ -932,7 +926,10 @@ impl ApiContentBlock {
             | Self::ToolUse { cache_control, .. }
             | Self::ToolResult { cache_control, .. }
             | Self::Image { cache_control, .. } => Some(cache_control),
-            Self::Thinking { .. } | Self::EffortControl(_) | Self::Raw(_) => None,
+            Self::Thinking { .. }
+            | Self::RedactedThinking { .. }
+            | Self::EffortControl(_)
+            | Self::Raw(_) => None,
         }
     }
 

@@ -390,6 +390,8 @@ discovery pass only.
 | `getRuntimeInfo(id)` | Provider, model route, protocol, capability, and health metadata |
 | `setApiKey(provider, key)` / `clearApiKey(provider)` | Atomically provision or remove owner-only API-key files |
 | `readFile(id, path, maxBytes?)` | Read bounded UTF-8 text under the session root |
+| `resolveFileReferences(id, references)` | Resolve transcript file mentions on the session host |
+| `openFileReference(id, path)` | Preview a resolved text file, image, or directory on the session host |
 | `findFiles(id, query, limit?)` | Find rooted files by path substring |
 | `searchText(id, query, options?)` | Bounded rooted literal text search |
 | `fileStatus(id, path)` | Read safe rooted file metadata |

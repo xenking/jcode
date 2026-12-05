@@ -261,7 +261,9 @@ impl RecoveryOwner {
     }
 
     async fn prepare(&self, record: &ReloadRecoveryRecord) -> Result<RecoveryAdmission> {
-        if record.directive.continuation_message.trim().is_empty() {
+        if record.boundary_unstarted.is_none()
+            && record.directive.continuation_message.trim().is_empty()
+        {
             finish_pending(
                 &record.session_id,
                 ReloadRecoveryStatus::Blocked,
@@ -422,7 +424,11 @@ impl RecoveryOwner {
         );
         let wake = record.wake;
         if !wake {
-            let plan = { agent.lock().await.reload_resume_plan(true) };
+            let plan = if record.boundary_unstarted.is_some() {
+                crate::agent::ResumePlan::AssistantText
+            } else {
+                agent.lock().await.reload_resume_plan(true)
+            };
             match plan {
                 crate::agent::ResumePlan::Nothing => {
                     // Consumed, not a tombstone: a later crash mid-turn must
@@ -489,6 +495,7 @@ impl RecoveryOwner {
                     Arc::clone(&agent),
                     &lease,
                     events.sender(),
+                    record.boundary_unstarted.as_deref(),
                 )
                 .await
             }

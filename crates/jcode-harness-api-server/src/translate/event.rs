@@ -449,6 +449,16 @@ impl BridgeState {
                     ),
                 }
             }
+            "ask_settled" => match serde_json::from_value(event["record"].clone()) {
+                Ok(record) => vec![ServerFrame::event(ApiEvent::AskSettled {
+                    session_id: self.event_session_id(),
+                    tool_call_id: event["tool_call_id"].as_str().unwrap_or("").to_owned(),
+                    record,
+                })],
+                Err(error) => {
+                    Self::invalid_daemon_event(None, format!("invalid decision record: {error}"))
+                }
+            },
             "client_ask_state" => {
                 let id = event["id"].as_u64().unwrap_or(0);
                 let Some(api_id) = self.take_simple(id, SimpleKind::ClientAsk) else {

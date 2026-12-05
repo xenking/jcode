@@ -14,12 +14,17 @@
 //! started turn in their UI.
 
 use super::turn_failover::process_reserved_locked_context_with_server_failover;
+
+#[path = "deferred_wake.rs"]
+mod deferred_wake;
 use super::{
     SwarmEvent, SwarmMember, truncate_detail, update_member_status,
     update_member_status_with_report,
 };
 use crate::agent::Agent;
 use crate::protocol::ServerEvent;
+use deferred_wake::run_or_defer_wake;
+pub(in crate::server) use deferred_wake::{cancel_deferred_wakes, resume_deferred_wakes};
 use futures::FutureExt;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -130,6 +135,7 @@ pub(super) async fn idle_live_agent(
 }
 
 /// Content and presentation metadata for a server-initiated turn.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct LiveTurnInput {
     pub message: String,
     pub images: Vec<(String, String)>,
@@ -145,7 +151,8 @@ pub(super) struct LiveTurnInput {
 /// `failed` when it finishes. A synthetic terminal `Done { id: 0 }` (or
 /// `Error { id: 0, .. }`) is fanned out to attached clients so their UI can
 /// finish rendering the externally started turn.
-pub(super) async fn spawn_tracked_live_turn(
+#[cfg(test)]
+async fn spawn_tracked_live_turn(
     session_id: &str,
     agent: OwnedMutexGuard<Agent>,
     message: String,
@@ -169,12 +176,21 @@ pub(super) async fn spawn_tracked_live_turn(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn spawn_tracked_live_turn_with_images(
+    session_id: &str,
+    agent: OwnedMutexGuard<Agent>,
+    input: LiveTurnInput,
+    swarm: LiveTurnSwarmContext,
+) -> bool {
+    spawn_live_turn(session_id, agent, input, swarm, None).await
+}
+
+async fn spawn_live_turn(
     session_id: &str,
     mut agent: OwnedMutexGuard<Agent>,
     input: LiveTurnInput,
     swarm: LiveTurnSwarmContext,
+    delivery_id: Option<String>,
 ) -> bool {
     let LiveTurnInput {
         message,
@@ -243,6 +259,7 @@ pub(super) async fn spawn_tracked_live_turn_with_images(
                 &message,
                 system_reminder,
                 display_role.unwrap_or(crate::session::StoredDisplayRole::System),
+                delivery_id.map(|id| vec![id]),
                 event_tx.clone(),
             )
             .await
@@ -356,8 +373,7 @@ fn interrupted_for_reload(session_id: &str) -> bool {
         && super::reload_recovery::has_pending_for_session(session_id)
 }
 
-/// Run `message` immediately as a tracked turn if the session is live and
-/// idle. Returns `true` when the turn was started.
+/// Returns true when a live turn starts or durable deferred delivery owns it.
 pub(super) async fn run_live_turn_if_idle(
     session_id: &str,
     message: &str,
@@ -365,22 +381,28 @@ pub(super) async fn run_live_turn_if_idle(
     sessions: &SessionAgents,
     swarm: LiveTurnSwarmContext,
 ) -> bool {
-    // A wake that arrives while an update drains waits for it, then starts.
-    crate::turn_activity::global()
-        .wait_new_turns_open(session_id)
-        .await;
-    let Some(agent) = idle_live_agent(session_id, sessions, &swarm.members).await else {
-        return false;
-    };
-    let detail = Some(truncate_detail(message, 120)).filter(|detail| !detail.is_empty());
-    spawn_tracked_live_turn(
+    accept_live_wake(session_id, message, system_reminder, sessions, swarm, None)
+        .await
+        .unwrap_or_else(|error| {
+            crate::logging::error(&format!("Cannot accept wake for {session_id}: {error:#}"));
+            false
+        })
+}
+
+pub(super) async fn accept_live_wake(
+    session_id: &str,
+    message: &str,
+    system_reminder: Option<String>,
+    sessions: &SessionAgents,
+    swarm: LiveTurnSwarmContext,
+    delivery_id: Option<String>,
+) -> anyhow::Result<bool> {
+    run_or_defer_wake(
         session_id,
-        agent,
-        message.to_string(),
-        system_reminder,
-        None,
-        detail,
+        wake_input(message, system_reminder),
+        sessions,
         swarm,
+        delivery_id,
     )
     .await
 }
@@ -391,23 +413,17 @@ pub(super) async fn run_live_system_turn_if_idle(
     sessions: &SessionAgents,
     swarm: LiveTurnSwarmContext,
 ) -> bool {
-    crate::turn_activity::global()
-        .wait_new_turns_open(session_id)
-        .await;
-    let Some(agent) = idle_live_agent(session_id, sessions, &swarm.members).await else {
-        return false;
-    };
-    let detail = Some(truncate_detail(message, 120)).filter(|detail| !detail.is_empty());
-    spawn_tracked_live_turn(
-        session_id,
-        agent,
-        message.to_string(),
-        None,
-        Some(crate::session::StoredDisplayRole::System),
-        detail,
-        swarm,
-    )
-    .await
+    run_live_turn_if_idle(session_id, message, None, sessions, swarm).await
+}
+
+fn wake_input(message: &str, system_reminder: Option<String>) -> LiveTurnInput {
+    LiveTurnInput {
+        message: message.to_owned(),
+        images: Vec::new(),
+        system_reminder,
+        display_role: Some(crate::session::StoredDisplayRole::System),
+        status_detail: Some(truncate_detail(message, 120)).filter(|detail| !detail.is_empty()),
+    }
 }
 
 /// Catch only unwind panics. A killed process cannot emit a trustworthy event.

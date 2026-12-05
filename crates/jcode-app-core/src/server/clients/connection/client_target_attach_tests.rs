@@ -150,6 +150,166 @@ async fn cross_project_resume_keeps_the_persisted_root_over_socket() {
 }
 
 #[cfg(unix)]
+#[tokio::test]
+async fn cold_view_failed_worker() {
+    cold_view_is_observational("failed", true, true).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cold_view_stopped_worker() {
+    cold_view_is_observational("stopped", true, true).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cold_view_completed_worker() {
+    cold_view_is_observational("completed", true, false).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cold_view_provider_error() {
+    cold_view_is_observational("failed", false, true).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cold_view_user_cancelled() {
+    cold_view_is_observational("stopped", false, true).await;
+}
+
+#[cfg(unix)]
+async fn cold_view_is_observational(status: &str, worker: bool, pending_tool: bool) {
+    use crate::message::{ContentBlock, Role};
+    use serde_json::json;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let _lock = crate::storage::lock_test_env();
+    let home = Home::new();
+    let mut target = crate::session::Session::create(None, Some("Cold view".into()));
+    target.apply_workspace(crate::session::Workspace {
+        working_dir: Some(home._temp.path().to_string_lossy().into_owned()),
+        ..target.workspace()
+    });
+    target.add_message(
+        Role::User,
+        vec![ContentBlock::Text {
+            text: "original request".into(),
+            cache_control: None,
+        }],
+    );
+    let reply = if pending_tool {
+        ContentBlock::ToolUse {
+            id: "toolu_pending".into(),
+            name: "bg".into(),
+            input: json!({"action": "wait", "task_id": "t1"}),
+            thought_signature: None,
+        }
+    } else {
+        ContentBlock::Text {
+            text: "done".into(),
+            cache_control: None,
+        }
+    };
+    target.add_message(Role::Assistant, vec![reply]);
+    target.save().unwrap();
+    let id = target.id();
+    let snapshot = crate::session::session_path(id).unwrap();
+    let saved_before = std::fs::read(&snapshot).unwrap();
+    let sockets = tempfile::tempdir_in("/tmp").unwrap();
+    let socket = sockets.path().join("attach.sock");
+    let server = crate::server::Server::new_with_paths(
+        Arc::new(NoRequests),
+        socket.clone(),
+        sockets.path().join("debug.sock"),
+    );
+    let now = std::time::Instant::now();
+    server.handles.swarm_state.members.write().await.insert(
+        id.into(),
+        SwarmMember {
+            session_id: id.into(),
+            event_tx: mpsc::unbounded_channel().0,
+            event_txs: HashMap::new(),
+            working_dir: None,
+            swarm_id: None,
+            swarm_enabled: worker,
+            status: status.into(),
+            detail: Some("terminal state".into()),
+            task_label: None,
+            friendly_name: None,
+            report_back_to_session_id: None,
+            latest_completion_report: None,
+            role: "agent".into(),
+            joined_at: now,
+            last_status_change: now,
+            is_headless: worker,
+            output_tail: None,
+            todo_progress: None,
+            todo_items: vec![],
+            runtime: Default::default(),
+        },
+    );
+    assert!(!server.handles.sessions.contains(id).await);
+    let accept = server
+        .runtime()
+        .spawn_main_accept_loop(crate::transport::Listener::bind(&socket).unwrap());
+    let (reader, mut writer) = crate::transport::Stream::connect(&socket)
+        .await
+        .unwrap()
+        .into_split();
+    let mut lines = BufReader::new(reader).lines();
+    for (request_id, request) in [
+        (
+            11,
+            json!({"type":"subscribe", "id":11, "working_dir":home._temp.path()}),
+        ),
+        (1, json!({"type":"resume_session", "id":1, "session_id":id})),
+        (
+            2,
+            json!({"type":"subscribe", "id":2, "working_dir":home._temp.path()}),
+        ),
+        (3, json!({"type":"get_history", "id":3})),
+    ] {
+        writer
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let line = lines.next_line().await.unwrap().expect("socket closed");
+                match serde_json::from_str::<ServerEvent>(&line).unwrap() {
+                    ServerEvent::Done { id } if id == request_id => break,
+                    ServerEvent::History { id, .. } if id == request_id && request_id == 3 => break,
+                    ServerEvent::Error { id, message, .. } if id == request_id => {
+                        panic!("{message}")
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("viewer request should finish");
+    }
+    accept.abort();
+    let members = server.handles.swarm_state.members.read().await;
+    let member = &members[id];
+    let has_intent = crate::server::reload_recovery::peek_for_session(id)
+        .unwrap()
+        .is_some();
+    assert_eq!(
+        (
+            member.status.as_str(),
+            member.last_status_change,
+            has_intent
+        ),
+        (status, now, false)
+    );
+    assert_eq!(member.detail.as_deref(), Some("terminal state"));
+    assert_eq!(std::fs::read(snapshot).unwrap(), saved_before);
+}
+
+#[cfg(unix)]
 async fn cross_project_attach_over_socket(target_subscribe: bool) {
     use serde_json::json;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -416,9 +576,12 @@ async fn target_subscribe_reattaches_unpersisted_empty_session_after_server_relo
     let _lock = crate::storage::lock_test_env();
     let _home = Home::new();
 
-    let mut agent = Agent::new(Arc::new(NoRequests), Registry::empty());
+    let agent = Agent::new_provisional_with_initial_working_dir(
+        Arc::new(NoRequests),
+        Registry::empty(),
+        Some("/workspace/jcode-desktop".into()),
+    );
     let session_id = agent.session_id().to_string();
-    agent.set_working_dir("/workspace/jcode-desktop");
     assert!(!crate::session::session_exists(&session_id));
 
     let pre_reload_sessions = Arc::new(crate::server::session_manager::SessionManager::new());
@@ -455,20 +618,16 @@ async fn target_subscribe_reattaches_unpersisted_empty_session_after_server_relo
     );
 
     let mut restored = Agent::new(Arc::new(NoRequests), Registry::empty());
-    let previous_status = restored
-        .restore_session_deferring_save(&session_id, Some("/workspace/jcode-desktop"))
+    restored
+        .restore_session_for_view(&session_id, false)
         .expect("restore from reload handoff");
     assert_eq!(restored.session_id(), session_id);
     assert_eq!(restored.working_dir(), Some("/workspace/jcode-desktop"));
     assert!(
-        !super::super::client_session::restored_session_was_interrupted(
-            &session_id,
-            &previous_status,
-            &restored,
-        ),
+        !crate::server::reload_recovery::has_pending_for_session(&session_id),
         "empty session with only hidden session context must not be marked interrupted"
     );
-    restored.persist_restored_session();
+    restored.mark_closed();
     assert!(
         !crate::session::session_exists(&session_id),
         "reattaching empty session must stay memory-only until a real message is added"

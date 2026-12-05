@@ -1,5 +1,104 @@
 use super::*;
 
+impl ActivityRegistry {
+    /// Pause new turns until the returned hold drops. Running turns, queued
+    /// prompts and stops are unaffected. Fails if a hold is already active.
+    pub fn hold_new_turns(&self) -> Result<NewTurnHold> {
+        self.hold(None, None)
+    }
+
+    pub(crate) fn hold_new_turns_for(&self, sessions: &[&str]) -> Result<NewTurnHold> {
+        self.hold(
+            Some(sessions.iter().map(|id| (*id).to_owned()).collect()),
+            None,
+        )
+    }
+
+    pub(crate) fn scoped_rollout_hold(&self, session_id: &str, id: &str) -> Result<NewTurnHold> {
+        let reason = RolloutAdmissionHold {
+            rollout_id: id.into(),
+            phase: RolloutHoldPhase::Checkpointing,
+            blockers: vec![RolloutBlocker {
+                session_id: "session_calf".into(),
+                turn_age_secs: Some(2280),
+            }],
+            deadline_unix_ms: 2_000_000_000_000,
+            cancellable: true,
+        };
+        self.hold(Some(BTreeSet::from([session_id.to_owned()])), Some(reason))
+    }
+
+    fn hold(
+        &self,
+        sessions: Option<BTreeSet<String>>,
+        rollout: Option<RolloutAdmissionHold>,
+    ) -> Result<NewTurnHold> {
+        let token = self.lock().start_hold(sessions, rollout)?;
+        Ok(NewTurnHold {
+            registry: self.clone(),
+            token,
+        })
+    }
+
+    pub(crate) async fn wait_for_checkpointable(
+        &self,
+        timeout: Duration,
+        exempt: RolloutExemption<'_>,
+    ) -> Result<AdmissionFence> {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let notified = self.changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            match self.fence(FencePolicy::Checkpointable, exempt) {
+                Ok(fence) => return Ok(fence),
+                Err(error) if tokio::time::Instant::now() >= deadline => return Err(error),
+                Err(_) => {}
+            }
+            let _ = tokio::time::timeout_at(deadline, notified).await;
+        }
+    }
+
+    pub fn in_tool(&self, session_id: &str, tool: &str) -> AdmissionGuard {
+        self.in_tool_call(session_id, tool, "fixture")
+    }
+}
+
+#[test]
+fn boundary_drain_requires_the_running_tool_to_return_and_releases_on_deferral() {
+    let _env = crate::storage::lock_test_env();
+    let registry = ActivityRegistry::default();
+    let _turn = registry.admit_turn("boundary-owner").unwrap();
+    let tool = registry.in_tool_call("boundary-owner", "bash", "started");
+    let drain = registry.begin_boundary_drain(None).unwrap();
+    let token = registry.boundary_request("boundary-owner").unwrap();
+    assert!(registry.admit_turn("incoming").is_err());
+    let _parked = registry
+        .park_boundary("boundary-owner", token, vec!["unstarted".into()])
+        .unwrap();
+    assert!(drain.parked_turns().is_empty());
+    assert_eq!(registry.snapshot().drain_sessions(), ["boundary-owner"]);
+    drop(tool);
+    assert_eq!(drain.parked_turns()["boundary-owner"], ["unstarted"]);
+    let window = registry
+        .try_rollout_window(
+            "rollout",
+            None,
+            false,
+            true,
+            tokio::time::Instant::now() + Duration::from_secs(1),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(registry.admissions_closed());
+    drop(window);
+    assert!(registry.admit_turn("incoming").is_err());
+    drop(drain);
+    assert!(registry.boundary_request("boundary-owner").is_none());
+    assert!(registry.admit_turn("incoming").is_ok());
+    assert_eq!(registry.snapshot().drain_sessions(), ["boundary-owner"]);
+}
+
 #[test]
 fn token_wrap_preserves_live_owners_and_fences() {
     let mut state = State {

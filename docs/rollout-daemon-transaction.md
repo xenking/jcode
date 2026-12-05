@@ -91,20 +91,18 @@ resumes the same journal, rather than submitting another rollout.
 1. Probe the candidate using `version --json`, checking the reported `git_hash`.
 2. Install the immutable version and probe the installed binary again.
 3. Journal and update the shared-server and current channels.
-4. Wait with turn admission open. The turn-activity snapshot excludes the
-   initiating session and eligible typed waiters for this transaction. The canonical
-   projection excludes checkpointable pending asks, which reload captures durably
-   without waiting for an answer. They remain busy for idle-upgrade policy. No
-   streaming-marker/roster union decides quiescence. `server:turn_activity` exposes
-   the snapshot and both derived busy/drain session lists to CLI planning.
-   The daemon atomically fences admission only once the remaining turns are
-   checkpointable. It allows at most 30 seconds to prepare replacement, or less
-   if the wait deadline is closer. Failure or cancellation releases queued
-   sends before rollback completes. After exec, a pending `ask` reappears on
-   reconnect before the provider continues. If only Desktop changes, the daemon retains the pending question
-   in memory while Desktop reconnects. The explicit `--now` option skips the
-   drain and uses interruption and normal reload recovery instead.
-5. Probe again, persist `exec_pending`, and request a pinned reload.
+4. Probe again, persist `exec_pending`, and request a pinned reload. When the
+   replacement advertises `boundary_reload_v1`, hold new turns and park active
+   streamed turns after the current response or tool has recorded its results.
+   Already-admitted concurrent reads must also return. The old daemon keeps the
+   parked continuations in memory in case the rollout is cancelled.
+5. Fence admission once all turns are parked, finished, or checkpointable.
+   The successor imports a durable manifest for the inherited reload ID and
+   dispatches only the tool calls known not to have started. It does not add a
+   user prompt. Checkpoint preparation has a 30-second cap within the overall
+   drain deadline. The initiating session, matching rollout waiters and pending
+   asks retain their specialized recovery. Old targets and Desktop-only updates
+   do not use boundary parking. `--now` retains the interrupting path.
 6. Once the replacement accept loops are live, startup records `serving` and
    resumes Desktop swap and verification.
 
@@ -113,6 +111,19 @@ while checkpointing. `jcode rollout --cancel`, Desktop's **Cancel rollout**
 button, and the TUI's `/cancel-rollout` cancel before exec commits. Unlike
 **Stop turn**, they target the rollout ID. The Desktop bundle swap does not
 hold daemon admission.
+
+`--drain-timeout` limits the wait for a safe boundary. If an opaque tool or
+provider stream still owns the turn, the rollout fails rather than killing or
+repeating it. Status shows the blocking session ID and activity. A shell already
+handed off to the durable Bash supervisor can keep running across exec. An
+arbitrary in-process tool does not have that guarantee.
+
+| Transport | Safe boundary and continuation |
+| --- | --- |
+| Anthropic Messages | Complete response, including thinking signatures. Replay the saved blocks through the normal Messages serializer. This keeps the existing cache prefix rules, not a guarantee of cache hits. |
+| OpenAI Responses over HTTP or WebSocket | Complete response and persist encrypted reasoning and tool items carried by the provider. Exec does not preserve a WebSocket or its in-memory `previous_response_id`. The new connection starts with the saved input history. |
+| OpenRouter and OpenAI-compatible chat completions | Complete response and persist assistant text and tool calls. Rebuild the next request from the transcript using the route's existing reasoning retention rules. |
+| Provider-owned agent loops | The whole provider stream is the boundary. Jcode cannot stop or resume an internal provider tool independently. |
 
 The previous daemon is identified from its compiled serving image, not from a
 mutable channel marker. Before any shared-daemon spawn chooses a channel, it

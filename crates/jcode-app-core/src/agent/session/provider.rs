@@ -792,6 +792,7 @@ impl Agent {
         self.refresh_compaction_budget();
         self.log_setting_changes(source_cause(source));
         self.persist_session_best_effort("route selection");
+        self.publish_provider_change();
         self.log_env_snapshot("set_route_selection");
         Ok(())
     }
@@ -814,36 +815,33 @@ impl Agent {
         crate::provider::set_model_with_auth_refresh(self.provider.as_ref(), model)?;
         self.reset_speed_after_route_change()?;
         let resolved_model = self.provider.model();
-        self.session.apply_route(crate::session::Route {
-            provider_key: crate::provider::MultiProvider::session_provider_key_after_model_switch(
-                model,
-                self.provider.name(),
-                self.session.provider_key(),
-            ),
-            ..self.session.route()
-        });
-        if let Some(label) = self.provider.oauth_account_label() {
+        let provider_key = crate::provider::MultiProvider::session_provider_key_after_model_switch(
+            model,
+            self.provider.name(),
+            self.session.provider_key(),
+        );
+        let route_api_method = if let Some(label) = self.provider.oauth_account_label() {
             let method = if self.provider.name().eq_ignore_ascii_case("openai") {
                 "openai-oauth"
             } else {
                 "claude-oauth"
             };
-            self.session.apply_route(crate::session::Route {
-                route_api_method: Some(format!("{method}@{label}")),
-                ..self.session.route()
-            });
-        } else if self
-            .session
-            .route_api_method()
-            .is_some_and(|method| jcode_provider_core::oauth_account_label(method).is_some())
-        {
-            self.session.apply_route(crate::session::Route {
-                route_api_method: None,
-                ..self.session.route()
-            });
-        }
+            Some(format!("{method}@{label}"))
+        } else if let Some((_, method, _)) = self.provider.direct_openai_compatible_route_parts() {
+            Some(method)
+        } else {
+            self.session
+                .route_api_method()
+                .filter(|method| {
+                    provider_key.as_deref() == self.session.provider_key()
+                        && jcode_provider_core::oauth_account_label(method).is_none()
+                })
+                .map(str::to_owned)
+        };
         self.session.apply_route(crate::session::Route {
             model: Some(self.provider_model()),
+            provider_key,
+            route_api_method,
             ..self.session.route()
         });
         self.clamp_worker_effort_after_model_switch(previous_effort)?;
@@ -852,8 +850,17 @@ impl Agent {
         self.refresh_compaction_budget();
         self.log_setting_changes(source_cause(source));
         self.persist_session_best_effort("model selection");
+        self.publish_provider_change();
         self.log_env_snapshot("set_model");
         Ok(())
+    }
+
+    fn publish_provider_change(&self) {
+        if self.is_swarm_worker() {
+            crate::bus::Bus::global().publish(crate::bus::BusEvent::SessionProviderChanged {
+                session_id: self.session_id().to_owned(),
+            });
+        }
     }
 
     pub(crate) fn provider_model_selection_generation(&self) -> u64 {

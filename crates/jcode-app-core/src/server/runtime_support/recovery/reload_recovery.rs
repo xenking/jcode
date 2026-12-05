@@ -6,12 +6,12 @@
 use crate::tool::selfdev::ReloadRecoveryDirective;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex as StdMutex};
+use std::sync::{LazyLock, Mutex as StdMutex};
 use std::time::{Duration, SystemTime};
-use tokio::sync::{Notify, RwLock};
+use tokio::sync::Notify;
 
 static STORE_LOCK: LazyLock<StdMutex<()>> = LazyLock::new(|| StdMutex::new(()));
 static CHANGED_PATHS: LazyLock<StdMutex<HashSet<PathBuf>>> =
@@ -117,6 +117,8 @@ pub(super) struct ReloadRecoveryRecord {
     /// inject a user message.
     #[serde(default)]
     pub wake: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) boundary_unstarted: Option<Vec<String>>,
     pub status: ReloadRecoveryStatus,
     pub directive: ReloadRecoveryDirective,
     pub reason: String,
@@ -335,24 +337,6 @@ pub(super) fn ask_owner_available(session_id: &str) {
     }
 }
 
-/// A client attached to `session_id`: reconsider its own interrupted ask and
-/// those of every session it spawned, whose cards it can now show.
-pub(super) async fn ask_owners_available(
-    members: &Arc<RwLock<HashMap<String, super::SwarmMember>>>,
-    session_id: &str,
-) {
-    ask_owner_available(session_id);
-    let members = members.read().await;
-    for id in members.keys().filter(|id| id.as_str() != session_id) {
-        if super::swarm_ancestry::swarm_ancestors(&members, id)
-            .iter()
-            .any(|ancestor| ancestor == session_id)
-        {
-            ask_owner_available(id);
-        }
-    }
-}
-
 pub(super) fn take_changed_paths() -> HashSet<PathBuf> {
     std::mem::take(
         &mut *CHANGED_PATHS
@@ -361,72 +345,9 @@ pub(super) fn take_changed_paths() -> HashSet<PathBuf> {
     )
 }
 
-pub(super) fn persist_intent(
-    reload_id: &str,
-    session_id: &str,
-    role: ReloadRecoveryRole,
-    directive: ReloadRecoveryDirective,
-    reason: impl Into<String>,
-) -> Result<()> {
-    persist_intent_with_mode(reload_id, session_id, role, directive, reason, false)
-}
-
-/// A system wake for an idle worker with unfinished work. Unlike a resume it
-/// has no interrupted assistant turn to continue, so its hidden reminder is
-/// delivered as the wake turn's prompt.
-pub(super) fn persist_wake_intent(
-    reload_id: &str,
-    session_id: &str,
-    role: ReloadRecoveryRole,
-    directive: ReloadRecoveryDirective,
-    reason: impl Into<String>,
-) -> Result<()> {
-    persist_intent_with_mode(reload_id, session_id, role, directive, reason, true)
-}
-
-fn persist_intent_with_mode(
-    reload_id: &str,
-    session_id: &str,
-    role: ReloadRecoveryRole,
-    directive: ReloadRecoveryDirective,
-    reason: impl Into<String>,
-    wake: bool,
-) -> Result<()> {
-    let _guard = lock_store()?;
-    if crate::turn_activity::session_is_stopped(session_id) {
-        return Ok(());
-    }
-    let role_label = role.as_str();
-    if peek_locked(session_id)?.is_some_and(|record| record.reload_id == reload_id) {
-        return Ok(());
-    }
-    let record = ReloadRecoveryRecord {
-        reload_id: reload_id.to_string(),
-        session_id: session_id.to_string(),
-        role,
-        wake,
-        status: ReloadRecoveryStatus::Pending,
-        directive,
-        reason: reason.into(),
-        created_at: chrono::Utc::now().to_rfc3339(),
-        delivered_at: None,
-        continuation_turn_id: uuid::Uuid::new_v4().to_string(),
-        attempt: None,
-        attempts: 0,
-        outcome_reason: None,
-        ask_tool_id: None,
-    };
-    let path = path_for_session(session_id)?;
-    write_record(path.clone(), &record)?;
-    crate::logging::info(&format!(
-        "reload recovery store: persisted intent reload_id={} session={} role={} path={}",
-        reload_id,
-        session_id,
-        role_label,
-        path.display()
-    ));
-    Ok(())
-}
+#[path = "recovery_intent.rs"]
+mod intent;
+pub(super) use intent::{persist_boundary_intent, persist_intent};
 
 pub(super) fn peek_for_session(session_id: &str) -> Result<Option<ReloadRecoveryRecord>> {
     let path = path_for_session(session_id)?;
@@ -915,6 +836,7 @@ pub(super) fn mark_delivered_if_matching_continuation(
 mod tests {
     use super::*;
     use crate::server::recovery_owner::RecoveryOwner;
+    use std::sync::Arc;
 
     struct IsolatedHome {
         previous: Option<std::ffi::OsString>,

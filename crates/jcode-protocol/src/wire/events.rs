@@ -1372,6 +1372,12 @@ pub enum ServerEvent {
         closure: AskClosure,
     },
 
+    #[serde(rename = "ask_settled")]
+    AskSettled {
+        tool_call_id: String,
+        record: Box<jcode_session_types::AskRecord>,
+    },
+
     #[serde(rename = "ask_answer_rejected")]
     AskAnswerRejected {
         id: u64,

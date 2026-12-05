@@ -429,6 +429,63 @@ fn prompt_offsets_count_answered_ask_results() {
 }
 
 #[test]
+fn bounded_history_keeps_tool_and_client_ask_records() {
+    use crate::message::{ContentBlock, Role};
+    use jcode_session_types::{AskOpener, AskRecord};
+
+    let mut session = crate::session::Session::create_with_id("ask-page-test".into(), None, None);
+    let answered = AskRecord::from_legacy("User answers:\n1. Which? -> B\n").unwrap();
+    let tool = AskRecord::withdrawn(answered.questions.clone(), "Batch changed".into());
+    let client = AskRecord::opened_by_client(
+        answered.questions,
+        answered.response,
+        AskOpener {
+            client: "Review hub".into(),
+            key: "merge:1".into(),
+        },
+        "Desktop".into(),
+    );
+    session.add_message(
+        Role::Assistant,
+        vec![ContentBlock::ToolUse {
+            id: "ask-1".into(),
+            name: "ask".into(),
+            input: serde_json::json!({}),
+            thought_signature: None,
+        }],
+    );
+    session.add_tool_result(
+        vec![ContentBlock::ToolResult {
+            tool_use_id: "ask-1".into(),
+            content: tool.model_text(),
+            is_error: None,
+        }],
+        1,
+        None,
+        Some(Box::new(tool.clone())),
+    );
+    session.add_client_ask_record(client.clone());
+
+    let records = super::bounded::records(&session).unwrap();
+    let page = page_records(&records, None, 8).unwrap();
+    let [client_row, tool_row] = &page.fragments[..] else {
+        panic!("expected two decision rows")
+    };
+    let tool_row: serde_json::Value = serde_json::from_str(&tool_row.text).unwrap();
+    let client_row: serde_json::Value = serde_json::from_str(&client_row.text).unwrap();
+    assert_eq!(
+        tool_row["message"]["tool"]["ask"],
+        serde_json::to_value(tool).unwrap()
+    );
+    assert_eq!(
+        client_row["message"]["ask"],
+        serde_json::to_value(client).unwrap()
+    );
+    assert!(tool_row["message"].get("ask").is_none());
+    assert!(client_row["message"]["tool"].is_null());
+}
+
+#[test]
 fn complete_rows_are_returned_before_a_large_older_row() {
     let rows = vec!["large".repeat(200_000), "recent".into()];
     let page = page_records(&rows, None, 128).unwrap();

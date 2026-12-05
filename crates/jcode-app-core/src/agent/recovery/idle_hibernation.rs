@@ -51,6 +51,9 @@ impl Agent {
         if self.rewind_undo_snapshot.is_some() || self.idle_memory_eligible().is_none() {
             return Ok(false);
         }
+        if self.is_attached_for_view() {
+            return Ok(crate::session::session_exists(self.session.id()));
+        }
         self.session.save_for_idle_unload()?;
         Ok(true)
     }
