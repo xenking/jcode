@@ -48,3 +48,32 @@ pub(super) fn convert_content_blocks(content: &ClaudeCodeContent) -> Vec<Content
             .collect(),
     }
 }
+
+pub(super) fn append_text_message(
+    session: &mut Session,
+    role: Role,
+    text: String,
+    timestamp: Option<DateTime<Utc>>,
+) {
+    let text = text.trim();
+    if text.is_empty() {
+        return;
+    }
+    session.append_stored_message(StoredMessage {
+        memory: None,
+        codemode: None,
+        ask: None,
+        attachment_data: None,
+        id: crate::id::new_id("msg"),
+        role,
+        content: vec![ContentBlock::Text {
+            text: text.to_string(),
+            cache_control: None,
+        }]
+        .into(),
+        display_role: None,
+        timestamp,
+        tool_duration_ms: None,
+        token_usage: None,
+    });
+}

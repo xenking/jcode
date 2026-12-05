@@ -147,23 +147,7 @@ impl Agent {
                 && let Some((message, persisted)) =
                     self.prepare_memory_injection_message(&messages, memory)
             {
-                let memory_count = memory.count.max(1);
-                let computed_age_ms = memory.computed_at.elapsed().as_millis() as u64;
-                crate::memory::record_injected_prompt(
-                    &memory.prompt,
-                    memory_count,
-                    computed_age_ms,
-                );
-                let _ = event_tx.send(ServerEvent::MemoryInjected {
-                    count: memory_count,
-                    prompt: memory.prompt.clone(),
-                    display_prompt: memory.display_prompt.clone(),
-                    prompt_chars: memory.prompt.chars().count(),
-                    computed_age_ms,
-                    memory: jcode_session_types::MemoryDisplay::auto_recalled(
-                        &memory.display_items,
-                    ),
-                });
+                let _ = event_tx.send(Self::memory_injected_event(memory));
                 if persisted {
                     messages_with_memory.push(message);
                 } else {

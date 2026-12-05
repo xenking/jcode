@@ -5,6 +5,34 @@
 //! what was recalled. Both use [`memory_injection_content`]: the label names how
 //! many memories were injected, and the detail is the display-only text.
 
+use serde::{Deserialize, Serialize};
+
+/// A memory injection event, stored for replay visualization
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredMemoryInjection {
+    /// Human-readable summary (e.g., "🧠 auto-recalled 3 memories")
+    pub summary: String,
+    /// The recalled memory content that was injected
+    pub content: String,
+    /// Number of memories recalled
+    pub count: u32,
+    /// Stable memory IDs included in this injection, used to avoid re-injecting
+    /// the same memories after session resume/reload.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub memory_ids: Vec<String>,
+    /// Age of memories in milliseconds
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub age_ms: Option<u64>,
+    /// Message index this injection occurred before (for replay timing)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_message: Option<usize>,
+    /// The injected entries, in the order `content` lists them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<MemoryDisplayItem>,
+    /// Timestamp when injection occurred
+    pub timestamp: chrono::DateTime<chrono::Utc>,
+}
+
 /// Label for a collapsed memory injection row, e.g. `auto-recalled 3 memories`.
 pub fn memory_injection_label(count: usize) -> String {
     if count == 1 {

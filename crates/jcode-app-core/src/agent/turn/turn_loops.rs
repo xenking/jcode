@@ -3,6 +3,7 @@ use super::spawn_budget::{WorkerBudget, reserve_request};
 use super::streaming::{AttemptEnd, AttemptRecorder, NetworkRecoveryAction, StreamUsageRecorder};
 use super::turn_loop_policy::{FINISH_TOOL_REFUSAL, FinishPhase, FinishRequest};
 use super::*;
+use crate::provider::openai_request::freeze_deferred_tools;
 use crate::turn_cancel_registry::StopIntent;
 use crate::{terminal_eprintln as eprintln, terminal_print as print, terminal_println as println};
 use jcode_base::egress::RequiredProxyUnavailable;
@@ -1620,10 +1621,7 @@ impl Agent {
                         if self.provider.name().eq_ignore_ascii_case("openai")
                             && self.native_deferred_mcp()
                         {
-                            crate::provider::openai_request::freeze_deferred_tools(
-                                &mut blocks,
-                                &tools,
-                            );
+                            freeze_deferred_tools(&mut blocks, &tools);
                         }
                         self.add_tool_result(
                             blocks,

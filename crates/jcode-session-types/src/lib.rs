@@ -41,8 +41,8 @@ pub use jcode_message_types::ask::{
     ToolApproval, is_ask_tool, validate_ask_questions,
 };
 pub use memory::{
-    MemoryDisplay, MemoryDisplayAction, MemoryDisplayItem, memory_injection_content,
-    memory_injection_label,
+    MemoryDisplay, MemoryDisplayAction, MemoryDisplayItem, StoredMemoryInjection,
+    memory_injection_content, memory_injection_label,
 };
 mod transcription;
 pub use title::{
@@ -300,32 +300,6 @@ pub enum SessionImproveMode {
 
 mod env_snapshot;
 pub use env_snapshot::{EnvSnapshot, GitState};
-
-/// A memory injection event, stored for replay visualization
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StoredMemoryInjection {
-    /// Human-readable summary (e.g., "🧠 auto-recalled 3 memories")
-    pub summary: String,
-    /// The recalled memory content that was injected
-    pub content: String,
-    /// Number of memories recalled
-    pub count: u32,
-    /// Stable memory IDs included in this injection, used to avoid re-injecting
-    /// the same memories after session resume/reload.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub memory_ids: Vec<String>,
-    /// Age of memories in milliseconds
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub age_ms: Option<u64>,
-    /// Message index this injection occurred before (for replay timing)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub before_message: Option<usize>,
-    /// The injected entries, in the order `content` lists them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub items: Vec<MemoryDisplayItem>,
-    /// Timestamp when injection occurred
-    pub timestamp: DateTime<Utc>,
-}
 
 /// Appended to a partial assistant message when a server reload stops
 /// generation mid-stream. It is a durable interruption signal, never

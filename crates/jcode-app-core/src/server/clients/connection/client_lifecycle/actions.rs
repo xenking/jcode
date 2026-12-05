@@ -243,23 +243,26 @@ fn handle_run_subagent(
             )),
         };
         let duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        let emit_result = |output, error| {
+            let _ = tx.send(ServerEvent::ToolDone {
+                memory: None,
+                codemode: None,
+                ask: None,
+                id: tool_call_id.clone(),
+                name: tool_name,
+                output,
+                error,
+            });
+        };
 
         match result {
             Ok(output) => {
-                let output_text = output.output.clone();
-                let _ = tx.send(ServerEvent::ToolDone {
-                    memory: None,
-                    codemode: None,
-                    ask: None,
-                    id: tool_call_id.clone(),
-                    name: tool_name,
-                    output: output_text,
-                    error: None,
-                });
-                let persist = {
-                    let mut agent_guard = agent.lock().await;
-                    agent_guard.add_manual_tool_result(tool_call_id, output, duration_ms)
-                };
+                emit_result(output.output.clone(), None);
+                let persist =
+                    agent
+                        .lock()
+                        .await
+                        .add_manual_tool_result(tool_call_id, output, duration_ms);
                 if let Err(error) = persist {
                     let _ = tx.send(ServerEvent::Error {
                         id,
@@ -272,15 +275,7 @@ fn handle_run_subagent(
             }
             Err(error) => {
                 let error_msg = format!("Error: {}", error);
-                let _ = tx.send(ServerEvent::ToolDone {
-                    memory: None,
-                    codemode: None,
-                    ask: None,
-                    id: tool_call_id.clone(),
-                    name: tool_name,
-                    output: error_msg.clone(),
-                    error: Some(error_msg.clone()),
-                });
+                emit_result(error_msg.clone(), Some(error_msg.clone()));
                 let persist = {
                     let mut agent_guard = agent.lock().await;
                     agent_guard.add_manual_tool_error(tool_call_id, error_msg, duration_ms)

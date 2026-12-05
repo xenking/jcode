@@ -1953,32 +1953,6 @@ impl Session {
         self.rewind_target_stored_indices().len()
     }
 
-    /// Record a memory injection event for replay visualization
-    pub fn record_memory_injection(
-        &mut self,
-        summary: String,
-        content: String,
-        count: u32,
-        age_ms: u64,
-        memory_ids: Vec<String>,
-        items: Vec<jcode_session_types::MemoryDisplayItem>,
-    ) {
-        let injection = StoredMemoryInjection {
-            summary,
-            content,
-            count,
-            memory_ids,
-            age_ms: Some(age_ms),
-            before_message: Some(self.messages.len()),
-            items,
-            timestamp: Utc::now(),
-        };
-        self.memory_profile_cache.memory_injections_count += 1;
-        self.memory_profile_cache.memory_injections_json_bytes += estimate_json_bytes(&injection);
-        self.memory_injections.push(injection);
-        self.mark_memory_injections_append_dirty();
-    }
-
     pub fn injected_memory_ids(&self) -> Vec<String> {
         let mut ids = HashSet::new();
         for injection in &self.memory_injections {

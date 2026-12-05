@@ -253,13 +253,14 @@ pub(super) async fn adopt_tool_call(
         let call = call_id.to_owned();
         let (link, handoff) = tokio::sync::oneshot::channel::<String>();
         let work = tokio::spawn(async move {
+            let handoff = handoff.await;
             let result = (&mut work.0).await?;
             let summary = match &result {
                 Ok(output) => output_summary(&name, output),
                 Err(error) => error_summary(error),
             };
             if let Some(summary) = summary
-                && let Ok(handoff) = handoff.await
+                && let Ok(handoff) = handoff
                 && let Err(error) = tokio::task::spawn_blocking(move || {
                     crate::session::store_background_receipts(&session, &call, &handoff, *summary)
                 })
@@ -285,8 +286,10 @@ pub(super) async fn adopt_tool_call(
         info.task_id,
         crate::tool::BACKGROUND_WAIT_GUIDANCE
     );
-    if let Some(link) = link {
-        let _ = link.send(handoff.clone());
+    if let Some(link) = link
+        && link.send(handoff.clone()).is_err()
+    {
+        crate::logging::debug("The background receipt recorder stopped during handoff");
     }
     handoff
 }

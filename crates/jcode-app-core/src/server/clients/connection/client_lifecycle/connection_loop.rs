@@ -165,24 +165,18 @@ impl ClientConnection {
                                 }, "client_lifecycle: SettingChange");
                             }
                         }
-                        Ok(BusEvent::BatchProgress(progress)) => {
-                            if progress.session_id == self.client_session_id {
-                                send_client_event_best_effort(&self.client_event_tx, ServerEvent::BatchProgress { progress }, "client_lifecycle: BatchProgress");
-                            }
+                        Ok(BusEvent::BatchProgress(progress)) if progress.session_id == self.client_session_id => {
+                            send_client_event_best_effort(&self.client_event_tx, ServerEvent::BatchProgress { progress }, "client_lifecycle: BatchProgress");
                         }
-                        Ok(BusEvent::ToolReceipts(receipts)) => {
-                            if receipts.session_id == self.client_session_id {
-                                send_client_event_best_effort(&self.client_event_tx, ServerEvent::ToolReceipts { id: receipts.tool_call_id, codemode: Box::new(receipts.summary) }, "client_lifecycle: ToolReceipts");
-                            }
+                        Ok(BusEvent::ToolReceipts(receipts)) if receipts.session_id == self.client_session_id => {
+                            send_client_event_best_effort(&self.client_event_tx, ServerEvent::ToolReceipts { id: receipts.tool_call_id, codemode: Box::new(receipts.summary) }, "client_lifecycle: ToolReceipts");
                         }
-                        Ok(BusEvent::SidePanelUpdated(update)) => {
-                            if update.session_id == self.client_session_id {
-                                send_client_event_best_effort(&self.client_event_tx, ServerEvent::SidePanelState {
-                                    snapshot: super::super::client_writer::side_panel_for_client(
-                                        update.snapshot, self.supports_pdf_panels,
-                                    ),
-                                }, "client_lifecycle: SidePanelState");
-                            }
+                        Ok(BusEvent::SidePanelUpdated(update)) if update.session_id == self.client_session_id => {
+                            send_client_event_best_effort(&self.client_event_tx, ServerEvent::SidePanelState {
+                                snapshot: super::super::client_writer::side_panel_for_client(
+                                    update.snapshot, self.supports_pdf_panels,
+                                ),
+                            }, "client_lifecycle: SidePanelState");
                         }
                         Ok(BusEvent::AppletsUpdated(update)) => {
                             if update.session_id == self.client_session_id {

@@ -33,7 +33,13 @@ pub(crate) fn output_display(name: &str, output: &ToolOutput) -> Option<Box<Memo
     if name.trim_start_matches("functions.") != "memory" {
         return None;
     }
-    serde_json::from_value(output.metadata.as_ref()?.get(DISPLAY_KEY)?.clone()).ok()
+    match serde::Deserialize::deserialize(output.metadata.as_ref()?.get(DISPLAY_KEY)?) {
+        Ok(display) => Some(display),
+        Err(error) => {
+            crate::logging::warn(&format!("Invalid memory display metadata: {error}"));
+            None
+        }
+    }
 }
 
 fn id_item(id: &str) -> MemoryDisplayItem {

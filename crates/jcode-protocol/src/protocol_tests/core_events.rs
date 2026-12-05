@@ -1138,7 +1138,11 @@ fn queued_model_switch_events_keep_their_wire_shape() -> Result<()> {
             model: None
         }
     ));
-    let request: Request = serde_json::from_str(r#"{"type":"cancel_pending_model_change","id":4}"#)?;
-    assert!(matches!(request, Request::CancelPendingModelChange { id: 4 }));
+    let request: Request =
+        serde_json::from_str(r#"{"type":"cancel_pending_model_change","id":4}"#)?;
+    assert!(matches!(
+        request,
+        Request::CancelPendingModelChange { id: 4 }
+    ));
     Ok(())
 }

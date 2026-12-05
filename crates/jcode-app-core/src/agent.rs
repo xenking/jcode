@@ -701,32 +701,6 @@ impl Agent {
         );
     }
 
-    fn record_memory_injection_in_session(&mut self, memory: &crate::memory::PendingMemory) {
-        let count = memory.count.max(1);
-        let age_ms = memory.computed_at.elapsed().as_millis() as u64;
-        let summary = if count == 1 {
-            "🧠 auto-recalled 1 memory".to_string()
-        } else {
-            format!("🧠 auto-recalled {} memories", count)
-        };
-        let display_prompt = memory.display_prompt.clone().unwrap_or_else(|| {
-            if memory.prompt.trim().is_empty() {
-                "# Memory\n\n## Notes\n1. (empty injection payload)".to_string()
-            } else {
-                memory.prompt.clone()
-            }
-        });
-
-        self.session.record_memory_injection(
-            summary,
-            display_prompt,
-            count as u32,
-            age_ms,
-            memory.memory_ids.clone(),
-            memory.display_items.clone(),
-        );
-    }
-
     /// Model-facing User role, but never a human input in the transcript.
     fn append_model_reminder(&mut self, text: &str) -> Message {
         let mut message = Message::user(text);
