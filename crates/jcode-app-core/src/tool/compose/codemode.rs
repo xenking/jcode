@@ -400,7 +400,7 @@ impl Tool for CodemodeTool {
                 },
                 "max_output_tokens": {
                     "type": "integer",
-                    "description": format!("Model-visible report budget, not a limit on data read inside the script. Values outside {MIN_OUTPUT_TOKENS}-{MAX_OUTPUT_TOKENS} are clamped to that range.")
+                    "description": format!("Model-visible report budget, not a limit on data read inside the script. Clamped to {MIN_OUTPUT_TOKENS}-{MAX_OUTPUT_TOKENS}.")
                 }
             }
         })
