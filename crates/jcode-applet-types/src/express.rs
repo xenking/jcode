@@ -99,7 +99,7 @@ pub fn compile_express(source: &str) -> Result<View, String> {
         has_arg: false,
     };
     parser.whitespace();
-    if parser.identifier().ok() != Some("root") {
+    if !matches!(parser.identifier(), Ok("root")) {
         return Err(tree::located(
             source,
             "",

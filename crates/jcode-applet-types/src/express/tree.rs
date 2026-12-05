@@ -246,13 +246,14 @@ pub(super) fn decode_located(
     View::deserialize(&wire).map_err(|error| {
         let (path, message) =
             diagnose(&wire, "", false).unwrap_or_else(|| (String::new(), error.to_string()));
-        let at = locate(&path)
-            .map(|at| format!(" at {at}"))
-            .unwrap_or_default();
+        let message = match locate(&path) {
+            Some(at) => format!("{message} at {at}"),
+            None => message,
+        };
         if path.is_empty() {
-            format!("{message}{at}")
+            message
         } else {
-            format!("{path}: {message}{at}")
+            format!("{path}: {message}")
         }
     })
 }
@@ -586,7 +587,7 @@ impl Parser<'_> {
                     .rest
                     .split(|c: char| c.is_whitespace() || ",)]}".contains(c))
                     .next()
-                    .unwrap_or_default();
+                    .unwrap_or("");
                 let value = serde_json::from_str(token).map_err(|_| {
                     let found = if token.is_empty() {
                         self.found()
