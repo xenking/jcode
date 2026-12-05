@@ -354,14 +354,8 @@ pub struct StoredMessage {
     pub ask: Option<Box<AskRecord>>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum StoredDisplayRole {
-    JarvisUser,
-    System,
-    BackgroundTask,
-    FileActivity,
-}
+mod wake;
+pub use wake::{StoredDisplayRole, WakeKind, WakeKinds};
 
 impl StoredMessage {
     /// Explicit notification roles exclude a message from user-turn accounting.
@@ -373,6 +367,7 @@ impl StoredMessage {
                 StoredDisplayRole::System
                     | StoredDisplayRole::BackgroundTask
                     | StoredDisplayRole::FileActivity
+                    | StoredDisplayRole::AutomaticWake(_)
             )
         )
     }

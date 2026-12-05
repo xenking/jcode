@@ -113,13 +113,15 @@ mod lifecycle;
 #[path = "server/services/background/live_status.rs"]
 mod live_status;
 #[path = "server/execution/turns/live_turn.rs"]
-mod live_turn;
+pub(crate) mod live_turn;
 #[path = "server/services/integrations/mobile_local.rs"]
 mod mobile_local;
 #[path = "server/catalog/providers/provider_control.rs"]
 mod provider_control;
 #[path = "server/runtime_support/recovery/reload.rs"]
 mod reload;
+#[path = "server/execution/turns/reminders.rs"]
+mod reminders;
 #[path = "server/execution/routing/routing_requests.rs"]
 mod routing_requests;
 #[path = "server/execution/routing/routing_turn.rs"]
@@ -1033,10 +1035,8 @@ impl Server {
             crate::recent_session_index::backfill_resume_metadata_in_background();
         }
 
-        // Persist auxiliary discovery metadata after the server is already live.
         self.spawn_registry_metadata_publisher(registry_info);
 
-        // Spawn WebSocket gateway for iOS/web clients (if enabled)
         self.spawn_gateway(runtime.clone()).await;
 
         // Startup recovery can be expensive in multi-session reloads. Run it
@@ -1044,10 +1044,11 @@ impl Server {
         let recovery = self.recover_headless_sessions_on_startup().await;
         recovery_owner::RecoveryOwner::new(&self.handles)
             .spawn(runtime.cancellation_token(), recovery);
+        reminders::start(&self.handles, runtime.cancellation_token());
         live_turn::resume_deferred_wakes(&self.handles);
         comm_session::worker_budget_control::start(&self.handles, runtime.cancellation_token());
 
-        // Reconcile interrupted workers before evaluating persisted awaits.
+        // Reconcile the roster before evaluating persisted awaits.
         comm_await::resume_background_awaits(
             &self.handles.swarm_state.members,
             &self.handles.swarm_state.swarms_by_id,

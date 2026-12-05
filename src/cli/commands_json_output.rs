@@ -209,6 +209,7 @@ pub(super) fn emit_ndjson_event(
             point,
             tools_skipped,
             client_ids,
+            ..
         } => write_json_line(
             stdout,
             &serde_json::json!({

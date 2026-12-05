@@ -406,6 +406,7 @@ impl ClientConnection {
                         &self.client_connection_id,
                         if jarvis_voice {
                             ServerEvent::SoftInterruptInjected {
+                                timestamp_ms: None,
                                 content: peer_content,
                                 display_role: Some("jarvis_user".into()),
                                 point: "turn_start".into(),
@@ -517,6 +518,7 @@ impl ClientConnection {
                     send_client_event_best_effort(
                         &self.client_event_tx,
                         ServerEvent::SoftInterruptInjected {
+                            timestamp_ms: None,
                             content,
                             display_role: None,
                             point: "ask_answer".to_string(),
@@ -610,6 +612,7 @@ impl ClientConnection {
                         send_client_event_best_effort(
                             &self.client_event_tx,
                             ServerEvent::SoftInterruptInjected {
+                                timestamp_ms: None,
                                 content: accepted_content,
                                 display_role: jarvis_voice.then(|| "jarvis_user".to_owned()),
                                 point: "turn_start".to_string(),

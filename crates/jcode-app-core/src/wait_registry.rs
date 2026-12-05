@@ -62,6 +62,7 @@ fn notify_change() {
 struct Wait {
     token: u64,
     reason: String,
+    background_tasks: Vec<String>,
     started: Instant,
 }
 
@@ -73,6 +74,26 @@ pub struct WaitGuard {
 }
 
 pub fn register(session_id: &str, reason: &str) -> WaitGuard {
+    register_background(session_id, reason, Vec::new())
+}
+
+pub fn waits_on_background(session_id: &str, task_id: &str) -> bool {
+    WAITS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(session_id)
+        .is_some_and(|waits| {
+            waits
+                .iter()
+                .any(|wait| wait.background_tasks.iter().any(|id| id == task_id))
+        })
+}
+
+pub fn register_background(
+    session_id: &str,
+    reason: &str,
+    background_tasks: Vec<String>,
+) -> WaitGuard {
     let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
     WAITS
         .lock()
@@ -82,6 +103,7 @@ pub fn register(session_id: &str, reason: &str) -> WaitGuard {
         .push(Wait {
             token,
             reason: reason.to_owned(),
+            background_tasks,
             started: Instant::now(),
         });
     notify_change();

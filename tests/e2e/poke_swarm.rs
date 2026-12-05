@@ -2,6 +2,8 @@
 //!
 //! A coordinator whose open todo belongs to a running swarm worker must not be
 //! auto-poked while the worker runs. The worker finishing wakes it exactly once.
+//! Its own open todo is reminded through the batched reminder queue: never as
+//! an immediate turn, exactly once at the next flush.
 #![cfg(unix)]
 
 use crate::test_support::*;
@@ -91,7 +93,8 @@ impl Provider for GatedProvider {
         };
         let turn = if texts.iter().any(|t| t.contains(WORKER_MARKER)) {
             Turn::Worker
-        } else if jcode::todo::is_auto_poke_message(&bare) {
+        } else if bare.split("\n\n").any(jcode::todo::is_auto_poke_message) {
+            // A reminder digest carries the poke after its summary line.
             Turn::Poke
         } else if last.contains("Swarm await finished") {
             Turn::Await
@@ -204,6 +207,12 @@ impl RawClient {
 
 async fn run_scenario(assign_todo_to_worker: bool, await_worker: bool) -> Result<()> {
     let _env = setup_test_env()?;
+    // The shortest reminder interval, so the batched todo reminder is observed.
+    let home = std::env::var("JCODE_HOME")?;
+    std::fs::write(
+        std::path::Path::new(&home).join("config.toml"),
+        "[server]\nreminder_interval_minutes = 1\n",
+    )?;
     // An empty override clears any `agents.swarm_model` pin from the host's
     // config, so the worker inherits the scripted provider.
     let _swarm_model = EnvVarGuard::set("JCODE_SWARM_MODEL", "");
@@ -391,8 +400,15 @@ async fn run_scenario(assign_todo_to_worker: bool, await_worker: bool) -> Result
             );
             client.drain(Duration::from_millis(100)).await?;
         }
-        // Exactly one wake long after it.
+        // Exactly one wake long after it, and no immediate todo poke.
         client.drain(Duration::from_secs(3)).await?;
+        let woken_at = Instant::now();
+        assert_eq!(
+            provider.count(Turn::Poke),
+            0,
+            "todo reminders wait for the next flush: {:?}",
+            provider.turns.lock().unwrap()
+        );
         if await_worker {
             assert_eq!(
                 provider.count(Turn::Await),
@@ -423,8 +439,19 @@ async fn run_scenario(assign_todo_to_worker: bool, await_worker: bool) -> Result
                 provider.turns.lock().unwrap()
             );
         } else {
-            // Own open work becomes pokeable once nothing is running, and the
-            // tool-less "nothing to do" reply must stop the loop after one poke.
+            // Own open work is reminded once at the next flush, one interval
+            // after the worker's report. The tool-less "nothing to do" reply
+            // must stop the loop after that one poke.
+            while provider.count(Turn::Poke) == 0 {
+                anyhow::ensure!(
+                    woken_at.elapsed() < Duration::from_secs(80),
+                    "the queued todo reminder never flushed: {:?} {:?}",
+                    provider.turns.lock().unwrap(),
+                    provider.lasts.lock().unwrap()
+                );
+                client.drain(Duration::from_millis(250)).await?;
+            }
+            client.drain(Duration::from_secs(3)).await?;
             assert_eq!(
                 provider.count(Turn::Poke),
                 1,
