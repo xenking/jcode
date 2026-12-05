@@ -140,7 +140,7 @@ impl Tool for AskTool {
                     "type": "object", "additionalProperties": false,
                     "description": "Native layout. Supply view or express, not both. Use it alone for a form, or beside questions for context.",
                     "properties": {
-                        "express": {"type": "string", "description": "Example: root = Form([{\"type\":\"input\",\"bind\":\"name\",\"field\":{\"label\":\"Name\",\"required\":true}}]). Form takes a JSON array of native View nodes; Markdown(text) is context only."},
+                        "express": {"type": "string", "description": "Native tree, e.g. root = Input(\"name\", \"Your name\"); use applet action=catalog for constructors. Legacy Form and Markdown still work."},
                         "view": {"type": "object", "description": "Applet View tree (stack, grid, markdown, table, etc). For fields use type=input (multiline:true for a textarea), toggle, or select (options:[{label,value}]). Set bind to a unique ID and field:{label,required?,default?,mode?,min?,max?,min_length?,max_length?}. Input mode:number gives a number. Select defaults to single choice; mode:multiple gives a list and mode:dropdown gives one choice. Toggle gives a boolean. No actions in the body."}
                     }
                 },

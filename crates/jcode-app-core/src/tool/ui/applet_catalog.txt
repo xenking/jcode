@@ -2,7 +2,7 @@ Macro examples:
 root = TaskTable("Tasks") -> live, read-only table of the owning chat's tasks. Mount once inline; no wait, polling, or applet patches. Ordinary table/progress values are snapshots.
 root = ReviewChange("Review patch", "src/ui.rs", "change42")  -> review.approve or review.request_changes, args.change_id, state.note
 root = GreetingButton("Show details", "details", "item42")  -> details, args.recipient
-For a different layout, provide view rather than express. Default placement is inline, replacing the tool row.
+Default placement is inline, replacing the tool row. Supply express or view, not both.
 View is a tree of nodes, each {"type":...}. Layout: stack{direction:vertical|horizontal,gap,padding,align,children}, grid{min_column_width,children}, scroll{max_height,children}, card{title,children} (don't nest), tabs{bind,tabs:[{id,label,children}]}, spacer, divider.
 Content: text{text,style:body|title|heading|caption|mono,tone,max_lines}, markdown{text}, code{text,language}, image{source:{url|data|asset},alt,aspect_ratio}, icon{name}, key_value{rows:[{key,value}]}, table{columns:[string],rows:[[string]]}, progress{value 0-1,label}, empty{title,detail}, error{message,retry}.
 Controls (always pills): button{label,variant:primary|secondary|compact|danger,on_press}, chip{label,on_press}, toggle{label,bind}, input{bind,placeholder,multiline,on_submit}, select{bind,options:[{value,label}]}, list{children:[list_item{title,subtitle,meta,badges,on_press}]}. Escape hatch: html{source,height}.

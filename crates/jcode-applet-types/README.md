@@ -6,6 +6,14 @@ Use text for explanations, progress updates, and answers. Use `applet` when the 
 
 The `applet` tool is available to standard agent profiles without a skill or mode, subject to the session's tool policy. It requires a compatible Desktop client attached to the owning session. Use `action=catalog` for authoring details and plain text in unsupported clients. The built-in `native-ui` skill is an optional reference.
 
+Compose widgets with nested calls, for example:
+
+```text
+root = Card("Progress", [Text("Indexing"), Input("note", "Add a note"), Button("Refresh", "status.refresh", {"key":"refresh"})])
+```
+
+Arguments can be JSON values, calls, or lists of calls. An optional final object adds View properties such as `key`, `tone` or `field`. The same syntax works in `applet.express` and `ask.body.express`. It creates only native View data and uses the same document policy as typed JSON. Source is limited to 64 KiB and the tree uses the normal View depth and node limits. Use `action=catalog` for signatures.
+
 The model can call `applet` with `{"express":"root = ReviewChange(\"Review patch\", \"src/ui.rs\", \"change42\")"}`. Add `wait: true` only when the next step actually depends on the answer. For a single named action use `GreetingButton(label,event,recipient)`. For other layouts request `{"action":"catalog"}` once, then send a `view`. The catalog request does not create an applet. Desktop renders the expanded applet nodes with GPUI. No JS process runs in the client.
 
 ## Measured cost

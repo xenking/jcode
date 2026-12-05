@@ -174,6 +174,12 @@ fn resolve_placement(raw: Option<&Value>, ctx: &ToolContext) -> Result<Placement
     let kind = kind.as_str();
     obj.insert("kind".into(), json!(kind));
     if matches!(kind, "inline" | "composer") {
+        if let Some(session) = obj.get("session_id") {
+            anyhow::ensure!(
+                session.as_str() == Some(ctx.session_id.as_str()),
+                "applet placement must belong to the current session"
+            );
+        }
         obj.insert("session_id".into(), json!(ctx.session_id));
     }
     if kind == "inline" && !obj.contains_key("anchor") {
@@ -217,7 +223,7 @@ impl Tool for AppletTool {
                 "instance": {"type":"string","description":"Target instance for update/patch/move/close. Optional on mount."},
                 "title": {"type":"string"},
                 "view": {"type":"object","description":"Root view node, e.g. {\"type\":\"stack\",\"gap\":\"sm\",\"children\":[...]}."},
-                "express": {"type":"string","description":"One root macro call with positional JSON strings; use instead of view."},
+                "express": {"type":"string","description":"Compact native tree or legacy macro; use instead of view."},
                 "state": {"type":"object","description":"Initial values for bound controls."},
                 "assets": {"type":"array","items":{"type":"object"},"description":"Images: [{id,mime,data(base64)}], referenced as {\"asset\":id}."},
                 "placement": {"description":"Default: inline in place of this tool call. Shorthand: inline, end, panel, sidebar, overlay, composer. Or an object like {\"kind\":\"panel\"}.","anyOf":[{"type":"string"},{"type":"object"}]},
@@ -250,7 +256,7 @@ impl Tool for AppletTool {
             return Ok(ToolOutput::new(format!(
                 "{}\n{}\n{}",
                 self.description(),
-                jcode_applet_types::express::MACRO_SIGNATURES,
+                jcode_applet_types::express::catalog(),
                 include_str!("applet_catalog.txt")
             ))
             .with_title("Native applet catalog"));

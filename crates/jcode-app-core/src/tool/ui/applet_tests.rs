@@ -333,6 +333,43 @@ async fn documented_shapes_validate() {
     .expect("documented shapes validate");
 }
 
+#[tokio::test]
+async fn express_and_typed_view_share_placement_and_action_policy() {
+    let _guard = crate::storage::lock_test_env();
+    let _home = temp_home();
+    let _desktop = crate::tool::interactive::attach_desktop("applet-express-policy");
+    let tool = AppletTool::new();
+    let context = || context("applet-express-policy", "call-express");
+    for mut input in [
+        json!({"express":r#"root = Card("Status", [Text("Indexing")])"#}),
+        json!({"view":{"type":"card","title":"Status","children":[{"type":"text","text":"Indexing"}]}}),
+    ] {
+        input["placement"] = json!({"kind":"inline","session_id":"other-session","anchor":{"kind":"after_message","message_id":"foreign"}});
+        let error = tool.execute(input, context()).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("must belong to the current session")
+        );
+    }
+    for input in [
+        json!({"express":r#"root = Button("Read", "host.open_file")"#}),
+        json!({"view":{"type":"button","label":"Read","on_press":{"action":"host.open_file"}}}),
+    ] {
+        let error = tool.execute(input, context()).await.unwrap_err();
+        assert!(
+            error.to_string().contains("MissingCapability(ReadFiles)"),
+            "{error}"
+        );
+    }
+    assert!(
+        crate::applets::snapshot_for_session("applet-express-policy")
+            .unwrap()
+            .instances
+            .is_empty()
+    );
+}
+
 /// A rejected view must say why. Tool errors are rendered with `{}`, so a
 /// cause attached via `.context` never reaches the agent, which then retries
 /// blind with variations of the same mistake.

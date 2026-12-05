@@ -156,6 +156,27 @@ class H(BaseHTTPRequestHandler):
                         "intent": "Read the isolated seat environment through real Bash",
                         "command": "echo \"$FOO_SEAT\"",
                     })}}]
+        elif CONTROL and "[e2e:express-applet]" in prompt:
+            replies = {m.get("tool_call_id"): text_of(m) for m in msgs[last_user + 1:] if m.get("role") == "tool"}
+            if "call_express_update" in replies:
+                text = "Express card updated once."
+            elif "call_express_mount" in replies and "status.refresh" not in replies["call_express_mount"]:
+                text = "Express card did not deliver the expected action."
+            else:
+                update = "call_express_mount" in replies
+                label = "Index complete" if update else "Indexing"
+                express = ('root = Card("Index status", [Stack([Text("' + label + '"), Chip("Ready")]), '
+                           'Input("note", "Optional note", {"key":"note"}), '
+                           'Button("Refresh status", "status.refresh", {"key":"refresh"})])')
+                tool_calls = [{"id": "call_express_update" if update else "call_express_mount",
+                               "type": "function", "function": {"name": "applet", "arguments": json.dumps({
+                                   "intent": "Exercise a compact native applet",
+                                   "action": "update" if update else "mount",
+                                   "instance": "express-check",
+                                   "express": express,
+                                   "wait": not update,
+                                   "timeout_seconds": 60,
+                               })}}]
         elif CONTROL and "[e2e:line-anchors]" in prompt:
             replies = {m.get("tool_call_id"): text_of(m) for m in msgs[last_user + 1:] if m.get("role") == "tool"}
             def call(key, name, **args):

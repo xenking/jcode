@@ -1,21 +1,9 @@
-//! A deliberately small, non-evaluating subset of A2UI Express.
+//! A bounded expression language for native applet views.
 //!
-//! The entire program is one assignment, `root = Macro("arg", ...)`, with
-//! JSON literals and whitespace. No variables, expressions, nested calls,
-//! URLs, host actions, or general A2UI Express conformance are provided.
-//! Input is limited to 64 KiB. Supported calls are:
-//!
-//! - `ReviewChange(title, body, change_id)`: a card with an optional note
-//!   input bound to `note` and review buttons. Both actions carry `change_id`.
-//! - `GreetingButton(label, action, recipient)`: a button whose custom action
-//!   carries `recipient`. Action names are dot-separated ASCII identifiers and
-//!   cannot start with `host.`.
-//! - `TaskTable(title)`: read-only native table bound to this session's tasks.
-//! - `Markdown(text)`: read-only formatted text.
-//! - `Form(nodes)`: a native vertical stack of typed View nodes in a JSON array.
-//!
-//! Other than `Form`, all arguments above are JSON strings. Input state is sent by the host along
-//! with actions; the note is not copied into action arguments.
+//! A program is one `root = Constructor(...)` assignment. Arguments are JSON
+//! values or nested constructors. There are no variables or evaluation.
+
+mod tree;
 
 use crate::view::{Action, ButtonVariant, Node, NodeKind, TextStyle, Tone, View};
 use serde_json::{Value, json};
@@ -29,55 +17,50 @@ pub const TOOL_HINT: &str =
 macro_rules! catalog {
     ($($name:ident($($arg:ident),+) => $expand:ident);+ $(;)?) => {
 
-        pub const MACRO_SIGNATURES: &str = concat!(
-            $(stringify!($name), "(", stringify!($($arg),+), "). ",)+
+        const MACRO_SIGNATURES: &str = concat!(
+            "Form(nodes), ",
+            $(stringify!($name), "(", stringify!($($arg),+), "), ",)+
         );
 
-        fn expand(name: &str, parser: &mut Parser<'_>) -> Result<View, String> {
+        fn expand(name: &str, parser: &mut Parser<'_>) -> Result<Option<View>, String> {
             match name {
-                "Form" => form(parser),
+                "Form" => form(parser).map(Some),
                 $(stringify!($name) => {
                     $(let $arg = parser.string()?;)+
-                    $expand([$($arg),+])
+                    $expand([$($arg),+]).map(Some)
                 },)+
-                _ => Err("unknown Express macro; use action=catalog for supported calls".into()),
+                _ => Ok(None),
             }
         }
     }
 }
 
 fn form(parser: &mut Parser<'_>) -> Result<View, String> {
-    let mut json = serde_json::Deserializer::from_str(parser.rest).into_iter::<Vec<Node>>();
+    let mut json = serde_json::Deserializer::from_str(parser.rest).into_iter::<Vec<Value>>();
     let children = json
         .next()
         .ok_or("Form needs an array of native nodes")?
         .map_err(|error| error.to_string())?;
     parser.rest = &parser.rest[json.byte_offset()..];
-    Ok(Node::new(NodeKind::Stack {
-        direction: Default::default(),
-        gap: crate::view::Space::Md,
-        padding: crate::view::Space::None,
-        align: crate::view::Align::Stretch,
-        children,
-    })
-    .keyed("root"))
+    tree::decode(json!({"type":"stack", "key":"root", "gap":"md", "children":children}))
 }
 
 catalog! {
     ReviewChange(title, body, change_id) => review;
     GreetingButton(label, event, recipient) => greeting;
-    TaskTable(title) => tasks;
-    Markdown(text) => markdown;
 }
 
-fn markdown([text]: [String; 1]) -> Result<View, String> {
-    Ok(Node::new(NodeKind::Markdown { text }).keyed("root"))
-}
-
-fn tasks([title]: [String; 1]) -> Result<View, String> {
-    let mut node = Node::new(NodeKind::SessionTasks { title }).keyed("root");
-    node.fallback = Some("Live tasks require a compatible Jcode Desktop transcript.".into());
-    Ok(node)
+/// Authoring signatures for the same View schema accepted by `compile_express`.
+pub fn catalog() -> String {
+    let signatures = tree::signatures().collect::<Vec<_>>().join(", ");
+    format!(
+        "Legacy macros: {}.\nConstructors: {signatures}.\n\
+        Use root = Card(\"Progress\", [Text(\"Indexing\"), Button(\"Refresh\", \"status.refresh\")]). \
+        Constructors accept an optional final JSON-style properties object (e.g. {{\"key\":\"refresh\"}}), \
+        using the View properties below. Nested calls also work in properties. \
+        Button accepts an action name or an action object.",
+        MACRO_SIGNATURES.trim_end_matches(", ")
+    )
 }
 
 fn review([title, body, change_id]: [String; 3]) -> Result<View, String> {
@@ -110,9 +93,12 @@ pub fn compile_express(source: &str) -> Result<View, String> {
         return Err("expected root assignment".into());
     }
     parser.symbol('=')?;
+    let expression = parser.rest;
     let name = parser.identifier()?;
     parser.symbol('(')?;
-    let view = expand(name, &mut parser)?;
+    let Some(view) = expand(name, &mut parser)? else {
+        return tree::compile(expression);
+    };
     parser.symbol(')')?;
     if !parser.rest.trim().is_empty() {
         return Err("unexpected trailing input".into());
