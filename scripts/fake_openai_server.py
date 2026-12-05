@@ -118,7 +118,8 @@ class H(BaseHTTPRequestHandler):
             # A deterministic advisor verdict for the auto-review wake path.
             text = "CONCERN: [e2e] advisor probe concern"
         if ("You just received a direct swarm message" in prompt and last_user > 0
-                and "[e2e:worker-step:" in text_of(msgs[last_user - 1])):
+                and any(marker in text_of(msgs[last_user - 1])
+                        for marker in ("[e2e:worker-step:", "[e2e:boundary-tools:"))):
             last_user -= 1
             prompt = text_of(msgs[last_user])
         has_tool_result = any(m.get("role") == "tool" for m in msgs[last_user + 1:])
@@ -365,6 +366,8 @@ class H(BaseHTTPRequestHandler):
             call_id = "call_worker_reload_dm_" + text_to_worker
             if text_to_worker.endswith("_running"):
                 text_to_worker += f" [e2e:worker-step:{text_to_worker.split('_running')[0]}]"
+            if text_to_worker.endswith("_boundary"):
+                text_to_worker += f" [e2e:boundary-tools:{text_to_worker}]"
             tool_calls = [{"id": call_id, "type": "function", "function": {
                 "name": "swarm", "arguments": json.dumps({
                     "action": "message", "intent": "Send a real DM to the same worker",
@@ -382,6 +385,18 @@ class H(BaseHTTPRequestHandler):
                     })}}]
             elif not self.hold(token):
                 return
+        elif CONTROL and (match := re.search(r"\[e2e:boundary-tools:([a-z0-9_]+)\]", prompt)):
+            token = match.group(1)
+            if not has_tool_result:
+                gate = CONTROL / token
+                held, release, calls = [shlex.quote(str(gate.with_suffix("." + suffix)))
+                                        for suffix in ("held", "release", "calls")]
+                commands = [f"echo first >> {calls}; touch {held}; "
+                            f"while [ ! -f {release} ]; do sleep 0.05; done; echo first-result",
+                            f"echo second >> {calls}; echo second-result"]
+                tool_calls = [{"id": f"boundary_{token}_{index}", "type": "function", "function": {
+                    "name": "bash", "arguments": json.dumps({"intent": "Record isolated tool execution",
+                    "command": command})}} for index, command in enumerate(commands)]
         elif CONTROL and "[e2e:spawn]" in prompt and not has_tool_result:
             # Real swarm spawn through the tool executor; the child's provider
             # requests land in the same FAKE_LOG.
@@ -425,6 +440,18 @@ class H(BaseHTTPRequestHandler):
             self.wfile.flush()
 
         staged = re.search(r"\[e2e:stream:([a-z0-9_]+)\]", prompt) if CONTROL else None
+        boundary = re.search(r"\[e2e:boundary-stream:([a-z0-9_]+)\]", prompt) if CONTROL else None
+        if boundary and not has_tool_result and req.get("tools"):
+            token = boundary.group(1)
+            gate = shlex.quote(str(CONTROL / (token + ".calls")))
+            event({"id": "x", "object": "chat.completion.chunk", "model": "fake-model",
+                   "choices": [{"index": 0, "delta": {"content": "STAGEA_" + token}}]})
+            if not self.hold(token):
+                return
+            tool_calls = [{"id": "boundary_" + token, "type": "function", "function": {"name": "bash",
+                          "arguments": json.dumps({"intent": "Record isolated tool execution",
+                                                    "command": f"echo stream >> {gate}; echo stream-result"})}}]
+            text = "STAGEB_" + token
         if staged and not tool_calls:
             token = staged.group(1)
             def chunk(content):
@@ -448,6 +475,8 @@ class H(BaseHTTPRequestHandler):
         delta = {"role": "assistant", "content": text}
         if tool_calls:
             delta = {"role": "assistant", "tool_calls": [dict(call, index=i) for i, call in enumerate(tool_calls)]}
+            if boundary:
+                delta["content"] = text
         event({"id": "x", "object": "chat.completion.chunk", "model": "fake-model",
                "choices": [{"index": 0, "delta": delta}]})
         event({"id": "x", "object": "chat.completion.chunk", "model": "fake-model",

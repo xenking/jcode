@@ -317,7 +317,7 @@ class Harness:
     def debug(self, command, private_exec=False):
         require(command in {"server:info", "clients:map", "swarm:members", "client:state", "client:history",
                             "client:frame", "client:side-panel:stats"}
-                or private_exec and command == "reload:verify-exec",
+                or private_exec and command in {"reload:verify-exec", "reload:verify-boundary"},
                 "Not a read-only server command")
         with socket.socket(socket.AF_UNIX) as connection:
             connection.settimeout(10)
@@ -548,6 +548,73 @@ class Harness:
             dump(self.evidence / f"{label}-{key}.json", value)
         shutil.copy2(step, self.evidence / f"{label}-worker-reload-step.txt")
         return {"session_id": sid, "worker_id": worker_id, "restarts": [first_restart, second_restart],
+                "reload_id": reload_id}
+
+    def boundary_reload(self, label, token):
+        sid = self.observe("state")["remote_session_id"]
+
+        def workers():
+            return {m["session_id"]: m for m in self.debug("swarm:members") if m["is_headless"]}
+
+        prior = workers()
+        self.send(f"{token}_spawn [e2e:worker-spawn:{token}_original]")
+        created = wait_for(lambda: workers().keys() - prior.keys(), "spawned headless worker")
+        require(len(created) == 1, f"Expected exactly one worker, got {created}")
+        worker = created.pop()
+        wait_for(lambda: workers()[worker]["status"] == "ready", "ready worker")
+        self.idle()
+        control = self.root / "control"
+        worker_token = token + "_boundary"
+        stream_token = token + "_stream"
+        worker_gate = control / worker_token
+        stream_gate = control / stream_token
+        self.send(f"[e2e:worker-dm:{worker}:{worker_token}]")
+        wait_for(worker_gate.with_suffix(".held").exists, "worker tool started")
+        self.idle()
+        self.send(f"{stream_token} [e2e:boundary-stream:{stream_token}]")
+        wait_for(lambda: "STAGEA_" + stream_token in self.pane(), "coordinator stream started")
+        previous = self.debug("server:info")["id"]
+
+        try:
+            reload_id = self.debug("reload:verify-boundary", private_exec=True)["request_id"]
+            trace = self.root / "data/reload-traces" / (reload_id + ".jsonl")
+            wait_for(lambda: trace.exists() and '"boundary_drain_requested"' in trace.read_text(),
+                     "daemon requested boundary drain")
+            require(self.debug("server:info")["id"] == previous, "Daemon cut the current stream/tool")
+            require(worker_gate.with_suffix(".calls").read_text().splitlines() == ["first"],
+                    "Worker started a second call before releasing the first")
+        finally:
+            for gate in (worker_gate, stream_gate):
+                gate.with_suffix(".release").touch()
+
+        def successor():
+            try:
+                current = self.debug("server:info")["id"]
+                return current if current != previous else None
+            except (OSError, ValueError):
+                return None
+
+        current = wait_for(successor, "daemon exec after both boundaries")
+        saved_worker = self.persisted(worker, worker_token)
+        saved_root = self.persisted(sid, stream_token)
+        trace_events = [json.loads(line) for line in trace.read_text().splitlines()]
+        handoff = next((event for event in trace_events if event["phase"] == "boundary_handoff_saved"), {})
+        require({turn["session_id"]: turn["unstarted"] for turn in handoff.get("turns", [])} == {
+            worker: [f"boundary_{worker_token}_1"], sid: ["boundary_" + stream_token]
+        }, f"Missing stable pending-call handoff for both sessions: {handoff}")
+        require(worker_gate.with_suffix(".calls").read_text().splitlines() == ["first", "second"],
+                "Worker repeated or lost a tool call")
+        require(stream_gate.with_suffix(".calls").read_text().splitlines() == ["stream"],
+                "Coordinator repeated or lost a tool call")
+        require("STAGEB_" + stream_token in json.dumps(saved_root), "Coordinator lost stream tail")
+        require("first-result" in json.dumps(saved_worker) and "second-result" in json.dumps(saved_worker),
+                "Worker lost the tool result before or after exec")
+        require("[generation interrupted" not in json.dumps([saved_root, saved_worker]),
+                "Boundary reload cut a stream")
+        for name, example in (("coordinator", saved_root), ("worker", saved_worker)):
+            dump(self.evidence / f"{label}-{name}-session.json", example)
+        shutil.copy2(trace, self.evidence / f"{label}-exec.jsonl")
+        return {"session_id": sid, "worker_id": worker, "restarts": [[previous, current]],
                 "reload_id": reload_id}
 
     def nested_swarm(self, label, token, start):
@@ -1074,6 +1141,8 @@ class Harness:
                 dump(self.evidence / f"{label}-session.json", self.persisted(sid, token + "_continued"))
             elif feature == "worker-reload":
                 result.update(self.worker_reload(label, token, start))
+            elif feature == "boundary-reload":
+                result.update(self.boundary_reload(label, token))
             elif feature == "nested-swarm":
                 result.update(self.nested_swarm(label, token, start))
                 self.frame(label + "-after")
@@ -1574,7 +1643,7 @@ def main():
         command.add_argument("--evidence", required=True)
         if name == "drive":
             command.add_argument("feature", choices=["cli", "tui", "terminal-journey", "slash", "resume", "restart", "reload-bg", "reload-bg-before-attach", "reload-bg-wait", "reload-selfdev", "cancel",
-                                                     "side-panel", "file-tools", "line-anchors", "read-overlap", "mode", "mode-set", "draft-models", "worker-reload", "nested-swarm", "premium-spawn", "input", "keys"])
+                                                     "side-panel", "file-tools", "line-anchors", "read-overlap", "mode", "mode-set", "draft-models", "worker-reload", "boundary-reload", "nested-swarm", "premium-spawn", "input", "keys"])
             command.add_argument("--mode", choices=["plain", "json", "ndjson"], default="json")
             command.add_argument("--text", help="Text for exploratory input drive")
             command.add_argument("--keys", nargs="+", help="tmux keys, e.g. Escape or C-u")

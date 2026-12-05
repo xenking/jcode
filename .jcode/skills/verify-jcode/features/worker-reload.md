@@ -2,6 +2,11 @@
 
 From a fresh verification run, execute `"$V" drive --evidence "$E" worker-reload`.
 
+Run `"$V" drive --evidence "$E" boundary-reload` separately. It gates a streaming
+coordinator and a worker's first Bash call, requests a non-forced reload through
+the private daemon, and checks both saved transcripts and the tool call ledger
+after exec. This exercises the daemon reload actor, not Desktop staging.
+
 1. A terminal prompt drives a real `swarm spawn`. Wait for the worker to finish, confirming its saved transcript and ready status.
 2. SIGTERM only the private daemon, leaving the coordinator attached until the daemon shuts down. The replacement must list the same worker as ready before the coordinator reconnects, with no loaded agent.
 3. Resume the coordinator and send a real `swarm message` via a terminal prompt. Match the original worker history in `provider.jsonl` and verify a completed turn in the same worker session.
