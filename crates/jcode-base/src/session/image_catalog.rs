@@ -13,6 +13,10 @@ use std::io::Cursor;
 use std::path::Path;
 use std::time::SystemTime;
 
+// Cursor forwards at most 8 images per request (its MAX_ATTACHED_IMAGES).
+// Leave room for an earlier image, rather than filling that quota in one DM.
+const MAX_FORWARDED_IMAGES: usize = 7;
+
 #[cfg(all(test, unix))]
 #[path = "image_catalog_tests.rs"]
 mod tests;
@@ -456,6 +460,11 @@ pub fn compose(requester: &str, text: &str) -> Result<Option<Vec<ContentBlock>>>
     if markers.is_empty() {
         return Ok(None);
     }
+    anyhow::ensure!(
+        markers.len() <= MAX_FORWARDED_IMAGES,
+        "At most {MAX_FORWARDED_IMAGES} images can be forwarded in one message. Found {} image markers.",
+        markers.len(),
+    );
     let entries = all_entries(requester)?;
     let mut blocks = Vec::new();
     let mut previous = 0;
@@ -466,14 +475,19 @@ pub fn compose(requester: &str, text: &str) -> Result<Option<Vec<ContentBlock>>>
             .with_context(|| format!("Unknown or inaccessible session image {}", marker.id))?;
         let image = load_entry(entry)
             .with_context(|| format!("Session image {} is inaccessible", marker.id))?;
+        let (media_type, data) =
+            crate::image_normalize::fit_base64_image_for_model(image.info.media_type, image.data);
+        anyhow::ensure!(
+            !data.is_empty()
+                && data.len() <= crate::image_normalize::MODEL_IMAGE_MAX_BYTES.div_ceil(3) * 4,
+            "Session image {} could not be sized for forwarding. Resize it or send a smaller image.",
+            marker.id,
+        );
         blocks.push(ContentBlock::Text {
             text: text[previous..marker.end].to_owned(),
             cache_control: None,
         });
-        blocks.push(ContentBlock::Image {
-            media_type: image.info.media_type,
-            data: image.data,
-        });
+        blocks.push(ContentBlock::Image { media_type, data });
         previous = marker.end;
     }
     if previous < text.len() {

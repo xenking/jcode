@@ -1,5 +1,14 @@
 use super::*;
 
+#[test]
+fn repeated_references_count_toward_the_forwarding_limit() {
+    let marker = "[#img_0123456789abcdef0123456789abcdef] ";
+    let text = marker.repeat(MAX_FORWARDED_IMAGES + 1);
+    let message = compose("unused", &text).unwrap_err().to_string();
+    assert!(message.contains("At most 7 images"), "{message}");
+    assert!(message.contains("Found 8 image markers"), "{message}");
+}
+
 #[tokio::test]
 async fn rejects_broken_image_markers_but_preserves_literal_markdown() {
     for text in [
