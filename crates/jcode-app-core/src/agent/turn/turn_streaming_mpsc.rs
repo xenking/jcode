@@ -1940,5 +1940,5 @@ impl Agent {
 }
 
 #[cfg(test)]
-#[path = "turn_streaming_mpsc_tests.rs"]
+#[path = "streaming_mpsc/tests.rs"]
 mod tests;

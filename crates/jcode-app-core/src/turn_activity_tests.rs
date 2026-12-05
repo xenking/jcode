@@ -1,5 +1,69 @@
 use super::*;
 
+impl ActivityRegistry {
+    /// Pause new turns until the returned hold drops. Running turns, queued
+    /// prompts and stops are unaffected. Fails if a hold is already active.
+    pub fn hold_new_turns(&self) -> Result<NewTurnHold> {
+        self.hold(None, None)
+    }
+
+    pub(crate) fn hold_new_turns_for(&self, sessions: &[&str]) -> Result<NewTurnHold> {
+        self.hold(
+            Some(sessions.iter().map(|id| (*id).to_owned()).collect()),
+            None,
+        )
+    }
+
+    pub(crate) fn scoped_rollout_hold(&self, session_id: &str, id: &str) -> Result<NewTurnHold> {
+        let reason = RolloutAdmissionHold {
+            rollout_id: id.into(),
+            phase: RolloutHoldPhase::Checkpointing,
+            blockers: vec![RolloutBlocker {
+                session_id: "session_calf".into(),
+                turn_age_secs: Some(2280),
+            }],
+            deadline_unix_ms: 2_000_000_000_000,
+            cancellable: true,
+        };
+        self.hold(Some(BTreeSet::from([session_id.to_owned()])), Some(reason))
+    }
+
+    fn hold(
+        &self,
+        sessions: Option<BTreeSet<String>>,
+        rollout: Option<RolloutAdmissionHold>,
+    ) -> Result<NewTurnHold> {
+        let token = self.lock().start_hold(sessions, rollout)?;
+        Ok(NewTurnHold {
+            registry: self.clone(),
+            token,
+        })
+    }
+
+    pub(crate) async fn wait_for_checkpointable(
+        &self,
+        timeout: Duration,
+        exempt: RolloutExemption<'_>,
+    ) -> Result<AdmissionFence> {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let notified = self.changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            match self.fence(FencePolicy::Checkpointable, exempt) {
+                Ok(fence) => return Ok(fence),
+                Err(error) if tokio::time::Instant::now() >= deadline => return Err(error),
+                Err(_) => {}
+            }
+            let _ = tokio::time::timeout_at(deadline, notified).await;
+        }
+    }
+
+    pub fn in_tool(&self, session_id: &str, tool: &str) -> AdmissionGuard {
+        self.in_tool_call(session_id, tool, "fixture")
+    }
+}
+
 #[test]
 fn boundary_drain_requires_the_running_tool_to_return_and_releases_on_deferral() {
     let _env = crate::storage::lock_test_env();

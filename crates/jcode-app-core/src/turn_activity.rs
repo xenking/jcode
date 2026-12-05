@@ -11,9 +11,6 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
-#[path = "turn_activity/boundary.rs"]
-mod boundary;
-
 /// The tool whose pending call stands for a whole rollout wait.
 pub(crate) const ROLLOUT_WAIT_TOOL: &str = "rollout_wait";
 
@@ -297,6 +294,36 @@ impl SessionState {
     }
 }
 
+struct BoundaryRequest {
+    token: u64,
+    initiator: Option<String>,
+}
+
+impl BoundaryRequest {
+    fn owns(&self, token: u64) -> bool {
+        self.token == token
+    }
+
+    fn parked<'a>(&self, session: &'a SessionState) -> Option<&'a [String]> {
+        if session
+            .participants
+            .values()
+            .any(|participant| matches!(participant, Participant::Tool { .. }))
+        {
+            return None;
+        }
+        session
+            .participants
+            .values()
+            .find_map(|participant| match participant {
+                Participant::Boundary { drain, unstarted } if *drain == self.token => {
+                    Some(unstarted.as_slice())
+                }
+                _ => None,
+            })
+    }
+}
+
 struct Hold {
     token: u64,
     /// `None` holds every session. Tests scope a hold to the sessions they own.
@@ -309,7 +336,7 @@ struct State {
     revision: u64,
     next_token: u64,
     hold: Option<Hold>,
-    boundary: Option<boundary::Request>,
+    boundary: Option<BoundaryRequest>,
     /// Sessions with a start that waited on the hold, with how many queued
     /// prompts they had when last told. Released ones re-fire.
     deferred: BTreeMap<String, usize>,
@@ -320,11 +347,11 @@ struct State {
 }
 
 impl State {
-    fn boundary(&self) -> Option<&boundary::Request> {
+    fn boundary(&self) -> Option<&BoundaryRequest> {
         self.boundary.as_ref()
     }
 
-    fn set_boundary(&mut self, boundary: Option<boundary::Request>) {
+    fn set_boundary(&mut self, boundary: Option<BoundaryRequest>) {
         self.boundary = boundary;
     }
 
@@ -425,6 +452,61 @@ pub struct ActivityRegistry {
 }
 
 impl ActivityRegistry {
+    pub(crate) fn begin_boundary_drain(&self, initiator: Option<&str>) -> Result<BoundaryDrain> {
+        let mut state = self.lock();
+        ensure!(
+            state.boundary().is_none(),
+            "a boundary drain is already active"
+        );
+        let token = state.start_hold(None, None)?;
+        state.set_boundary(Some(BoundaryRequest {
+            token,
+            initiator: initiator.map(str::to_owned),
+        }));
+        Ok(BoundaryDrain {
+            registry: self.clone(),
+            token,
+            _hold: NewTurnHold {
+                registry: self.clone(),
+                token,
+            },
+        })
+    }
+
+    pub(crate) fn boundary_request(&self, session: &str) -> Option<u64> {
+        let state = self.lock();
+        let drain = state.boundary()?;
+        (drain.initiator.as_deref() != Some(session)).then_some(drain.token)
+    }
+
+    pub(crate) fn park_boundary(
+        &self,
+        session: &str,
+        drain: u64,
+        unstarted: Vec<String>,
+    ) -> Option<AdmissionGuard> {
+        let mut state = self.lock();
+        if state.boundary()?.token != drain {
+            return None;
+        }
+        Some(self.insert(
+            &mut state,
+            session,
+            Participant::Boundary { drain, unstarted },
+        ))
+    }
+
+    pub(crate) async fn boundary_released(&self, session: &str, token: u64) {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.boundary_request(session) != Some(token) {
+                return;
+            }
+            changed.await;
+        }
+    }
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state
             .lock()
@@ -452,49 +534,6 @@ impl ActivityRegistry {
         );
         ensure!(!stop_path(session_id)?.try_exists()?, "Session is stopped");
         Ok(self.insert(&mut state, session_id, Participant::Admission))
-    }
-
-    /// Pause new turns until the returned hold drops. Running turns, queued
-    /// prompts and stops are unaffected. Fails if a hold is already active.
-    #[cfg(test)]
-    pub fn hold_new_turns(&self) -> Result<NewTurnHold> {
-        self.hold(None, None)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn hold_new_turns_for(&self, sessions: &[&str]) -> Result<NewTurnHold> {
-        self.hold(
-            Some(sessions.iter().map(|id| (*id).to_owned()).collect()),
-            None,
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn scoped_rollout_hold(&self, session_id: &str, id: &str) -> Result<NewTurnHold> {
-        let reason = RolloutAdmissionHold {
-            rollout_id: id.into(),
-            phase: RolloutHoldPhase::Checkpointing,
-            blockers: vec![RolloutBlocker {
-                session_id: "session_calf".into(),
-                turn_age_secs: Some(2280),
-            }],
-            deadline_unix_ms: 2_000_000_000_000,
-            cancellable: true,
-        };
-        self.hold(Some(BTreeSet::from([session_id.to_owned()])), Some(reason))
-    }
-
-    #[cfg(test)]
-    fn hold(
-        &self,
-        sessions: Option<BTreeSet<String>>,
-        rollout: Option<RolloutAdmissionHold>,
-    ) -> Result<NewTurnHold> {
-        let token = self.lock().start_hold(sessions, rollout)?;
-        Ok(NewTurnHold {
-            registry: self.clone(),
-            token,
-        })
     }
 
     pub(crate) fn new_turns_held(&self, session_id: &str) -> bool {
@@ -654,11 +693,6 @@ impl ActivityRegistry {
         )
     }
 
-    #[cfg(test)]
-    pub fn in_tool(&self, session_id: &str, tool: &str) -> AdmissionGuard {
-        self.in_tool_call(session_id, tool, "fixture")
-    }
-
     pub(crate) fn rollout_wait(
         &self,
         session_id: &str,
@@ -793,26 +827,6 @@ impl ActivityRegistry {
     /// Idle replacement must prove quiescence while atomically closing admission.
     pub fn try_quiescent(&self) -> Result<AdmissionFence> {
         self.fence(FencePolicy::Idle, RolloutExemption::default())
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn wait_for_checkpointable(
-        &self,
-        timeout: Duration,
-        exempt: RolloutExemption<'_>,
-    ) -> Result<AdmissionFence> {
-        let deadline = tokio::time::Instant::now() + timeout;
-        loop {
-            let notified = self.changed.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            match self.fence(FencePolicy::Checkpointable, exempt) {
-                Ok(fence) => return Ok(fence),
-                Err(error) if tokio::time::Instant::now() >= deadline => return Err(error),
-                Err(_) => {}
-            }
-            let _ = tokio::time::timeout_at(deadline, notified).await;
-        }
     }
 
     /// Turns must finish or park before exec. Closing the final fence and
@@ -1061,6 +1075,49 @@ impl Drop for AdmissionGuard {
         if self.token.is_some() {
             let registry = self.registry.clone();
             self.release(&mut registry.lock());
+        }
+    }
+}
+
+/// Owns the current request until exec or deferral. Dropping it releases the
+/// original futures rather than starting replacement turns in the old image.
+pub(crate) struct BoundaryDrain {
+    registry: ActivityRegistry,
+    token: u64,
+    _hold: NewTurnHold,
+}
+
+impl BoundaryDrain {
+    pub(crate) fn parked_turns(&self) -> BTreeMap<String, Vec<String>> {
+        let state = self.registry.lock();
+        let Some(request) = state
+            .boundary()
+            .filter(|request| request.token == self.token)
+        else {
+            return BTreeMap::new();
+        };
+        state
+            .sessions
+            .iter()
+            .filter_map(|(id, session)| {
+                request
+                    .parked(session)
+                    .map(|unstarted| (id.clone(), unstarted.to_vec()))
+            })
+            .collect()
+    }
+}
+
+impl Drop for BoundaryDrain {
+    fn drop(&mut self) {
+        let mut state = self.registry.lock();
+        if state
+            .boundary()
+            .is_some_and(|request| request.token == self.token)
+        {
+            state.set_boundary(None);
+            state.next();
+            self.registry.changed.notify_waiters();
         }
     }
 }
