@@ -18,6 +18,21 @@ pub(super) fn model_view_path(session_id: &str) -> Option<std::path::PathBuf> {
     }
 }
 
+pub(crate) fn invalidate_model_view(session_id: &str) -> Result<()> {
+    use crate::todo::store::{TodoFile, is_safe_session_id, todo_file_path};
+
+    anyhow::ensure!(
+        is_safe_session_id(session_id),
+        "invalid todo model view session id"
+    );
+    let home = crate::storage::jcode_dir()?;
+    match std::fs::remove_file(todo_file_path(&home, session_id, TodoFile::ModelView)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// The plan as the model last saw it in a todo result. Delta receipts diff
 /// against this, not against the store before the call, so changes made by
 /// other writers (lane sync, coordinator assignments) since that result still
