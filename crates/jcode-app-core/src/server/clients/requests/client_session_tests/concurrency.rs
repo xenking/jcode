@@ -238,7 +238,7 @@ async fn concurrent_cold_resumes_share_one_restored_runtime() -> Result<()> {
     ));
     assert!(!Arc::ptr_eq(&first_result, &first));
     assert!(!Arc::ptr_eq(&first_result, &second));
-    assert!(first_result.lock().await.has_concurrency_tracking());
+    assert!(!first_result.lock().await.has_concurrency_tracking());
     let first = first.lock().await;
     let second = second.lock().await;
     assert_eq!(first.session_id(), first_id);

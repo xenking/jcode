@@ -1264,6 +1264,18 @@ async fn check_restored_session(stopped_case: bool) {
         let id = session.id().to_owned();
         if stopped {
             drop(crate::turn_activity::global().stop(&id).unwrap());
+        } else if should_resume {
+            reload_recovery::persist_intent(
+                "pinned-skill-reload",
+                &id,
+                reload_recovery::ReloadRecoveryRole::InterruptedPeer,
+                crate::tool::selfdev::ReloadRecoveryDirective {
+                    reconnect_notice: None,
+                    continuation_message: "Continue the interrupted turn".into(),
+                },
+                "test running turn captured by reload",
+            )
+            .unwrap();
         }
         let mut saw_stopped_history = false;
 
