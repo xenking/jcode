@@ -22,28 +22,28 @@ impl Server {
         if let Some(delay) = startup_headless_recovery_test_delay() {
             tokio::time::sleep(delay).await;
         }
-        for session_id in self.running_before_restart.iter().cloned() {
-            if crate::turn_activity::session_is_stopped(&session_id) {
+        for session_id in &self.running_before_restart {
+            if crate::turn_activity::session_is_stopped(session_id) {
                 continue;
             }
             // Stop/superseded tombstones stay authoritative. A consumed continuation
             // from an earlier reload does not cover a turn the daemon died in later.
-            if let Some(record) = reload_recovery::peek_for_session(&session_id)
+            if let Some(record) = reload_recovery::peek_for_session(session_id)
                 .ok()
                 .flatten()
                 .filter(|record| !record.status.is_consumed())
             {
                 if !record.status.needs_admission() {
                     recovery
-                        .finish_unstarted_headless(&session_id, "stopped", None)
+                        .finish_unstarted_headless(session_id, "stopped", None)
                         .await;
                 }
                 continue;
             }
-            let Ok(session) = crate::session::Session::load(&session_id) else {
+            let Ok(session) = crate::session::Session::load(session_id) else {
                 recovery
                     .finish_unstarted_headless(
-                        &session_id,
+                        session_id,
                         "crashed",
                         Some("Cannot load the worker transcript".into()),
                     )
@@ -53,7 +53,7 @@ impl Server {
             let (owner_live, headless) = {
                 let coordinators = self.handles.swarm_state.coordinators.read().await.clone();
                 let members = self.handles.swarm_state.members.read().await;
-                let Some(member) = members.get(&session_id) else {
+                let Some(member) = members.get(session_id) else {
                     continue;
                 };
                 (
@@ -71,10 +71,10 @@ impl Server {
                 .is_some_and(self::reload_transcript::turn_needs_continuation)
             {
                 let Some(reminder) = headless_reload_continuation_message(
-                    ReloadContext::peek_for_session(&session_id).ok().flatten(),
+                    ReloadContext::peek_for_session(session_id).ok().flatten(),
                 ) else {
                     recovery
-                        .finish_unstarted_headless(&session_id, "crashed", None)
+                        .finish_unstarted_headless(session_id, "crashed", None)
                         .await;
                     continue;
                 };
@@ -89,7 +89,7 @@ impl Server {
                 };
                 match reload_recovery::persist_intent(
                     &current_reload_id,
-                    &session_id,
+                    session_id,
                     role,
                     directive,
                     "migrated interrupted startup snapshot",
@@ -104,7 +104,7 @@ impl Server {
             } else {
                 let status = if owner_live { "ready" } else { "stopped" };
                 recovery
-                    .finish_unstarted_headless(&session_id, status, None)
+                    .finish_unstarted_headless(session_id, status, None)
                     .await;
             }
         }

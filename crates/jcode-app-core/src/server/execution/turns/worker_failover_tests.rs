@@ -13,9 +13,11 @@ const HEALTHY: &str = "claude-sonnet-5-5";
 const GO_ACCOUNT: &str = "opencode-go:worker-failover-spent";
 const BRIEF: &str = "Act on the worker failover test brief.";
 
+type RecordedCall = (String, Vec<Message>);
+
 struct WorkerProvider {
     model: StdMutex<String>,
-    calls: Arc<StdMutex<Vec<(String, Vec<Message>)>>>,
+    calls: Arc<StdMutex<Vec<RecordedCall>>>,
     errors: &'static [(&'static str, &'static str)],
 }
 
