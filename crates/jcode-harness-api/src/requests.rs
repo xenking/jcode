@@ -481,6 +481,47 @@ pub enum ApiRequest {
         response: crate::AskResponse,
     },
 
+    /// Put an ask in front of a person in the attached session on this
+    /// client's behalf, with no model turn and no message in the user's name.
+    /// Same questions, fields and native body as the agent's `ask` tool; every
+    /// attached client shows the card and answers sync. Replies with
+    /// `ClientAskState`. Its end arrives as `ClientAskResolved`. Opening a key
+    /// that is still open returns that ask unchanged. Requires `client_asks`.
+    OpenClientAsk {
+        session_id: String,
+        opened_by: crate::AskOpener,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        questions: Vec<crate::AskQuestion>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<crate::AskBody>,
+    },
+
+    /// Replace the questions or body of a client-opened ask. Replies with
+    /// `ClientAskState` carrying the new revision.
+    UpdateClientAsk {
+        session_id: String,
+        request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        questions: Option<Vec<crate::AskQuestion>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<crate::AskBody>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        clear_body: bool,
+    },
+
+    /// Take back a client-opened ask; `reason` replaces its card.
+    WithdrawClientAsk {
+        session_id: String,
+        request_id: String,
+        reason: String,
+    },
+
+    /// The session's client-opened asks: still open, and the answered ones
+    /// its transcript records. Replies with `ClientAsks`.
+    ListClientAsks {
+        session_id: String,
+    },
+
     /// Reply to a `PermissionRequest` event.
     PermissionResponse {
         session_id: String,

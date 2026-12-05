@@ -717,6 +717,7 @@ fn test_ask_user_request_and_response_roundtrip() -> Result<()> {
         kind: AskKind::PremiumSpawn,
         revision: Some(4),
         body: Some(Box::new(body.clone())),
+        opened_by: None,
     };
     let json = encode_event(&event);
     assert!(json.contains("\"type\":\"ask_user_request\""));

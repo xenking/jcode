@@ -98,6 +98,10 @@ fn route_of(request: &Request) -> Route {
         | Request::AgentTask { .. }
         | Request::AppletAction { .. }
         | Request::AskUserResponse { .. }
+        | Request::ClientAskOpen { .. }
+        | Request::ClientAskUpdate { .. }
+        | Request::ClientAskWithdraw { .. }
+        | Request::ClientAskList { .. }
         | Request::ClientDebugCommand { .. }
         | Request::ClientDebugResponse { .. }
         | Request::CloseApplet { .. }

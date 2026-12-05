@@ -48,6 +48,10 @@ const REQUIRES_ATTACH: &[&str] = &[
     "set_speed_mode",
     "compact",
     "rename_session",
+    "open_client_ask",
+    "update_client_ask",
+    "withdraw_client_ask",
+    "list_client_asks",
     "set_session_env",
     "set_session_saved",
     "get_runtime_info",
@@ -70,6 +74,18 @@ impl BridgeState {
                 api_id,
                 ErrorCode::UnknownRequest,
                 "This runtime does not support account routing.",
+            );
+        }
+
+        if matches!(
+            req,
+            "open_client_ask" | "update_client_ask" | "withdraw_client_ask" | "list_client_asks"
+        ) && !self.client_asks_supported
+        {
+            return Self::error_reply(
+                api_id,
+                ErrorCode::UnknownRequest,
+                "This runtime does not support client asks.",
             );
         }
 
@@ -1440,6 +1456,67 @@ impl BridgeState {
                     "request_id": request["request_id"].as_str().unwrap_or(""),
                     "response": request.get("response").cloned().unwrap_or_else(|| json!({})),
                 }))]
+            }
+            "open_client_ask"
+            | "update_client_ask"
+            | "withdraw_client_ask"
+            | "list_client_asks" => {
+                // Typed parsing rejects a malformed card here, not in the daemon.
+                let parsed =
+                    serde_json::from_value::<jcode_harness_api::ApiRequest>(request.clone());
+                let id = self.legacy_id();
+                let (kind, legacy) = match parsed {
+                    Ok(jcode_harness_api::ApiRequest::OpenClientAsk {
+                        opened_by,
+                        questions,
+                        body,
+                        ..
+                    }) => (
+                        SimpleKind::ClientAsk,
+                        json!({"type": "client_ask_open", "id": id, "opened_by": opened_by,
+                               "questions": questions, "body": body}),
+                    ),
+                    Ok(jcode_harness_api::ApiRequest::UpdateClientAsk {
+                        request_id,
+                        questions,
+                        body,
+                        clear_body,
+                        ..
+                    }) => (
+                        SimpleKind::ClientAsk,
+                        json!({"type": "client_ask_update", "id": id, "request_id": request_id,
+                               "questions": questions, "body": body, "clear_body": clear_body}),
+                    ),
+                    Ok(jcode_harness_api::ApiRequest::WithdrawClientAsk {
+                        request_id,
+                        reason,
+                        ..
+                    }) => (
+                        SimpleKind::OkOnDone,
+                        json!({"type": "client_ask_withdraw", "id": id,
+                               "request_id": request_id, "reason": reason}),
+                    ),
+                    Ok(jcode_harness_api::ApiRequest::ListClientAsks { .. }) => (
+                        SimpleKind::ClientAskList,
+                        json!({"type": "client_ask_list", "id": id}),
+                    ),
+                    Ok(_) => {
+                        return Self::error_reply(
+                            api_id,
+                            ErrorCode::InvalidRequest,
+                            "request tag and shape disagree",
+                        );
+                    }
+                    Err(error) => {
+                        return Self::error_reply(
+                            api_id,
+                            ErrorCode::InvalidRequest,
+                            &error.to_string(),
+                        );
+                    }
+                };
+                self.pending_simple.push((id, api_id, kind));
+                vec![Outbound::Legacy(legacy)]
             }
             "permission_response" => {
                 // The legacy protocol does not surface permission prompts on

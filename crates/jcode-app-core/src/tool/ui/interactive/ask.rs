@@ -8,9 +8,11 @@ use super::*;
 pub(crate) struct AnsweredAsk {
     pub questions: Vec<AskQuestion>,
     pub response: AskResponse,
+    /// Where the person answered, as a noun phrase.
+    pub by: String,
 }
 
-type AnswerRx = oneshot::Receiver<Result<AnsweredAsk, AskFailure>>;
+pub(crate) type AnswerRx = oneshot::Receiver<Result<AnsweredAsk, AskFailure>>;
 
 pub(super) struct Deferred {
     pub(super) requester: String,
@@ -39,11 +41,92 @@ pub(crate) async fn open(
     request: AskRequest,
     body: Option<Box<View>>,
 ) -> Result<String, AskFailure> {
-    Ok(register(request, body, true, None)
+    Ok(register(request, body, true, None, None)
         .await?
         .0
         .request_id
         .clone())
+}
+
+/// What [`open_client`] did.
+pub(crate) struct ClientAskOpened {
+    pub request_id: String,
+    pub revision: u64,
+    /// The waiter for a new ask; `None` when the key was already open, whose
+    /// first opener still holds it.
+    pub answer: Option<AnswerRx>,
+}
+
+/// The registry id of a client-opened ask: one per key per session.
+fn client_ask_id(session_id: &str, key: &str) -> String {
+    format!("client-ask:{session_id}:{key}")
+}
+
+/// Put a client's ask in front of a person in `session_id`, on the same card
+/// path as the agent's `ask` tool but with no tool call and no turn. Opening
+/// a key that is still open changes nothing and returns that ask.
+pub(crate) async fn open_client(
+    session_id: &str,
+    opener: AskOpener,
+    questions: Vec<AskQuestion>,
+    body: Option<Box<View>>,
+) -> Result<ClientAskOpened, AskFailure> {
+    opener.validate().map_err(AskFailure::Invalid)?;
+    if !questions.is_empty() {
+        crate::protocol::validate_ask_questions(&questions).map_err(AskFailure::Invalid)?;
+        if questions.iter().any(|q| q.approval.is_some()) {
+            return Err(AskFailure::Invalid(
+                "a client ask cannot carry a tool approval".into(),
+            ));
+        }
+    }
+    let request_id = client_ask_id(session_id, &opener.key);
+    if let Some(pending) = state().pending.get(&request_id) {
+        return Ok(ClientAskOpened {
+            request_id,
+            revision: pending.revision,
+            answer: None,
+        });
+    }
+    let request = AskRequest {
+        requester: session_id.to_owned(),
+        call: format!("client:{}", opener.key),
+        questions,
+        kind: AskKind::Question,
+        chain: None,
+        direct: None,
+        attach_wait: None,
+        parks_turn: false,
+    };
+    let (entry, answer) = register(request, body, false, None, Some(opener)).await?;
+    let revision = state()
+        .pending
+        .get(&entry.request_id)
+        .map_or(0, |pending| pending.revision);
+    Ok(ClientAskOpened {
+        request_id: entry.request_id.clone(),
+        revision,
+        answer,
+    })
+}
+
+/// The asks clients opened in `session_id` that still wait, oldest first.
+pub(crate) fn list_client(session_id: &str) -> Vec<crate::protocol::OpenClientAsk> {
+    let state = state();
+    by_generation(&state, |pending| {
+        pending.requester == session_id && pending.opener.is_some()
+    })
+    .into_iter()
+    .filter_map(|id| {
+        let pending = &state.pending[&id];
+        Some(crate::protocol::OpenClientAsk {
+            request_id: id.clone(),
+            opened_by: pending.opener.clone()?,
+            revision: pending.revision,
+            questions: pending.questions.clone(),
+        })
+    })
+    .collect()
 }
 
 pub(super) async fn register(
@@ -51,6 +134,7 @@ pub(super) async fn register(
     body: Option<Box<View>>,
     deferred: bool,
     mcp_scope: Option<crate::tool::mcp_approval::Scope>,
+    opener: Option<AskOpener>,
 ) -> Result<(Entry, Option<AnswerRx>), AskFailure> {
     let AskRequest {
         requester,
@@ -67,15 +151,29 @@ pub(super) async fn register(
     let worker = worker_name(&requester, info.label.as_deref());
     let chain = chain.unwrap_or(info.ancestors);
     let generation = NEXT.fetch_add(1, Ordering::Relaxed);
-    let request_id = if deferred {
-        format!("ask-{call}-{generation}")
-    } else {
-        format!("ask-{call}")
+    let request_id = match &opener {
+        Some(opener) => client_ask_id(&requester, &opener.key),
+        None if deferred => format!("ask-{call}-{generation}"),
+        None => format!("ask-{call}"),
     };
     let (answer_tx, answer_rx) = oneshot::channel();
     let mut answer_rx = Some(answer_rx);
     {
         let mut state = state();
+        // Two opens of one key race only to the first; the second returns it.
+        if opener.is_some()
+            && let Some(existing) = state.pending.get(&request_id)
+        {
+            let generation = existing.generation;
+            return Ok((
+                Entry {
+                    request_id,
+                    generation,
+                    withdraw_on_drop: false,
+                },
+                None,
+            ));
+        }
         if deferred {
             if !deferred_capacity(&state, &requester) {
                 return Err(AskFailure::Invalid(
@@ -117,6 +215,7 @@ pub(super) async fn register(
                 context_reply: None,
                 mcp_scope,
                 closed: CancellationToken::new(),
+                opener: opener.clone(),
             },
         );
         if let Some(previous) = previous {
@@ -128,7 +227,7 @@ pub(super) async fn register(
             .is_some_and(|scope| scope.already_granted(&state.pending[&request_id].requester))
         {
             if let Some(pending) = state.pending.remove(&request_id) {
-                pending.complete(Ok(covered_reply(0, None)));
+                pending.complete(Ok(covered_reply(0, None)), "a saved grant");
             }
         } else {
             present(&mut state, &request_id);
@@ -137,7 +236,8 @@ pub(super) async fn register(
     let entry = Entry {
         request_id: request_id.clone(),
         generation,
-        withdraw_on_drop: !deferred,
+        // A client ask outlives the request that opened it.
+        withdraw_on_drop: !deferred && opener.is_none(),
     };
     Ok((entry, answer_rx))
 }
@@ -218,13 +318,15 @@ pub(crate) async fn wait(
 
 pub(crate) fn owned_pending(requester: &str) -> Vec<(String, AskKind, u64)> {
     let state = state();
-    by_generation(&state, |pending| pending.requester == requester)
-        .into_iter()
-        .map(|id| {
-            let pending = &state.pending[&id];
-            (id, pending.kind, pending.revision)
-        })
-        .collect()
+    by_generation(&state, |pending| {
+        pending.requester == requester && pending.opener.is_none()
+    })
+    .into_iter()
+    .map(|id| {
+        let pending = &state.pending[&id];
+        (id, pending.kind, pending.revision)
+    })
+    .collect()
 }
 
 pub(crate) fn update(
@@ -233,11 +335,34 @@ pub(crate) fn update(
     questions: Option<Vec<AskQuestion>>,
     body: Option<Option<Box<View>>>,
 ) -> anyhow::Result<u64> {
+    update_owned(requester, request_id, questions, body, false)
+}
+
+/// [`update`] for an ask a client opened in `session_id`.
+pub(crate) fn update_client(
+    session_id: &str,
+    request_id: &str,
+    questions: Option<Vec<AskQuestion>>,
+    body: Option<Option<Box<View>>>,
+) -> anyhow::Result<u64> {
+    if let Some(questions) = &questions {
+        crate::protocol::validate_ask_questions(questions).map_err(|e| anyhow::anyhow!(e))?;
+    }
+    update_owned(session_id, request_id, questions, body, true)
+}
+
+fn update_owned(
+    requester: &str,
+    request_id: &str,
+    questions: Option<Vec<AskQuestion>>,
+    body: Option<Option<Box<View>>>,
+    client: bool,
+) -> anyhow::Result<u64> {
     let mut state = state();
     let pending = state
         .pending
         .get(request_id)
-        .filter(|pending| pending.requester == requester)
+        .filter(|pending| pending.requester == requester && pending.opener.is_some() == client)
         .ok_or_else(|| anyhow::anyhow!("no pending ask with that ID in this session"))?;
     anyhow::ensure!(
         questions.is_none() || pending.kind.is_question(),
@@ -306,12 +431,29 @@ pub(crate) fn withdraw_ask(
     request_id: &str,
     reason: String,
 ) -> anyhow::Result<()> {
+    withdraw_owned(requester, request_id, reason, false)
+}
+
+/// [`withdraw_ask`] for an ask a client opened in `session_id`.
+pub(crate) fn withdraw_client(
+    session_id: &str,
+    request_id: &str,
+    reason: String,
+) -> anyhow::Result<()> {
+    withdraw_owned(session_id, request_id, reason, true)
+}
+
+fn withdraw_owned(
+    requester: &str,
+    request_id: &str,
+    reason: String,
+    client: bool,
+) -> anyhow::Result<()> {
     let mut state = state();
     anyhow::ensure!(
-        state
-            .pending
-            .get(request_id)
-            .is_some_and(|pending| pending.requester == requester),
+        state.pending.get(request_id).is_some_and(
+            |pending| pending.requester == requester && pending.opener.is_some() == client
+        ),
         "no pending ask with that ID in this session"
     );
     let Some(pending) = state.pending.remove(request_id) else {
@@ -328,7 +470,7 @@ pub(crate) fn withdraw_ask(
         None,
     );
     pending.closed.cancel();
-    pending.complete(Err(AskFailure::WithdrawnWithReason(reason)));
+    pending.complete(Err(AskFailure::WithdrawnWithReason(reason)), "");
     state.deferred.remove(request_id);
     Ok(())
 }

@@ -52,10 +52,22 @@ pub use jcode_session_types::desktop_state::{
 };
 pub use jcode_session_types::{
     ASK_DECLINED_MESSAGE, ASK_MAX_OPTIONS, ASK_MAX_QUESTIONS, ASK_MIN_OPTIONS, ApprovalChoice,
-    AskAnswer, AskAnswerRejection, AskClosure, AskKind, AskOption, AskQuestion, AskRecord,
-    AskResponse, ToolApproval, validate_ask_questions,
+    AskAnswer, AskAnswerRejection, AskClosure, AskKind, AskOpener, AskOption, AskQuestion,
+    AskRecord, AskResponse, ClientAskResolution, OpenClientAsk, ToolApproval,
+    validate_ask_questions,
 };
 pub use notifications::{FeatureToggle, NotificationType};
+/// A native card body as the agent's `ask` tool takes it: exactly one of an
+/// applet `view` tree or `express` source. The daemon compiles and validates it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskBody {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<jcode_applet_types::View>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub express: Option<String>,
+}
+
 mod rollout;
 pub use rollout::{RolloutAdmissionHold, RolloutBlocker, RolloutHoldPhase};
 
@@ -960,6 +972,10 @@ impl Request {
             Request::RefreshAuth { id, .. } => *id,
             Request::StdinResponse { id, .. } => *id,
             Request::AskUserResponse { id, .. } => *id,
+            Request::ClientAskOpen { id, .. }
+            | Request::ClientAskUpdate { id, .. }
+            | Request::ClientAskWithdraw { id, .. }
+            | Request::ClientAskList { id } => *id,
             Request::RoutingGateAnswer { id, .. } => *id,
             Request::RoutingIntent { id, .. } => *id,
             Request::RoutingView { id } => *id,

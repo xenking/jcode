@@ -312,6 +312,73 @@ impl AskAnswer {
 pub struct AskRecord {
     pub questions: Vec<AskQuestion>,
     pub response: AskResponse,
+    /// Set when an attached client, not the session's agent, opened the ask.
+    /// Such a record is a transcript row of its own, never a tool result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_by: Option<AskOpener>,
+    /// Where the person answered, as a noun phrase ("Jcode Desktop on the
+    /// host machine"). Recorded for client-opened asks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_by: Option<String>,
+}
+
+/// The attached client that put an ask in front of a person instead of the
+/// session's agent, such as an automation driving the session over the
+/// Harness API.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskOpener {
+    /// The name the client gave itself. Cards and records say "From" it.
+    pub client: String,
+    /// The client's own key for the ask, unique among the session's open
+    /// asks. Opening the same key again while it is open returns that ask.
+    pub key: String,
+}
+
+/// Longest accepted [`AskOpener::client`] and [`AskOpener::key`], in bytes.
+pub const ASK_OPENER_CLIENT_MAX: usize = 64;
+pub const ASK_OPENER_KEY_MAX: usize = 200;
+
+impl AskOpener {
+    /// Reject an empty, oversized or control-character name or key.
+    pub fn validate(&self) -> Result<(), String> {
+        for (field, value, max) in [
+            ("client", &self.client, ASK_OPENER_CLIENT_MAX),
+            ("key", &self.key, ASK_OPENER_KEY_MAX),
+        ] {
+            if value.trim().is_empty() || value.trim() != value {
+                return Err(format!("{field} must be non-empty and trimmed"));
+            }
+            if value.len() > max || value.chars().any(char::is_control) {
+                return Err(format!(
+                    "{field} must be at most {max} bytes without control characters"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// How an ask a client opened ended. Sent to every client attached to the
+/// session, so the opener learns it even from a new connection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum ClientAskResolution {
+    /// A person answered or declined it. `record` is the transcript record,
+    /// stored before this is sent; `response.is_declined()` tells a decline.
+    Answered { record: Box<AskRecord> },
+    /// The opener withdrew it; `reason` is the sentence its card showed.
+    Withdrawn { reason: String },
+    /// The session stopped before anyone answered.
+    SessionGone,
+}
+
+/// An ask a client opened that still waits for a person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenClientAsk {
+    pub request_id: String,
+    pub opened_by: AskOpener,
+    pub revision: u64,
+    pub questions: Vec<AskQuestion>,
 }
 
 impl AskRecord {
@@ -328,6 +395,22 @@ impl AskRecord {
         Self {
             questions,
             response,
+            opened_by: None,
+            answered_by: None,
+        }
+    }
+
+    /// The record of an ask `opened_by` a client, answered from `answered_by`.
+    pub fn opened_by_client(
+        questions: Vec<AskQuestion>,
+        response: AskResponse,
+        opened_by: AskOpener,
+        answered_by: String,
+    ) -> Self {
+        Self {
+            opened_by: Some(opened_by),
+            answered_by: Some(answered_by),
+            ..Self::new(questions, response)
         }
     }
 
@@ -364,8 +447,13 @@ impl AskRecord {
         values
     }
 
-    /// The tool result text the model reads.
+    /// The tool result text the model reads. For a client-opened ask, the
+    /// context message the model reads instead: who asked, the questions and
+    /// the answers, labelled so it is never mistaken for its own question.
     pub fn model_text(&self) -> String {
+        if let Some(opener) = &self.opened_by {
+            return self.client_text(opener);
+        }
         if self.declined() {
             return ASK_DECLINED_MESSAGE.to_string();
         }
@@ -389,6 +477,38 @@ impl AskRecord {
             ));
         }
         out
+    }
+
+    fn client_text(&self, opener: &AskOpener) -> String {
+        let mut out = format!(
+            "[Decision asked by {} (an attached client, not you) in this session; key {}]\n",
+            opener.client, opener.key
+        );
+        if self.declined() {
+            out.push_str("The user dismissed it without answering.\n");
+        } else if self.questions.is_empty() {
+            out.push_str(&self.model_text_values());
+            out.push('\n');
+        } else {
+            let empty = AskAnswer::default();
+            let answers = self.response.answers.as_deref().unwrap_or_default();
+            for (i, question) in self.questions.iter().enumerate() {
+                out.push_str(&format!(
+                    "Q: {} -> {}\n",
+                    question.question,
+                    answers.get(i).unwrap_or(&empty).summary()
+                ));
+            }
+        }
+        if let Some(by) = &self.answered_by {
+            out.push_str(&format!("Answered from {by}.\n"));
+        }
+        out
+    }
+
+    fn model_text_values(&self) -> String {
+        serde_json::to_string_pretty(&self.values())
+            .unwrap_or_else(|error| format!("answers could not be encoded: {error}"))
     }
 
     /// A compact human turn for search and history. `None` when no question
@@ -432,10 +552,7 @@ impl AskRecord {
     pub fn from_legacy(content: &str) -> Option<Self> {
         let content = content.trim();
         if content == ASK_DECLINED_MESSAGE {
-            return Some(Self {
-                questions: Vec::new(),
-                response: AskResponse::declined(),
-            });
+            return Some(Self::new(Vec::new(), AskResponse::declined()));
         }
         let body = content
             .strip_prefix("User answers:\n")
@@ -448,13 +565,13 @@ impl AskRecord {
                     Ok(fields) => fields,
                     Err(_) => return None,
                 };
-                return Some(Self {
-                    questions: Vec::new(),
-                    response: AskResponse {
+                return Some(Self::new(
+                    Vec::new(),
+                    AskResponse {
                         fields: Some(fields),
                         ..AskResponse::default()
                     },
-                });
+                ));
             }
         } else {
             body
@@ -490,14 +607,14 @@ impl AskRecord {
             return None;
         }
         let answers = answers.iter().map(|text| legacy_answer(text)).collect();
-        Some(Self {
+        Some(Self::new(
             questions,
-            response: AskResponse {
+            AskResponse {
                 revision: None,
                 answers: Some(answers),
                 fields: None,
             },
-        })
+        ))
     }
 }
 
@@ -566,6 +683,38 @@ mod tests {
             vec![question("First?"), question("Second?")],
             serde_json::from_str(response).unwrap(),
         )
+    }
+
+    #[test]
+    fn a_client_record_names_its_opener_and_answerer_for_the_model() {
+        let opener = AskOpener {
+            client: "Review hub".into(),
+            key: "merge:1".into(),
+        };
+        let client = AskRecord::opened_by_client(
+            vec![question("Merge the batch?")],
+            serde_json::from_str(r#"{"answers":[{"selected":["A"]}]}"#).unwrap(),
+            opener.clone(),
+            "Jcode Desktop on the host machine".into(),
+        );
+        assert_eq!(
+            client.model_text(),
+            "[Decision asked by Review hub (an attached client, not you) in this session; key merge:1]\nQ: Merge the batch? -> A\nAnswered from Jcode Desktop on the host machine.\n"
+        );
+        let restored: AskRecord =
+            serde_json::from_str(&serde_json::to_string(&client).unwrap()).unwrap();
+        assert_eq!(restored.opened_by, Some(opener));
+        // A tool ask's record keeps its old wire shape.
+        let tool = serde_json::to_value(record("{}")).unwrap();
+        assert!(tool.get("opened_by").is_none() && tool.get("answered_by").is_none());
+        assert!(
+            AskOpener {
+                client: "x".into(),
+                key: " padded".into()
+            }
+            .validate()
+            .is_err()
+        );
     }
 
     #[test]

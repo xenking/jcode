@@ -47,6 +47,17 @@ impl Agent {
         id
     }
 
+    /// Store the record of a client-opened ask a person answered, and persist
+    /// it before anyone is told, so the record outlives a daemon restart.
+    pub(crate) fn append_client_ask_record(
+        &mut self,
+        record: jcode_session_types::AskRecord,
+    ) -> anyhow::Result<()> {
+        self.session.add_client_ask_record(record);
+        self.note_session_message_added();
+        self.session.save()
+    }
+
     pub(crate) fn add_message_with_duration(
         &mut self,
         role: Role,
