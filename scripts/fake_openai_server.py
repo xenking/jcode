@@ -125,6 +125,57 @@ def image_sharing_response(prompt, messages, control):
     return "Image-sharing fixture acknowledged.", None
 
 
+def budget_response(messages, hold):
+    marker = next((match for m in messages if m.get("role") == "user"
+                   if (match := re.search(r"\[e2e:budget:(root|worker):([a-z0-9_]+)\]", text_of(m)))), None)
+    if marker is None:
+        return None
+    role, token = marker.groups()
+    replies = {m.get("tool_call_id"): text_of(m) for m in messages if m.get("role") == "tool"}
+
+    def call(step, name, **arguments):
+        return "", [{"id": f"call_budget_{step}", "type": "function", "function": {
+            "name": name, "arguments": json.dumps(dict(arguments, intent=f"Verify budget {step}")),
+        }}]
+
+    def event(kind):
+        for m in reversed(messages):
+            found = re.search(r'(\{"kind":"' + kind + r'".*\})', text_of(m))
+            if found:
+                return json.loads(found.group(1))
+        return None
+
+    if role == "root":
+        if "call_budget_spawn" not in replies:
+            return call("spawn", "swarm", action="spawn", label="budget-worker",
+                        spawn_mode="headless", prompt=f"[e2e:budget:worker:{token}]")
+        if "call_budget_grant" in replies:
+            return f"BUDGET_COORDINATED_{token}", None
+        if requested := event("budget_request"):
+            request = requested["request"]
+            return call("grant", "swarm", action="grant_budget", to_session=request["worker"],
+                        request_id=request["id"], tool_calls=request["extra"]["tool_calls"])
+        if not hold(f"{token}_budget"):
+            return False
+        return call("poll", "swarm", action="status")
+
+    def read(step):
+        return call(step, "read", file_path="budget-fixture.txt")
+
+    if "call_budget_first" not in replies:
+        return read("first")
+    if "call_budget_over" not in replies:
+        return read("over")
+    if "call_budget_request" not in replies:
+        return call("request", "swarm", action="request_budget", tool_calls=1,
+                    reason="Budget fixture has one read left.", remaining_work="Read once and report.")
+    if event("budget_decision"):
+        if "call_budget_after" not in replies:
+            return read("after")
+        return f"BUDGET_COMPLETE_{token}", None
+    return f"BUDGET_WAITING_{token}", None
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -189,6 +240,10 @@ class H(BaseHTTPRequestHandler):
             if "[e2e:image-share-worker]" in prompt and not self.hold("image-share-worker"):
                 return
             text, tool_calls = image_sharing_response(prompt, msgs, CONTROL)
+        elif CONTROL and req.get("tools") and (budget := budget_response(msgs, self.hold)) is not None:
+            if budget is False:
+                return
+            text, tool_calls = budget
         elif "[e2e:session-mcp]" in prompt:
             tool_name = "mcp__session_fixture__receipt"
             if has_tool_result:

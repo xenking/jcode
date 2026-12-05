@@ -616,7 +616,7 @@ impl Agent {
         );
         let unknown = recorder.end_for_retry(self.provider.as_ref());
         self.book_unknown_spend(unknown);
-        budget.admit_replay(self, recorder.estimated_prompt_tokens())
+        budget.admit_replay(&mut self.session, recorder.estimated_prompt_tokens())
     }
 
     fn book_unknown_spend(&mut self, unknown: Option<UnknownSpend>) {
