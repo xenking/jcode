@@ -161,7 +161,7 @@ impl SessionControlHandle {
         let provider = Self::provider_for_session(session_id)?;
         Some((
             provider.display_name(),
-            crate::agent::Agent::provider_model_label(provider.as_ref()),
+            crate::provider_identity::model_label(provider.as_ref()),
             provider.reasoning_effort(),
         ))
     }

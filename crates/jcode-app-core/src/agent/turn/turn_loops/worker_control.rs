@@ -103,13 +103,14 @@ pub(crate) fn validate_model(model: &str) -> Result<()> {
 }
 
 pub(crate) fn current_model(provider: &dyn crate::provider::Provider, requested: &str) -> bool {
-    if requested == Agent::provider_model_label(provider) {
+    let current = crate::provider_identity::model_label(provider);
+    if requested == current {
         return true;
     }
     let Some((prefix, model)) = requested.split_once(':') else {
         return false;
     };
-    if model != Agent::provider_model_label(provider) {
+    if model != current {
         return false;
     }
     if let Some((_, method, _)) = provider.direct_openai_compatible_route_parts() {
