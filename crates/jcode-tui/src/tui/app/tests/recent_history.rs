@@ -26,6 +26,7 @@ fn recent_history_bootstrap_renders_latest_frame_without_older_transcript() {
             codemode: None,
             ask: None,
             tool_duration_ms: None,
+            is_error: false,
             attachments: Vec::new(),
             role: message.role,
             content: message.content,

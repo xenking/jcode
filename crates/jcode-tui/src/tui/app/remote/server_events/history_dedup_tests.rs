@@ -11,6 +11,7 @@ fn message(role: &str, content: &str) -> HistoryMessage {
         codemode: None,
         ask: None,
         tool_duration_ms: None,
+        is_error: false,
         attachments: Vec::new(),
         response_stats: None,
         timestamp_ms: None,

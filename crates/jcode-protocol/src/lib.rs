@@ -309,7 +309,7 @@ impl<'a> From<&'a HistoryMessage> for HistoryMessageRef<'a> {
 }
 
 /// A message in conversation history (for sync)
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HistoryMessage {
     /// Unix epoch milliseconds when the stored message was recorded, so
     /// clients show when it arrived rather than when they rendered it.
@@ -317,6 +317,9 @@ pub struct HistoryMessage {
     pub timestamp_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_duration_ms: Option<u64>,
+    /// On a tool row: the stored result was an error.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_error: bool,
     #[serde(default, flatten, skip_serializing_if = "Option::is_none")]
     pub codemode: Option<Box<jcode_session_types::CodemodeSummary>>,
     /// The typed answer when this row is a completed `ask`.
@@ -335,6 +338,27 @@ pub struct HistoryMessage {
     pub tool_calls: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_data: Option<ToolCall>,
+}
+
+/// The one translation from a rendered stored row to the history wire shape,
+/// so no sender can drop a field such as a tool row's failure.
+impl From<jcode_session_types::RenderedMessage> for HistoryMessage {
+    fn from(msg: jcode_session_types::RenderedMessage) -> Self {
+        Self {
+            timestamp_ms: msg.timestamp_ms,
+            tool_duration_ms: msg.tool_duration_ms,
+            is_error: msg.is_error,
+            codemode: msg.codemode,
+            ask: msg.ask,
+            memory: msg.memory,
+            response_stats: msg.response_stats,
+            role: msg.role,
+            content: msg.content,
+            attachments: msg.attachments,
+            tool_calls: (!msg.tool_calls.is_empty()).then_some(msg.tool_calls),
+            tool_data: msg.tool_data,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

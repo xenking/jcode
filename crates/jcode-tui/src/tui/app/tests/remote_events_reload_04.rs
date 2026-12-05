@@ -2691,9 +2691,6 @@ fn resumed_history_restores_last_provider_reported_context_usage() {
             session_id: "ses_restore_context_tokens".to_string(),
             messages: vec![
                 crate::protocol::HistoryMessage {
-                    memory: None,
-                    codemode: None,
-                    ask: None,
                     tool_duration_ms: None,
                     timestamp_ms: Some(1),
                     attachments: Vec::new(),
@@ -2702,11 +2699,9 @@ fn resumed_history_restores_last_provider_reported_context_usage() {
                     content: "first prompt".to_string(),
                     tool_calls: None,
                     tool_data: None,
+                    ..Default::default()
                 },
                 crate::protocol::HistoryMessage {
-                    memory: None,
-                    codemode: None,
-                    ask: None,
                     tool_duration_ms: None,
                     timestamp_ms: Some(2),
                     attachments: Vec::new(),
@@ -2723,6 +2718,7 @@ fn resumed_history_restores_last_provider_reported_context_usage() {
                     content: "answer".to_string(),
                     tool_calls: None,
                     tool_data: None,
+                    ..Default::default()
                 },
             ],
             messages_base_count: None,

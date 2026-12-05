@@ -83,15 +83,7 @@ fn display_replay_rows(
                     memory: None,
                     role: role.clone(),
                     content: content.clone(),
-                    codemode: None,
-                    ask: None,
-                    response_stats: None,
-                    tool_duration_ms: None,
-                    tool_calls: Vec::new(),
-                    tool_data: None,
-                    stored_index: None,
-                    timestamp_ms: None,
-                    attachments: Vec::new(),
+                    ..Default::default()
                 },
             ))
         })
@@ -590,18 +582,9 @@ fn render_messages_and_images_internal(
             ));
         }
         rendered.push(RenderedMessage {
-            memory: None,
-            codemode: None,
-            ask: None,
-            attachments: Vec::new(),
-            response_stats: None,
-            tool_duration_ms: None,
             role: "system".to_string(),
             content,
-            tool_calls: Vec::new(),
-            tool_data: None,
-            stored_index: None,
-            timestamp_ms: None,
+            ..Default::default()
         });
     }
 
@@ -685,18 +668,11 @@ fn render_messages_and_images_internal(
         // check happened, so replace the body with a one-liner.
         if let Some(summary) = auto_poke_user_message_display_summary(msg) {
             rendered.push(RenderedMessage {
-                memory: None,
-                codemode: None,
-                ask: None,
-                attachments: Vec::new(),
-                response_stats: None,
-                tool_duration_ms: None,
                 role: "system".to_string(),
                 content: summary.to_string(),
-                tool_calls: Vec::new(),
-                tool_data: None,
                 stored_index: Some(stored_index),
                 timestamp_ms: msg_timestamp_ms,
+                ..Default::default()
             });
             continue;
         }
@@ -821,18 +797,12 @@ fn render_messages_and_images_internal(
                             &mut text_boundaries,
                             reasoning_len,
                             RenderedMessage {
-                                memory: None,
-                                codemode: None,
-                                ask: None,
-                                attachments: Vec::new(),
-                                response_stats: None,
-                                tool_duration_ms: None,
                                 role: role.to_string(),
                                 content: combined,
                                 tool_calls: tool_calls.clone(),
-                                tool_data: None,
                                 stored_index: Some(stored_index),
                                 timestamp_ms: msg_timestamp_ms,
+                                ..Default::default()
                             },
                         );
                     }
@@ -885,15 +855,14 @@ fn render_messages_and_images_internal(
                             })
                             .or_else(|| msg.ask.clone()),
                         memory: msg.memory.clone(),
-                        attachments: Vec::new(),
-                        response_stats: None,
                         tool_duration_ms: msg.tool_duration_ms,
+                        is_error: is_error.unwrap_or(false),
                         role: "tool".to_string(),
                         content: content.clone(),
-                        tool_calls: Vec::new(),
                         tool_data,
                         stored_index: Some(stored_index),
                         timestamp_ms: msg_timestamp_ms,
+                        ..Default::default()
                     });
                 }
                 ContentBlock::Reasoning { text: t } | ContentBlock::ReasoningTrace { text: t } => {
@@ -962,18 +931,12 @@ fn render_messages_and_images_internal(
                             &mut text_boundaries,
                             reasoning_len,
                             RenderedMessage {
-                                memory: None,
-                                codemode: None,
-                                ask: None,
-                                attachments: Vec::new(),
-                                response_stats: None,
-                                tool_duration_ms: None,
                                 role: role.to_string(),
                                 content: combined,
                                 tool_calls: std::mem::take(&mut tool_calls),
-                                tool_data: None,
                                 stored_index: Some(stored_index),
                                 timestamp_ms: msg_timestamp_ms,
+                                ..Default::default()
                             },
                         );
                     }
@@ -988,18 +951,12 @@ fn render_messages_and_images_internal(
                         }
                     });
                     rendered.push(RenderedMessage {
-                        memory: None,
-                        codemode: None,
-                        ask: None,
-                        attachments: Vec::new(),
-                        response_stats: None,
-                        tool_duration_ms: None,
                         role: "tool".to_string(),
                         content: output,
-                        tool_calls: Vec::new(),
                         tool_data: Some(tool_data),
                         stored_index: Some(stored_index),
                         timestamp_ms: msg_timestamp_ms,
+                        ..Default::default()
                     });
                 }
                 ContentBlock::OpenAICompaction { .. }
@@ -1030,8 +987,6 @@ fn render_messages_and_images_internal(
                 &mut text_boundaries,
                 reasoning_len,
                 RenderedMessage {
-                    memory: None,
-                    codemode: None,
                     // A client-opened ask's record rides on its own decision row.
                     ask: msg.ask.clone().filter(|record| record.opened_by.is_some()),
                     attachments: msg
@@ -1039,14 +994,12 @@ fn render_messages_and_images_internal(
                         .as_ref()
                         .map(|metadata| metadata.items.clone())
                         .unwrap_or_default(),
-                    response_stats: None,
-                    tool_duration_ms: None,
                     role: role.to_string(),
                     content: combined,
                     tool_calls,
-                    tool_data: None,
                     stored_index: Some(stored_index),
                     timestamp_ms: msg_timestamp_ms,
+                    ..Default::default()
                 },
             );
         } else if !pending_prompt_image_indices.is_empty() {
@@ -1101,21 +1054,14 @@ fn push_text_rows(
 /// recalled.
 fn memory_injection_row(injection: &StoredMemoryInjection) -> RenderedMessage {
     RenderedMessage {
-        codemode: None,
-        ask: None,
         memory: jcode_session_types::MemoryDisplay::auto_recalled(&injection.items),
-        attachments: Vec::new(),
-        response_stats: None,
-        tool_duration_ms: None,
         role: "memory".to_string(),
         content: jcode_session_types::memory_injection_content(
             injection.count as usize,
             &injection.content,
         ),
-        tool_calls: Vec::new(),
-        tool_data: None,
-        stored_index: None,
         timestamp_ms: Some(injection.timestamp.timestamp_millis()),
+        ..Default::default()
     }
 }
 
@@ -1351,12 +1297,6 @@ fn compaction_divider_row(
     idle: bool,
 ) -> RenderedMessage {
     RenderedMessage {
-        memory: None,
-        codemode: None,
-        ask: None,
-        attachments: Vec::new(),
-        response_stats: None,
-        tool_duration_ms: None,
         role: "compaction".to_string(),
         content: compaction_divider_content(
             method,
@@ -1370,10 +1310,8 @@ fn compaction_divider_row(
             summary,
             idle,
         ),
-        tool_calls: Vec::new(),
-        tool_data: None,
-        stored_index: None,
         timestamp_ms: Some(0),
+        ..Default::default()
     }
 }
 

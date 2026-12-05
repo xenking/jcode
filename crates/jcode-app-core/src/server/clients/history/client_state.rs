@@ -474,15 +474,9 @@ pub(super) fn recent_history_window(
     }
     messages = messages.split_off(start);
     messages.insert(0, HistoryMessage {
-        memory: None,
-        codemode: None,
-        ask: None,
-        attachments: Vec::new(),
-        response_stats: None, timestamp_ms: None, tool_duration_ms: None,
         role: "system".to_owned(),
         content: format!("{}{start} older historical messages hidden. Showing {} of {total} messages. Scroll to the top to load more. Hidden user prompts: {hidden_user_prompts}.", crate::protocol::RECENT_HISTORY_MARKER_PREFIX, info.visible_messages),
-        tool_calls: None,
-        tool_data: None,
+        ..Default::default()
     });
     let visible_prompts = messages.iter().filter(is_prompt).count();
     let images = images
@@ -588,26 +582,6 @@ pub(super) fn apply_history_images_base(
     (Vec::new(), true)
 }
 
-fn rendered_to_history_message(msg: crate::session::RenderedMessage) -> HistoryMessage {
-    HistoryMessage {
-        codemode: msg.codemode,
-        ask: msg.ask,
-        memory: msg.memory,
-        attachments: msg.attachments,
-        response_stats: msg.response_stats,
-        timestamp_ms: msg.timestamp_ms,
-        tool_duration_ms: msg.tool_duration_ms,
-        role: msg.role,
-        content: msg.content,
-        tool_calls: if msg.tool_calls.is_empty() {
-            None
-        } else {
-            Some(msg.tool_calls)
-        },
-        tool_data: msg.tool_data,
-    }
-}
-
 fn history_reload_recovery_snapshot(
     session_id: &str,
 ) -> Option<crate::protocol::ReloadRecoverySnapshot> {
@@ -702,7 +676,7 @@ async fn send_history_from_persisted_session(
 
     let messages: Vec<HistoryMessage> = rendered_messages
         .into_iter()
-        .map(rendered_to_history_message)
+        .map(HistoryMessage::from)
         .collect();
     let (messages, messages_base_count) = apply_history_base(messages, history_base);
     let (messages, images) =

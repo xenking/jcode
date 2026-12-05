@@ -511,6 +511,7 @@ export interface HistoryTool {
   name: string;
   input?: unknown;
   duration_ms?: number;
+  is_error?: boolean;
   codemode_status?: CodemodeStatus;
   codemode_calls?: CodemodeCall[];
   codemode_calls_omitted?: number;

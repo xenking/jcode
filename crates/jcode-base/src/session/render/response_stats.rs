@@ -148,6 +148,7 @@ mod tests {
             tool_data: None,
             response_stats: None,
             tool_duration_ms: None,
+            is_error: false,
             timestamp_ms: None,
         }
     }
