@@ -106,7 +106,16 @@ pub(super) async fn idle_live_agent(
     swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
 ) -> Option<OwnedMutexGuard<Agent>> {
     let agent = super::worker_revive::live_or_revived_agent(session_id, sessions).await?;
+    let agent = lock_idle_agent(session_id, agent).await?;
+    drivable_agent(session_id, agent, swarm_members).await
+}
 
+/// Keep `agent` only if this server may run a turn for it.
+async fn drivable_agent(
+    session_id: &str,
+    agent: OwnedMutexGuard<Agent>,
+    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+) -> Option<OwnedMutexGuard<Agent>> {
     // Headless workers never have a client attachment by design, and members
     // restored from disk after a server restart carry a closed placeholder
     // channel. Both are still server-drivable, so they must remain wakeable:
@@ -121,7 +130,6 @@ pub(super) async fn idle_live_agent(
             })
             .unwrap_or(false)
     };
-    let agent = lock_idle_agent(session_id, agent).await?;
     if !can_drive && !agent.restored_from_idle_unload {
         return None;
     }
@@ -412,6 +420,63 @@ pub(super) async fn accept_live_wake(
         input.display_role = Some(crate::session::StoredDisplayRole::Swarm);
     }
     run_or_defer_wake(session_id, input, sessions, swarm, delivery_id).await
+}
+
+/// Queue an image DM for a worker that could not start a wake turn, usually
+/// because its turn is running. The next safe point of that turn injects it,
+/// as with every busy wake. A turn that is already closing has no safe point
+/// left, and the DM would wait for some unrelated later turn. So once the
+/// agent is released, a message that is still queued runs its own wake turn.
+/// Both paths take the message from the queue while holding the agent, so
+/// exactly one of them delivers it.
+pub(super) async fn queue_image_wake(
+    session_id: &str,
+    message: &str,
+    system_reminder: Option<String>,
+    queues: &super::SessionInterruptQueues,
+    sessions: &SessionAgents,
+    swarm: LiveTurnSwarmContext,
+) -> bool {
+    let delivery_id = crate::id::new_id("wake");
+    if !super::session_control::queue_soft_interrupt_with_images_for_session(
+        session_id,
+        message.to_owned(),
+        Vec::new(),
+        false,
+        jcode_agent_runtime::SoftInterruptSource::SwarmImages,
+        Some(delivery_id.clone()),
+        queues,
+        sessions,
+    )
+    .await
+    {
+        return false;
+    }
+    let mut input = wake_input(message, system_reminder);
+    input.display_role = Some(crate::session::StoredDisplayRole::Swarm);
+    let session_id = session_id.to_owned();
+    let sessions = Arc::clone(sessions);
+    tokio::spawn(async move {
+        let Some(agent) = super::worker_revive::live_or_revived_agent(&session_id, &sessions).await
+        else {
+            return;
+        };
+        // Waits for the running turn to release the agent.
+        let agent = agent.lock_owned().await;
+        let Some(agent) = drivable_agent(&session_id, agent, &swarm.members).await else {
+            return;
+        };
+        let queue = agent.soft_interrupt_queue();
+        let Some(queued) = agent.take_queued_soft_interrupt(&delivery_id) else {
+            return;
+        };
+        if !spawn_live_turn(&session_id, agent, input, swarm, Some(delivery_id)).await
+            && let Ok(mut queue) = queue.lock()
+        {
+            queue.insert(0, queued);
+        }
+    });
+    true
 }
 
 pub(super) async fn run_live_system_turn_if_idle(

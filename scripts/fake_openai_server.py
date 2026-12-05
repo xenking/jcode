@@ -163,6 +163,12 @@ class H(BaseHTTPRequestHandler):
                         for marker in ("[e2e:worker-step:", "[e2e:boundary-tools:"))):
             last_user -= 1
             prompt = text_of(msgs[last_user])
+        if CONTROL and "fixture DM before" in prompt and "[e2e:image-share-" not in prompt:
+            # An image DM injected mid-turn continues the worker's brief.
+            brief = next((i for i in range(last_user - 1, -1, -1) if msgs[i].get("role") == "user"
+                          and "[e2e:image-share-worker]" in text_of(msgs[i])), None)
+            if brief is not None:
+                last_user, prompt = brief, text_of(msgs[brief])
         if CONTROL and "[Open decision card " in prompt:
             previous_user = next((i for i in range(last_user - 1, -1, -1)
                                   if msgs[i].get("role") == "user"), None)

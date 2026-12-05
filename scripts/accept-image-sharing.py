@@ -94,6 +94,24 @@ def observe(log, needle, role="user", call_id=None):
     return wait_for(find, needle)
 
 
+def requests(log):
+    for line in log.read_text().splitlines():
+        try:
+            yield json.loads(line)
+        except json.JSONDecodeError:
+            continue  # the writer may still be appending the last line
+
+
+def worker_dm_requests(log):
+    """Worker requests carrying the image DM, with the DM's message indexes."""
+    for request in requests(log):
+        users = [(i, m) for i, m in enumerate(request["messages"]) if m["role"] == "user"]
+        if any("[e2e:image-share-worker]" in json.dumps(m["content"]) for _, m in users):
+            copies = [i for i, m in users if "fixture DM before" in json.dumps(m["content"])]
+            if copies:
+                yield request, copies
+
+
 def image_part(part):
     url = part["image_url"]
     url = url if isinstance(url, str) else url["url"]
@@ -147,6 +165,14 @@ def proof(binary, evidence, root):
                     dm = observe(log, "fixture DM before")
                     assert [part["type"] for part in dm][:3] == ["text", "image_url", "text"], dm
                     assert image_part(dm[1]) == hashes[1] and "fixture DM after" in dm[2]["text"], dm
+                    # The running worker takes the DM at its next safe point: right
+                    # after its first tool round, with tool rounds still to come.
+                    first_dm, copies = next(worker_dm_requests(log))
+                    tools = {m.get("tool_call_id"): i for i, m in enumerate(first_dm["messages"])
+                             if m["role"] == "tool"}
+                    assert "call_image_share_nested_lane" in tools and "call_image_share_nested" not in tools, tools
+                    assert copies == [len(first_dm["messages"]) - 1], copies
+                    assert copies[0] > tools["call_image_share_nested_lane"], copies
                     nested = observe(log, "[e2e:image-share-grandchild]")
                     assert [image_part(part) for part in nested if part["type"] == "image_url"] == hashes[:1], nested
                     sender.turn(4, "[e2e:image-share-unknown]")
@@ -188,6 +214,10 @@ def proof(binary, evidence, root):
                 assert not any("unknown fixture [#img_00000000000000000000000000000000]" in str(message["content"])
                                for line in log.read_text().splitlines() for message in json.loads(line)["messages"]
                                if message["role"] == "user"), "unknown image message was delivered"
+                # The closed turn must not deliver the injected DM a second time.
+                dm_requests = list(worker_dm_requests(log))
+                assert len(dm_requests) >= 2 and all(len(copies) == 1 for _, copies in dm_requests), [
+                    copies for _, copies in dm_requests]
                 # Only decoded content-addressed payloads have a SHA-256 file name.
                 blobs = [p for p in jcode.rglob("*") if p.is_file() and p.name in hashes]
                 assert sorted(p.name for p in blobs) == sorted(hashes), blobs

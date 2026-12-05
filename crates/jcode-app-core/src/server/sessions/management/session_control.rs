@@ -71,16 +71,6 @@ pub(super) fn remove_background_tool_signal(session_id: &str) {
     }
 }
 
-fn enqueue_soft_interrupt(
-    queue: &SoftInterruptQueue,
-    content: String,
-    images: Vec<(String, String)>,
-    urgent: bool,
-    source: SoftInterruptSource,
-) -> bool {
-    enqueue_soft_interrupt_with_id(queue, content, images, urgent, source, None)
-}
-
 fn enqueue_soft_interrupt_with_id(
     queue: &SoftInterruptQueue,
     content: String,
@@ -1060,6 +1050,7 @@ pub(super) async fn queue_soft_interrupt_for_session(
         Vec::new(),
         urgent,
         source,
+        None,
         queues,
         sessions,
     )
@@ -1098,6 +1089,7 @@ pub(super) async fn queue_soft_interrupt_with_images_for_session(
     images: Vec<(String, String)>,
     urgent: bool,
     source: SoftInterruptSource,
+    client_id: Option<String>,
     queues: &SessionInterruptQueues,
     sessions: &super::SessionAgents,
 ) -> bool {
@@ -1105,7 +1097,8 @@ pub(super) async fn queue_soft_interrupt_with_images_for_session(
         return false;
     };
     if let Some(queue) = queues.read().await.get(session_id).cloned() {
-        let queued = enqueue_soft_interrupt(&queue, content, images, urgent, source);
+        let queued =
+            enqueue_soft_interrupt_with_id(&queue, content, images, urgent, source, client_id);
         if queued {
             crate::incoming_message::notify_if_user(session_id, source);
         }
@@ -1125,7 +1118,8 @@ pub(super) async fn queue_soft_interrupt_with_images_for_session(
 
     if let Some(queue) = queue {
         register_session_interrupt_queue(queues, session_id, queue.clone()).await;
-        let queued = enqueue_soft_interrupt(&queue, content, images, urgent, source);
+        let queued =
+            enqueue_soft_interrupt_with_id(&queue, content, images, urgent, source, client_id);
         if queued {
             crate::incoming_message::notify_if_user(session_id, source);
         }
@@ -1151,7 +1145,7 @@ pub(super) async fn queue_soft_interrupt_with_images_for_session(
                 urgent,
                 source,
                 mode: jcode_agent_runtime::QueuedMessageMode::Steer,
-                client_id: None,
+                client_id,
                 editing_by: None,
             },
         )

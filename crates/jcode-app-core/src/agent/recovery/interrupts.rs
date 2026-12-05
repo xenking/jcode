@@ -260,6 +260,29 @@ impl Agent {
         Arc::clone(&self.soft_interrupt_queue)
     }
 
+    /// Remove the message queued under `client_id` unless a safe point has
+    /// already injected it. Callers hold the agent, so no turn can inject it
+    /// concurrently.
+    pub(crate) fn take_queued_soft_interrupt(
+        &self,
+        client_id: &str,
+    ) -> Option<SoftInterruptMessage> {
+        let mut queue = self.soft_interrupt_queue.lock().ok()?;
+        let index = queue
+            .iter()
+            .position(|message| message.client_id.as_deref() == Some(client_id))?;
+        let message = queue.remove(index);
+        if !self.session.is_ephemeral()
+            && let Err(error) = crate::soft_interrupt_store::overwrite(self.session_id(), &queue)
+        {
+            logging::warn(&format!(
+                "Failed to persist queue after taking {client_id} for {}: {error}",
+                self.session_id()
+            ));
+        }
+        Some(message)
+    }
+
     /// Get a handle to the background tool signal.
     /// The server can use this to signal "move tool to background" without holding the agent lock.
     pub fn background_tool_signal(&self) -> InterruptSignal {
@@ -426,6 +449,13 @@ impl Agent {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// What a turn's safe point does with the queue, for tests outside the
+    /// agent module. Returns the number of injected groups.
+    #[cfg(test)]
+    pub(crate) fn inject_soft_interrupts_at_safe_point(&mut self) -> usize {
+        self.inject_soft_interrupts().len()
     }
 
     /// Inject all pending soft interrupt messages into the conversation.
