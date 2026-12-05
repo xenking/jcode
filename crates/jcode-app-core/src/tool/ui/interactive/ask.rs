@@ -4,6 +4,36 @@
 
 use super::*;
 
+pub(crate) async fn prepare_question(
+    request: AskRequest,
+) -> Result<impl Future<Output = Result<AskResponse, AskFailure>> + use<>, AskFailure> {
+    let answer = prepare_ask(request, None, None).await?;
+    Ok(async move { Ok(answer.await?.response) })
+}
+
+/// Register an ask and hand its waiter to the caller.
+pub(in crate::tool) async fn prepare_ask(
+    request: AskRequest,
+    body: Option<Box<View>>,
+    mcp_scope: Option<crate::tool::mcp_approval::Scope>,
+) -> Result<impl Future<Output = Result<AnsweredAsk, AskFailure>> + use<>, AskFailure> {
+    let (requester, call, attach_wait, parks_turn) = (
+        request.requester.clone(),
+        request.call.clone(),
+        request.attach_wait,
+        request.parks_turn,
+    );
+    let (entry, answer_rx) = register(request, body, false, mcp_scope, None).await?;
+    let Some(answer_rx) = answer_rx else {
+        return Err(AskFailure::Invalid(
+            "a blocking ask must register an answer receiver".into(),
+        ));
+    };
+    Ok(async move {
+        wait_for_answer(entry, answer_rx, &requester, &call, attach_wait, parks_turn).await
+    })
+}
+
 #[derive(Clone)]
 pub(crate) struct AnsweredAsk {
     pub questions: Vec<AskQuestion>,

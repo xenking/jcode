@@ -60,6 +60,10 @@ fn desktop_hidden_models_from(text: &str) -> Vec<String> {
 }
 
 impl Config {
+    pub fn worker_budget(&self) -> jcode_session_types::budget::WorkerBudgetConfig {
+        self.swarm
+    }
+
     pub(crate) fn configured_model_ids(&self) -> impl Iterator<Item = (&str, &str)> {
         self.models.entries()
     }

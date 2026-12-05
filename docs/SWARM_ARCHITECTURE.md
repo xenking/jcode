@@ -74,14 +74,14 @@ requests = 120
 ```
 
 A level can set `profiles`, `models`, `effort_cap`, `max_agents`, `requests`,
-`runtime_secs`, `cost_usd`, and `context_tokens`. Unspecified fields inherit the
+`tool_calls`, `runtime_secs`, `cost_usd`, and `context_tokens`. Unspecified fields inherit the
 previous level. The daemon saves the model and effort ceiling in the effective
 grant. Retuning, fallback, and resume cannot widen it. A spawn's `limits` field
-expresses cost as `cost_usd_milli`. Once a worker hits a request, time, or cost threshold, the
-next round includes a reminder. At 150% it uses FinishNow, with a bounded closing
-window. A zero limit grants no request and no closing window. A context cap
-rejects an over-cap estimate before provider dispatch. An omitted field adds no
-limit at every source (level, spawn request, parent grant); zero is a limit.
+expresses cost as `cost_usd_milli`. At a request or cost threshold, the next
+round includes a reminder. At 150% it uses FinishNow, with a bounded closing
+window. Zero grants no request and no closing window. A context cap rejects an
+over-cap estimate before provider dispatch. A level or explicit spawn limit of
+zero is a limit, not a way to bypass a parent's cap.
 A level `max_agents` of zero, or a spawn right with no agents, refuses the spawn
 for good instead of queueing it until capacity frees.
 Known cost is estimated from reported usage and route pricing, not a billing
@@ -93,6 +93,54 @@ a mid-stream transport fault waits for the worker before it sends the replay.
 The worker books the failed attempt and admits the replay exactly like a new
 round, so a cost limit refuses the replay of an unpriced attempt. The unknown
 cost rule applies in the closing window too.
+
+### Worker budget extensions
+
+```toml
+[swarm]
+worker_default_tool_calls = 600
+worker_default_runtime_secs = 28800
+worker_budget_retry_secs = 30
+worker_budget_escalate_secs = 30
+worker_budget_timeout_secs = 60
+```
+
+These defaults apply to new workers. Set either value to zero to make that
+configured default unlimited. A level or parent's grant can still narrow it.
+`runtime_secs` includes idle time but pauses while a budget request is pending.
+An in-flight tool is not killed when a budget expires. The daemon refuses the
+next non-reporting call, including through batch or codemode. The worker sees
+one warning at 80% of its current budget and a `worker_budget_exhausted` error
+at the limit. A grant rearms the warning.
+
+The worker calls `swarm request_budget` with extra `tool_calls` or
+`runtime_secs`, `reason`, and `remaining_work`. The direct parent receives the
+request even when idle with a client attached. The wake includes usage and
+limits. `swarm status` and `swarm list` show budgets and pending request IDs for
+visible workers. The coordinator uses `grant_budget` or `deny_budget` with
+`to_session` and the exact `request_id`. Denial also requires a `reason`. An
+attached person can decide through the Grant/Deny card.
+
+An unanswered request gets one reminder. If it remains unanswered, or if the
+coordinator becomes unavailable, the daemon redirects it to the swarm root
+when that changes the recipient. The old request ID can no longer be used.
+If the final window expires, the worker receives a denial with a timeout reason.
+
+A grant cannot exceed the requested amount, the per-request ceiling (600 calls
+and 28,800 seconds), or a budgeted coordinator's remaining authority. The
+coordinator's budget is debited when it delegates. A request or grant does not
+alter the worker's provider request, cost, context, tool allowlist, or
+spawn-depth limits.
+
+The daemon records usage, pending requests and both decisions in its persistent
+worker budget ledger. An approved worker continues with the same session and
+history. A tool allowlist that excludes `swarm` also excludes budget requests.
+
+The daemon skips the standard `worker-budget` pre-tool entry only for workers
+with a native ledger. Keep the hook configured while older workers are still
+running or while you need to roll back to a build without native budgets.
+Workers without a native ledger also keep the runtime limits in their original
+spawn grant.
 
 The spawn/parent edge is encoded by `report_back_to_session_id`: a child spawned
 by `P` reports back to `P`. Walking that chain reconstructs ancestry and depth,

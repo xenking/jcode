@@ -85,6 +85,7 @@ pub mod model_prompt;
 pub mod model_usage;
 pub mod output_style;
 pub mod persistence_batch;
+pub mod worker_budget;
 
 /// Enable write batching for the daemon-owned stores.
 pub fn start_daemon_writeback() -> persistence_batch::DaemonWrites {
