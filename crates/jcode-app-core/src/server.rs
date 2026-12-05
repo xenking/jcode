@@ -1035,10 +1035,8 @@ impl Server {
             crate::recent_session_index::backfill_resume_metadata_in_background();
         }
 
-        // Persist auxiliary discovery metadata after the server is already live.
         self.spawn_registry_metadata_publisher(registry_info);
 
-        // Spawn WebSocket gateway for iOS/web clients (if enabled)
         self.spawn_gateway(runtime.clone()).await;
 
         // Startup recovery can be expensive in multi-session reloads. Run it
@@ -1049,7 +1047,6 @@ impl Server {
         reminders::start(&self.handles, runtime.cancellation_token());
         live_turn::resume_deferred_wakes(&self.handles);
 
-        // Keep interrupted workers busy while recovery admits their turns.
         // Reconcile the roster before evaluating persisted awaits.
         comm_await::resume_background_awaits(
             &self.handles.swarm_state.members,

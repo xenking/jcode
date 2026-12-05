@@ -403,8 +403,8 @@ fn soft_interrupt_ids_requests_and_events_wire_shape() {
         serde_json::to_string(&some).unwrap(),
         r#"{"v":1,"id":14,"req":"cancel_soft_interrupts","session_id":"s1","client_ids":["f1"]}"#
     );
-
     let injected = ServerFrame::event(ApiEvent::SoftInterruptInjected {
+        timestamp_ms: None,
         session_id: "s1".into(),
         content: None,
         client_ids: vec!["f1".into(), "f2".into()],

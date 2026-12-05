@@ -320,6 +320,12 @@ impl Agent {
             drop(queue);
             let _ = event_tx.send(ServerEvent::SoftInterruptInjected {
                 content: user_message.to_string(),
+                timestamp_ms: self
+                    .session
+                    .iter_messages_from(input_start)
+                    .next_back()
+                    .and_then(|message| message.timestamp)
+                    .map(|timestamp| timestamp.timestamp_millis()),
                 // System-role context (reload/swarm reminders) must stay a
                 // status line in clients, never a prompt attributed to the user.
                 display_role: display_role.map(crate::session::StoredDisplayRole::wire_name),
@@ -456,6 +462,9 @@ impl Agent {
             if event_tx
                 .send(ServerEvent::SoftInterruptInjected {
                     content,
+                    timestamp_ms: message
+                        .timestamp
+                        .map(|timestamp| timestamp.timestamp_millis()),
                     display_role: Some(
                         message
                             .display_role

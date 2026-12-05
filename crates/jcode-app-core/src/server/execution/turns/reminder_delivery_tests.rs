@@ -4,6 +4,13 @@ use crate::server::reminders;
 use crate::wake_store::reminders as store;
 use jcode_session_types::{WakeKind, WakeKinds};
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ObservedWake {
+    kinds: WakeKinds,
+    content: String,
+    timestamp_ms: i64,
+}
+
 #[tokio::test(start_paused = true)]
 #[allow(clippy::await_holding_lock)]
 async fn overlapping_reminders_admit_one_provider_turn_and_replay_in_order() {
@@ -80,11 +87,11 @@ async fn overlapping_reminders_admit_one_provider_turn_and_replay_in_order() {
     assert!(reminders::flush_at(&session, &sessions, &swarm, due).await);
     let live = observed_wakes(&mut rx).await;
     assert_eq!(calls(), 1);
-    let [(kinds, body)] = &live[..] else {
+    let [digest] = live.as_slice() else {
         panic!("expected one digest row: {live:?}")
     };
     assert_eq!(
-        kinds.iter().collect::<Vec<_>>(),
+        digest.kinds.iter().collect::<Vec<_>>(),
         [
             WakeKind::AwaitPending,
             WakeKind::TodoReminder,
@@ -93,7 +100,9 @@ async fn overlapping_reminders_admit_one_provider_turn_and_replay_in_order() {
     );
     for number in 1..=5 {
         assert_eq!(
-            body.lines()
+            digest
+                .content
+                .lines()
                 .next()
                 .unwrap()
                 .matches(&format!("worker-{number} running"))
@@ -118,25 +127,32 @@ async fn overlapping_reminders_admit_one_provider_turn_and_replay_in_order() {
             None,
             &sessions,
             swarm,
-            None
+            Some("wake-time-contract".into())
         )
         .await
         .unwrap()
     );
     let urgent = observed_wakes(&mut rx).await;
-    assert_eq!(
-        urgent,
-        [(WakeKind::BackgroundFinished.into(), "Build · exit 0".into())]
-    );
+    let [completion] = urgent.as_slice() else {
+        panic!("expected one completion row: {urgent:?}");
+    };
+    assert_eq!(completion.kinds, WakeKind::BackgroundFinished.into());
+    assert_eq!(completion.content, "Build · exit 0");
     assert_eq!(calls(), 2, "completion bypasses the interval");
 
     let persisted = crate::session::Session::load_for_remote_startup(&session).unwrap();
     let rows = crate::session::render_messages(&persisted);
     let replayed = rows
         .into_iter()
-        .filter_map(|row| Some((WakeKinds::from_display_role(&row.role)?, row.content)))
+        .filter_map(|row| {
+            Some(ObservedWake {
+                kinds: WakeKinds::from_display_role(&row.role)?,
+                content: row.content,
+                timestamp_ms: row.timestamp_ms.expect("history wake has stored time"),
+            })
+        })
         .collect::<Vec<_>>();
-    assert_eq!(replayed, [live[0].clone(), urgent[0].clone()]);
+    assert_eq!(replayed, [digest.clone(), completion.clone()]);
 }
 
 #[tokio::test]
@@ -211,14 +227,14 @@ async fn overdue_reminder_waits_for_reload_grace_and_an_idle_turn() {
     let [wake] = wakes.as_slice() else {
         panic!("expected one restored wake: {wakes:?}");
     };
-    assert_eq!(wake.0, WakeKind::TodoReminder.into());
-    assert!(wake.1.contains("Check the retained work"));
+    assert_eq!(wake.kinds, WakeKind::TodoReminder.into());
+    assert!(wake.content.contains("Check the retained work"));
     assert!(provider.responses.lock().unwrap().is_empty());
     shutdown.cancel();
     scheduler.await.unwrap();
 }
 
-async fn observed_wakes(rx: &mut mpsc::UnboundedReceiver<ServerEvent>) -> Vec<(WakeKinds, String)> {
+async fn observed_wakes(rx: &mut mpsc::UnboundedReceiver<ServerEvent>) -> Vec<ObservedWake> {
     let mut rows = Vec::new();
     timeout(Duration::from_secs(2), async {
         while let Some(event) = rx.recv().await.map(unwrap_test_turn_event) {
@@ -226,10 +242,15 @@ async fn observed_wakes(rx: &mut mpsc::UnboundedReceiver<ServerEvent>) -> Vec<(W
                 ServerEvent::SoftInterruptInjected {
                     content,
                     display_role: Some(role),
+                    timestamp_ms,
                     ..
                 } => {
                     if let Some(kinds) = WakeKinds::from_display_role(&role) {
-                        rows.push((kinds, content));
+                        rows.push(ObservedWake {
+                            kinds,
+                            content,
+                            timestamp_ms: timestamp_ms.expect("live wake has stored time"),
+                        });
                     }
                 }
                 ServerEvent::Done { .. } => return,

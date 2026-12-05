@@ -442,22 +442,22 @@ pub enum ServerEvent {
         outcome: QueuedPromptEditOutcome,
     },
 
-    /// Soft interrupt message was injected at a safe point
+    /// A soft interrupt was delivered to the model.
     #[serde(rename = "soft_interrupt_injected")]
     SoftInterruptInjected {
-        /// The injected message content
         content: String,
+        /// UTC Unix milliseconds of the stored message, if available.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timestamp_ms: Option<i64>,
         /// Optional display role override for the injected content (e.g. "system")
         #[serde(default, skip_serializing_if = "Option::is_none")]
         display_role: Option<String>,
-        /// Which injection point: "A" (after stream), "B" (no tools),
-        /// "C" (between tools), "D" (after all tools)
+        /// `A` after stream, `B` with no tools, `C` between tools, `D` after all tools.
         point: String,
         /// Number of tools skipped (only for urgent interrupt at point C)
         #[serde(skip_serializing_if = "Option::is_none")]
         tools_skipped: Option<usize>,
-        /// Caller ids of the queued messages combined into this injection, in
-        /// queue order. Messages queued without an id contribute nothing.
+        /// Caller IDs of the injected messages, in queue order.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         client_ids: Vec<String>,
     },
