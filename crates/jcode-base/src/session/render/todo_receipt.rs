@@ -1,4 +1,4 @@
-use crate::todo::TodoItem;
+use jcode_task_types::TodoItem;
 use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
 use std::{borrow::Cow, fs::File, io::Read};
