@@ -1,5 +1,5 @@
 {
-  "total": 255,
+  "total": 254,
   "tracked_files": {
     "crates/jcode-app-core/examples/tool_projection_probe.rs": 1,
     "crates/jcode-app-core/src/agent/context/prompting.rs": 1,
@@ -32,7 +32,7 @@
     "crates/jcode-app-core/src/tool/registry/validation.rs": 1,
     "crates/jcode-app-core/src/tool/registry/withheld_identity.rs": 2,
     "crates/jcode-app-core/src/tool/search/session_search/searchable_text.rs": 2,
-    "crates/jcode-app-core/src/tool/ui/interactive.rs": 4,
+    "crates/jcode-app-core/src/tool/ui/interactive.rs": 3,
     "crates/jcode-app-core/src/tool/web/calendar.rs": 1,
     "crates/jcode-applet-types/examples/token_comparison.rs": 3,
     "crates/jcode-base/src/auth/accounts/account_store.rs": 1,
