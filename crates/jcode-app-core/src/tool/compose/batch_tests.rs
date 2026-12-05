@@ -226,6 +226,40 @@ async fn batch_executes_through_surviving_registry_clone() {
 }
 
 #[tokio::test]
+async fn batch_receipts_follow_invocation_order_and_preserve_child_failure() {
+    use jcode_session_types::CodemodeCallStatus::{Error, Success};
+
+    let registry = registry_with_batch_and_echo().await;
+    let output = registry
+        .execute(
+            "batch",
+            json!({"tool_calls": [
+                {"tool":"echo", "parameters":{"text":"first"}},
+                {"tool":"missing_test_tool", "parameters":{}},
+                {"tool":"echo", "parameters":{"text":"third"}}
+            ]}),
+            test_context(),
+        )
+        .await
+        .unwrap();
+    let summary = codemode_ledger::output_summary("batch", &output).expect("batch receipts");
+    assert_eq!(
+        summary
+            .calls
+            .iter()
+            .map(|call| (call.tool.as_str(), call.status))
+            .collect::<Vec<_>>(),
+        [
+            ("echo", Success),
+            ("missing_test_tool", Error),
+            ("echo", Success),
+        ]
+    );
+    assert!(output.output.contains("Completed: 2 succeeded, 1 failed"));
+    assert!(output.output.contains("first") && output.output.contains("third"));
+}
+
+#[tokio::test]
 async fn batch_fails_cleanly_after_registry_tool_map_is_dropped() {
     let registry = registry_with_batch_and_echo().await;
     let batch = registry

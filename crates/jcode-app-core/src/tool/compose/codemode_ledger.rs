@@ -51,7 +51,7 @@ impl CallLedger {
             external: false,
             status: CodemodeCallStatus::Interrupted,
             duration_ms: 0,
-            preview: None,
+            preview: (name == "bash").then(|| command_head(input)).flatten(),
             diagnostic: None,
         };
         if builtin && name == "swarm" {
@@ -161,6 +161,20 @@ impl CallLedger {
     }
 }
 
+fn command_head(input: &Value) -> Option<String> {
+    let word = input.get("command")?.as_str()?.split_whitespace().next()?;
+    let executable = word.rsplit('/').next()?;
+    if executable.is_empty()
+        || executable.len() > 32
+        || !executable
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'.' | b'_' | b'-'))
+    {
+        return None;
+    }
+    Some(executable.to_owned())
+}
+
 fn message_preview(message: &str) -> Option<String> {
     const MAX_REDACTION_BYTES: usize = 4096;
     const MAX_PREVIEW_BYTES: usize = 160;
@@ -238,7 +252,9 @@ pub(super) fn attach(output: ToolOutput, summary: CodemodeSummary) -> ToolOutput
 }
 
 pub(crate) fn output_summary(name: &str, output: &ToolOutput) -> Option<Box<CodemodeSummary>> {
-    if name != "codemode" {
+    // Existing clients call this wire slot `codemode`. The enclosing tool
+    // name distinguishes which executor produced these display-only receipts.
+    if !matches!(name.trim_start_matches("functions."), "codemode" | "batch") {
         return None;
     }
     let summary = output.metadata.as_ref()?.get(METADATA_KEY)?;
