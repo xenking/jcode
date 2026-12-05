@@ -1,5 +1,9 @@
 use serde::{Deserialize, Serialize};
 
+pub fn is_receipted_wrapper(name: &str) -> bool {
+    matches!(name.trim_start_matches("functions."), "codemode" | "batch")
+}
+
 /// Display-only outcomes of calls actually dispatched by one codemode run.
 /// The wrapper's text and provider result are independent of this summary.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

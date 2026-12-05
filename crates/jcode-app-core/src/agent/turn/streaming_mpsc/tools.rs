@@ -712,18 +712,6 @@ impl Agent {
                     tool_elapsed.as_secs_f64()
                 ));
 
-                let bg_info = crate::background::global()
-                    .adopt_with_options(
-                        &tc.name,
-                        tool_handoff::handoff_display_name(&tc.input),
-                        self.session.id(),
-                        true,
-                        false,
-                        tool_handle,
-                    )
-                    .await;
-                abort_tool_on_drop.0 = None;
-
                 let reason = if automatic_background {
                     tool_handoff::automatic_handoff_reason(
                         foreground_limit.unwrap_or(std::time::Duration::ZERO),
@@ -731,13 +719,16 @@ impl Agent {
                 } else {
                     "by the user".to_string()
                 };
-                let bg_msg = format!(
-                    "Tool '{}' was moved to background {} (task_id: {}).\n\n{}",
-                    tc.name,
-                    reason,
-                    bg_info.task_id,
-                    crate::tool::BACKGROUND_WAIT_GUIDANCE
-                );
+                let bg_msg = tool_handoff::adopt_tool_call(
+                    &tc.name,
+                    tool_handoff::handoff_display_name(&tc.input),
+                    self.session.id(),
+                    &tc.id,
+                    &reason,
+                    tool_handle,
+                )
+                .await;
+                abort_tool_on_drop.0 = None;
 
                 let _ = event_tx.send(ServerEvent::ToolDone {
                     memory: None,

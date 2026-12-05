@@ -58,7 +58,9 @@ pub use settings::{
 mod catalog_activity;
 mod crash;
 pub use agent_models::AgentModelOverrides;
+mod background_receipts;
 mod journal;
+pub use background_receipts::store_background_receipts;
 mod open_ask_history;
 pub use open_ask_history::store_open_ask;
 mod load_telemetry;

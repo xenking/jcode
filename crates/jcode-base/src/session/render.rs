@@ -796,7 +796,19 @@ fn render_messages_and_images_internal(
                     }
 
                     rendered.push(RenderedMessage {
-                        codemode: msg.codemode.clone(),
+                        codemode: msg.codemode.clone().or_else(|| {
+                            let tool = tool_data.as_ref()?;
+                            if !jcode_session_types::is_receipted_wrapper(&tool.name) {
+                                return None;
+                            }
+                            super::background_receipts::load(&session.id, tool_use_id, content)
+                                .unwrap_or_else(|error| {
+                                    crate::logging::warn(&format!(
+                                        "Could not load background tool receipts: {error}"
+                                    ));
+                                    None
+                                })
+                        }),
                         ask: tool_data
                             .as_ref()
                             .filter(|tool| {

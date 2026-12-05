@@ -1,5 +1,96 @@
 use super::*;
 
+#[tokio::test]
+async fn backgrounded_codemode_receipts_survive_session_reload() {
+    use crate::bus::{Bus, BusEvent};
+    use crate::message::{ContentBlock, Role};
+    use crate::session::{Session, render_messages};
+
+    let mut session = Session::create(None, None);
+    let session_id = session.id().to_owned();
+    let call_id = "backgrounded-code";
+    let mut events = Bus::global().subscribe();
+    let (finish, release) = tokio::sync::oneshot::channel();
+    let work = tokio::spawn(async move {
+        release.await.unwrap();
+        let output = ToolOutput::new("the actual report").with_metadata(serde_json::json!({
+            "codemode": {
+                "codemode_status": "success",
+                "codemode_calls": [{"tool": "read", "status": "success", "duration_ms": 8}],
+                "report_body_bytes": 17
+            }
+        }));
+        assert!(crate::tool::codemode_ledger::output_summary("codemode", &output).is_some());
+        Ok(output)
+    });
+
+    let handoff = wait_for_started_tool(
+        "codemode".into(),
+        None,
+        ToolContext {
+            session_id: session_id.clone(),
+            message_id: "test".into(),
+            tool_call_id: call_id.into(),
+            working_dir: None,
+            stdin_request_tx: None,
+            graceful_shutdown_signal: None,
+            execution_mode: ToolExecutionMode::AgentTurn,
+        },
+        Some(Duration::from_millis(10)),
+        None,
+        work,
+    )
+    .await
+    .unwrap();
+    assert!(handoff.output.contains("moved to background"));
+    session.add_message(
+        Role::Assistant,
+        vec![ContentBlock::ToolUse {
+            id: call_id.into(),
+            name: "codemode".into(),
+            input: serde_json::json!({"code": "await tools.read({})"}),
+            thought_signature: None,
+        }],
+    );
+    session.add_message(
+        Role::User,
+        vec![ContentBlock::ToolResult {
+            tool_use_id: call_id.into(),
+            content: handoff.output.clone(),
+            is_error: None,
+        }],
+    );
+    session.save().unwrap();
+    drop(session);
+    finish.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let BusEvent::BackgroundTaskCompleted(event) = events.recv().await.unwrap()
+                && event.session_id == session_id
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the adopted task should finish");
+
+    let reloaded = Session::load(&session_id).unwrap();
+    let rows = render_messages(&reloaded);
+    let row = rows.iter().find(|row| row.role == "tool").unwrap();
+    assert_eq!(row.content, handoff.output);
+    let receipts = row
+        .codemode
+        .as_ref()
+        .expect("the history row retains receipts");
+    assert_eq!(receipts.calls.len(), 1);
+    assert_eq!(receipts.calls[0].tool, "read");
+    assert_eq!(
+        receipts.report_body_bytes, None,
+        "the row holds the handoff, not the report"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn configured_streaming_budget_and_disabled_handoff() {
     for budget in [Duration::from_millis(25), Duration::from_secs(12)] {

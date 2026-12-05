@@ -368,7 +368,7 @@ pub(super) fn attach(output: ToolOutput, summary: CodemodeSummary) -> ToolOutput
 pub(crate) fn output_summary(name: &str, output: &ToolOutput) -> Option<Box<CodemodeSummary>> {
     // Existing clients call this wire slot `codemode`. The enclosing tool
     // name distinguishes which executor produced these display-only receipts.
-    if !matches!(name.trim_start_matches("functions."), "codemode" | "batch") {
+    if !jcode_session_types::is_receipted_wrapper(name) {
         return None;
     }
     let summary = output.metadata.as_ref()?.get(METADATA_KEY)?;
