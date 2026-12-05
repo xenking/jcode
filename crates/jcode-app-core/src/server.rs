@@ -97,6 +97,8 @@ mod group_transfer;
 mod headless;
 pub use group_transfer::{GroupTransferBundle, GroupTransferSelection, GroupTransferSession};
 pub use swarm_persistence::{PersistedSwarmMember, PersistedSwarmState, PersistedVersionedPlan};
+#[path = "server/runtime_support/recovery/boundary_handoff.rs"]
+mod boundary_handoff;
 #[path = "server/services/background/idle_hibernation.rs"]
 mod idle_hibernation;
 #[path = "server/services/background/idle_unload.rs"]
@@ -287,36 +289,7 @@ fn idle_monitor_should_start(client_count: usize, has_live_headless_worker: bool
     client_count == 0 && !has_live_headless_worker
 }
 
-/// How this server treats a reload marker written by another process.
-///
-/// `jcode.reload` is one file per runtime dir, shared by every socket. Since
-/// the daemon lock became socket-scoped, a server on a custom socket can start
-/// while the shared daemon is mid-reload, and both marker call sites below
-/// treat a pid mismatch as "stale" and delete it, erasing that daemon's
-/// in-flight `Starting` state and dropping the guard that makes clients wait
-/// while it drains, so they would send work into a daemon about to interrupt
-/// it.
-///
-/// Two production call sites consult this, and missing either leaves the hole
-/// open:
-///
-/// - `clear_reload_marker_if_stale_for_pid` during bind;
-/// - `publish_reload_socket_ready` once the accept loops are live, whose
-///   `state.pid != current_pid` branch also clears.
-///
-/// Note what is *not* restricted: a custom-socket server still reloads itself
-/// (`await_reload_signal` runs on every server), and on Unix the exec keeps
-/// the same pid, so it must still advance its own marker to `SocketReady`.
-/// Suppressing the publish outright left that marker stuck in `Starting` and
-/// the server rejecting messages until it expired. The policy is therefore by
-/// marker owner, not by socket.
-fn reload_marker_policy(socket_path: &std::path::Path) -> reload_state::ForeignMarkerPolicy {
-    if self::socket::is_shared_socket(socket_path) {
-        reload_state::ForeignMarkerPolicy::MayClear
-    } else {
-        reload_state::ForeignMarkerPolicy::Preserve
-    }
-}
+use reload::reload_marker_policy;
 
 async fn has_live_headless_worker(sessions: &SessionAgents, swarm_state: &SwarmState) -> bool {
     let live_sessions: HashSet<String> = sessions.ids().await;
@@ -1041,6 +1014,9 @@ impl Server {
         let registry_info = self.build_registry_info();
 
         let runtime = self.runtime();
+        if let Err(error) = boundary_handoff::recover() {
+            crate::logging::error(&format!("Cannot import boundary recovery: {error:#}"));
+        }
         let main_handle = runtime.spawn_main_accept_loop(main_listener);
         let debug_handle = runtime.spawn_debug_accept_loop(debug_listener, server_start_time);
 

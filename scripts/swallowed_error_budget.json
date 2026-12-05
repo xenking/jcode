@@ -101,12 +101,12 @@
       "let_underscore": 1,
       "unwrap_or_default": 0
     },
-    "crates/jcode-app-core/src/agent/turn/stream_request_preparation.rs": {
+    "crates/jcode-app-core/src/agent/turn/streaming_mpsc/request.rs": {
       "dot_ok": 0,
       "let_underscore": 2,
       "unwrap_or_default": 1
     },
-    "crates/jcode-app-core/src/agent/turn/streamed_tools.rs": {
+    "crates/jcode-app-core/src/agent/turn/streaming_mpsc/tools.rs": {
       "dot_ok": 0,
       "let_underscore": 9,
       "unwrap_or_default": 1

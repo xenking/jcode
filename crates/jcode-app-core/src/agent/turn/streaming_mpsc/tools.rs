@@ -6,6 +6,7 @@ use super::*;
 use crate::agent::tool_handoff::{self, reload_interrupted_tool_result, wait_for_tool_handoff};
 use crate::message::ToolDefinition;
 use crate::stream_batching::BatchingSender;
+use anyhow::Context as _;
 
 /// What the caller's turn loop does after a tool round.
 pub(super) enum ToolRoundEnd {
@@ -40,6 +41,66 @@ impl Drop for ForegroundToolAbortGuard {
 }
 
 impl Agent {
+    pub(super) async fn run_boundary_tools(
+        &mut self,
+        unstarted: &[String],
+        event_tx: &crate::stream_batching::BatchingSender,
+        turn_cancel_guard: &crate::turn_cancel_registry::ActiveTurnGuard,
+        consecutive_malformed_tool_rounds: &mut u32,
+    ) -> Result<ToolRoundEnd> {
+        let (assistant_message_id, tool_calls) = self.load_boundary_tools(unstarted)?;
+        let tools = self.tool_definitions().await;
+        self.run_streamed_tool_round(StreamedToolRound {
+            event_tx,
+            tool_calls: &tool_calls,
+            sdk_tool_results: &mut HashMap::new(),
+            assistant_message_id: &Some(assistant_message_id),
+            trace: trace_enabled(),
+            inline_output_tap: self.inline_output_tap(),
+            turn_cancel_guard,
+            tools: &tools,
+            generated_image_contexts: &mut Vec::new(),
+            consecutive_malformed_tool_rounds,
+        })
+        .await
+    }
+
+    fn load_boundary_tools(&self, unstarted: &[String]) -> Result<(String, Vec<ToolCall>)> {
+        let pending = super::reload_resume::pending_tool_uses(&self.session);
+        anyhow::ensure!(
+            pending.iter().map(|tool| &tool.id).eq(unstarted),
+            "boundary checkpoint does not match the pending tool requests"
+        );
+        let message = pending
+            .first()
+            .and_then(|tool| self.session.message_at(tool.message_index))
+            .context("boundary tool message is missing")?;
+        let calls = message
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::ToolUse {
+                    id,
+                    name,
+                    input,
+                    thought_signature,
+                } if unstarted.contains(id) => Some(ToolCall {
+                    id: id.clone(),
+                    name: name.clone(),
+                    input: input.clone(),
+                    intent: None,
+                    thought_signature: thought_signature.clone(),
+                }),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        anyhow::ensure!(
+            calls.len() == unstarted.len(),
+            "boundary spans multiple tool rounds"
+        );
+        Ok((message.id.clone(), calls))
+    }
+
     pub(in crate::agent) async fn prepare_round_approvals(
         &self,
         calls: &[ToolCall],
@@ -102,6 +163,9 @@ impl Agent {
         let mut executed_valid_call = false;
         let mut tool_results_dirty = false;
         let mut parallel_reads = super::parallel_reads::ParallelReads::default();
+        if sdk_tool_results.is_empty() && !self.wait_at_rollout_boundary(tool_calls).await? {
+            return Ok(ToolRoundEnd::TurnOver);
+        }
         let mut approvals = self
             .prepare_round_approvals(
                 tool_calls,
@@ -149,6 +213,15 @@ impl Agent {
                 self.persist_session_best_effort("streamed tool output");
                 break; // Skip remaining tools
             }
+            if parallel_reads.is_empty()
+                && sdk_tool_results.is_empty()
+                && generated_image_contexts.is_empty()
+                && !self
+                    .wait_at_rollout_boundary(&tool_calls[tool_index..])
+                    .await?
+            {
+                return Ok(ToolRoundEnd::TurnOver);
+            }
             if matches!(
                 turn_cancel_guard.stop_intent(),
                 crate::turn_cancel_registry::StopIntent::FinishNow { .. }
@@ -177,6 +250,16 @@ impl Agent {
                 parallel_reads = self
                     .start_parallel_reads(&tool_calls[tool_index..], sdk_tool_results, &message_id)
                     .await;
+            }
+
+            if parallel_reads.is_empty()
+                && sdk_tool_results.is_empty()
+                && generated_image_contexts.is_empty()
+                && !self
+                    .wait_at_rollout_boundary(&tool_calls[tool_index..])
+                    .await?
+            {
+                return Ok(ToolRoundEnd::TurnOver);
             }
 
             if let Some(error_msg) = tc.validation_error() {

@@ -62,7 +62,11 @@ impl Agent {
             }
             eligible.push((call, ctx));
         }
-        if eligible.len() < 2 {
+        if eligible.len() < 2
+            || crate::turn_activity::global()
+                .boundary_request(self.session.id())
+                .is_some()
+        {
             return ParallelReads::default();
         }
         let mut pending = ParallelReads::default();

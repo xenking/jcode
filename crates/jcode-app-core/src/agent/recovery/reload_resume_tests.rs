@@ -345,7 +345,7 @@ async fn reload_resume_compacts_over_budget_context_before_inference() {
     let (tx, mut rx) = tokio_mpsc::unbounded_channel();
     assert_eq!(
         agent
-            .resume_interrupted_turn_mpsc(&lease, tx, true)
+            .resume_interrupted_turn_mpsc(&lease, tx, true, None)
             .await
             .unwrap(),
         ResumeOutcome::Continued
@@ -478,7 +478,7 @@ async fn reload_mid_tool_with_prefix(compacted: bool) {
     );
     let lease = resumed.claim_server_turn().unwrap();
     let outcome = resumed
-        .resume_interrupted_turn_mpsc(&lease, tx, true)
+        .resume_interrupted_turn_mpsc(&lease, tx, true, None)
         .await
         .expect("resume");
     assert_eq!(outcome, ResumeOutcome::Continued);
@@ -635,7 +635,7 @@ async fn reload_replays_pending_wait_before_contacting_the_provider() {
         let (tx, _rx) = tokio_mpsc::unbounded_channel();
         let lease = resumed.claim_server_turn().unwrap();
         resumed
-            .resume_interrupted_turn_mpsc(&lease, tx, true)
+            .resume_interrupted_turn_mpsc(&lease, tx, true, None)
             .await
             .unwrap();
         let requests = capture.requests();
@@ -687,7 +687,7 @@ async fn reload_mid_stream_continues_without_a_user_message() {
     let lease = agent.claim_server_turn().unwrap();
     let (tx, _rx) = tokio_mpsc::unbounded_channel();
     agent
-        .resume_interrupted_turn_mpsc(&lease, tx, true)
+        .resume_interrupted_turn_mpsc(&lease, tx, true, None)
         .await
         .expect("resume");
 
@@ -801,7 +801,7 @@ async fn reload_preserves_queued_prompts() {
     let lease = agent.claim_server_turn().unwrap();
     let (tx, _rx) = tokio_mpsc::unbounded_channel();
     agent
-        .resume_interrupted_turn_mpsc(&lease, tx, true)
+        .resume_interrupted_turn_mpsc(&lease, tx, true, None)
         .await
         .expect("resume");
 
@@ -862,7 +862,7 @@ async fn reload_while_idle_injects_nothing() {
     let lease = agent.claim_server_turn().unwrap();
     let (tx, _rx) = tokio_mpsc::unbounded_channel();
     let outcome = agent
-        .resume_interrupted_turn_mpsc(&lease, tx, false)
+        .resume_interrupted_turn_mpsc(&lease, tx, false, None)
         .await
         .expect("idle resume");
     assert_eq!(outcome, ResumeOutcome::NothingToResume);

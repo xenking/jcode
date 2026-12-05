@@ -344,13 +344,14 @@ pub(super) async fn process_reserved_resume_with_server_failover(
     agent: Arc<Mutex<Agent>>,
     lease: &crate::agent::TurnLease,
     event_tx: mpsc::UnboundedSender<ServerEvent>,
+    boundary: Option<&[String]>,
 ) -> anyhow::Result<crate::agent::ResumeOutcome> {
     let mut guard = agent.lock().await;
     // The interrupted assistant text already ends the transcript; only output
     // produced by this attempt rules out a retry on another route.
     let attempt_start = guard.message_count();
     let attempt = guard
-        .resume_interrupted_turn_mpsc(lease, event_tx.clone(), true)
+        .resume_interrupted_turn_mpsc(lease, event_tx.clone(), true, boundary)
         .await;
     let outcome = attempt
         .as_ref()

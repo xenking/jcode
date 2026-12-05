@@ -10,7 +10,73 @@ use tokio::sync::{RwLock, broadcast, watch};
 
 use super::SessionAgents;
 
+pub(super) fn verify_exec_request(cmd: &str, git_hash: &str) -> anyhow::Result<Option<String>> {
+    if matches!(cmd, "reload:verify-exec" | "reload:verify-boundary") {
+        let binary = private_verify_exec_binary().ok_or_else(|| {
+            anyhow::anyhow!("Exec verification requires a private verify-jcode daemon")
+        })?;
+        let mut target = jcode_build_support::runtime_generation::pin_path(&binary)?;
+        target.git_hash = Some(git_hash.to_owned());
+        let request_id = if cmd == "reload:verify-boundary" {
+            super::reload_state::send_rollout_reload_signal(
+                git_hash.to_owned(),
+                target,
+                None,
+                crate::reload_state::rollout::RolloutReload {
+                    id: crate::id::new_id("verify-rollout"),
+                    deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(15),
+                    force: false,
+                    cancellation: None,
+                },
+            )?
+        } else {
+            super::reload_state::send_reload_signal_target(
+                git_hash.to_owned(),
+                None,
+                false,
+                target,
+            )?
+        };
+        return Ok(Some(
+            serde_json::json!({ "request_id": request_id }).to_string(),
+        ));
+    }
+    Ok(None)
+}
+
 const RELOAD_GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How this server treats a reload marker written by another process.
+///
+/// `jcode.reload` is shared by sockets in one runtime directory. A custom socket can start
+/// while the shared daemon is mid-reload, and both marker call sites below
+/// treat a pid mismatch as "stale" and delete it, erasing that daemon's
+/// in-flight `Starting` state and dropping the guard that makes clients wait
+/// while it drains, so they would send work into a daemon about to interrupt
+/// it.
+///
+/// Two production call sites consult this, and missing either leaves the hole
+/// open:
+///
+/// - `clear_reload_marker_if_stale_for_pid` during bind;
+/// - `publish_reload_socket_ready` once the accept loops are live, whose
+///   `state.pid != current_pid` branch also clears.
+///
+/// Note what is *not* restricted: a custom-socket server still reloads itself
+/// (`await_reload_signal` runs on every server), and on Unix the exec keeps
+/// the same pid, so it must still advance its own marker to `SocketReady`.
+/// Suppressing the publish outright left that marker stuck in `Starting` and
+/// the server rejecting messages until it expired. The policy is therefore by
+/// marker owner, not by socket.
+pub(super) fn reload_marker_policy(
+    socket_path: &std::path::Path,
+) -> super::reload_state::ForeignMarkerPolicy {
+    if super::socket::is_shared_socket(socket_path) {
+        super::reload_state::ForeignMarkerPolicy::MayClear
+    } else {
+        super::reload_state::ForeignMarkerPolicy::Preserve
+    }
+}
 
 /// Verification may exec only its staged binary, on its own socket and home.
 pub(super) fn private_verify_exec_binary() -> Option<std::path::PathBuf> {
@@ -243,7 +309,43 @@ pub(super) async fn await_reload_signal(
         // be replayed safely. Leave admission open while existing opaque work
         // drains. Do not disturb detached commands.
         let activity = crate::turn_activity::global();
+        let boundary =
+            if let Some(rollout) = signal.rollout.as_ref().filter(|rollout| !rollout.force) {
+                let supports_boundary = rollout
+                    .until(rollout.deadline, async {
+                        Ok(
+                            super::boundary_handoff::target_supports_boundary(&target.binary_path)
+                                .await,
+                        )
+                    })
+                    .await;
+                match supports_boundary {
+                    Ok(true) => {
+                        match activity.begin_boundary_drain(signal.triggering_session.as_deref()) {
+                            Ok(drain) => Some(drain),
+                            Err(error) => {
+                                reload_deferred(&signal, error);
+                                continue;
+                            }
+                        }
+                    }
+                    Ok(false) => None,
+                    Err(error) => {
+                        reload_deferred(&signal, error);
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
         let (window, _admission) = if let Some(rollout) = &signal.rollout {
+            if boundary.is_some() {
+                super::reload_trace::record_value(
+                    &signal.request_id,
+                    "boundary_drain_requested",
+                    serde_json::json!({ "rollout_id": rollout.id }),
+                );
+            }
             let window = rollout
                 .until(rollout.deadline, async {
                     crate::background::global()
@@ -280,10 +382,17 @@ pub(super) async fn await_reload_signal(
             }
         };
         let prepare = async {
-            persist_reload_recovery_intents(
+            let mut snapshot = activity.snapshot();
+            if boundary.is_some() {
+                snapshot.sessions.retain(|session| {
+                    session.phase != crate::turn_activity::TurnPhase::BoundaryParked
+                });
+            }
+            persist_reload_recovery_intents_from_snapshot(
                 &signal.request_id,
                 swarm_members,
                 signal.triggering_session.as_deref(),
+                &snapshot,
             )
             .await;
             super::checkpoint_swarm_workers_for_restart(&swarm_state).await;
@@ -424,6 +533,22 @@ pub(super) async fn await_reload_signal(
                     ));
                     std::process::exit(42);
                 }
+                let handoff = if let Some(drain) = &boundary {
+                    let members = swarm_members.read().await;
+                    match super::boundary_handoff::stage(
+                        &signal.request_id,
+                        drain.parked_turns(),
+                        &members,
+                    ) {
+                        Ok(handoff) => handoff,
+                        Err(error) => {
+                            reload_deferred(&signal, error);
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
                 if window
                     .as_ref()
                     .is_some_and(|window| tokio::time::Instant::now() >= window.deadline)
@@ -449,6 +574,7 @@ pub(super) async fn await_reload_signal(
                 }
                 prepare_server_exec(&mut cmd, &socket);
                 let err = crate::platform::replace_process(&mut cmd);
+                drop(handoff);
                 crate::server::write_reload_state(
                     &signal.request_id,
                     &signal.hash,
@@ -753,7 +879,15 @@ async fn checkpoint_active_sessions(
     timeout: Duration,
     triggering_session: Option<&str>,
 ) -> Vec<crate::turn_activity::SessionActivity> {
-    let active = activity.snapshot().busy_sessions();
+    let active: Vec<_> = activity
+        .snapshot()
+        .sessions
+        .into_iter()
+        .filter(|session| {
+            session.is_busy() && session.phase != crate::turn_activity::TurnPhase::BoundaryParked
+        })
+        .map(|session| session.session_id)
+        .collect();
     let mut unsignalable = Vec::new();
     {
         let signals = shutdown_signals.read().await;

@@ -305,6 +305,20 @@ pub(super) async fn handle_debug_client(
                         })
                         .to_string()))
                     }
+                    ("server", "rollout_status") => {
+                        let names = swarm_members
+                            .read()
+                            .await
+                            .iter()
+                            .filter_map(|(id, member)| {
+                                member
+                                    .friendly_name
+                                    .as_ref()
+                                    .map(|name| (id.clone(), name.clone()))
+                            })
+                            .collect();
+                        Some(super::rollout::named_status(&names))
+                    }
                     ("server", command) if super::rollout::is_control_command(command) => {
                         Some(super::rollout::control(command))
                     }

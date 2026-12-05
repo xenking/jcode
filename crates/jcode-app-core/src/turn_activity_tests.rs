@@ -1,6 +1,41 @@
 use super::*;
 
 #[test]
+fn boundary_drain_requires_the_running_tool_to_return_and_releases_on_deferral() {
+    let _env = crate::storage::lock_test_env();
+    let registry = ActivityRegistry::default();
+    let _turn = registry.admit_turn("boundary-owner").unwrap();
+    let tool = registry.in_tool_call("boundary-owner", "bash", "started");
+    let drain = registry.begin_boundary_drain(None).unwrap();
+    let token = registry.boundary_request("boundary-owner").unwrap();
+    assert!(registry.admit_turn("incoming").is_err());
+    let _parked = registry
+        .park_boundary("boundary-owner", token, vec!["unstarted".into()])
+        .unwrap();
+    assert!(drain.parked_turns().is_empty());
+    assert_eq!(registry.snapshot().drain_sessions(), ["boundary-owner"]);
+    drop(tool);
+    assert_eq!(drain.parked_turns()["boundary-owner"], ["unstarted"]);
+    let window = registry
+        .try_rollout_window(
+            "rollout",
+            None,
+            false,
+            true,
+            tokio::time::Instant::now() + Duration::from_secs(1),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(registry.admissions_closed());
+    drop(window);
+    assert!(registry.admit_turn("incoming").is_err());
+    drop(drain);
+    assert!(registry.boundary_request("boundary-owner").is_none());
+    assert!(registry.admit_turn("incoming").is_ok());
+    assert_eq!(registry.snapshot().drain_sessions(), ["boundary-owner"]);
+}
+
+#[test]
 fn token_wrap_preserves_live_owners_and_fences() {
     let mut state = State {
         next_token: u64::MAX,

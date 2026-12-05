@@ -117,6 +117,8 @@ pub(super) struct ReloadRecoveryRecord {
     /// inject a user message.
     #[serde(default)]
     pub wake: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) boundary_unstarted: Option<Vec<String>>,
     pub status: ReloadRecoveryStatus,
     pub directive: ReloadRecoveryDirective,
     pub reason: String,
@@ -361,72 +363,9 @@ pub(super) fn take_changed_paths() -> HashSet<PathBuf> {
     )
 }
 
-pub(super) fn persist_intent(
-    reload_id: &str,
-    session_id: &str,
-    role: ReloadRecoveryRole,
-    directive: ReloadRecoveryDirective,
-    reason: impl Into<String>,
-) -> Result<()> {
-    persist_intent_with_mode(reload_id, session_id, role, directive, reason, false)
-}
-
-/// A system wake for an idle worker with unfinished work. Unlike a resume it
-/// has no interrupted assistant turn to continue, so its hidden reminder is
-/// delivered as the wake turn's prompt.
-pub(super) fn persist_wake_intent(
-    reload_id: &str,
-    session_id: &str,
-    role: ReloadRecoveryRole,
-    directive: ReloadRecoveryDirective,
-    reason: impl Into<String>,
-) -> Result<()> {
-    persist_intent_with_mode(reload_id, session_id, role, directive, reason, true)
-}
-
-fn persist_intent_with_mode(
-    reload_id: &str,
-    session_id: &str,
-    role: ReloadRecoveryRole,
-    directive: ReloadRecoveryDirective,
-    reason: impl Into<String>,
-    wake: bool,
-) -> Result<()> {
-    let _guard = lock_store()?;
-    if crate::turn_activity::session_is_stopped(session_id) {
-        return Ok(());
-    }
-    let role_label = role.as_str();
-    if peek_locked(session_id)?.is_some_and(|record| record.reload_id == reload_id) {
-        return Ok(());
-    }
-    let record = ReloadRecoveryRecord {
-        reload_id: reload_id.to_string(),
-        session_id: session_id.to_string(),
-        role,
-        wake,
-        status: ReloadRecoveryStatus::Pending,
-        directive,
-        reason: reason.into(),
-        created_at: chrono::Utc::now().to_rfc3339(),
-        delivered_at: None,
-        continuation_turn_id: uuid::Uuid::new_v4().to_string(),
-        attempt: None,
-        attempts: 0,
-        outcome_reason: None,
-        ask_tool_id: None,
-    };
-    let path = path_for_session(session_id)?;
-    write_record(path.clone(), &record)?;
-    crate::logging::info(&format!(
-        "reload recovery store: persisted intent reload_id={} session={} role={} path={}",
-        reload_id,
-        session_id,
-        role_label,
-        path.display()
-    ));
-    Ok(())
-}
+#[path = "recovery_intent.rs"]
+mod intent;
+pub(super) use intent::{persist_boundary_intent, persist_intent, persist_wake_intent};
 
 pub(super) fn peek_for_session(session_id: &str) -> Result<Option<ReloadRecoveryRecord>> {
     let path = path_for_session(session_id)?;

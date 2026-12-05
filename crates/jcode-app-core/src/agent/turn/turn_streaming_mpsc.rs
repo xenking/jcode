@@ -8,16 +8,19 @@ use jcode_base::egress::RequiredProxyUnavailable;
 
 use super::streaming::{AttemptEnd, StreamUsageRecorder};
 
-#[path = "stream_request_preparation.rs"]
+#[path = "streaming_mpsc/request.rs"]
 mod stream_request_preparation;
-#[path = "streamed_tools.rs"]
+#[path = "streaming_mpsc/boundary.rs"]
+mod streamed_boundary;
+#[path = "streaming_mpsc/tools.rs"]
 mod streamed_tools;
 use streamed_tools::{StreamedToolRound, ToolRoundEnd};
 
 impl Agent {
-    pub(super) async fn run_turn_streaming_mpsc(
+    pub(super) async fn run_turn_streaming_from_boundary(
         &mut self,
         raw_event_tx: mpsc::UnboundedSender<ServerEvent>,
+        unstarted: &[String],
     ) -> Result<()> {
         // Holds streamed text back while no attached client is focused. Every
         // other event flushes it first, and so does dropping this on return.
@@ -43,9 +46,10 @@ impl Agent {
             self.session.id(),
             self.graceful_shutdown.clone(),
         );
-        if !self
-            .resume_interrupted_ask(&event_tx, &turn_cancel_guard)
-            .await?
+        if unstarted.is_empty()
+            && !self
+                .resume_interrupted_ask(&event_tx, &turn_cancel_guard)
+                .await?
         {
             return Ok(());
         }
@@ -61,13 +65,24 @@ impl Agent {
         let mut worker_budget = super::spawn_budget::WorkerBudget::for_turn(self);
         let mut attempt_timings = Vec::new();
 
+        if !unstarted.is_empty()
+            && matches!(
+                self.run_boundary_tools(
+                    unstarted,
+                    &event_tx,
+                    &turn_cancel_guard,
+                    &mut consecutive_malformed_tool_rounds
+                )
+                .await?,
+                ToolRoundEnd::TurnOver
+            )
+        {
+            worker_budget.runtime_ended(self)?;
+            return Ok(());
+        }
+
         'turn_loop: loop {
-            // Never open a new provider request after a cancel. Several paths
-            // `continue` this loop (compaction retry, incomplete/stranded
-            // continuation, empty-response recovery, soft-interrupt injection),
-            // and without this check an Esc that landed during a stream could
-            // be followed by another full request, which looks to the user like
-            // the interrupt was ignored (issue #732, regression of #428).
+            // Retries and continuations must also honor cancellation (#732).
             if turn_cancel_guard.stop_intent() == StopIntent::Abort {
                 logging::info("Cancel observed at turn-loop head - not starting another request");
                 break;
@@ -76,6 +91,9 @@ impl Agent {
                 logging::info(&format!(
                     "Session migrated mid-turn - stopping local turn loop: {block}"
                 ));
+                break;
+            }
+            if !self.wait_at_rollout_boundary(&[]).await? {
                 break;
             }
             let budget_notice = worker_budget.before_round(self)?;
@@ -182,6 +200,10 @@ impl Agent {
             let prompt_has_recent_tool_result =
                 Self::messages_end_with_tool_result(&messages_with_memory);
 
+            if !self.wait_at_rollout_boundary(&[]).await? {
+                break;
+            }
+
             logging::debug_lazy(|| {
                 format!(
                     "API call starting: {} messages, {} tools",
@@ -220,36 +242,13 @@ impl Agent {
                 crate::provider_identity::provider_oauth_email(provider.as_ref());
             let resume_session_id = self.provider_session_id.clone();
             self.last_status_detail = None;
-            let dynamic_is_tail = matches!(
-                jcode_provider_core::parse_provider_hint(provider.name()),
-                Some(jcode_provider_core::ActiveProvider::Claude)
-            );
-            // Claude receives the dynamic block after the transcript, so it
-            // belongs to the request-only tail of the cache signature.
-            let mut ephemeral_signature_messages: Vec<Message> =
-                send_messages[durable_message_count..].to_vec();
-            if dynamic_is_tail && !split_prompt.dynamic_part.is_empty() {
-                let mut dynamic = Message::user(&split_prompt.dynamic_part);
-                dynamic.timestamp = None;
-                ephemeral_signature_messages.push(dynamic);
-            }
-            let system_signature_text = if dynamic_is_tail || split_prompt.dynamic_part.is_empty() {
-                std::borrow::Cow::Borrowed(split_prompt.static_part.as_str())
-            } else {
-                std::borrow::Cow::Owned(format!(
-                    "{}\n\n{}",
-                    split_prompt.static_part, split_prompt.dynamic_part
-                ))
-            };
             let request_id = uuid::Uuid::new_v4().to_string();
-            let kv_request = kv_cache_request_event(
-                &send_messages[..durable_message_count],
+            let kv_request = self.stream_cache_request_event(
+                send_messages,
+                durable_message_count,
                 &tools,
-                &system_signature_text,
-                &ephemeral_signature_messages,
+                &split_prompt,
             );
-            drop(system_signature_text);
-            drop(ephemeral_signature_messages);
             self.begin_kv_cache_monitor_request(&kv_request, &model_at_request_start);
             if let Err(error) = event_tx.send(kv_request) {
                 logging::debug(&format!("KV request event receiver disconnected: {error}"));

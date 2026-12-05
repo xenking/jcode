@@ -11,6 +11,9 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
+#[path = "turn_activity/boundary.rs"]
+mod boundary;
+
 /// The tool whose pending call stands for a whole rollout wait.
 pub(crate) const ROLLOUT_WAIT_TOOL: &str = "rollout_wait";
 
@@ -27,6 +30,7 @@ pub enum TurnPhase {
     InTool,
     AskBlocked,
     RolloutWaiting,
+    BoundaryParked,
     CheckpointRequested,
     Checkpointed,
     Terminal,
@@ -75,7 +79,10 @@ impl SessionActivity {
     /// A pending ask can be interrupted into a durable checkpoint without a
     /// user answer. It still owns a lease, so it is not idle-upgrade quiescence.
     pub fn is_checkpointable(&self) -> bool {
-        matches!(self.phase, TurnPhase::AskBlocked | TurnPhase::Checkpointed)
+        matches!(
+            self.phase,
+            TurnPhase::AskBlocked | TurnPhase::BoundaryParked | TurnPhase::Checkpointed
+        )
     }
 }
 
@@ -149,6 +156,10 @@ enum Participant {
     AskWait {
         call: String,
     },
+    Boundary {
+        drain: u64,
+        unstarted: Vec<String>,
+    },
 }
 
 #[derive(Default)]
@@ -182,7 +193,7 @@ impl SessionState {
                 name, call: owned, ..
             } => jcode_session_types::is_ask_tool(name) && owned == call,
             Participant::AskWait { .. } => true,
-            Participant::RolloutWait { .. } => false,
+            Participant::RolloutWait { .. } | Participant::Boundary { .. } => false,
         })
     }
 
@@ -298,6 +309,7 @@ struct State {
     revision: u64,
     next_token: u64,
     hold: Option<Hold>,
+    boundary: Option<boundary::Request>,
     /// Sessions with a start that waited on the hold, with how many queued
     /// prompts they had when last told. Released ones re-fire.
     deferred: BTreeMap<String, usize>,
@@ -308,6 +320,14 @@ struct State {
 }
 
 impl State {
+    fn boundary(&self) -> Option<&boundary::Request> {
+        self.boundary.as_ref()
+    }
+
+    fn set_boundary(&mut self, boundary: Option<boundary::Request>) {
+        self.boundary = boundary;
+    }
+
     fn next(&mut self) -> u64 {
         loop {
             self.next_token = self.next_token.wrapping_add(1);
@@ -345,10 +365,6 @@ impl State {
         self.hold.as_ref()?.rollout.clone()
     }
 
-    fn admission_closed_or_held(&self) -> bool {
-        self.fence.is_some() || self.hold.is_some()
-    }
-
     fn is_held_for(&self, session_id: &str) -> bool {
         self.hold.as_ref().is_some_and(|hold| {
             hold.sessions
@@ -382,7 +398,22 @@ impl State {
         ActivitySnapshot {
             revision: self.revision,
             admissions_closed: self.fence.is_some(),
-            sessions: self.sessions.iter().map(|(id, s)| s.snapshot(id)).collect(),
+            sessions: self
+                .sessions
+                .iter()
+                .map(|(id, s)| {
+                    let mut activity = s.snapshot(id);
+                    if self
+                        .boundary
+                        .as_ref()
+                        .is_some_and(|request| request.parked(s).is_some())
+                    {
+                        activity.phase = TurnPhase::BoundaryParked;
+                        activity.reason = "parked at a durable turn boundary".into();
+                    }
+                    activity
+                })
+                .collect(),
         }
     }
 }
@@ -784,8 +815,8 @@ impl ActivityRegistry {
         }
     }
 
-    /// Waiting never closes admission. The eligibility check, fence and durable
-    /// queue hold are one lock acquisition, so no turn can slip into the window.
+    /// Turns must finish or park before exec. Closing the final fence and
+    /// adopting the existing queue hold are atomic with the eligibility check.
     pub(crate) async fn wait_for_rollout_window(
         &self,
         rollout: &str,
@@ -823,7 +854,13 @@ impl ActivityRegistry {
             now < deadline,
             "no checkpointable rollout window before deadline"
         );
-        if state.admission_closed_or_held() {
+        let drain_hold = state.boundary.as_ref().is_some_and(|request| {
+            state
+                .hold
+                .as_ref()
+                .is_some_and(|hold| request.owns(hold.token))
+        });
+        if state.fence.is_some() || (state.hold.is_some() && !drain_hold) {
             return Ok(None);
         }
         let snapshot = state.snapshot();
@@ -848,16 +885,22 @@ impl ActivityRegistry {
                 turn_age_secs: session.turn_age_secs,
             })
             .collect();
-        let token = state.start_hold(
-            None,
-            Some(RolloutAdmissionHold {
-                rollout_id: rollout.into(),
-                phase: RolloutHoldPhase::Checkpointing,
-                blockers,
-                deadline_unix_ms,
-                cancellable,
-            }),
-        )?;
+        let hold = RolloutAdmissionHold {
+            rollout_id: rollout.into(),
+            phase: RolloutHoldPhase::Checkpointing,
+            blockers,
+            deadline_unix_ms,
+            cancellable,
+        };
+        let token = if drain_hold {
+            let Some(active) = state.hold.as_mut() else {
+                anyhow::bail!("boundary drain lost its admission hold");
+            };
+            active.rollout = Some(hold);
+            active.token
+        } else {
+            state.start_hold(None, Some(hold))?
+        };
         state.fence = Some(token);
         state.parked_asks_fenced = !force;
         Ok(Some(RolloutWindow {
@@ -866,10 +909,10 @@ impl ActivityRegistry {
                 registry: self.clone(),
                 token,
             },
-            _hold: NewTurnHold {
+            _hold: (!drain_hold).then(|| NewTurnHold {
                 registry: self.clone(),
                 token,
-            },
+            }),
         }))
     }
 
@@ -952,7 +995,7 @@ pub(crate) struct RolloutWindow {
     pub deadline: tokio::time::Instant,
     // Drop the fence before notifying the held queues.
     _fence: AdmissionFence,
-    _hold: NewTurnHold,
+    _hold: Option<NewTurnHold>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
