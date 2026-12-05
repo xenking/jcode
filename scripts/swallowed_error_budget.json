@@ -1,7 +1,7 @@
 {
-  "total": 4199,
+  "total": 4195,
   "totals_by_pattern": {
-    "dot_ok": 1719,
+    "dot_ok": 1715,
     "let_underscore": 1437,
     "unwrap_or_default": 1043
   },
@@ -312,7 +312,7 @@
       "unwrap_or_default": 0
     },
     "crates/jcode-app-core/src/server/clients/connection/client_lifecycle/actions.rs": {
-      "dot_ok": 4,
+      "dot_ok": 2,
       "let_underscore": 45,
       "unwrap_or_default": 0
     },
@@ -342,7 +342,7 @@
       "unwrap_or_default": 3
     },
     "crates/jcode-app-core/src/server/clients/history/client_state.rs": {
-      "dot_ok": 4,
+      "dot_ok": 2,
       "let_underscore": 0,
       "unwrap_or_default": 4
     },

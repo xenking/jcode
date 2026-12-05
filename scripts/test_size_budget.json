@@ -8,7 +8,7 @@
     "crates/jcode-app-core/src/server/clients/connection/specs/client_lifecycle_socket_tests.rs": 1656,
     "crates/jcode-app-core/src/server/clients/connection/specs/client_lifecycle_socket_tests/part1.rs": 1665,
     "crates/jcode-app-core/src/server/clients/connection/specs/client_lifecycle_tests/part1.rs": 1712,
-    "crates/jcode-app-core/src/server/clients/history/client_state_tests.rs": 1496,
+    "crates/jcode-app-core/src/server/clients/history/client_state_tests.rs": 1481,
     "crates/jcode-app-core/src/server/coordination/workers/comm_session_tests/part1.rs": 1715,
     "crates/jcode-app-core/src/server/execution/turns/turn_failover_tests.rs": 1566,
     "crates/jcode-app-core/src/server/swarms/membership/swarm_tests.rs": 1349,
