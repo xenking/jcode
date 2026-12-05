@@ -115,6 +115,9 @@ fn legacy_out(out: &[Outbound]) -> &serde_json::Value {
 #[path = "core/catalog_activity.rs"]
 mod catalog_activity;
 
+#[path = "core/history_rows.rs"]
+mod history_rows;
+
 fn recovery_attach(state: &mut BridgeState, target: Option<&str>) -> (Value, Value) {
     let request = match target {
         Some(target) => json!({"req":"attach_session", "id":71, "session_id":target}),
