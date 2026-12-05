@@ -182,7 +182,21 @@ async fn express_mount_update_and_wait_through_registry() {
         .into_iter()
         .find(|definition| definition.name == "applet")
         .unwrap();
-    assert!(definition.description.contains("ReviewChange"));
+    assert!(definition.description.contains("action=catalog"));
+    assert!(!definition.description.contains("ReviewChange"));
+    let catalog = registry
+        .execute(
+            "applet",
+            json!({"action":"catalog"}),
+            context("express-session", "catalog"),
+        )
+        .await
+        .unwrap();
+    assert!(
+        catalog
+            .output
+            .contains("ReviewChange(title, body, change_id)")
+    );
     let mount = registry
         .execute(
             "functions.applet",
