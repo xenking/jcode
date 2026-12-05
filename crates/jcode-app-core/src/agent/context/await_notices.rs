@@ -4,7 +4,6 @@ use crate::comm_format::{
 };
 use jcode_session_types::{StoredMessage, WakeKind};
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write;
 
 const FINISHED: &str = "🐝 **Swarm await finished**";
 const PENDING: &str = "🐝 **Swarm await still pending**";
@@ -221,9 +220,14 @@ fn compact_await<'a>(text: &'a str, seen: &mut ReportsSeen<'a>) -> Option<String
         let previous = seen.entry(member).or_default();
         if previous.visible_report != Some(report.trim()) {
             previous.visible_report = Some(report.trim());
-            let _ = write!(report_output, "{member}:\n{report}");
+            report_output.push_str(member);
+            report_output.push_str(":\n");
+            report_output.push_str(report);
         } else if previous.status.is_some_and(|previous| previous != status) {
-            let _ = writeln!(report_output, "{member}: {REPEATED_REPORT}");
+            report_output.push_str(member);
+            report_output.push_str(": ");
+            report_output.push_str(REPEATED_REPORT);
+            report_output.push('\n');
         }
     }
     for (member, status) in statuses {
@@ -290,7 +294,12 @@ fn compact_roster(title: &str, summary: &str, roster: &[Member<'_>]) -> String {
     }
     for ((done, status), members) in groups {
         let icon = if done { '✓' } else { '✗' };
-        let _ = writeln!(output, "{icon} {status}: {}", members.join(", "));
+        output.push(icon);
+        output.push(' ');
+        output.push_str(status);
+        output.push_str(": ");
+        output.push_str(&members.join(", "));
+        output.push('\n');
     }
     output
 }
