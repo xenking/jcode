@@ -1,4 +1,4 @@
-use super::live_turn::{LiveTurnSwarmContext, run_live_turn_if_idle};
+use super::live_turn::{LiveTurnSwarmContext, accept_live_wake};
 use super::{
     ClientConnectionInfo, SessionInterruptQueues, SwarmEvent, SwarmEventType, SwarmMember,
     fanout_session_event, queue_soft_interrupt_for_session, record_swarm_event, truncate_detail,
@@ -709,7 +709,7 @@ pub(super) async fn handle_comm_message(
                             delivered_targets += 1;
                             continue;
                         }
-                        let woke_immediately = run_live_turn_if_idle(
+                        let accepted = accept_live_wake(
                             session_id,
                             &notification_msg,
                             reminder,
@@ -721,11 +721,13 @@ pub(super) async fn handle_comm_message(
                                 event_counter,
                                 swarm_event_tx,
                             ),
+                            None,
                         )
                         .await;
 
-                        if !woke_immediately {
-                            let _ = queue_soft_interrupt_for_session(
+                        let delivery_error = match accepted {
+                            Ok(true) => None,
+                            Ok(false) => (!queue_soft_interrupt_for_session(
                                 session_id,
                                 notification_msg.clone(),
                                 false,
@@ -733,7 +735,23 @@ pub(super) async fn handle_comm_message(
                                 soft_interrupt_queues,
                                 sessions,
                             )
-                            .await;
+                            .await)
+                                .then(|| format!("Could not deliver wake to {session_id}")),
+                            Err(error) => {
+                                Some(format!("Could not persist wake to {session_id}: {error:#}"))
+                            }
+                        };
+                        if let Some(message) = delivery_error {
+                            send_client_event_best_effort(
+                                client_event_tx,
+                                ServerEvent::Error {
+                                    id,
+                                    message,
+                                    retry_after_secs: None,
+                                },
+                                "client_comm_message: wake delivery error",
+                            );
+                            return;
                         }
                     }
                 }

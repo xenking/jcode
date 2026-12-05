@@ -1050,6 +1050,7 @@ impl Server {
         let recovery = self.recover_headless_sessions_on_startup().await;
         recovery_owner::RecoveryOwner::new(&self.handles)
             .spawn(runtime.cancellation_token(), recovery);
+        live_turn::resume_deferred_wakes(&self.handles);
 
         // Keep interrupted workers busy while recovery admits their turns.
         // Reconcile the roster before evaluating persisted awaits.

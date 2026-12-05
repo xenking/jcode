@@ -1,4 +1,4 @@
-use super::live_turn::{LiveTurnSwarmContext, run_live_turn_if_idle};
+use super::live_turn::{LiveTurnSwarmContext, accept_live_wake, run_live_turn_if_idle};
 use super::state::SwarmEvent;
 use super::{
     SessionAgents, SessionInterruptQueues, SwarmMember, fanout_session_event,
@@ -160,7 +160,7 @@ pub(super) async fn dispatch_background_task_completion(
             swarm_members,
         )
         .await
-        || run_live_turn_if_idle(
+        || match accept_live_wake(
             &task.session_id,
             &notification,
             Some(
@@ -175,8 +175,16 @@ pub(super) async fn dispatch_background_task_completion(
                 event_counter,
                 swarm_event_tx,
             ),
+            detached_delivery.map(|_| format!("wake-bg-{}", task.task_id)),
         )
         .await
+        {
+            Ok(accepted) => accepted,
+            Err(error) => {
+                crate::logging::error(&format!("Cannot accept background wake {}: {error:#}", task.task_id));
+                return;
+            }
+        }
         || queue_soft_interrupt_for_session(
             &task.session_id,
             notification.clone(),

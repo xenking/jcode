@@ -696,6 +696,7 @@ pub(super) async fn process_reserved_locked_context_with_server_failover(
     content: &str,
     system_reminder: Option<String>,
     display_role: crate::session::StoredDisplayRole,
+    delivery_ids: Option<Vec<String>>,
     event_tx: mpsc::UnboundedSender<ServerEvent>,
 ) -> anyhow::Result<()> {
     agent.validate_server_turn(lease)?;
@@ -709,7 +710,7 @@ pub(super) async fn process_reserved_locked_context_with_server_failover(
             system_reminder,
             event_tx.clone(),
             Some(display_role),
-            None,
+            delivery_ids,
             None,
         )
         .await;
