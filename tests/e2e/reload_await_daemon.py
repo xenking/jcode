@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise a real daemon exec reload with a pending background swarm await.
 
-Usage: python3 tests/e2e/reload_await_daemon.py /absolute/path/to/jcode [--stop-tree]
+Usage: python3 tests/e2e/reload_await_daemon.py /absolute/path/to/jcode [--stop-tree | --boundary]
 All inference is served by an in-process fake HTTP provider. Runtime, HOME and
 socket are isolated under JCODE_SCRATCH_DIR. No shared daemon is contacted.
 """
@@ -29,7 +29,7 @@ def eventually(label, f, seconds=45):
     raise AssertionError('timeout: ' + label)
 
 
-def main(binary, stop_tree=False):
+def main(binary, stop_tree=False, boundary=False):
     scratch = Path(os.environ['JCODE_SCRATCH_DIR'])
     with tempfile.TemporaryDirectory(prefix='sr2-reload-', dir=scratch) as tmp:
         root = Path(tmp)
@@ -63,6 +63,13 @@ def main(binary, stop_tree=False):
                         (controls / (name + '.held')).touch()
                         eventually('release ' + name, lambda: (controls / (name + '.release')).exists(), 180)
                 tool = None
+                if boundary and '[hold:new]' in all_text and 'call_boundary_await' not in all_text:
+                    started, release = (shlex.quote(str(controls / name))
+                                        for name in ('new.tool.started', 'new.tool.release'))
+                    tool = ('call_boundary_await', 'bash', {
+                        'command': f'echo once >> {started}; while [ ! -f {release} ]; do sleep 0.05; done; echo worker-finished',
+                        'intent': 'Hold the awaited worker after replacement',
+                    })
                 if stop_tree and not explicit_resume and '[stop-tree-parent]' in all_text:
                     previous = {call['id'] for msg in messages for call in msg.get('tool_calls', []) or []}
                     if 'stop-tree-todo' not in previous:
@@ -220,14 +227,18 @@ def main(binary, stop_tree=False):
                 event(lambda e: e.get('type') in ('history', 'session') and e.get('session_id') == coordinator,
                       'resubscribe')
 
-            def restart(id):
+            def restart(id, at_boundary=False):
                 nonlocal sock
                 # Dispatch the same non-selfdev pinned exec handler as rollout,
                 # without staging or promoting a different installed version.
-                response = debug_command('server:reload:verify-exec')
+                response = debug_command('reload:verify-boundary' if at_boundary else 'server:reload:verify-exec')
                 assert response['ok'], response
                 reload_id = json.loads(response['output'])['request_id']
                 trace = jhome / 'reload-traces' / (reload_id + '.jsonl')
+                if at_boundary:
+                    eventually('requested safe boundary', lambda: trace.exists() and 'boundary_drain_requested' in trace.read_text())
+                    assert not (controls / 'new.tool.started').exists()
+                    (controls / 'new.release').touch()
                 # Keep the old connection attached until exec is committed.
                 eventually('exec marker', lambda: trace.exists() and '"exec_start"' in trace.read_text())
                 stream.close()
@@ -375,19 +386,25 @@ def main(binary, stop_tree=False):
             def held_calls():
                 with lock:
                     return sum('[hold:new] do work' in json.dumps(msgs) for msgs in calls)
-            restart(7)
-            eventually('worker reaches the provider in the new generation', lambda: held_calls() == 2)
+            restart(7, at_boundary=boundary)
+            if boundary:
+                eventually('deferred tool starts', (controls / 'new.tool.started').exists)
+                assert held_calls() == 1, 'boundary reload repeated the held request'
+            else:
+                eventually('worker reaches the provider in the new generation', lambda: held_calls() == 2)
             assert next(m for m in members(8) if m['session_id'] == new)['status'] == 'running'
             time.sleep(2)
             assert wake_count() == 1, 'old completion replayed on reload'
             assert any(s.get('final_response') is None for s in states()), f'pending await vanished during reload: {states()}'
             assert not any(m['session_id'] == new and m['status'] == 'ready' for m in observed_members), observed_members
-            (controls / 'new.release').touch()
+            (controls / ('new.tool.release' if boundary else 'new.release')).touch()
             final = eventually('resumed await completes', lambda: next((s for s in states() if s.get('final_response') and s['final_response'].get('completed') and any(m['session_id'] == new for m in s['final_response']['members'])), None), 60)
             assert {m['session_id'] for m in final['final_response']['members']} == {old, new}, final
             eventually('new wake', lambda: wake_count() == 2, 60)
             time.sleep(3)
             assert wake_count() == 2, 'completion replayed more than once'
+            if boundary:
+                assert (controls / 'new.tool.started').read_text().splitlines() == ['once']
             for id, worker in enumerate((old, new), 9):
                 send({'type': 'comm_stop', 'id': id, 'session_id': coordinator,
                       'target_session': worker, 'force': True})
@@ -405,7 +422,7 @@ def main(binary, stop_tree=False):
             print('runtime files:', [str(p.relative_to(root)) for p in root.rglob('*') if p.is_file()], file=sys.stderr)
             raise
         finally:
-            for name in ('old', 'new', 'stop-tree'):
+            for name in ('old', 'new', 'new.tool', 'stop-tree'):
                 (controls / (name + '.release')).touch()
             if sock:
                 sock.close()
@@ -420,4 +437,4 @@ def main(binary, stop_tree=False):
 
 
 if __name__ == '__main__':
-    main(str(Path(sys.argv[1]).resolve()), stop_tree='--stop-tree' in sys.argv[2:])
+    main(str(Path(sys.argv[1]).resolve()), stop_tree='--stop-tree' in sys.argv[2:], boundary='--boundary' in sys.argv[2:])
