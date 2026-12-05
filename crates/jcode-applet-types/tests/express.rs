@@ -80,7 +80,7 @@ fn task_table_binds_only_to_the_owning_session() {
         serde_json::from_value::<jcode_applet_types::View>(wire).unwrap(),
         node
     );
-    assert!(jcode_applet_types::express::TOOL_HINT.contains("TaskTable(title)"));
+    assert!(jcode_applet_types::express::catalog().contains("TaskTable(title)"));
     for bad in [
         r#"root = TaskTable()"#,
         r#"root = TaskTable("x","foreign-session")"#,
@@ -108,25 +108,36 @@ fn rejects_unsupported_or_unsafe_programs() {
     assert!(compile_express(&" ".repeat(65_537)).is_err());
 }
 
-/// Every call the tool hint advertises must compile, so a model that copies a
-/// signature from the definition never gets a parse error back.
 #[test]
-fn every_advertised_macro_compiles_with_sample_arguments() {
-    let mut advertised = 0;
-    for sentence in jcode_applet_types::express::TOOL_HINT.split(". ") {
-        let Some((name, args)) = sentence.strip_suffix(')').and_then(|s| s.split_once('(')) else {
-            continue;
-        };
-        if !name.starts_with(|c: char| c.is_ascii_uppercase())
-            || !name.chars().all(|c| c.is_ascii_alphanumeric())
-        {
-            continue;
-        }
-        advertised += 1;
-        let samples = args.split(", ").map(|_| "\"sample\"").collect::<Vec<_>>();
-        let source = format!("root = {name}({})", samples.join(", "));
-        let view = compile_express(&source).unwrap_or_else(|e| panic!("{source}: {e}"));
-        assert!(view.key.is_some(), "{name} root is not keyed");
+fn advertised_legacy_macros_compile() {
+    let catalog = jcode_applet_types::express::catalog();
+    for (signature, source) in [
+        ("Form(nodes)", r#"Form([])"#),
+        (
+            "ReviewChange(title, body, change_id)",
+            r#"ReviewChange("x","y","z")"#,
+        ),
+        (
+            "GreetingButton(label, event, recipient)",
+            r#"GreetingButton("x","y","z")"#,
+        ),
+    ] {
+        assert!(catalog.contains(signature));
+        let view = compile_express(&format!("root = {source}")).unwrap();
+        assert_eq!(view.key.as_deref(), Some("root"));
     }
-    assert!(advertised > 0, "no macro signature found in the tool hint");
+}
+
+#[test]
+fn the_tool_description_teaches_when_and_how() {
+    let hint = jcode_applet_types::express::TOOL_HINT;
+    for trigger in ["choice", "form", "progress", "express", "action=catalog"] {
+        assert!(hint.contains(trigger), "{trigger} missing from {hint}");
+    }
+    let example = hint
+        .split_once("root = ")
+        .and_then(|(_, rest)| rest.split_once("; "))
+        .map(|(call, _)| format!("root = {call}"))
+        .expect("an Express example");
+    jcode_applet_types::compile_express(&example).expect("the advertised example compiles");
 }

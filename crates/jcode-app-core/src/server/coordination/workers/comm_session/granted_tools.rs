@@ -10,13 +10,9 @@ pub(super) fn spawner_tool_selection(session_id: &str) -> ToolSelection {
     }
     let base = crate::config::config().tools.selection();
     let saved = Session::load_startup_stub(session_id);
-    let (profile, modes, grant) = match &saved {
-        Ok(session) => (
-            session.agent_profile(),
-            session.pinned_skill_names(),
-            session.spawn_grant(),
-        ),
-        Err(_) if !crate::session::session_exists(session_id) => (None, &[][..], None),
+    let (profile, grant) = match &saved {
+        Ok(session) => (session.agent_profile(), session.spawn_grant()),
+        Err(_) if !crate::session::session_exists(session_id) => (None, None),
         Err(error) => {
             crate::logging::warn(&format!(
                 "cannot recover tool authority for {session_id}: {error}"
@@ -30,7 +26,6 @@ pub(super) fn spawner_tool_selection(session_id: &str) -> ToolSelection {
     let (allowed_tools, disabled_tools) = crate::agent::effective_tool_selection(
         &(base.allowed_tools, base.disabled_tools),
         profile,
-        modes,
         grant,
     );
     ToolSelection {

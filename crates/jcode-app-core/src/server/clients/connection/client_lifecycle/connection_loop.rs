@@ -21,8 +21,7 @@ impl ClientConnection {
             } else {
                 tokio::select! {
                 biased;
-                // Prioritize direct client I/O so subscribe/ping/message requests do not get
-                // starved behind noisy background bus traffic.
+                // Prioritize direct client I/O over background bus traffic.
                 read = read_request_line(&mut self.reader, &mut pending_line, &mut self.line) => {
                     match read {
                         Ok(true) => {}
@@ -980,6 +979,7 @@ impl ClientConnection {
                             send_client_event_best_effort(
                                 &self.client_event_tx,
                                 ServerEvent::SoftInterruptInjected {
+                                    timestamp_ms: None,
                                     content,
                                     display_role: None,
                                     point: "already_delivered".into(),

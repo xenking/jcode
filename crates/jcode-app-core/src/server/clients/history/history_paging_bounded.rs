@@ -75,7 +75,6 @@ pub(super) fn records(session: &crate::session::Session) -> Result<Vec<String>, 
             name: String,
             input: serde_json::Value,
             duration_ms: Option<u64>,
-            /// A failed call stays failed after a reload, as in full history.
             #[serde(skip_serializing_if = "std::ops::Not::not")]
             is_error: bool,
             #[serde(flatten, skip_serializing_if = "Option::is_none")]

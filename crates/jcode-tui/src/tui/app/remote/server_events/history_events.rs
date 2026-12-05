@@ -608,18 +608,28 @@ pub(super) fn handle_history_event(
             } else {
                 let mut restored_messages: Vec<DisplayMessage> = messages
                     .into_iter()
-                    .map(|msg| DisplayMessage {
-                        role: msg.role,
-                        content: jcode_tui_messages::format_attachment_chips(
-                            msg.content,
-                            &msg.attachments,
-                        ),
-                        tool_calls: msg.tool_calls.unwrap_or_default(),
-                        duration_secs: None,
-                        title: None,
-                        tool_data: msg.tool_data,
-                        codemode: None,
-                        ask: None,
+                    .map(|msg| {
+                        if let Some(kinds) =
+                            jcode_session_types::WakeKinds::from_display_role(&msg.role)
+                        {
+                            return super::injected_context::wake_display_message(
+                                kinds,
+                                msg.content,
+                            );
+                        }
+                        DisplayMessage {
+                            role: msg.role,
+                            content: jcode_tui_messages::format_attachment_chips(
+                                msg.content,
+                                &msg.attachments,
+                            ),
+                            tool_calls: msg.tool_calls.unwrap_or_default(),
+                            duration_secs: None,
+                            title: None,
+                            tool_data: msg.tool_data,
+                            codemode: None,
+                            ask: None,
+                        }
                     })
                     .collect();
                 super::super::super::remote_notifications::normalize_swarm_delivery_messages(

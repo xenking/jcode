@@ -59,6 +59,7 @@ pub mod server_client;
 pub mod server_endpoint;
 #[cfg(test)]
 mod test_tokens;
+mod wake_store;
 pub use jcode_base::external_auth;
 pub mod agents_status;
 pub mod mission;

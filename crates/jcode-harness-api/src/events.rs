@@ -501,18 +501,16 @@ pub enum ApiEvent {
         pending_soft_interrupts: Option<u32>,
     },
 
-    /// Queued soft interrupts were delivered to the model. Everything the
-    /// model writes after this event is written having seen them, and any
-    /// interrupt still queued has not been seen yet.
-    ///
-    /// Emitted in stream order: after the last `tool_done` of the batch and
-    /// before the first output of the response that sees the messages.
+    /// Soft interrupts delivered to the model, after the last `tool_done`
+    /// and before the first output that sees them. Still-queued messages are not delivered.
     SoftInterruptInjected {
         session_id: String,
-        /// The user or daemon message actually delivered to the model.
-        /// Older bridges omit it, so consumers must tolerate its absence.
+        /// Message delivered to the model. Older bridges may omit it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         content: Option<String>,
+        /// UTC Unix milliseconds of the stored message, if available.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timestamp_ms: Option<i64>,
         /// Ids from `soft_interrupt.client_id`, in queue order. Several queued
         /// messages are delivered as one user message. Empty when none of the
         /// delivered messages carried an id.

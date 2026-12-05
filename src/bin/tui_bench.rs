@@ -596,7 +596,10 @@ fn session_to_display_messages(session: &Session, max_messages: usize) -> Vec<Di
         if text.trim().is_empty() {
             continue;
         }
-        let display_msg = match message.display_role {
+        out.push(match message.display_role {
+            Some(StoredDisplayRole::AutomaticWake(kinds)) => {
+                DisplayMessage::system(format!("{}\n\n{text}", kinds.label()))
+            }
             Some(StoredDisplayRole::JarvisUser) => DisplayMessage::jarvis_user(text),
             Some(StoredDisplayRole::System | StoredDisplayRole::FileActivity) => {
                 DisplayMessage::system(text)
@@ -606,8 +609,7 @@ fn session_to_display_messages(session: &Session, max_messages: usize) -> Vec<Di
                 Role::User => DisplayMessage::user(text),
                 Role::Assistant => DisplayMessage::assistant(text),
             },
-        };
-        out.push(display_msg);
+        });
     }
 
     if out.is_empty() {
@@ -637,9 +639,7 @@ fn stored_message_visible_text(message: &jcode::session::StoredMessage) -> Strin
                     parts.push(content.trim().to_string());
                 }
             }
-            ContentBlock::Image { media_type, .. } => {
-                parts.push(format!("[image:{}]", media_type));
-            }
+            ContentBlock::Image { media_type, .. } => parts.push(format!("[image:{media_type}]")),
             ContentBlock::OpenAICompaction { .. }
             | ContentBlock::AnthropicThinking { .. }
             | ContentBlock::ReasoningTrace { .. }

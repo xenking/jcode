@@ -10,12 +10,8 @@ pub(super) fn register_session_selection(
     base: &ToolSelection,
     session: &crate::session::Session,
 ) -> (ToolSelection, crate::tool::SessionToolPolicyRegistration) {
-    let (allowed, disabled) = effective_tool_selection(
-        base,
-        session.agent_profile(),
-        session.pinned_skill_names(),
-        session.spawn_grant(),
-    );
+    let (allowed, disabled) =
+        effective_tool_selection(base, session.agent_profile(), session.spawn_grant());
     let registration = crate::tool::register_granted_tool_policy(
         session.id(),
         allowed.clone(),
@@ -25,19 +21,16 @@ pub(super) fn register_session_selection(
     ((allowed, disabled), registration)
 }
 
-/// Narrow `base` by the named profile and by the session's pinned modes: a
-/// mode-gated tool (see `tools_withheld_without_mode`) is disabled unless its
-/// mode is pinned. A stored profile that no longer resolves (for example a
+/// Narrow `base` by the named profile and spawn grant.
+/// A stored profile that no longer resolves (for example a
 /// custom profile removed from config) keeps the base selection and logs why,
 /// so the session still opens.
 pub(crate) fn effective_tool_selection(
     base: &ToolSelection,
     profile: Option<&str>,
-    pinned: &[String],
     grant: Option<&jcode_session_types::SpawnGrant>,
 ) -> ToolSelection {
     let (mut allowed, mut disabled) = base.clone();
-    disabled.extend(crate::agent_profile::tools_withheld_without_mode(pinned).map(str::to_owned));
     if let Some(name) = profile {
         match crate::agent_profile::resolve_profile(name, &crate::config::config().agents) {
             Ok(profile) if grant.is_some() => {
@@ -103,14 +96,11 @@ impl Agent {
         Ok(())
     }
 
-    /// Recompute the effective tool policy for the current session's profile
-    /// and pinned modes, and re-register it. Called whenever `self.session` is
-    /// replaced or its pinned modes change.
+    /// Re-register the effective policy after the session or its profile changes.
     pub(super) fn refresh_profile_tool_policy(&mut self) {
         let (allowed, disabled) = effective_tool_selection(
             &self.base_tool_selection,
             self.agent_profile(),
-            self.session.pinned_skill_names(),
             self.session.spawn_grant(),
         );
         let changed = allowed != self.allowed_tools || disabled != self.disabled_tools;

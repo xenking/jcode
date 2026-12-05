@@ -1,82 +1,74 @@
-//! A deliberately small, non-evaluating subset of A2UI Express.
+//! A bounded expression language for native applet views.
 //!
-//! The entire program is one assignment, `root = Macro("arg", ...)`, with
-//! JSON literals and whitespace. No variables, expressions, nested calls,
-//! URLs, host actions, or general A2UI Express conformance are provided.
-//! Input is limited to 64 KiB. Supported calls are:
-//!
-//! - `ReviewChange(title, body, change_id)`: a card with an optional note
-//!   input bound to `note` and review buttons. Both actions carry `change_id`.
-//! - `GreetingButton(label, action, recipient)`: a button whose custom action
-//!   carries `recipient`. Action names are dot-separated ASCII identifiers and
-//!   cannot start with `host.`.
-//! - `TaskTable(title)`: read-only native table bound to this session's tasks.
-//! - `Markdown(text)`: read-only formatted text.
-//! - `Form(nodes)`: a native vertical stack of typed View nodes in a JSON array.
-//!
-//! Other than `Form`, all arguments above are JSON strings. Input state is sent by the host along
-//! with actions; the note is not copied into action arguments.
+//! A program is one `root = Constructor(...)` assignment. Arguments are JSON
+//! values or nested constructors. There are no variables or evaluation.
+
+mod tree;
 
 use crate::view::{Action, ButtonVariant, Node, NodeKind, TextStyle, Tone, View};
 use serde_json::{Value, json};
 
 const MAX_SOURCE_BYTES: usize = 64 * 1024;
 
-// The tool advertises exactly the calls this dispatcher accepts.
+pub const TOOL_HINT: &str = "Use a native Jcode Desktop widget instead of text when the owner will act on it: \
+a choice, a form, a table or progress to watch. express is compact: \
+root = Card(\"Deploy\", [Text(\"Ready?\"), Button(\"Ship\", \"ship\")]); wait=true returns the click. \
+Also Stack, Input, Select, Toggle, Table, Progress, List; action=catalog lists all.";
+
+// The catalog advertises exactly the calls this dispatcher accepts.
 macro_rules! catalog {
     ($($name:ident($($arg:ident),+) => $expand:ident);+ $(;)?) => {
-        pub const TOOL_HINT: &str = concat!(
-            "Use plain text for explanations. Use native Desktop UI when a choice or editable input helps. ",
-            "Prefer express: root = Macro(\"...\", ...). ",
-            $(stringify!($name), "(", stringify!($($arg),+), "). ",)+
-            "Form accepts a JSON array of native View nodes. Set wait=true for the action and state. For custom layouts use view; action=catalog gives node shapes."
+
+        const MACRO_SIGNATURES: &str = concat!(
+            "Form(nodes), ",
+            $(stringify!($name), "(", stringify!($($arg),+), "), ",)+
         );
 
-        fn expand(name: &str, parser: &mut Parser<'_>) -> Result<View, String> {
+        fn expand(name: &str, parser: &mut Parser<'_>) -> Result<Option<View>, String> {
             match name {
-                "Form" => form(parser),
+                "Form" => form(parser).map(Some),
                 $(stringify!($name) => {
-                    $(let $arg = parser.string()?;)+
-                    $expand([$($arg),+])
+                    $(let $arg = parser.string(concat!(stringify!($name), " ", stringify!($arg)))?;)+
+                    $expand([$($arg),+]).map(Some)
                 },)+
-                _ => Err("unknown Express macro; use action=catalog for supported calls".into()),
+                _ => Ok(None),
             }
         }
     }
 }
 
 fn form(parser: &mut Parser<'_>) -> Result<View, String> {
-    let mut json = serde_json::Deserializer::from_str(parser.rest).into_iter::<Vec<Node>>();
+    parser.whitespace();
+    let start = parser.offset();
+    let mut json = serde_json::Deserializer::from_str(parser.rest).into_iter::<Vec<Value>>();
     let children = json
         .next()
-        .ok_or("Form needs an array of native nodes")?
-        .map_err(|error| error.to_string())?;
+        .ok_or_else(|| parser.fail("Form", "expected an array of native nodes"))?
+        .map_err(|error| tree::json_error(parser.source, "Form", start, &error))?;
     parser.rest = &parser.rest[json.byte_offset()..];
-    Ok(Node::new(NodeKind::Stack {
-        direction: Default::default(),
-        gap: crate::view::Space::Md,
-        padding: crate::view::Space::None,
-        align: crate::view::Align::Stretch,
-        children,
-    })
-    .keyed("root"))
+    let at = tree::position(parser.source, start);
+    tree::decode_located(
+        json!({"type":"stack", "key":"root", "gap":"md", "children":children}),
+        |_| Some(at.clone()),
+    )
 }
 
 catalog! {
     ReviewChange(title, body, change_id) => review;
     GreetingButton(label, event, recipient) => greeting;
-    TaskTable(title) => tasks;
-    Markdown(text) => markdown;
 }
 
-fn markdown([text]: [String; 1]) -> Result<View, String> {
-    Ok(Node::new(NodeKind::Markdown { text }).keyed("root"))
-}
-
-fn tasks([title]: [String; 1]) -> Result<View, String> {
-    let mut node = Node::new(NodeKind::SessionTasks { title }).keyed("root");
-    node.fallback = Some("Live tasks require a compatible Jcode Desktop transcript.".into());
-    Ok(node)
+/// Authoring signatures for the same View schema accepted by `compile_express`.
+pub fn catalog() -> String {
+    let signatures = tree::signatures().collect::<Vec<_>>().join(", ");
+    format!(
+        "Legacy macros: {}.\nConstructors: {signatures}.\n\
+        Use root = Card(\"Progress\", [Text(\"Indexing\"), Button(\"Refresh\", \"status.refresh\")]). \
+        Constructors accept an optional final JSON-style properties object (e.g. {{\"key\":\"refresh\"}}), \
+        using the View properties below. Nested calls also work in properties. \
+        Button accepts an action name or an action object.",
+        MACRO_SIGNATURES.trim_end_matches(", ")
+    )
 }
 
 fn review([title, body, change_id]: [String; 3]) -> Result<View, String> {
@@ -102,19 +94,40 @@ pub fn compile_express(source: &str) -> Result<View, String> {
         return Err("Express source exceeds 64 KiB".into());
     }
     let mut parser = Parser {
+        source,
         rest: source,
         has_arg: false,
     };
-    if parser.identifier()? != "root" {
-        return Err("expected root assignment".into());
+    parser.whitespace();
+    if !matches!(parser.identifier(), Ok("root")) {
+        return Err(tree::located(
+            source,
+            "",
+            "expected `root = Constructor(...)`",
+            0,
+        ));
     }
     parser.symbol('=')?;
+    parser.whitespace();
+    let expression = parser.rest;
     let name = parser.identifier()?;
+    if !parser.rest.trim_start().starts_with('(') {
+        return tree::compile(source, expression);
+    }
     parser.symbol('(')?;
-    let view = expand(name, &mut parser)?;
+    let Some(view) = expand(name, &mut parser)? else {
+        return tree::compile(source, expression);
+    };
     parser.symbol(')')?;
-    if !parser.rest.trim().is_empty() {
-        return Err("unexpected trailing input".into());
+    parser.whitespace();
+    if !parser.rest.is_empty() {
+        return Err(parser.fail(
+            "",
+            format_args!(
+                "unexpected trailing input, found {}",
+                tree::quote(parser.rest)
+            ),
+        ));
     }
     Ok(view)
 }
@@ -179,11 +192,20 @@ fn review_change(title: String, body: String, change_id: String) -> Node {
 }
 
 struct Parser<'a> {
+    source: &'a str,
     rest: &'a str,
     has_arg: bool,
 }
 
 impl<'a> Parser<'a> {
+    fn offset(&self) -> usize {
+        self.source.len() - self.rest.len()
+    }
+
+    fn fail(&self, path: &str, message: impl std::fmt::Display) -> String {
+        tree::located(self.source, path, message, self.offset())
+    }
+
     fn whitespace(&mut self) {
         self.rest = self.rest.trim_start();
     }
@@ -196,7 +218,13 @@ impl<'a> Parser<'a> {
             .take_while(|c| c.is_ascii_alphanumeric() || *c == b'_')
             .count();
         if len == 0 || self.rest.as_bytes()[0].is_ascii_digit() {
-            return Err("expected identifier".into());
+            return Err(self.fail(
+                "",
+                format_args!(
+                    "expected a constructor name, found {}",
+                    tree::quote(self.rest)
+                ),
+            ));
         }
         let (identifier, rest) = self.rest.split_at(len);
         self.rest = rest;
@@ -205,27 +233,36 @@ impl<'a> Parser<'a> {
 
     fn symbol(&mut self, symbol: char) -> Result<(), String> {
         self.whitespace();
-        self.rest = self
-            .rest
-            .strip_prefix(symbol)
-            .ok_or_else(|| format!("expected {symbol}"))?;
-        Ok(())
+        match self.rest.strip_prefix(symbol) {
+            Some(rest) => {
+                self.rest = rest;
+                Ok(())
+            }
+            None => Err(self.fail(
+                "",
+                format_args!("expected '{symbol}', found {}", tree::quote(self.rest)),
+            )),
+        }
     }
 
-    fn string(&mut self) -> Result<String, String> {
+    fn string(&mut self, path: &str) -> Result<String, String> {
         if self.has_arg {
             self.symbol(',')?;
         }
         self.has_arg = true;
         self.whitespace();
+        let start = self.offset();
         if !self.rest.starts_with('"') {
-            return Err("expected JSON string".into());
+            return Err(self.fail(
+                path,
+                format_args!("expected a JSON string, found {}", tree::quote(self.rest)),
+            ));
         }
         let mut stream = serde_json::Deserializer::from_str(self.rest).into_iter::<String>();
         let value = stream
             .next()
-            .ok_or("expected JSON string")?
-            .map_err(|err| format!("invalid JSON string: {err}"))?;
+            .ok_or_else(|| self.fail(path, "expected a JSON string"))?
+            .map_err(|error| tree::json_error(self.source, path, start, &error))?;
         self.rest = &self.rest[stream.byte_offset()..];
         Ok(value)
     }

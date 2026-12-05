@@ -622,3 +622,41 @@ fn generate_large_runtime_fixture() {
     serde_json::to_writer(std::io::BufWriter::new(file), &session).unwrap();
     assert!(std::fs::metadata(path).unwrap().len() > 64 * 1024 * 1024);
 }
+
+/// Desktop restores a session from these pages, so a failed call must keep
+/// its failure here as well as in the full history reply.
+#[test]
+fn a_failed_tool_record_keeps_its_failure() {
+    use crate::message::{ContentBlock, Role};
+    let mut session = crate::session::Session::create_with_id("paged-failure".into(), None, None);
+    for (id, failed) in [("ok", None), ("bad", Some(true))] {
+        session.add_message(
+            Role::Assistant,
+            vec![ContentBlock::ToolUse {
+                id: id.into(),
+                name: "memory".into(),
+                input: serde_json::json!({}),
+                thought_signature: None,
+            }],
+        );
+        session.add_message(
+            Role::User,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: id.into(),
+                content: format!("Error: {id}"),
+                is_error: failed,
+            }],
+        );
+    }
+    let failed: Vec<_> = super::bounded::records(&session)
+        .unwrap()
+        .iter()
+        .map(|record| serde_json::from_str::<serde_json::Value>(record).unwrap())
+        .filter(|record| record["message"]["role"] == "tool")
+        .map(|record| record["message"]["tool"]["is_error"].clone())
+        .collect();
+    assert_eq!(
+        failed,
+        [serde_json::Value::Null, serde_json::Value::Bool(true)]
+    );
+}
