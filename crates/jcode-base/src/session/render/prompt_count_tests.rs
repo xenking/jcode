@@ -221,3 +221,37 @@ fn compacted_background_wakes_match_effective_display_role() {
         session.messages.last().unwrap()
     ));
 }
+
+#[test]
+fn a_failed_tool_result_renders_as_a_failed_row() {
+    let mut session = Session::create_with_id("failed-tool-render".into(), None, None);
+    session.add_message(Role::User, vec![text("remember")]);
+    for (id, failed) in [("ok-1", None), ("bad-1", Some(true))] {
+        session.add_message(
+            Role::Assistant,
+            vec![ContentBlock::ToolUse {
+                id: id.into(),
+                name: "memory".into(),
+                input: serde_json::json!({"action": "remember"}),
+                thought_signature: None,
+            }],
+        );
+        session.add_message(
+            Role::User,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: id.into(),
+                content: format!("Error: {id}"),
+                is_error: failed,
+            }],
+        );
+    }
+    let failed: Vec<_> = render_messages(&session)
+        .iter()
+        .filter(|row| row.role == "tool")
+        .map(|row| serde_json::to_value(row).unwrap()["is_error"].clone())
+        .collect();
+    assert_eq!(
+        failed,
+        [serde_json::Value::Null, serde_json::Value::Bool(true)]
+    );
+}
