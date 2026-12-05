@@ -393,17 +393,10 @@ impl Session {
         }
         self.guard_snapshot_shrink(snapshot_path, journal_path);
         self.trim_env_snapshots();
-        let disk_messages = if session_path(&self.id).is_ok_and(|path| path == snapshot_path) {
-            super::images::image_blobs::externalize(&self.messages)?
-        } else {
-            None
-        };
-        let original = disk_messages.map(|disk| std::mem::replace(&mut self.messages, disk));
-        let written = storage::write_json_fast(snapshot_path, self);
-        if let Some(original) = original {
-            self.messages = original;
+        if session_path(&self.id).is_ok_and(|path| path == snapshot_path) {
+            super::images::image_blobs::cache(&self.messages);
         }
-        written?;
+        storage::write_json_fast(snapshot_path, self)?;
         if journal_path.exists() {
             let _ = std::fs::remove_file(journal_path);
         }
@@ -459,7 +452,9 @@ impl Session {
         session.reset_persist_state(path.exists());
         session.reset_provider_messages_cache();
         session.mark_memory_profile_dirty();
-        super::images::image_blobs::hydrate(&mut session.messages);
+        if super::images::image_blobs::hydrate(&mut session.messages) {
+            session.mark_messages_full_dirty();
+        }
         // Sessions written before tool screenshots were bounded (#1680) can
         // hold hundreds of MB of old inline images. Decay them now so the next
         // save rewrites a compact snapshot.
@@ -875,8 +870,8 @@ impl Session {
                 meta: entry_meta,
                 append_messages: {
                     let messages = &self.messages[self.persist_state.messages_len..];
-                    super::images::image_blobs::externalize(messages)?
-                        .unwrap_or_else(|| messages.to_vec())
+                    super::images::image_blobs::cache(messages);
+                    messages.to_vec()
                 },
                 append_env_snapshots: self.env_snapshots[self.persist_state.env_snapshots_len..]
                     .to_vec(),

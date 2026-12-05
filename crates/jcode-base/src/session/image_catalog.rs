@@ -137,12 +137,10 @@ fn shard(session_id: &str) -> Result<Vec<Entry>> {
                     },
                     Some,
                 );
-            let blob = match block {
-                ContentBlock::Image { data, .. } if image_blobs::is_reference(data) => {
-                    Some(data.clone())
-                }
-                _ => None,
-            };
+            let blob = Some(match block {
+                ContentBlock::Image { data, .. } if image_blobs::is_reference(data) => data.clone(),
+                _ => image_blobs::reference(&bytes),
+            });
             let source = index.block_index.checked_sub(1).and_then(|previous| {
                 let ContentBlock::Text { text, .. } = message.content.get(previous)? else {
                     return None;
@@ -300,10 +298,12 @@ pub fn search(
 
 fn load_entry(entry: &Entry) -> Result<SessionImage> {
     let row = &entry.occurrence;
-    if let Some(blob) = &entry.blob {
+    if let Some(blob) = &entry.blob
+        && let Ok(data) = image_blobs::resolve(blob)
+    {
         return Ok(SessionImage {
             info: row.info.clone(),
-            data: image_blobs::resolve(blob)?,
+            data,
         });
     }
     let session = Session::load_for_image_catalog(&row.session_id)?;

@@ -112,15 +112,12 @@ fn archive_path(id: &str) -> anyhow::Result<std::path::PathBuf> {
 pub(super) fn write_archived_image(id: &str, data: &str) -> anyhow::Result<()> {
     let path = archive_path(id)?;
     match std::fs::read_to_string(&path) {
-        Ok(existing) if image_blobs::resolve(&existing).is_ok_and(|value| value == data) => {
-            return Ok(());
-        }
+        Ok(existing) if existing == data => return Ok(()),
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
-    let reference = image_blobs::store(data)?;
-    crate::storage::write_text_secret(&path, reference.as_deref().unwrap_or(data))?;
+    crate::storage::write_text_secret(&path, data)?;
     Ok(())
 }
 

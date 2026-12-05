@@ -400,7 +400,7 @@ pub struct StoredMessage {
     pub content: SharedContent,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachment_data: Option<MessageAttachments>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(flatten, with = "stored_display_role_wire")]
     pub display_role: Option<StoredDisplayRole>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timestamp: Option<DateTime<Utc>>,
@@ -417,6 +417,7 @@ pub struct StoredMessage {
 
 mod display_role;
 pub use display_role::StoredDisplayRole;
+pub use display_role::wire as stored_display_role_wire;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

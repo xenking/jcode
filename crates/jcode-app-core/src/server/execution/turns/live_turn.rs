@@ -140,6 +140,7 @@ pub(super) struct LiveTurnInput {
     pub message: String,
     pub images: Vec<(String, String)>,
     pub system_reminder: Option<String>,
+    #[serde(flatten, with = "jcode_session_types::stored_display_role_wire")]
     pub display_role: Option<crate::session::StoredDisplayRole>,
     pub status_detail: Option<String>,
 }

@@ -32,62 +32,49 @@ pub(in crate::session) fn resolve(data: &str) -> Result<String> {
     }
 }
 
-pub(in crate::session) fn store(data: &str) -> Result<Option<String>> {
+pub(in crate::session) fn reference(bytes: &[u8]) -> String {
+    format!("{BLOB_PREFIX}{:x}", Sha256::digest(bytes))
+}
+
+fn store(data: &str) -> Result<()> {
     if data.starts_with(BLOB_PREFIX) {
-        return Ok(None);
+        return Ok(());
     }
     // Old transcripts can hold invalid or noncanonical payloads. Keep them
     // intact instead of replacing an unreadable block during an ordinary save.
     let Ok(bytes) = STANDARD.decode(data) else {
-        return Ok(None);
+        return Ok(());
     };
     let digest = format!("{:x}", Sha256::digest(&bytes));
     let path = blob_path(&digest)?;
     if !path.try_exists()? {
         storage::write_text_secret(&path, data)?;
     }
-    Ok(Some(format!("{BLOB_PREFIX}{digest}")))
+    Ok(())
 }
 
-/// Build a disk-only transcript. The model and render projections still see
-/// ordinary, usable image blocks, and image-free messages keep their shared Arc.
-pub(in crate::session) fn externalize(
-    messages: &[StoredMessage],
-) -> Result<Option<Vec<StoredMessage>>> {
-    if !messages.iter().any(|message| {
-        message.content.iter().any(|block| {
-            matches!(block, ContentBlock::Image { data, .. } if !data.starts_with(BLOB_PREFIX))
-        })
-    }) {
-        return Ok(None);
-    }
-    let mut messages = messages.to_vec();
-    for message in &mut messages {
-        if !message
-            .content
-            .iter()
-            .any(|block| matches!(block, ContentBlock::Image { .. }))
-        {
-            continue;
-        }
-        for block in &mut message.content {
+/// The blob is only a cache. Snapshots and journals retain the inline bytes.
+pub(in crate::session) fn cache(messages: &[StoredMessage]) {
+    for message in messages {
+        for block in &message.content {
             if let ContentBlock::Image { data, .. } = block
-                && let Some(reference) = store(data)?
+                && let Err(error) = store(data)
             {
-                *data = reference;
+                crate::logging::debug(&format!("Could not cache session image: {error:#}"));
             }
         }
     }
-    Ok(Some(messages))
 }
 
-pub(in crate::session) fn hydrate(messages: &mut [StoredMessage]) {
+pub(in crate::session) fn hydrate(messages: &mut [StoredMessage]) -> bool {
+    let mut changed = false;
     for message in messages {
         if !message.content.iter().any(|block| {
             matches!(block, ContentBlock::Image { data, .. } if data.starts_with(BLOB_PREFIX))
         }) {
             continue;
         }
+        changed = true;
         for block in &mut message.content {
             if let ContentBlock::Image { data, .. } = block
                 && data.starts_with(BLOB_PREFIX)
@@ -102,4 +89,5 @@ pub(in crate::session) fn hydrate(messages: &mut [StoredMessage]) {
             }
         }
     }
+    changed
 }
