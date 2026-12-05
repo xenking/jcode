@@ -302,6 +302,44 @@ fn batch_subcall_colors_duration_independently_from_tokens() {
 }
 
 #[test]
+fn todo_card_text_with_diagnostics_is_not_metered_as_a_tool_result() {
+    let todo = crate::todo::TodoItem {
+        id: "draft".into(),
+        content: "Review the draft".into(),
+        status: "pending".into(),
+        priority: "high".into(),
+        details: Some(format!(
+            "compile terminated by signal {}",
+            crate::test_tokens::text_of_tokens(12_000)
+        )),
+        ..Default::default()
+    };
+    let msg = DisplayMessage {
+        role: "tool".into(),
+        content: serde_json::to_string(&[todo]).unwrap(),
+        tool_calls: Vec::new(),
+        duration_secs: None,
+        title: None,
+        tool_data: Some(crate::message::ToolCall {
+            id: "todo-call".into(),
+            name: "todo".into(),
+            input: serde_json::Value::Null,
+            intent: None,
+            thought_signature: None,
+        }),
+        codemode: None,
+        ask: None,
+    };
+    let lines = render_tool_message(&msg, 120, crate::config::DiffDisplayMode::Off);
+    let text: Vec<_> = lines.iter().map(extract_line_text).collect();
+    assert!(
+        text.iter().any(|line| line.contains("Review the draft")),
+        "{text:?}"
+    );
+    assert!(text.iter().all(|line| !line.contains(" tok")), "{text:?}");
+}
+
+#[test]
 fn render_tool_message_colors_high_token_badge() {
     let msg = DisplayMessage {
         role: "tool".to_string(),
