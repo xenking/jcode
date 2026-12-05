@@ -104,17 +104,17 @@ fn projection_restores_only_the_first_pointer_without_a_full_copy() {
         let pointer = format!("status two\n\n{}", guidance.pointer);
         let failed = format!("failed\n\n{}", guidance.paragraph);
 
-        let mut kept = vec![result("a", &full, None), result("b", &pointer, None)];
-        restore_folded_guidance(&mut kept);
+        let kept = vec![result("a", &full, None), result("b", &pointer, None)];
+        let kept = restore_folded_guidance(kept);
         assert_eq!(texts(&kept), [full.as_str(), pointer.as_str()]);
 
         // An error result does not count as the visible copy.
-        let mut folded = vec![
+        let folded = vec![
             result("e", &failed, Some(true)),
             result("b", &pointer, None),
             result("c", &pointer, None),
         ];
-        restore_folded_guidance(&mut folded);
+        let folded = restore_folded_guidance(folded);
         let restored = format!("status two\n\n{}", guidance.paragraph);
         assert_eq!(
             texts(&folded),

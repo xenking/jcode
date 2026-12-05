@@ -88,8 +88,7 @@ fn test_patch_headers_preserve_line_counts_and_token_severity() {
                 Some(120),
                 Some(&output),
             );
-            let label =
-                tools_ui::tool_token_pair_label(tools_ui::tool_token_pair(&tool, "").0, tokens);
+            let label = crate::util::format_approx_token_count(tokens);
             for line in [&standalone[0], &batch] {
                 let text = line_plain_text(line);
                 assert!(
@@ -100,7 +99,7 @@ fn test_patch_headers_preserve_line_counts_and_token_severity() {
                 let badge = line
                     .spans
                     .iter()
-                    .find(|span| span.content == label)
+                    .find(|span| span.content.ends_with(&label))
                     .expect("missing token badge");
                 assert_eq!(badge.style.fg, Some(color), "{name}: {tokens}");
             }

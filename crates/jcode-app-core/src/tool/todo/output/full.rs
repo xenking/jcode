@@ -31,8 +31,21 @@ pub(super) struct ModelView {
 /// `None` until the model has seen a todo result in this session. An
 /// unreadable file counts as unseen, which costs one full echo.
 pub(super) fn load_model_view(path: &std::path::Path) -> Option<ModelView> {
-    let bytes = std::fs::read(path).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            crate::logging::warn(&format!("Could not read todo model view: {error}"));
+            return None;
+        }
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(view) => Some(view),
+        Err(error) => {
+            crate::logging::warn(&format!("Ignoring unreadable todo model view: {error}"));
+            None
+        }
+    }
 }
 
 pub(super) fn remember_model_view(path: &std::path::Path, todos: &[TodoItem], plan: &TodoPlan) {

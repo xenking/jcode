@@ -40,3 +40,26 @@ pub(in crate::tui) fn fitted_tool_usage_label(
         usage(&crate::util::format_approx_token_count(result))
     }
 }
+
+/// Label and severity color for a batch subcall row that starts with `prefix`.
+pub(super) fn subcall_token_badge(
+    tool: &ToolCall,
+    content: &str,
+    prefix: &str,
+    max_width: Option<usize>,
+) -> (String, ratatui::style::Color) {
+    let (arguments, result) = tool_token_pair(tool, content);
+    let color = match crate::util::approx_tool_output_token_severity(arguments.max(result)) {
+        crate::util::ApproxTokenSeverity::Normal => super::rgb(118, 118, 118),
+        crate::util::ApproxTokenSeverity::Warning => super::rgb(214, 184, 92),
+        crate::util::ApproxTokenSeverity::Danger => super::rgb(224, 118, 118),
+    };
+    let usage = |tokens: &str| super::tool_usage_label(tokens, None, content);
+    let label = match max_width {
+        Some(row_width) => {
+            fitted_tool_usage_label((arguments, result), prefix.width(), row_width, usage)
+        }
+        None => usage(&tool_token_pair_label(arguments, result)),
+    };
+    (label, color)
+}

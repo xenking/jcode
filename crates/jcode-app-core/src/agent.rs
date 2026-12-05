@@ -38,8 +38,6 @@ mod parallel_reads;
 mod profile;
 #[path = "agent/context/setting_log.rs"]
 mod setting_log;
-#[path = "agent/context/status_guidance.rs"]
-mod status_guidance;
 pub(crate) use profile::effective_tool_selection;
 pub(crate) use setting_log::SettingCause;
 #[path = "agent/context/prompt_context.rs"]
@@ -1349,7 +1347,7 @@ impl Agent {
                     supports_archive,
                     accepts_native,
                 );
-                let mut messages = replay.messages;
+                let mut messages = messages::restore_folded_guidance(replay.messages);
                 self.compaction_persist_pending |= replay.appended_plan_update.is_some();
                 if self.compaction_persist_pending
                     || discarded_oversized_native
@@ -1383,7 +1381,7 @@ impl Agent {
                             supports_archive,
                             accepts_native,
                         );
-                        messages = replay.messages;
+                        messages = messages::restore_folded_guidance(replay.messages);
                         if replay.appended_plan_update.is_some() {
                             self.compaction_persist_pending = true;
                             self.persist_compaction_checkpoint(&manager)?;
@@ -1392,7 +1390,6 @@ impl Agent {
                 }
                 Self::log_provider_message_count("compaction", &messages);
                 let mut messages = Self::bounded_outbound_images(messages);
-                status_guidance::restore_folded_guidance(&mut messages);
                 if let Some(budget) = switched_route_budget {
                     Self::fit_cold_route_request(
                         &manager,

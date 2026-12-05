@@ -1,5 +1,9 @@
 use super::*;
 
+#[path = "status_guidance.rs"]
+mod status_guidance;
+pub(super) use status_guidance::restore_folded_guidance;
+
 impl Agent {
     pub(crate) fn record_swarm_worker_notice(&mut self, message: &str) {
         self.session

@@ -28,7 +28,7 @@ const TODO: Guidance = Guidance {
 const ALL: [Guidance; 2] = [BACKGROUND, TODO];
 
 impl Agent {
-    pub(super) fn shape_tool_output_for_history(
+    pub(in crate::agent) fn shape_tool_output_for_history(
         &self,
         name: &str,
         mut result: ToolOutput,
@@ -38,7 +38,7 @@ impl Agent {
     }
 
     /// Only native status wrappers qualify, never arbitrary command output.
-    pub(super) fn dedup_tool_status_guidance(&self, name: &str, result: &mut ToolOutput) {
+    pub(in crate::agent) fn dedup_tool_status_guidance(&self, name: &str, result: &mut ToolOutput) {
         let metadata = result.metadata.as_ref();
         if metadata.is_some_and(|m| m["background"] == true)
             || (name == "swarm"
@@ -51,7 +51,7 @@ impl Agent {
         }
     }
 
-    pub(super) fn dedup_background_guidance(&self, text: &mut String) {
+    pub(in crate::agent) fn dedup_background_guidance(&self, text: &mut String) {
         self.dedup_status_paragraph(text, &BACKGROUND);
     }
 
@@ -77,7 +77,7 @@ impl Agent {
 /// Give back each guidance paragraph whose every full copy was folded away,
 /// at the first pointer still in the request. Messages that already hold the
 /// first full copy, or no pointer, are left untouched.
-pub(super) fn restore_folded_guidance(messages: &mut [Message]) {
+pub(in crate::agent) fn restore_folded_guidance(mut messages: Vec<Message>) -> Vec<Message> {
     for guidance in &ALL {
         let first = messages.iter().enumerate().find_map(|(index, message)| {
             message
@@ -102,6 +102,7 @@ pub(super) fn restore_folded_guidance(messages: &mut [Message]) {
             content.replace_range(start..end, &format!("\n\n{}", guidance.paragraph));
         }
     }
+    messages
 }
 
 fn successful_result(block: &ContentBlock) -> Option<&str> {
