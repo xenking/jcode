@@ -120,6 +120,8 @@ mod mobile_local;
 mod provider_control;
 #[path = "server/runtime_support/recovery/reload.rs"]
 mod reload;
+#[path = "server/execution/turns/reminders.rs"]
+mod reminders;
 #[path = "server/execution/routing/routing_requests.rs"]
 mod routing_requests;
 #[path = "server/execution/routing/routing_turn.rs"]
@@ -1044,7 +1046,8 @@ impl Server {
         let recovery = self.recover_headless_sessions_on_startup().await;
         recovery_owner::RecoveryOwner::new(&self.handles)
             .spawn(runtime.cancellation_token(), recovery);
-        live_turn::resume_deferred_wakes(&self.handles, runtime.cancellation_token());
+        reminders::start(&self.handles, runtime.cancellation_token());
+        live_turn::resume_deferred_wakes(&self.handles);
 
         // Keep interrupted workers busy while recovery admits their turns.
         // Reconcile the roster before evaluating persisted awaits.

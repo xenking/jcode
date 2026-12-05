@@ -1,5 +1,7 @@
 use super::*;
-use crate::server::live_turn::{LiveTurnSwarmContext, accept_automatic_wake, reminders};
+use crate::server::live_turn::{LiveTurnSwarmContext, accept_automatic_wake};
+use crate::server::reminders;
+use crate::wake_store::reminders as store;
 use jcode_session_types::{WakeKind, WakeKinds};
 
 #[tokio::test(start_paused = true)]
@@ -29,7 +31,7 @@ async fn overlapping_reminders_admit_one_provider_turn_and_replay_in_order() {
     )])));
     let (swarms, history, counter, events) = empty_swarm_status_state();
     let swarm = LiveTurnSwarmContext::new(&members, &swarms, &history, &counter, &events);
-    let member = |number| reminders::AwaitMember {
+    let member = |number| store::AwaitMember {
         id: format!("worker-{number}"),
         name: format!("worker-{number}"),
         status: "running".into(),
@@ -37,24 +39,24 @@ async fn overlapping_reminders_admit_one_provider_turn_and_replay_in_order() {
         stalled: false,
     };
     for number in 1..=5 {
-        reminders::register(
+        store::register(
             &session,
             format!("await-{number}"),
-            reminders::Snapshot::Await((1..=number).map(member).collect()),
+            store::Snapshot::Await((1..=number).map(member).collect()),
         );
     }
-    reminders::register(
+    store::register(
         &session,
         "todo".into(),
-        reminders::Snapshot::Todo {
+        store::Snapshot::Todo {
             summary: "1 open".into(),
             text: "Compile the workspace".into(),
         },
     );
-    reminders::register(
+    store::register(
         &session,
         "bg-elapsed:build".into(),
-        reminders::Snapshot::Background {
+        store::Snapshot::Background {
             kind: WakeKind::BackgroundElapsed,
             summary: "Build · 300s".into(),
             text: "Build is running".into(),
@@ -107,7 +109,7 @@ async fn overlapping_reminders_admit_one_provider_turn_and_replay_in_order() {
         1,
         "unchanged state does not start a turn even after an hour"
     );
-    reminders::remove_subject(&session, "bg-elapsed:build");
+    store::remove_subject(&session, "bg-elapsed:build");
     assert!(
         accept_automatic_wake(
             &session,

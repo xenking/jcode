@@ -1,9 +1,9 @@
 //! Publish watchdog observations and deliver newly detected stalls.
 
-use super::live_turn::reminders::{self, Snapshot};
 use super::state::fanout_session_event;
 use super::swarm_watchdog::{coordinator_message, nudge_message, scan_stalled_workers};
 use crate::protocol::{NotificationType, ServerEvent};
+use crate::wake_store::reminders::{self, Snapshot};
 
 /// One watchdog pass: detect new stalls, notify their owner once, and
 /// optionally nudge the worker.

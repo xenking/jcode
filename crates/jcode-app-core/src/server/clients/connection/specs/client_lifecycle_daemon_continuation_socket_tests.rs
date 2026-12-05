@@ -280,7 +280,7 @@ async fn continuation_socket_workflow(disable_from_observer: bool) {
         1,
         "normal response finishes before the reminder"
     );
-    use crate::server::live_turn::{LiveTurnSwarmContext, reminders};
+    use crate::server::{live_turn::LiveTurnSwarmContext, reminders};
     let due = reminders::deadline(&session_id).expect("todo reminder persisted");
     let context = LiveTurnSwarmContext::new(
         &swarm_members,

@@ -106,7 +106,7 @@ async fn silent_stall_batches_but_await_completion_publishes_idle_and_queued_con
         notify: false,
         wake: true,
     };
-    let reminder_deadline = super::reminders::deadline;
+    let reminder_deadline = crate::server::reminders::deadline;
     let wait = crate::wait_registry::register_background(
         &sid,
         "Waiting for the task",

@@ -6,7 +6,7 @@ use super::{AwaitMembersRuntime, SwarmEvent, SwarmMember};
 use crate::bus::{Bus, BusEvent, SwarmAwaitCompleted, UiActivity};
 use crate::comm_format::format_comm_awaited_members_with_reports;
 use crate::protocol::{AwaitedMemberStatus, ServerEvent};
-use crate::server::live_turn::reminders::{self, AwaitMember, Snapshot};
+use crate::wake_store::reminders::{self, AwaitMember, Snapshot};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

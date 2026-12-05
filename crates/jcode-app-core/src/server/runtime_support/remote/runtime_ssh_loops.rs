@@ -342,7 +342,7 @@ pub(super) fn control(
 
 fn cancel_todo_reminders(session: &str) {
     for subject in ["todo", "todo-review"] {
-        super::live_turn::reminders::remove_subject(session, subject);
+        crate::wake_store::reminders::remove_subject(session, subject);
     }
 }
 

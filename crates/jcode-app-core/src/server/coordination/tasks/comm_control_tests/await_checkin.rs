@@ -27,7 +27,7 @@ async fn pending_background_await_registers_once_and_completion_clears_it() {
         rt.clone(),
     )
     .await;
-    let reminders = crate::server::live_turn::reminders::deadline;
+    let reminders = crate::server::reminders::deadline;
     tokio::time::sleep(Duration::from_millis(1)).await;
     let registered = reminders(requester).expect("watcher registers a durable pending reminder");
     for _ in 0..2 {

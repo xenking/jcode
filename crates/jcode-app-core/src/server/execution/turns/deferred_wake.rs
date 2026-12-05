@@ -1,5 +1,6 @@
 use super::{LiveTurnInput, LiveTurnSwarmContext, idle_live_agent, spawn_live_turn};
 use crate::server::{ServerHandles, SessionAgents};
+use crate::wake_store::{directory, remove};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::{fs, io::ErrorKind, path::PathBuf, sync::Arc, time::Duration};
@@ -8,10 +9,6 @@ use std::{fs, io::ErrorKind, path::PathBuf, sync::Arc, time::Duration};
 struct DeferredWake {
     session_id: String,
     input: LiveTurnInput,
-}
-
-pub(super) fn directory() -> Result<PathBuf> {
-    Ok(crate::storage::jcode_dir()?.join("deferred-wakes"))
 }
 
 pub(super) async fn run_or_defer_wake(
@@ -76,14 +73,6 @@ fn wake_path(id: &str) -> Result<PathBuf> {
     Ok(directory()?.join(format!("{id}.json")))
 }
 
-pub(super) fn remove(path: &std::path::Path) -> Result<()> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.into()),
-    }
-}
-
 /// A stopped session must not be woken later by work accepted before the stop.
 pub(in crate::server) fn cancel_deferred_wakes(session_id: &str) -> Result<()> {
     let paths = match fs::read_dir(directory()?) {
@@ -110,11 +99,7 @@ fn has_receipt(agent: &crate::agent::Agent, delivery_id: &str) -> Result<bool> {
     Ok(agent.iter_messages().any(|message| message.id == receipt))
 }
 
-pub(in crate::server) fn resume_deferred_wakes(
-    handles: &ServerHandles,
-    shutdown: tokio_util::sync::CancellationToken,
-) {
-    super::reminders::start(handles, shutdown);
+pub(in crate::server) fn resume_deferred_wakes(handles: &ServerHandles) {
     let result = (|| -> Result<()> {
         let paths = match fs::read_dir(directory()?) {
             Ok(paths) => paths,

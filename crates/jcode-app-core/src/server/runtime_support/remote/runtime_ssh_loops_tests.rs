@@ -314,10 +314,10 @@ async fn delivered_reload_turn_does_not_launch_followup() {
     .await
     .unwrap();
     assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(crate::server::live_turn::reminders::deadline(&id), None);
+    assert_eq!(crate::server::reminders::deadline(&id), None);
     run_followups(&mut agent, tx).await.unwrap();
     assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
-    assert!(crate::server::live_turn::reminders::deadline(&id).is_some());
+    assert!(crate::server::reminders::deadline(&id).is_some());
 }
 
 #[test]
@@ -379,15 +379,14 @@ async fn productive_remote_campaign_updates_one_pending_reminder() {
     let (tx, rx) = mpsc::unbounded_channel();
     drop(rx);
     run_followups(&mut agent, tx.clone()).await.unwrap();
-    let deadline =
-        crate::server::live_turn::reminders::deadline(&session_id).expect("initial reminder");
+    let deadline = crate::server::reminders::deadline(&session_id).expect("initial reminder");
     for i in 0..40 {
         let mut snapshot = open_snapshot();
         snapshot.todos[0].content.push_str(&format!(" step {i}"));
         todo::save_todos(&session_id, &snapshot.todos).unwrap();
         run_followups(&mut agent, tx.clone()).await.unwrap();
         assert_eq!(
-            crate::server::live_turn::reminders::deadline(&session_id),
+            crate::server::reminders::deadline(&session_id),
             Some(deadline)
         );
     }
@@ -419,15 +418,12 @@ async fn delegated_work_durable_await_survives_process_task_refresh() {
     todo::save_todos(&session, &todos).unwrap();
     let (tx, _rx) = mpsc::unbounded_channel();
     run_followups(&mut agent, tx.clone()).await.unwrap();
-    assert_eq!(
-        crate::server::live_turn::reminders::deadline(&session),
-        None
-    );
+    assert_eq!(crate::server::reminders::deadline(&session), None);
     std::fs::remove_file(path).unwrap();
     assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
     run_followups(&mut agent, tx).await.unwrap();
     assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
-    assert!(crate::server::live_turn::reminders::deadline(&session).is_some());
+    assert!(crate::server::reminders::deadline(&session).is_some());
 }
 
 #[tokio::test]
@@ -452,7 +448,7 @@ async fn ordinary_session_registers_followups_without_client_opt_in() {
     drop(rx);
     run_followups(&mut agent, tx.clone()).await.unwrap();
     assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
-    let due = crate::server::live_turn::reminders::deadline(&session_id)
+    let due = crate::server::reminders::deadline(&session_id)
         .expect("the daemon registers without an observer");
     let persisted = std::fs::read(state_path(&session_id).unwrap()).unwrap();
     initialize_remote_session(&session_id, true).unwrap();
@@ -466,10 +462,7 @@ async fn ordinary_session_registers_followups_without_client_opt_in() {
         0,
         "reattaching must not dispatch the pending reminder"
     );
-    assert_eq!(
-        crate::server::live_turn::reminders::deadline(&session_id),
-        Some(due)
-    );
+    assert_eq!(crate::server::reminders::deadline(&session_id), Some(due));
 
     control(&session_id, "poke", &["off".into()])
         .unwrap()
@@ -482,10 +475,7 @@ async fn ordinary_session_registers_followups_without_client_opt_in() {
     );
     run_followups(&mut agent, tx.clone()).await.unwrap();
     assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        crate::server::live_turn::reminders::deadline(&session_id),
-        None
-    );
+    assert_eq!(crate::server::reminders::deadline(&session_id), None);
 
     // Arming needs no Agent lock and does not launch an overlapping turn.
     let (data, _) = control(&session_id, "poke", &["on".into()])
@@ -495,7 +485,7 @@ async fn ordinary_session_registers_followups_without_client_opt_in() {
     assert!(data.get("next_prompt").is_none());
     run_followups(&mut agent, tx).await.unwrap();
     assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
-    assert!(crate::server::live_turn::reminders::deadline(&session_id).is_some());
+    assert!(crate::server::reminders::deadline(&session_id).is_some());
 
     initialize_remote_session("remote-disabled", false).unwrap();
     initialize_remote_session("remote-disabled", true).unwrap();
@@ -575,10 +565,7 @@ async fn ordinary_session_respects_host_default_off_and_explicit_on() {
             .poke_enabled
     );
     assert!(rx.try_recv().is_err(), "disabled continuation is silent");
-    assert_eq!(
-        crate::server::live_turn::reminders::deadline(&session_id),
-        None
-    );
+    assert_eq!(crate::server::reminders::deadline(&session_id), None);
 
     control(&session_id, "poke", &["on".into()])
         .unwrap()
@@ -586,7 +573,7 @@ async fn ordinary_session_respects_host_default_off_and_explicit_on() {
     run_followups(&mut agent, tx.clone()).await.unwrap();
     run_followups(&mut agent, tx).await.unwrap();
     assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
-    assert!(crate::server::live_turn::reminders::deadline(&session_id).is_some());
+    assert!(crate::server::reminders::deadline(&session_id).is_some());
     assert!(rx.try_recv().is_err(), "registration is not model output");
 }
 
@@ -664,7 +651,7 @@ async fn remote_loop_runtime_executes_turns_persists_controls_and_recovers_actua
     .unwrap();
     // The explicit launch is urgent; its todo follow-up waits for the timer.
     assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
-    assert!(crate::server::live_turn::reminders::deadline(&session_id).is_some());
+    assert!(crate::server::reminders::deadline(&session_id).is_some());
     run_followups(&mut agent, tx.clone()).await.unwrap();
     assert_eq!(
         provider.calls.load(Ordering::SeqCst),

@@ -1506,7 +1506,7 @@ fn handle_server_event_inner(
             point,
             tools_skipped,
             ..
-        } => injected_context::handle(app, content, display_role, point, tools_skipped),
+        } => app.handle_injected_context(content, display_role, point, tools_skipped),
         ServerEvent::MemoryInjected {
             count,
             prompt,

@@ -17,8 +17,6 @@ use super::turn_failover::process_reserved_locked_context_with_server_failover;
 
 #[path = "deferred_wake.rs"]
 mod deferred_wake;
-#[path = "reminders.rs"]
-pub(crate) mod reminders;
 use super::{
     SwarmEvent, SwarmMember, truncate_detail, update_member_status,
     update_member_status_with_report,
@@ -187,7 +185,7 @@ pub(super) async fn spawn_tracked_live_turn_with_images(
     spawn_live_turn(session_id, agent, input, swarm, None).await
 }
 
-async fn spawn_live_turn(
+pub(super) async fn spawn_live_turn(
     session_id: &str,
     mut agent: OwnedMutexGuard<Agent>,
     input: LiveTurnInput,
