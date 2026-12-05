@@ -26,7 +26,7 @@ macro_rules! catalog {
             match name {
                 "Form" => form(parser).map(Some),
                 $(stringify!($name) => {
-                    $(let $arg = parser.string()?;)+
+                    $(let $arg = parser.string(concat!(stringify!($name), " ", stringify!($arg)))?;)+
                     $expand([$($arg),+]).map(Some)
                 },)+
                 _ => Ok(None),
@@ -36,13 +36,19 @@ macro_rules! catalog {
 }
 
 fn form(parser: &mut Parser<'_>) -> Result<View, String> {
+    parser.whitespace();
+    let start = parser.offset();
     let mut json = serde_json::Deserializer::from_str(parser.rest).into_iter::<Vec<Value>>();
     let children = json
         .next()
-        .ok_or("Form needs an array of native nodes")?
-        .map_err(|error| error.to_string())?;
+        .ok_or_else(|| parser.fail("Form", "expected an array of native nodes"))?
+        .map_err(|error| tree::json_error(parser.source, "Form", start, &error))?;
     parser.rest = &parser.rest[json.byte_offset()..];
-    tree::decode(json!({"type":"stack", "key":"root", "gap":"md", "children":children}))
+    let at = tree::position(parser.source, start);
+    tree::decode_located(
+        json!({"type":"stack", "key":"root", "gap":"md", "children":children}),
+        |_| Some(at.clone()),
+    )
 }
 
 catalog! {
@@ -86,22 +92,40 @@ pub fn compile_express(source: &str) -> Result<View, String> {
         return Err("Express source exceeds 64 KiB".into());
     }
     let mut parser = Parser {
+        source,
         rest: source,
         has_arg: false,
     };
-    if parser.identifier()? != "root" {
-        return Err("expected root assignment".into());
+    parser.whitespace();
+    if parser.identifier().ok() != Some("root") {
+        return Err(tree::located(
+            source,
+            "",
+            "expected `root = Constructor(...)`",
+            0,
+        ));
     }
     parser.symbol('=')?;
+    parser.whitespace();
     let expression = parser.rest;
     let name = parser.identifier()?;
+    if !parser.rest.trim_start().starts_with('(') {
+        return tree::compile(source, expression);
+    }
     parser.symbol('(')?;
     let Some(view) = expand(name, &mut parser)? else {
-        return tree::compile(expression);
+        return tree::compile(source, expression);
     };
     parser.symbol(')')?;
-    if !parser.rest.trim().is_empty() {
-        return Err("unexpected trailing input".into());
+    parser.whitespace();
+    if !parser.rest.is_empty() {
+        return Err(parser.fail(
+            "",
+            format_args!(
+                "unexpected trailing input, found {}",
+                tree::quote(parser.rest)
+            ),
+        ));
     }
     Ok(view)
 }
@@ -166,11 +190,20 @@ fn review_change(title: String, body: String, change_id: String) -> Node {
 }
 
 struct Parser<'a> {
+    source: &'a str,
     rest: &'a str,
     has_arg: bool,
 }
 
 impl<'a> Parser<'a> {
+    fn offset(&self) -> usize {
+        self.source.len() - self.rest.len()
+    }
+
+    fn fail(&self, path: &str, message: impl std::fmt::Display) -> String {
+        tree::located(self.source, path, message, self.offset())
+    }
+
     fn whitespace(&mut self) {
         self.rest = self.rest.trim_start();
     }
@@ -183,7 +216,13 @@ impl<'a> Parser<'a> {
             .take_while(|c| c.is_ascii_alphanumeric() || *c == b'_')
             .count();
         if len == 0 || self.rest.as_bytes()[0].is_ascii_digit() {
-            return Err("expected identifier".into());
+            return Err(self.fail(
+                "",
+                format_args!(
+                    "expected a constructor name, found {}",
+                    tree::quote(self.rest)
+                ),
+            ));
         }
         let (identifier, rest) = self.rest.split_at(len);
         self.rest = rest;
@@ -192,27 +231,36 @@ impl<'a> Parser<'a> {
 
     fn symbol(&mut self, symbol: char) -> Result<(), String> {
         self.whitespace();
-        self.rest = self
-            .rest
-            .strip_prefix(symbol)
-            .ok_or_else(|| format!("expected {symbol}"))?;
-        Ok(())
+        match self.rest.strip_prefix(symbol) {
+            Some(rest) => {
+                self.rest = rest;
+                Ok(())
+            }
+            None => Err(self.fail(
+                "",
+                format_args!("expected '{symbol}', found {}", tree::quote(self.rest)),
+            )),
+        }
     }
 
-    fn string(&mut self) -> Result<String, String> {
+    fn string(&mut self, path: &str) -> Result<String, String> {
         if self.has_arg {
             self.symbol(',')?;
         }
         self.has_arg = true;
         self.whitespace();
+        let start = self.offset();
         if !self.rest.starts_with('"') {
-            return Err("expected JSON string".into());
+            return Err(self.fail(
+                path,
+                format_args!("expected a JSON string, found {}", tree::quote(self.rest)),
+            ));
         }
         let mut stream = serde_json::Deserializer::from_str(self.rest).into_iter::<String>();
         let value = stream
             .next()
-            .ok_or("expected JSON string")?
-            .map_err(|err| format!("invalid JSON string: {err}"))?;
+            .ok_or_else(|| self.fail(path, "expected a JSON string"))?
+            .map_err(|error| tree::json_error(self.source, path, start, &error))?;
         self.rest = &self.rest[stream.byte_offset()..];
         Ok(value)
     }
