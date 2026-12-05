@@ -52,8 +52,19 @@ pub(super) async fn run_or_defer_wake(
         }
     }
 
+    defer_wake(session_id, input, sessions, swarm, delivery_id)?;
+    Ok(true)
+}
+
+pub(super) fn defer_wake(
+    session_id: &str,
+    input: LiveTurnInput,
+    sessions: &SessionAgents,
+    swarm: LiveTurnSwarmContext,
+    delivery_id: Option<String>,
+) -> Result<()> {
     let (path, wake) = {
-        let _delivery = activity.admit_queue_delivery(session_id)?;
+        let _delivery = crate::turn_activity::global().admit_queue_delivery(session_id)?;
         let wake = DeferredWake {
             session_id: session_id.to_owned(),
             input,
@@ -64,7 +75,7 @@ pub(super) async fn run_or_defer_wake(
         (path, wake)
     };
     schedule(path, wake, Arc::clone(sessions), swarm);
-    Ok(true)
+    Ok(())
 }
 
 fn wake_path(id: &str) -> Result<PathBuf> {

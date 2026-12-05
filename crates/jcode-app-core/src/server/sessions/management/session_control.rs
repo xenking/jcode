@@ -82,6 +82,7 @@ fn enqueue_soft_interrupt_with_id(
     enqueue_message(
         queue,
         steering_message(content, images, urgent, source, client_id),
+        None,
     )
 }
 
@@ -106,11 +107,23 @@ pub(super) fn steering_message(
     }
 }
 
-fn enqueue_message(queue: &SoftInterruptQueue, message: SoftInterruptMessage) -> bool {
+fn enqueue_message(
+    queue: &SoftInterruptQueue,
+    message: SoftInterruptMessage,
+    persist_for: Option<&str>,
+) -> bool {
     let (source, urgent) = (message.source, message.urgent);
     let content_bytes = message.content.len();
     let content_chars = message.content.chars().count();
     if let Ok(mut pending) = queue.lock() {
+        if let Some(session_id) = persist_for
+            && let Err(error) = crate::soft_interrupt_store::append(session_id, message.clone())
+        {
+            crate::logging::warn(&format!(
+                "Cannot persist queued wake for {session_id}: {error:#}"
+            ));
+            return false;
+        }
         let pending_before = pending.len();
         pending.push(message);
         crate::logging::info(&format!(
@@ -1125,11 +1138,12 @@ pub(super) async fn queue_message_for_session(
     sessions: &super::SessionAgents,
 ) -> bool {
     let source = message.source;
+    let persist_for = (source == SoftInterruptSource::SwarmImages).then_some(session_id);
     let Ok(_delivery) = crate::turn_activity::global().admit_queue_delivery(session_id) else {
         return false;
     };
     if let Some(queue) = queues.read().await.get(session_id).cloned() {
-        let queued = enqueue_message(&queue, message);
+        let queued = enqueue_message(&queue, message, persist_for);
         if queued {
             crate::incoming_message::notify_if_user(session_id, source);
         }
@@ -1149,7 +1163,7 @@ pub(super) async fn queue_message_for_session(
 
     if let Some(queue) = queue {
         register_session_interrupt_queue(queues, session_id, queue.clone()).await;
-        let queued = enqueue_message(&queue, message);
+        let queued = enqueue_message(&queue, message, persist_for);
         if queued {
             crate::incoming_message::notify_if_user(session_id, source);
         }

@@ -260,33 +260,12 @@ impl Agent {
         Arc::clone(&self.soft_interrupt_queue)
     }
 
-    /// Remove the message queued under `client_id` unless a safe point has
-    /// already injected it. Callers hold the agent, so no turn can inject it
-    /// concurrently.
-    pub(crate) fn take_queued_soft_interrupt(
-        &self,
-        client_id: &str,
-    ) -> Option<SoftInterruptMessage> {
-        let Ok(mut queue) = self.soft_interrupt_queue.lock() else {
-            logging::warn(&format!(
-                "AGENT_SOFT_INTERRUPT_TAKE_LOCK_FAILED session={}",
-                self.session_id()
-            ));
-            return None;
-        };
-        let index = queue
-            .iter()
-            .position(|message| message.client_id.as_deref() == Some(client_id))?;
-        let message = queue.remove(index);
-        if !self.session.is_ephemeral()
-            && let Err(error) = crate::soft_interrupt_store::overwrite(self.session_id(), &queue)
-        {
-            logging::warn(&format!(
-                "Failed to persist queue after taking {client_id} for {}: {error}",
-                self.session_id()
-            ));
-        }
-        Some(message)
+    pub(crate) fn has_queued_soft_interrupt(&self, client_id: &str) -> bool {
+        self.soft_interrupt_queue.lock().is_ok_and(|queue| {
+            queue
+                .iter()
+                .any(|message| message.client_id.as_deref() == Some(client_id))
+        })
     }
 
     /// Get a handle to the background tool signal.

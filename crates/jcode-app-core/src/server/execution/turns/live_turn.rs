@@ -427,8 +427,8 @@ pub(super) async fn accept_live_wake(
 /// as with every busy wake. A turn that is already closing has no safe point
 /// left, and the DM would wait for some unrelated later turn. So once the
 /// agent is released, a message that is still queued runs its own wake turn.
-/// Both paths take the message from the queue while holding the agent, so
-/// exactly one of them delivers it.
+/// Both paths hold the agent through the transcript commit and acknowledge
+/// the queue entry only after that commit.
 pub(super) async fn queue_image_wake(
     session_id: &str,
     message: &str,
@@ -455,23 +455,56 @@ pub(super) async fn queue_image_wake(
     let session_id = session_id.to_owned();
     let sessions = Arc::clone(sessions);
     tokio::spawn(async move {
-        let Some(agent) = super::worker_revive::live_or_revived_agent(&session_id, &sessions).await
-        else {
-            return;
-        };
-        // Waits for the running turn to release the agent.
-        let agent = agent.lock_owned().await;
-        let Some(agent) = drivable_agent(&session_id, agent, &swarm.members).await else {
-            return;
-        };
-        let queue = agent.soft_interrupt_queue();
-        let Some(queued) = agent.take_queued_soft_interrupt(&delivery_id) else {
-            return;
-        };
-        if !spawn_live_turn(&session_id, agent, input, swarm, Some(delivery_id)).await
-            && let Ok(mut queue) = queue.lock()
-        {
-            queue.insert(0, queued);
+        let activity = crate::turn_activity::global();
+        loop {
+            // The old turn's event publisher can hold its lease past the agent lock.
+            activity.wait_new_turns_open(&session_id).await;
+            activity.wait_until_idle(&session_id).await;
+            if crate::turn_activity::session_is_stopped(&session_id) {
+                return;
+            }
+            if activity.admissions_closed() {
+                if let Err(error) = deferred_wake::defer_wake(
+                    &session_id,
+                    input,
+                    &sessions,
+                    swarm,
+                    Some(delivery_id),
+                ) {
+                    crate::logging::error(&format!(
+                        "Cannot defer image wake for {session_id}: {error:#}"
+                    ));
+                }
+                return;
+            }
+            if let Some(agent) =
+                super::worker_revive::live_or_revived_agent(&session_id, &sessions).await
+            {
+                let Some(agent) =
+                    drivable_agent(&session_id, agent.lock_owned().await, &swarm.members).await
+                else {
+                    return;
+                };
+                if !agent.has_queued_soft_interrupt(&delivery_id) {
+                    agent.restore_persisted_soft_interrupts();
+                }
+                if !agent.has_queued_soft_interrupt(&delivery_id)
+                    || spawn_live_turn(
+                        &session_id,
+                        agent,
+                        input.clone(),
+                        swarm.clone(),
+                        Some(delivery_id.clone()),
+                    )
+                    .await
+                {
+                    return;
+                }
+            } else if !activity.admissions_closed() {
+                return;
+            }
+            // Another start or a replacement may have won after the idle check.
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
     });
     true

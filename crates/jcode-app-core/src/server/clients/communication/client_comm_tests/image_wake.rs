@@ -265,3 +265,30 @@ async fn image_wake_gets_its_own_turn_when_the_running_turn_closes_first() {
         Some(crate::session::StoredDisplayRole::Swarm)
     );
 }
+
+#[tokio::test]
+async fn image_wake_remains_durable_until_the_previous_turn_releases_its_lease() {
+    let _env = crate::storage::lock_test_env();
+    let home = ImageHome::new();
+    let (fixture, busy) = wake_busy_worker(format!("see [#{}]", home.image_id)).await;
+    let session_id = busy.session_id().to_owned();
+    let previous = busy.claim_server_turn().expect("previous turn lease");
+
+    // The producer releases the agent before the event publisher drains.
+    drop(busy);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let durable_pending = crate::soft_interrupt_store::load(&session_id).unwrap();
+
+    drop(previous);
+    assert_delivered_once(&fixture).await;
+    assert_eq!(
+        durable_pending.len(),
+        1,
+        "a wake must survive on disk while it cannot claim the turn"
+    );
+    assert!(
+        crate::soft_interrupt_store::load(&session_id)
+            .unwrap()
+            .is_empty()
+    );
+}
