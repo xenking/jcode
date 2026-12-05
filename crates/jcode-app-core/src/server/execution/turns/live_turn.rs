@@ -438,17 +438,15 @@ pub(super) async fn queue_image_wake(
     swarm: LiveTurnSwarmContext,
 ) -> bool {
     let delivery_id = crate::id::new_id("wake");
-    if !super::session_control::queue_soft_interrupt_with_images_for_session(
-        session_id,
+    let queued = super::session_control::steering_message(
         message.to_owned(),
         Vec::new(),
         false,
         jcode_agent_runtime::SoftInterruptSource::SwarmImages,
         Some(delivery_id.clone()),
-        queues,
-        sessions,
-    )
-    .await
+    );
+    if !super::session_control::queue_message_for_session(session_id, queued, queues, sessions)
+        .await
     {
         return false;
     }

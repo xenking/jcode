@@ -267,7 +267,13 @@ impl Agent {
         &self,
         client_id: &str,
     ) -> Option<SoftInterruptMessage> {
-        let mut queue = self.soft_interrupt_queue.lock().ok()?;
+        let Ok(mut queue) = self.soft_interrupt_queue.lock() else {
+            logging::warn(&format!(
+                "AGENT_SOFT_INTERRUPT_TAKE_LOCK_FAILED session={}",
+                self.session_id()
+            ));
+            return None;
+        };
         let index = queue
             .iter()
             .position(|message| message.client_id.as_deref() == Some(client_id))?;

@@ -79,22 +79,40 @@ fn enqueue_soft_interrupt_with_id(
     source: SoftInterruptSource,
     client_id: Option<String>,
 ) -> bool {
-    let content_bytes = content.len();
-    let content_chars = content.chars().count();
+    enqueue_message(
+        queue,
+        steering_message(content, images, urgent, source, client_id),
+    )
+}
+
+pub(super) fn steering_message(
+    content: String,
+    images: Vec<(String, String)>,
+    urgent: bool,
+    source: SoftInterruptSource,
+    client_id: Option<String>,
+) -> SoftInterruptMessage {
+    SoftInterruptMessage {
+        attachments: Vec::new(),
+        active_skill: None,
+        system_reminder: None,
+        content,
+        images,
+        urgent,
+        source,
+        mode: jcode_agent_runtime::QueuedMessageMode::Steer,
+        client_id,
+        editing_by: None,
+    }
+}
+
+fn enqueue_message(queue: &SoftInterruptQueue, message: SoftInterruptMessage) -> bool {
+    let (source, urgent) = (message.source, message.urgent);
+    let content_bytes = message.content.len();
+    let content_chars = message.content.chars().count();
     if let Ok(mut pending) = queue.lock() {
         let pending_before = pending.len();
-        pending.push(SoftInterruptMessage {
-            attachments: Vec::new(),
-            active_skill: None,
-            system_reminder: None,
-            content,
-            images,
-            urgent,
-            source,
-            mode: jcode_agent_runtime::QueuedMessageMode::Steer,
-            client_id,
-            editing_by: None,
-        });
+        pending.push(message);
         crate::logging::info(&format!(
             "SOFT_INTERRUPT_QUEUE_PUSH source={:?} urgent={} content_bytes={} content_chars={} pending_before={} pending_after={}",
             source,
@@ -1050,7 +1068,6 @@ pub(super) async fn queue_soft_interrupt_for_session(
         Vec::new(),
         urgent,
         source,
-        None,
         queues,
         sessions,
     )
@@ -1089,16 +1106,30 @@ pub(super) async fn queue_soft_interrupt_with_images_for_session(
     images: Vec<(String, String)>,
     urgent: bool,
     source: SoftInterruptSource,
-    client_id: Option<String>,
     queues: &SessionInterruptQueues,
     sessions: &super::SessionAgents,
 ) -> bool {
+    queue_message_for_session(
+        session_id,
+        steering_message(content, images, urgent, source, None),
+        queues,
+        sessions,
+    )
+    .await
+}
+
+pub(super) async fn queue_message_for_session(
+    session_id: &str,
+    message: SoftInterruptMessage,
+    queues: &SessionInterruptQueues,
+    sessions: &super::SessionAgents,
+) -> bool {
+    let source = message.source;
     let Ok(_delivery) = crate::turn_activity::global().admit_queue_delivery(session_id) else {
         return false;
     };
     if let Some(queue) = queues.read().await.get(session_id).cloned() {
-        let queued =
-            enqueue_soft_interrupt_with_id(&queue, content, images, urgent, source, client_id);
+        let queued = enqueue_message(&queue, message);
         if queued {
             crate::incoming_message::notify_if_user(session_id, source);
         }
@@ -1118,8 +1149,7 @@ pub(super) async fn queue_soft_interrupt_with_images_for_session(
 
     if let Some(queue) = queue {
         register_session_interrupt_queue(queues, session_id, queue.clone()).await;
-        let queued =
-            enqueue_soft_interrupt_with_id(&queue, content, images, urgent, source, client_id);
+        let queued = enqueue_message(&queue, message);
         if queued {
             crate::incoming_message::notify_if_user(session_id, source);
         }
@@ -1134,28 +1164,14 @@ pub(super) async fn queue_soft_interrupt_with_images_for_session(
             return false;
         }
 
-        crate::soft_interrupt_store::append(
-            session_id,
-            SoftInterruptMessage {
-                attachments: Vec::new(),
-                active_skill: None,
-                system_reminder: None,
-                content,
-                images,
-                urgent,
-                source,
-                mode: jcode_agent_runtime::QueuedMessageMode::Steer,
-                client_id,
-                editing_by: None,
-            },
-        )
-        .map(|_| true)
-        .unwrap_or_else(|err| {
-            crate::logging::warn(&format!(
-                "Failed to persist deferred soft interrupt for session {}: {}",
-                session_id, err
-            ));
-            false
-        })
+        crate::soft_interrupt_store::append(session_id, message)
+            .map(|_| true)
+            .unwrap_or_else(|err| {
+                crate::logging::warn(&format!(
+                    "Failed to persist deferred soft interrupt for session {}: {}",
+                    session_id, err
+                ));
+                false
+            })
     }
 }

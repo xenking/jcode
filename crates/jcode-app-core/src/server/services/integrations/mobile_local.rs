@@ -133,7 +133,6 @@ impl DaemonSessions {
             images,
             false,
             SoftInterruptSource::User,
-            None,
             &self.soft_interrupt_queues,
             &self.sessions,
         )

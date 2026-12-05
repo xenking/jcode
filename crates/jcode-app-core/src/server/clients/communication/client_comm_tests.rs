@@ -37,7 +37,7 @@ impl Provider for TestProvider {
     }
 }
 
-async fn test_agent() -> Arc<Mutex<Agent>> {
+pub(super) async fn test_agent() -> Arc<Mutex<Agent>> {
     let provider: Arc<dyn Provider> = Arc::new(TestProvider);
     let registry = Registry::new(provider.clone()).await;
     Arc::new(Mutex::new(Agent::new(provider, registry)))
@@ -375,8 +375,6 @@ async fn comm_message_with_wake_queues_soft_interrupt_for_busy_connected_session
     );
 }
 
-#[path = "client_comm_tests/image_wake.rs"]
-mod image_wake;
 #[path = "client_comm_tests/model_identity.rs"]
 mod model_identity;
 #[tokio::test]
