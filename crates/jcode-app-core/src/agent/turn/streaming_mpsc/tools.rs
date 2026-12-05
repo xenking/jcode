@@ -700,7 +700,7 @@ impl Agent {
                     bg_info.task_id,
                     crate::tool::BACKGROUND_WAIT_GUIDANCE
                 );
-                self.dedup_status_paragraph(&mut bg_msg, crate::tool::BACKGROUND_WAIT_GUIDANCE);
+                self.dedup_background_guidance(&mut bg_msg);
 
                 let _ = event_tx.send(ServerEvent::ToolDone {
                     codemode: None,
