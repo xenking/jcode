@@ -220,18 +220,18 @@ impl Tool for AppletTool {
             "properties": {
                 "intent": super::intent_schema_property(),
                 "action": {"type":"string","enum":["mount","update","patch","move","close","list","catalog"],"default":"mount"},
-                "instance": {"type":"string","description":"Target instance for update/patch/move/close. Optional on mount."},
+                "instance": {"type":"string"},
                 "title": {"type":"string"},
-                "view": {"type":"object","description":"Root view node, e.g. {\"type\":\"stack\",\"gap\":\"sm\",\"children\":[...]}."},
-                "express": {"type":"string","description":"Compact native tree or legacy macro; use instead of view."},
-                "state": {"type":"object","description":"Initial values for bound controls."},
-                "assets": {"type":"array","items":{"type":"object"},"description":"Images: [{id,mime,data(base64)}], referenced as {\"asset\":id}."},
-                "placement": {"description":"Default: inline in place of this tool call. Shorthand: inline, end, panel, sidebar, overlay, composer. Or an object like {\"kind\":\"panel\"}.","anyOf":[{"type":"string"},{"type":"object"}]},
+                "view": {"type":"object"},
+                "express": {"type":"string"},
+                "state": {"type":"object"},
+                "assets": {"type":"array","items":{"type":"object"}},
+                "placement": {"anyOf":[{"type":"string"},{"type":"object"}]},
                 "lifetime": {"type":"string","enum":["ephemeral","session","persistent"]},
-                "ops": {"type":"array","items":{"type":"object"},"description":"patch: [{op:add|replace|remove,path:\"/state/q\",value}]"},
-                "base_revision": {"type":"integer","description":"patch: revision the ops apply to. Default current."},
-                "wait": {"type":"boolean","description":"Block until the user acts on this instance, then return the action and state."},
-                "timeout_seconds": {"type":"integer","description":"wait timeout, default 600."}
+                "ops": {"type":"array","items":{"type":"object"}},
+                "base_revision": {"type":"integer"},
+                "wait": {"type":"boolean","description":"Wait for the owner's action and state."},
+                "timeout_seconds": {"type":"integer"}
             }
         })
     }
