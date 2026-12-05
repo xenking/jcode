@@ -101,7 +101,8 @@ def run(binary, output, expect_old, saved):
                "JCODE_RUNTIME_DIR": str(runtime), "JCODE_SOCKET": sock, "JCODE_TEST_SESSION": "1",
                "JCODE_OPENAI_COMPAT_API_BASE": f"http://127.0.0.1:{provider.server_port}/v1",
                "OPENAI_COMPAT_API_KEY": "fixture-only", "JCODE_OPENAI_COMPAT_DEFAULT_MODEL": "fake-model",
-               "JCODE_NO_TELEMETRY": "1", "JCODE_TELEMETRY": "off", "JCODE_NO_AUTO_UPDATE": "1"}
+               "JCODE_NO_TELEMETRY": "1", "JCODE_TELEMETRY": "off", "JCODE_NO_AUTO_UPDATE": "1",
+               "JCODE_MEMORY_ENABLED": "false", "JCODE_MEMORY_SIDECAR_ENABLED": "false"}
         argv = [str(binary.resolve()), "--no-update", "--no-selfdev", "--provider", "openai-compatible",
                 "--model", "fake-model"]
 
@@ -172,6 +173,7 @@ def run(binary, output, expect_old, saved):
                 assert panel["session_id"] == snapshot["id"] and panel.get("conversation"), panel
                 report["saved_context_conversation"] = panel["conversation"]["parts"]
                 report["saved_context_categories"] = panel["categories"]
+                (output / "saved-context.json").write_text(json.dumps(report))
             client, coordinator = attach()
             command(client, "message", content="Initialize the isolated checkpoint.")
             client.close()
