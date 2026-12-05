@@ -19,8 +19,6 @@ pub(super) const ADVERTISED_SWARM_ACTIONS: &[&str] = &[
     "resume",
     "retry",
     "list_models",
-    "list_swarms",
-    "sessions",
     "focus",
 ];
 
@@ -89,7 +87,7 @@ pub(super) fn parameters() -> Value {
             },
             "message": {
                 "type": "string",
-                "description": "to_session, then channel. Else DM parent/coordinator or broadcast as coordinator."
+                "description": "Target session, channel, or coordinator by default."
             },
             "tldr": {
                 "type": "string",
@@ -97,15 +95,15 @@ pub(super) fn parameters() -> Value {
             },
             "to_session": {
                 "type": "string",
-                "description": "ID/unique name. Optional for message. summary needs exact same-swarm ID from list."
+                "description": "ID or unique name. For summary, use the exact ID from list."
             },
             "effort": {
                 "type": "string",
-                "description": "Reasoning effort for set_model, within configured caps."
+                "description": "Reasoning effort for set_model."
             },
             "to_swarm": {
                 "type": "string",
-                "description": "Swarm ID/label; targets to_session or its coordinator."
+                "description": "Swarm ID or label."
             },
             "channel": {
                 "type": "string",
@@ -119,11 +117,11 @@ pub(super) fn parameters() -> Value {
             "phase": {
                 "type": "integer",
                 "minimum": 1,
-                "description": "Spawn lane phase; defaults to active phase."
+                "description": "Spawn lane phase (default active)."
             },
             "working_dir": {
                 "type": "string",
-                "description": "Spawn working directory override. Omit to inherit the requesting session's working directory."
+                "description": "Spawn directory override. Omit to inherit the requesting session's directory."
             },
             "prompt": {
                 "type": "string",
@@ -137,16 +135,16 @@ pub(super) fn parameters() -> Value {
             },
             "task_id": {
                 "type": "string",
-                "description": "Plan task; auto-selected if omitted."
+                "description": "Plan task (default automatic)."
             },
             "spawn_mode": {
                 "type": "string",
                 "enum": ["visible", "headless", "inline", "auto"],
-                "description": "Omit to use the user's configured mode. Set only when the user asks for one."
+                "description": "Override the configured mode only on user request."
             },
             "speed": {
                 "type": "string", "enum": ["standard", "fast", "ultrafast"],
-                "description": "Worker speed. Set only on user request. Faster modes require owner approval."
+                "description": "User-requested speed. Faster modes require approval."
             },
             "profile": {
                 "type": "string",
@@ -164,10 +162,11 @@ pub(super) fn parameters() -> Value {
                     "models": {"type": "array", "items": {"type": "string"}}
                 }
             },
-            "tool_calls": {"type": "integer", "minimum": 0, "description": "Additional tool calls to request or grant."},
-            "runtime_secs": {"type": "integer", "minimum": 0, "description": "Additional wall-clock seconds to request or grant."},
-            "request_id": {"type": "string", "description": "The budget request being decided, if known."},
-            "remaining_work": {"type": "string", "description": "Work that would be completed with the extension."},
+            "tool_calls": {"type": "integer", "minimum": 0, "description": "Extra calls to request or grant."},
+            "runtime_secs": {"type": "integer", "minimum": 0, "description": "Extra seconds to request or grant."},
+            "request_id": {"type": "string", "description": "Budget request ID."},
+            "reason": {"type": "string", "description": "Required for request_budget and deny_budget."},
+            "remaining_work": {"type": "string", "description": "Required work summary for request_budget."},
             "limits": {
                 "type": "object", "description": "Resource caps.", "additionalProperties": false,
                 "properties": {
