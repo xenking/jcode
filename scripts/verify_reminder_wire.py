@@ -221,6 +221,7 @@ def verify_requests(requests, expect_old, work):
     workers = set()
     updates = set()
     turns = set()
+    delivered = set()
     for request in requests:
         users = [m.get("content") for m in request if m.get("role") == "user"]
         users = [TIMESTAMP.sub("", t, count=1) for t in users if isinstance(t, str)]
@@ -231,10 +232,15 @@ def verify_requests(requests, expect_old, work):
         if not (user_turns := TURN.findall(plain)):
             continue
         turns.add(int(user_turns[-1]))
+        assert [int(turn) for turn in user_turns] == list(range(1, int(user_turns[-1]) + 1)), user_turns
         root.append((request, users))
         updates.update(m.get("tool_call_id") for m in request if m.get("role") == "tool"
                        and str(m.get("tool_call_id")).startswith("call_reminder_wire_"))
         if not expect_old:
+            copies = report_deliveries(users)
+            assert all(count == 1 for count in copies.values()), copies
+            assert delivered.issubset(copies), (delivered, copies)
+            delivered.update(copies)
             for skill in SKILLS:
                 assert plain.count(f"BODY_{skill}") == 1, (user_turns[-1], skill)
             plans = [t for t in users if any(header in t for header in PLAN_HEADERS)]
@@ -258,7 +264,7 @@ def verify_requests(requests, expect_old, work):
         counts[reminder_kind(text)] += charge
     awaits = [text for text in final if text.startswith("🐝 **Swarm await finished**")]
     output_reports = Counter(re.findall(r"WORKER_RESULT_(\d+)", "\n".join(awaits)))
-    all_reports = Counter(re.findall(r"WORKER_RESULT_(\d+)", "\n".join(reminder_rows)))
+    all_reports = report_deliveries(final)
     assert len(awaits) == 3, len(awaits)
     assert set(all_reports) == {"0", "1", "2"}, all_reports
     if not expect_old:
@@ -271,6 +277,12 @@ def verify_requests(requests, expect_old, work):
             "all_report_deliveries": all_reports,
             "final_reminder_tokens": counts, "final_wire_text_estimate": text_input[-1],
             "cumulative_wire_text_estimate": sum(text_input), "cache_usage": "not emitted by fixture"}
+
+
+def report_deliveries(user_rows):
+    report_rows = [text for text in user_rows if text.startswith("🐝 **Swarm await")
+                   or (text.startswith("Agent ") and "\n\nFinal response:\n" in text)]
+    return Counter(re.findall(r"WORKER_RESULT_(\d+)", "\n".join(report_rows)))
 
 
 def main():
