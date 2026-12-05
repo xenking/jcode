@@ -844,18 +844,18 @@ impl Registry {
         // Drop the lock before executing
         drop(tools);
 
-        let schema = custom_definition.map_or_else(
+        let schema = Arc::new(custom_definition.map_or_else(
             || validation::builtin_definition(tool.as_ref(), resolved_name),
             |definition| definition.parameters,
-        );
+        ));
         let contract = if is_custom {
             validation::Contract::Sdk
         } else {
             validation::Contract::Builtin
         };
-        if let Err(error) = self
-            .validators
-            .check(resolved_name, schema, contract, &input)
+        if let Err(error) =
+            self.validators
+                .check(resolved_name, Arc::clone(&schema), contract, &input)
         {
             let rejected = Err(error.into());
             if let Some((ledger, seq)) = codemode {
@@ -937,6 +937,10 @@ impl Registry {
                     "Tool call blocked by pre_tool hook: {reason}"
                 ));
             }
+        }
+
+        if !is_custom && tool.mcp_identity().is_none() {
+            validation::normalize_optional_nulls(&mut input, &schema);
         }
 
         let tool_trace = crate::logging::LogLevel::Debug.is_enabled();

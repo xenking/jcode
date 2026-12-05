@@ -86,9 +86,10 @@ fn execute_search(session_id: &str, input: Value) -> Result<ToolOutput> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(SessionSearchTool::new().execute(
-        input,
-        ToolContext {
+    runtime.block_on(async {
+        let registry =
+            crate::tool::Registry::new(std::sync::Arc::new(crate::tool::tests::MockProvider)).await;
+        let ctx = ToolContext {
             session_id: session_id.into(),
             message_id: "search-message".into(),
             tool_call_id: "search-call".into(),
@@ -96,8 +97,9 @@ fn execute_search(session_id: &str, input: Value) -> Result<ToolOutput> {
             stdin_request_tx: None,
             graceful_shutdown_signal: None,
             execution_mode: crate::tool::ToolExecutionMode::Direct,
-        },
-    ))
+        };
+        registry.execute("session_search", input, ctx).await
+    })
 }
 
 #[test]

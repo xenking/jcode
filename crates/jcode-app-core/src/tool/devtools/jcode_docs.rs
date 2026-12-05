@@ -52,13 +52,18 @@ impl JcodeDocsTool {
 
 #[derive(Deserialize)]
 struct JcodeDocsInput {
-    action: Option<String>,
+    #[serde(default = "default_action")]
+    action: String,
     #[serde(default)]
     query: Option<String>,
     #[serde(default)]
     path: Option<String>,
     #[serde(default)]
     limit: Option<usize>,
+}
+
+fn default_action() -> String {
+    "search".to_owned()
 }
 
 #[derive(Debug)]
@@ -113,7 +118,7 @@ impl Tool for JcodeDocsTool {
     async fn execute(&self, input: Value, _ctx: ToolContext) -> Result<ToolOutput> {
         let params: JcodeDocsInput = serde_json::from_value(input)?;
         let docs = bundled_docs()?;
-        let action = params.action.as_deref().unwrap_or("search");
+        let action = params.action.as_str();
         let output = match action {
             "search" => search(
                 docs,
@@ -291,7 +296,8 @@ mod tests {
 
     #[tokio::test]
     async fn explicit_null_action_uses_default_search() {
-        let tool = JcodeDocsTool::new();
+        let registry =
+            crate::tool::Registry::new(std::sync::Arc::new(crate::tool::tests::MockProvider)).await;
         let ctx = ToolContext {
             session_id: "docs-test".into(),
             message_id: "test-message".into(),
@@ -302,9 +308,12 @@ mod tests {
             execution_mode: crate::tool::ToolExecutionMode::Direct,
         };
         let mut input = json!({"query": "swarm coordination", "path": null});
-        let omitted = tool.execute(input.clone(), ctx.clone()).await.unwrap();
+        let omitted = registry
+            .execute("jcode_docs", input.clone(), ctx.clone())
+            .await
+            .unwrap();
         input["action"] = Value::Null;
-        let explicit = tool.execute(input, ctx).await.unwrap();
+        let explicit = registry.execute("jcode_docs", input, ctx).await.unwrap();
         assert_eq!(omitted.output, explicit.output);
         assert!(explicit.output.contains("swarm"));
     }

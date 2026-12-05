@@ -730,7 +730,8 @@ struct ScheduleToolInput {
     wake_at: Option<String>,
     #[serde(default)]
     priority: Option<String>,
-    relevant_files: Option<Vec<String>>,
+    #[serde(default)]
+    relevant_files: Vec<String>,
     #[serde(default)]
     background_context: Option<String>,
     #[serde(default)]
@@ -861,7 +862,7 @@ impl ScheduleTool {
 
         let target = parse_schedule_target(params.target.as_deref(), &ctx.session_id)?;
         let target_summary = format_schedule_target(&target);
-        let relevant_files = params.relevant_files.as_deref().unwrap_or_default();
+        let relevant_files = &params.relevant_files;
 
         let request = ScheduleRequest {
             wake_in_minutes: params.wake_in_minutes,
@@ -872,7 +873,7 @@ impl ScheduleTool {
             created_by_session: ctx.session_id.clone(),
             working_dir: working_dir.clone(),
             task_description: Some(task.clone()),
-            relevant_files: relevant_files.to_vec(),
+            relevant_files: relevant_files.clone(),
             git_branch,
             additional_context: {
                 let mut parts = Vec::new();

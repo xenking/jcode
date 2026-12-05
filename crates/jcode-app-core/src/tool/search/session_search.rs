@@ -59,7 +59,8 @@ const LEGACY_INDEX_FILE_NAME: &str = "session_search_recent_index_v1.json";
 
 #[derive(Debug, Deserialize)]
 struct SearchInput {
-    query: Option<String>,
+    #[serde(default)]
+    query: String,
     /// Read one zero-based message from the current session, including journal replay.
     #[serde(default)]
     message_index: Option<serde_json::Number>,
@@ -423,7 +424,7 @@ impl Tool for SessionSearchTool {
                     .await??;
             return Ok(ToolOutput::new(message).with_title("session_search"));
         }
-        let query_text = params.query.as_deref().unwrap_or_default();
+        let query_text = &params.query;
         let query = QueryProfile::new(query_text);
         if query.is_empty() {
             return Ok(

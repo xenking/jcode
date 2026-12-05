@@ -40,7 +40,7 @@ impl Validators {
     pub(super) fn check(
         &self,
         name: &str,
-        schema: Value,
+        schema: impl Into<Arc<Value>>,
         contract: Contract,
         input: &Value,
     ) -> Result<(), Rejection> {
@@ -51,11 +51,11 @@ impl Validators {
     pub(super) fn check_status(
         &self,
         name: &str,
-        schema: Value,
+        schema: impl Into<Arc<Value>>,
         contract: Contract,
         input: &Value,
     ) -> Result<bool, Rejection> {
-        let schema = Arc::new(schema);
+        let schema = schema.into();
         let definition = Definition {
             name: name.to_owned(),
             schema: schema.clone(),
@@ -98,6 +98,77 @@ impl Validators {
             })
         })?;
         Ok(true)
+    }
+}
+
+// Remove null only from declared optional properties whose original schema rejects null.
+pub(super) fn normalize_optional_nulls(input: &mut Value, schema: &Value) {
+    let schema = selected_branch(input, schema);
+    match input {
+        Value::Object(fields) => {
+            let Some(properties) = schema["properties"].as_object() else {
+                return;
+            };
+            let required = schema["required"].as_array();
+            fields.retain(|key, value| {
+                let Some(property) = properties.get(key) else {
+                    return true;
+                };
+                if value.is_null() {
+                    required.is_some_and(|keys| keys.iter().any(|name| name.as_str() == Some(key)))
+                        || !forbids_null(property)
+                } else {
+                    normalize_optional_nulls(value, property);
+                    true
+                }
+            });
+        }
+        Value::Array(items) => {
+            for (index, value) in items.iter_mut().enumerate() {
+                let item = schema["prefixItems"].get(index).or_else(|| {
+                    let items = schema.get("items")?;
+                    if items.is_array() {
+                        items.get(index)
+                    } else {
+                        Some(items)
+                    }
+                });
+                if let Some(item) = item {
+                    normalize_optional_nulls(value, item);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn forbids_null(schema: &Value) -> bool {
+    match &schema["type"] {
+        Value::String(kind) if kind != "null" => true,
+        Value::Array(kinds) if !kinds.iter().any(|kind| kind == "null") => true,
+        _ => jsonschema::validator_for(schema)
+            .is_ok_and(|validator| !validator.is_valid(&Value::Null)),
+    }
+}
+
+fn selected_branch<'a>(input: &Value, schema: &'a Value) -> &'a Value {
+    let Some(branches) = schema["oneOf"]
+        .as_array()
+        .or_else(|| schema["anyOf"].as_array())
+    else {
+        return schema;
+    };
+    if !input.is_object() && !input.is_array() {
+        return schema;
+    }
+    let mut matches = branches.iter().filter(|branch| {
+        let mut permissive = (*branch).clone();
+        adapt(&mut permissive, true);
+        jsonschema::validator_for(&permissive).is_ok_and(|validator| validator.is_valid(input))
+    });
+    match (matches.next(), matches.next()) {
+        (Some(branch), None) => branch,
+        _ => schema,
     }
 }
 
