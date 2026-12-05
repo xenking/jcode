@@ -297,6 +297,55 @@ async fn a_background_stall_that_recovered_is_not_delivered() {
     assert_eq!(reminders::deadline(&session), None);
 }
 
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn external_mode_flushes_without_a_local_agent() {
+    let _lock = crate::storage::lock_test_env();
+    let root = tempfile::tempdir().unwrap();
+    let _env = configure_test_env(&root);
+    let _wake_mode = ScopedEnvVar::set("JCODE_WAKE_MODE", "external");
+    crate::config::Config::invalidate_cache();
+    // After a restart an ordinary unattached session has no revivable agent.
+    let session = "session_external_reminder".to_string();
+    let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
+        HashMap::new(),
+    ));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let members = Arc::new(RwLock::new(HashMap::from([(
+        session.clone(),
+        attached_swarm_member(&session, tx),
+    )])));
+    let (swarms, history, counter, events) = empty_swarm_status_state();
+    let swarm = LiveTurnSwarmContext::new(&members, &swarms, &history, &counter, &events);
+    store::register(
+        &session,
+        "todo".into(),
+        store::Snapshot::Todo {
+            summary: "1 open".into(),
+            text: "Finish the release notes".into(),
+        },
+    );
+    let due = reminders::deadline(&session).unwrap();
+    assert!(reminders::flush_at(&session, &sessions, &swarm, due).await);
+    let requested = timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(ServerEvent::WakeRequested { notification, .. }) =
+                rx.recv().await.map(unwrap_test_turn_event)
+            {
+                return notification;
+            }
+        }
+    })
+    .await
+    .expect("the operator is asked to wake the session");
+    assert!(requested.contains("Finish the release notes"));
+    assert_ne!(
+        reminders::deadline(&session),
+        Some(due),
+        "delivery advanced the deadline"
+    );
+}
+
 async fn observed_wakes(rx: &mut mpsc::UnboundedReceiver<ServerEvent>) -> Vec<ObservedWake> {
     let mut rows = Vec::new();
     timeout(Duration::from_secs(2), async {
