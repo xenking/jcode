@@ -50,7 +50,7 @@ impl OwnerWait {
 }
 
 pub enum ActionRoute {
-    Notify(Instance),
+    Notify(String),
     OwnerWait,
 }
 
@@ -278,11 +278,11 @@ pub fn record_action(
                 return Ok(ActionRoute::OwnerWait);
             }
         }
-        Ok(ActionRoute::Notify(replace_state(
+        Ok(ActionRoute::Notify(message(&replace_state(
             &mut state.snapshot,
             id,
             value,
-        )?))
+        )?)))
     })
 }
 

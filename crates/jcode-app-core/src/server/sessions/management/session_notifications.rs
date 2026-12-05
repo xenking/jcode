@@ -131,8 +131,8 @@ pub(in crate::server) async fn handle_applet_action(
             crate::tool::applet::wake_owner_waits();
             let _ = ctx.client_event_tx.send(ServerEvent::Done { id });
         }
-        crate::applets::ActionRoute::Notify(inst) => {
-            handle_notify_session(id, session_id, message_for(&inst), ctx).await;
+        crate::applets::ActionRoute::Notify(message) => {
+            handle_notify_session(id, session_id, message, ctx).await;
         }
     }
 }
