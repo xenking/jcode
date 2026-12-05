@@ -288,7 +288,8 @@ impl Agent {
                         message: crate::util::truncate_str(
                             &error.to_string().replace('\n', " "),
                             240,
-                        ),
+                        )
+                        .to_owned(),
                     });
                 }
             }
