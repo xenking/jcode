@@ -857,3 +857,37 @@ async fn a_client_ask_is_shown_to_every_client_and_only_its_opener_path_changes_
         Ok(Err(AskFailure::WithdrawnWithReason(reason))) if reason == "Batch changed"
     ));
 }
+
+#[tokio::test]
+async fn a_stopped_session_drops_its_client_asks_so_the_opener_hears_session_gone() {
+    let session = "client-ask-stopped-session";
+    let (legacy_tx, _legacy_rx) = mpsc::unbounded_channel();
+    let (event_tx, mut desktop) = mpsc::unbounded_channel();
+    let _client = attach_connection(session, legacy_tx, false, "Desktop".into(), Some(event_tx));
+    let opened = open_client(
+        session,
+        AskOpener {
+            client: "Review hub".into(),
+            key: "merge:gone".into(),
+        },
+        vec![question("Merge?")],
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        desktop.try_recv(),
+        Ok(ServerEvent::AskUserRequest { .. })
+    ));
+    withdraw(session);
+    assert!(matches!(
+        desktop.try_recv(),
+        Ok(ServerEvent::AskClosed {
+            closure: AskClosure::Withdrawn { .. },
+            ..
+        })
+    ));
+    // No answer and no reason: the waiter is dropped, which the server reports as session_gone.
+    assert!(opened.answer.unwrap().await.is_err());
+    assert!(list_client(session).is_empty());
+}
