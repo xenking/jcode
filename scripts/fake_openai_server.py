@@ -199,6 +199,13 @@ class H(BaseHTTPRequestHandler):
                 tool_calls = [{"id": f"call_reference_{index}", "type": "function", "function": {
                     "name": name, "arguments": json.dumps(dict(args, intent="Exercise a transcript file reference"))}}
                     for index, (name, args) in enumerate(calls)]
+        elif CONTROL and "Open a decision card for acceptance." in prompt and not has_tool_result:
+            tool_calls = [{"id": "call_open_decision", "type": "function", "function": {
+                "name": "ask", "arguments": json.dumps({
+                    "action": "open", "intent": "Open a decision without waiting",
+                    "questions": [{"question": "Which storage engine?",
+                                   "options": [{"label": "Postgres"}, {"label": "SQLite"}]}]
+                })}}]
         elif CONTROL and (live := re.search(r"\[e2e:ask-live:(withdraw|update_wins|answer_wins)\]", prompt)):
             mode = live.group(1)
             results = [m for m in msgs[last_user + 1:] if m.get("role") == "tool"]

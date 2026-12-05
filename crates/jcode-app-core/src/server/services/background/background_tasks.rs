@@ -1,4 +1,4 @@
-use super::live_turn::{LiveTurnSwarmContext, run_live_turn_if_idle};
+use super::live_turn::{LiveTurnSwarmContext, run_live_system_turn_if_idle, run_live_turn_if_idle};
 use super::state::SwarmEvent;
 use super::{
     SessionAgents, SessionInterruptQueues, SwarmMember, fanout_session_event,
@@ -381,6 +381,34 @@ pub(super) async fn dispatch_swarm_await_completion(
     {
         crate::logging::warn(&format!(
             "Failed to deliver swarm await completion to session {}",
+            event.session_id
+        ));
+    }
+}
+
+pub(super) async fn dispatch_ask_answered(
+    event: &crate::bus::AskAnswered,
+    sessions: &SessionAgents,
+    soft_interrupt_queues: &SessionInterruptQueues,
+    swarm: LiveTurnSwarmContext,
+) {
+    let notification = format!(
+        "[Open decision card {} answered]\n{}",
+        event.request_id, event.notification
+    );
+    if !run_live_system_turn_if_idle(&event.session_id, &notification, sessions, swarm).await
+        && !queue_soft_interrupt_for_session(
+            &event.session_id,
+            notification,
+            false,
+            SoftInterruptSource::System,
+            soft_interrupt_queues,
+            sessions,
+        )
+        .await
+    {
+        crate::logging::warn(&format!(
+            "Failed to deliver answered decision card to session {}",
             event.session_id
         ));
     }

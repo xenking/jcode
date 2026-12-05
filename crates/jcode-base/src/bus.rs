@@ -318,6 +318,20 @@ pub struct SwarmWorkerReported {
     pub notification: String,
 }
 
+/// An open (`action: open`) decision card was answered while its requester was
+/// not waiting on it. Carries already-rendered notification/wake payloads so
+/// the bus monitor can deliver the answer through the same notify/wake path as
+/// background tasks, without re-coupling `jcode-base` to ask internals.
+#[derive(Clone, Debug)]
+pub struct AskAnswered {
+    /// Session that opened the card (delivery target).
+    pub session_id: String,
+    /// The card's request id, so the requester can `wait` on it later.
+    pub request_id: String,
+    /// The already-rendered answer text (the ask record's model text).
+    pub notification: String,
+}
+
 /// Result of a `/productivity` report generation run.
 ///
 /// Carries already-rendered outputs (markdown + PNG bytes) so the TUI layer can
@@ -458,6 +472,8 @@ pub enum BusEvent {
     BackgroundTaskStalled(BackgroundTaskStalled),
     /// A backgrounded `swarm await_members` watcher reached a terminal result.
     SwarmAwaitCompleted(SwarmAwaitCompleted),
+    /// An open decision card was answered while nobody was waiting on it.
+    AskAnswered(AskAnswered),
     CacheKeepalive {
         session_id: String,
         usage: jcode_message_types::CacheKeepaliveUsage,
@@ -564,6 +580,7 @@ impl BusEvent {
             Self::BackgroundTaskProgress(event) => Some(&event.session_id),
             Self::BackgroundTaskStalled(event) => Some(&event.session_id),
             Self::SwarmAwaitCompleted(event) => Some(&event.session_id),
+            Self::AskAnswered(event) => Some(&event.session_id),
             Self::CacheKeepalive { session_id, .. } => Some(session_id),
             Self::SwarmWorkerReported(event) => Some(&event.session_id),
             Self::UiActivity(event) => event.session_id.as_deref(),
@@ -704,6 +721,7 @@ impl Bus {
                 | BusEvent::BackgroundTaskProgress(_)
                 | BusEvent::BackgroundTaskStalled(_)
                 | BusEvent::SwarmAwaitCompleted(_)
+                | BusEvent::AskAnswered(_)
                 | BusEvent::CacheKeepalive { .. }
                 | BusEvent::SwarmWorkerReported(_)
                 | BusEvent::UiActivity(_)

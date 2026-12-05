@@ -294,6 +294,8 @@ mod effort_oauth_socket_tests;
 
 #[path = "ask_reload_socket_tests.rs"]
 mod ask_reload_socket_tests;
+#[path = "open_ask_socket_tests.rs"]
+mod open_ask_socket_tests;
 
 #[path = "owner_approval_socket_tests.rs"]
 mod owner_approval_socket_tests;
