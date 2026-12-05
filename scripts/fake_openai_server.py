@@ -90,18 +90,30 @@ def image_sharing_response(prompt, messages, control):
             "name": tool, "arguments": json.dumps(dict(args, intent=f"Verify image sharing: {step}")),
         }}]
 
-    replies = {m.get("tool_call_id") for m in messages if m["role"] == "tool"}
+    replies = {m.get("tool_call_id"): text_of(m) for m in messages if m["role"] == "tool"}
+    worker = re.search(r"Spawned new agent: (session_\w+)", replies.get("call_image_share_spawn", ""))
     if "[e2e:image-share-root]" in prompt and "call_image_share_spawn" not in replies:
         ids = list(dict.fromkeys(re.findall(r"img_[0-9a-f]{32}", prompt)))
         if len(ids) == 2:
             return call("spawn", "swarm", action="spawn", label="image-worker", spawn_mode="headless",
                         working_dir=str(control.parent / "work" / "worker"),
-                        prompt=f"[e2e:image-share-worker] first [#{ids[0]}] second [#{ids[1]}]")
-    if (dm := re.search(r"\[e2e:image-share-dm:(img_[0-9a-f]{32})\]", prompt)) and "call_image_share_dm" not in replies:
-        return call("dm", "swarm", action="message", to_session="image-worker", delivery="wake",
+                        prompt=f"[e2e:image-share-worker] first [#{ids[0]}] second [#{ids[1]}]",
+                        spawn={"depth": 1, "max_agents": 1})
+    if "[e2e:image-share-worker]" in prompt:
+        ids = list(dict.fromkeys(re.findall(r"img_[0-9a-f]{32}", prompt)))
+        if len(ids) >= 4 and "call_image_share_nested_lane" not in replies:
+            return call("nested_lane", "todo", add=[{"name": "image-leaf", "lane": "image-leaf",
+                        "description": f"Nested lane screenshot [#{ids[-2]}]", "priority": "high",
+                        "status": "pending", "confidence": "verified"}])
+        if "call_image_share_nested_lane" in replies and "call_image_share_nested" not in replies:
+            return call("nested", "swarm", action="spawn", label="image-leaf", spawn_mode="headless",
+                        working_dir=str(control.parent / "work" / "nested"),
+                        prompt="[e2e:image-share-grandchild]")
+    if worker and (dm := re.search(r"\[e2e:image-share-dm:(img_[0-9a-f]{32})\]", prompt)) and "call_image_share_dm" not in replies:
+        return call("dm", "swarm", action="message", to_session=worker[1], delivery="wake",
                     message=f"fixture DM before [#{dm[1]}] fixture DM after")
-    if "[e2e:image-share-unknown]" in prompt and "call_image_share_unknown" not in replies:
-        return call("unknown", "swarm", action="message", to_session="image-worker", delivery="wake",
+    if worker and "[e2e:image-share-unknown]" in prompt and "call_image_share_unknown" not in replies:
+        return call("unknown", "swarm", action="message", to_session=worker[1], delivery="wake",
                     message="unknown fixture [#img_00000000000000000000000000000000]")
     if reader := re.search(r"\[e2e:image-share-reader:([^:]+):(img_[0-9a-f]{32})\]", prompt):
         if "call_image_share_query" not in replies:
@@ -168,6 +180,8 @@ class H(BaseHTTPRequestHandler):
         if nested:
             text, tool_calls = nested
         elif CONTROL and req.get("tools") and "[e2e:image-share-" in prompt:
+            if "[e2e:image-share-worker]" in prompt and not self.hold("image-share-worker"):
+                return
             text, tool_calls = image_sharing_response(prompt, msgs, CONTROL)
         elif "[e2e:session-mcp]" in prompt:
             tool_name = "mcp__session_fixture__receipt"
