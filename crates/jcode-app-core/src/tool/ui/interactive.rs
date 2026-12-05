@@ -45,7 +45,7 @@ use ask::{Deferred, register, wait_for_answer};
 
 #[path = "interactive/desktop.rs"]
 mod desktop;
-pub(crate) use desktop::{applet_home, require_user_response};
+pub(crate) use desktop::{applet_homes, require_user_response};
 
 type ClientTx = UnboundedSender<StdinInputRequest>;
 

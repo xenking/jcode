@@ -28,28 +28,22 @@ pub(crate) struct AppletHome {
     pub(crate) shown_in: String,
     /// How the card names the worker when it is shown away from it.
     pub(crate) worker: Option<String>,
+    pub(crate) attached: bool,
 }
 
-/// The session's own Desktop when one with applet support is attached,
-/// otherwise the first such session where the session's ask cards are shown:
-/// its spawner for a direct worker, the swarm root for a nested one. A worker's
-/// card then reaches the owner the same way its questions do.
-pub(crate) async fn applet_home(session_id: &str) -> anyhow::Result<AppletHome> {
+/// Own session first, then the session that presents the worker's questions.
+/// A client attachment selects a home for a new card, not for a stored card.
+pub(crate) async fn applet_homes(session_id: &str) -> Vec<AppletHome> {
     let applets = |desktop: &DesktopCapabilities| desktop.applets;
-    if desktop_attached(&state(), session_id, applets) {
-        return Ok(AppletHome {
-            shown_in: session_id.to_owned(),
-            worker: None,
-        });
-    }
     let info = spawn_info(session_id).await;
     let state = state();
-    let shown_in = presentation_sessions(session_id, &info.ancestors)
-        .filter(|session| *session != session_id)
-        .find(|session| desktop_attached(&state, session, applets))
-        .ok_or_else(|| anyhow::anyhow!("no Desktop client attached with applet support"))?;
-    Ok(AppletHome {
-        shown_in: shown_in.to_owned(),
-        worker: Some(worker_name(session_id, info.label.as_deref())),
-    })
+    std::iter::once(session_id)
+        .chain(presentation_sessions(session_id, &info.ancestors).filter(|s| *s != session_id))
+        .map(|shown_in| AppletHome {
+            shown_in: shown_in.to_owned(),
+            worker: (shown_in != session_id)
+                .then(|| worker_name(session_id, info.label.as_deref())),
+            attached: desktop_attached(&state, shown_in, applets),
+        })
+        .collect()
 }

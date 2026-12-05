@@ -297,13 +297,22 @@ async fn a_workers_card_is_shown_on_the_root_desktop_and_answers_the_worker() {
         ]
     );
 
-    // The worker updates its card in place; the root's own agent cannot.
+    // Opening the worker in Desktop must not change where its old card lives.
+    let _worker_desktop = crate::tool::interactive::attach_desktop(worker);
+    AppletTool::new()
+        .execute(
+            json!({"instance":"local","express":"root = Text(\"local\")"}),
+            context(worker, "w-local"),
+        )
+        .await
+        .unwrap();
     let listed = AppletTool::new()
         .execute(json!({"action":"list"}), context(worker, "w-list"))
         .await
         .unwrap()
         .output;
     assert!(listed.contains("`pick` rev 1"), "{listed}");
+    assert!(listed.contains("`local` rev 1"), "{listed}");
     AppletTool::new()
         .execute(
             json!({"action":"update","instance":"pick","express":"root = Text(\"done\")"}),
@@ -327,6 +336,45 @@ async fn a_workers_card_is_shown_on_the_root_desktop_and_answers_the_worker() {
             )
             .await
             .is_err()
+    );
+    let tool = AppletTool::new();
+    tool.execute(
+        json!({"action":"patch","instance":"pick","ops":[]}),
+        context(worker, "w-patch"),
+    )
+    .await
+    .unwrap();
+    tool.execute(
+        json!({"action":"move","instance":"pick","placement":"sidebar"}),
+        context(worker, "w-move"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        crate::applets::snapshot_for_session(root)
+            .unwrap()
+            .get(&shown_id)
+            .unwrap()
+            .placement,
+        Placement::Sidebar
+    );
+    tool.execute(
+        json!({"action":"close","instance":"pick"}),
+        context(worker, "w-close"),
+    )
+    .await
+    .unwrap();
+    assert!(
+        crate::applets::snapshot_for_session(root)
+            .unwrap()
+            .get(&shown_id)
+            .is_none()
+    );
+    assert!(
+        crate::applets::snapshot_for_session(worker)
+            .unwrap()
+            .get("local")
+            .is_some()
     );
 }
 
@@ -450,6 +498,15 @@ async fn express_mount_update_and_wait_through_registry() {
         output.contains("revision 2") && output.contains("`go`") && output.contains("changed"),
         "{output}"
     );
+    let input = json!({"action":"update", "wait":true});
+    clear_completed_wait("express-session", "update", "functions.applet", &input);
+    let (_, route) =
+        crate::applets::record_action("express-session", "express-test", json!({}), |_, _| {
+            "clicked again".into()
+        })
+        .unwrap();
+    assert!(matches!(route, crate::applets::ActionRoute::Notify { .. }));
+    assert!(awaits_owner_input("functions.applet", &input));
 }
 
 #[test]

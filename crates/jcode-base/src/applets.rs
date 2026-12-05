@@ -86,6 +86,14 @@ impl<'a> Home<'a> {
         self.shown_in != self.requester
     }
 
+    pub fn owns(&self, snapshot: &AgentApplets, id: &str) -> bool {
+        snapshot
+            .requesters
+            .get(id)
+            .map_or(self.shown_in, String::as_str)
+            == self.requester
+    }
+
     /// The id an instance has where it is shown.
     pub fn shown_id(&self, id: &str) -> String {
         if self.is_forwarded() {
@@ -286,9 +294,7 @@ pub fn mount_waiting(
     validate(&instance.document)?;
     Ok(update_home(home, |snapshot, waits| {
         let id = instance.id.clone();
-        if let Some(owner) = snapshot.requesters.get(&id)
-            && owner != home.requester
-        {
+        if snapshot.get(&id).is_some() && !home.owns(snapshot, &id) {
             bail!("applet instance `{id}` belongs to another session");
         }
         if let Some(slot) = snapshot.get_mut(&id) {
@@ -439,11 +445,7 @@ fn find_owned<'a>(
     home: &Home<'_>,
     id: &str,
 ) -> Result<&'a mut Instance> {
-    let owner = snapshot
-        .requesters
-        .get(id)
-        .map_or(home.shown_in, String::as_str);
-    if owner != home.requester {
+    if !home.owns(snapshot, id) {
         bail!("no applet instance `{}` in this session", home.local_id(id));
     }
     find(snapshot, id)

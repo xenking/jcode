@@ -38,7 +38,7 @@ pub(crate) fn awaits_owner_input(name: &str, input: &Value) -> bool {
 }
 
 fn waits_for_action(name: &str, input: &Value) -> bool {
-    name == "applet"
+    jcode_tool_types::resolve_tool_name(name) == "applet"
         && input.get("wait").and_then(Value::as_bool) == Some(true)
         && match input.get("action") {
             None | Some(Value::Null) => true,
@@ -375,23 +375,82 @@ impl Tool for AppletTool {
             ))
             .with_title("Native applet catalog"));
         }
-        let target = super::interactive::applet_home(&ctx.session_id)
-            .await
-            .map_err(|error| {
-                anyhow!("{error}; open this session in Jcode Desktop or reply in plain text")
-            })?;
-        let home = Home {
-            shown_in: &target.shown_in,
-            requester: &ctx.session_id,
-        };
-        let worker = target.worker.as_deref();
         if params.express.is_some() && !matches!(action, "mount" | "update") {
             bail!("express is only supported for mount and update");
         }
         if params.express.is_some() && params.view.is_some() {
             bail!("provide either view or express, not both");
         }
+        anyhow::ensure!(
+            matches!(
+                action,
+                "mount" | "update" | "patch" | "move" | "close" | "list"
+            ),
+            "unknown applet action {action:?}"
+        );
+        let targets = super::interactive::applet_homes(&ctx.session_id).await;
+        let no_desktop = || {
+            anyhow!(
+                "no Desktop client attached with applet support; open the card's session in Jcode Desktop or reply in plain text"
+            )
+        };
+        let first_attached = targets
+            .iter()
+            .position(|target| target.attached)
+            .ok_or_else(no_desktop)?;
+        let stores = targets
+            .iter()
+            .map(|target| {
+                let home = Home {
+                    shown_in: &target.shown_in,
+                    requester: &ctx.session_id,
+                };
+                let snapshot = crate::applets::snapshot_for_session(home.shown_in)?;
+                Ok((target, home, snapshot))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if action == "list" {
+            let mut lines = Vec::new();
+            for (_, home, snapshot) in &stores {
+                for instance in &snapshot.instances {
+                    if home.owns(snapshot, &instance.id) {
+                        lines.push(format!(
+                            "- `{}` rev {} \"{}\" state {}",
+                            home.local_id(&instance.id),
+                            instance.document.revision,
+                            instance.document.title,
+                            cap(instance.document.state.to_string(), 300),
+                        ));
+                    }
+                }
+            }
+            let text = if lines.is_empty() {
+                "No applets mounted in this session.".to_string()
+            } else {
+                lines.join("\n")
+            };
+            return Ok(ToolOutput::new(text).with_title("applet list"));
+        }
+        let local = match (&params.instance, action) {
+            (Some(id), _) => id.clone(),
+            (None, "mount") => generate_instance_id(params.title.as_deref().unwrap_or("applet")),
+            _ => bail!("instance is required for {action}"),
+        };
+        let current = stores.iter().find(|(_, home, snapshot)| {
+            let id = home.shown_id(&local);
+            snapshot.get(&id).is_some() && home.owns(snapshot, &id)
+        });
+        let (target, home, existing) = match current {
+            Some(store) => store,
+            None if action == "mount" => &stores[first_attached],
+            None => bail!("no applet instance `{local}` in this session"),
+        };
+        if waiting && !target.attached {
+            return Err(no_desktop());
+        }
+        let worker = target.worker.as_deref();
         let shown_in = home.shown_in;
+        let id = home.shown_id(&local);
         let wait_for_seconds = params
             .timeout_seconds
             .unwrap_or(OWNER_WAIT_MAX_SECONDS)
@@ -402,66 +461,9 @@ impl Tool for AppletTool {
                 chrono::Utc::now().timestamp_millis() + (wait_for_seconds * 1000) as i64,
             )
         });
-        let require_id = || {
-            params
-                .instance
-                .as_deref()
-                .map(|id| home.shown_id(id))
-                .ok_or_else(|| anyhow!("instance is required for {action}"))
-        };
-
-        let (snapshot, id) = match action {
-            "list" => {
-                let snapshot = crate::applets::snapshot_for_session(shown_in)?;
-                let lines: Vec<String> = snapshot
-                    .instances
-                    .iter()
-                    .filter(|i| {
-                        snapshot
-                            .requesters
-                            .get(&i.id)
-                            .map_or(shown_in, String::as_str)
-                            == home.requester
-                    })
-                    .map(|i| {
-                        format!(
-                            "- `{}` rev {} \"{}\" state {}",
-                            home.local_id(&i.id),
-                            i.document.revision,
-                            i.document.title,
-                            cap(i.document.state.to_string(), 300)
-                        )
-                    })
-                    .collect();
-                let text = if lines.is_empty() {
-                    "No applets mounted in this session.".to_string()
-                } else {
-                    lines.join("\n")
-                };
-                return Ok(ToolOutput::new(text).with_title("applet list"));
-            }
+        let snapshot = match action {
             "mount" | "update" => {
-                let existing = crate::applets::snapshot_for_session(shown_in)?;
-                let id = match (&params.instance, action) {
-                    (Some(id), _) => home.shown_id(id),
-                    (None, "mount") => home.shown_id(&generate_instance_id(
-                        params.title.as_deref().unwrap_or("applet"),
-                    )),
-                    _ => bail!("instance is required for update"),
-                };
-                let prior = existing.get(&id).filter(|_| {
-                    existing
-                        .requesters
-                        .get(&id)
-                        .map_or(shown_in, String::as_str)
-                        == home.requester
-                });
-                if action == "update" && prior.is_none() {
-                    bail!(
-                        "no applet instance `{}` in this session; use mount",
-                        home.local_id(&id)
-                    );
-                }
+                let prior = existing.get(&id).filter(|_| home.owns(existing, &id));
                 let view = match (&params.view, &params.express) {
                     (Some(v), None) => parse_view(v.clone())?,
                     (None, Some(source)) => jcode_applet_types::compile_express(source)
@@ -488,15 +490,15 @@ impl Tool for AppletTool {
                     .unwrap_or_default();
                 let placement = match (&params.placement, prior) {
                     (None, Some(p)) => p.placement.clone(),
-                    (raw, _) => resolve_placement(raw.as_ref(), &ctx, &home)?,
+                    (raw, _) => resolve_placement(raw.as_ref(), &ctx, home)?,
                 };
                 let lifetime = params
                     .lifetime
                     .or_else(|| prior.map(|p| p.lifetime))
                     .unwrap_or_default();
                 let revision = prior.map(|p| p.document.revision + 1).unwrap_or(1);
-                let snapshot = crate::applets::mount_waiting(
-                    &home,
+                crate::applets::mount_waiting(
+                    home,
                     Instance {
                         id: id.clone(),
                         applet: agent::APPLET_ID.to_string(),
@@ -514,21 +516,16 @@ impl Tool for AppletTool {
                         },
                     },
                     wait,
-                )?;
-                (snapshot, id)
+                )?
             }
             "patch" => {
-                let id = require_id()?;
                 let ops = params
                     .ops
                     .clone()
                     .ok_or_else(|| anyhow!("ops is required for patch"))?;
-                let (snapshot, _) =
-                    crate::applets::patch(&home, &id, params.base_revision, &ops, wait)?;
-                (snapshot, id)
+                crate::applets::patch(home, &id, params.base_revision, &ops, wait)?.0
             }
             "move" => {
-                let id = require_id()?;
                 let placement = resolve_placement(
                     Some(
                         params
@@ -537,17 +534,12 @@ impl Tool for AppletTool {
                             .ok_or_else(|| anyhow!("placement is required for move"))?,
                     ),
                     &ctx,
-                    &home,
+                    home,
                 )?;
-                (
-                    crate::applets::move_instance(&home, &id, placement, wait)?,
-                    id,
-                )
+                crate::applets::move_instance(home, &id, placement, wait)?
             }
             "close" => {
-                let id = require_id()?;
-                let (snapshot, existed) = crate::applets::close_home(&home, &id)?;
-                let local = home.local_id(&id);
+                let (snapshot, existed) = crate::applets::close_home(home, &id)?;
                 if !existed {
                     bail!("no applet instance `{local}` in this session");
                 }
@@ -564,8 +556,6 @@ impl Tool for AppletTool {
             .get(&id)
             .map(|i| i.document.revision)
             .unwrap_or_default();
-        let local = home.local_id(&id);
-
         publish(shown_in, snapshot);
         if !waiting {
             let shown = if home.is_forwarded() {
@@ -578,7 +568,13 @@ impl Tool for AppletTool {
             ))
             .with_title("applet"));
         }
-        owner_result(&ctx, local, revision, Duration::from_secs(wait_for_seconds)).await
+        owner_result(
+            &ctx,
+            &local,
+            revision,
+            Duration::from_secs(wait_for_seconds),
+        )
+        .await
     }
 }
 
