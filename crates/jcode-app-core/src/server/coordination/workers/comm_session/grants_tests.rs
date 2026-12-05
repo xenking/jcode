@@ -1,11 +1,10 @@
-//! Every limit, from config, spawn request or parent grant, reaches the
-//! worker unchanged: an omitted field adds no limit, a positive one is the
-//! limit the worker runs under, and a zero refuses the first request.
+//! Check each limit through spawn, reload and its enforcement boundary.
 
 use super::*;
 use crate::message::{Message, StreamEvent, ToolDefinition};
 use crate::protocol::SwarmMemberRuntime;
 use crate::provider::{EventStream, Provider};
+use crate::tool::{ToolContext, ToolExecutionMode};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -13,6 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 enum Field {
     Requests,
     Runtime,
+    ToolCalls,
     Cost,
     Context,
     Agents,
@@ -33,9 +33,10 @@ enum Value {
     Positive,
 }
 
-const FIELDS: [Field; 6] = [
+const FIELDS: [Field; 7] = [
     Field::Requests,
     Field::Runtime,
+    Field::ToolCalls,
     Field::Cost,
     Field::Context,
     Field::Agents,
@@ -47,6 +48,7 @@ fn positive(field: Field) -> u64 {
     match field {
         Field::Requests => 7,
         Field::Runtime => 600,
+        Field::ToolCalls => 8,
         Field::Cost => 7_000,
         Field::Context => 1_000_000,
         Field::Agents => 2,
@@ -58,6 +60,7 @@ fn limit_key(field: Field) -> &'static str {
     match field {
         Field::Requests => "requests",
         Field::Runtime => "runtime_secs",
+        Field::ToolCalls => "tool_calls",
         Field::Cost => "cost_usd_milli",
         Field::Context => "context_tokens",
         Field::Agents | Field::Depth => unreachable!("{field:?} is a spawn right"),
@@ -67,7 +70,7 @@ fn limit_key(field: Field) -> &'static str {
 fn limit_name(field: Field) -> &'static str {
     match field {
         Field::Requests => "limit: requests",
-        Field::Runtime => "limit: runtime",
+        Field::Runtime | Field::ToolCalls => limit_key(field),
         Field::Cost => "limit: cost",
         Field::Context => "limit: context",
         Field::Agents | Field::Depth => unreachable!("{field:?} is a spawn right"),
@@ -78,6 +81,7 @@ fn limit_of(limits: &SpawnLimits, field: Field) -> Option<u64> {
     match field {
         Field::Requests => limits.requests.map(u64::from),
         Field::Runtime => limits.runtime_secs,
+        Field::ToolCalls => limits.tool_calls,
         Field::Cost => limits.cost_usd_milli,
         Field::Context => limits.context_tokens,
         Field::Agents | Field::Depth => unreachable!("{field:?} is a spawn right"),
@@ -242,12 +246,18 @@ async fn admit_cell(inputs: &Inputs, provider: Arc<dyn Provider>) -> Result<Opti
     .await
 }
 
-/// The persisted grant, restored from disk, and the worker's first turn.
-async fn first_turn(grant: SpawnGrant) -> (SpawnLimits, Result<String>, usize) {
+struct FirstTurn {
+    limits: SpawnLimits,
+    response: Result<String>,
+    requests: usize,
+    read: Option<Result<String>>,
+}
+
+async fn first_turn(grant: SpawnGrant, probe_tool: bool) -> FirstTurn {
     let calls = Arc::new(AtomicUsize::new(0));
     let provider: Arc<dyn Provider> = Arc::new(CountingProvider(Arc::clone(&calls)));
     let registry = crate::tool::Registry::new(provider.clone()).await;
-    let mut worker = crate::agent::Agent::new(provider, registry);
+    let mut worker = crate::agent::Agent::new(provider, registry.clone());
     let persisted: SpawnGrant =
         serde_json::from_str(&serde_json::to_string(&grant).unwrap()).unwrap();
     worker
@@ -274,8 +284,38 @@ async fn first_turn(grant: SpawnGrant) -> (SpawnLimits, Result<String>, usize) {
         .spawn_grant()
         .map(|grant| grant.limits)
         .unwrap_or_default();
-    let turn = worker.run_once_capture("go").await;
-    (restored, turn, calls.load(Ordering::SeqCst))
+    let response = worker.run_once_capture("go").await;
+    let read = if probe_tool {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("probe.txt"), "budget matrix fixture").unwrap();
+        let context = ToolContext {
+            session_id: id,
+            message_id: "budget-matrix".into(),
+            tool_call_id: "budget-matrix-read".into(),
+            working_dir: Some(directory.path().to_owned()),
+            stdin_request_tx: None,
+            graceful_shutdown_signal: None,
+            execution_mode: ToolExecutionMode::Direct,
+        };
+        Some(
+            registry
+                .execute(
+                    "read",
+                    serde_json::json!({"file_path": "probe.txt"}),
+                    context,
+                )
+                .await
+                .map(|result| result.output),
+        )
+    } else {
+        None
+    };
+    FirstTurn {
+        limits: restored,
+        response,
+        requests: calls.load(Ordering::SeqCst),
+        read,
+    }
 }
 
 fn retryable(message: &str) -> bool {
@@ -285,7 +325,7 @@ fn retryable(message: &str) -> bool {
 }
 
 #[tokio::test]
-async fn every_limit_keeps_omitted_zero_and_positive_apart_from_config_to_first_request() {
+async fn every_limit_keeps_omitted_zero_and_positive_apart_through_admission() {
     let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let mut wrong = Vec::new();
     for field in FIELDS {
@@ -342,7 +382,11 @@ async fn judge(
         Err(error) => return Some(format!("spawn refused: {error:#}")),
     };
     let expected = match value {
-        Value::Omitted => None,
+        Value::Omitted => match field {
+            Field::Runtime => Some(28_800),
+            Field::ToolCalls => Some(600),
+            _ => None,
+        },
         Value::Zero => Some(0),
         Value::Positive => Some(positive(field)),
     };
@@ -350,19 +394,43 @@ async fn judge(
     if granted != expected {
         return Some(format!("granted {granted:?}, expected {expected:?}"));
     }
-    let (restored, turn, calls) = first_turn(grant).await;
-    if limit_of(&restored, field) != expected {
-        return Some(format!("restored {:?}", limit_of(&restored, field)));
+    let native = matches!(field, Field::Runtime | Field::ToolCalls);
+    let FirstTurn {
+        limits,
+        response,
+        requests,
+        read,
+    } = first_turn(grant, native).await;
+    if limit_of(&limits, field) != expected {
+        return Some(format!("restored {:?}", limit_of(&limits, field)));
     }
-    match (value, turn) {
-        (Value::Zero, Ok(_)) => Some(format!("zero allowed a turn ({calls} requests)")),
+    if let Some(read) = read {
+        if response.is_err() || requests != 1 {
+            return Some(format!(
+                "provider could not report or ask: {response:?} ({requests} requests)"
+            ));
+        }
+        return match (value, read) {
+            (Value::Zero, Err(error)) => {
+                let message = error.to_string();
+                (!message.starts_with(&format!("worker_budget_exhausted: {} ", limit_key(field)))
+                    || !message.contains("/0. Use swarm action=request_budget"))
+                .then(|| format!("wrong zero-budget refusal: {message}"))
+            }
+            (Value::Zero, result) => Some(format!("wrong zero-budget tool outcome: {result:?}")),
+            (_, Ok(output)) if output.contains("budget matrix fixture") => None,
+            (_, result) => Some(format!("read not admitted: {result:?}")),
+        };
+    }
+    match (value, response) {
+        (Value::Zero, Ok(_)) => Some(format!("zero allowed a turn ({requests} requests)")),
         (Value::Zero, Err(error)) if !format!("{error:#}").contains(limit_name(field)) => {
             Some(format!("zero refused for another reason: {error:#}"))
         }
-        (Value::Zero, Err(_)) if calls > 0 => Some(format!("zero sent {calls} requests")),
+        (Value::Zero, Err(_)) if requests > 0 => Some(format!("zero sent {requests} requests")),
         (Value::Zero, Err(_)) => None,
         (_, Err(error)) => Some(format!("turn failed: {error:#}")),
-        (_, Ok(_)) if calls != 1 => Some(format!("{calls} requests")),
+        (_, Ok(_)) if requests != 1 => Some(format!("{requests} requests")),
         (_, Ok(_)) => None,
     }
 }
