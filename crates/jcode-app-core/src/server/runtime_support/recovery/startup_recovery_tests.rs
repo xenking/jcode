@@ -856,7 +856,7 @@ async fn startup_ready_signal_is_not_blocked_by_headless_recovery_delay() -> Res
     clippy::await_holding_lock,
     reason = "test intentionally serializes process-wide JCODE_HOME/env state across async recovery assertions"
 )]
-async fn startup_recovery_resumes_idle_worker_with_open_todo_lane() -> Result<()> {
+async fn startup_recovery_does_not_wake_idle_worker_with_open_todo_lane() -> Result<()> {
     let _storage_guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new()?;
     let _env = configure_test_env(&temp);
@@ -909,39 +909,15 @@ async fn startup_recovery_resumes_idle_worker_with_open_todo_lane() -> Result<()
     );
 
     let server = Server::new(provider);
-    server.recover_headless_sessions_on_startup().await;
-    timeout(Duration::from_secs(5), async {
-        loop {
-            let agent = server.handles.sessions.get(busy.id()).await;
-            if let Some(agent) = agent {
-                let resumed = agent.lock().await.iter_messages().any(|message| {
-                    message.role == Role::Assistant
-                        && message
-                            .content_preview()
-                            .contains("picked the lane back up")
-                });
-                if resumed {
-                    break;
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .expect("a worker with an open todo lane must resume after restart");
-    let agent = server
-        .handles
-        .sessions
-        .get(busy.id())
-        .await
-        .expect("worker agent");
+    let pass = server.recover_headless_sessions_on_startup().await;
     assert!(
-        agent
-            .lock()
-            .await
-            .iter_messages()
-            .any(|message| message.content_preview().contains("run the tests")),
-        "the continuation must include actionable todo details"
+        pass.tasks.is_empty(),
+        "an idle worker had no turn to recover"
+    );
+    assert!(!server.handles.sessions.contains(busy.id()).await);
+    assert!(
+        crate::server::reload_recovery::peek_for_session(busy.id())?.is_none(),
+        "an open todo lane is not a recovery intent"
     );
     assert!(
         !server.handles.sessions.contains(done.id()).await,

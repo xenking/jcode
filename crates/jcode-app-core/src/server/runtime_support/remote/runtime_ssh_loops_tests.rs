@@ -349,9 +349,7 @@ fn headless_startup_does_not_resume_a_lane_waiting_on_a_pending_await() {
     task.waiting_on = vec![state.dependency_id()];
     todo::save_todos(session, &[task]).unwrap();
     assert!(super::super::worker_revive::has_open_lane(session));
-    assert!(super::super::worker_revive::open_lane_continuation(session).is_none());
     super::super::await_members_state::persist_final_response(&state, true, vec![], "done".into());
-    assert!(super::super::worker_revive::open_lane_continuation(session).is_some());
 }
 
 #[tokio::test]

@@ -82,7 +82,16 @@ pub(super) async fn close_stopped_session(
     // even for an unloaded worker that has only a persisted queue.
     crate::soft_interrupt_store::clear(session)?;
     if let Some(agent) = agent.as_mut() {
-        agent.mark_closed();
+        agent.mark_coordinator_stopped();
+    } else if crate::session::session_exists(session) {
+        run_blocking_io(|| {
+            let mut stored = crate::session::Session::load(session)?;
+            if !matches!(stored.status(), crate::session::SessionStatus::Closed) {
+                stored.mark_closed_unregistered();
+                stored.save()?;
+            }
+            Ok::<_, anyhow::Error>(())
+        })?;
     }
     drop(agent);
     drop(remove_session_entry(sessions, session).await);

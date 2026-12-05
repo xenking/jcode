@@ -110,8 +110,6 @@ pub(super) async fn rename_swarm_member_session(
                     }
                     existing.swarm_id = new_swarm_id.clone();
                 }
-                existing.status = "ready".to_string();
-                existing.detail = None;
                 if existing.friendly_name.is_none() {
                     existing.friendly_name = temporary.friendly_name.take();
                 }

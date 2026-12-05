@@ -300,7 +300,7 @@ pub(super) async fn process_reserved_message_with_server_failover(
     // the ones that asked for server-side failover.
     let enabled = enabled || (result.is_err() && super::routing_turn::owns_failover(&guard));
     if !enabled && result.is_err() && fallbacks.is_empty() {
-        return result;
+        return seal_failed_turn(&mut guard, result);
     }
     let allowed = effective_worker_allowed_models(&guard);
     let result = if enabled {
@@ -317,7 +317,7 @@ pub(super) async fn process_reserved_message_with_server_failover(
     } else {
         result
     };
-    retry_turn_with_model_fallbacks(
+    let result = retry_turn_with_model_fallbacks(
         &mut guard,
         lease,
         result,
@@ -329,7 +329,8 @@ pub(super) async fn process_reserved_message_with_server_failover(
             allowed_models: &allowed,
         },
     )
-    .await?;
+    .await;
+    seal_failed_turn(&mut guard, result)?;
     let reload = is_reload_continuation(guard.session_id(), content, reminder.as_deref());
     run_reserved_followups(&mut guard, lease, event_tx, reload).await
 }
@@ -370,7 +371,7 @@ pub(super) async fn process_reserved_resume_with_server_failover(
     )
     .await;
     let fallbacks = effective_worker_fallbacks(&guard);
-    retry_turn_with_model_fallbacks(
+    let result = retry_turn_with_model_fallbacks(
         &mut guard,
         lease,
         result,
@@ -382,7 +383,8 @@ pub(super) async fn process_reserved_resume_with_server_failover(
             allowed_models: &allowed,
         },
     )
-    .await?;
+    .await;
+    seal_failed_turn(&mut guard, result)?;
     run_reserved_followups(&mut guard, lease, event_tx, true).await?;
     Ok(outcome)
 }
@@ -465,7 +467,7 @@ pub(super) async fn process_reserved_locked_message_with_swarm_fallbacks(
         allowed_models,
     )
     .await;
-    retry_turn_with_model_fallbacks(
+    let result = retry_turn_with_model_fallbacks(
         agent,
         lease,
         result,
@@ -477,9 +479,17 @@ pub(super) async fn process_reserved_locked_message_with_swarm_fallbacks(
             allowed_models,
         },
     )
-    .await?;
+    .await;
+    seal_failed_turn(agent, result)?;
     let reload = is_reload_continuation(agent.session_id(), content, reminder.as_deref());
     run_reserved_followups(agent, lease, event_tx, reload).await
+}
+
+fn seal_failed_turn(agent: &mut Agent, result: anyhow::Result<()>) -> anyhow::Result<()> {
+    if result.is_err() {
+        agent.seal_ended_turn_tools();
+    }
+    result
 }
 
 /// Route identity of a fallback selection.
@@ -823,7 +833,7 @@ pub(super) async fn process_reserved_locked_context_with_server_failover(
     )
     .await;
     let fallbacks = effective_worker_fallbacks(agent);
-    retry_turn_with_model_fallbacks(
+    let result = retry_turn_with_model_fallbacks(
         agent,
         lease,
         result,
@@ -835,7 +845,8 @@ pub(super) async fn process_reserved_locked_context_with_server_failover(
             allowed_models: &allowed,
         },
     )
-    .await?;
+    .await;
+    seal_failed_turn(agent, result)?;
     let reload = is_reload_continuation(agent.session_id(), content, reminder.as_deref());
     run_reserved_followups(agent, lease, event_tx, reload).await
 }

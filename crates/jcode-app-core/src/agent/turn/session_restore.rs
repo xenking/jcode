@@ -2,6 +2,12 @@
 
 use super::*;
 
+enum RestoreMode {
+    Persist,
+    DeferSave,
+    View,
+}
+
 impl Agent {
     /// Restore a session by ID (loads from disk)
     pub fn restore_session(&mut self, session_id: &str) -> Result<SessionStatus> {
@@ -13,7 +19,7 @@ impl Agent {
         session_id: &str,
         working_dir: Option<&str>,
     ) -> Result<SessionStatus> {
-        self.restore_session_inner(session_id, working_dir, true)
+        self.restore_session_inner(session_id, working_dir, RestoreMode::Persist)
     }
 
     /// Restore without persisting. The caller must call
@@ -25,7 +31,28 @@ impl Agent {
         session_id: &str,
         working_dir: Option<&str>,
     ) -> Result<SessionStatus> {
-        self.restore_session_inner(session_id, working_dir, false)
+        self.restore_session_inner(session_id, working_dir, RestoreMode::DeferSave)
+    }
+
+    pub(crate) fn restore_session_for_view(
+        &mut self,
+        session_id: &str,
+        selfdev: bool,
+    ) -> Result<SessionStatus> {
+        let previous = self.restore_session_inner(session_id, None, RestoreMode::View)?;
+        if selfdev && !self.session.is_canary() {
+            self.session.set_canary("self-dev");
+        }
+        Ok(previous)
+    }
+
+    pub(super) fn activate_viewed_session_for_turn(&mut self) {
+        if std::mem::take(&mut self.attached_for_view) {
+            self.session.mark_active_unregistered();
+            self.activate_concurrency_tracking();
+            self.log_env_snapshot_unsaved("resume");
+            self.fire_session_lifecycle_hook("session_start", "resume");
+        }
     }
 
     /// Persist state recorded by [`Self::restore_session_deferring_save`].
@@ -45,11 +72,11 @@ impl Agent {
         ));
     }
 
-    pub(in crate::agent) fn restore_session_inner(
+    fn restore_session_inner(
         &mut self,
         session_id: &str,
         working_dir: Option<&str>,
-        persist: bool,
+        mode: RestoreMode,
     ) -> Result<SessionStatus> {
         let restore_start = Instant::now();
         let restore_cpu_start = crate::cpu_time::thread_cpu_ms();
@@ -103,6 +130,8 @@ impl Agent {
 
         let reset_start = Instant::now();
         self.reset_runtime_state_for_session_change();
+        self.attached_for_view = matches!(mode, RestoreMode::View);
+        self.telemetry_session_deferred = self.attached_for_view;
         let restored_soft_interrupts = self.restore_persisted_soft_interrupts();
         let reset_ms = reset_start.elapsed().as_millis();
 
@@ -115,8 +144,10 @@ impl Agent {
 
         let mark_active_start = Instant::now();
         // begin_concurrency_tracking writes the presence markers.
-        self.session.mark_active_unregistered();
-        self.begin_concurrency_tracking();
+        if !self.attached_for_view {
+            self.session.mark_active_unregistered();
+            self.begin_concurrency_tracking();
+        }
         let mark_active_ms = mark_active_start.elapsed().as_millis();
         self.sync_memory_dedup_state_from_session();
 
@@ -131,12 +162,16 @@ impl Agent {
 
         let env_snapshot_start = Instant::now();
         // The save just below persists this snapshot too.
-        self.log_env_snapshot_unsaved("resume");
+        if !self.attached_for_view {
+            self.log_env_snapshot_unsaved("resume");
+            self.fire_session_lifecycle_hook("session_start", "resume");
+        }
         let env_snapshot_ms = env_snapshot_start.elapsed().as_millis();
-        self.fire_session_lifecycle_hook("session_start", "resume");
 
         let save_start = Instant::now();
-        if persist && let Err(err) = self.session.save() {
+        if matches!(mode, RestoreMode::Persist)
+            && let Err(err) = self.session.save()
+        {
             logging::error(&format!(
                 "Failed to persist resumed session state for {}: {}",
                 session_id, err

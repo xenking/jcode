@@ -157,6 +157,7 @@ impl Agent {
         self.ensure_cache_protection_allows_request()?;
         let _runtime_activity =
             crate::runtime_activity::global().try_enter_session(self.session.id())?;
+        self.activate_viewed_session_for_turn();
         // Inject any pending notifications before the user message
         let alert_start = self.session.message_count();
         let alerts = self.take_alerts();
@@ -931,6 +932,7 @@ impl Agent {
         if self.is_graceful_shutdown() {
             return Ok(ResumeOutcome::NothingToResume);
         }
+        self.activate_viewed_session_for_turn();
         let plan = self.reload_resume_plan(durable_intent);
         match &plan {
             ResumePlan::Nothing => return Ok(ResumeOutcome::NothingToResume),

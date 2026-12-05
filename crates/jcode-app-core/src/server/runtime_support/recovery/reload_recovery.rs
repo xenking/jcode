@@ -371,19 +371,6 @@ pub(super) fn persist_intent(
     persist_intent_with_mode(reload_id, session_id, role, directive, reason, false)
 }
 
-/// A system wake for an idle worker with unfinished work. Unlike a resume it
-/// has no interrupted assistant turn to continue, so its hidden reminder is
-/// delivered as the wake turn's prompt.
-pub(super) fn persist_wake_intent(
-    reload_id: &str,
-    session_id: &str,
-    role: ReloadRecoveryRole,
-    directive: ReloadRecoveryDirective,
-    reason: impl Into<String>,
-) -> Result<()> {
-    persist_intent_with_mode(reload_id, session_id, role, directive, reason, true)
-}
-
 fn persist_intent_with_mode(
     reload_id: &str,
     session_id: &str,

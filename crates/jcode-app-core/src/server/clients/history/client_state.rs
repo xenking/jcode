@@ -1,12 +1,11 @@
 use super::{ClientConnectionInfo, SessionAgents, SessionControlHandle, server_has_newer_binary};
 use crate::agent::Agent;
 use crate::bus::Bus;
-use crate::message::Role;
 use crate::protocol::{
     HistoryMessage, ServerEvent, SessionActivitySnapshot, TokenUsageTotals, encode_event,
 };
 use crate::provider::Provider;
-use crate::session::{Session, SessionStatus};
+use crate::session::Session;
 use crate::transport::WriteHalf;
 use anyhow::Result;
 use std::collections::{BTreeMap, HashMap};
@@ -21,7 +20,6 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::{Mutex, RwLock};
 
 const ATTACH_MODEL_PREFETCH_DEBOUNCE_SECS: u64 = 15;
-const RELOAD_RESTORE_MARKER_MAX_AGE: Duration = Duration::from_secs(60);
 
 #[path = "history_timing.rs"]
 mod history_timing;
@@ -608,126 +606,21 @@ fn rendered_to_history_message(msg: crate::session::RenderedMessage) -> HistoryM
     }
 }
 
-#[cfg(test)]
 fn history_reload_recovery_snapshot(
     session_id: &str,
-    was_interrupted: Option<bool>,
 ) -> Option<crate::protocol::ReloadRecoverySnapshot> {
-    history_reload_recovery_snapshot_with(session_id, was_interrupted, || {
-        infer_persisted_session_interrupted_by_reload(session_id)
-    })
-}
-
-fn history_reload_recovery_snapshot_with(
-    session_id: &str,
-    was_interrupted: Option<bool>,
-    infer_interrupted: impl FnOnce() -> bool,
-) -> Option<crate::protocol::ReloadRecoverySnapshot> {
-    // Recovery admission honours an explicit stop; advertise the same state to clients.
     if crate::turn_activity::session_is_stopped(session_id) {
         return None;
     }
-    let recovery_start = Instant::now();
-    let pending = super::reload_recovery::pending_directive_for_session(session_id);
-    let pending_ms = recovery_start.elapsed().as_millis();
-    match pending {
-        Ok(Some(directive)) => {
-            crate::logging::info(&format!(
-                "history_reload_recovery_snapshot: attaching server-owned recovery intent for session={} without marking delivered",
-                session_id
-            ));
-            return Some(directive);
-        }
-        Ok(None) => {
-            // A consumed durable intent is authoritative over leftover reload
-            // context and interruption markers. A new intent replaces it.
-            if super::reload_recovery::peek_for_session(session_id)
-                .ok()
-                .flatten()
-                .is_some_and(|record| !record.status.needs_admission())
-            {
-                return None;
-            }
-        }
-        Err(err) => crate::logging::warn(&format!(
-            "history_reload_recovery_snapshot: failed to read server-owned recovery intent for session={}: {}",
-            session_id, err
-        )),
-    }
-
-    let t = Instant::now();
-    let reload_ctx = crate::tool::selfdev::ReloadContext::peek_for_session(session_id)
-        .ok()
-        .flatten();
-    let peek_ms = t.elapsed().as_millis();
-    let inferred_interrupted = was_interrupted.unwrap_or_else(infer_interrupted);
-    let t = Instant::now();
-    let directive = crate::tool::selfdev::ReloadContext::recovery_directive_for_session(
-        session_id,
-        reload_ctx.as_ref(),
-        inferred_interrupted,
-        None,
-    );
-    crate::logging::info(&format!(
-        "[TIMING] history_recovery: session={}, pending={}ms, peek={}ms, directive={}ms",
-        session_id,
-        pending_ms,
-        peek_ms,
-        t.elapsed().as_millis()
-    ));
-    crate::logging::info(&format!(
-        "history_reload_recovery_snapshot: session={} explicit_was_interrupted={:?} inferred_was_interrupted={} has_reload_ctx={} directive={}",
-        session_id,
-        was_interrupted,
-        inferred_interrupted,
-        reload_ctx.is_some(),
-        directive.is_some()
-    ));
-    directive
-}
-
-#[cfg(test)]
-fn infer_persisted_session_interrupted_by_reload(session_id: &str) -> bool {
-    let session = match Session::load_for_remote_startup(session_id)
-        .or_else(|_| Session::load_startup_stub(session_id))
-    {
-        Ok(session) => session,
-        Err(err) => {
+    match super::reload_recovery::pending_directive_for_session(session_id) {
+        Ok(directive) => directive,
+        Err(error) => {
             crate::logging::warn(&format!(
-                "history_reload_recovery_snapshot: could not inspect persisted session {} for reload interruption fallback: {}",
-                session_id, err
+                "Cannot read reload recovery for {session_id}: {error}"
             ));
-            return false;
+            None
         }
-    };
-
-    session_interrupted_by_reload(&session)
-}
-
-fn session_interrupted_by_reload(session: &Session) -> bool {
-    let session_id = session.id();
-    let last = crate::agent::last_turn_message_for_recovery(session.iter_messages());
-    let last_is_user = last
-        .is_some_and(|message| message.role == Role::User && !message.has_context_display_role());
-    let marker_active = crate::server::reload_marker_active(RELOAD_RESTORE_MARKER_MAX_AGE);
-    let pending_turn =
-        last_is_user || last.is_some_and(super::reload_transcript::last_message_has_pending_tool);
-    let interrupted = matches!(session.status(), SessionStatus::Crashed { .. })
-        || (matches!(session.status(), SessionStatus::Active) && pending_turn && marker_active)
-        || (matches!(session.status(), SessionStatus::Closed) && pending_turn && marker_active)
-        || last.is_some_and(super::reload_transcript::message_has_reload_interruption);
-
-    crate::logging::info(&format!(
-        "history_reload_recovery_snapshot: fallback inspect session={} status={} last_is_user={} pending_turn={} marker_active={} interrupted={}",
-        session_id,
-        session.status().display(),
-        last_is_user,
-        pending_turn,
-        marker_active,
-        interrupted
-    ));
-
-    interrupted
+    }
 }
 
 #[expect(
@@ -803,9 +696,6 @@ async fn send_history_from_persisted_session(
         .map(str::to_owned)
         .or_else(|| provider.reasoning_effort());
     let agent_model_overrides = session.agent_model_overrides();
-    let inferred_interrupted = was_interrupted
-        .is_none()
-        .then(|| session_interrupted_by_reload(&session));
     drop(session);
 
     let messages: Vec<HistoryMessage> = rendered_messages
@@ -870,9 +760,7 @@ async fn send_history_from_persisted_session(
         server_icon: Some(server_icon.to_string()),
         server_has_update: Some(server_has_newer_binary()),
         was_interrupted,
-        reload_recovery: history_reload_recovery_snapshot_with(session_id, was_interrupted, || {
-            inferred_interrupted.unwrap_or(false)
-        }),
+        reload_recovery: history_reload_recovery_snapshot(session_id),
         connection_type: None,
         status_detail: None,
         upstream_provider: None,
@@ -1098,14 +986,11 @@ async fn send_history_with_guard(
             .map(str::to_string)
             .collect(),
     );
-    let (pinned_skill, pinned_skills, inferred_interrupted, context_occupancy) =
+    let (pinned_skill, pinned_skills, context_occupancy) =
         Agent::read_session(&agent_guard, |session| {
             (
                 session.pinned_skill().map(str::to_owned),
                 Some(session.pinned_skill_names().to_vec()),
-                was_interrupted
-                    .is_none()
-                    .then(|| session_interrupted_by_reload(session)),
                 // A client attaching after a restart has no live usage report
                 // yet; replay the persisted occupancy so its context meter is
                 // meaningful immediately.
@@ -1195,10 +1080,7 @@ async fn send_history_with_guard(
             let has_update = server_has_newer_binary();
             let update_ms = t.elapsed().as_millis();
             let t = Instant::now();
-            let recovery =
-                history_reload_recovery_snapshot_with(session_id, was_interrupted, || {
-                    inferred_interrupted.unwrap_or(false)
-                });
+            let recovery = history_reload_recovery_snapshot(session_id);
             let recovery_ms = t.elapsed().as_millis();
             let t = Instant::now();
             let applets = crate::applets::snapshot_for_session(session_id).unwrap_or_default();
