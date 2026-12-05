@@ -152,3 +152,33 @@ async fn sessions_without_read_result_keep_the_compact_echo() {
     assert!(output.contains(output::TODO_COMPACT_GUIDANCE), "{output}");
     assert!(output.contains("receipt task 9"), "{output}");
 }
+
+/// Receipts for large plans name a fixed window of open items, work in
+/// progress first, and count the rest instead of growing with the plan.
+#[tokio::test]
+async fn receipt_open_items_stay_bounded_on_large_plans() {
+    let _guard = crate::storage::lock_test_env();
+    let directory = tempfile::TempDir::new().unwrap();
+    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    crate::env::set_var("JCODE_HOME", directory.path());
+    let session = "receipt-open-window";
+    let tool = TodoTool::new();
+    let items: Vec<_> = (0..40)
+        .map(|index| {
+            json!({"name": format!("large task {index}"), "status": "pending",
+                "priority": "high", "description": format!("large detail {index}")})
+        })
+        .collect();
+    tool.execute(json!({"add": items}), model(session))
+        .await
+        .unwrap();
+    let output = tool
+        .execute(update("large task 30", "in_progress"), model(session))
+        .await
+        .unwrap();
+    let receipt = receipt(&output.output);
+    assert_eq!(receipt["open"]["in_progress"], json!(["large task 30"]));
+    let pending: Vec<_> = (0..9).map(|i| format!("large task {i}")).collect();
+    assert_eq!(receipt["open"]["pending"], json!(pending), "{receipt}");
+    assert_eq!(receipt["open_more"], 30, "{receipt}");
+}

@@ -96,11 +96,14 @@ def todo_delta(text, prior, args):
         "plan_changed": plan_text != old_plan,
         "snapshot": f"result:{digest(text)}",
     }
+    open_rows = [name for name, row in rows_by_name.items() if row.get("status") not in ("completed", "cancelled")]
+    open_rows.sort(key=lambda name: rows_by_name[name].get("status") != "in_progress")
     open_items = {}
-    for name, row in rows_by_name.items():
-        if row.get("status") not in ("completed", "cancelled"):
-            open_items.setdefault(row.get("status"), []).append(name)
+    for name in open_rows[:10]:
+        open_items.setdefault(rows_by_name[name].get("status"), []).append(name)
     receipt["open"] = open_items
+    if len(open_rows) > 10:
+        receipt["open_more"] = len(open_rows) - 10
     previous_order = [name for name in old if name in rows_by_name]
     current_order = [name for name in rows_by_name if name in old]
     if previous_order != current_order:

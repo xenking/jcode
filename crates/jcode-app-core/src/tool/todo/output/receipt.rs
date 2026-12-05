@@ -4,6 +4,10 @@ use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
+/// Open items named in a receipt, in progress first, then in plan order. The
+/// rest are counted.
+const OPEN_ITEMS_SHOWN: usize = 10;
+
 pub(super) struct Snapshot<'a> {
     pub rows: &'a [TodoItem],
     pub plan: &'a TodoPlan,
@@ -61,20 +65,28 @@ pub(super) fn render(
     if !old_order.eq(new_order) {
         fields["order_changed"] = json!(true);
     }
-    // The open set lets a model that reads only the newest result pick its
-    // next item without folding earlier receipts or opening the snapshot.
-    let mut open = serde_json::Map::new();
-    for row in after
+    // The next open items let a model that reads only the newest result pick
+    // its next step without folding earlier receipts or opening the snapshot.
+    // A fixed window keeps receipts for large plans from growing with the plan.
+    let mut incomplete: Vec<_> = after
         .rows
         .iter()
         .filter(|row| crate::todo::is_incomplete_todo(row))
-    {
+        .collect();
+    // Work in progress comes first, then the rest in plan order.
+    incomplete
+        .sort_by_key(|row| crate::todo::canonical_todo_status(&row.status) != Some("in_progress"));
+    let mut open = serde_json::Map::new();
+    for row in incomplete.iter().take(OPEN_ITEMS_SHOWN) {
         let names = open.entry(row.status.clone()).or_insert_with(|| json!([]));
         if let Some(names) = names.as_array_mut() {
             names.push(json!(row.content));
         }
     }
     fields["open"] = Value::Object(open);
+    if incomplete.len() > OPEN_ITEMS_SHOWN {
+        fields["open_more"] = json!(incomplete.len() - OPEN_ITEMS_SHOWN);
+    }
     // Keep all goal progress updates and diagnostics. Only the row array and
     // repeated plan are replaced by the receipt and full snapshot handle.
     let mut array = serde_json::Deserializer::from_str(full).into_iter::<Vec<Value>>();
