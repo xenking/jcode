@@ -86,7 +86,6 @@ pub(super) fn remove(path: &std::path::Path) -> Result<()> {
 
 /// A stopped session must not be woken later by work accepted before the stop.
 pub(in crate::server) fn cancel_deferred_wakes(session_id: &str) -> Result<()> {
-    super::reminders::cancel(session_id)?;
     let paths = match fs::read_dir(directory()?) {
         Ok(paths) => paths,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
