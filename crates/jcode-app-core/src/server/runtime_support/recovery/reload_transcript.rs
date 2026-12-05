@@ -1,16 +1,19 @@
 //! Interpret durable transcript evidence left by interrupted turns.
 
 use crate::message::ContentBlock;
+use crate::session::StoredDisplayRole;
 
 pub(super) fn turn_needs_continuation(message: &crate::session::StoredMessage) -> bool {
     last_message_has_pending_tool(message)
         || message_has_reload_interruption(message)
         || (message.role == crate::message::Role::User
             && (!message.has_context_display_role()
+                // A peer wake can start an actual turn without a human prompt.
+                || message.display_role == Some(StoredDisplayRole::Swarm)
                 || matches!(
                     &message.content[..],
                     [ContentBlock::Text { text, .. }]
-                        if message.display_role == Some(crate::session::StoredDisplayRole::System)
+                        if message.display_role == Some(StoredDisplayRole::System)
                             && text.lines().next() == Some(crate::ambient::SCHEDULED_SESSION_HEADER)
                 )))
 }

@@ -342,10 +342,7 @@ impl Agent {
             let _ = event_tx.send(event);
         }
         let only_context = !continues_turn
-            && matches!(
-                display_role,
-                None | Some(crate::session::StoredDisplayRole::JarvisUser)
-            );
+            && !display_role.is_some_and(crate::session::StoredDisplayRole::is_context);
         self.emit_input_messages_since(input_start, only_context, &event_tx);
         // The per-turn reminder (swarm DM wake, mission continuation, ...) goes
         // into the transcript after the prompt, never into the system prompt.

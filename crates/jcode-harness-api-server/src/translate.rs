@@ -25,6 +25,7 @@ use jcode_harness_api::{
     ApiEvent, DirectoryEntry, ErrorCode, HistoryMessage, ModelRouteInfo, ModelSwitchState,
     RewindAnchor, ServerFrame, SessionInfo, TextMatch,
 };
+use jcode_session_types::StoredDisplayRole;
 use rusqlite::{Connection, params};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1604,10 +1605,9 @@ impl BridgeState {
             let Some(role @ ("assistant" | "user")) = message["role"].as_str() else {
                 return;
             };
-            if matches!(
-                message["display_role"].as_str(),
-                Some("system" | "background_task" | "file_activity")
-            ) {
+            if StoredDisplayRole::deserialize(&message["display_role"])
+                .is_ok_and(StoredDisplayRole::is_context)
+            {
                 return;
             }
             if let Some(id) = message["id"].as_str()

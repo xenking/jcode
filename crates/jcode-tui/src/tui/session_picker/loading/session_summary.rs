@@ -260,8 +260,7 @@ impl<'de> Visitor<'de> for SessionMessageSummaryVisitor {
                                 .starts_with("This session was forked (split) from session ")
                         })
                 });
-        let conversational_role =
-            matches!(display_role, None | Some(StoredDisplayRole::JarvisUser));
+        let conversational_role = !display_role.is_some_and(StoredDisplayRole::is_context);
         let content_starts_with_system_reminder = matches!(role, Role::User)
             && display_role.is_none()
             && content.is_some_and(raw_content_starts_with_system_reminder);
@@ -290,10 +289,10 @@ impl<'de> Visitor<'de> for SessionMessageSummaryVisitor {
 }
 
 pub(super) fn summary_message_is_visible_conversation(message: &SessionMessageSummary) -> bool {
-    matches!(
-        message.display_role,
-        None | Some(StoredDisplayRole::JarvisUser)
-    ) && !message.content_starts_with_system_reminder
+    !message
+        .display_role
+        .is_some_and(StoredDisplayRole::is_context)
+        && !message.content_starts_with_system_reminder
 }
 
 pub(super) fn raw_content_starts_with_system_reminder(raw: &RawValue) -> bool {

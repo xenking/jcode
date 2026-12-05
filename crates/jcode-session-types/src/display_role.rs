@@ -12,6 +12,16 @@ pub enum StoredDisplayRole {
     FileActivity,
 }
 
+impl StoredDisplayRole {
+    /// Whether this row is context, not a human turn boundary.
+    pub fn is_context(self) -> bool {
+        match self {
+            Self::JarvisUser => false,
+            Self::Swarm | Self::System | Self::BackgroundTask | Self::FileActivity => true,
+        }
+    }
+}
+
 pub mod wire {
     use super::*;
 
@@ -57,14 +67,7 @@ impl StoredMessage {
     /// Explicit notification roles exclude a message from user-turn accounting.
     /// Jarvis provenance affects presentation only, never the conversation role.
     pub fn has_context_display_role(&self) -> bool {
-        matches!(
-            self.display_role,
-            Some(
-                StoredDisplayRole::System
-                    | StoredDisplayRole::BackgroundTask
-                    | StoredDisplayRole::FileActivity
-            )
-        )
+        self.display_role.is_some_and(StoredDisplayRole::is_context)
     }
 }
 

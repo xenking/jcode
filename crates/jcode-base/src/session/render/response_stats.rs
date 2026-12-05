@@ -197,6 +197,39 @@ mod tests {
     }
 
     #[test]
+    fn swarm_image_dm_does_not_split_response_stats() {
+        let mut messages = [
+            text(Role::User, "first", None),
+            text(Role::Assistant, "", usage(10)),
+            text(Role::User, "DM from peer: see screenshot", None),
+            text(Role::Assistant, "answer", usage(20)),
+            text(Role::User, "next", None),
+            text(Role::Assistant, "answer", usage(40)),
+        ];
+        tool_call(&mut messages[1]);
+        messages[2].display_role = Some(jcode_session_types::StoredDisplayRole::Swarm);
+        messages[2].content = messages[2]
+            .content
+            .iter()
+            .cloned()
+            .chain([ContentBlock::Image {
+                media_type: "image/png".into(),
+                data: "aW1hZ2U=".into(),
+            }])
+            .collect::<Vec<_>>()
+            .into();
+        let mut rows = [row(3), row(5)];
+        attach(&messages, &mut rows);
+        let first = rows[0].response_stats.as_ref().unwrap();
+        assert_eq!(first.input_tokens, Some(30));
+        assert_eq!(first.tool_calls, Some(1));
+        assert_eq!(
+            rows[1].response_stats.as_ref().unwrap().input_tokens,
+            Some(40)
+        );
+    }
+
+    #[test]
     fn jarvis_user_starts_a_separate_historical_turn() {
         let mut messages = vec![
             text(Role::User, "typed", None),

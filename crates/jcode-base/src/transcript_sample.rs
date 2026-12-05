@@ -8,6 +8,8 @@ use jcode_import_core::{
     ClaudeCodeContent, ClaudeCodeContentBlock, ClaudeCodeEntry, collect_recent_files_recursive,
     ordered_claude_code_message_entries,
 };
+use jcode_session_types::StoredDisplayRole;
+use serde::Deserialize;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 
@@ -527,7 +529,9 @@ fn jcode_turns(path: &Path) -> Option<Parsed> {
     let mut parsed = Parsed::new();
     let mut pending = Pending::default();
     for message in session.get("messages")?.as_array()? {
-        if message.get("display_role").and_then(|role| role.as_str()) == Some("system") {
+        if StoredDisplayRole::deserialize(&message["display_role"])
+            .is_ok_and(StoredDisplayRole::is_context)
+        {
             continue;
         }
         let user = match message.get("role").and_then(|role| role.as_str()) {
@@ -761,10 +765,16 @@ mod tests {
     }
 
     fn jcode_session(dir: &Path, name: &str, prompts: usize, extra: serde_json::Value) {
-        let mut messages = vec![serde_json::json!({
-            "role": "user", "display_role": "system",
-            "content": [{"type": "text", "text": "Session Context"}]
-        })];
+        let mut messages = vec![
+            serde_json::json!({
+                "role": "user", "display_role": "system",
+                "content": [{"type": "text", "text": "Session Context"}]
+            }),
+            serde_json::json!({
+                "role": "user", "display_role": "swarm",
+                "content": [{"type": "text", "text": "Peer image DM"}]
+            }),
+        ];
         for n in 0..prompts {
             messages.push(serde_json::json!({"role":"user","content":[{"type":"text","text":format!("jcode task {n}")}]}));
             messages.push(serde_json::json!({"role":"assistant","content":[

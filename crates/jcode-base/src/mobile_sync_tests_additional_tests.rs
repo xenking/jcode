@@ -1,5 +1,25 @@
 use super::*;
 
+#[test]
+fn swarm_image_dm_uses_system_role_on_mobile_wire() {
+    let mut session = Session::create_with_id("swarm-image-mobile".into(), None, None);
+    let screenshot = attachment_block();
+    session.add_message_with_display_role(
+        Role::User,
+        vec![
+            text_block("DM from peer: see screenshot".into()),
+            screenshot.clone(),
+        ],
+        Some(jcode_session_types::StoredDisplayRole::Swarm),
+    );
+    session.add_message(Role::User, vec![screenshot]);
+
+    let messages = serde_json::to_value(wire_messages(&session, 0)).unwrap();
+    assert_eq!(messages[0]["role"], "system");
+    assert_eq!(messages[0]["images"].as_array().unwrap().len(), 1);
+    assert_eq!(messages[1]["role"], "user");
+}
+
 #[tokio::test]
 #[ignore = "manual local filesystem reconciliation benchmark"]
 async fn benchmark_unchanged_reconciliation() {
