@@ -117,10 +117,15 @@ fn render_tool_message_groups_duration_and_tokens() {
             let (arguments, result) =
                 tools_ui::tool_token_pair(msg.tool_data.as_ref().unwrap(), content);
             let tokens = tools_ui::tool_token_pair_label(arguments, result);
+            let result_only = crate::util::format_approx_token_count(result);
             for width in [32, 60, 120] {
                 let lines = render_tool_message(&msg, width, crate::config::DiffDisplayMode::Off);
                 let row = extract_line_text(&lines[0]);
-                assert!(row.contains(&format!("2.4s, {tokens}")), "{name}: {row}");
+                assert!(
+                    row.ends_with(&format!("2.4s, {tokens}"))
+                        || row.ends_with(&format!(" · 2.4s, {result_only}")),
+                    "{name}: {row}"
+                );
                 assert!(!row.contains("2.4s ·"), "{row}");
                 assert!(lines[0].width() < width as usize, "{row}");
             }
@@ -147,7 +152,7 @@ fn batch_subcall_groups_duration_and_tokens() {
     );
     let text = extract_line_text(&line);
     assert!(text.contains(" · 73ms, "), "{text}");
-    assert!(text.ends_with(" args/result"), "{text}");
+    assert!(text.ends_with(" tok"), "{text}");
     assert!(line.width() <= 80);
 }
 
@@ -181,6 +186,36 @@ fn tool_usage_label_handles_missing_and_legacy_duration() {
         tool_usage_label("217 tok", None, "[tool timing: duration=invalid] ok"),
         "217 tok"
     );
+}
+
+/// Wide rows show both context charges. A row too narrow for the pair keeps
+/// the tool name and shows the result charge alone.
+#[test]
+fn token_pair_badge_yields_to_the_tool_name_on_narrow_rows() {
+    let msg = DisplayMessage::tool(
+        "2\n",
+        crate::message::ToolCall {
+            id: "pair".into(),
+            name: "bash".into(),
+            input: serde_json::json!({"command": "grep -rn unwrap src | wc -l"}),
+            intent: None,
+            thought_signature: None,
+        },
+    );
+    let (arguments, result) = tools_ui::tool_token_pair(msg.tool_data.as_ref().unwrap(), "2\n");
+    assert!(arguments > 0);
+    let pair = tools_ui::tool_token_pair_label(arguments, result);
+    let wide =
+        extract_line_text(&render_tool_message(&msg, 120, crate::config::DiffDisplayMode::Off)[0]);
+    assert!(wide.ends_with(&format!(" · {pair}")), "{wide}");
+    for width in [18, 19] {
+        let row = extract_line_text(
+            &render_tool_message(&msg, width, crate::config::DiffDisplayMode::Off)[0],
+        );
+        assert!(row.starts_with("  ✓ bash"), "{width}: {row}");
+        assert!(!row.contains('+'), "{width}: {row}");
+        assert!(row.width() < width as usize, "{width}: {row}");
+    }
 }
 
 #[test]
@@ -259,7 +294,7 @@ fn batch_subcall_colors_duration_independently_from_tokens() {
         let tokens = line
             .spans
             .iter()
-            .find(|span| span.content.ends_with(" args/result"))
+            .find(|span| span.content.ends_with(" tok"))
             .expect("missing token span");
         assert_eq!(tokens.style.fg, Some(rgb(224, 118, 118)));
         assert!(line.width() <= 60);
@@ -289,7 +324,7 @@ fn render_tool_message_colors_high_token_badge() {
     let badge_span = lines[0]
         .spans
         .iter()
-        .find(|span| span.content.contains("12k args/result"))
+        .find(|span| span.content.contains("12k tok"))
         .expect("missing token badge");
 
     assert_eq!(badge_span.style.fg, Some(rgb(224, 118, 118)));

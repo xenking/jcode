@@ -1433,7 +1433,7 @@ pub(super) fn tool_usage_spans(
 
 #[path = "ui_tools/token_pair.rs"]
 mod token_pair;
-pub(super) use token_pair::{tool_token_pair, tool_token_pair_label};
+pub(super) use token_pair::{fitted_tool_usage_label, tool_token_pair, tool_token_pair_label};
 
 pub(super) fn render_batch_subcall_line(
     tool: &ToolCall,
@@ -1451,10 +1451,17 @@ pub(super) fn render_batch_subcall_line(
             crate::util::ApproxTokenSeverity::Warning => rgb(214, 184, 92),
             crate::util::ApproxTokenSeverity::Danger => rgb(224, 118, 118),
         };
-        (
-            tool_usage_label(&tool_token_pair_label(arguments, result), None, content),
-            color,
-        )
+        let usage = |tokens: &str| tool_usage_label(tokens, None, content);
+        let label = match max_width {
+            Some(row_width) => fitted_tool_usage_label(
+                (arguments, result),
+                UnicodeWidthStr::width(format!("    {icon} {display_name}").as_str()),
+                row_width,
+                usage,
+            ),
+            None => usage(&tool_token_pair_label(arguments, result)),
+        };
+        (label, color)
     });
     let intent = tool
         .intent

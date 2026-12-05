@@ -162,18 +162,21 @@ pub(crate) fn render_tool_message(
     }
 
     let centered = markdown::center_code_blocks();
-    let mut token_badge = if let Some(tool) = &msg.tool_data {
-        let (arguments, result) = tools_ui::tool_token_pair(tool, &msg.content);
-        let mut badge = token_badge_for_count(arguments.max(result));
-        badge.label = tools_ui::tool_token_pair_label(arguments, result);
-        badge
-    } else {
-        let mut badge = tool_output_token_badge(&msg.content);
-        badge.label = format!("result {}", badge.label);
-        badge
+    let usage_label =
+        |tokens: &str| tools_ui::tool_usage_label(tokens, msg.duration_secs, &msg.content);
+    let token_pair = msg
+        .tool_data
+        .as_ref()
+        .map(|tool| tools_ui::tool_token_pair(tool, &msg.content));
+    let mut token_badge = match token_pair {
+        Some((arguments, result)) => {
+            let mut badge = token_badge_for_count(arguments.max(result));
+            badge.label = tools_ui::tool_token_pair_label(arguments, result);
+            badge
+        }
+        None => tool_output_token_badge(&msg.content),
     };
-    token_badge.label =
-        tools_ui::tool_usage_label(&token_badge.label, msg.duration_secs, &msg.content);
+    token_badge.label = usage_label(&token_badge.label);
 
     // A restored or remotely mirrored transcript can occasionally retain the
     // todo result while losing its paired ToolCall metadata. Recognize the
@@ -346,6 +349,14 @@ pub(crate) fn render_tool_message(
     let row_width = block_width.saturating_sub(1);
     let display_name = tools_ui::resolve_display_tool_name(&tc.name).to_string();
     let base_prefix = format!("  {} {} ", icon, display_name);
+    if let Some(pair) = token_pair {
+        token_badge.label = tools_ui::fitted_tool_usage_label(
+            pair,
+            UnicodeWidthStr::width(base_prefix.trim_end()),
+            row_width,
+            usage_label,
+        );
+    }
     let token_suffix_width =
         UnicodeWidthStr::width(format!(" · {}", token_badge.label.as_str()).as_str());
     let edit_suffix_width = if show_header_diff_counts {

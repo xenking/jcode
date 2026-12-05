@@ -881,7 +881,7 @@ pub(super) fn render_tool_message_shows_token_badge() {
     let badge_span = lines[0]
         .spans
         .iter()
-        .find(|span| span.content.contains("/1.9k args/result"))
+        .find(|span| span.content.contains("1.9k tok"))
         .expect("missing token badge");
 
     assert_eq!(badge_span.style.fg, Some(rgb(118, 118, 118)));

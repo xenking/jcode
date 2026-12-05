@@ -1,4 +1,5 @@
 use super::ToolCall;
+use unicode_width::UnicodeWidthStr;
 
 pub(in crate::tui) fn tool_token_pair(tool: &ToolCall, result: &str) -> (usize, usize) {
     use crate::message::{ContentBlock, Role, TokenFamily};
@@ -14,12 +15,28 @@ pub(in crate::tui) fn tool_token_pair(tool: &ToolCall, result: &str) -> (usize, 
     (arguments, crate::message::estimate_text(family, result))
 }
 
+/// `args+result tok`: both charges in the width of one badge.
 pub(in crate::tui) fn tool_token_pair_label(arguments: usize, result: usize) -> String {
     let args = crate::util::format_approx_token_count(arguments);
-    let result = crate::util::format_approx_token_count(result);
     format!(
-        "{}/{} args/result",
+        "{}+{}",
         args.trim_end_matches(" tok"),
-        result.trim_end_matches(" tok")
+        crate::util::format_approx_token_count(result)
     )
+}
+
+/// The paired usage label, or the result alone when the pair would push the
+/// tool name (`name_width` cells) off a row of `row_width` cells.
+pub(in crate::tui) fn fitted_tool_usage_label(
+    (arguments, result): (usize, usize),
+    name_width: usize,
+    row_width: usize,
+    usage: impl Fn(&str) -> String,
+) -> String {
+    let pair = usage(&tool_token_pair_label(arguments, result));
+    if name_width + " · ".width() + pair.width() <= row_width {
+        pair
+    } else {
+        usage(&crate::util::format_approx_token_count(result))
+    }
 }
