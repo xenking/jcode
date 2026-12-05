@@ -36,6 +36,12 @@ pub(crate) enum Snapshot {
     },
 }
 
+/// A queued stall warning, revalidated before delivery.
+pub(crate) enum Stall<'a> {
+    Worker(&'a str),
+    Background(&'a str),
+}
+
 impl Snapshot {
     fn kind(&self) -> WakeKind {
         match self {
@@ -148,16 +154,21 @@ impl Queue {
         session: &str,
         now: u64,
         backstop: Option<u64>,
-        worker_stalled: impl Fn(&str) -> bool,
+        still_stalled: impl Fn(Stall<'_>) -> bool,
     ) -> PendingReminders {
         let expired = self
             .items
             .iter()
-            .filter_map(|(subject, item)| match &item.snapshot {
-                Snapshot::WorkerStall { worker, .. } if !worker_stalled(worker) => {
-                    Some(subject.clone())
-                }
-                _ => None,
+            .filter_map(|(subject, item)| {
+                let stall = match &item.snapshot {
+                    Snapshot::WorkerStall { worker, .. } => Stall::Worker(worker),
+                    Snapshot::Background {
+                        kind: WakeKind::BackgroundStalled,
+                        ..
+                    } => Stall::Background(subject.strip_prefix("bg-stalled:")?),
+                    _ => return None,
+                };
+                (!still_stalled(stall)).then(|| subject.clone())
             })
             .collect::<Vec<_>>();
         for subject in expired {

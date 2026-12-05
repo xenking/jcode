@@ -234,6 +234,69 @@ async fn overdue_reminder_waits_for_reload_grace_and_an_idle_turn() {
     scheduler.await.unwrap();
 }
 
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn a_background_stall_that_recovered_is_not_delivered() {
+    let _lock = crate::storage::lock_test_env();
+    let root = tempfile::tempdir().unwrap();
+    let _env = configure_test_env(&root);
+    let _wake_mode = ScopedEnvVar::set("JCODE_WAKE_MODE", "internal");
+    let provider = Arc::new(StreamingMockProvider::default());
+    provider.queue_response(vec![
+        StreamEvent::TextDelta("Stale stall handled.".into()),
+        StreamEvent::MessageEnd { stop_reason: None },
+    ]);
+    let agent = test_agent(provider.clone()).await;
+    let session = agent.lock().await.session_id().to_owned();
+    let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
+        HashMap::from([(session.clone(), agent.clone())]),
+    ));
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let members = Arc::new(RwLock::new(HashMap::from([(
+        session.clone(),
+        attached_swarm_member(&session, tx),
+    )])));
+    let (swarms, history, counter, events) = empty_swarm_status_state();
+    let swarm = LiveTurnSwarmContext::new(&members, &swarms, &history, &counter, &events);
+    // A running task, armed for 60 s, that wrote output just now: it stalled
+    // earlier and has since recovered.
+    let task = format!("recovered{}", std::process::id());
+    let manager = crate::background::global();
+    let status = manager.status_path_for(&task);
+    let output = manager.output_path_for(&task);
+    std::fs::write(
+        &status,
+        serde_json::json!({
+            "task_id": task, "tool_name": "bash", "session_id": session,
+            "status": "running", "exit_code": null, "error": null,
+            "started_at": "2026-12-05T00:00:00Z", "completed_at": null,
+            "duration_secs": null, "stall_wake_seconds": 60,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(&output, "resumed output\n").unwrap();
+    store::register(
+        &session,
+        format!("bg-stalled:{task}"),
+        store::Snapshot::Background {
+            kind: WakeKind::BackgroundStalled,
+            summary: "Build · 600s".into(),
+            text: "No output from Build in 60 seconds.".into(),
+        },
+    );
+    let due = reminders::deadline(&session).unwrap();
+    let flushed = reminders::flush_at(&session, &sessions, &swarm, due).await;
+    let _ = (std::fs::remove_file(&status), std::fs::remove_file(&output));
+    assert!(flushed);
+    assert_eq!(
+        provider.responses.lock().unwrap().len(),
+        1,
+        "a recovered task must not start a turn with its old stall warning"
+    );
+    assert_eq!(reminders::deadline(&session), None);
+}
+
 async fn observed_wakes(rx: &mut mpsc::UnboundedReceiver<ServerEvent>) -> Vec<ObservedWake> {
     let mut rows = Vec::new();
     timeout(Duration::from_secs(2), async {

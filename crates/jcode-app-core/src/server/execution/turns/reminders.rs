@@ -2,7 +2,7 @@ use super::live_turn::{LiveTurnSwarmContext, idle_live_agent, spawn_live_turn, w
 use crate::server::{ServerHandles, SessionAgents};
 use crate::todo::await_dependency::now_unix_ms as now_ms;
 use crate::wake_store::reminders::{
-    self as store, Queue, interval_ms, remove_subject, scan_queues,
+    self as store, Queue, Stall, interval_ms, remove_subject, scan_queues,
 };
 use jcode_session_types::StoredDisplayRole;
 use std::time::Duration;
@@ -83,8 +83,9 @@ async fn flush(
     interval: u64,
     backstop: Option<u64>,
 ) -> bool {
-    let pending = queue.prepare(session, now, backstop, |worker| {
-        crate::server::swarm_watchdog::stalled_for_secs(worker).is_some()
+    let pending = queue.prepare(session, now, backstop, |stall| match stall {
+        Stall::Worker(worker) => crate::server::swarm_watchdog::stalled_for_secs(worker).is_some(),
+        Stall::Background(task) => crate::background::global().is_still_stalled(task),
     });
     if pending.needs_turn() {
         let Some(agent) = idle_live_agent(session, sessions, &swarm.members).await else {
