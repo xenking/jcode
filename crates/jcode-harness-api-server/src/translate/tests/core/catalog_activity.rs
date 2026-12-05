@@ -124,6 +124,47 @@ fn listed_session_context_comes_from_persisted_session_without_history() {
 }
 
 #[test]
+fn limited_session_catalog_carries_worker_lineage_without_a_live_roster() {
+    let home = ScopedJcodeHome::new("catalog-worker-lineage");
+    let dir = home.path.join("sessions");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (id, record) in [
+        ("old_root", r#"{"title":"Coordinator"}"#),
+        (
+            "worker_parent",
+            r#"{"parent_id":"old_root","is_swarm_worker":true}"#,
+        ),
+        (
+            "recent_worker",
+            r#"{"parent_id":"worker_parent","is_swarm_worker":true,"is_debug":false}"#,
+        ),
+    ] {
+        std::fs::write(dir.join(format!("{id}.json")), record).unwrap();
+    }
+    let recent = jcode_base::session::Session::create_with_id("recent_worker".into(), None, None);
+    jcode_base::recent_session_index::upsert_session(&recent).unwrap();
+    let ApiEvent::Sessions { sessions, .. } = only_reply_event(
+        BridgeState::default()
+            .api_request_to_legacy(&json!({"req":"list_sessions","id":1,"limit":1})),
+    ) else {
+        panic!("expected session catalog")
+    };
+    let rows: Vec<_> = sessions
+        .iter()
+        .map(|row| (row.session_id.as_str(), row.parent_session_id.as_deref()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("recent_worker", Some("worker_parent")),
+            ("worker_parent", Some("old_root")),
+            ("old_root", None)
+        ]
+    );
+    assert!(sessions[0].is_agent_started());
+}
+
+#[test]
 fn catalog_republishes_prompt_and_reply_after_each_save() {
     use jcode_base::message::{ContentBlock, Message, Role};
 

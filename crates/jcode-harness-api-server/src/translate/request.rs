@@ -863,7 +863,7 @@ impl BridgeState {
                         session_id,
                     })
                     .collect();
-                Self::enrich_session_list_swarm(&mut sessions);
+                Self::enrich_session_list_swarm(&mut sessions, &archive);
                 jcode_harness_api::enrich_sessions_from_local_edit_stats(&mut sessions);
                 // Swarm workers are other sessions. Their model, effort and
                 // spend live in their own records, so the catalog carries them

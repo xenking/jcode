@@ -320,6 +320,8 @@ struct PersistedSessionMetadata {
     #[serde(default)]
     is_debug: bool,
     #[serde(default)]
+    is_swarm_worker: bool,
+    #[serde(default)]
     hidden: bool,
     #[serde(skip)]
     updated_at_ms: Option<i64>,
@@ -328,6 +330,15 @@ struct PersistedSessionMetadata {
 }
 
 impl PersistedSessionMetadata {
+    fn swarm_parent(&self, session_id: &str) -> Option<&str> {
+        self.parent_id.as_deref().filter(|parent| {
+            (self.is_swarm_worker || self.is_debug)
+                && !self.hidden
+                && !parent.trim().is_empty()
+                && *parent != session_id
+        })
+    }
+
     fn display_title(&self) -> Option<String> {
         self.custom_title
             .as_deref()
@@ -378,6 +389,7 @@ impl From<&RecentSessionIndexEntry> for PersistedSessionMetadata {
             save_label: entry.save_label.clone(),
             parent_id: None,
             is_debug: false,
+            is_swarm_worker: false,
             hidden: false,
             updated_at_ms: Some(entry.updated_at_ms),
             last_active_at_ms: entry.last_active_at_ms,
@@ -1004,6 +1016,15 @@ impl BridgeState {
                         .ok()
                 })
                 .flatten(),
+            is_swarm_worker: Self::tail_top_level_value(
+                if tail.is_empty() { &head } else { &tail },
+                "is_swarm_worker",
+            )
+            .or_else(|| Self::head_top_level_value(&head, "is_swarm_worker"))
+            .and_then(|value| {
+                bool::deserialize(&mut serde_json::Deserializer::from_slice(value)).ok()
+            })
+            .unwrap_or(false),
             is_debug: Self::tail_top_level_value(
                 if tail.is_empty() { &head } else { &tail },
                 "is_debug",
