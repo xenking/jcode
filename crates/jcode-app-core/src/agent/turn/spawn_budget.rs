@@ -35,8 +35,8 @@ impl LegacyRuntime {
     }
 }
 
-#[derive(Default)]
-pub(super) struct WorkerBudget {
+pub(super) struct WorkerBudget<'turn> {
+    cancel: &'turn ActiveTurnGuard,
     noticed: Option<Limit>,
     closing: Option<(Limit, u64)>,
     legacy_runtime: Option<LegacyRuntime>,
@@ -61,9 +61,16 @@ impl WorkerRequest {
     }
 }
 
-impl WorkerBudget {
-    pub(super) fn for_turn(session: &Session) -> Result<Self> {
-        let mut budget = Self::default();
+impl<'turn> WorkerBudget<'turn> {
+    pub(super) fn for_turn(session: &Session, cancel: &'turn ActiveTurnGuard) -> Result<Self> {
+        let mut budget = Self {
+            cancel,
+            noticed: None,
+            closing: None,
+            legacy_runtime: None,
+            native_requests: false,
+            replay_verdicts: None,
+        };
         if let Some(limits) = session.spawn_grant().map(|grant| grant.limits)
             && (limits.requests.is_some() || limits.runtime_secs.is_some())
         {
@@ -94,13 +101,9 @@ impl WorkerBudget {
         &mut self,
         session: &mut Session,
         estimated_tokens: u64,
-        cancel: &ActiveTurnGuard,
     ) -> Result<()> {
         let admitted = match self.before_round(session) {
-            Ok(_) => {
-                self.reserve_request(session, estimated_tokens, cancel)
-                    .await
-            }
+            Ok(_) => self.reserve_request(session, estimated_tokens).await,
             Err(err) => Err(err),
         };
         if let Some(verdicts) = &self.replay_verdicts {
@@ -184,7 +187,6 @@ impl WorkerBudget {
         &self,
         session: &mut Session,
         estimated_prompt_tokens: u64,
-        cancel: &ActiveTurnGuard,
     ) -> Result<bool> {
         let Some(grant) = session.spawn_grant() else {
             return Ok(true);
@@ -199,7 +201,7 @@ impl WorkerBudget {
         }
         if self.native_requests {
             loop {
-                if cancel.stop_intent() == StopIntent::Abort
+                if self.cancel.stop_intent() == StopIntent::Abort
                     || session.migration_lease_block().is_some()
                 {
                     return Ok(false);
