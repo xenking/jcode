@@ -3,13 +3,6 @@
 set -euo pipefail
 readonly version='v0.1.0-alpha.17'
 fail() { printf 'install_justrust_ci: %s\n' "$*" >&2; exit 1; }
-install_dir=${JUSTRUST_INSTALL_DIR:-}
-if [[ -z "$install_dir" ]]; then
-    [[ "${CI:-}" == true || "${CI:-}" == 1 ]] || fail 'set JUSTRUST_INSTALL_DIR explicitly outside CI'
-    [[ -n "${RUNNER_TEMP:-}" ]] || fail 'CI default requires RUNNER_TEMP or an explicit JUSTRUST_INSTALL_DIR'
-    install_dir="$RUNNER_TEMP/justrust/bin"
-fi
-[[ "$install_dir" != *$'\n'* && "$install_dir" != *$'\r'* ]] || fail 'invalid install directory'
 case "$(uname -s):$(uname -m)" in
     Linux:x86_64) target=x86_64-unknown-linux-musl ;;
     Linux:aarch64|Linux:arm64) target=aarch64-unknown-linux-musl ;;
@@ -20,6 +13,17 @@ case "$(uname -s):$(uname -m)" in
     MINGW*:x86_64|MINGW*:aarch64|MINGW*:arm64) target=x86_64-pc-windows-msvc ;;
     *) fail 'unsupported host' ;;
 esac
+install_dir=${JUSTRUST_INSTALL_DIR:-}
+if [[ -z "$install_dir" ]]; then
+    [[ "${CI:-}" == true || "${CI:-}" == 1 ]] || fail 'set JUSTRUST_INSTALL_DIR explicitly outside CI'
+    [[ -n "${RUNNER_TEMP:-}" ]] || fail 'CI default requires RUNNER_TEMP or an explicit JUSTRUST_INSTALL_DIR'
+    runner_temp=$RUNNER_TEMP
+    if [[ "$target" == *windows* ]]; then
+        runner_temp=$(cygpath -u "$runner_temp")
+    fi
+    install_dir="$runner_temp/justrust/bin"
+fi
+[[ "$install_dir" != *$'\n'* && "$install_dir" != *$'\r'* ]] || fail 'invalid install directory'
 binary=justrust
 [[ "$target" != *windows* ]] || binary=justrust.exe
 base="https://github.com/1jehuang/justrust/releases/download/$version"

@@ -28,7 +28,13 @@ class InstallerTests(unittest.TestCase):
                         FIXTURES=str(self.root), CURL_LOG=str(self.root / "curl_log"),
                         HOST_OS="Linux", HOST_ARCH="x86_64")
         self.stub("uname", '#!/bin/bash\ncase "$1" in -s) echo "$HOST_OS";; -m) echo "$HOST_ARCH";; esac\n')
-        self.stub("cygpath", "#!/bin/bash\n[ \"$1\" = -w ] || exit 99\nprintf '%s\\n' 'C:\\fixture\\bin'\n")
+        self.stub("cygpath", r'''#!/bin/bash
+case "$1" in
+    -w) printf '%s\n' 'C:\fixture\bin' ;;
+    -u) [[ "$2" == 'C:\runner temp' ]] || exit 99; printf '%s\n' "$FIXTURES/runner temp" ;;
+    *) exit 99 ;;
+esac
+''')
         self.stub("curl", '''#!/bin/bash
 printf '%s\\n' "$*" >> "$CURL_LOG"
 while [[ $# -gt 0 ]]; do
@@ -157,6 +163,15 @@ cp "$FIXTURES/${url##*/}" "$out"
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("RUNNER_TEMP", result.stderr)
         self.assertFalse((self.root / "curl_log").exists())
+
+    def test_windows_ci_default_converts_native_runner_temp(self):
+        self.fixture("x86_64-pc-windows-msvc")
+        self.env.pop("JUSTRUST_INSTALL_DIR")
+        self.env.update(CI="true", RUNNER_TEMP=r"C:\runner temp", HOST_OS="MINGW64_NT-10.0")
+        result = self.run_install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.root / "runner temp/justrust/bin/justrust.exe").is_file())
+        self.assertEqual(self.pathfile.read_text().splitlines(), [r"C:\fixture\bin"])
 
     def test_shasum_fallback(self):
         # Isolate PATH so sha256sum is genuinely unavailable.
