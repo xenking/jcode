@@ -1,7 +1,12 @@
 use super::*;
 
 impl BridgeState {
-    pub(super) fn session_policy_request(&mut self, req: &str, api_id: u64, request: &Value) -> Vec<Outbound> {
+    pub(super) fn session_policy_request(
+        &mut self,
+        req: &str,
+        api_id: u64,
+        request: &Value,
+    ) -> Vec<Outbound> {
         match req {
             "set_spawn_grant" => {
                 let Some(target) = request["target_session_id"].as_str() else {
