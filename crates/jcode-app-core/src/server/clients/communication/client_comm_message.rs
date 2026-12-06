@@ -610,13 +610,29 @@ pub(super) async fn handle_comm_message(
                 let delivery_mode = resolve_comm_delivery_mode(scope, delivery, wake);
                 let notification_msg = format!("{} from {}: {}", scope_label, from_label, message);
                 if delivery_mode == CommDeliveryMode::Wake && session_id != &from_session {
-                    let model = swarm_members
-                        .read()
-                        .await
-                        .get(session_id)
-                        .and_then(|member| member.runtime.model.clone());
-                    if let Some(risk) =
-                        super::cold_agent_wake::assess(session_id, sessions, model).await
+                    let (owned_ready, model) = {
+                        let members = swarm_members.read().await;
+                        let member = members.get(session_id);
+                        let owned_ready = member.is_some_and(|member| {
+                            member.is_headless
+                                && member.status == "ready"
+                                && member.swarm_id.as_ref() == Some(&swarm_id)
+                                && super::swarm_is_self_or_ancestor(
+                                    &members,
+                                    &from_session,
+                                    session_id,
+                                )
+                        });
+                        (
+                            owned_ready,
+                            member.and_then(|member| member.runtime.model.clone()),
+                        )
+                    };
+                    // The spawner can already resume a ready worker without a
+                    // cold-cache approval. A wake DM is the same delegated turn.
+                    if !owned_ready
+                        && let Some(risk) =
+                            super::cold_agent_wake::assess(session_id, sessions, model).await
                     {
                         let (allowed, note) =
                             super::cold_agent_wake::approved(&from_session, &operator_chain, &risk)
