@@ -2,15 +2,11 @@
 """Show, and gate, the build output that agent worktrees pile up.
 
     scripts/check_worktree_targets.py            # per-worktree report, biggest first
-    scripts/check_worktree_targets.py --check    # exit 1 on a private cargo target
-    scripts/check_worktree_targets.py --ensure   # write the shared-target config
+    scripts/check_worktree_targets.py --check    # exit 1 on the legacy shared target
 
-Worktrees must build into the one shared cargo target. Cargo merges
-`.cargo/config.toml` from every ancestor directory, so a config in the worktree
-root (`~/.jcode/wt/.cargo/config.toml`) covers plain `cargo`, `justrust` and
-rust-analyzer in every worktree below it. A worktree that still grew its own
-cargo target (found by its CACHEDIR.TAG, not by the name `target`) got there
-through an explicit CARGO_TARGET_DIR or `--target-dir`, or sits outside the root.
+An inherited Cargo config can silently share artifacts between checkouts.
+Remove the old build.target-dir assignment from the worktree parent config
+before using plain Cargo there. Managed build scripts choose their own target.
 Node worktrees (`node_modules`, `.openbot-build`) are reported too: no cargo
 setting can shrink those.
 """
@@ -28,11 +24,6 @@ SHARED_TARGET = HOME / "shared-build" / "target"
 DEFAULT_ROOTS = [HOME / "wt", Path("/private/tmp")]
 CACHEDIR_SIGNATURE = b"Signature: 8a477f597d28d172789f06886806bc55"
 NODE_DIRS = {"node_modules", ".openbot-build"}
-CONFIG_TEXT = (
-    "# Every worktree below builds into the shared target, not a private target/\n"
-    "# (scripts/check_worktree_targets.py --check enforces this).\n"
-    f'[build]\ntarget-dir = "{SHARED_TARGET}"\n'
-)
 
 
 def du_gb(path: Path) -> float:
@@ -117,59 +108,36 @@ def scan(roots: list[Path]) -> list[dict]:
             if not entry.is_dir() or entry.is_symlink() or entry.name.startswith("."):
                 continue
             cargo, node = find_build_dirs(entry)
-            if not cargo and not node:
+            legacy = uses_shared_target(entry)
+            if not cargo and not node and not legacy:
                 continue
             rows.append({
                 "path": entry,
                 "cargo": [(p, du_gb(p)) for p in cargo],
                 "node": sum(du_gb(p) for p in node),
                 "git": git_state(entry),
-                "shared": uses_shared_target(entry),
+                "legacy": legacy,
             })
     return rows
-
-
-def private_targets(rows: list[dict], cap_gb: float) -> list[str]:
-    return [
-        f"{path}: private cargo target {gb:.1f} GB (cap {cap_gb:g} GB); build through justrust, "
-        f"drop CARGO_TARGET_DIR/--target-dir, or rm -rf it"
-        for row in rows
-        for path, gb in row["cargo"]
-        if gb > cap_gb and path != SHARED_TARGET
-    ]
-
-
-def ensure_config(root: Path) -> bool:
-    config = root / ".cargo" / "config.toml"
-    if config.exists():
-        return False
-    config.parent.mkdir(parents=True, exist_ok=True)
-    config.write_text(CONFIG_TEXT)
-    return True
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("roots", nargs="*", type=Path, help="worktree roots (default ~/.jcode/wt and /private/tmp)")
-    parser.add_argument("--check", action="store_true", help="exit 1 if a worktree has a private cargo target")
-    parser.add_argument("--ensure", action="store_true", help="write the shared-target config into ~/.jcode/wt")
-    parser.add_argument("--cap-gb", type=float, default=2.0)
+    parser.add_argument("--check", action="store_true", help="exit 1 on the legacy shared cargo target")
     args = parser.parse_args(argv)
     roots = args.roots or DEFAULT_ROOTS
-    if args.ensure and ensure_config(HOME / "wt"):
-        print(f"wrote {HOME / 'wt/.cargo/config.toml'}")
     rows = scan(roots)
     rows.sort(key=lambda r: -(sum(g for _, g in r["cargo"]) + r["node"]))
-    print(f"{'GB':>6}  {'cargo':>6} {'node':>6}  git     shared  path")
+    print(f"{'GB':>6}  {'cargo':>6} {'node':>6}  git     legacy  path")
     for row in rows:
         cargo = sum(g for _, g in row["cargo"])
         print(f"{cargo + row['node']:6.1f}  {cargo:6.1f} {row['node']:6.1f}  "
-              f"{row['git']:<7} {'yes' if row['shared'] else 'NO':<6}  {row['path']}")
-    problems = private_targets(rows, args.cap_gb)
-    if not uses_shared_target(HOME / "wt" / "x"):
-        problems.append(f"{HOME / 'wt'}: no .cargo/config.toml pointing at {SHARED_TARGET} (run --ensure)")
-    for problem in problems:
-        print(f"PROBLEM {problem}", file=sys.stderr)
+              f"{row['git']:<7} {'yes' if row['legacy'] else 'no':<6}  {row['path']}")
+    problems = {row["path"] for row in rows if row["legacy"]}
+    problems.update(root for root in roots if uses_shared_target(root))
+    for path in sorted(problems):
+        print(f"PROBLEM {path}: remove the inherited build.target-dir pointing at {SHARED_TARGET}", file=sys.stderr)
     return 1 if args.check and problems else 0
 
 

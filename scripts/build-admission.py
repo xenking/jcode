@@ -108,6 +108,27 @@ def slot_dirs(target):
             if re.fullmatch(r"0|[1-9][0-9]*", slot.name))
 
 
+def shared_build_root(home):
+    return Path(os.environ.get("JCODE_HOME") or home / ".jcode").resolve() / "shared-build"
+
+
+def checkout_targets(shared):
+    for namespace in directories(shared / "checkouts"):
+        target = namespace / "target"
+        if re.fullmatch(r"[0-9a-f]{64}", namespace.name) and target.is_dir() and target.resolve() == target:
+            yield target
+
+
+def checkout_outputs(target):
+    for child in directories(target):
+        if child.name == "justrust-slots":
+            continue
+        for profile in (child, *directories(child)):
+            marker = profile / ".cargo-lock"
+            if marker.is_file() and not marker.is_symlink():
+                yield Artifact("checkout-output", profile, target)
+
+
 def within(path, root):
     return path == root or root in path.parents
 
@@ -164,11 +185,15 @@ def tree_stats(path):
 
 
 def inventory(home, roots):
-    shared = home / ".jcode" / "shared-build" / "target"
+    shared = shared_build_root(home)
+    legacy = shared / "target"
+    namespaced = list(checkout_targets(shared))
     items = [*worktree_targets(home), *verify_temps(roots)]
-    items.extend(Artifact("shared-output", path, path) for path in directories(shared)
+    items.extend(Artifact("shared-output", path, path) for path in directories(legacy)
                  if path.name != "justrust-slots")
-    items.extend(Artifact("justrust-slot", path, path) for path in slot_dirs(shared))
+    items.extend(item for target in namespaced for item in checkout_outputs(target))
+    items.extend(Artifact("justrust-slot", path, path)
+                 for target in (legacy, *namespaced) for path in slot_dirs(target))
     items.extend(Artifact("scratch", path, path) for path in directories(home / ".jcode" / "scratch"))
     prs = {}
     users = {item.scope: set() for item in items}
@@ -415,6 +440,8 @@ def reclaim_artifact(item, now, dry_run, state):
     kind, path, scope = item
     if kind == "worktree-target":
         reason, cutoff = worktree_reclaim_reason(path, scope, now)
+    elif kind == "checkout-output":
+        reason, cutoff = "managed Cargo profile idle for at least 24h", now - WORKTREE_IDLE_SECONDS
     elif kind == "legacy-verify-output":
         reason = "legacy verify runtime idle for at least 24h (fixture checkout preserved)"
         cutoff = now - VERIFY_IDLE_SECONDS
@@ -457,13 +484,15 @@ def collect(home, roots, targets, devices, stop, now, dry_run):
     state = home / ".local/state/jcode/build-admission"
     if not dry_run:
         prepare_state(state)
-    shared = home / ".jcode" / "shared-build" / "target"
+    shared = shared_build_root(home)
+    namespaced = list(checkout_targets(shared))
     worktrees = list(worktree_targets(home))
-    slot_targets = {shared, *targets, *(item.path for item in worktrees)}
+    slot_targets = {shared / "target", *namespaced, *targets, *(item.path for item in worktrees)}
     slots = [Artifact("justrust-slot", slot, slot) for target in sorted(slot_targets)
              if target.resolve() == target for slot in slot_dirs(target)]
     notes = []
-    for item in [*slots, *worktrees, *verify_candidates(roots)]:
+    outputs = (item for target in namespaced for item in checkout_outputs(target))
+    for item in [*slots, *worktrees, *outputs, *verify_candidates(roots)]:
         try:
             if devices is not None and item.path.stat().st_dev not in devices:
                 continue
@@ -473,7 +502,7 @@ def collect(home, roots, targets, devices, stop, now, dry_run):
                 size = reclaim_slot(item.path, now - SLOT_IDLE_SECONDS, dry_run)
                 reason = "managed slot idle for at least 30m"
             else:
-                if item.path in targets:
+                if item.path in targets or (item.kind == "checkout-output" and item.scope in targets):
                     raise Blocked("target requested by this build")
                 size, reason = reclaim_artifact(item, now, dry_run, state)
         except (Blocked, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:

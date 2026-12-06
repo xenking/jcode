@@ -42,7 +42,6 @@ $checks || ! $push || usage
 ROOT=${XK_FORKS_DIR:-$HOME/Projects/github.com/xenking}
 WT=${XK_SYNC_DIR:-$HOME/.jcode/wt/upsync}
 STAMP=$(date -u +%Y%m%d)
-export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$HOME/.jcode/shared-build/target}
 export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
 
 log() { printf '[xk-upstream-sync] %s\n' "$*"; }
@@ -161,14 +160,27 @@ run_feature_guards() {
   fi
 }
 
-run_checks() {
+checkout_target_dir() {
+  python3 -c 'import hashlib, os, sys; from pathlib import Path
+root = Path(sys.argv[1]).resolve(strict=True)
+home = Path(os.environ.get("JCODE_HOME") or Path.home() / ".jcode")
+print(home / "shared-build/checkouts" / hashlib.sha256(os.fsencode(root)).hexdigest() / "target")' "$1"
+}
+
+run_checks() (
   local name=$1
   $checks || { log "$name: checks skipped (--skip-checks)"; return; }
   local fail=false
+  local dir=jcode
+  [ "$name" = jcode ] || dir=jcode-desktop
+  cd "$WT/$dir" || exit 4
+  if [ -z "${CARGO_TARGET_DIR:-}" ]; then
+    CARGO_TARGET_DIR=$(checkout_target_dir "$PWD") || exit 4
+  fi
+  export CARGO_TARGET_DIR
   run() { log "$name: $*"; "$@" || fail=true; }
   if [ "$name" = jcode ]; then
     (
-      cd "$WT/jcode"
       run justrust check -p jcode --bins
       # Fork-only features (AGENTS.md "Fork notes") and the stack fixes they rely on.
       run justrust test -p jcode-codemode
@@ -188,7 +200,6 @@ run_checks() {
     ) || die 4 "jcode: checks failed in $WT/jcode. Fix, commit, then rerun with --continue."
   else
     (
-      cd "$WT/jcode-desktop"
       run justrust check -p jcode-desktop
       run justrust test -p jcode-desktop-harness
       run justrust test -p jcode-desktop-openrig
@@ -197,7 +208,7 @@ run_checks() {
       ! $fail
     ) || die 4 "desktop: checks failed in $WT/jcode-desktop. Fix, commit, then rerun with --continue."
   fi
-}
+)
 
 ship() {
   local name=$1 src branch _up dir tip

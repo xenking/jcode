@@ -85,6 +85,7 @@ expect_late_origin_rejected() {
   cat > "$tmp/bin/justrust" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+printf '%s\t%s\n' "$(pwd -P)" "${CARGO_TARGET_DIR:-}" >> "$TARGET_LOG"
 if [ ! -e "$RACE_TIP" ]; then
   git -C "$RACE_CHECKOUT" show "c7614da09^:$RACE_PATH" > "$RACE_CHECKOUT/$RACE_PATH"
   git -C "$RACE_CHECKOUT" add -- "$RACE_PATH"
@@ -95,7 +96,8 @@ fi
 printf '%s\n' 'test result: ok. 1 passed; 0 failed'
 EOF
   chmod +x "$tmp/bin/justrust"
-  output=$(PATH="$tmp/bin:$PATH" RACE_CHECKOUT="$forks/jcode" RACE_PATH="$removed" RACE_TIP="$tmp/race-tip" \
+  output=$(env -u CARGO_TARGET_DIR PATH="$tmp/bin:$PATH" RACE_CHECKOUT="$forks/jcode" RACE_PATH="$removed" RACE_TIP="$tmp/race-tip" \
+    JCODE_HOME="$tmp/jcode-home" TARGET_LOG="$tmp/targets" \
     XK_FORKS_DIR="$forks" XK_SYNC_DIR="$tmp/sync-jcode" "$here/xk-upstream-sync.sh" \
     --repo jcode --continue 2>&1) || code=$?
   printf '%s\n' "$output"
@@ -103,6 +105,16 @@ EOF
   [[ "$output" == *"retired path returned: $removed"* ]]
   [ "$(git -C "$tmp/sync-jcode/jcode" rev-parse HEAD^2)" = "$(< "$tmp/race-tip")" ]
   [ "$(git --git-dir="$origins/jcode.git" rev-parse refs/heads/master)" = "$(< "$tmp/race-tip")" ]
+  # Checks build into a target named by the real checkout path, never a shared one.
+  python3 - "$tmp/targets" "$tmp/jcode-home" "$tmp/sync-jcode/jcode" <<'PY'
+import hashlib, os, sys
+from pathlib import Path
+log, home, checkout = sys.argv[1:]
+checkout = Path(checkout).resolve(strict=True)
+expected = Path(home) / "shared-build/checkouts" / hashlib.sha256(os.fsencode(checkout)).hexdigest() / "target"
+rows = [line.split("\t") for line in Path(log).read_text().splitlines()]
+assert rows and all(row == [str(checkout), str(expected)] for row in rows), rows
+PY
 }
 
 make_fork jcode "$jcode" master c7614da09

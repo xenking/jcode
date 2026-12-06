@@ -115,8 +115,9 @@ python3 scripts/build-admission.py --reclaim --apply
 python3 scripts/build-admission.py --dry-run --owner inspect --agent --cargo -- cargo check -p jcode-build-support
 ```
 
-The inventory lists worktree targets, shared Cargo output, individual justrust
-slots, verify scratch under `/tmp` and `$TMPDIR`, and directories under
+The inventory lists worktree targets, legacy shared Cargo output, per-checkout
+profiles under `$JCODE_HOME/shared-build/checkouts/<sha256>/target`, individual
+justrust slots, verify scratch under `/tmp` and `$TMPDIR`, and directories under
 `~/.jcode/scratch`. Sizes are allocated bytes and age is time since the newest
 file change. Process ownership is a same-user `lsof` snapshot. If `gh` can list
 open PRs for the origin, worktree rows also include matching branch PRs.
@@ -135,6 +136,10 @@ a lease wait expires. It considers only:
   or the clean worktree and output have been idle for at least 24 hours.
   Cargo locks, reserved targets, live process references, source markers and
   questionable paths veto removal. The worktree itself is never removed.
+- Cargo profiles (directories holding `.cargo-lock`) in per-checkout targets
+  under `$JCODE_HOME/shared-build/checkouts`, idle for at least 24 hours, with
+  the same vetoes. Only 64-hex namespaces qualify. A target requested by the
+  current build is never collected.
 - Private, owned verify scratch idle for at least 24 hours. Only recognized
   or explicitly marked directories qualify. For older fixture layouts that
   include a checkout, only disposable runtime output is considered, not the

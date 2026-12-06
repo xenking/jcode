@@ -50,6 +50,7 @@ class Reclaim(unittest.TestCase):
         env = {**os.environ, "HOME": str(self.home), "JCODE_BUILD_RECLAIM": reclaim,
                "JCODE_BUILD_WAIT_SECONDS": "0"}
         env.pop("JCODE_BUILD_LEASE_FD", None)
+        env.pop("JCODE_HOME", None)
         if reclaim is None:
             env.pop("JCODE_BUILD_RECLAIM")
         fixture = ("import pathlib, runpy, sys; "
@@ -128,7 +129,7 @@ class DiskHygiene(unittest.TestCase):
         return path
 
     def reclaim(self, seconds, *args):
-        with patch.dict(os.environ, HOME=str(self.home)):
+        with patch.dict(os.environ, HOME=str(self.home), JCODE_HOME=str(self.home / ".jcode")):
             return self.main(["--reclaim", *args], now=lambda: time.time() + seconds, roots={self.tmp})
 
     def test_dry_run_then_apply_preserve_source_unmarked_tmp_and_live_worktree(self):
@@ -170,6 +171,33 @@ class DiskHygiene(unittest.TestCase):
         self.assertEqual(self.reclaim(0, "--apply"), 0)
         self.assertTrue(recent.exists())
         self.assertTrue(marked.exists())
+
+    def test_reclaims_idle_checkout_profiles_but_not_live_or_unrecognized_paths(self):
+        shared = self.root / "custom home/shared-build/checkouts"
+        idle = shared / ("a" * 64) / "target"
+        occupied = shared / ("b" * 64) / "target"
+        unrecognized = shared / "not-a-namespace" / "target"
+        for target in (idle, occupied, unrecognized):
+            profile = target / "aarch64-apple-darwin/release"
+            profile.mkdir(parents=True)
+            (profile / ".cargo-lock").touch()
+        source = idle / "debug"
+        source.mkdir()
+        (source / ".cargo-lock").touch()
+        (source / "Cargo.toml").touch()
+        with patch.dict(os.environ, HOME=str(self.home), JCODE_HOME=str(shared.parent.parent)):
+            now = lambda: time.time() + 25 * 3600
+            self.assertEqual(self.main(["--reclaim"], now=now, roots={self.tmp}), 0)
+            self.assertTrue((idle / "aarch64-apple-darwin/release").is_dir())
+            with subprocess.Popen(["sleep", "60"], cwd=occupied) as child:
+                try:
+                    self.assertEqual(self.main(["--reclaim", "--apply"], now=now, roots={self.tmp}), 0)
+                finally:
+                    child.terminate()
+        self.assertFalse((idle / "aarch64-apple-darwin/release").exists())
+        self.assertTrue((occupied / "aarch64-apple-darwin/release").is_dir())
+        self.assertTrue((unrecognized / "aarch64-apple-darwin/release").is_dir())
+        self.assertTrue((source / "Cargo.toml").is_file())
 
     def test_lease_protects_merged_target_even_before_a_process_opens_it(self):
         merged = self.target("reserved", merged=True)
