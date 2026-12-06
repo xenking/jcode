@@ -582,6 +582,122 @@ fn verify_desktop_connections(
     Ok(!desktops.is_empty() && all_connected && !foreign_remains)
 }
 
+/// A running Desktop the rollout does not own, with its Unix socket endpoints.
+#[cfg(target_os = "macos")]
+struct DesktopClient {
+    pid: u32,
+    executable: PathBuf,
+    sockets: UnixSockets,
+}
+
+/// Refuse a rollout while a Desktop other than the installed one is a client
+/// of a bridge in the rollout census. The swap retires every such bridge, and
+/// a retiring bridge drains until its clients leave: it cannot exit while that
+/// Desktop holds its streams, and cutting them would break a Desktop the
+/// rollout neither quits nor relaunches.
+#[cfg(target_os = "macos")]
+fn refuse_foreign_desktop_clients(
+    desktops: &[DesktopClient],
+    bridges: &[BridgeProcess],
+    app: &Path,
+) -> Result<()> {
+    let installed = app.join("Contents/MacOS/jcode-desktop");
+    for desktop in desktops {
+        if same_path(&desktop.executable, &installed) {
+            continue;
+        }
+        let Some(bridge) = bridges.iter().find(|bridge| {
+            bridge
+                .devices
+                .iter()
+                .any(|device| desktop.sockets.peers.contains(device))
+        }) else {
+            continue;
+        };
+        bail!(
+            "Desktop {} ({}) is not {} and is connected to bridge {} ({}), which this rollout must retire; quit that Desktop and retry",
+            desktop.pid,
+            desktop.executable.display(),
+            installed.display(),
+            bridge.pid,
+            bridge.executable.display()
+        );
+    }
+    Ok(())
+}
+
+/// Preflight for a Desktop rollout: runs before `exec` and before the
+/// installed Desktop is quit, so a refusal leaves the owner's Desktop alone.
+#[cfg(target_os = "macos")]
+pub(super) fn refuse_foreign_desktops(app: &Path) -> Result<()> {
+    let (home, runtime) = bridge_context(app)?;
+    let bridges = user_bridge_processes(&home, &runtime)?;
+    if bridges.is_empty() {
+        return Ok(());
+    }
+    let mut desktops = Vec::new();
+    for (pid, _, executable) in process_table()? {
+        if executable
+            .file_name()
+            .is_none_or(|name| name != "jcode-desktop")
+        {
+            continue;
+        }
+        let sockets = match unix_sockets(pid) {
+            Ok(sockets) => sockets,
+            Err(_) if !process_exists(pid) => continue,
+            Err(error) => {
+                return Err(error.context(format!("cannot inspect Desktop {pid} Unix sockets")));
+            }
+        };
+        desktops.push(DesktopClient {
+            pid,
+            executable,
+            sockets,
+        });
+    }
+    refuse_foreign_desktop_clients(&desktops, &bridges, app)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn refuse_foreign_desktops(_app: &Path) -> Result<()> {
+    Ok(())
+}
+
+/// Census rounds before a reappearing foreign bridge blocks the rollout.
+const RETIREMENT_ROUNDS: usize = 3;
+
+/// Retire foreign bridges until a fresh census finds none. A client can spawn
+/// a successor on a retired bridge's path, so one pass is not proof.
+fn retire_until_settled(
+    mut census: impl FnMut() -> Result<Vec<BridgeProcess>>,
+    target: &Path,
+    mut retire: impl FnMut(&BridgeProcess) -> Result<()>,
+) -> Result<()> {
+    for _ in 0..RETIREMENT_ROUNDS {
+        let processes = census()?;
+        if processes
+            .iter()
+            .all(|process| same_path(&process.executable, target))
+        {
+            return Ok(());
+        }
+        retire_foreign_bridges(&processes, target, &mut retire)?;
+    }
+    if let Some(process) = census()?
+        .into_iter()
+        .find(|process| !same_path(&process.executable, target))
+    {
+        bail!(
+            "foreign bridge {} ({}) reappeared after {RETIREMENT_ROUNDS} retirements; inspect clients with `lsof -nP -a -p {} -U`",
+            process.pid,
+            process.executable.display(),
+            process.pid
+        );
+    }
+    Ok(())
+}
+
 fn retire_foreign_bridges(
     processes: &[BridgeProcess],
     target: &Path,
@@ -615,14 +731,29 @@ fn wait_for_bridge_exit(ops: &mut impl BridgeRetirement) -> Result<bool> {
     Ok(!ops.alive()?)
 }
 
+/// Re-reads of an inconclusive bridge inspection before it blocks the rollout.
+#[cfg(target_os = "macos")]
+const INSPECTION_ATTEMPTS: usize = 5;
+
+/// A draining bridge withdraws its listener and a client may bind a successor
+/// on the same path, so an inconclusive inspection is re-read, not fatal.
 #[cfg(target_os = "macos")]
 fn confirm_idle_bridge(ops: &mut impl BridgeRetirement, blocked: &str) -> Result<bool> {
-    let inspection = ops.no_clients();
-    if !ops.alive()? {
-        return Ok(false);
+    for attempt in 1.. {
+        let inspection = ops.no_clients();
+        if !ops.alive()? {
+            return Ok(false);
+        }
+        match inspection {
+            Ok(idle) => {
+                anyhow::ensure!(idle, "{blocked}");
+                return Ok(true);
+            }
+            Err(error) if attempt == INSPECTION_ATTEMPTS => return Err(error),
+            Err(_) => ops.wait(Duration::from_millis(200)),
+        }
     }
-    anyhow::ensure!(inspection?, "{blocked}");
-    Ok(true)
+    unreachable!()
 }
 
 #[cfg(target_os = "macos")]
@@ -728,14 +859,14 @@ impl BridgeRetirement for SystemBridgeRetirement<'_> {
         if !self.alive()? {
             bail!("bridge exited during inspection");
         }
-        let peer = std::os::unix::net::UnixStream::connect(self.socket)
-            .with_context(|| format!("connect to bridge listener {}", self.socket.display()))?;
-        if jcode_build_support::runtime_generation::socket_peer_pid(&peer) != Some(self.process.pid)
-        {
-            bail!("bridge listener peer changed");
-        }
-        drop(peer);
-        Ok(only_listener(&unix_sockets(self.process.pid)?, self.socket))
+        let listening = listens_on(self.socket, self.process.pid)?;
+        let sockets = unix_sockets(self.process.pid)?;
+        Ok(if listening {
+            only_listener(&sockets, self.socket)
+        } else {
+            // A withdrawn bridge only drains clients: idle means no sockets.
+            sockets.descriptors == 0
+        })
     }
     fn signal(&mut self, signal: i32) -> Result<()> {
         if !self.alive()? {
@@ -751,6 +882,30 @@ impl BridgeRetirement for SystemBridgeRetirement<'_> {
     }
     fn wait(&mut self, duration: Duration) {
         std::thread::sleep(duration);
+    }
+}
+
+/// Whether `pid` still serves `socket`. Retirement unlinks the listener before
+/// draining, and a client may then bind a successor on the same path: both
+/// mean this PID withdrew, not that its state is unknown.
+#[cfg(target_os = "macos")]
+fn listens_on(socket: &Path, pid: u32) -> Result<bool> {
+    match std::os::unix::net::UnixStream::connect(socket) {
+        Ok(peer) => match jcode_build_support::runtime_generation::socket_peer_pid(&peer) {
+            Some(peer) => Ok(peer == pid),
+            None => bail!("cannot identify bridge listener peer {}", socket.display()),
+        },
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(error) => {
+            Err(error).with_context(|| format!("connect to bridge listener {}", socket.display()))
+        }
     }
 }
 
@@ -915,36 +1070,39 @@ pub(super) async fn retire_stale_bridges(app: &Path, target_app: &Path) -> Resul
     let target = target_app.join("Contents/MacOS/jcode");
     tokio::task::spawn_blocking(move || {
         let (home, runtime) = bridge_context(&app)?;
-        let processes = user_bridge_processes(&home, &runtime)?;
-        retire_foreign_bridges(&processes, &target, |process| {
-            crate::logging::info(&format!(
-                "rollout: retiring foreign bridge {} (parent {})",
-                process.pid, process.parent_pid
-            ));
-            let context = || {
-                format!(
-                    "foreign bridge {} ({}); inspect clients with `lsof -nP -a -p {} -U`",
-                    process.pid,
-                    process.executable.display(),
-                    process.pid
-                )
-            };
-            let [socket] = process.sockets.as_slice() else {
-                bail!("{}: cannot identify a single listener", context());
-            };
-            #[cfg(target_os = "macos")]
-            {
-                retire_with_fallback(process, &mut SystemBridgeRetirement { process, socket })
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                let _ = socket;
-                bail!(
-                    "{}: safe client detection is unavailable on this platform",
-                    context()
-                )
-            }
-        })
+        retire_until_settled(
+            || user_bridge_processes(&home, &runtime),
+            &target,
+            |process| {
+                crate::logging::info(&format!(
+                    "rollout: retiring foreign bridge {} (parent {})",
+                    process.pid, process.parent_pid
+                ));
+                let context = || {
+                    format!(
+                        "foreign bridge {} ({}); inspect clients with `lsof -nP -a -p {} -U`",
+                        process.pid,
+                        process.executable.display(),
+                        process.pid
+                    )
+                };
+                let [socket] = process.sockets.as_slice() else {
+                    bail!("{}: cannot identify a single listener", context());
+                };
+                #[cfg(target_os = "macos")]
+                {
+                    retire_with_fallback(process, &mut SystemBridgeRetirement { process, socket })
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = socket;
+                    bail!(
+                        "{}: safe client detection is unavailable on this platform",
+                        context()
+                    )
+                }
+            },
+        )
     })
     .await?
 }
@@ -1354,11 +1512,14 @@ mod tests {
                 self.alive = false;
                 return Err(std::io::Error::from_raw_os_error(libc::ENOENT).into());
             }
-            let listing = self
-                .snapshots
-                .pop_front()
-                .expect("missing lsof snapshot")
-                .context("lsof failed")?;
+            // The last snapshot persists: a re-read observes the same state.
+            let listing = if self.snapshots.len() > 1 {
+                self.snapshots.pop_front()
+            } else {
+                self.snapshots.front().copied()
+            }
+            .expect("missing lsof snapshot")
+            .context("lsof failed")?;
             Ok(only_listener(
                 &parse_unix_sockets(listing),
                 Path::new("/fixture/run/jcode-api.sock"),
@@ -1770,6 +1931,160 @@ mod tests {
         for role in [BridgeFixture::Bundle, BridgeFixture::ForeignShared] {
             exercise_live_desktop_connection(role);
         }
+    }
+
+    fn bundle_bridge(pid: u32, executable: &Path, device: &str) -> BridgeProcess {
+        BridgeProcess {
+            pid,
+            parent_pid: 1,
+            executable: executable.into(),
+            start: std::time::UNIX_EPOCH,
+            sockets: vec!["/fixture/run/jcode-api.sock".into()],
+            devices: vec!["0x1".into(), device.into()],
+        }
+    }
+
+    fn desktop_client(pid: u32, executable: &str, peer: &str) -> DesktopClient {
+        DesktopClient {
+            pid,
+            executable: executable.into(),
+            sockets: UnixSockets {
+                peers: vec![peer.into()],
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn development_desktop_sharing_a_rollout_bridge_is_refused_by_name() {
+        let app = PathBuf::from("/fixture/Applications/Jcode.app");
+        let bridges = [bundle_bridge(
+            77,
+            &app.join("Contents/MacOS/jcode"),
+            "0x777",
+        )];
+        let installed = "/fixture/Applications/Jcode.app/Contents/MacOS/jcode-desktop";
+        let development = "/work/jcode-desktop/target/debug/jcode-desktop";
+        // The installed Desktop is quit by the rollout, and a Desktop on an
+        // unrelated socket is not cut by bridge retirement.
+        refuse_foreign_desktop_clients(
+            &[
+                desktop_client(10, installed, "0x777"),
+                desktop_client(502, development, "0x999"),
+            ],
+            &bridges,
+            &app,
+        )
+        .unwrap();
+        let error = refuse_foreign_desktop_clients(
+            &[
+                desktop_client(10, installed, "0x777"),
+                desktop_client(501, development, "0x777"),
+            ],
+            &bridges,
+            &app,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("Desktop 501")
+                && error.contains(development)
+                && error.contains("bridge 77")
+                && !error.contains("Desktop 10 "),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn inconclusive_bridge_inspection_is_reread_before_blocking() {
+        let (process, mut fake) = fake_bridge(&[None, Some(IDLE), Some(IDLE)], true);
+        // The bridge acknowledged retirement but is still draining.
+        fake.request = None;
+        retire_with_fallback(&process, &mut fake).unwrap();
+        assert!(!fake.alive);
+        assert_eq!(fake.signals.len(), 1);
+        assert_eq!(fake.signals[0].0, libc::SIGTERM);
+    }
+
+    #[test]
+    fn withdrawn_listener_is_judged_by_the_bridge_pid_not_the_socket_path() {
+        use std::os::fd::OwnedFd;
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("jcode-api.sock");
+        let spawn = |stdin: Stdio| {
+            Command::new("/bin/sleep")
+                .arg("30")
+                .stdin(stdin)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let identify = |pid: u32| BridgeProcess {
+            pid,
+            parent_pid: std::process::id(),
+            executable: executable_of(pid).unwrap(),
+            start: started_at(pid).unwrap(),
+            sockets: vec![socket.clone()],
+            devices: vec![],
+        };
+        let mut drained = spawn(Stdio::null());
+        let (held, _client) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut serving = spawn(Stdio::from(OwnedFd::from(held)));
+        let drained_bridge = identify(drained.id());
+        let serving_bridge = identify(serving.id());
+        let idle = |bridge: &BridgeProcess| {
+            SystemBridgeRetirement {
+                process: bridge,
+                socket: &socket,
+            }
+            .no_clients()
+        };
+        // Retirement unlinked the listener while the PID drains.
+        let vanished = (idle(&drained_bridge), idle(&serving_bridge));
+        // A client then respawned a bridge on the same path.
+        let successor = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let replaced = (idle(&drained_bridge), idle(&serving_bridge));
+        drop(successor);
+        for child in [&mut drained, &mut serving] {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        for (drained, serving) in [vanished, replaced] {
+            assert!(drained.unwrap(), "a drained bridge is idle");
+            assert!(!serving.unwrap(), "a bridge with a client is not idle");
+        }
+    }
+
+    #[test]
+    fn bridge_respawned_during_retirement_is_retired_on_the_next_census() {
+        let target = Path::new("/fixture/incoming/Jcode.app/Contents/MacOS/jcode");
+        let old = Path::new("/fixture/Applications/Jcode.app/Contents/MacOS/jcode");
+        let mut rounds = std::collections::VecDeque::from([
+            vec![bundle_bridge(77, old, "0x777")],
+            vec![bundle_bridge(78, old, "0x778")],
+            vec![bundle_bridge(88, target, "0x888")],
+        ]);
+        let mut retired = Vec::new();
+        retire_until_settled(
+            || Ok(rounds.pop_front().unwrap_or_default()),
+            target,
+            |bridge| {
+                retired.push(bridge.pid);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(retired, vec![77, 78]);
+
+        let error = retire_until_settled(
+            || Ok(vec![bundle_bridge(79, old, "0x779")]),
+            target,
+            |_| Ok(()),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("foreign bridge 79"), "{error}");
     }
 
     #[test]
