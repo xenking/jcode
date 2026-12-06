@@ -176,6 +176,8 @@ def verify(harness, point, token, label, wait_for, load_persisted, dump, require
                 ) for request in harness.records()[start:] for message in request["messages"]
             )
             saved = load_persisted(harness.root / "data/sessions" / f"{session_id}.json")
+            if saved is None:
+                return provider_count, 0
             if scenario == "open":
                 transcript_count = sum(marker in json.dumps(message) for message in saved["messages"])
             else:
