@@ -694,25 +694,13 @@ pub(super) fn load_runtime_state() -> LoadedSwarmRuntimeState {
         .values()
         .filter(|member| member.is_headless && member.status == "ready")
         .filter(|member| {
-            let Some(swarm_id) = member.swarm_id.as_ref().filter(|_| member.swarm_enabled) else {
-                return true;
-            };
-            let owner = member
-                .report_back_to_session_id
-                .as_ref()
-                .or_else(|| coordinators.get(swarm_id));
-            !owner.and_then(|id| members.get(id)).is_some_and(|owner| {
-                // Only an attached root can own spawned workers. Do not let
-                // provisional ready headless rows keep each other alive.
-                !owner.is_headless
-                    && owner.swarm_enabled
-                    && owner.swarm_id.as_ref() == Some(swarm_id)
-                    && super::coordinator_was_live_at_restart(
-                        owner,
-                        &live_before_restart,
-                        loaded_at,
-                    )
-            })
+            !has_live_root(
+                member,
+                &members,
+                &coordinators,
+                &live_before_restart,
+                loaded_at,
+            )
         })
         .map(|member| member.session_id.clone())
         .collect();
@@ -770,6 +758,41 @@ pub(super) fn load_runtime_state() -> LoadedSwarmRuntimeState {
         swarms_by_id,
         live_before_restart,
         running_before_restart,
+    }
+}
+
+fn has_live_root(
+    member: &SwarmMember,
+    members: &HashMap<String, SwarmMember>,
+    coordinators: &HashMap<String, String>,
+    live_before_restart: &HashSet<String>,
+    loaded_at: Instant,
+) -> bool {
+    let Some(swarm_id) = member.swarm_id.as_ref().filter(|_| member.swarm_enabled) else {
+        return false;
+    };
+    let mut visited = HashSet::from([member.session_id.as_str()]);
+    let mut current = member;
+    loop {
+        let Some(owner) = current
+            .report_back_to_session_id
+            .as_ref()
+            .or_else(|| coordinators.get(swarm_id))
+            .and_then(|id| members.get(id))
+        else {
+            return false;
+        };
+        if !visited.insert(owner.session_id.as_str())
+            || !owner.swarm_enabled
+            || owner.swarm_id.as_ref() != Some(swarm_id)
+            || !super::coordinator_was_live_at_restart(owner, live_before_restart, loaded_at)
+        {
+            return false;
+        }
+        if !owner.is_headless {
+            return true;
+        }
+        current = owner;
     }
 }
 
