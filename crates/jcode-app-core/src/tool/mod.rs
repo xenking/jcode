@@ -176,7 +176,7 @@ pub(crate) use session_policy::{
     session_delegable_tool_selection, session_mcp_alias_is_allowed,
 };
 use session_policy::{
-    budget_reporting_call, ensure_mcp_action_allowed, session_tool_policy, tool_hooks_configured,
+    budget_reporting_call, dispatched_effect, ensure_mcp_action_allowed, session_tool_policy,
 };
 #[cfg(test)]
 pub(crate) use session_policy::{
@@ -327,33 +327,7 @@ enum Dispatch<'a> {
     Group(&'a RwLock<()>),
 }
 
-fn dispatched_effect(tool: &dyn Tool, name: &str, input: &Value, ctx: &ToolContext) -> ToolEffect {
-    if remote_exec::routes(name, &ctx.session_id) || tool_hooks_configured() {
-        ToolEffect::Unknown
-    } else {
-        tool.effect(input, ctx)
-    }
-}
-
 impl Registry {
-    pub(crate) async fn effect(&self, name: &str, input: &Value, ctx: &ToolContext) -> ToolEffect {
-        let resolved = Self::resolve_tool_name_for_session(&ctx.session_id, name);
-        if sdk::custom(&ctx.session_id, resolved) {
-            return ToolEffect::Unknown;
-        }
-        let tool = self.tools.read().await.get(resolved).cloned();
-        tool.map_or(ToolEffect::Unknown, |tool| {
-            if self
-                .validators
-                .check_builtin(tool.as_ref(), resolved, input)
-                .is_err()
-            {
-                return ToolEffect::Unknown;
-            }
-            dispatched_effect(tool.as_ref(), resolved, input, ctx)
-        })
-    }
-
     /// A view for a *tool* sub-call (`batch`, `codemode`): same tool map, same
     /// session compaction state.
     ///

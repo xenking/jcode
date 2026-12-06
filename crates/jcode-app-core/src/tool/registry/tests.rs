@@ -8,12 +8,12 @@ use async_trait::async_trait;
 use serde_json::Value;
 use std::ffi::OsString;
 
-struct TestHomeGuard {
+pub(super) struct TestHomeGuard {
     previous: Option<OsString>,
 }
 
 impl TestHomeGuard {
-    fn new(path: &std::path::Path) -> Self {
+    pub(super) fn new(path: &std::path::Path) -> Self {
         let previous = std::env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", path);
         Self { previous }
@@ -55,7 +55,7 @@ impl Provider for MockProvider {
     }
 }
 
-fn mcp_test_context(working_dir: &std::path::Path) -> ToolContext {
+pub(super) fn mcp_test_context(working_dir: &std::path::Path) -> ToolContext {
     ToolContext {
         session_id: "mcp-registry-lifetime".to_string(),
         message_id: "message".to_string(),
@@ -65,33 +65,6 @@ fn mcp_test_context(working_dir: &std::path::Path) -> ToolContext {
         graceful_shutdown_signal: None,
         execution_mode: ToolExecutionMode::Direct,
     }
-}
-
-#[tokio::test]
-async fn read_only_worker_can_page_a_saved_result() {
-    let _env = crate::storage::lock_test_env();
-    let home = tempfile::tempdir().unwrap();
-    let _home = TestHomeGuard::new(home.path());
-    let registry = Registry::new(Arc::new(MockProvider)).await;
-    let mut ctx = mcp_test_context(home.path());
-    ctx.session_id = "read-only-result-test".into();
-    let _policy = register_granted_tool_policy(
-        &ctx.session_id,
-        None,
-        HashSet::new(),
-        true,
-        jcode_session_types::WorkerIsolation::ReadOnly,
-    );
-    let artifact = result_artifact::save(&ctx.session_id, "test result\n", None).unwrap();
-    let output = registry
-        .execute(
-            "read_result",
-            serde_json::json!({"intent": "Page a stored result", "handle": artifact["handle"], "select": {"kind": "lines"}}),
-            ctx,
-        )
-        .await
-        .unwrap();
-    assert!(output.output.contains("test result"));
 }
 
 pub(super) async fn register_empty_mcp_tools(registry: &Registry, working_dir: &std::path::Path) {

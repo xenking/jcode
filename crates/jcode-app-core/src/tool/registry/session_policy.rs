@@ -4,7 +4,7 @@
 use super::*;
 use std::sync::{LazyLock, RwLock as StdRwLock};
 
-pub(super) fn tool_hooks_configured() -> bool {
+fn tool_hooks_configured() -> bool {
     crate::config::config()
         .hooks
         .pre_tool_transform
@@ -13,6 +13,39 @@ pub(super) fn tool_hooks_configured() -> bool {
         || ["pre_tool", "post_tool", "post_tool_feedback"]
             .iter()
             .any(|event| crate::hooks::hook_configured(event))
+}
+
+pub(super) fn dispatched_effect(
+    tool: &dyn Tool,
+    name: &str,
+    input: &Value,
+    ctx: &ToolContext,
+) -> ToolEffect {
+    if remote_exec::routes(name, &ctx.session_id) || tool_hooks_configured() {
+        ToolEffect::Unknown
+    } else {
+        tool.effect(input, ctx)
+    }
+}
+
+impl Registry {
+    pub(crate) async fn effect(&self, name: &str, input: &Value, ctx: &ToolContext) -> ToolEffect {
+        let resolved = Self::resolve_tool_name_for_session(&ctx.session_id, name);
+        if sdk::custom(&ctx.session_id, resolved) {
+            return ToolEffect::Unknown;
+        }
+        let tool = self.tools.read().await.get(resolved).cloned();
+        tool.map_or(ToolEffect::Unknown, |tool| {
+            if self
+                .validators
+                .check_builtin(tool.as_ref(), resolved, input)
+                .is_err()
+            {
+                return ToolEffect::Unknown;
+            }
+            dispatched_effect(tool.as_ref(), resolved, input, ctx)
+        })
+    }
 }
 
 pub(super) fn budget_reporting_call(name: &str, input: &Value) -> bool {

@@ -168,20 +168,18 @@ async fn capture(mut child: tokio::process::Child) -> Result<ToolOutput> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{
+        MockProvider, TestHomeGuard, mcp_test_context, register_empty_mcp_tools,
+    };
     use super::*;
 
     #[tokio::test]
     async fn every_registered_builtin_has_an_explicit_read_only_decision() {
-        let registry = Registry::new_with_optional_tools(
-            Arc::new(super::super::tests::MockProvider),
-            true,
-            true,
-        )
-        .await;
+        let registry = Registry::new_with_optional_tools(Arc::new(MockProvider), true, true).await;
         registry.register_selfdev_tools().await;
         registry.register_ambient_tools().await;
         let workspace = tempfile::tempdir().unwrap();
-        super::super::tests::register_empty_mcp_tools(&registry, workspace.path()).await;
+        register_empty_mcp_tools(&registry, workspace.path()).await;
         let tools = registry.tools.read().await;
         for name in [
             "codemode",
@@ -197,5 +195,33 @@ mod tests {
             missing.is_empty(),
             "missing read-only decisions: {missing:?}"
         );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn read_only_worker_can_page_a_saved_result() {
+        let _env = crate::storage::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let _home = TestHomeGuard::new(home.path());
+        let registry = Registry::new(Arc::new(MockProvider)).await;
+        let mut ctx = mcp_test_context(home.path());
+        ctx.session_id = "read-only-result-test".into();
+        let _policy = register_granted_tool_policy(
+            &ctx.session_id,
+            None,
+            HashSet::new(),
+            true,
+            jcode_session_types::WorkerIsolation::ReadOnly,
+        );
+        let artifact = result_artifact::save(&ctx.session_id, "test result\n", None).unwrap();
+        let output = registry
+            .execute(
+                "read_result",
+                serde_json::json!({"intent": "Page a stored result", "handle": artifact["handle"], "select": {"kind": "lines"}}),
+                ctx,
+            )
+            .await
+            .unwrap();
+        assert!(output.output.contains("test result"));
     }
 }
