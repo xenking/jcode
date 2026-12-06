@@ -44,6 +44,12 @@ fn model_facing_swarm_definition_stays_compact() {
         .expect("working directory override must explain inheritance");
     assert!(working_dir.contains("override"));
     assert!(working_dir.contains("inherit the requesting session"));
+    let isolation = &schema["properties"]["isolation"];
+    assert_eq!(
+        isolation["enum"],
+        json!(["shared", "worktree", "read-only"])
+    );
+    assert_eq!(isolation["description"], "Required for spawn.");
     for field in ["action", "session_ids", "delivery"] {
         assert!(
             schema["properties"][field].get("description").is_none(),
@@ -214,13 +220,11 @@ async fn stale_worker_model_override_is_rejected_before_server_dispatch() {
 #[test]
 fn schema_requires_a_nonblank_label_for_spawn() {
     let schema = CommunicateTool::new().parameters_schema();
-    assert_eq!(schema["properties"]["label"]["minLength"], json!(1));
-    assert!(
-        schema["properties"]["label"]["description"]
-            .as_str()
-            .expect("label description")
-            .contains("Required for spawn")
-    );
+    let label = &schema["properties"]["label"];
+    assert_eq!(label["minLength"], json!(1));
+    let description = label["description"].as_str().expect("label description");
+    assert!(description.contains("Required") && description.contains("spawn"));
+    assert!(description.contains("todo lane"));
     assert!(schema["properties"]["action"].get("description").is_none());
 
     // Spawn's conditional requirement is enforced by required_spawn_label,
@@ -230,13 +234,8 @@ fn schema_requires_a_nonblank_label_for_spawn() {
         .as_str()
         .expect("prompt description");
     assert!(prompt_description.contains("Extra spawn context"));
-    assert!(prompt_description.contains("not lane tasks"));
-    assert!(
-        schema["properties"]["label"]["description"]
-            .as_str()
-            .expect("label description")
-            .contains("source of truth")
-    );
+    assert!(prompt_description.contains("Forward session images"));
+    assert!(prompt_description.contains("[#img_…]"));
 }
 
 #[test]
@@ -338,13 +337,14 @@ fn description_includes_swarm_prompt_guidance() {
     let tool = CommunicateTool::new();
     let description = tool.description();
     assert!(
-        description.starts_with("Coordinate agents"),
+        description.starts_with("Coordinate todo-lane workers."),
         "description should lead with the short coordination summary"
     );
     assert!(
         description.contains("Swarm prompt"),
         "description should embed the swarm prompt section"
     );
+    assert!(description.contains("ask their coordinator for extensions via request_budget"));
 }
 
 #[test]

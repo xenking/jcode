@@ -1,8 +1,9 @@
 //! Per-session tool allow and deny policy: what a session's config, SDK and agent
 //! profile let it call, and the MCP surfaces that policy also governs.
 
-use super::*;
 use std::sync::{LazyLock, RwLock as StdRwLock};
+
+use super::*;
 
 pub(super) fn tool_hooks_configured() -> bool {
     crate::config::config()
@@ -282,4 +283,138 @@ pub(crate) fn session_mcp_alias_is_allowed(
     allowed
         && !tool_name_is_disabled(&policy.disabled_tools, alias)
         && !tool_name_is_disabled(&policy.disabled_tools, legacy_name)
+}
+
+tokio::task_local! {
+    pub(super) static REMOTE_READ_ONLY_CHECKOUT: bool;
+}
+
+pub(super) fn read_only_checkout(session_id: &str) -> bool {
+    REMOTE_READ_ONLY_CHECKOUT
+        .try_with(|read_only| *read_only)
+        .unwrap_or(false)
+        || session_tool_policy(session_id).is_some_and(|policy| policy.is_read_only())
+}
+
+pub(super) fn checkout_to_protect(ctx: &ToolContext) -> Option<std::path::PathBuf> {
+    read_only_checkout(&ctx.session_id).then(|| ctx.resolve_path(std::path::Path::new(".")))
+}
+
+#[cfg(test)]
+mod read_only_tests {
+    use super::super::tests::{
+        MockProvider, TestHomeGuard, mcp_test_context, register_empty_mcp_tools,
+    };
+    use super::*;
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Decision {
+        Normal,
+        CheckWritePath,
+    }
+
+    fn decision(name: &str) -> Option<Decision> {
+        Some(match name {
+            "edit" | "write" | "apply_patch" => Decision::CheckWritePath,
+            "read"
+            | "read_result"
+            | "agentgrep"
+            | "todo"
+            | "swarm"
+            | "bg"
+            | "memory"
+            | "skill_manage"
+            | "webfetch"
+            | "websearch"
+            | "jcode_docs"
+            | "session_search"
+            | "conversation_search"
+            | "rollout_wait"
+            | "load_tools"
+            | "bash"
+            | "mcp"
+            | "mcp_search"
+            | "mcp_call"
+            | "batch"
+            | "codemode"
+            | "side_panel"
+            | "panel"
+            | "applet"
+            | "user_response"
+            | "browser"
+            | "macos_computer_use"
+            | "maintainer_feedback"
+            | "ask"
+            | "gmail"
+            | "calendar"
+            | "schedule"
+            | "desktop"
+            | "selfdev"
+            | "desktop_selfdev"
+            | "advisor"
+            | "debug_socket"
+            | "end_ambient_cycle"
+            | "schedule_ambient"
+            | "request_permission"
+            | "send_message" => Decision::Normal,
+            _ => return None,
+        })
+    }
+
+    #[tokio::test]
+    async fn every_registered_builtin_has_an_explicit_read_only_decision() {
+        let registry = Registry::new(Arc::new(MockProvider)).await;
+        registry.register_selfdev_tools().await;
+        registry.register_ambient_tools().await;
+        let workspace = tempfile::tempdir().unwrap();
+        register_empty_mcp_tools(&registry, workspace.path()).await;
+        let host = registry.downgrade();
+        let mut tools = registry.tools.write().await;
+        builtin::register_optional_tools(&mut tools, Some(host), Some(Arc::new(MockProvider)));
+        for name in [
+            "codemode",
+            "advisor",
+            "mcp",
+            "debug_socket",
+            "end_ambient_cycle",
+        ] {
+            assert!(tools.contains_key(name), "test did not register {name}");
+        }
+        let missing: Vec<_> = tools
+            .keys()
+            .filter(|name| decision(name).is_none())
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "missing read-only decisions: {missing:?}"
+        );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn read_only_worker_can_page_a_saved_result() {
+        let _env = crate::storage::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let _home = TestHomeGuard::new(home.path());
+        let registry = Registry::new(Arc::new(MockProvider)).await;
+        let mut ctx = mcp_test_context(home.path());
+        ctx.session_id = "read-only-result-test".into();
+        let _policy = register_granted_tool_policy(
+            &ctx.session_id,
+            None,
+            HashSet::new(),
+            true,
+            jcode_session_types::WorkerIsolation::ReadOnly,
+        );
+        let artifact = result_artifact::save(&ctx.session_id, "test result\n", None).unwrap();
+        let output = registry
+            .execute(
+                "read_result",
+                serde_json::json!({"intent": "Page a stored result", "handle": artifact["handle"], "select": {"kind": "lines"}}),
+                ctx,
+            )
+            .await
+            .unwrap();
+        assert!(output.output.contains("test result"));
+    }
 }

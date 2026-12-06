@@ -304,7 +304,7 @@ impl Agent {
             // and let the SDK overlay below retain any custom tool definition.
             swarm.description = swarm.description.replace(
                 crate::prompt::DEFAULT_SWARM_PROMPT.trim(),
-                "Follow Jarvis root coordination. Delegate substantive execution, including single-lane work. Worker-owned todo lanes launch automatically, so do not spawn another worker for the same lane.",
+                "Follow the system prompt's Jarvis root coordination section.",
             );
         }
         if enabled.is_none() && !self.disabled_tools.is_empty() {

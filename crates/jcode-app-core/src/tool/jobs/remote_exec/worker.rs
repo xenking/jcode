@@ -130,6 +130,7 @@ where
                 message_id,
                 tool_call_id,
                 working_dir,
+                read_only_checkout,
                 #[cfg(unix)]
                 supervised_bash,
                 #[cfg(not(unix))]
@@ -150,7 +151,10 @@ where
                             graceful_shutdown_signal: None,
                             execution_mode: ToolExecutionMode::AgentTurn,
                         };
-                        let work = registry.execute_local(&name, input, ctx);
+                        let work = crate::tool::session_policy::REMOTE_READ_ONLY_CHECKOUT.scope(
+                            read_only_checkout,
+                            registry.execute_local(&name, input, ctx),
+                        );
                         #[cfg(unix)]
                         if supervised_bash && name == "bash" {
                             crate::tool::BASH_SUPERVISED.scope((), work).await

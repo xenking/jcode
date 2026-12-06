@@ -138,7 +138,7 @@ async fn first_turn_publishes_a_session_renamed_event() {
     agent
         .append_user_context_message(
             "Use model claude-opus-5-5. Repo ~/projects/github.com/xenking/jcode\n\n\
-             Authoritative assigned todo lane:\nYour todo list is this lane, in order.",
+             Authoritative assigned todo lane:\nUse `todo` to track this lane in order: status, details, and steps.",
             Vec::new(),
             None,
         )

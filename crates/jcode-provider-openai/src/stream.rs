@@ -544,10 +544,9 @@ fn parse_openai_response_event_inner(
                 .as_ref()
                 .and_then(extract_stop_reason_from_response)
                 .or_else(|| Some("incomplete".to_string()));
-            if let Some(response) = event.response
-                && let Some(usage_event) = extract_usage_from_response(&response)
-            {
-                pending.push_back(usage_event);
+            if let Some(response) = event.response {
+                pending.extend(extract_service_tier(&response));
+                append_usage(&response, pending);
             }
             pending.push_back(StreamEvent::MessageEnd { stop_reason });
             return pending.pop_front();
@@ -560,10 +559,8 @@ fn parse_openai_response_event_inner(
                 .response
                 .as_ref()
                 .and_then(extract_stop_reason_from_response);
-            if let Some(response) = event.response
-                && let Some(usage_event) = extract_usage_from_response(&response)
-            {
-                pending.push_back(usage_event);
+            if let Some(response) = event.response {
+                append_usage(&response, pending);
             }
             pending.push_back(StreamEvent::MessageEnd { stop_reason });
             return pending.pop_front();
@@ -1039,16 +1036,39 @@ fn extract_input_token_detail(usage: &Value, field: &str) -> Option<u64> {
         .find_map(|key| usage.get(key)?.get(field)?.as_u64())
 }
 
+fn append_usage(response: &Value, pending: &mut VecDeque<StreamEvent>) {
+    if let Some(long_ttl) = extract_long_cache_writes(response) {
+        pending.push_back(StreamEvent::CacheWriteLongTtlTokens(long_ttl));
+    }
+    pending.extend(extract_usage_from_response(response));
+}
+
+pub fn extract_long_cache_writes(response: &Value) -> Option<u64> {
+    response
+        .pointer("/usage/input_tokens_details/cache_write_tokens_details/ttl_12h_tokens")
+        .and_then(Value::as_u64)
+}
+
 /// Extract provider counters without converting inclusive OpenAI input totals.
 pub fn extract_usage_from_response(response: &Value) -> Option<StreamEvent> {
     let usage = response.get("usage")?;
     let input_tokens = usage.get("input_tokens").and_then(|v| v.as_u64());
-    let output_tokens = usage.get("output_tokens").and_then(|v| v.as_u64());
+    // Responses output_tokens already includes reasoning.
+    let output_tokens = usage.get("output_tokens").and_then(Value::as_u64);
     // OpenAI input_tokens is the total, including both cache-read and
     // cache-write subsets. Do not add these details to it or infer writes from
     // an uncached remainder: missing details mean unknown, not zero.
     let cache_read_input_tokens = extract_input_token_detail(usage, "cached_tokens");
-    let cache_creation_input_tokens = extract_input_token_detail(usage, "cache_write_tokens");
+    let cache_creation_input_tokens = extract_input_token_detail(usage, "cache_write_tokens")
+        .or_else(|| {
+            let writes = usage.pointer("/input_tokens_details/cache_write_tokens_details")?;
+            Some(
+                writes
+                    .get("ttl_30m_tokens")?
+                    .as_u64()?
+                    .saturating_add(writes.get("ttl_12h_tokens")?.as_u64()?),
+            )
+        });
     if input_tokens.is_some()
         || output_tokens.is_some()
         || cache_read_input_tokens.is_some()

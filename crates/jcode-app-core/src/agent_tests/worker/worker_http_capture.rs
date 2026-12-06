@@ -247,7 +247,10 @@ async fn faulty_worker_turn(
         .unwrap();
     for _ in 0..seeded {
         worker.session.reserve_spawn_request().unwrap();
-        worker.session.book_spawn_attempt(0, 0, Some(0)).unwrap();
+        worker
+            .session
+            .book_spawn_attempt(0, 0, jcode_session_types::SpawnAttemptCost::NotSent)
+            .unwrap();
     }
 
     let error = tokio::time::timeout(Duration::from_secs(60), worker.run_once_capture("go"))

@@ -5,12 +5,14 @@ use chrono::Utc;
 use jcode_session_types::budget::{
     BudgetDecision, BudgetDelta, BudgetMeter, BudgetRequest, BudgetUsage,
 };
-use jcode_session_types::{SpawnGrant, SpawnLimits};
+use jcode_session_types::{SpawnGrant, SpawnGrantEdit, SpawnLimits};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
+mod owner_grant;
 mod pending;
 mod provider_requests;
+pub use owner_grant::{set_spawn_grant, spawn_grant_state};
 use pending::Notice;
 pub use pending::{
     BudgetPhase, BudgetStatus, PendingBudget, advance_notice, is_pending, pending_requests,
@@ -18,23 +20,17 @@ pub use pending::{
 };
 pub use provider_requests::{ProviderRequest, reserve_provider_request};
 
-pub(crate) fn targets_protected_files(tool: &str, input: &str) -> bool {
-    if matches!(tool, "swarm" | "todo") {
+pub const LEDGER_FILENAME: &str = concat!("worker-budgets", ".sqlite3");
+
+pub(crate) fn mentions_budget_store(tool: &str, input: &str) -> bool {
+    // File tools check resolved targets in the registry after hooks run.
+    if matches!(tool, "swarm" | "todo" | "edit" | "write" | "apply_patch") {
         return false;
     }
-    if input.contains("worker-budgets.sqlite3")
+    input.contains(LEDGER_FILENAME)
         || input.match_indices("worker-budget").any(|(offset, stem)| {
             let rest = &input[offset + stem.len()..];
             rest.starts_with(".json") || rest.starts_with("-state.json")
-        })
-    {
-        return true;
-    }
-    matches!(tool, "edit" | "write" | "apply_patch")
-        && ["hooks", "config.toml"].iter().any(|name| {
-            input.contains(&format!(".jcode/{name}"))
-                || crate::storage::jcode_dir()
-                    .is_ok_and(|home| input.contains(&*home.join(name).to_string_lossy()))
         })
 }
 
@@ -44,6 +40,8 @@ struct Budget {
     started_at: i64,
     usage: BudgetUsage,
     pending: Option<BudgetRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_baseline: Option<BudgetDelta>,
     #[serde(default)]
     notice: Notice,
     #[serde(default)]
@@ -78,7 +76,7 @@ impl std::fmt::Display for Exhausted {
 impl std::error::Error for Exhausted {}
 
 fn open(create: bool) -> Result<Option<Connection>> {
-    let path = crate::storage::jcode_dir()?.join("worker-budgets.sqlite3");
+    let path = crate::storage::jcode_dir()?.join(LEDGER_FILENAME);
     if !create && !path.try_exists()? {
         return Ok(None);
     }
@@ -132,6 +130,7 @@ fn register(db: &Connection, id: &str, limits: SpawnLimits, started_at: i64) -> 
         started_at,
         usage: BudgetUsage::default(),
         pending: None,
+        pending_baseline: None,
         notice: Notice::default(),
         paused_since: None,
         denial: None,
@@ -180,6 +179,14 @@ impl Budget {
                 self.limits.runtime_secs,
             ),
         ]
+    }
+
+    fn resume(&mut self, now: i64) {
+        if let Some(since) = self.paused_since.take() {
+            self.started_at = self
+                .started_at
+                .saturating_add(now.saturating_sub(since).max(0));
+        }
     }
 
     fn remaining(&self, now: i64) -> BudgetDelta {
@@ -241,10 +248,8 @@ fn admit(db: &mut Connection, worker: &str, reporting: bool, now: i64) -> Result
             .into());
         }
     }
-    if budget.limits.tool_calls.is_some() {
-        budget.usage.tool_calls += 1;
-        store(&tx, worker, &budget)?;
-    }
+    budget.usage.tool_calls = budget.usage.tool_calls.saturating_add(1);
+    store(&tx, worker, &budget)?;
     tx.commit()?;
     Ok(true)
 }
@@ -326,11 +331,8 @@ fn decide_in(
         "only the coordinator receiving this request can decide it"
     );
     ensure!(pending.id == request_id, "budget request has changed");
-    if let Some(since) = budget.paused_since.take() {
-        budget.started_at = budget
-            .started_at
-            .saturating_add(now.saturating_sub(since).max(0));
-    }
+    budget.pending_baseline = None;
+    budget.resume(now);
     match decision {
         BudgetDecision::Grant { extra } => {
             ensure!(

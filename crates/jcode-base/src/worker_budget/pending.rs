@@ -202,6 +202,7 @@ pub(super) fn submit_in(
     }
     audit(&tx, &request, None, now)?;
     budget.pending = Some(request.clone());
+    budget.pending_baseline = Some(budget.remaining(now));
     store(&tx, &request.worker, &budget)?;
     tx.commit()?;
     Ok(Submission {

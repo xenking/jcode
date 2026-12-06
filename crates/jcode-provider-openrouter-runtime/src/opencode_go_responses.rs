@@ -335,21 +335,16 @@ impl ResponsesStream {
                     self.thinking = false;
                 }
                 let response = value.get("response").unwrap_or(&value);
-                if let Some(usage) = response.get("usage") {
-                    let input_tokens = usage.get("input_tokens").and_then(Value::as_u64);
-                    let output_tokens = usage.get("output_tokens").and_then(Value::as_u64);
-                    if input_tokens.is_some() || output_tokens.is_some() {
-                        self.pending.push(StreamEvent::TokenUsage {
-                            input_tokens,
-                            output_tokens,
-                            cache_read_input_tokens: usage
-                                .get("input_tokens_details")
-                                .and_then(|details| details.get("cached_tokens"))
-                                .and_then(Value::as_u64),
-                            cache_creation_input_tokens: None,
-                        });
-                    }
+                if let Some(tokens) =
+                    jcode_provider_openai::stream::extract_long_cache_writes(response)
+                {
+                    self.pending
+                        .push(StreamEvent::CacheWriteLongTtlTokens(tokens));
                 }
+                self.pending
+                    .extend(jcode_provider_openai::stream::extract_usage_from_response(
+                        response,
+                    ));
                 let reason = response
                     .get("incomplete_details")
                     .and_then(|details| details.get("reason"))

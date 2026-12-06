@@ -315,15 +315,12 @@ fn lane_brief(
     independent_plan: bool,
     already_in_prompt: Option<&str>,
 ) -> String {
-    let mut brief = String::from(
-        "Your todo list is this lane, in order. It stays in sync with the coordinator: \
-         update it with the todo tool as you work (mark items in progress and done, add \
-         details, split or add steps). ",
-    );
+    let mut brief =
+        String::from("Use `todo` to track this lane in order: status, details, and steps. ");
     brief.push_str(if independent_plan {
-        "Use separate lanes for your workers. Only this assigned lane syncs upstream.\n"
+        "Use separate lanes for child work. Only this lane syncs upstream.\n"
     } else {
-        "Keep to this lane; message the coordinator for anything outside it.\n"
+        "Message the coordinator for work outside this lane.\n"
     });
     for todo in lane {
         brief.push_str(&format!("- [{}] {}", todo.status, todo.content));
@@ -1120,7 +1117,7 @@ mod tests {
         todos[1].details = Some("touch src/lexer.rs".into());
         let lane = crate::todo::stages::lane_todos_for_worker(&todos, "lane:1:parser");
         let brief = lane_brief(&lane, false, None);
-        assert!(brief.starts_with("Your todo list is this lane"), "{brief}");
+        assert!(brief.starts_with("Use `todo`"), "{brief}");
         assert!(brief.contains("- [pending] task p1\n"), "{brief}");
         assert!(
             brief.ends_with("- [pending] task p2: touch src/lexer.rs"),

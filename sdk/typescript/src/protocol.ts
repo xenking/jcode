@@ -296,13 +296,26 @@ export interface SideQuestionTopic {
   context?: SessionCatalogContext;
 }
 
+export interface SpawnRights {
+  depth: number;
+  max_agents: number;
+  profiles?: string[];
+  models?: string[];
+}
+
+export interface SpawnGrantEdit {
+  rights: SpawnRights;
+  tool_calls?: number;
+  runtime_secs?: number;
+}
+
 export interface SpawnGrant {
   modes?: string[];
   profile?: string;
   tools?: string[];
   exclude_tools?: string[];
-  spawn?: { depth: number; max_agents: number; profiles?: string[]; models?: string[] };
-  limits?: { requests?: number; runtime_secs?: number; cost_usd_milli?: number; context_tokens?: number };
+  spawn?: SpawnRights;
+  limits?: { requests?: number; tool_calls?: number; runtime_secs?: number; cost_usd_milli?: number; context_tokens?: number };
   /** Daemon-derived effective model and effort ceiling. */
   model_policy?: { route_allowlists?: string[][]; effort_cap?: string };
 }
@@ -795,6 +808,7 @@ export type ApiRequest =
   | { req: "rename_session"; session_id: string; title?: string }
   | { req: "set_session_env"; session_id: string; env: Record<string, string> }
   | { req: "set_session_saved"; session_id: string; saved: boolean; label?: string }
+  | { req: "set_spawn_grant"; session_id: string; target_session_id: string; grant: SpawnGrantEdit }
   | {
       req: "applet_action";
       session_id: string;
@@ -1519,6 +1533,7 @@ export const KNOWN_REQUEST_KINDS = [
   "rename_session",
   "set_session_env",
   "set_session_saved",
+  "set_spawn_grant",
   "applet_action",
   "close_applet",
   "rewind_undo",

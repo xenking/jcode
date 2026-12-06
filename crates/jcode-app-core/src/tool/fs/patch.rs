@@ -109,7 +109,12 @@ impl Tool for PatchTool {
             });
             prepared.push(file);
         }
-        super::file_commit::commit_all(locks, mutations).await?;
+        super::file_commit::commit_all(
+            locks,
+            mutations,
+            super::session_policy::checkout_to_protect(&ctx),
+        )
+        .await?;
         for (patch, file) in patches.iter().zip(prepared) {
             let (msg, diff) = file.report(&ctx).await;
             if diff.is_empty() {
@@ -123,6 +128,13 @@ impl Tool for PatchTool {
         config_watch.finish(&mut body);
         Ok(ToolOutput::new(body))
     }
+}
+
+pub(super) fn target_paths(text: &str) -> Result<Vec<String>> {
+    Ok(parse_patch(text)?
+        .into_iter()
+        .map(|patch| patch.path)
+        .collect())
 }
 
 fn parse_patch(text: &str) -> Result<Vec<FilePatch>> {

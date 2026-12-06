@@ -314,8 +314,27 @@ impl Delivery {
         owner: bool,
     ) -> Result<Value> {
         let request = worker_budget::decide(worker, coordinator, id, decision)?;
+        let woke = self.publish_decision(&request, decision, owner).await;
+        Ok(
+            json!({"request_id": request.id, "worker": worker, "outcome": decision, "wake_delivered": woke}),
+        )
+    }
+
+    pub(in crate::server) async fn owner_grant_settled(&self, request: &BudgetRequest) {
+        let decision = BudgetDecision::Grant {
+            extra: request.extra,
+        };
+        self.publish_decision(request, &decision, true).await;
+    }
+
+    async fn publish_decision(
+        &self,
+        request: &BudgetRequest,
+        decision: &BudgetDecision,
+        owner: bool,
+    ) -> bool {
         close_card(
-            &request,
+            request,
             match decision {
                 BudgetDecision::Grant { .. } => "Budget extension granted",
                 BudgetDecision::Deny { reason } => reason,
@@ -323,13 +342,13 @@ impl Delivery {
         );
         PENDING_CHANGED.notify_one();
         let wake = || BudgetWake::BudgetDecision {
-            request: &request,
+            request,
             outcome: decision,
         };
-        let woke = self.deliver(worker, wake(), "Continue the same task if granted. If denied, wrap up and report what is done and what remains.", &format!("{}-decision", request.id), false).await;
+        let woke = self.deliver(&request.worker, wake(), "Continue the same task if granted. If denied, wrap up and report what is done and what remains.", &format!("{}-decision", request.id), false).await;
         if owner {
             self.deliver(
-                coordinator,
+                &request.coordinator,
                 wake(),
                 "The owner already resolved this request. Do not decide it again.",
                 &format!("{}-owner", request.id),
@@ -337,9 +356,7 @@ impl Delivery {
             )
             .await;
         }
-        Ok(
-            json!({"request_id": request.id, "worker": worker, "outcome": decision, "wake_delivered": woke}),
-        )
+        woke
     }
 
     async fn deliver(

@@ -27,6 +27,7 @@ async fn call(
     name: &str,
     input: Value,
     dir: &std::path::Path,
+    read_only_checkout: bool,
 ) -> Frame {
     let frame = Frame::Call {
         id,
@@ -37,6 +38,7 @@ async fn call(
         tool_call_id: format!("call-{id}"),
         working_dir: Some(dir.to_path_buf()),
         supervised_bash: false,
+        read_only_checkout,
     };
     let line = serde_json::to_string(&frame).unwrap() + "\n";
     to_worker.write_all(line.as_bytes()).await.unwrap();
@@ -60,6 +62,7 @@ async fn worker_reports_output_failure_without_waiting_for_input_eof() {
         tool_call_id: "call".into(),
         working_dir: None,
         supervised_bash: false,
+        read_only_checkout: false,
     };
     to_worker
         .write_all((serde_json::to_string(&frame).unwrap() + "\n").as_bytes())
@@ -81,6 +84,25 @@ async fn worker_runs_workspace_tools_and_refuses_runtime_tools() {
     let worker = tokio::spawn(run_worker(worker_in, worker_out));
     let mut from_worker = BufReader::new(from_worker).lines();
 
+    let denied = call(
+        &mut to_worker,
+        &mut from_worker,
+        0,
+        "write",
+        serde_json::json!({"file_path": "note.txt", "content": "must not appear\n"}),
+        dir.path(),
+        true,
+    )
+    .await;
+    let Frame::Result {
+        error: Some(error), ..
+    } = denied
+    else {
+        panic!("expected checkout write refusal")
+    };
+    assert!(error.contains("This is a read-only worker"), "{error}");
+    assert!(!dir.path().join("note.txt").exists());
+
     let wrote = call(
         &mut to_worker,
         &mut from_worker,
@@ -88,6 +110,7 @@ async fn worker_runs_workspace_tools_and_refuses_runtime_tools() {
         "write",
         serde_json::json!({"file_path": "note.txt", "content": "from the worker\n"}),
         dir.path(),
+        false,
     )
     .await;
     assert!(matches!(
@@ -110,6 +133,7 @@ async fn worker_runs_workspace_tools_and_refuses_runtime_tools() {
         "bash",
         serde_json::json!({"command": "cat note.txt && pwd"}),
         dir.path(),
+        true,
     )
     .await;
     let Frame::Result { output, error, .. } = ran else {
@@ -127,6 +151,7 @@ async fn worker_runs_workspace_tools_and_refuses_runtime_tools() {
         "todo",
         serde_json::json!({}),
         dir.path(),
+        false,
     )
     .await;
     let Frame::Result { error, .. } = refused else {

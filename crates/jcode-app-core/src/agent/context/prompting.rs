@@ -365,6 +365,9 @@ impl Agent {
                 prompt.push_str(include_str!("jarvis_coordinator.md").trim());
             }
         }
+        if self.session.worker_isolation() == jcode_session_types::WorkerIsolation::ReadOnly {
+            prompt.push_str("\n\nRead-only worker: do not run state-changing commands in the checkout. Do not create, change, move, or delete checkout files or create commits. Write notes and reports to scratch or temp.");
+        }
         prompt
     }
 

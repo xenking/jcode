@@ -6,16 +6,26 @@
 
 use super::*;
 
+fn insert_tool<T: Tool + 'static>(tools: &mut HashMap<String, Arc<dyn Tool>>, name: &str, tool: T) {
+    tools.insert(name.into(), Arc::new(tool));
+}
+
+pub(super) fn register_optional_tools(
+    tools: &mut HashMap<String, Arc<dyn Tool>>,
+    codemode_host: Option<WeakHost>,
+    advisor_provider: Option<Arc<dyn Provider>>,
+) {
+    if let Some(host) = codemode_host {
+        insert_tool(tools, "codemode", codemode::CodemodeTool::new(host));
+    }
+    if let Some(provider) = advisor_provider {
+        insert_tool(tools, "advisor", advisor::AdvisorTool::new(provider));
+    }
+}
+
 impl Registry {
     pub(super) fn shared_skills_registry() -> Arc<RwLock<SkillRegistry>> {
         SkillRegistry::shared_registry()
-    }
-
-    pub(super) fn insert_tool<T>(tools: &mut HashMap<String, Arc<dyn Tool>>, name: &str, tool: T)
-    where
-        T: Tool + 'static,
-    {
-        tools.insert(name.into(), Arc::new(tool) as Arc<dyn Tool>);
     }
 
     pub(super) fn insert_tool_timed<T>(
@@ -27,7 +37,7 @@ impl Registry {
         T: Tool + 'static,
     {
         let start = std::time::Instant::now();
-        Self::insert_tool(tools, name, make_tool());
+        insert_tool(tools, name, make_tool());
         timings.push((name.to_string(), start.elapsed().as_millis()));
     }
 
@@ -160,7 +170,7 @@ impl Registry {
         // Clone the Arc entries (cheap refcount bumps, not deep copies)
         let mut tools = base.clone();
         // SkillTool needs the skills registry reference (shared across sessions)
-        Self::insert_tool(
+        insert_tool(
             &mut tools,
             "skill_manage",
             skill::SkillTool::new(skills.clone()),
@@ -170,7 +180,7 @@ impl Registry {
         // process-wide instance. Existing sessions keep their stable tool
         // definition (and provider KV cache), while newly created agents see
         // prompt edits immediately.
-        Self::insert_tool(&mut tools, "swarm", communicate::CommunicateTool::new());
+        insert_tool(&mut tools, "swarm", communicate::CommunicateTool::new());
         tools
     }
 
@@ -195,7 +205,7 @@ impl Registry {
 
         let base_start = std::time::Instant::now();
         let mut tools_map = Self::base_tools(&skills);
-        Self::insert_tool(
+        insert_tool(
             &mut tools_map,
             "read_result",
             result_artifact::ReadResultTool,
@@ -204,34 +214,23 @@ impl Registry {
 
         // Per-session tools that need provider/registry references
         let session_tools_start = std::time::Instant::now();
-        Self::insert_tool(
+        insert_tool(
             &mut tools_map,
             "batch",
             batch::BatchTool::new(registry.downgrade()),
         );
-        Self::insert_tool(
+        insert_tool(
             &mut tools_map,
             "conversation_search",
             conversation_search::ConversationSearchTool::new(compaction),
         );
-        // Codemode is opt-in (`[tools] codemode = true`). When off, the tool
-        // is never registered, so it costs nothing and never reaches a model.
-        if codemode::enabled() {
-            Self::insert_tool(
-                &mut tools_map,
-                "codemode",
-                codemode::CodemodeTool::new(registry.downgrade()),
-            );
-        }
-        // The advisor is opt-in (`[agents.advisor] model`). Unconfigured, it
-        // is never registered and costs nothing.
-        if crate::advisor::AdvisorSettings::from_config().is_some() {
-            Self::insert_tool(
-                &mut tools_map,
-                "advisor",
-                advisor::AdvisorTool::new(Arc::clone(&provider)),
-            );
-        }
+        register_optional_tools(
+            &mut tools_map,
+            codemode::enabled().then(|| registry.downgrade()),
+            crate::advisor::AdvisorSettings::from_config()
+                .is_some()
+                .then_some(provider),
+        );
         let session_tools_ms = session_tools_start.elapsed().as_millis();
 
         let write_start = std::time::Instant::now();

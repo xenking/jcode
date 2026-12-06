@@ -111,20 +111,28 @@ pub(super) async fn commit(
     locks: FileLocks,
     snapshot: FileSnapshot,
     new_bytes: Vec<u8>,
+    protected_checkout: Option<PathBuf>,
 ) -> Result<()> {
-    commit_all(locks, vec![snapshot.replace(new_bytes)]).await
+    commit_all(locks, vec![snapshot.replace(new_bytes)], protected_checkout).await
 }
 
 /// Stage every replacement and check every preimage before changing a file.
 /// After publication starts, stop on the first failure without rolling back
 /// earlier changes. Rollback could overwrite another writer's work.
-pub(super) async fn commit_all(locks: FileLocks, changes: Vec<Mutation>) -> Result<()> {
+pub(super) async fn commit_all(
+    locks: FileLocks,
+    changes: Vec<Mutation>,
+    protected_checkout: Option<PathBuf>,
+) -> Result<()> {
     if changes.is_empty() {
         return Ok(());
     }
     tokio::task::spawn_blocking(move || {
         // spawn_blocking can finish after the calling tool is cancelled.
         let _locks = locks;
+        if let Some(cwd) = protected_checkout {
+            check_checkout(&cwd, &changes)?;
+        }
         let staged = changes
             .into_iter()
             .map(Mutation::stage)
@@ -148,7 +156,28 @@ pub(super) async fn commit_all(locks: FileLocks, changes: Vec<Mutation>) -> Resu
     .await?
 }
 
-fn target_path(path: &Path) -> io::Result<PathBuf> {
+fn check_checkout(cwd: &Path, changes: &[Mutation]) -> Result<()> {
+    let cwd = fs::canonicalize(cwd)?;
+    let root = cwd
+        .ancestors()
+        .find(|path| path.join(".git").exists())
+        .unwrap_or(&cwd);
+    for mutation in changes {
+        let snapshot = &mutation.snapshot;
+        let within_checkout = match mutation.change {
+            Change::Replace(_) => snapshot.target.starts_with(root),
+            // Removing a symlink writes to the entry's directory, not to its referent.
+            Change::Remove => target_path(parent(&snapshot.path))?.starts_with(root),
+        };
+        anyhow::ensure!(
+            !within_checkout,
+            "This is a read-only worker: write reports or notes to scratch, not the checkout."
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn target_path(path: &Path) -> io::Result<PathBuf> {
     resolve_target(path, 40)
 }
 
