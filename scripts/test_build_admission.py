@@ -132,7 +132,8 @@ class BuildAdmission(unittest.TestCase):
             floor = 3 * margin
             policy.write_text(
                 f'{{"floor":{floor},"dev":{claim},"desktop":{claim},"release":{claim},'
-                f'"agent_floor":{floor},"check_cold":{claim},"aux_floor":0,"aux":0}}'
+                f'"agent_floor":{floor},"check_cold":{claim},"aux_floor":0,"aux":0,'
+                '"max_load_1m":0,"min_available_memory":0}'
             )
 
             def put(path, text, executable=False):
