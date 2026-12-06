@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+mod disk;
 mod operator;
 mod reviewed;
 mod toolchain;
@@ -196,7 +197,7 @@ impl MacHost {
     }
 
     fn checkout_command(&self, repo: Repo, dir: &Path) -> Command {
-        let mut command = disk_admission_command("rollout-checkout", "checkout");
+        let mut command = disk::admit("rollout-checkout", "checkout");
         command
             .arg("--path")
             .arg(self.worktree(repo))
@@ -254,7 +255,7 @@ impl MacHost {
     }
 
     fn cli_build_command(&self, pair: &Pair) -> Command {
-        let mut command = disk_admission_command("rollout-cli", "release");
+        let mut command = disk::admit("rollout-cli", "release");
         command
             .args(["--cargo", "--", "cargo"])
             .current_dir(&self.layout.jcode_worktree)
@@ -293,7 +294,7 @@ impl MacHost {
                 Some(Shaders::RUNTIME_FEATURE)
             }
         };
-        let mut command = disk_admission_command("rollout-desktop", "desktop");
+        let mut command = disk::admit("rollout-desktop", "desktop");
         command
             .arg("--path")
             .arg(&self.layout.dist_dir)
@@ -311,7 +312,7 @@ impl MacHost {
             .arg("--")
             .arg(&script)
             .current_dir(worktree)
-            .env("JCODE_BUILD_ADMISSION_PYTHON", BUILD_ADMISSION)
+            .env("JCODE_BUILD_ADMISSION_PYTHON", disk::ADMISSION)
             .env("JCODE_REPO", &self.layout.jcode_worktree)
             .env("OUT_DIR", &self.layout.dist_dir)
             .env("PACKAGE_TARGETS", TARGET)
@@ -394,11 +395,15 @@ impl Host for MacHost {
             .target_dir
             .ancestors()
             .find(|path| path.exists());
-        let home_free = free_gb(&self.jcode_home)?;
+        let home_free = disk::free_gib(&self.jcode_home)?;
         Ok(match target {
-            Some(target) if target != self.jcode_home => home_free.min(free_gb(target)?),
+            Some(target) if target != self.jcode_home => home_free.min(disk::free_gib(target)?),
             _ => home_free,
         })
+    }
+
+    fn reclaim_disk(&mut self, minimum_gib: u64) -> Result<()> {
+        disk::reclaim(minimum_gib, &self.jcode_home, &self.layout.target_dir)
     }
 
     fn resolve(&mut self, repo: Repo, refname: &str, fetch: bool) -> Result<String> {
@@ -489,6 +494,10 @@ impl Host for MacHost {
             .trim()
             .parse()
             .ok()
+    }
+
+    fn release_preparation(&mut self) {
+        self.preparation = None;
     }
 
     fn deployed(&self) -> Deployed {
@@ -886,52 +895,10 @@ fn user_runtime_dir() -> Result<PathBuf> {
     }
 }
 
-// A rollout may intentionally build commits older than the admission helper.
-const BUILD_ADMISSION: &str = include_str!("../../scripts/build-admission.py");
-
-fn disk_admission_command(owner: &str, kind: &str) -> Command {
-    // Unit tests exercise rollout sequencing only. The real helper reserves
-    // leases under ~/.local/state and shells out to cargo for build storage, so
-    // it would read the machine's state and fail whenever another build holds
-    // the admission gate. Run the wrapped command directly instead.
-    #[cfg(test)]
-    {
-        let mut command = Command::new("sh");
-        command.args([
-            "-c",
-            r#"while [ "$1" != -- ]; do shift; done; shift; exec "$@""#,
-            "admission-stub",
-            "--owner",
-            owner,
-            "--kind",
-            kind,
-        ]);
-        command
-    }
-    #[cfg(not(test))]
-    {
-        let mut command = Command::new("python3");
-        command.args(["-c", BUILD_ADMISSION, "--owner", owner, "--kind", kind]);
-        command
-    }
-}
-
 fn git(dir: &Path) -> Command {
     let mut command = Command::new("git");
     command.arg("-C").arg(dir);
     command
-}
-
-fn free_gb(path: &Path) -> Result<u64> {
-    let df = output(Command::new("df").arg("-Pk").arg(path))?;
-    let free_kb: u64 = df
-        .lines()
-        .nth(1)
-        .and_then(|line| line.split_whitespace().nth(3))
-        .with_context(|| format!("could not read free space at {}", path.display()))?
-        .parse()
-        .context("invalid free space from df")?;
-    Ok(free_kb / 1024 / 1024)
 }
 
 /// Run to completion with output streamed to the terminal.

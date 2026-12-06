@@ -42,13 +42,26 @@ if [[ ! -x "$repo_root/target/release/jcode" ]]; then
 fi
 
 workdir=$(mktemp -d)
-trap 'rm -rf "$workdir"' EXIT
+runner=
+cleanup() {
+  if [[ -n "$runner" ]]; then
+    kill "$runner" 2>/dev/null || true
+    wait "$runner" 2>/dev/null || true
+  fi
+  rm -rf -- "$workdir"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-set +e
-output=$(JCODE_HOME="$workdir" PATH="$repo_root/target/release:$PATH" \
-  jcode run --no-update --trace --provider "$provider" "$prompt" 2>&1)
-status=$?
-set -e
+JCODE_HOME="$workdir" PATH="$repo_root/target/release:$PATH" \
+  jcode run --no-update --trace --provider "$provider" "$prompt" >"$workdir/output" 2>&1 &
+runner=$!
+status=0
+wait "$runner" || status=$?
+runner=
+output=$(<"$workdir/output")
 
 printf "%s\n" "$output"
 

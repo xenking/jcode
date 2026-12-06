@@ -12,7 +12,7 @@ Use the real built CLI, daemon, terminal input and renderer. Only the external m
 Run from the repository root. Requires Python 3.9+, tmux, a Rust toolchain and justrust. macOS and Linux use Unix sockets. No API key, account, browser or paid provider is needed.
 
 ```bash
-BUILD_DIR="$PWD/target/verify-jcode"
+BUILD_DIR="${CARGO_TARGET_DIR:-$HOME/.jcode/shared-build/target}"
 justrust build --target-dir "$BUILD_DIR" --profile selfdev -p jcode --bin jcode
 BINARY="$BUILD_DIR/selfdev/jcode"
 V="$PWD/.jcode/skills/verify-jcode/scripts/verify-jcode"
@@ -20,7 +20,7 @@ E="${JCODE_SCRATCH_DIR:-$HOME/.jcode/scratch}/verify-jcode-$(date -u +%Y%m%dT%H%
 "$V" launch --binary "$BINARY" --evidence "$E"
 ```
 
-If justrust is unavailable, use `scripts/dev_cargo.sh build --target-dir "$BUILD_DIR" --profile selfdev -p jcode --bin jcode`. Keep this worktree's explicit target directory: an implicit shared build target can reuse another checkout's artifacts. Never take `jcode` from PATH or use `selfdev reload` for this workflow.
+If justrust is unavailable, use `scripts/dev_cargo.sh build --target-dir "$BUILD_DIR" --profile selfdev -p jcode --bin jcode`. Build from this checkout immediately before launch. Do not reuse an unverified binary from another worktree, take `jcode` from PATH, or use `selfdev reload` for this workflow.
 
 Launch copies that binary into a short-lived owner-only runtime directory, records its SHA-256/version and checkout revision, starts the existing `scripts/fake_openai_server.py` on a kernel-selected loopback port, starts `serve --socket <private>/app.sock`, completes a real CLI inference and opens a 160x48 TUI in a private `tmux -S` server. Use `launch --cols 60 --rows 30` for a separate narrow-terminal run. It drives the optional first-run welcome screen with Right, Enter. Ready means a completed inference, usable terminal prompt and daemon attachment, not just a socket file.
 
@@ -85,10 +85,18 @@ Proof requires the action AND result, a matching provider request when inference
 
 ## Cleanup
 
-Always run cleanup, including after a failed drive:
+Interactive launch hands the running fixture to the caller. In a script, install the traps before `launch` and keep launch and all drives in that same script:
 
 ```bash
+cleanup() { if [[ -f "$E/run.json" ]]; then "$V" cleanup --evidence "$E"; fi; }
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+"$V" launch --binary "$BINARY" --evidence "$E"
+# Run the drives here.
 "$V" cleanup --evidence "$E"
+trap - EXIT
 test -s "$E/cleanup.json" && test -s "$E/actions.jsonl"
 ```
 

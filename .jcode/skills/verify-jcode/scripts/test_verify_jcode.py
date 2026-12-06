@@ -84,6 +84,37 @@ class VerificationSafetyTests(unittest.TestCase):
         self.assertTrue((self.evidence / "cleanup.json").is_file())
         self.assertEqual(HELPER.Harness(self.evidence).cleanup()["status"], "already-cleaned")
 
+    def test_startup_failure_and_signal_remove_runtime_before_manifest(self):
+        binary = self.base / "fake-jcode"
+        binary.touch(mode=0o700)
+        for error in (OSError("disk full"), KeyboardInterrupt()):
+            evidence = self.base / type(error).__name__
+            runtime = self.base / (evidence.name + "-runtime")
+            runtime.mkdir()
+            args = SimpleNamespace(binary=binary, cols=160, rows=48, evidence=evidence)
+            with self.subTest(error=error), \
+                    patch.object(HELPER.tempfile, "mkdtemp", return_value=str(runtime)), \
+                    patch.object(HELPER.shutil, "which", return_value="/usr/bin/tmux"), \
+                    patch.object(HELPER, "dump", side_effect=error), self.assertRaises(type(error)):
+                if isinstance(error, KeyboardInterrupt):
+                    HELPER.signal.signal(HELPER.signal.SIGTERM, lambda *_: (_ for _ in ()).throw(error))
+                    try:
+                        with patch.object(HELPER, "dump", side_effect=lambda *_: HELPER.signal.raise_signal(HELPER.signal.SIGTERM)):
+                            HELPER.launch(args)
+                    finally:
+                        HELPER.signal.signal(HELPER.signal.SIGTERM, HELPER.signal.SIG_DFL)
+                else:
+                    HELPER.launch(args)
+            self.assertFalse(runtime.exists())
+
+    def test_full_evidence_disk_still_removes_stopped_runtime(self):
+        (self.root / "data/sessions").mkdir(parents=True)
+        with patch.object(HELPER.shutil, "copytree", side_effect=OSError("disk full")), \
+                self.assertRaisesRegex(OSError, "disk full"):
+            self.harness.cleanup()
+        self.assertFalse(self.root.exists())
+        self.assertTrue((self.evidence / "proof.txt").is_file())
+
     def test_cleanup_refuses_reused_pid_and_keeps_runtime(self):
         self.harness.state["processes"]["server"] = {"pid": 123456, "identity": "original"}
         with patch.object(HELPER, "alive", return_value=True), \

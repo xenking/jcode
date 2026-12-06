@@ -2,7 +2,8 @@
 """Reserve shared filesystem headroom before a managed local build writes."""
 
 import argparse
-from contextlib import ExitStack
+from collections import namedtuple
+from contextlib import ExitStack, contextmanager
 import errno
 import fcntl
 import hashlib
@@ -43,8 +44,14 @@ BUILD_ACTIONS = {"build", "b", "check", "c", "clippy", "test", "t", "bench", "ru
                  "doc", "rustc", "rustdoc", "fix", "zigbuild"}
 LEASE_FD = "JCODE_BUILD_LEASE_FD"
 SLOT_IDLE_SECONDS = 30 * 60
+WORKTREE_IDLE_SECONDS = 24 * 3600
+VERIFY_IDLE_SECONDS = 24 * 3600
+WARN_FREE = 80 * GIB
 LEASE_WAIT_SECONDS = 240
-ROLLOUT_COLLECTOR_OWNERS = {"rollout-checkout", "rollout-cli", "rollout-desktop", "desktop-package"}
+Artifact = namedtuple("Artifact", "kind path scope")
+TARGET_NAME = re.compile(r"target(?:[-_.][\w.-]+)?\Z")
+VERIFY_NAME = re.compile(r"(?:vw|jwr|jv(?:-native)?|j-smoke(?:-version)?)-[a-z0-9_]{8}\Z")
+VERIFY_MARKER = ".jcode-verify-disposable"
 
 
 class Blocked(Exception):
@@ -70,13 +77,149 @@ def available(paths):
     return min(info.f_bavail * info.f_frsize for info in map(os.statvfs, set(paths)))
 
 
-def external_reclaim(argv, short, stream=False):
+def directories(path):
+    if not path.is_dir() or path.is_symlink():
+        return []
+    return sorted(child for child in path.iterdir() if not child.is_symlink() and child.is_dir())
+
+
+def worktree_targets(home):
+    for outer in directories(home / ".jcode" / "wt"):
+        for root in (outer, *directories(outer)):
+            if (root / ".git").exists():
+                for path in directories(root):
+                    if TARGET_NAME.fullmatch(path.name):
+                        yield Artifact("worktree-target", path, root)
+
+
+def temp_roots():
+    return {Path("/tmp").resolve(), Path(os.environ.get("TMPDIR") or "/tmp").resolve()}
+
+
+def verify_temps(roots):
+    for root in sorted(roots):
+        for path in directories(root):
+            if path.name.startswith(("vw-", "jwr-", "jv-", "j-smoke-")):
+                yield Artifact("verify-temp", path, path)
+
+
+def slot_dirs(target):
+    return (slot for slot in directories(target / "justrust-slots")
+            if re.fullmatch(r"0|[1-9][0-9]*", slot.name))
+
+
+def within(path, root):
+    return path == root or root in path.parents
+
+
+def git_output(root, *args):
+    result = subprocess.run(["git", "-C", str(root), *args], stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, timeout=5, check=False,
+                            env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def process_files():
+    result = subprocess.run(["lsof", "-nP", "-a", "-u", str(os.getuid()), "-F0pcn"],
+                            stdin=subprocess.DEVNULL, capture_output=True, timeout=15, check=False)
+    if result.returncode != 0 or result.stderr:
+        raise Blocked("could not inventory process files with lsof")
+    pid, command = 0, ""
+    for field in result.stdout.split(b"\0"):
+        field = field.lstrip(b"\n")
+        if field.startswith(b"p"):
+            pid, command = int(field[1:]), ""
+        elif field.startswith(b"c"):
+            command = os.fsdecode(field[1:])
+        elif field.startswith(b"n/") and pid != os.getpid():
+            name = os.fsdecode(field[1:]).removesuffix(" (deleted)")
+            if sys.platform == "darwin" and name.startswith(("/tmp/", "/var/")):
+                name = "/private" + name
+            yield Path(name), pid, command
+
+
+def tree_stats(path):
+    root = path.lstat()
+    newest = 0
+    size = 0
+    seen = set()
+    stack = [(path, root)]
+    while stack:
+        child, info = stack.pop()
+        if info.st_dev != root.st_dev:
+            continue
+        newest = max(newest, info.st_mtime, info.st_ctime)
+        if info.st_nlink <= 1 or info.st_ino not in seen:
+            size += info.st_blocks * 512
+            if info.st_nlink > 1:
+                seen.add(info.st_ino)
+        if stat.S_ISDIR(info.st_mode):
+            with os.scandir(child) as entries:
+                for entry in entries:
+                    try:
+                        stack.append((entry.path, entry.stat(follow_symlinks=False)))
+                    except FileNotFoundError:
+                        continue
+    return size, newest
+
+
+def inventory(home, roots):
+    shared = home / ".jcode" / "shared-build" / "target"
+    items = [*worktree_targets(home), *verify_temps(roots)]
+    items.extend(Artifact("shared-output", path, path) for path in directories(shared)
+                 if path.name != "justrust-slots")
+    items.extend(Artifact("justrust-slot", path, path) for path in slot_dirs(shared))
+    items.extend(Artifact("scratch", path, path) for path in directories(home / ".jcode" / "scratch"))
+    prs = {}
+    users = {item.scope: set() for item in items}
+    try:
+        for name, pid, cmd in process_files():
+            for ancestor in (name, *name.parents):
+                if ancestor in users:
+                    users[ancestor].add((pid, cmd))
+    except (Blocked, OSError, subprocess.SubprocessError) as error:
+        print(f"disk inventory: {error}", file=sys.stderr)
+        users = None
+    rows = []
+    for kind, path, scope in items:
+        try:
+            size, newest = tree_stats(path)
+        except OSError as error:
+            print(f"disk inventory: {path}: {error}", file=sys.stderr)
+            continue
+        processes = None if users is None else sorted(users[scope])
+        branch = pr = "-"
+        if kind == "worktree-target":
+            branch = git_output(scope, "symbolic-ref", "--quiet", "--short", "HEAD") or "detached"
+            remote = git_output(scope, "remote", "get-url", "origin") or ""
+            repo = re.fullmatch(r"(?:git@github\.com:|https://github\.com/)([\w.-]+/[\w.-]+)",
+                                remote.removesuffix(".git"))
+            pr = "unknown"
+            if repo:
+                slug = repo[1]
+                if slug not in prs:
+                    try:
+                        output = bounded_output(["gh", "pr", "list", "-R", slug, "--limit", "500",
+                                                 "--json", "headRefName,number,isCrossRepository"])
+                        prs[slug] = {entry["headRefName"]: entry["number"] for entry in json.loads(output)
+                                     if not entry["isCrossRepository"]}
+                    except (Blocked, OSError, ValueError, subprocess.SubprocessError):
+                        prs[slug] = None
+                if prs[slug] is not None:
+                    pr = str(prs[slug].get(branch, "-"))
+        rows.append((size, newest, kind, path, branch, pr, processes))
+    print("allocated\tidle\tkind\tbranch\topen PR\tprocesses (snapshot)\tpath")
+    for size, newest, kind, path, branch, pr, processes in sorted(rows, reverse=True):
+        live = ("unknown" if processes is None else ",".join(f"{pid}:{cmd}" for pid, cmd in processes)) or "-"
+        print(f"{gib(size)}\t{max(0, time.time() - newest) / 3600:.1f}h\t{kind}\t{branch}\t{pr}\t{live}\t{path}")
+
+
+def external_reclaim(argv, short):
     env = {**os.environ, "JCODE_BUILD_FREE_GIB": str(short.free // GIB),
            "JCODE_BUILD_NEEDED_GIB": str(-(-short.needed // GIB))}
     try:
         result = subprocess.run(argv, env=env, stdin=subprocess.DEVNULL,
-                                stdout=sys.stderr if stream else subprocess.DEVNULL,
-                                stderr=None if stream else subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 timeout=int(os.environ.get("JCODE_BUILD_RECLAIM_TIMEOUT", "900")),
                                 check=False)
         return f"custom collector exit {result.returncode}"
@@ -84,17 +227,21 @@ def external_reclaim(argv, short, stream=False):
         return f"custom collector failed: {error}"
 
 
-def slot_inventory(slot, cutoff, locks):
-    root = slot.lstat()
-    if not stat.S_ISDIR(root.st_mode):
-        raise Blocked("not a slot directory")
-    stack = [slot]
+def artifact_inventory(path, cutoff, locks, *, protect_source=False):
+    root = path.lstat()
+    if not stat.S_ISDIR(root.st_mode) or root.st_uid != os.getuid() or path.resolve() != path:
+        raise Blocked("not an owned, non-symlink artifact directory")
+    if root.st_dev != path.parent.stat().st_dev or os.path.ismount(path):
+        raise Blocked("artifact directory is a filesystem mount")
+    stack = [path]
     size = 0
     while stack:
         path = stack.pop()
         info = path.lstat()
         if info.st_dev != root.st_dev or max(info.st_mtime, info.st_ctime) >= cutoff:
             raise Blocked("recent write or nested filesystem")
+        if protect_source and path.name in {".git", "Cargo.toml", "justrust-slots"}:
+            raise Blocked(f"contains protected {path.name}")
         size += info.st_blocks * 512
         if stat.S_ISDIR(info.st_mode):
             stack.extend(path.iterdir())
@@ -102,7 +249,16 @@ def slot_inventory(slot, cutoff, locks):
             lock = locks.enter_context(os.fdopen(file_fd(path, os.O_RDWR), "rb"))
             if not flock_now(lock.fileno()):
                 raise Blocked("live Cargo lock")
-    return size
+    return size, root
+
+
+def remove_artifact(path, expected):
+    if path.resolve() != path or not shutil.rmtree.avoids_symlink_attacks:
+        raise Blocked("safe recursive removal is unavailable")
+    current = path.lstat()
+    if not os.path.samestat(current, expected) or current.st_ctime_ns != expected.st_ctime_ns:
+        raise Blocked("artifact directory changed after inspection")
+    shutil.rmtree(path)
 
 
 def open_by_other_process(slot):
@@ -129,53 +285,261 @@ def reclaim_slot(slot, cutoff, dry_run):
                     or max(last, os.fstat(meta.fileno()).st_mtime,
                            os.fstat(meta.fileno()).st_ctime) >= cutoff):
                 raise Blocked("recent or unrecognized slot metadata")
-        size = slot_inventory(slot, cutoff, locks)
+        size, identity = artifact_inventory(slot, cutoff, locks, protect_source=True)
         if open_by_other_process(slot):
             raise Blocked("files held by a live process")
+        if process := live_user(slot):
+            raise Blocked(f"used by {process}")
         if not dry_run:
-            if not shutil.rmtree.avoids_symlink_attacks:
-                raise Blocked("safe recursive removal is unavailable")
-            shutil.rmtree(slot)
+            remove_artifact(slot, identity)
             for suffix in (".json", ".req", ".run"):
                 sidecar(suffix).unlink(missing_ok=True)
         return size
 
 
-def reclaim(short, targets, free_space, now, dry_run, legacy_guard):
+def live_user(scope):
+    for path, pid, cmd in process_files():
+        if within(path, scope):
+            return f"{cmd} (pid {pid})"
+    if sys.platform.startswith("linux"):
+        return linux_build_user(scope)
+    matches = re.compile(re.escape(str(scope).replace("/private/tmp/", "/tmp/")) + r"(?:/|\s|['\"]|$)")
+    ps = bounded_output(["ps", "-axww", "-o", "pid=,args="])
+    builders = {}
+    for line in os.fsdecode(ps).splitlines():
+        words = line.strip().split(maxsplit=2)
+        if len(words) >= 2 and any(Path(words[1]).name.startswith(tool)
+                                  for tool in ("cargo", "rustc", "justrust")):
+            builders[words[0]] = words[1]
+            if len(words) == 3 and matches.search(words[2].replace("/private/tmp/", "/tmp/")):
+                return f"{words[1]} (pid {words[0]})"
+    if not builders:
+        return None
+    # Never emit this output. Only matched process identities leave this probe.
+    result = subprocess.run(["ps", "eww", "-p", ",".join(builders), "-o", "pid=,args="],
+                            stdin=subprocess.DEVNULL, capture_output=True, timeout=5, check=False)
+    if result.stderr or result.returncode not in (0, 1):
+        raise Blocked("could not verify build process environment")
+    for line in os.fsdecode(result.stdout).splitlines():
+        words = line.strip().split(maxsplit=1)
+        if len(words) != 2 or words[0] not in builders:
+            continue
+        for value in re.split(r"\s(?:CARGO_TARGET_DIR|CARGO_BUILD_TARGET_DIR|CARGO_BUILD_BUILD_DIR)=", words[1])[1:]:
+            if matches.match(value.replace("/private/tmp/", "/tmp/")):
+                return f"{builders[words[0]]} (pid {words[0]})"
+    return None
+
+
+def linux_build_user(scope):
+    variables = {b"CARGO_TARGET_DIR", b"CARGO_BUILD_TARGET_DIR", b"CARGO_BUILD_BUILD_DIR"}
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdecimal():
+            continue
+        try:
+            if proc.stat().st_uid != os.getuid():
+                continue
+            argv = (proc / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+            name = Path(os.fsdecode(argv[0])).name
+            if not name.startswith(("cargo", "rustc", "justrust")):
+                continue
+            environment = (proc / "environ").read_bytes()
+            if not environment:
+                raise Blocked("could not verify build process environment")
+            cwd = (proc / "cwd").resolve(strict=True)
+            candidates = [value for item in environment.split(b"\0")
+                          for key, _, value in (item.partition(b"="),) if key in variables]
+            candidates.extend(arg.split(b"=", 1)[-1] for arg in argv[1:] if b"/" in arg)
+            for value in candidates:
+                if value and within((cwd / os.fsdecode(value)).resolve(), scope):
+                    return f"{name} (pid {proc.name})"
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        except PermissionError as error:
+            raise Blocked("could not verify build process environment") from error
+    return None
+
+
+def worktree_reclaim_reason(path, scope, now):
+    if git_output(scope, "rev-parse", "--show-toplevel") != str(scope):
+        raise Blocked("not a recognized worktree root")
+    marker = path / ".rustc_info.json"
+    if not marker.is_file() or marker.is_symlink():
+        raise Blocked("missing Cargo output marker")
+    if git_output(scope, "ls-files", "--cached", "--others", "--exclude-standard", "--", path.name) != "":
+        raise Blocked("target contains tracked or unignored files, or Git check failed")
+    for child in path.iterdir():
+        if child.name in {".rustc_info.json", ".rustdoc_fingerprint.json", "CACHEDIR.TAG",
+                          "debug", "release", "release-lto", "selfdev", "doc", "tmp", "justrust-slots"}:
+            continue
+        if not child.is_symlink() and child.is_dir() and (
+                (child / ".cargo-lock").is_file() or any((profile / ".cargo-lock").is_file()
+                                                        for profile in directories(child))):
+            continue
+        raise Blocked(f"unrecognized Cargo output entry: {child.name}")
+    default = git_output(scope, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
+    head = git_output(scope, "rev-parse", "HEAD")
+    if default and head and git_output(scope, "merge-base", head, default) == head:
+        return f"HEAD is merged into {default.removeprefix('refs/remotes/')}", float("inf")
+    if git_output(scope, "--no-optional-locks", "status", "--porcelain") != "":
+        raise Blocked("unmerged worktree is not clean")
+    cutoff = now - WORKTREE_IDLE_SECONDS
+    head_log = git_output(scope, "rev-parse", "--git-path", "logs/HEAD")
+    if not head_log or max(scope.stat().st_mtime, (scope / head_log).stat().st_mtime) >= cutoff:
+        raise Blocked("worktree has recent activity or no HEAD log")
+    return "worktree and output idle for at least 24h", cutoff
+
+
+@contextmanager
+def artifact_guard(state, scope, dry_run):
+    lock = state / "lock"
+    if dry_run and not lock.exists():
+        yield
+        return
+    flags = os.O_RDONLY if dry_run else os.O_RDWR | os.O_CREAT
+    with os.fdopen(file_fd(lock, flags), "rb") as gate:
+        if not flock_now(gate.fileno()):
+            raise Blocked("another build admission transaction is active")
+        for path in state.glob("lease-*.json"):
+            with os.fdopen(file_fd(path, os.O_RDONLY), "rb") as lease:
+                if flock_now(lease.fileno()):
+                    continue
+                targets = lease_from(lease.fileno()).get("targets")
+                if not isinstance(targets, list) or not all(isinstance(p, str) for p in targets):
+                    raise Blocked("active build lease has no target identity")
+                if any(within(Path(p), scope) or within(scope, Path(p)) for p in targets):
+                    raise Blocked("an active build lease covers this directory")
+        yield
+
+
+def reclaim_artifact(item, now, dry_run, state):
+    kind, path, scope = item
+    if kind == "worktree-target":
+        reason, cutoff = worktree_reclaim_reason(path, scope, now)
+    elif kind == "legacy-verify-output":
+        reason = "legacy verify runtime idle for at least 24h (fixture checkout preserved)"
+        cutoff = now - VERIFY_IDLE_SECONDS
+    else:
+        marker = path / VERIFY_MARKER
+        owner = path / "owner"
+        marked = (marker.is_file() and not marker.is_symlink() and marker.stat().st_size == 16
+                  and marker.read_bytes() == b"jcode-verify-v1\n")
+        legacy = (path.name.startswith("jv-") and (path / "workspace").is_dir()
+                  and (path / "jcode").is_file() and owner.is_file() and not owner.is_symlink()
+                  and owner.stat().st_size == 32 and re.fullmatch(rb"[0-9a-f]{32}", owner.read_bytes()))
+        if not VERIFY_NAME.fullmatch(path.name) or not (marked or legacy) or path.stat().st_mode & 0o077:
+            raise Blocked("not a marked, private verify directory")
+        reason, cutoff = "owned verify scratch idle for at least 24h", now - VERIFY_IDLE_SECONDS
+    with ExitStack() as locks:
+        size, identity = artifact_inventory(path, cutoff, locks, protect_source=True)
+        with artifact_guard(state, scope, dry_run):
+            if process := live_user(scope):
+                raise Blocked(f"used by {process}")
+            if not dry_run:
+                remove_artifact(path, identity)
+    return size, reason
+
+
+def verify_candidates(roots):
+    for item in verify_temps(roots):
+        path = item.path
+        if (re.fullmatch(r"vw-[a-z0-9_]{8}", path.name) and path.stat().st_uid == os.getuid()
+                and not path.stat().st_mode & 0o077 and (path / "repo/.git").is_dir()
+                and (path / "runtime/jcode").is_file() and (path / "runtime/data").is_dir()
+                and (path / "ctl").is_dir()):
+            for child in directories(path):
+                if child.name in {"runtime", "tmp", "oshome"}:
+                    yield Artifact("legacy-verify-output", child, path)
+        else:
+            yield item
+
+
+def collect(home, roots, targets, devices, stop, now, dry_run):
+    state = home / ".local/state/jcode/build-admission"
+    if not dry_run:
+        prepare_state(state)
+    shared = home / ".jcode" / "shared-build" / "target"
+    worktrees = list(worktree_targets(home))
+    slot_targets = {shared, *targets, *(item.path for item in worktrees)}
+    slots = [Artifact("justrust-slot", slot, slot) for target in sorted(slot_targets)
+             if target.resolve() == target for slot in slot_dirs(target)]
+    notes = []
+    for item in [*slots, *worktrees, *verify_candidates(roots)]:
+        try:
+            if devices is not None and item.path.stat().st_dev not in devices:
+                continue
+            if item.kind == "justrust-slot":
+                if item.path.stat().st_dev != item.path.parent.parent.stat().st_dev:
+                    raise Blocked("slot is on a nested filesystem")
+                size = reclaim_slot(item.path, now - SLOT_IDLE_SECONDS, dry_run)
+                reason = "managed slot idle for at least 30m"
+            else:
+                if item.path in targets:
+                    raise Blocked("target requested by this build")
+                size, reason = reclaim_artifact(item, now, dry_run, state)
+        except (Blocked, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+            notes.append(f"kept {item.path} ({error})")
+            continue
+        action = "would remove" if dry_run else "removed"
+        notes.append(f"{action} {item.path} ({reason}; ~{gib(size)} allocated, before reflinks)")
+        if not dry_run and stop():
+            break
+    return notes or ["no eligible build artifacts on the short filesystem"]
+
+
+def reclaim(short, targets, free_space, now, dry_run, roots):
     configured = os.environ.get("JCODE_BUILD_RECLAIM")
     if configured == "":
         return ["disabled"]
     if configured:
         return ["custom collector not run in dry-run" if dry_run else external_reclaim([configured], short)]
-    if legacy_guard:
-        guard = Path.home() / ".local/bin/rust-disk-gc"
-        if not os.access(guard, os.X_OK):
-            return ["rollout collector not installed"]
-        argv = [str(guard), "--guard", str(short.free // GIB)]
-        if dry_run:
-            return [f"would run {' '.join(argv)}"]
-        print(f"build admission: {gib(short.free)} free, {gib(short.needed)} needed; reclaiming with {guard}",
-              file=sys.stderr)
-        return [external_reclaim(argv, short, stream=True)]
-    notes = []
-    cutoff = now() - SLOT_IDLE_SECONDS
-    for target in map(Path, sorted(set(short.paths) & {str(Path(path).resolve()) for path in targets})):
-        root = target / "justrust-slots"
-        if not root.is_dir() or root.is_symlink() or root.stat().st_dev != target.stat().st_dev:
-            continue
-        for slot in sorted(root.iterdir()):
-            if not re.fullmatch(r"0|[1-9][0-9]*", slot.name):
-                continue
-            try:
-                size = reclaim_slot(slot, cutoff, dry_run)
-            except (Blocked, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
-                notes.append(f"kept {slot} ({error})")
-                continue
-            action = "would remove" if dry_run else "removed"
-            notes.append(f"{action} {slot} (~{gib(size)} allocated, before reflinks)")
-            if not dry_run and free_space(short.paths.values()) >= short.needed:
-                return notes
-    return notes or ["no stale managed slots on the short filesystem"]
+    devices = {Path(path).stat().st_dev for path in short.paths.values()}
+    return collect(Path.home(), roots, {Path(path).resolve() for path in targets}, devices,
+                   lambda: free_space(short.paths.values()) >= short.needed, now(), dry_run)
+
+
+def reclaim_command(argv, free_space, now, roots):
+    parser = argparse.ArgumentParser(prog="build-admission.py --reclaim")
+    parser.add_argument("--apply", action="store_true", help="remove eligible artifacts; default is preview")
+    parser.add_argument("--need-free-gib", type=int, help="stop once each requested path has this much free space")
+    parser.add_argument("--path", type=Path, action="append", default=[], help="restrict to this filesystem")
+    args = parser.parse_args(argv)
+    paths = {str(path): existing(path) for path in args.path or [Path.home()]}
+    try:
+        free = free_space(paths.values())
+        if args.need_free_gib is None:
+            devices = {path.stat().st_dev for path in paths.values()} if args.path else None
+            notes = collect(Path.home(), roots, set(), devices, lambda: False, now(), not args.apply)
+        else:
+            needed = args.need_free_gib * GIB
+            if free >= needed:
+                print(f"disk reclaim: {gib(free)} free; no reclaim needed")
+                return 0
+            short_paths = {key: path for key, path in paths.items() if free_space([path]) < needed}
+            if not short_paths:
+                return 0
+            short = Short("explicit headroom request", free, needed, short_paths, needed)
+            notes = reclaim(short, args.path, free_space, now, not args.apply, roots)
+        for note in notes:
+            print(f"disk reclaim: {note}", flush=True)
+        return 0
+    except (Blocked, OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f"disk reclaim: {error}", file=sys.stderr)
+        return 75
+
+
+def dependency_cache_path(home):
+    if path := os.environ.get("JUSTRUST_DEPCACHE_DIR"):
+        return existing(path)
+    cache = Path(os.environ.get("JUSTRUST_HOME") or home / ".justrust") / "cache"
+    namespace = os.environ.get("JUSTRUST_DEPCACHE_NAMESPACE", "")
+    if re.fullmatch(r"[\w-]{1,64}", namespace, flags=re.ASCII):
+        cache = cache / "ns" / namespace
+    return existing(cache / "depcache")
+
+
+def dependency_cache_cap(free):
+    # justrust interprets 0 as unlimited, not disabled.
+    return max(GIB, min(150 * GIB, free // 4))
 
 
 def usage(paths):
@@ -606,7 +970,8 @@ def warm_context(cargo, args, metadata, state, command):
         compiler_env = {k: v for k, v in env.items() if k.startswith((
             "CARGO_", "RUST", "JUSTRUST_", "JCODE_PARALLEL_FRONTEND", "CC", "CXX", "CFLAGS", "LDFLAGS",
             "MACOSX_DEPLOYMENT_TARGET", "SDKROOT",
-        )) and k not in {"CARGO_BUILD_JOBS", "CARGO_TERM_COLOR", "JUSTRUST_LOCAL_REASON"}}
+        )) and k not in {"CARGO_BUILD_JOBS", "CARGO_TERM_COLOR", "JUSTRUST_LOCAL_REASON",
+                        "JUSTRUST_DEPCACHE_MAX"}}
         if any(compiler_env.get(k) for k in ("CARGO_BUILD_RUSTC", "RUSTC_WORKSPACE_WRAPPER",
                                              "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER")):
             return None
@@ -831,7 +1196,7 @@ def prepare_state(state):
         raise Blocked(f"admission directory must be owned by this user and private: {state}")
 
 
-def reserve(state, requested, owner, free_space=available, dry_run=False):
+def reserve(state, requested, owner, free_space=available, dry_run=False, targets=()):
     gate = state / "lock"
     with os.fdopen(file_fd(gate, os.O_RDWR | os.O_CREAT), "rb") as lock:
         deadline = time.monotonic() + 2
@@ -880,7 +1245,7 @@ def reserve(state, requested, owner, free_space=available, dry_run=False):
             claims = {pool: {key: demand[key] for key in ("amount", "floor")}
                       for pool, demand in requested.items()}
             data = json.dumps({"id": lease_id, "owner": owner, "pid": os.getpid(),
-                               "claims": claims}).encode()
+                               "claims": claims, "targets": [str(Path(p).resolve()) for p in targets]}).encode()
             if os.write(fd, data) != len(data):
                 raise Blocked(f"incomplete lease {path}")
             os.set_inheritable(fd, True)
@@ -910,18 +1275,16 @@ def admit(owner, dry_run, reserve_once, reclaim_once):
             return reserve_once()
         except Short as short:
             if short.waitable:
-                if dry_run or not timeout:
-                    raise
-                if deadline is None:
+                if not dry_run and timeout and deadline is None:
                     deadline = time.monotonic() + timeout
                     print(f"build admission: {owner} waiting up to {timeout}s for disk reservations. {short}",
                           file=sys.stderr)
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining > 0:
+                        time.sleep(min(.25, remaining))
+                        continue
                     short.wait_timeout = timeout
-                    raise
-                time.sleep(min(.25, remaining))
-                continue
             if reclaimed:
                 raise
             reclaimed = True
@@ -937,7 +1300,14 @@ def cargo_proxy(cargo):
                                 (justrust is not None and os.path.samefile(path, justrust)))
 
 
-def main(argv=None, free_space=available, now=time.time):
+def main(argv=None, free_space=available, now=time.time, roots=None):
+    argv = sys.argv[1:] if argv is None else argv
+    roots = temp_roots() if roots is None else roots
+    if argv == ["--inventory"]:
+        inventory(Path.home(), roots)
+        return 0
+    if argv[:1] == ["--reclaim"]:
+        return reclaim_command(argv[1:], free_space, now, roots)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--owner", required=True)
     parser.add_argument("--kind", choices=("checkout", "dev", "release", "desktop"), default="dev")
@@ -946,7 +1316,7 @@ def main(argv=None, free_space=available, now=time.time):
     parser.add_argument("--aux-path", action="append", default=[])
     parser.add_argument("--workspace", action="append", default=[])
     parser.add_argument("--cargo", action="store_true", help="resolve storage from the Cargo command")
-    parser.add_argument("--agent", action="store_true", help="use local agent budgets and only reclaim managed slots")
+    parser.add_argument("--agent", action="store_true", help="use local agent budgets")
     parser.add_argument("--agent-arg", action="append", default=[], help="Cargo argument from a native caller")
     parser.add_argument("--check-inherited", action="store_true")
     parser.add_argument("--dry-run", action="store_true", help="show the disk budget and eligible slots, then stop")
@@ -1022,6 +1392,11 @@ def main(argv=None, free_space=available, now=time.time):
             return demands(args.path, auxiliary, policy, kind, args.units, state, args.dry_run, args.agent)
 
         requested = load_request()
+        cache_path = dependency_cache_path(home)
+        free = free_space([cache_path, *(path for pool in requested.values() for path in pool["paths"].values())])
+        if free < WARN_FREE and not args.check_inherited:
+            print(f"build admission warning: {gib(free)} free (below {gib(WARN_FREE)}). "
+                  "Inspect with build-admission.py --inventory.", file=sys.stderr)
         if LEASE_FD in os.environ and not args.dry_run:
             inherited(state, requested)
         elif args.check_inherited:
@@ -1029,18 +1404,20 @@ def main(argv=None, free_space=available, now=time.time):
         else:
             def recover(short):
                 nonlocal requested
-                legacy_guard = not args.agent and args.owner in ROLLOUT_COLLECTOR_OWNERS
-                reclaimed.extend(reclaim(short, args.path, free_space, now, args.dry_run, legacy_guard))
+                reclaimed.extend(reclaim(short, args.path, free_space, now, args.dry_run, roots))
                 if not args.dry_run:
                     requested = load_request()
 
             budgets = admit(args.owner, args.dry_run,
-                            lambda: reserve(state, requested, args.owner, free_space, args.dry_run), recover)
-            if any(note.startswith("removed ") for note in reclaimed):
-                print(f"build admission: {'; '.join(reclaimed)}", file=sys.stderr)
+                            lambda: reserve(state, requested, args.owner, free_space, args.dry_run, args.path), recover)
+            for note in reclaimed:
+                if note.startswith("removed "):
+                    print(f"build admission: {note}", file=sys.stderr)
         if args.dry_run:
             print(f"build admission dry-run ({kind}): {'; '.join(budgets)}. No reclaim needed.")
         elif not args.check_inherited:
+            os.environ.setdefault("JUSTRUST_DEPCACHE_MAX",
+                                  str(dependency_cache_cap(free_space([cache_path]))))
             if args.agent:
                 os.environ["JCODE_BUILD_ADMISSION_WARM"] = "1" if kind.endswith("_warm") else "0"
             if context is not None:

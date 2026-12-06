@@ -1484,12 +1484,14 @@ class Harness:
             errors.append(str(error))
         require(not errors, "; ".join(errors))
         # All writers are stopped before the final independent disk snapshot.
-        if (self.root / "data/sessions").exists():
-            shutil.copytree(self.root / "data/sessions", self.evidence / "sessions", dirs_exist_ok=True)
         require((self.root / "owner").read_text() == self.state["owner"], "Ownership changed")
-        shutil.rmtree(self.root)
-        self.state["cleaned"] = True
-        self.save()
+        try:
+            if (self.root / "data/sessions").exists():
+                shutil.copytree(self.root / "data/sessions", self.evidence / "sessions", dirs_exist_ok=True)
+        finally:
+            shutil.rmtree(self.root)
+            self.state["cleaned"] = True
+            self.save()
         report = {"status": "cleaned", "runtime_removed": not self.root.exists(),
                   "hotkey_path_before": initial_hotkey, "hotkey_path_after": final_hotkey,
                   "evidence": str(self.evidence), "artifacts": len(list(self.evidence.iterdir()))}
@@ -1509,9 +1511,24 @@ def launch(args, *, prepare_workspace=None):
     evidence = Path(args.evidence).resolve()
     evidence.mkdir(mode=0o700, parents=True, exist_ok=False)
     os.chmod(evidence, 0o700)
-    root = Path(tempfile.mkdtemp(prefix="jv-", dir="/tmp")).resolve()
+    root = None
+    try:
+        root = Path(tempfile.mkdtemp(prefix="jv-", dir="/tmp")).resolve()
+        return launch_runtime(args, binary, binary_sha256, evidence, root, tmux, repo_head,
+                              initial_hotkey, prepare_workspace)
+    except BaseException:
+        # No child can start before the manifest is published. After that,
+        # launch_runtime stops and checks the owned children before removal.
+        if root is not None and not (evidence / "run.json").is_file():
+            shutil.rmtree(root)
+        raise
+
+
+def launch_runtime(args, binary, binary_sha256, evidence, root, tmux, repo_head,
+                   initial_hotkey, prepare_workspace):
     owner = uuid.uuid4().hex
     (root / "owner").write_text(owner)
+    (root / ".jcode-verify-disposable").write_text("jcode-verify-v1\n")
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(root / "home"),
            "LANG": "en_US.UTF-8", "TERM": "xterm-256color", "TMPDIR": str(root),
            "JCODE_HOME": str(root / "data"), "JCODE_RUNTIME_DIR": str(root),
@@ -1589,12 +1606,12 @@ def launch(args, *, prepare_workspace=None):
         harness.start_tui()
         return harness.doctor()
     except BaseException as error:
-        dump(evidence / "launch-failure.json", {"error": str(error)})
         try:
-            (evidence / "launch-failure.txt").write_text(harness.pane())
-        except (OSError, subprocess.SubprocessError):
-            pass
-        harness.cleanup()
+            dump(evidence / "launch-failure.json", {"error": str(error)})
+            if (root / "tmux.sock").exists():
+                (evidence / "launch-failure.txt").write_text(harness.pane())
+        finally:
+            harness.cleanup()
         raise
 
 
@@ -1657,6 +1674,7 @@ def native_compaction(args):
     scratch = tempfile.TemporaryDirectory(prefix="jv-native-", dir="/tmp")
     try:
         with scratch as directory, (evidence / "native-compaction.log").open("w+") as log:
+            (Path(directory) / ".jcode-verify-disposable").write_text("jcode-verify-v1\n")
             env = {"PATH": os.defpath, "HOME": directory, "TMPDIR": directory}
             argv = [sys.executable, str(fixture), str(baseline), str(binary), str(evidence / "native")]
             process = subprocess.Popen(argv, env=env, cwd=REPO, stdout=log, stderr=subprocess.STDOUT)
@@ -1760,8 +1778,8 @@ if __name__ == "__main__":
     def terminate(_signum, _frame):
         raise KeyboardInterrupt
 
-    signal.signal(signal.SIGINT, terminate)
-    signal.signal(signal.SIGTERM, terminate)
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, terminate)
     try:
         main()
     except KeyboardInterrupt:
