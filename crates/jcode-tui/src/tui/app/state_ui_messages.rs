@@ -1229,6 +1229,8 @@ fn reload_notice_rank(message: &DisplayMessage) -> Option<u8> {
     let content = message.content.as_str();
     if content.starts_with("✓ Reconnected successfully")
         || content.starts_with("Reload complete - continuing")
+        // The daemon owns recovery: this only says so and resumes nothing.
+        || content == "Reload complete. Recovery is managed by the daemon."
     {
         return Some(1);
     }
