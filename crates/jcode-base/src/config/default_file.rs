@@ -915,12 +915,11 @@ swarm_stall_after_secs = 600
 #   JCODE_HOOK_PAYLOAD     - JSON mirror of all fields
 # Hook processes get JCODE_HOOKS_DISABLED=1 so nested jcode calls don't recurse.
 #
-# Observer hooks are fire-and-forget, with a hard 10 second deadline per command.
-# At most four observer commands run at once. Excess commands are dropped and
-# counted in the log. All hook commands share a total limit of eight.
-# Observer failures are only logged. Env overrides: JCODE_HOOK_TURN_START, JCODE_HOOK_TURN_END,
+# Observers run for up to 10 seconds. Excess commands are dropped and logged
+# at four observer commands or eight total hooks running in one process.
+# Overrides (empty disables): JCODE_HOOK_TURN_START, JCODE_HOOK_TURN_END,
 # JCODE_HOOK_SESSION_START, JCODE_HOOK_SESSION_END, JCODE_HOOK_PRE_TOOL,
-# JCODE_HOOK_POST_TOOL (set empty to disable a config hook).
+# JCODE_HOOK_POST_TOOL.
 #
 # Runs when an agent turn begins, before the model starts generating and before
 # the first pre_tool. Lets integrations detect the agent is working during the

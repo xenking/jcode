@@ -81,7 +81,7 @@ pub(super) async fn capture(
     let slot = timeout_at(deadline, HOOK_SLOTS.clone().acquire_owned())
         .await
         .map_err(|_| timed_out())?
-        .expect("the global hook semaphore is never closed");
+        .map_err(io::Error::other)?;
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -129,12 +129,11 @@ async fn run(
     let result = timeout_at(deadline, async {
         tokio::try_join!(
             async {
-                if let (Some(mut stdin), Some(input)) = (stdin, input) {
-                    if let Err(error) = stdin.write_all(input.as_bytes()).await
-                        && error.kind() != io::ErrorKind::BrokenPipe
-                    {
-                        return Err(error);
-                    }
+                if let (Some(mut stdin), Some(input)) = (stdin, input)
+                    && let Err(error) = stdin.write_all(input.as_bytes()).await
+                    && error.kind() != io::ErrorKind::BrokenPipe
+                {
+                    return Err(error);
                 }
                 Ok(())
             },
@@ -150,22 +149,28 @@ async fn run(
             stdout,
             stderr,
         }),
-        error => {
-            // Send the group kill before reaping the leader. If the kernel is
-            // slow to reap it, retain the slot off the caller's deadline path.
-            drop(group);
-            tokio::spawn(reap(child, slot));
-            match error {
-                Ok(Err(error)) => Err(error),
-                Err(_) => Err(timed_out()),
-                Ok(Ok(_)) => unreachable!(),
-            }
-        }
+        Ok(Err(error)) => Err(cleanup(group, child, slot, error)),
+        Err(_) => Err(cleanup(group, child, slot, timed_out())),
     }
 }
 
+fn cleanup(
+    group: group::ProcessGroup,
+    child: Child,
+    slot: OwnedSemaphorePermit,
+    error: io::Error,
+) -> io::Error {
+    // Kill before reaping. A slow kernel must not extend the caller's deadline
+    // or free the slot while the leader still needs reaping.
+    drop(group);
+    tokio::spawn(reap(child, slot));
+    error
+}
+
 async fn reap(mut child: Child, _slot: OwnedSemaphorePermit) {
-    let _ = child.wait().await;
+    if let Err(error) = child.wait().await {
+        crate::logging::warn(&format!("Could not reap hook leader: {error}"));
+    }
 }
 
 #[cfg(all(test, unix))]

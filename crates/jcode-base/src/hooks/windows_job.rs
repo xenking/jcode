@@ -14,15 +14,21 @@ impl ProcessGroup {
             .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
             .kill_on_drop(true)
             .spawn()?;
-        let pid = child.id().expect("a newly spawned hook has a PID");
+        let pid = child
+            .id()
+            .ok_or_else(|| io::Error::other("new hook has no PID"))?;
         let handle = child
             .raw_handle()
-            .expect("a newly spawned hook has a handle");
+            .ok_or_else(|| io::Error::other("new hook has no process handle"))?;
         // SAFETY: both handles are live. The child is suspended so no descendant
         // can escape before it joins the job.
         if unsafe { AssignProcessToJobObject(job.as_raw_handle(), handle) } == 0 {
             let error = io::Error::last_os_error();
-            let _ = child.start_kill();
+            if let Err(kill_error) = child.start_kill() {
+                crate::logging::warn(&format!(
+                    "Could not terminate unassigned hook: {kill_error}"
+                ));
+            }
             return Err(error);
         }
         resume_primary_thread(pid)?;

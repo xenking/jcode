@@ -12,12 +12,17 @@ impl ProcessGroup {
         let child = tokio::process::Command::from(command)
             .kill_on_drop(true)
             .spawn()?;
-        let pid = child.id().expect("a newly spawned hook has a PID") as libc::pid_t;
+        let pid = child
+            .id()
+            .ok_or_else(|| io::Error::other("new hook has no PID"))?
+            as libc::pid_t;
         Ok((child, Self(Some(pid))))
     }
 
     pub(super) async fn wait(&mut self, child: &mut Child) -> io::Result<ExitStatus> {
-        let pid = self.0.expect("wait called before group cleanup");
+        let pid = self
+            .0
+            .ok_or_else(|| io::Error::other("hook group already closed"))?;
         loop {
             match exited_without_reaping(pid) {
                 Ok(true) => {
