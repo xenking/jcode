@@ -1477,15 +1477,20 @@ impl Session {
         }
         for msg in &mut redacted.messages {
             redaction::redact_shared_content(&mut msg.content);
-            // The typed answer is not run through the secret redactor; the
-            // redacted result text above is what a shared copy keeps.
+            // Shared copies keep the redacted text, not private display data.
             msg.ask = None;
+            msg.memory = None;
             if let Some(summary) = msg.codemode.as_mut() {
                 summary.report_body_bytes = None;
                 for call in &mut summary.calls {
                     call.preview = None;
                 }
             }
+        }
+        for injection in &mut redacted.memory_injections {
+            injection.items.clear();
+            injection.summary = crate::message::redact_secrets(&injection.summary);
+            injection.content = crate::message::redact_secrets(&injection.content);
         }
         for event in &mut redacted.replay_events {
             match &mut event.kind {
