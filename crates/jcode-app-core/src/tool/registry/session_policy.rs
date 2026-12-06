@@ -4,20 +4,7 @@
 use super::*;
 use std::sync::{LazyLock, RwLock as StdRwLock};
 
-pub(super) fn dispatched_effect(
-    tool: &dyn Tool,
-    name: &str,
-    input: &Value,
-    ctx: &ToolContext,
-) -> ToolEffect {
-    if remote_exec::routes(name, &ctx.session_id) || tool_hooks_configured() {
-        ToolEffect::Unknown
-    } else {
-        tool.effect(input, ctx)
-    }
-}
-
-fn tool_hooks_configured() -> bool {
+pub(super) fn tool_hooks_configured() -> bool {
     crate::config::config()
         .hooks
         .pre_tool_transform
@@ -73,26 +60,13 @@ pub(super) struct SessionToolPolicy {
     pub(super) allowed_tools: Option<HashSet<String>>,
     pub(super) disabled_tools: HashSet<String>,
     pub(super) grant_locked: bool,
-    pub(super) isolation: jcode_session_types::WorkerIsolation,
+    isolation: jcode_session_types::WorkerIsolation,
     owner: Option<u64>,
 }
 
 impl SessionToolPolicy {
-    pub(super) fn ensure_effect_allowed(
-        &self,
-        tool: &dyn Tool,
-        name: &str,
-        input: &Value,
-        ctx: &ToolContext,
-    ) -> Result<()> {
-        if self.isolation == jcode_session_types::WorkerIsolation::ReadOnly {
-            let effect = dispatched_effect(tool, name, input, ctx);
-            anyhow::ensure!(
-                effect.parallel_safe(),
-                "Tool '{name}' refused: this is a read-only worker ({effect:?})"
-            );
-        }
-        Ok(())
+    pub(super) fn is_read_only(&self) -> bool {
+        self.isolation == jcode_session_types::WorkerIsolation::ReadOnly
     }
 }
 

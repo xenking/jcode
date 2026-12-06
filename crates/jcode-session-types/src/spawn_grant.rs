@@ -9,6 +9,12 @@ pub enum WorkerIsolation {
     ReadOnly,
 }
 
+impl WorkerIsolation {
+    pub fn is_shared(&self) -> bool {
+        *self == Self::Shared
+    }
+}
+
 impl std::fmt::Display for WorkerIsolation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {

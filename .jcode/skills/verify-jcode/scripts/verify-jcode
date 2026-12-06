@@ -783,8 +783,9 @@ class Harness:
                 resumed = wait_for(lambda: requests(role, post), f"leaf {role} resumed automatically")[0]
                 require(replies(resumed) == held[role],
                         f"Leaf {role} did not recover the completed read")
-                require("swarm" not in {t["function"]["name"] for t in resumed["tools"]},
-                        f"Leaf {role} gained swarm after reload")
+                tools = {t["function"]["name"] for t in resumed["tools"]}
+                require(("swarm" in tools) == (role == "b"),
+                        f"Leaf {role} changed its swarm tool grant after reload")
                 dump(self.evidence / f"{label}-leaf-{role}-resumed.json", resumed)
             trace = self.root / "data/reload-traces" / (reload_id + ".jsonl")
             shutil.copy2(trace, self.evidence / f"{label}-exec.jsonl")
@@ -811,6 +812,11 @@ class Harness:
         require("read-only worker" in readonly.get("call_nested_write_after_reload", "") and
                 not (workspace / f"{token}-b-write_after_reload.txt").exists(),
                 "Read-only worker could write after reload")
+        require("read-only worker" in readonly.get("call_nested_add", ""),
+                "Read-only worker could add a task instead of updating its assignment")
+        require('"status":"completed"' in json.loads(readonly["call_nested_done_b"]) and
+                "Report recorded with status `completed`" in readonly["call_nested_finish_b"],
+                "Read-only worker could not complete its assigned lane and report")
         require((worktree / f"{token}-a-write.txt").read_text() == "a wrote\n",
                 "Reload removed uncommitted work")
         dump(self.evidence / f"{label}-isolation.json", {"branch": branch, "base": base.strip(),

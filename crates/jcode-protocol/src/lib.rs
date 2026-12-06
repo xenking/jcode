@@ -661,7 +661,10 @@ pub struct SwarmMemberStatus {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SwarmMemberRuntime {
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "jcode_session_types::WorkerIsolation::is_shared"
+    )]
     pub isolation: jcode_session_types::WorkerIsolation,
     /// Effective grant persisted on the worker session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -721,7 +724,7 @@ pub struct SwarmMemberRuntime {
 
 impl SwarmMemberRuntime {
     fn is_empty(&self) -> bool {
-        self.isolation == jcode_session_types::WorkerIsolation::Shared
+        self.isolation.is_shared()
             && self.spawn_grant.is_none()
             && self.snapshot_at_unix_ms.is_none()
             && self.live_status.is_none()

@@ -70,7 +70,7 @@ def nested_response(messages, text_of, hold):
         if "call_nested_a" not in replies:
             return spawn("a", tools=["todo", "read", "write"], limits={"requests": 16})
         if "call_nested_b" not in replies:
-            return spawn("b", tools=["read", "write"], limits={"requests": 16})
+            return spawn("b", tools=["swarm", "todo", "read", "write"], limits={"requests": 16})
         if "call_nested_list" not in replies:
             return call("list", "swarm", action="list")
         if "call_nested_wait" not in replies:
@@ -95,9 +95,15 @@ def nested_response(messages, text_of, hold):
         return False
     if role == "b" and "call_nested_write_after_reload" not in replies:
         return write("write_after_reload")
-    if role == "a" and "call_nested_done_a" not in replies:
+    if role == "b" and "call_nested_add" not in replies:
+        return call("add", "todo", add=[{"name": "outside-assignment", "priority": "low",
+                    "status": "pending", "confidence": "verified"}])
+    if f"call_nested_done_{role}" not in replies:
         return done(role)
-    return f"NESTED_LEAF_{role}_{token}", None
+    result = f"NESTED_LEAF_{role}_{token}"
+    if role == "b" and "call_nested_finish_b" not in replies:
+        return call("finish_b", "swarm", action="report", status="completed", message=result)
+    return result, None
 
 
 def image_sharing_response(prompt, messages, control):

@@ -1044,8 +1044,34 @@ pub(super) fn validation_input(mut input: Value) -> Value {
 
 #[async_trait]
 impl Tool for TodoTool {
-    fn effect(&self, _input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
-        jcode_tool_core::ToolEffect::External
+    fn effect(&self, input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
+        use jcode_tool_core::ToolEffect;
+        let Some(fields) = input.as_object() else {
+            return ToolEffect::Unknown;
+        };
+        if fields
+            .iter()
+            .any(|(key, value)| !matches!(key.as_str(), "intent" | "update") && !value.is_null())
+        {
+            return ToolEffect::External;
+        }
+        let Some(updates) = fields.get("update").filter(|value| !value.is_null()) else {
+            return ToolEffect::WorkerBookkeeping;
+        };
+        if updates.as_array().is_some_and(|items| {
+            items.iter().all(|item| {
+                item.as_object().is_some_and(|fields| {
+                    matches!(item["status"].as_str(), Some("in_progress" | "completed"))
+                        && fields.keys().all(|key| {
+                            matches!(key.as_str(), "name" | "status" | "completion_confidence")
+                        })
+                })
+            })
+        }) {
+            ToolEffect::WorkerBookkeeping
+        } else {
+            ToolEffect::External
+        }
     }
 
     fn name(&self) -> &str {

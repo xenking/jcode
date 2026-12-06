@@ -52,7 +52,8 @@ Every explicit `swarm spawn` selects `isolation`:
   deletes a worker's worktree or branch, including after stop or reload.
 - `read-only` shares the selected directory but refuses tools whose effects
   are not known to be read-only. This includes shell, unknown MCP tools, and
-  tool paths with configured hooks. It is a tool policy, not an OS sandbox.
+  tool paths with configured hooks. The worker can record progress and submit
+  completion reports if granted those tools. This is not an OS sandbox.
 
 The spawn response and `swarm list` show the mode and working directory.
 Older wire clients and automatic lane dispatch can omit `isolation`. They

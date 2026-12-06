@@ -673,6 +673,7 @@ impl Tool for CommunicateTool {
                 "await_members" | "list" | "status" | "summary" | "plan_status" | "list_models"
                 | "list_swarms" | "sessions",
             ) => ToolEffect::HostRead,
+            Some("report") => ToolEffect::WorkerBookkeeping,
             _ => ToolEffect::Unknown,
         }
     }
