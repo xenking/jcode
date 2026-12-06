@@ -148,7 +148,7 @@ pub(super) async fn commit_all(locks: FileLocks, changes: Vec<Mutation>) -> Resu
     .await?
 }
 
-fn target_path(path: &Path) -> io::Result<PathBuf> {
+pub(super) fn target_path(path: &Path) -> io::Result<PathBuf> {
     resolve_target(path, 40)
 }
 

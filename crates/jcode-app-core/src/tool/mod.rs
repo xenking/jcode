@@ -12,6 +12,8 @@ pub mod ambient {
 mod apply_patch;
 #[path = "ui/ask.rs"]
 mod ask;
+#[path = "fs/worker_write_guard.rs"]
+mod worker_write_guard;
 pub(crate) use ask::compile_body as compile_ask_body;
 pub(crate) use ask::output_record as ask_output_record;
 pub(crate) use memory::output_display as memory_output_display;
@@ -915,16 +917,9 @@ impl Registry {
         let reporting = !is_custom && budget_reporting_call(resolved_name, &input);
         let native_budget = jcode_base::worker_budget::admit_tool(&ctx.session_id, reporting)?;
         let mut gate_context: Vec<String> = Vec::new();
-        if native_budget || crate::hooks::hook_configured("pre_tool") {
-            let input_json = input.to_string();
-            let outcome = crate::hooks::run_pre_tool_gate_with_budget(
-                &ctx.session_id,
-                working_dir.as_deref(),
-                resolved_name,
-                &input_json,
-                native_budget,
-            )
-            .await;
+        if let Some(outcome) =
+            worker_write_guard::gate(resolved_name, &input, &ctx, native_budget).await?
+        {
             gate_context = outcome.additional_context;
             if let Some(updated) = outcome.updated_input {
                 if reporting && !budget_reporting_call(resolved_name, &updated) {
