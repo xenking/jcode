@@ -507,10 +507,27 @@ fn queue_advertises_plain_up_and_recalls_the_pending_prompt() {
     terminal
         .draw(|frame| crate::tui::ui::draw(frame, &app))
         .unwrap();
-    assert!(buffer_to_text(&terminal).contains("↑ edit"));
+    assert!(!buffer_to_text(&terminal).contains("↑ edit"));
 
     let mut connection = crate::tui::backend::RemoteConnection::dummy();
-    connection.note_server_capabilities(&["queued_prompts".into(), "queued_prompt_editing".into()]);
+    let capabilities = vec!["queued_prompts".into(), "queued_prompt_editing".into()];
+    connection.note_server_capabilities(&capabilities);
+    app.handle_server_event(
+        crate::protocol::ServerEvent::Pong {
+            id: 1,
+            native_ssh_protocol: None,
+            capabilities,
+            user_connected_session_ids: None,
+            user_connected_session_dirs: None,
+            daemon_identity: None,
+        },
+        &mut connection,
+    );
+    terminal
+        .draw(|frame| crate::tui::ui::draw(frame, &app))
+        .unwrap();
+    assert!(buffer_to_text(&terminal).contains("↑ edit"));
+
     runtime
         .block_on(remote::handle_remote_key(
             &mut app,

@@ -245,24 +245,24 @@ pub trait TuiState {
         false
     }
     fn input(&self) -> &str;
-    /// Whether the one-based composer image tag has a pending payload.
-    /// This does not acknowledge delivery to a provider.
+    /// Whether the one-based image tag has a local payload.
     fn input_image_attached(&self, _number: usize) -> bool {
         false
     }
     fn cursor_pos(&self) -> usize;
     fn is_processing(&self) -> bool;
     fn queued_messages(&self) -> &[String];
-    /// Slash/shell commands queued with Ctrl+Enter to run after the turn.
     fn queued_commands(&self) -> &[String] {
         &[]
     }
     fn interleave_message(&self) -> Option<&str>;
-    /// Messages sent as soft interrupt but not yet injected (shown in queue preview)
     fn pending_soft_interrupts(&self) -> &[String];
     /// Snapshot of prompts owned by the remote daemon, not a second dispatch queue.
     fn server_queued_prompts(&self) -> &[crate::protocol::QueuedPrompt] {
         &[]
+    }
+    fn queued_prompt_edit_available(&self) -> bool {
+        false
     }
     fn selected_queued_prompt(&self) -> Option<usize> {
         None

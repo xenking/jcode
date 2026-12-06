@@ -1697,8 +1697,8 @@ pub struct App {
     pending_soft_interrupt_images: Vec<(String, Vec<(String, String)>)>,
     // Authoritative daemon-owned queue, displayed alongside legacy pending follow-ups.
     server_queued_prompts: Vec<crate::protocol::QueuedPrompt>,
-    // Daemon queued prompt loaded into the composer for in-place editing.
-    // Held on the daemon so the drain cannot deliver it meanwhile.
+    queued_prompt_edit_supported: bool,
+    // The daemon holds this prompt until editing ends.
     queued_prompt_edit: Option<queue_edit::QueuedPromptEdit>,
     selected_queued_prompt: Option<usize>,
     // Queue control errors are not conversation-turn errors. Keep unsent

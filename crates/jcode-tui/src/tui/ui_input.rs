@@ -484,8 +484,7 @@ pub(super) fn draw_queued(frame: &mut Frame, app: &dyn TuiState, area: Rect, sta
             let hint_span = Span::styled(hint, Style::default().fg(dim_color()));
             if i == first
                 && matches!(msg_type, QueuedMsgType::Server(_, _, false))
-                && app.input().is_empty()
-                && !app.input_image_attached(1)
+                && app.queued_prompt_edit_available()
                 && remaining > hint_span.width()
             {
                 let preview = truncate_cells(&normalized_msg, remaining - hint_span.width());

@@ -66,18 +66,16 @@ impl App {
         self.push_display_message(DisplayMessage::error(notice));
     }
 
+    pub(super) fn can_recall_queued_prompt(&self) -> bool {
+        self.queued_prompt_edit.is_none() && self.input.is_empty() && self.pending_images.is_empty()
+    }
+
     /// Up on an empty composer recalls the newest queued prompt for editing.
     pub(in crate::tui::app) async fn recall_last_queued_prompt(
         &mut self,
         remote: &mut RemoteConnection,
     ) -> bool {
-        if self.queued_prompt_edit.is_some()
-            || !self.input.is_empty()
-            || !self.pending_images.is_empty()
-        {
-            return false;
-        }
-        if !remote.supports_queued_prompt_editing() {
+        if !self.can_recall_queued_prompt() || !remote.supports_queued_prompt_editing() {
             return false;
         }
         let Some(index) = self.server_queued_prompts.len().checked_sub(1) else {

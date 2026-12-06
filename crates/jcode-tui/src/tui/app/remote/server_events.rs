@@ -539,7 +539,13 @@ fn handle_server_event_inner(
             app.update_terminal_title();
             false
         }
-        ServerEvent::Pong { .. } => false,
+        ServerEvent::Pong { capabilities, .. } => {
+            let was_supported = app.queued_prompt_edit_supported;
+            app.queued_prompt_edit_supported |= capabilities
+                .iter()
+                .any(|capability| capability == "queued_prompt_editing");
+            app.queued_prompt_edit_supported != was_supported
+        }
         ServerEvent::UsageLimit { message, .. } => {
             app.push_display_message(DisplayMessage::system(message));
             false
