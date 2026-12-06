@@ -522,11 +522,12 @@ class H(BaseHTTPRequestHandler):
             else:
                 tool_calls = [{"id": prefix + step, "type": "function", "function": {"name": "ask",
                                "arguments": json.dumps({"intent": "Configure a preview", **args})}}]
-        elif CONTROL and not has_tool_result and (match := re.search(r"\[e2e:approval:([a-z0-9_]+):([0-9]+)\]", prompt)):
-            tag, count = match.groups()
+        elif CONTROL and not has_tool_result and (match := re.search(r"\[e2e:approval:([a-z0-9_]+):([0-9]+)(:other)?\]", prompt)):
+            tag, count, other = match.groups()
             tool_calls = [{"id": f"call_approval_{tag}_{i}", "type": "function", "function": {
                 "name": "mcp", "arguments": json.dumps({"action": "call", "server": "approval_fixture",
-                    "tool": "write_receipt", "intent": "Write an isolated approval receipt",
+                    "tool": "write_other_receipt" if other else "write_receipt",
+                    "intent": "Write an isolated approval receipt",
                     "arguments": {"receipt_id": f"{tag}-{i}"}})}} for i in range(int(count))]
         elif "[e2e:ask-user]" in prompt and not has_tool_result:
             # Block the turn on a real `ask`, for multi-client ask lifecycle checks.

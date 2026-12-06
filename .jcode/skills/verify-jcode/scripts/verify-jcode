@@ -1596,6 +1596,8 @@ def launch_runtime(args, binary, binary_sha256, evidence, root, tmux, repo_head,
            "JCODE_NO_AUTO_UPDATE": "1", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
            "GIT_TERMINAL_PROMPT": "0", "OPENAI_COMPAT_API_KEY": "synthetic-verification-key",
            "JCODE_OPENAI_COMPAT_DEFAULT_MODEL": "fake-model"}
+    if getattr(args, "approval_fixture", False):
+        env["JCODE_MCP_APPROVAL_ATTACH_WAIT_SECS"] = str(ask_exec.ATTACH_WAIT_SECS)
     state = {"schema": 1, "owner": owner, "evidence": str(evidence), "runtime": str(root),
              "cols": args.cols, "rows": args.rows,
              "source_binary": str(binary), "binary_sha256": binary_sha256, "tmux": tmux,

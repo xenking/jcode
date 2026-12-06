@@ -152,6 +152,7 @@ struct Pending {
     direct: Option<ClientTx>,
     /// The session whose clients show the card.
     presented_to: Option<String>,
+    ever_presented: bool,
     /// The registered clients the card was sent to, told when it closes.
     shown_on: Vec<u64>,
     deferred: bool,
@@ -407,12 +408,13 @@ fn show(state: &mut State, request_id: &str, session: &str, target: &Target) -> 
         Some(events) => events.send(pending.snapshot(session)).is_ok(),
         None => dispatch(pending, session, target),
     };
-    if shown
-        && let Some(id) = target.0
-        && let Some(pending) = state.pending.get_mut(request_id)
-        && !pending.shown_on.contains(&id)
-    {
-        pending.shown_on.push(id);
+    if shown && let Some(pending) = state.pending.get_mut(request_id) {
+        pending.ever_presented = true;
+        if let Some(id) = target.0
+            && !pending.shown_on.contains(&id)
+        {
+            pending.shown_on.push(id);
+        }
     }
     shown
 }

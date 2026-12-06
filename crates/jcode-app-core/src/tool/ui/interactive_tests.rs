@@ -749,19 +749,23 @@ async fn a_bounded_wait_bounds_only_the_wait_for_a_client() {
     assert!(matches!(ask(refused).await, Err(AskFailure::NoClient)));
     assert!(ids_with_prefix("ask-bounded-").is_empty());
 
-    let (_client, mut rx) = client("bounded-some", false);
+    let (first_client, mut rx) = client("bounded-some", false);
     let shown_then_slow = spawn_ask(AskRequest {
         attach_wait: Some(Duration::from_secs(30)),
         ..request("bounded-some", "bounded-2")
     });
     let shown = next(&mut rx).await;
+    drop(first_client);
     tokio::time::advance(Duration::from_secs(3600)).await;
     tokio::task::yield_now().await;
     assert!(
         !shown_then_slow.is_finished(),
-        "a shown card waits for its answer"
+        "a previously shown card waits through the client's absence"
     );
-    shown.response_tx.send(pick("B")).unwrap();
+    let (_successor, mut rx) = client("bounded-some", false);
+    let shown_again = next(&mut rx).await;
+    assert_eq!(shown_again.request_id, shown.request_id);
+    shown_again.response_tx.send(pick("B")).unwrap();
     assert!(shown_then_slow.await.unwrap().is_ok());
 }
 

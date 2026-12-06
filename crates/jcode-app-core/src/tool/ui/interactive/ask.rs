@@ -318,6 +318,7 @@ pub(super) async fn register(
                 kind,
                 direct,
                 presented_to: None,
+                ever_presented: false,
                 shown_on: Vec::new(),
                 deferred,
                 answer: answer_tx,
@@ -367,7 +368,7 @@ pub(super) async fn wait_for_answer(
                 .pending
                 .get(&entry.request_id)
                 .is_some_and(|pending| {
-                    pending.generation == entry.generation && pending.presented_to.is_none()
+                    pending.generation == entry.generation && !pending.ever_presented
                 });
             if unshown {
                 return Err(AskFailure::NoClient);

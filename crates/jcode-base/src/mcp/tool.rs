@@ -121,7 +121,9 @@ pub async fn approval_request(
         {
             return None;
         }
-        config.approve_free.retain(|name| name != saved);
+        config
+            .approve_free
+            .retain(|name| name != &tool.name && name != ALL_TOOLS);
     }
     let decision = manager.call_approval(server, &config, tool, input).await;
     (decision != CallApproval::Free).then(|| McpApprovalRequest {

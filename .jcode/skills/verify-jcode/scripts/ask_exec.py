@@ -10,7 +10,9 @@ from contextlib import ExitStack, contextmanager
 
 POINTS = ("before-freeze", "during-drain", "after-save", "successor")
 SCENARIOS = ("open", "wait", "approval", "approval-deny", "approval-always-tool",
-             "approval-always-server", "approval-shared-tool", "approval-shared-server")
+             "approval-always-server", "approval-shared-tool", "approval-shared-server",
+             "approval-overlapping-grants", "approval-delayed-reconnect")
+ATTACH_WAIT_SECS = 3
 
 
 def prepare_approval(root, repo):
@@ -22,7 +24,7 @@ def prepare_approval(root, repo):
 
 
 @contextmanager
-def client(harness, session_id=None):
+def client(harness, session_id=None, *, owner=True):
     with socket.socket(socket.AF_UNIX) as connection:
         connection.settimeout(15)
         connection.connect(str(harness.root / "app.sock"))
@@ -41,6 +43,7 @@ def client(harness, session_id=None):
 
             target = {"target_session_id": session_id} if session_id else {}
             send(type="subscribe", id=1, working_dir=str(harness.root / "workspace"),
+                 client_name="jcode-desktop-panel" if owner else "verify-observer",
                  continue_on_disconnect=True, **target)
             sid = receive("session")["session_id"]
             receive("done", id=1)
@@ -57,12 +60,18 @@ def verify(harness, point, token, label, wait_for, load_persisted, dump, require
     gates = []
     approval = scenario.startswith("approval")
     deny = scenario == "approval-deny"
-    shared = scenario.startswith("approval-shared-")
+    overlapping = scenario == "approval-overlapping-grants"
+    delayed = scenario == "approval-delayed-reconnect"
+    shared = scenario.startswith("approval-shared-") or overlapping
+    require(not overlapping or point == "after-save", "Overlapping grants require --point after-save")
+    require(not delayed or point == "successor", "Delayed reconnect requires --point successor")
     choice = {
         "approval": "Allow once",
         "approval-deny": "Deny",
         "approval-always-tool": "Always allow this tool",
         "approval-always-server": "Always allow every tool on this server",
+        "approval-overlapping-grants": "Always allow this tool",
+        "approval-delayed-reconnect": "Allow once",
     }.get(scenario.replace("approval-shared-", "approval-always-"), "SQLite")
     prompt = {
         "open": "Open a decision card for acceptance.",
@@ -90,20 +99,22 @@ def verify(harness, point, token, label, wait_for, load_persisted, dump, require
         except (OSError, ValueError, RuntimeError):
             return None
 
-    def answer(send, receive, id=3, target=None):
+    def answer(send, receive, id=3, target=None, selected=choice):
         target = card if target is None else target
         send(type="ask_user_response", id=id, request_id=target["request_id"],
-             response={"answers": [{"selected": [choice]}], "revision": target["revision"]})
-        return receive("done", "ask_answer_rejected", id=id)
+             response={"answers": [{"selected": [selected]}], "revision": target["revision"]})
+        ack = receive("done", "ask_answer_rejected", id=id)
+        harness.event(action="card-reply", frame=ack)
+        return ack
 
     def exec_reload():
         return harness.debug("reload:verify-boundary", private_exec=True)["request_id"]
 
-    def active_wait(sid):
+    def active_wait(sid, *, parked=False):
         activity = harness.debug("server:turn_activity")["activity"]
         return next((row for row in activity["sessions"] if row["session_id"] == sid
                      and row["active"] and row["phase"] in (
-                         {"ask_blocked", "in_tool"} if approval else {"ask_blocked"})), None)
+                         {"ask_blocked", "in_tool"} if approval and not parked else {"ask_blocked"})), None)
 
     try:
         with ExitStack() as clients:
@@ -117,11 +128,12 @@ def verify(harness, point, token, label, wait_for, load_persisted, dump, require
                     lambda: active_wait(sid), "turn waiting on the owner's decision", 10))
             if shared:
                 peer, peer_send, peer_receive = clients.enter_context(client(harness))
-                peer_send(type="message", id=2, content=f"[e2e:approval:{token}_peer:1]")
+                tool_suffix = ":other" if overlapping else ""
+                peer_send(type="message", id=2, content=f"[e2e:approval:{token}_peer:1{tool_suffix}]")
                 peer_card = peer_receive("ask_user_request")
                 harness.event(action="card-turn-active", activity=wait_for(
                     lambda: active_wait(peer), "peer waiting on a matching approval", 10))
-            reply = None
+            reply = peer_reply = None
             if point != "successor" and scenario == "open":
                 arm("answer-bus")
             if point in ("during-drain", "after-save"):
@@ -135,6 +147,9 @@ def verify(harness, point, token, label, wait_for, load_persisted, dump, require
             if point in ("during-drain", "after-save"):
                 reached(point)
                 reply = answer(send, receive)
+                if overlapping:
+                    peer_reply = answer(peer_send, peer_receive, target=peer_card,
+                                        selected="Always allow every tool on this server")
                 if scenario == "open":
                     reached("answer-bus")
                 marker(point, "release").touch()
@@ -145,6 +160,11 @@ def verify(harness, point, token, label, wait_for, load_persisted, dump, require
         require(any(e["phase"] == "exec_start" and e["pid"] == daemon_pid for e in phases)
                 and any(e["phase"] == "socket_ready" and e["pid"] == daemon_pid for e in phases),
                 "The replacement did not exec under the original PID")
+        if delayed:
+            with client(harness, sid, owner=False):
+                harness.event(action="card-turn-active", activity=wait_for(
+                    lambda: active_wait(sid, parked=True), "replacement parked on the approval", 10))
+                time.sleep(ATTACH_WAIT_SECS + 1)
 
         def observations(session_id, receipt_token):
             marker = {"open": f"[Open decision card {card['request_id']} answered]",
@@ -197,12 +217,13 @@ def verify(harness, point, token, label, wait_for, load_persisted, dump, require
             detail["effects"] = receipts.read_text().splitlines() if receipts.exists() else []
         expected_effects = [] if deny else [f"{token}-0"]
         if shared:
-            detail.update(peer_session_id=peer, peer_card=peer_card, peer_duplicate=peer_duplicate,
+            detail.update(peer_session_id=peer, peer_card=peer_card, peer_reply=peer_reply, peer_duplicate=peer_duplicate,
                           peer_delivery=deliveries[1])
             expected_effects.append(f"{token}_peer-0")
         dump(harness.evidence / f"{label}-delivery.json", detail)
         require(reply["type"] == "done" and duplicate.get("reason") == "not_pending"
                 and all(pair == (1, 1) for pair in deliveries)
+                and (not overlapping or peer_reply["type"] == "done")
                 and (not shared or peer_duplicate.get("reason") == "not_pending")
                 and (not approval or sorted(detail["effects"]) == sorted(expected_effects)),
                 f"Decision delivery failed: {detail}")

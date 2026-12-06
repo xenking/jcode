@@ -22,6 +22,8 @@ struct OpenCard {
     kind: AskKind,
     #[serde(default)]
     mcp_scope: Option<Scope>,
+    #[serde(default)]
+    ever_presented: bool,
 }
 
 impl From<&Pending> for OpenCard {
@@ -37,6 +39,7 @@ impl From<&Pending> for OpenCard {
             body: pending.body.clone(),
             kind: pending.kind,
             mcp_scope: pending.mcp_scope.clone(),
+            ever_presented: pending.ever_presented,
         }
     }
 }
@@ -161,6 +164,7 @@ pub(crate) fn restore_open_cards(reload_id: &str) -> Result<()> {
                 kind: card.kind,
                 direct: None,
                 presented_to: None,
+                ever_presented: card.ever_presented,
                 shown_on: Vec::new(),
                 deferred: card.kind == AskKind::Question,
                 answer,
