@@ -24,6 +24,7 @@ use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use ratatui::{Frame, Terminal};
 use std::io::{IsTerminal, Read, Write};
 use std::net::TcpStream;
+use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use widgets::*;
@@ -513,9 +514,9 @@ fn render_header(frame: &mut Frame, area: Rect, state: &DashboardState) {
 
     let mut row2: Spans = Vec::new();
     if let Some(snap) = &state.snapshot {
-        let ok_pct = ((snap.total_turns - snap.failed_turns) * 100)
-            .checked_div(snap.total_turns)
-            .unwrap_or(100) as u8;
+        let ok_pct = NonZeroU64::new(snap.total_turns).map_or(100, |total| {
+            (((snap.total_turns - snap.failed_turns) * 100) / total.get()) as u8
+        });
         let active_sessions = snap.connected_clients.len().max(snap.active_workers.len());
         row2.push(s("uptime ", MUTED));
         row2.push(bold(fmt_uptime(snap.uptime_secs), INK));
@@ -810,10 +811,9 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
             && let Some(res) = &snap.host
         {
             let cpu_left = 100u8.saturating_sub(res.cpu_pct);
-            let mem_used_pct = (res.mem_used_mb * 100)
-                .checked_div(res.mem_total_mb)
-                .unwrap_or(0)
-                .min(100) as u8;
+            let mem_used_pct = NonZeroU64::new(res.mem_total_mb).map_or(0, |total| {
+                ((res.mem_used_mb * 100) / total.get()).min(100) as u8
+            });
             let mem_left = 100u8.saturating_sub(mem_used_pct);
             let disk_used_pct = if res.disk_total_gb <= 0.01 {
                 0
@@ -1045,6 +1045,42 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_totals_render_fallbacks_without_using_stale_counters() {
+        let mut snapshot = demo_snapshot();
+        snapshot.total_turns = 0;
+        snapshot.failed_turns = 1;
+        let host = snapshot.host.as_mut().unwrap();
+        host.mem_total_mb = 0;
+        host.mem_used_mb = u64::MAX;
+        let state = DashboardState {
+            gateway_url: String::new(),
+            demo: true,
+            snapshot: Some(snapshot),
+            aws_host: None,
+            last_error: None,
+            last_fetch_unix_s: 0,
+            poll_count: 0,
+        };
+        let view = View {
+            focus: Panel::Runtime,
+            zoom: true,
+            ..View::default()
+        };
+
+        let rendered = dump(&view, &state, 160, 34).unwrap();
+        assert!(
+            rendered
+                .lines()
+                .any(|row| row.contains("success") && row.contains("100%"))
+        );
+        assert!(
+            rendered
+                .lines()
+                .any(|row| row.contains("RAM:") && row.contains("/ 0 MB · 0% used"))
+        );
+    }
 
     #[test]
     fn dump_renders_cleanly_at_standard_and_narrow_widths() {
