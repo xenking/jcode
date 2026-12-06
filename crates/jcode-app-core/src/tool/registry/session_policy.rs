@@ -10,7 +10,7 @@ use tokio::io::AsyncReadExt;
 
 use super::*;
 
-fn tool_hooks_configured() -> bool {
+pub(super) fn tool_hooks_configured() -> bool {
     crate::config::config()
         .hooks
         .pre_tool_transform
@@ -19,19 +19,6 @@ fn tool_hooks_configured() -> bool {
         || ["pre_tool", "post_tool", "post_tool_feedback"]
             .iter()
             .any(|event| crate::hooks::hook_configured(event))
-}
-
-pub(super) fn dispatched_effect(
-    tool: &dyn Tool,
-    name: &str,
-    input: &Value,
-    ctx: &ToolContext,
-) -> ToolEffect {
-    if remote_exec::routes(name, &ctx.session_id) || tool_hooks_configured() {
-        ToolEffect::Unknown
-    } else {
-        tool.effect(input, ctx)
-    }
 }
 
 impl Registry {
@@ -391,9 +378,6 @@ pub(super) fn authorize_read_only(
     };
     if tool.mcp_identity().is_some() {
         return Err(refusal("MCP tool effects are not verified"));
-    }
-    if remote_exec::routes(name, &ctx.session_id) {
-        return Err(refusal("remote tool effects are not verified"));
     }
     match policy(name) {
         Some(Policy::Allow) => Ok(None),

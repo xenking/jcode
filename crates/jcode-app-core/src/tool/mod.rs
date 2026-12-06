@@ -176,8 +176,8 @@ pub(crate) use session_policy::{
     session_delegable_tool_selection, session_mcp_alias_is_allowed,
 };
 use session_policy::{
-    authorize_read_only, budget_reporting_call, dispatched_effect, ensure_mcp_action_allowed,
-    run_proven_command, session_tool_policy,
+    authorize_read_only, budget_reporting_call, ensure_mcp_action_allowed, run_proven_command,
+    session_tool_policy, tool_hooks_configured,
 };
 #[cfg(test)]
 pub(crate) use session_policy::{
@@ -323,6 +323,14 @@ enum Dispatch<'a> {
     ParallelRead,
     Replay,
     Group(&'a RwLock<()>),
+}
+
+fn dispatched_effect(tool: &dyn Tool, name: &str, input: &Value, ctx: &ToolContext) -> ToolEffect {
+    if remote_exec::routes(name, &ctx.session_id) || tool_hooks_configured() {
+        ToolEffect::Unknown
+    } else {
+        tool.effect(input, ctx)
+    }
 }
 
 impl Registry {
@@ -838,6 +846,10 @@ impl Registry {
             anyhow::ensure!(
                 !is_custom,
                 "Tool '{resolved_name}' refused: this is a read-only worker (callback effects are not verified)"
+            );
+            anyhow::ensure!(
+                !remote_exec::routes(resolved_name, &ctx.session_id),
+                "Tool '{resolved_name}' refused: this is a read-only worker (remote tool effects are not verified)"
             );
             authorize_read_only(tool.as_ref(), &input, &ctx)?
         } else {
