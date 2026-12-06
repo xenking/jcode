@@ -485,7 +485,7 @@ fn render_header(frame: &mut Frame, area: Rect, state: &DashboardState) {
     if state.demo {
         row1.extend(pill("Demo", Tone::Warn));
     } else if state.snapshot.is_some() {
-        let pulse = if state.poll_count % 2 == 0 {
+        let pulse = if state.poll_count.is_multiple_of(2) {
             "Online"
         } else {
             "Online ·"
