@@ -1,6 +1,7 @@
 use super::*;
 
 #[cfg(test)]
+#[path = "reload/tests.rs"]
 mod tests;
 
 impl BackgroundTaskManager {
