@@ -293,16 +293,7 @@ pub struct Registry {
 
 impl Clone for Registry {
     fn clone(&self) -> Self {
-        Self {
-            tools: self.tools.clone(),
-            mcp_policy: Arc::clone(&self.mcp_policy),
-            mcp_manager: self.mcp_manager.clone(),
-            skills: self.skills.clone(),
-            validators: self.validators.clone(),
-            // Each clone gets a fresh CompactionManager to prevent parallel
-            // subagents from corrupting each other's message history
-            compaction: Arc::new(RwLock::new(CompactionManager::new())),
-        }
+        self.with_compaction(Arc::new(RwLock::new(CompactionManager::new())))
     }
 }
 
@@ -334,24 +325,36 @@ fn dispatched_effect(tool: &dyn Tool, name: &str, input: &Value, ctx: &ToolConte
 }
 
 impl Registry {
-    /// A view for a *tool* sub-call (`batch`, `codemode`): same tool map, same
-    /// session compaction state.
-    ///
-    /// [`Clone`] deliberately starts a fresh `CompactionManager`, because a
-    /// parallel *agent* must not share a parent's message history. A tool
-    /// sub-call is not an agent: it reports into the caller's transcript, so the
-    /// context guard has to judge it against the caller's budget and usage.
-    /// Cloning there made every sub-call see a default budget and a synthetic
-    /// usage count, so a batch could refuse or admit outputs on numbers that had
-    /// nothing to do with the session.
-    fn for_tool_subcall(&self) -> Self {
+    fn with_compaction(&self, compaction: Arc<RwLock<CompactionManager>>) -> Self {
         Self {
             tools: self.tools.clone(),
             mcp_policy: Arc::clone(&self.mcp_policy),
             mcp_manager: self.mcp_manager.clone(),
             skills: Arc::clone(&self.skills),
             validators: Arc::clone(&self.validators),
-            compaction: Arc::clone(&self.compaction),
+            compaction,
+        }
+    }
+
+    /// A subcall shares the caller's history budget. A cloned agent gets its own.
+    fn for_tool_subcall(&self) -> Self {
+        self.with_compaction(Arc::clone(&self.compaction))
+    }
+
+    pub(crate) async fn effect(&self, name: &str, input: &Value, ctx: &ToolContext) -> ToolEffect {
+        let resolved = Self::resolve_tool_name_for_session(&ctx.session_id, name);
+        if sdk::custom(&ctx.session_id, resolved) {
+            return ToolEffect::Unknown;
+        }
+        let Some(tool) = self.tools.read().await.get(resolved).cloned() else {
+            return ToolEffect::Unknown;
+        };
+        match self
+            .validators
+            .check_builtin(tool.as_ref(), resolved, input)
+        {
+            Ok(()) => dispatched_effect(tool.as_ref(), resolved, input, ctx),
+            Err(_) => ToolEffect::Unknown,
         }
     }
 

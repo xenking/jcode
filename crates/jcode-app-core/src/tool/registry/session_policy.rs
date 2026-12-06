@@ -21,26 +21,6 @@ pub(super) fn tool_hooks_configured() -> bool {
             .any(|event| crate::hooks::hook_configured(event))
 }
 
-impl Registry {
-    pub(crate) async fn effect(&self, name: &str, input: &Value, ctx: &ToolContext) -> ToolEffect {
-        let resolved = Self::resolve_tool_name_for_session(&ctx.session_id, name);
-        if sdk::custom(&ctx.session_id, resolved) {
-            return ToolEffect::Unknown;
-        }
-        let tool = self.tools.read().await.get(resolved).cloned();
-        tool.map_or(ToolEffect::Unknown, |tool| {
-            if self
-                .validators
-                .check_builtin(tool.as_ref(), resolved, input)
-                .is_err()
-            {
-                return ToolEffect::Unknown;
-            }
-            dispatched_effect(tool.as_ref(), resolved, input, ctx)
-        })
-    }
-}
-
 pub(super) fn budget_reporting_call(name: &str, input: &Value) -> bool {
     name == "todo"
         || (name == "swarm"
