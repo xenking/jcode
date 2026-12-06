@@ -8,7 +8,7 @@ use crate::message::{
     format_background_task_notification_markdown, format_background_task_progress_markdown,
 };
 use crate::protocol::{NotificationType, ServerEvent};
-use crate::wake_store::reminders::{self, Snapshot};
+use crate::reminder_queue::{self as reminders, Snapshot};
 use jcode_agent_runtime::SoftInterruptSource;
 use jcode_session_types::WakeKind;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -362,44 +362,6 @@ pub(super) async fn dispatch_swarm_await_completion(
     {
         crate::logging::warn(&format!(
             "Failed to deliver swarm await completion to session {}",
-            event.session_id
-        ));
-    }
-}
-
-pub(super) async fn dispatch_ask_answered(
-    event: &crate::bus::AskAnswered,
-    sessions: &SessionAgents,
-    soft_interrupt_queues: &SessionInterruptQueues,
-    swarm: LiveTurnSwarmContext,
-) {
-    let notification = format!(
-        "[Open decision card {} answered]\n{}",
-        event.request_id, event.notification
-    );
-    if !accept_automatic_wake(
-        &event.session_id,
-        WakeKind::DecisionAnswered,
-        &notification,
-        None,
-        sessions,
-        swarm,
-        None,
-    )
-    .await
-    .unwrap_or(false)
-        && !queue_soft_interrupt_for_session(
-            &event.session_id,
-            notification,
-            false,
-            SoftInterruptSource::AutomaticWake(WakeKind::DecisionAnswered),
-            soft_interrupt_queues,
-            sessions,
-        )
-        .await
-    {
-        crate::logging::warn(&format!(
-            "Failed to deliver answered decision card to session {}",
             event.session_id
         ));
     }

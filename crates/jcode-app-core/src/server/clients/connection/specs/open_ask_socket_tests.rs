@@ -5,6 +5,7 @@ use tokio::sync::{Semaphore, mpsc};
 
 const CALL: &str = "open-decision";
 const NOTE: &str = "socket answer note";
+const REPLAY_NOTICE: &str = "[Open decision card before-exec answered]";
 
 #[derive(Clone)]
 struct OpenDecisionProvider {
@@ -94,11 +95,13 @@ async fn event(
     .unwrap_or_else(|_| panic!("{step}: timed out"))
 }
 
-async fn open_decision_delivery(busy: bool) {
+async fn open_decision_delivery(busy: bool, replay_committed: bool) {
     use crate::server::Server;
     let _lock = crate::storage::lock_test_env();
     let home = IsolatedReloadRecoveryEnv::new();
-    let session_id = if busy {
+    let session_id = if replay_committed {
+        "session_recovered_busy_open_decision"
+    } else if busy {
         "session_midturn_open_decision"
     } else {
         "session_idle_open_decision"
@@ -111,6 +114,21 @@ async fn open_decision_delivery(busy: bool) {
             cache_control: None,
         }],
     );
+    let replay_path = replay_committed.then(|| {
+        let record =
+            crate::protocol::AskRecord::new(Vec::new(), crate::protocol::AskResponse::declined());
+        let delivery =
+            crate::wake_store::persist_decision(session_id, "before-exec", &record).unwrap();
+        session.add_message(
+            crate::message::Role::User,
+            vec![ContentBlock::Text {
+                text: REPLAY_NOTICE.into(),
+                cache_control: None,
+            }],
+        );
+        session.rename_last_message(format!("queued:{}", json!([delivery])));
+        crate::wake_store::wake_path(&delivery).unwrap()
+    });
     session.save().unwrap();
     let (tx, mut requests) = mpsc::unbounded_channel();
     let provider = Arc::new(OpenDecisionProvider {
@@ -169,6 +187,24 @@ async fn open_decision_delivery(busy: bool) {
     })
     .await
     .expect("two initial provider requests");
+    if let Some(path) = replay_path {
+        crate::server::live_turn::deferred_wake::resume_deferred_wakes(&server.handles);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while path.exists()
+                && !crate::incoming_message::bound_queue(session_id).is_some_and(|queue| {
+                    queue
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|item| item.content.contains(REPLAY_NOTICE))
+                })
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("recovered wake must be handled while its original turn is still busy");
+    }
     if !busy {
         event(&mut reader, "first turn done", |e| {
             matches!(e, ServerEvent::Done { id: 2 })
@@ -216,6 +252,9 @@ async fn open_decision_delivery(busy: bool) {
         delivered.contains(NOTE) && delivered.contains("Which? -> B"),
         "{delivered}"
     );
+    if replay_committed {
+        assert_eq!(delivered.matches(REPLAY_NOTICE).count(), 1, "{delivered}");
+    }
 
     let answer = crate::tool::interactive::wait(session_id, "verify-wait", request_id)
         .await
@@ -259,10 +298,15 @@ async fn open_decision_delivery(busy: bool) {
 
 #[tokio::test]
 async fn socket_open_ask_reply_wakes_idle_and_survives_restore() {
-    open_decision_delivery(false).await;
+    open_decision_delivery(false, false).await;
 }
 
 #[tokio::test]
 async fn socket_open_ask_reply_is_injected_at_busy_turn_boundary() {
-    open_decision_delivery(true).await;
+    open_decision_delivery(true, false).await;
+}
+
+#[tokio::test]
+async fn socket_open_ask_reload_replay_does_not_repeat_a_committed_answer() {
+    open_decision_delivery(true, true).await;
 }

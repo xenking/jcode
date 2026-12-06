@@ -48,6 +48,10 @@ pub(crate) use ask::{
 mod desktop;
 pub(crate) use desktop::{applet_homes, require_user_response};
 
+#[path = "interactive/reload.rs"]
+mod reload;
+pub(crate) use reload::{exec_with_open_cards, restore_open_cards};
+
 type ClientTx = UnboundedSender<StdinInputRequest>;
 
 /// Tells a client that an ask it was shown no longer takes its answer.
@@ -516,7 +520,9 @@ fn resolve(request_id: &str, generation: u64, raw: String, answerer: Answerer) {
         }
         Err(_) => return,
     };
-    finish_answer(&mut state, request_id, response, answerer);
+    if let Err(reason) = finish_answer(&mut state, request_id, response, answerer) {
+        crate::logging::warn(&format!("Decision reply was not accepted: {reason:?}"));
+    }
 }
 
 fn finish_answer(
@@ -524,9 +530,32 @@ fn finish_answer(
     request_id: &str,
     response: Result<AskResponse, AskFailure>,
     answerer: Answerer,
-) {
+) -> Result<(), AskAnswerRejection> {
+    let pending = state
+        .pending
+        .get(request_id)
+        .ok_or(AskAnswerRejection::NotPending)?;
+    let delivery_id = if pending.deferred
+        && state.deferred.contains_key(request_id)
+        && let Ok(response) = &response
+    {
+        let record = crate::protocol::AskRecord::new(pending.questions.clone(), response.clone());
+        Some(
+            crate::wake_store::persist_decision(&pending.requester, request_id, &record).map_err(
+                |error| {
+                    crate::logging::warn(&format!("Could not save decision answer: {error:#}"));
+                    AskAnswerRejection::FieldInvalid {
+                        field_id: "answer".into(),
+                        message: "Could not save this answer. Please try again.".into(),
+                    }
+                },
+            )?,
+        )
+    } else {
+        None
+    };
     let Some(pending) = state.pending.remove(request_id) else {
-        return;
+        return Err(AskAnswerRejection::NotPending);
     };
     let (by, except) = match answerer {
         Answerer::Client(id) => (
@@ -566,7 +595,7 @@ fn finish_answer(
                             .remove(&id)
                             .expect("matching pending approval");
                         let resolved = covered_reply(other.revision, answer.approval_note());
-                        close_answer(state, other, Ok(resolved), &closure, None, &by);
+                        close_answer(state, other, Ok(resolved), &closure, None, &by, None);
                     }
                 }
                 Err(error) => {
@@ -580,7 +609,8 @@ fn finish_answer(
             }
         }
     }
-    close_answer(state, pending, response, &closure, except, &by);
+    close_answer(state, pending, response, &closure, except, &by, delivery_id);
+    Ok(())
 }
 
 fn close_answer(
@@ -590,22 +620,21 @@ fn close_answer(
     closure: &AskClosure,
     except: Option<u64>,
     by: &str,
+    delivery_id: Option<String>,
 ) {
     if pending.deferred
         && let Ok(response) = &response
     {
         let record = crate::protocol::AskRecord::new(pending.questions.clone(), response.clone());
         settle_open_ask(state, &pending, &record);
-        // A current wait already delivers the answer as its tool result.
-        if state.deferred.contains_key(&pending.request_id) {
-            crate::bus::Bus::global().publish(crate::bus::BusEvent::AskAnswered(
-                crate::bus::AskAnswered {
-                    session_id: pending.requester.clone(),
-                    request_id: pending.request_id.clone(),
-                    notification: record.model_text(),
-                },
-            ));
-        }
+    }
+    if let Some(delivery_id) = delivery_id {
+        crate::bus::Bus::global().publish(crate::bus::BusEvent::AskAnswered(
+            crate::bus::AskAnswered {
+                session_id: pending.requester.clone(),
+                delivery_id,
+            },
+        ));
     }
     announce_closed(state, &pending, closure, except);
     pending.closed.cancel();
@@ -901,8 +930,7 @@ impl Attachment {
             request_id,
             Ok(response),
             Answerer::Client(Some(self.id)),
-        );
-        Ok(())
+        )
     }
 
     /// Name this client for the others and have it told when an ask it shows
@@ -1117,8 +1145,7 @@ pub(crate) fn answer_with_text(
     .next() else {
         return false;
     };
-    finish_answer(&mut state, &request_id, Ok(response), Answerer::Text);
-    true
+    finish_answer(&mut state, &request_id, Ok(response), Answerer::Text).is_ok()
 }
 
 /// Send `event` to every live client attached to `session_id` that takes

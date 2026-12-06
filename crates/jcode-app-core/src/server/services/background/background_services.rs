@@ -1011,10 +1011,10 @@ impl Server {
                     .await;
                 }
                 BusEvent::AskAnswered(event) => {
-                    background_tasks::dispatch_ask_answered(
-                        &event,
+                    crate::server::reload::verify_card_exec_gate("answer-bus").await;
+                    if let Err(error) = live_turn::deferred_wake::resume_wake(
+                        &event.delivery_id,
                         &sessions,
-                        &soft_interrupt_queues,
                         live_turn::LiveTurnSwarmContext::new(
                             &swarm_members,
                             &swarms_by_id,
@@ -1022,8 +1022,9 @@ impl Server {
                             &event_counter,
                             &swarm_event_tx,
                         ),
-                    )
-                    .await;
+                    ) {
+                        crate::logging::warn(&format!("Cannot replay decision wake: {error:#}"));
+                    }
                 }
                 BusEvent::CacheKeepalive { session_id, usage } => {
                     fanout_session_event(

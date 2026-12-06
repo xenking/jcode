@@ -905,8 +905,8 @@ pub(super) async fn run_reserved_followups(
         apply_effects, decide_followup, initialize_remote_session, merge_live_background_tasks,
         pause_followups, record_followup, snapshot, turn_had_tool_calls,
     };
+    use crate::reminder_queue::{self as reminders, Snapshot};
     use crate::todo::followup::FollowUpKind;
-    use crate::wake_store::reminders::{self, Snapshot};
     let clear_todo = |session: &str| reminders::remove_subject(session, "todo");
     agent.validate_server_turn(lease)?;
     let session_id = agent.session_id().to_string();

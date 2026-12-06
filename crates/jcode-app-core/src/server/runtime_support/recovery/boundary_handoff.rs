@@ -85,6 +85,7 @@ pub(super) fn recover() -> Result<()> {
     let Some(reload_id) = identity.reload_id.as_deref() else {
         return Ok(());
     };
+    crate::tool::interactive::restore_open_cards(reload_id)?;
     let path = path(reload_id)?;
     let Some(turns) = crate::rollout_journal::load_json::<Vec<ParkedTurn>>(&path)? else {
         return Ok(());

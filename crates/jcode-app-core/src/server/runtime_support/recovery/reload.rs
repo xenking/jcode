@@ -46,6 +46,33 @@ pub(super) fn verify_exec_request(cmd: &str, git_hash: &str) -> anyhow::Result<O
 
 const RELOAD_GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
+pub(super) async fn verify_card_exec_gate(name: &str) {
+    if private_verify_exec_binary().is_none() {
+        return;
+    }
+    let Some(runtime) = std::env::var_os("JCODE_RUNTIME_DIR") else {
+        return;
+    };
+    let control = std::path::PathBuf::from(runtime).join("control");
+    if !control.join(format!("{name}.arm")).is_file() {
+        return;
+    }
+    if let Err(error) = std::fs::write(control.join(format!("{name}.reached")), "") {
+        crate::logging::warn(&format!("Cannot mark private reload gate {name}: {error}"));
+        return;
+    }
+    if tokio::time::timeout(Duration::from_secs(12), async {
+        while !control.join(format!("{name}.release")).is_file() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .is_err()
+    {
+        crate::logging::warn(&format!("Private reload gate {name} timed out"));
+    }
+}
+
 /// How this server treats a reload marker written by another process.
 ///
 /// `jcode.reload` is shared by sockets in one runtime directory. A custom socket can start
@@ -348,6 +375,7 @@ pub(super) async fn await_reload_signal(
             }
             let window = rollout
                 .until(rollout.deadline, async {
+                    verify_card_exec_gate("during-drain").await;
                     crate::background::global()
                         .drain_opaque_tasks_for_reload()
                         .await;
@@ -569,11 +597,24 @@ pub(super) async fn await_reload_signal(
                 // updates submitted until the exec replaces this process cannot
                 // wait on a timer that will never fire.
                 super::lifecycle::flush_deferred_persistence().await;
-                if signal.rollout.is_some() {
-                    mark_reload_starting(&signal);
-                }
-                prepare_server_exec(&mut cmd, &socket);
-                let err = crate::platform::replace_process(&mut cmd);
+                verify_card_exec_gate("after-save").await;
+                let err =
+                    match crate::tool::interactive::exec_with_open_cards(&signal.request_id, || {
+                        if signal.rollout.is_some() {
+                            mark_reload_starting(&signal);
+                        }
+                        prepare_server_exec(&mut cmd, &socket);
+                        crate::platform::replace_process(&mut cmd)
+                    }) {
+                        Ok(error) => error,
+                        Err(error) => {
+                            reload_deferred(
+                                &signal,
+                                format!("cannot stage open decision cards: {error:#}"),
+                            );
+                            continue;
+                        }
+                    };
                 drop(handoff);
                 crate::server::write_reload_state(
                     &signal.request_id,

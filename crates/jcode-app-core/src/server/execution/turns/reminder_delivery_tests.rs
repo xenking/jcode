@@ -1,7 +1,7 @@
 use super::*;
+use crate::reminder_queue as store;
 use crate::server::live_turn::{LiveTurnSwarmContext, accept_automatic_wake};
 use crate::server::reminders;
-use crate::wake_store::reminders as store;
 use jcode_session_types::{WakeKind, WakeKinds};
 
 #[derive(Clone, Debug, PartialEq, Eq)]

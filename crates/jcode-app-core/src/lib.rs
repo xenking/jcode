@@ -53,6 +53,7 @@ pub(crate) mod recovery_gate;
 pub mod reload_state;
 mod reload_target;
 mod reload_trace;
+mod reminder_queue;
 pub(crate) mod rollout_journal;
 pub(crate) mod serde_coerce;
 pub mod server_client;

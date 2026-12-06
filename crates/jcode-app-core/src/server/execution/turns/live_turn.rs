@@ -16,15 +16,16 @@
 use super::turn_failover::process_reserved_locked_context_with_server_failover;
 
 #[path = "deferred_wake.rs"]
-mod deferred_wake;
+pub(super) mod deferred_wake;
 use super::{
     SwarmEvent, SwarmMember, truncate_detail, update_member_status,
     update_member_status_with_report,
 };
 use crate::agent::Agent;
 use crate::protocol::ServerEvent;
+pub(super) use crate::wake_store::WakeInput as LiveTurnInput;
 use deferred_wake::run_or_defer_wake;
-pub(in crate::server) use deferred_wake::{cancel_deferred_wakes, resume_deferred_wakes};
+
 use futures::FutureExt;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -140,17 +141,6 @@ async fn drivable_agent(
         return None;
     }
     Some(agent)
-}
-
-/// Content and presentation metadata for a server-initiated turn.
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-pub(super) struct LiveTurnInput {
-    pub message: String,
-    pub images: Vec<(String, String)>,
-    pub system_reminder: Option<String>,
-    #[serde(flatten, with = "jcode_session_types::stored_display_role_wire")]
-    pub display_role: Option<crate::session::StoredDisplayRole>,
-    pub status_detail: Option<String>,
 }
 
 /// Spawn `message` as a full tracked turn in a live session.
