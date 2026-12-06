@@ -8,6 +8,7 @@ use super::*;
 
 #[derive(Clone, Copy)]
 enum Policy {
+    Allow,
     ByEffect,
     Shell,
     Deny(&'static str),
@@ -17,7 +18,6 @@ fn policy(name: &str) -> Option<Policy> {
     use Policy::*;
     Some(match name {
         "read"
-        | "agentgrep"
         | "read_result"
         | "todo"
         | "swarm"
@@ -31,6 +31,9 @@ fn policy(name: &str) -> Option<Policy> {
         | "conversation_search"
         | "rollout_wait"
         | "load_tools" => ByEffect,
+        // Search may run ripgrep without its user config. It uses structured
+        // search arguments and writes only daemon-owned search state.
+        "agentgrep" => Allow,
         "bash" => Shell,
         "write" | "edit" | "apply_patch" => Deny("it writes to the workspace"),
         "mcp" | "mcp_search" | "mcp_call" | "batch" | "codemode" => {
@@ -83,6 +86,7 @@ pub(super) fn authorize(
         return Err(refusal("remote tool effects are not verified"));
     }
     match policy(name) {
+        Some(Policy::Allow) => Ok(None),
         Some(Policy::ByEffect) if tool.effect(input, ctx).allowed_for_read_only_worker() => {
             Ok(None)
         }
