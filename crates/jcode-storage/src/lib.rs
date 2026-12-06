@@ -181,22 +181,8 @@ fn darwin_user_temp_dir() -> Option<PathBuf> {
         return Some(dir.clone());
     }
     // A missing dir is not cached: it may be created later.
-    let dir = resolve_darwin_user_temp_dir()?;
+    let dir = jcode_sys::user_temp_dir().filter(|path| path.is_dir())?;
     Some(RESOLVED.get_or_init(|| dir).clone())
-}
-
-#[cfg(target_os = "macos")]
-fn resolve_darwin_user_temp_dir() -> Option<PathBuf> {
-    use std::ffi::CStr;
-    use std::os::unix::ffi::OsStrExt;
-    let mut buf = vec![0 as libc::c_char; libc::PATH_MAX as usize];
-    let len = unsafe { libc::confstr(libc::_CS_DARWIN_USER_TEMP_DIR, buf.as_mut_ptr(), buf.len()) };
-    if len == 0 || len > buf.len() {
-        return None;
-    }
-    let path = unsafe { CStr::from_ptr(buf.as_ptr()) };
-    let path = PathBuf::from(std::ffi::OsStr::from_bytes(path.to_bytes()));
-    path.is_dir().then_some(path)
 }
 
 fn fallback_runtime_dir() -> PathBuf {

@@ -4018,6 +4018,7 @@ dependencies = [
  "jcode-env",
  "jcode-selfdev-types",
  "jcode-storage",
+ "jcode-sys",
  "jcode-transport",
  "libc",
  "serde",

@@ -4,6 +4,24 @@ use std::io;
 use std::os::fd::{AsFd, AsRawFd};
 use std::path::PathBuf;
 
+/// The per-user Darwin temporary directory reported by `confstr`.
+pub fn user_temp_dir() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut buffer = [0u8; libc::PATH_MAX as usize];
+    // SAFETY: buffer is writable for the supplied length and the flag is valid.
+    let len = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_TEMP_DIR,
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+        )
+    };
+    let bytes = buffer.get(..len)?;
+    let path = std::ffi::CStr::from_bytes_with_nul(bytes).ok()?;
+    Some(std::ffi::OsStr::from_bytes(path.to_bytes()).into())
+}
+
 /// Read an integer `sysctlbyname` value such as `hw.memsize`.
 pub fn sysctl_u64(name: &std::ffi::CStr) -> io::Result<u64> {
     let mut value: u64 = 0;

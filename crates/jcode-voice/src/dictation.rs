@@ -163,8 +163,7 @@ fn signal_group(pid: Option<u32>, signal: Signal) {
             Signal::Interrupt => libc::SIGINT,
             Signal::Kill => libc::SIGKILL,
         };
-        // SAFETY: signals only the group this module's own child leads.
-        unsafe { libc::kill(-pid, signal) };
+        let _ = jcode_sys::kill_group(pid, signal);
     }
     #[cfg(not(unix))]
     let _ = (pid, signal);
