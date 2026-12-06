@@ -71,6 +71,8 @@ def git(repo, *args):
 def checkout(repo, path, sha):
     if git(repo, "rev-parse", "--verify", f"{sha}^{{commit}}") != sha:
         raise Blocked(f"{repo}: {sha} does not resolve to the exact commit")
+    if path.exists() or path.is_symlink():
+        raise Blocked(f"refusing to reuse checkout path: {path}")
     try:
         git(repo, "worktree", "add", "--detach", "--quiet", path, sha)
         yield path

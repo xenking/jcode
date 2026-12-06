@@ -231,6 +231,8 @@ def artifact_inventory(path, cutoff, locks, *, protect_source=False):
     root = path.lstat()
     if not stat.S_ISDIR(root.st_mode) or root.st_uid != os.getuid() or path.resolve() != path:
         raise Blocked("not an owned, non-symlink artifact directory")
+    if root.st_dev != path.parent.stat().st_dev or os.path.ismount(path):
+        raise Blocked("artifact directory is a filesystem mount")
     stack = [path]
     size = 0
     while stack:
@@ -247,12 +249,15 @@ def artifact_inventory(path, cutoff, locks, *, protect_source=False):
             lock = locks.enter_context(os.fdopen(file_fd(path, os.O_RDWR), "rb"))
             if not flock_now(lock.fileno()):
                 raise Blocked("live Cargo lock")
-    return size
+    return size, root
 
 
-def remove_artifact(path):
+def remove_artifact(path, expected):
     if path.resolve() != path or not shutil.rmtree.avoids_symlink_attacks:
         raise Blocked("safe recursive removal is unavailable")
+    current = path.lstat()
+    if not os.path.samestat(current, expected) or current.st_ctime_ns != expected.st_ctime_ns:
+        raise Blocked("artifact directory changed after inspection")
     shutil.rmtree(path)
 
 
@@ -280,11 +285,13 @@ def reclaim_slot(slot, cutoff, dry_run):
                     or max(last, os.fstat(meta.fileno()).st_mtime,
                            os.fstat(meta.fileno()).st_ctime) >= cutoff):
                 raise Blocked("recent or unrecognized slot metadata")
-        size = artifact_inventory(slot, cutoff, locks, protect_source=True)
+        size, identity = artifact_inventory(slot, cutoff, locks, protect_source=True)
         if open_by_other_process(slot):
             raise Blocked("files held by a live process")
+        if process := live_user(slot):
+            raise Blocked(f"used by {process}")
         if not dry_run:
-            remove_artifact(slot)
+            remove_artifact(slot, identity)
             for suffix in (".json", ".req", ".run"):
                 sidecar(suffix).unlink(missing_ok=True)
         return size
@@ -295,16 +302,31 @@ def live_user(scope):
         if within(path, scope):
             return f"{cmd} (pid {pid})"
     # A build launched from a different directory can name the checkout or
-    # target explicitly before opening any files there.
+    # target explicitly or through Cargo's environment before opening files.
+    matches = re.compile(re.escape(str(scope).replace("/private/tmp/", "/tmp/")) + r"(?:/|\s|['\"]|$)")
     ps = bounded_output(["ps", "-axww", "-o", "pid=,args="])
+    builders = {}
     for line in os.fsdecode(ps).splitlines():
         words = line.strip().split(maxsplit=2)
-        if len(words) == 3 and any(Path(words[1]).name.startswith(tool)
-                                   for tool in ("cargo", "rustc", "justrust")):
-            args = words[2].replace("/private/tmp/", "/tmp/")
-            path = str(scope).replace("/private/tmp/", "/tmp/")
-            if re.search(re.escape(path) + r"(?:/|\s|['\"]|$)", args):
+        if len(words) >= 2 and any(Path(words[1]).name.startswith(tool)
+                                  for tool in ("cargo", "rustc", "justrust")):
+            builders[words[0]] = words[1]
+            if len(words) == 3 and matches.search(words[2].replace("/private/tmp/", "/tmp/")):
                 return f"{words[1]} (pid {words[0]})"
+    if not builders:
+        return None
+    # Never emit this output. Only matched process identities leave this probe.
+    result = subprocess.run(["ps", "eww", "-p", ",".join(builders), "-o", "pid=,args="],
+                            stdin=subprocess.DEVNULL, capture_output=True, timeout=5, check=False)
+    if result.stderr or result.returncode not in (0, 1):
+        raise Blocked("could not verify build process environment")
+    for line in os.fsdecode(result.stdout).splitlines():
+        words = line.strip().split(maxsplit=1)
+        if len(words) != 2 or words[0] not in builders:
+            continue
+        for value in re.split(r"\s(?:CARGO_TARGET_DIR|CARGO_BUILD_TARGET_DIR|CARGO_BUILD_BUILD_DIR)=", words[1])[1:]:
+            if matches.match(value.replace("/private/tmp/", "/tmp/")):
+                return f"{builders[words[0]]} (pid {words[0]})"
     return None
 
 
@@ -379,12 +401,12 @@ def reclaim_artifact(item, now, dry_run, state):
             raise Blocked("not a marked, private verify directory")
         reason, cutoff = "owned verify scratch idle for at least 24h", now - VERIFY_IDLE_SECONDS
     with ExitStack() as locks:
-        size = artifact_inventory(path, cutoff, locks, protect_source=True)
+        size, identity = artifact_inventory(path, cutoff, locks, protect_source=True)
         with artifact_guard(state, scope, dry_run):
             if process := live_user(scope):
                 raise Blocked(f"used by {process}")
             if not dry_run:
-                remove_artifact(path)
+                remove_artifact(path, identity)
     return size, reason
 
 
@@ -463,7 +485,10 @@ def reclaim_command(argv, free_space, now, roots):
             if free >= needed:
                 print(f"disk reclaim: {gib(free)} free; no reclaim needed")
                 return 0
-            short = Short("explicit headroom request", free, needed, paths, needed)
+            short_paths = {key: path for key, path in paths.items() if free_space([path]) < needed}
+            if not short_paths:
+                return 0
+            short = Short("explicit headroom request", free, needed, short_paths, needed)
             notes = reclaim(short, args.path, free_space, now, not args.apply, roots)
         for note in notes:
             print(f"disk reclaim: {note}", flush=True)

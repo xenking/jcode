@@ -189,6 +189,46 @@ class DiskHygiene(unittest.TestCase):
             finally:
                 child.communicate("release\n", timeout=5)
 
+    def test_mount_and_changed_artifact_root_are_kept(self):
+        mounted = self.target("mounted", merged=True)
+        ismount = os.path.ismount
+        with patch.object(os.path, "ismount", side_effect=lambda p: p == mounted or ismount(p)):
+            self.assertEqual(self.reclaim(0, "--apply"), 0)
+        self.assertTrue(mounted.exists())
+        identity = mounted.lstat()
+        mounted.rename(mounted.with_name("original"))
+        mounted.mkdir()
+        (mounted / "source.txt").write_text("leave intact")
+        module = self.main.__globals__
+        with self.assertRaisesRegex(module["Blocked"], "changed after inspection"):
+            module["remove_artifact"](mounted, identity)
+        self.assertEqual((mounted / "source.txt").read_text(), "leave intact")
+
+    def test_cargo_target_environment_protects_worktree_before_first_open(self):
+        target = self.target("external-build", merged=True)
+        cargo = self.root / "cargo-synthetic"
+        cargo.symlink_to(shutil.which("sleep"))
+        with subprocess.Popen([cargo, "60"], cwd=self.root, env={"CARGO_TARGET_DIR": str(target)}) as child:
+            try:
+                self.assertIn(f"pid {child.pid}", self.main.__globals__["live_user"](target.parent))
+                self.assertEqual(self.reclaim(0, "--apply"), 0)
+                self.assertTrue(target.exists())
+            finally:
+                child.terminate()
+
+    def test_explicit_headroom_does_not_collect_on_healthy_paths(self):
+        full, roomy = self.root / "full", self.root / "roomy"
+        full.mkdir()
+        roomy.mkdir()
+        def probe_free(paths):
+            return min(29 if path == full else 95 for path in paths) * GIB
+        def observe(short, *_):
+            self.assertEqual(list(short.paths.values()), [full])
+            return ["fixture"]
+        with patch.dict(self.main.__globals__, reclaim=observe):
+            self.assertEqual(self.main(["--reclaim", "--need-free-gib", "30",
+                                        "--path", str(roomy), "--path", str(full)], probe_free, roots=set()), 0)
+
 
 class ManagedSlots(unittest.TestCase):
     def setUp(self):

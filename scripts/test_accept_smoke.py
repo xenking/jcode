@@ -127,6 +127,17 @@ class ReceiptReuseTests(unittest.TestCase):
                 self.assertFalse(stopped[0].exists())
                 self.assertTrue(evidence.exists())
 
+    def test_never_removes_an_existing_checkout_path(self):
+        checkout = self.directory / "existing"
+        checkout.mkdir()
+        (checkout / ".git").write_text("pre-existing worktree")
+        with patch.object(SMOKE, "git", return_value=CLI) as git, \
+                self.assertRaisesRegex(SMOKE.Blocked, "refusing to reuse checkout path"), \
+                SMOKE.checkout(self.directory, checkout, CLI):
+            self.fail("should not open a pre-existing checkout")
+        git.assert_called_once_with(self.directory, "rev-parse", "--verify", f"{CLI}^{{commit}}")
+        self.assertTrue((checkout / ".git").is_file())
+
     def test_invalid_pass_receipts_rerun(self):
         missing_flow = {name: status for name, status in PASS_FLOWS.items() if name != "send"}
         for fields in (
