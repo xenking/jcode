@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import signal
 import sys
 import tempfile
 import unittest
@@ -91,6 +92,40 @@ class ReceiptReuseTests(unittest.TestCase):
     def test_no_receipt_until_run_finishes(self):
         self.run_smoke(during_run=lambda: self.assertFalse(self.path.exists()))
         self.assert_new_pass()
+
+    def test_native_runtime_is_removed_after_success_failure_and_term(self):
+        for outcome in ("success", "failure", "term"):
+            with self.subTest(outcome=outcome):
+                class Fixture:
+                    def __init__(self, _evidence, manifest):
+                        self.scratch = Path(manifest["scratch"])
+
+                    def start(self):
+                        if outcome == "failure":
+                            raise RuntimeError("fixture startup failed")
+                        if outcome == "term":
+                            signal.raise_signal(signal.SIGTERM)
+
+                    def cleanup(self, _reason):
+                        stopped.append(self.scratch)
+
+                stopped = []
+                verify = type("Verify", (), {"SCHEMA": 1})
+                evidence = self.directory / outcome
+                previous = signal.signal(signal.SIGTERM, SMOKE.stop)
+                try:
+                    runtime = SMOKE.instance(verify, Fixture, evidence, "fixture", "cli", "desktop")
+                    if outcome == "success":
+                        with runtime as app:
+                            self.assertTrue(app.scratch.is_dir())
+                    else:
+                        with self.assertRaises(SMOKE.Blocked if outcome == "failure" else KeyboardInterrupt), runtime:
+                            self.fail("start should not return")
+                finally:
+                    signal.signal(signal.SIGTERM, previous)
+                self.assertEqual(len(stopped), 1)
+                self.assertFalse(stopped[0].exists())
+                self.assertTrue(evidence.exists())
 
     def test_invalid_pass_receipts_rerun(self):
         missing_flow = {name: status for name, status in PASS_FLOWS.items() if name != "send"}

@@ -71,12 +71,13 @@ def git(repo, *args):
 def checkout(repo, path, sha):
     if git(repo, "rev-parse", "--verify", f"{sha}^{{commit}}") != sha:
         raise Blocked(f"{repo}: {sha} does not resolve to the exact commit")
-    git(repo, "worktree", "add", "--detach", "--quiet", path, sha)
     try:
+        git(repo, "worktree", "add", "--detach", "--quiet", path, sha)
         yield path
     finally:
         # Cargo can regenerate the Desktop lockfile from the sibling CLI SDK.
-        git(repo, "worktree", "remove", "--force", path)
+        if (path / ".git").is_file():
+            git(repo, "worktree", "remove", "--force", path)
 
 
 XCODE_DEVELOPER_DIR = "/Applications/Xcode.app/Contents/Developer"
@@ -140,6 +141,7 @@ def instance(verify, cls, evidence, fixture, cli, desktop, **fields):
     evidence.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory(prefix="j-smoke-", dir="/tmp") as directory:
         scratch = Path(directory).resolve()
+        (scratch / ".jcode-verify-disposable").write_text("jcode-verify-v1\n")
         token = secrets.token_hex(16)
         marker = scratch / ".owner"
         marker.write_text(token)
@@ -406,6 +408,7 @@ def smoke(args, run, results):
         desktop = build(desktop_repo, target, "jcode-desktop", "dev" if args.dev_build else "release",
                         build_env, run / "desktop-build.log", desktop_features)
         with tempfile.TemporaryDirectory(prefix="j-smoke-version-", dir="/tmp") as directory:
+            (Path(directory) / ".jcode-verify-disposable").write_text("jcode-verify-v1\n")
             env = verify.environment(Path(directory), Path(directory) / "control")
             env["JCODE_TEST_SESSION"] = "1"
             cli_version = json.loads(output(cli, "version", "--json", env=env))
@@ -510,14 +513,17 @@ def main():
         result = "ISSUES" if "ISSUES" in results.values() else "BLOCKED" if blocked or "BLOCKED" in results.values() else "PASS"
         receipt = dict(schema=RECEIPT_SCHEMA, pair=pair, flows=results,
                        result=result, finished_at=datetime.now(timezone.utc).isoformat(), evidence=str(run))
-        with tempfile.NamedTemporaryFile(mode="w", dir=args.receipt_dir, delete=False) as stream:
-            json.dump(receipt, stream, indent=2)
-            stream.write("\n")
-        os.replace(stream.name, path)
+        pending = run / "receipt.next"
+        try:
+            pending.write_text(json.dumps(receipt, indent=2) + "\n")
+            pending.replace(path)
+        finally:
+            pending.unlink(missing_ok=True)
     print(f"{result} receipt: {path}")
     return {"PASS": 0, "ISSUES": 1, "BLOCKED": 2}[result]
 
 
 if __name__ == "__main__":
-    signal.signal(signal.SIGTERM, stop)
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, stop)
     raise SystemExit(main())
