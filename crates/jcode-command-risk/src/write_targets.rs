@@ -66,10 +66,11 @@ fn collect(command: &str, mut ctx: RiskContext, targets: &mut Vec<PathBuf>, dept
         };
         let name = program.basename();
         if name == "cd" {
-            if let [dir] = args
-                && !dir.text.contains(['$', '`'])
-            {
-                ctx.working_dir = Some(paths::expand(&dir.text, &ctx));
+            if let [dir] = args {
+                let path = paths::expand(&dir.text, &ctx);
+                if !path.to_string_lossy().contains(['$', '`']) {
+                    ctx.working_dir = Some(path);
+                }
             }
             continue;
         }
@@ -164,6 +165,8 @@ mod tests {
             ("git format-patch -1 -o ~/.cfg", "/home/u/.cfg"),
             ("git config --file ~/.cfg a.b c", "/home/u/.cfg"),
             ("git bundle create ~/.cfg HEAD", "/home/u/.cfg"),
+            ("cd \"$HOME\" && printf x > .cfg", "/home/u/.cfg"),
+            ("cd ${HOME}/sub && tee .cfg", "/home/u/sub/.cfg"),
         ] {
             assert!(names(command, path), "{command}: {:?}", targets(command));
         }

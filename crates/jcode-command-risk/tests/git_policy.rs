@@ -334,3 +334,25 @@ fn configuration_given_on_the_command_line_reaches_the_resolution() {
         assert_eq!(level, RiskLevel::Catastrophic, "{command}\n{why}");
     }
 }
+
+#[test]
+fn a_positional_repository_takes_precedence_over_repo() {
+    let fixture = Fixture::new();
+    let owned = fixture.home.join("owned");
+    git(&owned, &["remote", "add", "upstream", FOREIGN]);
+    let (level, why) = fixture.assess(
+        "cd ~/owned && git push --repo=https://github.com/owner/project.git upstream HEAD",
+        owner_policy(),
+    );
+    assert_eq!(level, RiskLevel::Catastrophic, "{why}");
+    let (level, why) = fixture.assess(
+        "cd ~/owned && git push upstream --repo=https://github.com/owner/project.git",
+        owner_policy(),
+    );
+    assert_eq!(level, RiskLevel::Catastrophic, "{why}");
+    let (level, why) = fixture.assess(
+        "cd ~/foreign && git push --repo=https://github.com/owner/project.git",
+        owner_policy(),
+    );
+    assert!(level.runs_immediately(), "{why}");
+}

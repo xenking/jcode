@@ -151,7 +151,8 @@ impl Push {
                 _ => return None,
             }
         }
-        let mut remote = None;
+        // A positional repository wins over `--repo`, whatever their order.
+        let (mut remote, mut positional) = (None, None);
         while let Some(word) = words.next() {
             match word {
                 "--repo" => remote = words.next().map(str::to_owned),
@@ -161,7 +162,7 @@ impl Push {
                 _ if word.starts_with("--repo=") => remote = Some(word["--repo=".len()..].into()),
                 _ if word.starts_with('-') => {}
                 _ => {
-                    remote.get_or_insert_with(|| word.to_owned());
+                    positional = Some(word.to_owned());
                     break;
                 }
             }
@@ -169,7 +170,7 @@ impl Push {
         Some(Self {
             repo,
             globals,
-            remote,
+            remote: positional.or(remote),
         })
     }
 
