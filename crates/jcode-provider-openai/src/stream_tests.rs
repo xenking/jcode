@@ -318,6 +318,53 @@ fn terminal_responses_emit_cache_write_only_usage_before_message_end() {
 }
 
 #[test]
+fn terminal_responses_report_long_writes_and_do_not_double_count_reasoning() {
+    let mut pending = VecDeque::new();
+    append_usage(
+        &serde_json::json!({"usage": {
+            "input_tokens": 12000, "output_tokens": 260,
+            "input_tokens_details": {
+                "cached_tokens": 4000,
+                "cache_write_tokens_details": {"ttl_30m_tokens": 3000, "ttl_12h_tokens": 4000}
+            },
+            "output_tokens_details": {"reasoning_tokens": 100}
+        }}),
+        &mut pending,
+    );
+    assert!(matches!(
+        pending.pop_front(),
+        Some(StreamEvent::CacheWriteLongTtlTokens(4000))
+    ));
+    assert!(matches!(
+        pending.pop_front(),
+        Some(StreamEvent::TokenUsage {
+            input_tokens: Some(12000),
+            output_tokens: Some(260),
+            cache_read_input_tokens: Some(4000),
+            cache_creation_input_tokens: Some(7000),
+        })
+    ));
+    assert!(pending.is_empty());
+}
+
+#[test]
+fn recorded_sol_counters_survive_the_responses_usage_parser() {
+    let usage = extract_usage_from_response(&serde_json::json!({"usage": {
+        "input_tokens": 29063, "output_tokens": 59,
+        "input_tokens_details": {"cached_tokens": 4224, "cache_write_tokens": 0}
+    }}));
+    assert!(matches!(
+        usage,
+        Some(StreamEvent::TokenUsage {
+            input_tokens: Some(29063),
+            output_tokens: Some(59),
+            cache_read_input_tokens: Some(4224),
+            cache_creation_input_tokens: Some(0),
+        })
+    ));
+}
+
+#[test]
 fn missing_usage_does_not_report_a_cache_miss() {
     for response in [
         serde_json::json!({}),

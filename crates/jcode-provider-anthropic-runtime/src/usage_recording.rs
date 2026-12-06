@@ -41,12 +41,27 @@ pub(super) async fn send_final_usage(
     tx: &mpsc::Sender<Result<StreamEvent>>,
     state: &SseStreamState,
 ) {
-    if state.input_tokens.is_some() || state.output_tokens.is_some() {
+    if state.input_tokens.is_some()
+        || state.output_tokens.is_some()
+        || state.cache_read_input_tokens.is_some()
+        || state.cache_creation_input_tokens.is_some()
+    {
         if state.cache_read_input_tokens.is_some() || state.cache_creation_input_tokens.is_some() {
             jcode_base::logging::info(&format!(
                 "Prompt cache: read={:?} created={:?}",
                 state.cache_read_input_tokens, state.cache_creation_input_tokens
             ));
+        }
+        if let Some(long_ttl) = state.cache_creation_1h
+            && tx
+                .send(Ok(StreamEvent::CacheWriteLongTtlTokens(long_ttl)))
+                .await
+                .is_err()
+        {
+            jcode_base::logging::debug(
+                "Anthropic cache usage consumer disconnected after accounting",
+            );
+            return;
         }
         if tx
             .send(Ok(StreamEvent::TokenUsage {
