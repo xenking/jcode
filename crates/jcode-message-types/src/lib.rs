@@ -906,6 +906,8 @@ pub enum StreamEvent {
         cache_read_input_tokens: Option<u64>,
         cache_creation_input_tokens: Option<u64>,
     },
+    /// Subset of cache writes with the longer provider TTL (Claude 1h, OpenAI 12h).
+    CacheWriteLongTtlTokens(u64),
     /// Active transport/connection type for this stream
     ConnectionType { connection: String },
     /// Connection phase update (for status bar transparency)

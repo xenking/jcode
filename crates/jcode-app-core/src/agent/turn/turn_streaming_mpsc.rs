@@ -1060,10 +1060,15 @@ impl Agent {
                         let _ = event_tx.send(ServerEvent::StatusDetail { detail });
                     }
                     StreamEvent::ServiceTier { tier, requested } => {
+                        usage_recorder.observe_tier(&tier);
                         let _ = event_tx.send(ServerEvent::ServiceTierReported { requested, tier });
                     }
                     StreamEvent::SpeedReported { requested, actual } => {
+                        usage_recorder.observe_speed(actual);
                         let _ = event_tx.send(ServerEvent::SpeedReported { requested, actual });
+                    }
+                    StreamEvent::CacheWriteLongTtlTokens(tokens) => {
+                        usage_recorder.observe_long_cache_writes(tokens)
                     }
                     StreamEvent::ResolvedModel { model } => {
                         reported_model = Some(model.clone());

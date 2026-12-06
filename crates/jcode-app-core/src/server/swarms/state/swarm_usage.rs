@@ -51,9 +51,11 @@ fn legacy_usage(id: &str) -> Option<SpawnUsage> {
                     .saturating_add(usage.unknown_attempts),
                 prompt_tokens: usage.cache_prompt_tokens.unwrap_or(usage.input_tokens),
                 output_tokens: usage.output_tokens,
-                unknown_cost_attempts: u64::try_from(usage.messages_with_token_usage)
-                    .unwrap_or(u64::MAX)
-                    .saturating_add(usage.unknown_attempts),
+                // Legacy transcript usage has counts but no per-attempt
+                // serving credential, resolved model, or tier.
+                unpriced_attempts: u64::try_from(usage.messages_with_token_usage)
+                    .unwrap_or(u64::MAX),
+                unknown_cost_attempts: usage.unknown_attempts,
                 ..Default::default()
             })
         }

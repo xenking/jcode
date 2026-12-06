@@ -751,8 +751,14 @@ impl Agent {
                         }
                         self.last_status_detail = Some(detail);
                     }
-                    StreamEvent::SpeedReported { .. } => {}
+                    StreamEvent::SpeedReported { actual, .. } => {
+                        usage_recorder.observe_speed(actual)
+                    }
+                    StreamEvent::CacheWriteLongTtlTokens(tokens) => {
+                        usage_recorder.observe_long_cache_writes(tokens)
+                    }
                     StreamEvent::ServiceTier { tier, .. } => {
+                        usage_recorder.observe_tier(&tier);
                         if trace {
                             eprintln!("[trace] provider_service_tier={tier}");
                         }

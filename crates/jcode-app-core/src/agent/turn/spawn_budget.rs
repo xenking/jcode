@@ -125,10 +125,15 @@ impl<'turn> WorkerBudget<'turn> {
         }
         session.settle_interrupted_spawn_attempts()?;
         let usage = session.spawn_usage();
-        // Unknown cost fails closed in every state, the closing window included.
-        if usage.unknown_cost_attempts > 0 && limits.cost_usd_milli.is_some() {
+        // An incomplete cost total fails closed, including in the closing window.
+        if usage.has_unaccounted_cost() && limits.cost_usd_milli.is_some() {
             session.stop_spawn_budget(Limit::Cost)?;
-            bail!("{} (previous attempt has unknown cost)", Limit::Cost);
+            let reason = if usage.unknown_cost_attempts > 0 {
+                "previous attempt has unknown cost"
+            } else {
+                "previous attempt has no pricing tariff"
+            };
+            bail!("{} ({reason})", Limit::Cost);
         }
         if let Some((reason, started_at)) = self.closing {
             if usage.requests.saturating_sub(started_at) >= CLOSING_REQUESTS {
@@ -270,7 +275,7 @@ fn measurements(
         limits.cost_usd_milli.map(|max| {
             (
                 Limit::Cost,
-                usage.known_cost_usd_micros,
+                usage.cost_for_budget(),
                 max.saturating_mul(1000),
             )
         }),

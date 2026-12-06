@@ -318,6 +318,12 @@ struct ObservedStreamUsage {
     counters: [Option<u64>; 4],
 }
 
+#[derive(Default)]
+struct AttemptRateDetails {
+    tier: Option<String>,
+    long_cache_writes: Option<u64>,
+}
+
 /// Keep the latest cumulative usage snapshot for one upstream response.
 ///
 /// The drop path also runs when a task is cancelled or an error exits the loop.
@@ -329,6 +335,7 @@ pub(super) struct StreamUsageRecorder<
     session_id: String,
     observed: Option<ObservedStreamUsage>,
     resolved_model: Option<String>,
+    rate: AttemptRateDetails,
     emit: F,
     attempt: Option<AttemptAccounting>,
 }
@@ -355,13 +362,19 @@ impl StreamUsageRecorder {
             estimate = estimate.saturating_add(tool.prompt_token_estimate(family));
         }
         let runtime = provider.runtime_display_name();
-        let source = jcode_base::provider_activity::source_key_for_provider_label(&runtime, None);
+        let source = provider
+            .direct_openai_compatible_route_parts()
+            .map(|(_, method, _)| method)
+            .filter(|method| method.starts_with("openai-compatible"))
+            .unwrap_or_else(|| {
+                jcode_base::provider_activity::source_key_for_provider_label(&runtime, None)
+            });
         let routed_account = session.routed_key_account().map(str::to_owned);
         let metered = match provider.active_resolved_credential() {
             Some(credential) => !credential.is_subscription(),
             None => {
                 routed_account.is_some()
-                    || source.starts_with("openai-compatible:")
+                    || source.starts_with("openai-compatible")
                     || matches!(source.as_str(), "openrouter" | "azure-openai" | "bedrock")
             }
         };
@@ -369,6 +382,7 @@ impl StreamUsageRecorder {
             session_id: session.id().to_string(),
             observed: None,
             resolved_model: None,
+            rate: AttemptRateDetails::default(),
             emit: record_partial_stream_usage,
             attempt: Some(AttemptAccounting {
                 provider: provider.name().to_owned(),
@@ -388,28 +402,19 @@ impl StreamUsageRecorder {
     }
 
     fn book_spawn_attempt(&self, session: &mut crate::session::Session, end: AttemptEnd) {
-        if session.spawn_grant().is_none() || self.attempt.is_none() {
+        let Some(attempt) = self
+            .attempt
+            .as_ref()
+            .filter(|_| session.spawn_grant().is_some())
+        else {
             return;
-        }
+        };
         let (prompt, output, cost) = match self.observed.as_ref() {
-            Some(usage) => {
-                let [input, output, cached, writes] =
-                    usage.counters.map(|value| value.unwrap_or(0));
-                let attempt = self.attempt.as_ref();
-                let source = attempt
-                    .and_then(|attempt| attempt.metered_source.as_deref())
-                    .unwrap_or(&usage.provider);
-                let model = self.resolved_model.as_deref().unwrap_or(&usage.model);
-                let cost = crate::provider::pricing::metered_usage_cost_usd(
-                    source, model, input, output, cached, writes,
-                )
-                .map(|cost| (cost * 1_000_000.0).ceil() as u64);
-                let prompt =
-                    crate::provider::pricing::metered_prompt_tokens(source, input, cached, writes);
-                (prompt, output, cost)
+            Some(usage) => usage.price(attempt, self.resolved_model.as_deref(), &self.rate),
+            None if matches!(end, AttemptEnd::NotSent) => {
+                (0, 0, jcode_session_types::SpawnAttemptCost::NotSent)
             }
-            None if matches!(end, AttemptEnd::NotSent) => (0, 0, Some(0)),
-            None => (0, 0, None),
+            None => (0, 0, jcode_session_types::SpawnAttemptCost::MissingUsage),
         };
         if let Err(error) = session.book_spawn_attempt(prompt, output, cost) {
             crate::logging::warn(&format!("could not persist worker attempt usage: {error}"));
@@ -450,7 +455,65 @@ impl StreamUsageRecorder {
     }
 }
 
+impl ObservedStreamUsage {
+    fn price(
+        &self,
+        attempt: &AttemptAccounting,
+        resolved_model: Option<&str>,
+        rate: &AttemptRateDetails,
+    ) -> (u64, u64, jcode_session_types::SpawnAttemptCost) {
+        use crate::provider::pricing::{
+            AttemptTokenUsage, attempt_usage_cost_micros, metered_prompt_tokens,
+        };
+        use jcode_session_types::SpawnAttemptCost;
+
+        let [input, output, cache_read, cache_write] = self.counters.map(Option::unwrap_or_default);
+        let fallback =
+            jcode_base::provider_activity::source_key_for_provider_label(&self.provider, None);
+        let source = attempt.metered_source.as_deref().unwrap_or(&fallback);
+        let estimate =
+            attempt.metered_source.is_none() || source == "openai-compatible:opencode-go";
+        let model = resolved_model.unwrap_or(&self.model);
+        let prompt = metered_prompt_tokens(source, input, cache_read, cache_write);
+        if self.counters[0].is_none() || self.counters[1].is_none() {
+            return (prompt, output, SpawnAttemptCost::MissingUsage);
+        }
+        let cost = attempt_usage_cost_micros(
+            source,
+            model,
+            AttemptTokenUsage {
+                input,
+                output,
+                cache_read,
+                cache_write,
+                cache_write_long_ttl: rate.long_cache_writes,
+            },
+            rate.tier.as_deref(),
+        );
+        let cost = match (cost, estimate) {
+            (Some(micros), true) => SpawnAttemptCost::ApiEquivalent(micros),
+            (Some(micros), false) => SpawnAttemptCost::Metered(micros),
+            (None, _) => SpawnAttemptCost::Unpriced,
+        };
+        (prompt, output, cost)
+    }
+}
+
 impl<F: FnMut(&str, &str, &str, Option<&str>, [Option<u64>; 4])> StreamUsageRecorder<F> {
+    pub(super) fn observe_tier(&mut self, tier: &str) {
+        self.rate.tier = Some(tier.to_owned());
+    }
+
+    pub(super) fn observe_speed(&mut self, speed: jcode_message_types::SpeedMode) {
+        if speed == jcode_message_types::SpeedMode::Fast {
+            self.observe_tier("fast");
+        }
+    }
+
+    pub(super) fn observe_long_cache_writes(&mut self, tokens: u64) {
+        self.rate.long_cache_writes = Some(tokens);
+    }
+
     pub(super) fn observe(&mut self, provider: &str, model: &str, counters: [Option<u64>; 4]) {
         if counters.iter().any(Option::is_some) {
             self.observed = Some(ObservedStreamUsage {
@@ -472,6 +535,7 @@ impl<F: FnMut(&str, &str, &str, Option<&str>, [Option<u64>; 4])> StreamUsageReco
 
     pub(super) fn finish(&mut self) {
         let resolved_model = self.resolved_model.take();
+        self.rate = AttemptRateDetails::default();
         if let Some(usage) = self.observed.take() {
             (self.emit)(
                 &self.session_id,
@@ -683,6 +747,59 @@ impl Agent {
 #[cfg(test)]
 mod usage_capture_tests {
     use super::*;
+    use jcode_session_types::SpawnAttemptCost;
+
+    #[test]
+    fn openai_usage_is_priced_against_the_served_model_and_credential() {
+        let mut attempt = AttemptAccounting {
+            provider: "openai".into(),
+            model: "gpt-6.1-terra".into(),
+            api_method: "openai-oauth".into(),
+            metered_source: None,
+            routed_account: None,
+            estimated_input_tokens: 300_000,
+        };
+        let usage = ObservedStreamUsage {
+            provider: "openai".into(),
+            model: attempt.model.clone(),
+            counters: [Some(29_063), Some(59), Some(4_224), Some(0)],
+        };
+        let rate = AttemptRateDetails::default();
+        assert_eq!(
+            usage.price(&attempt, Some("gpt-6.2-sol"), &rate),
+            (29_063, 59, SpawnAttemptCost::ApiEquivalent(50_691))
+        );
+        attempt.metered_source = Some("openai:api-key".into());
+        assert_eq!(
+            usage.price(&attempt, Some("gpt-6.2-sol"), &rate),
+            (29_063, 59, SpawnAttemptCost::Metered(50_691))
+        );
+    }
+
+    #[test]
+    fn claude_usage_prices_cache_reads_and_writes_outside_fresh_input() {
+        let usage = ObservedStreamUsage {
+            provider: "anthropic".into(),
+            model: "claude-opus-5-5".into(),
+            counters: [Some(4), Some(208), Some(0), Some(42_090)],
+        };
+        let attempt = AttemptAccounting {
+            provider: "anthropic".into(),
+            model: usage.model.clone(),
+            api_method: "claude-oauth".into(),
+            metered_source: None,
+            routed_account: None,
+            estimated_input_tokens: 1,
+        };
+        let rate = AttemptRateDetails {
+            tier: None,
+            long_cache_writes: Some(0),
+        };
+        assert_eq!(
+            usage.price(&attempt, None, &rate),
+            (42_094, 208, SpawnAttemptCost::ApiEquivalent(214_626))
+        );
+    }
 
     #[test]
     fn response_model_metadata_is_late_bound_and_cleared_between_attempts() {
@@ -692,6 +809,7 @@ mod usage_capture_tests {
                 session_id: "session".into(),
                 observed: None,
                 resolved_model: None,
+                rate: AttemptRateDetails::default(),
                 attempt: None,
                 emit: |_: &str, _: &str, requested: &str, resolved: Option<&str>, counts| {
                     reports.push((requested.to_string(), resolved.map(str::to_string), counts));
@@ -727,6 +845,7 @@ mod usage_capture_tests {
             session_id: "session".into(),
             observed: None,
             resolved_model: None,
+            rate: AttemptRateDetails::default(),
             attempt: None,
             emit: |_: &str, _: &str, _: &str, _: Option<&str>, _| panic!("metadata is not usage"),
         };
@@ -741,6 +860,7 @@ mod usage_capture_tests {
                 session_id: "worker-session".to_string(),
                 observed: None,
                 resolved_model: None,
+                rate: AttemptRateDetails::default(),
                 attempt: None,
                 emit: |session: &str, provider: &str, model: &str, _: Option<&str>, counts| {
                     reports.push((
@@ -774,6 +894,7 @@ mod usage_capture_tests {
                 session_id: "worker-session".to_string(),
                 observed: None,
                 resolved_model: None,
+                rate: AttemptRateDetails::default(),
                 attempt: None,
                 emit: |_: &str, _: &str, _: &str, _: Option<&str>, counts| reports.push(counts),
             };
@@ -787,6 +908,7 @@ mod usage_capture_tests {
                 session_id: "worker-session".to_string(),
                 observed: None,
                 resolved_model: None,
+                rate: AttemptRateDetails::default(),
                 attempt: None,
                 emit: |_: &str, _: &str, _: &str, _: Option<&str>, _| {
                     panic!("invented unreported usage")
@@ -805,6 +927,7 @@ mod usage_capture_tests {
                 session_id: "worker-session".to_string(),
                 observed: None,
                 resolved_model: None,
+                rate: AttemptRateDetails::default(),
                 attempt: None,
                 emit: move |_: &str, _: &str, _: &str, _: Option<&str>, counts| {
                     captured.lock().unwrap().push(counts)

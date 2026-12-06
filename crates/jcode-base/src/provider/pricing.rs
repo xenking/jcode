@@ -271,6 +271,30 @@ fn catalog_pricing_for_source(
     ))
 }
 
+fn opencode_go_worker_pricing(
+    model: &str,
+    at: chrono::DateTime<chrono::Utc>,
+) -> Option<RouteCheapnessEstimate> {
+    use chrono::{Datelike, Timelike};
+    // https://opencode.ai/inference/go/v1/models publishes the Go token rates
+    // and the UTC peak schedule. These rates measure usage, not cash charged.
+    let (input, output, cached) = match model {
+        "deepseek-v4.1-flash" | "deepseek-v4.1-flash-1017" => (0.15, 0.60, 0.003),
+        "deepseek-v4-pro" | "deepseek-v4-pro-0813" => (0.66, 1.98, 0.022),
+        _ => return None,
+    };
+    let peak = at.weekday().number_from_monday() <= 5 && matches!(at.hour(), 1..=3 | 6..=9);
+    let rate = |price: f64| usd_to_micros(if peak { price * 2.0 } else { price });
+    Some(RouteCheapnessEstimate::metered(
+        RouteCostSource::PublicApiPricing,
+        RouteCostConfidence::High,
+        rate(input),
+        rate(output),
+        Some(rate(cached)),
+        Some("OpenCode Go usage rates".into()),
+    ))
+}
+
 /// Estimated USD for one request's reported token usage on a per-token route.
 ///
 /// `source_key` uses the activity-ledger convention (`claude:api-key`,
@@ -289,51 +313,134 @@ pub fn metered_usage_cost_usd(
     cache_read: u64,
     cache_creation: u64,
 ) -> Option<f64> {
-    let estimate = metered_pricing_for_source(source_key, model)?;
-    let per_tok = |micros: u64| micros as f64 / 1_000_000.0 / 1_000_000.0;
+    usage_cost_micros(
+        source_key,
+        model,
+        AttemptTokenUsage {
+            input,
+            output,
+            cache_read,
+            cache_write: cache_creation,
+            ..Default::default()
+        },
+        None,
+    )
+    .map(|micros| micros / 1_000_000.0)
+}
+
+#[derive(Default)]
+pub struct AttemptTokenUsage {
+    pub input: u64,
+    /// Billable output, including reasoning already counted by the provider.
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub cache_write_long_ttl: Option<u64>,
+}
+
+pub fn attempt_usage_cost_micros(
+    source_key: &str,
+    model: &str,
+    usage: AttemptTokenUsage,
+    service_tier: Option<&str>,
+) -> Option<u64> {
+    // Round up so repeated sub-microdollar requests still consume budget.
+    usage_cost_micros(source_key, model, usage, service_tier).map(|micros| micros.ceil() as u64)
+}
+
+fn usage_cost_micros(
+    source_key: &str,
+    model: &str,
+    usage: AttemptTokenUsage,
+    service_tier: Option<&str>,
+) -> Option<f64> {
+    let AttemptTokenUsage {
+        input,
+        output,
+        cache_read,
+        cache_write,
+        cache_write_long_ttl,
+    } = usage;
+    let anthropic = source_key == "claude:api-key";
+    let openai = source_key == "openai:api-key";
+    let estimate = if anthropic && service_tier == Some("fast") {
+        core_pricing::anthropic_api_fast_pricing(model)?
+    } else if source_key == "openai-compatible:opencode-go" {
+        let base = opencode_go_worker_pricing(model, chrono::Utc::now());
+        if let Some(base) = base {
+            match configured_cost_override(source_key, model) {
+                Some(cost) => apply_cost_override(Some(base), cost)?,
+                None => base,
+            }
+        } else {
+            metered_pricing_for_source_with_tier(source_key, model, service_tier)?
+        }
+    } else {
+        metered_pricing_for_source_with_tier(source_key, model, service_tier)?
+    };
+    let per_tok = |micros: u64| micros as f64;
     let input_price = per_tok(estimate.input_price_per_mtok_micros?);
     let output_price = per_tok(estimate.output_price_per_mtok_micros?);
     let read_price = estimate
         .cache_read_price_per_mtok_micros
         .map(per_tok)
         .unwrap_or(input_price);
-    let anthropic = source_key.starts_with("claude");
-    let openai = source_key.starts_with("openai:");
-    let split = split_cache_accounting(source_key, input, cache_read, cache_creation);
+    let split = split_cache_accounting(source_key, input, cache_read, cache_write);
     let fresh = if split {
         input
     } else {
-        input
-            .saturating_sub(cache_read)
-            .saturating_sub(cache_creation)
+        input.saturating_sub(cache_read).saturating_sub(cache_write)
     };
-    let write_multiplier = if anthropic {
-        if super::anthropic::is_cache_ttl_1h() {
-            2.0
-        } else {
-            1.25
-        }
-    } else if openai {
-        1.25
-    } else {
-        1.0
-    };
-    // An explicit cache-write price replaces the multiplier on input.
-    let write_price = configured_cost_override(source_key, model)
+    let long_writes = cache_write_long_ttl
+        .filter(|long| *long <= cache_write)
+        .unwrap_or_else(|| {
+            if anthropic && super::anthropic::is_cache_ttl_1h() {
+                cache_write
+            } else {
+                0
+            }
+        });
+    let write_cost = configured_cost_override(source_key, model)
         .and_then(|cost| cost.cache_write)
         .filter(|price| price.is_finite() && *price >= 0.0)
-        .map(|price| price / 1_000_000.0)
-        .unwrap_or(input_price * write_multiplier);
-    let cost = fresh as f64 * input_price
-        + output as f64 * output_price
-        + cache_read as f64 * read_price
-        + cache_creation as f64 * write_price;
+        .map_or_else(
+            || {
+                let (short, long) = match (anthropic, openai) {
+                    (true, _) => (1.25, 2.0),
+                    (_, true) => (1.25, 2.5),
+                    _ => (1.0, 1.0),
+                };
+                ((cache_write - long_writes) as f64 * short + long_writes as f64 * long)
+                    * input_price
+            },
+            |price| cache_write as f64 * price * 1_000_000.0,
+        );
+
+    // Apply the published context rate to the whole request, including cache.
+    let prompt = metered_prompt_tokens(source_key, input, cache_read, cache_write);
+    let (input_multiplier, output_multiplier) = if openai {
+        core_pricing::openai_usage_context_multipliers(model, prompt, service_tier)
+    } else if anthropic
+        && jcode_provider_core::model_id::strip_date_suffix(
+            model.strip_suffix("[1m]").unwrap_or(model),
+        ) == "claude-haiku-5-5"
+        && prompt > 100_000
+    {
+        (5.0, 5.0)
+    } else {
+        (1.0, 1.0)
+    };
+    let cost = ((fresh as f64 * input_price + cache_read as f64 * read_price + write_cost)
+        * input_multiplier
+        + output as f64 * output_price * output_multiplier)
+        / 1_000_000.0;
     cost.is_finite().then_some(cost)
 }
 
 fn split_cache_accounting(source: &str, input: u64, reads: u64, writes: u64) -> bool {
     source.starts_with("claude")
-        || (!source.starts_with("openai:") && (writes > 0 || reads > input))
+        || (!matches!(source, "openai:api-key" | "openai-compatible:opencode-go")
+            && (writes > 0 || reads > input))
 }
 
 pub fn metered_prompt_tokens(source: &str, input: u64, reads: u64, writes: u64) -> u64 {
@@ -413,6 +520,54 @@ mod tests {
     use super::*;
     use crate::env;
     use jcode_provider_core::{RouteBillingKind, RouteCostConfidence, RouteCostSource};
+
+    #[test]
+    fn responses_cost_prices_each_cache_write_ttl_and_total_output_once() {
+        let usage = AttemptTokenUsage {
+            input: 12_000,
+            output: 260,
+            cache_read: 4_000,
+            cache_write: 7_000,
+            cache_write_long_ttl: Some(4_000),
+        };
+        assert_eq!(
+            attempt_usage_cost_micros("openai:api-key", "gpt-6.2-sol", usage, Some("fast")),
+            Some(65_000)
+        );
+    }
+
+    #[test]
+    fn long_context_is_measured_in_total_prompt_tokens() {
+        for (source, model, input, cached, expected) in [
+            ("openai:api-key", "gpt-6.2-sol", 272_001, 272_000, 54_419),
+            ("claude:api-key", "claude-haiku-5-5", 1, 100_000, 5_003),
+        ] {
+            let usage = AttemptTokenUsage {
+                input,
+                output: 1,
+                cache_read: cached,
+                ..Default::default()
+            };
+            assert_eq!(
+                attempt_usage_cost_micros(source, model, usage, None),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn opencode_go_peak_applies_only_during_published_utc_windows() {
+        for (utc, expected) in [
+            ("2026-12-04T03:59:59Z", 300_000),
+            ("2026-12-04T04:00:00Z", 150_000),
+            ("2026-12-04T06:00:00Z", 300_000),
+            ("2026-12-05T06:00:00Z", 150_000),
+        ] {
+            let estimate =
+                opencode_go_worker_pricing("deepseek-v4.1-flash", utc.parse().unwrap()).unwrap();
+            assert_eq!(estimate.input_price_per_mtok_micros, Some(expected));
+        }
+    }
 
     #[test]
     fn metered_usage_cost_prices_split_and_subset_accounting() {

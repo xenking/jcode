@@ -1,6 +1,6 @@
 use super::Session;
 use anyhow::Result;
-use jcode_session_types::{SpawnLimitKind, SpawnLimits, SpawnUsage};
+use jcode_session_types::{SpawnAttemptCost, SpawnLimitKind, SpawnLimits, SpawnUsage};
 
 impl Session {
     pub fn spawn_limits(&self) -> Option<SpawnLimits> {
@@ -23,16 +23,24 @@ impl Session {
         &mut self,
         prompt: u64,
         output: u64,
-        cost_micros: Option<u64>,
+        cost: SpawnAttemptCost,
     ) -> Result<()> {
         self.spawn_usage.unsettled_attempts = self.spawn_usage.unsettled_attempts.saturating_sub(1);
-        self.spawn_usage.include(SpawnUsage {
+        let mut usage = SpawnUsage {
             prompt_tokens: prompt,
             output_tokens: output,
-            known_cost_usd_micros: cost_micros.unwrap_or(0),
-            unknown_cost_attempts: u64::from(cost_micros.is_none()),
             ..SpawnUsage::default()
-        });
+        };
+        match cost {
+            SpawnAttemptCost::Metered(micros) => usage.known_cost_usd_micros = micros,
+            SpawnAttemptCost::ApiEquivalent(micros) => {
+                usage.api_equivalent_usd_micros = Some(micros)
+            }
+            SpawnAttemptCost::Unpriced => usage.unpriced_attempts = 1,
+            SpawnAttemptCost::MissingUsage => usage.unknown_cost_attempts = 1,
+            SpawnAttemptCost::NotSent => {}
+        }
+        self.spawn_usage.include(usage);
         self.save()
     }
 
@@ -62,7 +70,7 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use super::Session;
+    use super::{Session, SpawnAttemptCost};
 
     #[test]
     fn spawn_budget_reservation_lost_before_booking_restores_as_unknown_cost() {
@@ -77,7 +85,9 @@ mod tests {
             }],
         );
         session.reserve_spawn_request().unwrap();
-        session.book_spawn_attempt(10, 2, Some(5)).unwrap();
+        session
+            .book_spawn_attempt(10, 2, SpawnAttemptCost::Metered(5))
+            .unwrap();
         session.reserve_spawn_request().unwrap();
 
         // The daemon died after dispatch, before booking.
@@ -94,6 +104,47 @@ mod tests {
             (usage.known_cost_usd_micros, usage.unknown_cost_attempts),
             (5, 1),
             "{usage:?}"
+        );
+    }
+
+    #[test]
+    fn swarm_usage_persists_estimates_separately_and_labels_them_not_billed() {
+        let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let id = "session_spawn_budget_estimated";
+        let mut session = Session::create_with_id(id.into(), None, None);
+        for cost in [
+            SpawnAttemptCost::ApiEquivalent(320),
+            SpawnAttemptCost::Metered(80),
+            SpawnAttemptCost::Unpriced,
+            SpawnAttemptCost::MissingUsage,
+        ] {
+            session.reserve_spawn_request().unwrap();
+            session.book_spawn_attempt(8, 3, cost).unwrap();
+        }
+        let usage = Session::load(id).unwrap().spawn_usage();
+        assert_eq!(usage.cost_for_budget(), 400);
+        assert_eq!(usage.unpriced_attempts, 1);
+        assert_eq!(usage.unknown_cost_attempts, 1);
+        let rendered = jcode_session_types::SwarmUsage {
+            own: usage,
+            subtree: usage,
+        }
+        .to_string();
+        assert!(
+            rendered.contains("320/320 µUSD API-equivalent estimate (not billed)"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("80/80 µUSD at metered rates"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("1/1 attempts without a tariff"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("1/1 attempts at unknown cost"),
+            "{rendered}"
         );
     }
 }

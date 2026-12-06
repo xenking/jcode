@@ -68,6 +68,7 @@ impl AttemptClock {
                 | StreamEvent::UpstreamProvider { .. }
                 | StreamEvent::SessionId(_)
                 | StreamEvent::ServiceTier { .. }
+                | StreamEvent::CacheWriteLongTtlTokens(_)
                 | StreamEvent::SpeedReported { .. }
                 | StreamEvent::Error { .. }
         ) {

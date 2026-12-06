@@ -496,7 +496,7 @@ impl OpenRouterStream {
             // Extract usage if present
             if let Some(usage) = parsed.get("usage") {
                 let input_tokens = usage.get("prompt_tokens").and_then(|t| t.as_u64());
-                let output_tokens = usage.get("completion_tokens").and_then(|t| t.as_u64());
+                let output_tokens = usage.get("completion_tokens").and_then(Value::as_u64);
 
                 // OpenRouter returns cached tokens in various formats depending on provider:
                 // - "cached_tokens" (OpenRouter's unified field)
@@ -515,12 +515,18 @@ impl OpenRouterStream {
                         usage
                             .get("cache_read_input_tokens")
                             .and_then(|t| t.as_u64())
-                    });
+                    })
+                    .or_else(|| usage.get("prompt_cache_hit_tokens").and_then(Value::as_u64));
 
                 // Cache creation tokens (Anthropic-style, passed through for some providers)
                 let cache_creation_input_tokens = usage
                     .get("cache_creation_input_tokens")
-                    .and_then(|t| t.as_u64());
+                    .and_then(|t| t.as_u64())
+                    .or_else(|| {
+                        usage
+                            .pointer("/prompt_tokens_details/cache_write_tokens")
+                            .and_then(Value::as_u64)
+                    });
 
                 // Refresh cache pin when we see cache activity
                 if (cache_read_input_tokens.is_some() || cache_creation_input_tokens.is_some())
