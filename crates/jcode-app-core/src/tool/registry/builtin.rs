@@ -6,6 +6,19 @@
 
 use super::*;
 
+pub(super) fn register_optional_tools(
+    tools: &mut HashMap<String, Arc<dyn Tool>>,
+    codemode_host: Option<WeakHost>,
+    advisor_provider: Option<Arc<dyn Provider>>,
+) {
+    if let Some(host) = codemode_host {
+        Registry::insert_tool(tools, "codemode", codemode::CodemodeTool::new(host));
+    }
+    if let Some(provider) = advisor_provider {
+        Registry::insert_tool(tools, "advisor", advisor::AdvisorTool::new(provider));
+    }
+}
+
 impl Registry {
     pub(super) fn shared_skills_registry() -> Arc<RwLock<SkillRegistry>> {
         SkillRegistry::shared_registry()
@@ -15,7 +28,6 @@ impl Registry {
     where
         T: Tool + 'static,
     {
-        read_only::require_builtin_decision(name);
         tools.insert(name.into(), Arc::new(tool) as Arc<dyn Tool>);
     }
 
@@ -176,19 +188,6 @@ impl Registry {
     }
 
     pub async fn new(provider: Arc<dyn Provider>) -> Self {
-        Self::new_with_optional_tools(
-            provider,
-            codemode::enabled(),
-            crate::advisor::AdvisorSettings::from_config().is_some(),
-        )
-        .await
-    }
-
-    pub(super) async fn new_with_optional_tools(
-        provider: Arc<dyn Provider>,
-        codemode_enabled: bool,
-        advisor_enabled: bool,
-    ) -> Self {
         let start = std::time::Instant::now();
         let skills_start = std::time::Instant::now();
         let skills = Self::shared_skills_registry();
@@ -228,24 +227,13 @@ impl Registry {
             "conversation_search",
             conversation_search::ConversationSearchTool::new(compaction),
         );
-        // Codemode is opt-in (`[tools] codemode = true`). When off, the tool
-        // is never registered, so it costs nothing and never reaches a model.
-        if codemode_enabled {
-            Self::insert_tool(
-                &mut tools_map,
-                "codemode",
-                codemode::CodemodeTool::new(registry.downgrade()),
-            );
-        }
-        // The advisor is opt-in (`[agents.advisor] model`). Unconfigured, it
-        // is never registered and costs nothing.
-        if advisor_enabled {
-            Self::insert_tool(
-                &mut tools_map,
-                "advisor",
-                advisor::AdvisorTool::new(Arc::clone(&provider)),
-            );
-        }
+        register_optional_tools(
+            &mut tools_map,
+            codemode::enabled().then(|| registry.downgrade()),
+            crate::advisor::AdvisorSettings::from_config()
+                .is_some()
+                .then_some(provider),
+        );
         let session_tools_ms = session_tools_start.elapsed().as_millis();
 
         let write_start = std::time::Instant::now();

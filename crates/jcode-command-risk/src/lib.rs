@@ -63,6 +63,7 @@ mod grammar;
 mod lookup;
 mod mutations;
 mod paths;
+#[path = "shell/read_only.rs"]
 mod read_only;
 mod shell;
 mod tokenize;

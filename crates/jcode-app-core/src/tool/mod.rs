@@ -176,7 +176,8 @@ pub(crate) use session_policy::{
     session_delegable_tool_selection, session_mcp_alias_is_allowed,
 };
 use session_policy::{
-    budget_reporting_call, dispatched_effect, ensure_mcp_action_allowed, session_tool_policy,
+    authorize_read_only, budget_reporting_call, dispatched_effect, ensure_mcp_action_allowed,
+    run_proven_command, session_tool_policy,
 };
 #[cfg(test)]
 pub(crate) use session_policy::{
@@ -307,9 +308,6 @@ impl Clone for Registry {
 
 #[path = "registry/registry_touched_paths.rs"]
 mod registry_touched_paths;
-
-#[path = "registry/read_only.rs"]
-mod read_only;
 
 #[path = "registry/registry_lifecycle.rs"]
 mod registry_lifecycle;
@@ -841,7 +839,7 @@ impl Registry {
                 !is_custom,
                 "Tool '{resolved_name}' refused: this is a read-only worker (callback effects are not verified)"
             );
-            read_only::authorize(tool.as_ref(), &input, &ctx)?
+            authorize_read_only(tool.as_ref(), &input, &ctx)?
         } else {
             None
         };
@@ -1004,7 +1002,7 @@ impl Registry {
         // Hooks, policy, telemetry and the context guard stay in the runtime.
         // Only the workspace side effect moves to the execution environment.
         let result = if let Some(command) = proven_command {
-            read_only::run(command, &input, &ctx).await
+            run_proven_command(command, &input, &ctx).await
         } else if !read_only && !is_custom && remote_exec::routes(resolved_name, &ctx.session_id) {
             remote_exec::execute(resolved_name, input.clone(), &ctx).await
         } else if resolved_name == "macos_computer_use" && !is_custom {
