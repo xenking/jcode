@@ -56,10 +56,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         ..
     }) = &args.command
     {
-        validate_serverless_context_guard(
-            *require_serverless_context,
-            args.serverless && !args.no_serverless,
-        )?;
+        validate_serverless_context_guard(*require_serverless_context, args.explicit_serverless())?;
     }
     arm_debug_client_parent_death_signal();
     if matches!(args.command, Some(Command::Review(_)))
@@ -132,7 +129,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         crate::env::set_var("JCODE_MCP_TOOLS", mcp_tools);
     }
 
-    if args.no_serverless {
+    if args.force_local_runtime() {
         crate::serverless_client::clear_serverless_env();
     }
     let target = args.serverless_target(serverless_default_enabled);
@@ -219,15 +216,18 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             stdio,
             require_serverless_context,
         }) => {
-            validate_serverless_context_guard(require_serverless_context, args.serverless)?;
-            if stdio || args.serverless {
+            validate_serverless_context_guard(
+                require_serverless_context,
+                args.explicit_serverless(),
+            )?;
+            if stdio || args.explicit_serverless() {
                 if stdio {
                     crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
                 }
                 // Explicit sockets and SSH tunnels must also fail closed:
                 // absence of a remote daemon never permits local inference.
                 prepare_api_daemon(
-                    args.serverless,
+                    args.explicit_serverless(),
                     server_is_running(),
                     spawn_server(
                         &args.provider,
@@ -255,7 +255,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             // over a daemon that was fine, so report and listen anyway. If the
             // daemon really is absent, per-client dials fail with a message
             // naming the socket, which is the smaller and more accurate error.
-            if !args.serverless
+            if !args.explicit_serverless()
                 && let Err(error) = spawn_server(
                     &args.provider,
                     args.model.as_deref(),

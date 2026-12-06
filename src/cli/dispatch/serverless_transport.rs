@@ -46,7 +46,7 @@ pub(super) async fn prepare_serverless_transport(
                     "No Jcode account token found. Sign in with `jcode login jcode` or set JCODE_API_KEY."
                 );
             }
-            if args.socket.is_none() {
+            if !args.has_socket_override() {
                 let socket = std::env::temp_dir()
                     .join(format!("jcode-serverless-{}.sock", std::process::id()));
                 server::set_socket_path(

@@ -713,7 +713,11 @@ fn parse_serverless_mobile_guard(argv: &[&str]) -> Result<(bool, bool, bool), cl
                     stdio,
                     require_serverless_context,
                     ..
-                }) => Ok((args.serverless, stdio, require_serverless_context)),
+                }) => Ok((
+                    args.explicit_serverless(),
+                    stdio,
+                    require_serverless_context,
+                )),
                 other => panic!("expected API bridge, got {other:?}"),
             }
         })

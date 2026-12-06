@@ -7,6 +7,18 @@ pub(in crate::cli) enum ServerlessTarget<'a> {
 }
 
 impl Args {
+    pub(in crate::cli) fn explicit_serverless(&self) -> bool {
+        self.serverless && !self.no_serverless
+    }
+
+    pub(in crate::cli) fn force_local_runtime(&self) -> bool {
+        self.no_serverless
+    }
+
+    pub(in crate::cli) fn has_socket_override(&self) -> bool {
+        self.socket.is_some()
+    }
+
     pub(in crate::cli) fn apply_socket_override(&self) {
         if let Some(socket) = &self.socket {
             crate::server::set_socket_path(socket);
