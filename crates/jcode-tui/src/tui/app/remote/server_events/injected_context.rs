@@ -68,11 +68,11 @@ impl App {
         } else if let Some(kinds) = wake {
             self.push_display_message(wake_display_message(kinds, content.clone()));
         } else if legacy_todo {
-            let summary = crate::todo::auto_poke_display_summary(&content)
-                .or_else(|| content.trim().lines().next())
-                .unwrap_or_default();
             let label = jcode_session_types::WakeKind::TodoReminder.label();
-            self.push_display_message(DisplayMessage::system(format!("{label} · {summary}")));
+            let text = crate::todo::auto_poke_display_summary(&content)
+                .or_else(|| content.trim().lines().next())
+                .map_or_else(|| label.to_owned(), |summary| format!("{label} · {summary}"));
+            self.push_display_message(DisplayMessage::system(text));
         } else if role == "file_activity"
             || (role == "system" && content.starts_with("⚠ File activity: "))
         {

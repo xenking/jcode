@@ -478,28 +478,29 @@ pub(super) fn draw_queued(frame: &mut Frame, app: &dyn TuiState, area: Rect, sta
                 Span::styled(indicator, Style::default().fg(color)),
                 Span::raw(" "),
             ];
+            let hint = " [↑ edit]";
+            let remaining = usize::from(area.width)
+                .saturating_sub(spans.iter().map(Span::width).sum::<usize>());
+            let hint_span = Span::styled(hint, Style::default().fg(dim_color()));
             if i == first
                 && matches!(msg_type, QueuedMsgType::Server(_, _, false))
                 && app.input().is_empty()
                 && !app.input_image_attached(1)
+                && remaining > hint_span.width()
             {
-                spans.push(Span::styled("[↑ edit] ", Style::default().fg(dim_color())));
+                let preview = truncate_cells(&normalized_msg, remaining - hint_span.width());
+                spans.extend([Span::styled(preview, msg_style), hint_span]);
+            } else {
+                spans.push(Span::styled(normalized_msg, msg_style));
             }
-            spans.push(Span::styled(normalized_msg, msg_style));
             Line::from(spans)
         })
         .collect();
 
-    let paragraph = if app.centered_mode() {
-        Paragraph::new(
-            lines
-                .iter()
-                .map(|line| line.clone().alignment(Alignment::Center))
-                .collect::<Vec<_>>(),
-        )
-    } else {
-        Paragraph::new(lines)
-    };
+    let mut paragraph = Paragraph::new(lines);
+    if app.centered_mode() {
+        paragraph = paragraph.alignment(Alignment::Center);
+    }
     frame.render_widget(paragraph, area);
 }
 
