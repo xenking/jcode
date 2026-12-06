@@ -14,9 +14,9 @@ fn measure(history: &[Message], repair: Repair, iterations: usize) -> (u64, u64,
 }
 #[test]
 #[ignore = "optimized alternating actual Linux thread CPU/allocation probe"]
-fn alternating_cow_repair_cpu_allocations() {
+fn alternating_cow_repair_cpu_allocations() -> Result<(), &'static str> {
     if cfg!(debug_assertions) {
-        panic!("CPU probe requires an optimized build");
+        return Err("CPU probe requires an optimized build");
     }
     for (name, old, new) in repairs() {
         for shape in [
@@ -115,4 +115,5 @@ fn alternating_cow_repair_cpu_allocations() {
             );
         }
     }
+    Ok(())
 }

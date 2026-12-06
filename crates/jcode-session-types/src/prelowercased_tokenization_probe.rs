@@ -58,9 +58,9 @@ fn thread_cpu_ns() -> u128 {
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "optimized CPU/allocation probe"]
-fn tokenization_probe() {
+fn tokenization_probe() -> Result<(), &'static str> {
     if cfg!(debug_assertions) {
-        panic!("run --release");
+        return Err("run --release");
     }
     let cases = [
         ("small-ascii", "Find alpha ALPHA and beta 42".to_owned()),
@@ -128,4 +128,5 @@ fn tokenization_probe() {
             allocations[1]
         );
     }
+    Ok(())
 }
