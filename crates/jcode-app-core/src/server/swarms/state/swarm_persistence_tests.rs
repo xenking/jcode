@@ -138,7 +138,7 @@ fn persisted_swarm_state_round_trips_and_marks_running_stale() {
 }
 
 #[test]
-fn ready_headless_member_with_live_owner_preserves_report_across_reloads() {
+fn ready_headless_members_with_live_ancestors_preserve_reports_across_reloads() {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let _env = test_env(&dir);
 
@@ -176,7 +176,17 @@ fn ready_headless_member_with_live_owner_preserves_report_across_reloads() {
         report_back_to_session_id: Some("historical-owner".into()),
         ..worker.clone()
     };
-    let mut members = vec![worker, owner.clone(), orphan];
+    let nested = SwarmMember {
+        session_id: "session-leaf".into(),
+        report_back_to_session_id: Some(worker.session_id.clone()),
+        ..worker.clone()
+    };
+    let orphan_leaf = SwarmMember {
+        session_id: "session-orphan-leaf".into(),
+        report_back_to_session_id: Some(orphan.session_id.clone()),
+        ..worker.clone()
+    };
+    let mut members = vec![worker, owner.clone(), orphan, nested, orphan_leaf];
     for _ in 0..3 {
         persist_swarm_state("swarm-gamma", None, Some(&owner.session_id), &members);
         let loaded = load_runtime_state();
@@ -189,6 +199,13 @@ fn ready_headless_member_with_live_owner_preserves_report_across_reloads() {
             Some("Done. Built the worker; all tests pass.")
         );
         assert_eq!(loaded.members["session-orphan"].status, "stopped");
+        assert_eq!(loaded.members["session-orphan-leaf"].status, "stopped");
+        let leaf = &loaded.members["session-leaf"];
+        assert_eq!(leaf.status, "ready");
+        assert_eq!(
+            leaf.report_back_to_session_id.as_deref(),
+            Some("session-ready")
+        );
         assert_eq!(loaded.members[&owner.session_id].status, "stopped");
         assert_eq!(
             loaded
@@ -196,7 +213,7 @@ fn ready_headless_member_with_live_owner_preserves_report_across_reloads() {
                 .values()
                 .filter(|m| m.status == "ready")
                 .count(),
-            1
+            2
         );
         members = loaded.members.into_values().collect();
         // Simulate the live coordinator reattaching before the next reload.
