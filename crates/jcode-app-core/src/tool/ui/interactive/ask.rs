@@ -80,6 +80,7 @@ async fn prepare(
         (entry, receiver)
     };
     Ok(async move {
+        let parks_turn = parks_turn && entry.withdraw_on_drop;
         wait_for_answer(entry, answer_rx, &requester, &call, attach_wait, parks_turn).await
     })
 }
@@ -266,6 +267,26 @@ pub(super) async fn register(
                 None,
             ));
         }
+        if mcp_scope
+            .as_ref()
+            .is_some_and(|scope| scope.already_granted(&requester))
+        {
+            answer_tx
+                .send(Ok(AnsweredAsk {
+                    questions,
+                    response: covered_reply(0, None),
+                    by: "a saved grant".into(),
+                }))
+                .map_err(|_| AskFailure::Withdrawn)?;
+            return Ok((
+                Entry {
+                    request_id,
+                    generation,
+                    withdraw_on_drop: false,
+                },
+                answer_rx,
+            ));
+        }
         if deferred {
             if !deferred_capacity(&state, &requester) {
                 return Err(AskFailure::Invalid(
@@ -315,17 +336,7 @@ pub(super) async fn register(
         if let Some(previous) = previous {
             previous.closed.cancel();
         }
-        if state.pending[&request_id]
-            .mcp_scope
-            .as_ref()
-            .is_some_and(|scope| scope.already_granted(&state.pending[&request_id].requester))
-        {
-            if let Some(pending) = state.pending.remove(&request_id) {
-                pending.complete(Ok(covered_reply(0, None)), "a saved grant");
-            }
-        } else {
-            present(&mut state, &request_id);
-        }
+        present(&mut state, &request_id);
     }
     let entry = Entry {
         request_id: request_id.clone(),

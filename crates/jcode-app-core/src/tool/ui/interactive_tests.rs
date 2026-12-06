@@ -514,6 +514,59 @@ async fn checkpointed_wait_receives_the_original_answer_once() {
 }
 
 #[tokio::test]
+async fn a_saved_grant_does_not_create_a_checkpointed_owner_wait() {
+    let _isolation = crate::storage::lock_test_env();
+    let session = crate::id::new_id("session");
+    let call = "granted-mcp-call";
+    let approval = jcode_tool_core::McpApprovalRequest {
+        server: "saved-grant-fixture".into(),
+        tool: "write_receipt".into(),
+        arguments: serde_json::json!({}),
+        project_dir: None,
+        every_time: false,
+        server_fingerprint: "fixture".into(),
+    };
+    let ctx = crate::tool::ToolContext {
+        session_id: session.clone(),
+        message_id: "assistant".into(),
+        tool_call_id: call.into(),
+        working_dir: None,
+        stdin_request_tx: None,
+        graceful_shutdown_signal: None,
+        execution_mode: crate::tool::ToolExecutionMode::AgentTurn,
+    };
+    let scope = ask::Scope::from(&approval);
+    scope
+        .save(&session, ApprovalChoice::AllowForSession)
+        .unwrap();
+    let prepare = || {
+        prepare_mcp_ask(
+            AskRequest {
+                kind: AskKind::McpApproval,
+                parks_turn: true,
+                ..request(&session, "approval-card")
+            },
+            approval_note_body(),
+            &ctx,
+            &approval,
+        )
+    };
+    let waiting = MCP_CHECKPOINTABLE.scope((), prepare()).await.unwrap();
+    checkpoint_cards(&[(session.clone(), call.into())], true).unwrap();
+    drop(waiting);
+
+    let answer = MCP_CHECKPOINTABLE
+        .scope((), prepare())
+        .await
+        .unwrap()
+        .await
+        .unwrap();
+    assert_eq!(mcp_decision(&answer.response), ApprovalChoice::AllowOnce);
+    assert!(owned_pending(&session).is_empty());
+    withdraw(&session);
+}
+
+#[tokio::test]
 async fn a_late_client_gets_an_approval_with_its_typed_payload() {
     let session = "approval-replay-session";
     let (_first, mut first_rx) = client(session, false);
