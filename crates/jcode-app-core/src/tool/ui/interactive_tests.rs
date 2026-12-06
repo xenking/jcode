@@ -473,7 +473,6 @@ async fn approval_context_wait_returns_committed_fields_to_its_owner() {
 
 #[tokio::test]
 async fn checkpointed_wait_receives_the_original_answer_once() {
-    let _isolation = crate::storage::lock_test_env();
     for answer_before_checkpoint in [true, false] {
         let session = format!("checkpointed-wait-{answer_before_checkpoint}");
         let call = "waiting-tool-call";
@@ -515,7 +514,6 @@ async fn checkpointed_wait_receives_the_original_answer_once() {
 
 #[tokio::test]
 async fn a_saved_grant_does_not_create_a_checkpointed_owner_wait() {
-    let _isolation = crate::storage::lock_test_env();
     let session = crate::id::new_id("session");
     let call = "granted-mcp-call";
     let approval = jcode_tool_core::McpApprovalRequest {

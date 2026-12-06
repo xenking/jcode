@@ -164,7 +164,7 @@ def verify(harness, point, token, label, wait_for, load_persisted, dump, require
             with client(harness, sid, owner=False):
                 harness.event(action="card-turn-active", activity=wait_for(
                     lambda: active_wait(sid, parked=True), "replacement parked on the approval", 10))
-                time.sleep(ATTACH_WAIT_SECS + 1)
+            time.sleep(ATTACH_WAIT_SECS + 1)
 
         def observations(session_id, receipt_token):
             marker = {"open": f"[Open decision card {card['request_id']} answered]",
