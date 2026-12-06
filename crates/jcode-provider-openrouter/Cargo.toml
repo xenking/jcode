@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
 jcode-schema-dialect = { path = "../jcode-schema-dialect" }
 dirs = "5"
 serde = { version = "1", features = ["derive"] }
@@ -19,3 +20,5 @@ reqwest = { version = "0.12", default-features = false, features = ["stream"] }
 
 [dev-dependencies]
 jcode-storage = { path = "../jcode-storage", features = ["test-support"] }
+[lints]
+workspace = true

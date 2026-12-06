@@ -80,6 +80,8 @@ pub struct ProviderConfig {
     pub default_model: Option<String>,
     /// Default provider to use (claude|openai|copilot|openrouter)
     pub default_provider: Option<String>,
+    /// Providers omitted from account discovery and automatic routing.
+    pub hidden_providers: Vec<String>,
     /// Reasoning effort for OpenAI Responses API (none|minimal|low|medium|high|xhigh|max)
     pub openai_reasoning_effort: Option<String>,
     /// Reasoning effort for Anthropic Messages API output_config (none|low|medium|high|xhigh; max aliases to strongest supported)
@@ -173,6 +175,7 @@ impl Default for ProviderConfig {
         Self {
             default_model: None,
             default_provider: None,
+            hidden_providers: Vec::new(),
             openai_reasoning_effort: Some("low".to_string()),
             anthropic_reasoning_effort: Some("low".to_string()),
             anthropic_cache_ttl_1h: true,

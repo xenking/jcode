@@ -50,15 +50,15 @@ pub fn enrich_sessions_from_local_swarm_state(sessions: &mut [SessionInfo]) {
 /// (started without it) persists to `$JCODE_HOME/state/swarm`. Reading only
 /// `$JCODE_RUNTIME_DIR/durable-state` there hid every worker.
 pub(crate) fn local_swarm_state_dirs() -> Vec<std::path::PathBuf> {
-    let home = std::env::var_os("JCODE_HOME")
+    let home = jcode_env::var_os("JCODE_HOME")
         .map(std::path::PathBuf::from)
         .or_else(|| {
-            std::env::var_os("HOME")
-                .or_else(|| std::env::var_os("USERPROFILE"))
+            jcode_env::var_os("HOME")
+                .or_else(|| jcode_env::var_os("USERPROFILE"))
                 .map(|home| std::path::PathBuf::from(home).join(".jcode"))
         });
     swarm_state_dirs(
-        std::env::var_os("JCODE_RUNTIME_DIR").map(std::path::PathBuf::from),
+        jcode_env::var_os("JCODE_RUNTIME_DIR").map(std::path::PathBuf::from),
         home,
     )
 }

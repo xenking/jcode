@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use std::sync::Arc;
 
 /// Delivery phase for a user message in the existing interrupt queue.

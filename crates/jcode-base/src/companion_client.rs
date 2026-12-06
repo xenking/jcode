@@ -179,7 +179,7 @@ pub const DISABLED_SUFFIX: &str = "is disabled in [companion] config";
 /// The per-user desktop helper is shared by builds and daemon runtime dirs.
 /// Tests and alternate homes must not reach the user's helper.
 pub fn socket_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("JCODE_COMPANION_SOCKET") {
+    if let Some(path) = jcode_env::var_os("JCODE_COMPANION_SOCKET") {
         return PathBuf::from(path);
     }
     if crate::storage::running_with_sandboxed_home()

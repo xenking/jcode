@@ -358,7 +358,7 @@ fn headless_startup_does_not_resume_a_lane_waiting_on_a_pending_await() {
 async fn productive_remote_campaign_updates_one_pending_reminder() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     let calls = Arc::new(AtomicUsize::new(0));
@@ -397,7 +397,7 @@ async fn productive_remote_campaign_updates_one_pending_reminder() {
 async fn delegated_work_durable_await_survives_process_task_refresh() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     let provider = RecordingProvider::default();
@@ -528,7 +528,7 @@ async fn resolved_await_reminds_once_about_its_waiting_todo() {
 async fn ordinary_session_registers_followups_without_client_opt_in() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     let provider = RecordingProvider::default();
@@ -598,7 +598,7 @@ async fn ordinary_session_registers_followups_without_client_opt_in() {
 async fn undelivered_goal_continues_once_after_last_attempt_finishes() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     let provider = RecordingProvider::default();
@@ -633,7 +633,7 @@ async fn undelivered_goal_continues_once_after_last_attempt_finishes() {
 async fn ordinary_session_respects_host_default_off_and_explicit_on() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     std::fs::write(
         home.path().join("config.toml"),
@@ -679,7 +679,7 @@ async fn ordinary_session_respects_host_default_off_and_explicit_on() {
 async fn cancelled_session_does_not_restart_for_unfinished_todos() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     let provider = RecordingProvider::default();
@@ -708,7 +708,7 @@ async fn cancelled_session_does_not_restart_for_unfinished_todos() {
 async fn remote_loop_runtime_executes_turns_persists_controls_and_recovers_actual_context() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     let provider = RecordingProvider::default();
@@ -1006,7 +1006,7 @@ fn user_cancel_suppresses_auto_poke_until_the_user_sends_something() {
 fn poke_pause_rearms_on_next_user_turn_while_explicit_off_stays_off() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     let session_id = "session_escape_rearm_test";
     initialize_remote_session(session_id, true).unwrap();

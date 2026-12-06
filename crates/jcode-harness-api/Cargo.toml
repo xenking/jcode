@@ -8,6 +8,7 @@ description = "Stable, versioned client API for the jcode harness (agent runtime
 [dependencies]
 jcode-background-types = { path = "../jcode-background-types" }
 jcode-selfdev-types = { path = "../jcode-selfdev-types" }
+jcode-env = { path = "../jcode-env" }
 jcode-session-types = { path = "../jcode-session-types" }
 jcode-protocol = { path = "../jcode-protocol" }
 jcode-message-types = { path = "../jcode-message-types" }
@@ -23,3 +24,6 @@ jcode-todo-policy = { path = "../jcode-todo-policy" }
 libc = "0.2"
 
 [dev-dependencies]
+
+[lints]
+workspace = true

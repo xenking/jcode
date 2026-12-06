@@ -151,7 +151,7 @@ fn worker_command() -> Result<Option<String>> {
     if WORKER_MODE.load(Ordering::Relaxed) {
         return Ok(None);
     }
-    match std::env::var(WORKER_ENV) {
+    match jcode_env::var(WORKER_ENV) {
         Ok(command) => Ok((!command.trim().is_empty()).then_some(command)),
         Err(std::env::VarError::NotPresent) => Ok(None),
         Err(error) => Err(error).context("execution worker command is not valid UTF-8"),
@@ -211,7 +211,7 @@ fn session_worker_config(
             None,
             SessionWorkerConfig {
                 command,
-                working_dir: std::env::var_os(WORKDIR_ENV).map(PathBuf::from),
+                working_dir: jcode_env::var_os(WORKDIR_ENV).map(PathBuf::from),
             },
         )
     }))
@@ -447,7 +447,7 @@ async fn client_for(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> 
             env_hint(session_id)
         );
     }
-    let mut child = tokio::process::Command::new("sh")
+    let mut child = jcode_env::tokio_command("sh")
         .arg("-c")
         .arg(&command)
         .stdin(std::process::Stdio::piped())
@@ -732,7 +732,11 @@ pub async fn run_hook(
 
 #[path = "remote_exec/worker.rs"]
 mod worker;
-pub use worker::{connect_worker_to_gateway, run_worker, run_worker_stdio};
+#[cfg(test)]
+use worker::*;
+pub use worker::{
+    connect_worker_to_gateway, connect_worker_to_gateway_ready, run_worker, run_worker_stdio,
+};
 
 #[cfg(test)]
 #[path = "remote_exec/tests.rs"]

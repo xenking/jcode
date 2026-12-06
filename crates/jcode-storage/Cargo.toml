@@ -5,6 +5,8 @@ edition = "2024"
 publish = false
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
+jcode-sys = { path = "../jcode-sys" }
 anyhow = "1"
 dirs = "5"
 jcode-core = { path = "../jcode-core" }
@@ -21,3 +23,6 @@ test-support = ["jcode-core/test-support"]
 [dev-dependencies]
 tempfile = "3"
 jcode-harness-api = { path = "../jcode-harness-api" }
+
+[lints]
+workspace = true

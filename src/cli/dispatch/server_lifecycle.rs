@@ -162,6 +162,8 @@ pub(super) fn try_acquire_spawn_lock(path: &std::path::Path) -> Result<Option<Sp
         .truncate(false)
         .open(path)?;
     let fd = file.as_raw_fd();
+    // SAFETY: `fd` belongs to `file`, which stays open for this call and then moves
+    // into the guard. flock only takes an advisory lock and touches no memory.
     let ret = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
     if ret == 0 {
         Ok(Some(SpawnLockGuard {
@@ -425,9 +427,21 @@ pub(super) async fn spawn_server_with_lifetime(
         .unwrap_or_else(std::env::current_exe)
         .context("Could not determine executable path for server spawn")?;
     let target = crate::build::runtime_generation::pin_path(&exe)?;
-    let mut cmd = ProcessCommand::new(&target.binary_path);
+    let mut cmd = jcode_env::command(&target.binary_path);
     crate::build::runtime_generation::prepare_launch(&mut cmd, &target)?;
     cmd.env_remove(selfdev::CLIENT_SELFDEV_ENV);
+    // The shared daemon outlives whichever client happened to start it, and it
+    // is the process that creates sessions — so a serverless client's inherited
+    // `JCODE_SERVERLESS_*` would pin *every* later session on that daemon to
+    // serverless, including ones that asked for `--no-serverless`. An owned
+    // server is different: a serverless run spawns it on its own per-pid socket
+    // and it needs the grant to reach the gateway, so only the shared daemon is
+    // sanitised.
+    if lifetime == ServerLifetime::Shared {
+        for key in crate::serverless_client::SERVERLESS_SESSION_ENV {
+            cmd.env_remove(key);
+        }
+    }
     if client_requested_selfdev {
         cmd.env("JCODE_DEBUG_CONTROL", "1");
     }

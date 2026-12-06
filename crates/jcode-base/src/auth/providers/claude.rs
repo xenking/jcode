@@ -753,7 +753,7 @@ fn load_claude_code_credentials() -> Result<ClaudeCredentials> {
 /// JSON blob `claude setup-token` produces. We also tolerate a bare access
 /// token string for forward compatibility.
 fn load_claude_code_env_credentials() -> Option<ClaudeCredentials> {
-    let raw = std::env::var(CLAUDE_CODE_OAUTH_TOKEN_ENV).ok()?;
+    let raw = jcode_env::var(CLAUDE_CODE_OAUTH_TOKEN_ENV).ok()?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -810,7 +810,7 @@ fn read_claude_code_keychain_blob() -> Option<String> {
     use std::process::{Command, Stdio};
     use std::time::Duration;
 
-    let mut child = Command::new("/usr/bin/security")
+    let mut child = jcode_env::command("/usr/bin/security")
         .args([
             "find-generic-password",
             "-s",
@@ -864,7 +864,7 @@ fn read_claude_code_keychain_blob() -> Option<String> {
 /// reading the secret value. The secret is only read during an approved
 /// import or at runtime load.
 pub fn native_credentials_present() -> bool {
-    if std::env::var(CLAUDE_CODE_OAUTH_TOKEN_ENV)
+    if jcode_env::var(CLAUDE_CODE_OAUTH_TOKEN_ENV)
         .map(|value| !value.trim().is_empty())
         .unwrap_or(false)
     {
@@ -881,7 +881,7 @@ pub fn native_credentials_present() -> bool {
 #[cfg(target_os = "macos")]
 fn claude_code_keychain_item_exists() -> bool {
     use std::process::{Command, Stdio};
-    Command::new("/usr/bin/security")
+    jcode_env::command("/usr/bin/security")
         .args(["find-generic-password", "-s", CLAUDE_CODE_KEYCHAIN_SERVICE])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -924,7 +924,7 @@ pub fn has_unconsented_native_auth() -> bool {
 /// Human-facing name for the Claude Code native credential source, reflecting
 /// where the credentials actually live on this platform.
 pub fn native_source_display_name() -> &'static str {
-    if std::env::var(CLAUDE_CODE_OAUTH_TOKEN_ENV)
+    if jcode_env::var(CLAUDE_CODE_OAUTH_TOKEN_ENV)
         .map(|value| !value.trim().is_empty())
         .unwrap_or(false)
     {
@@ -941,7 +941,7 @@ pub fn native_source_display_name() -> &'static str {
 /// expect a location string. The Keychain/env credentials have no real file
 /// path, so this returns a descriptive pseudo-location.
 pub fn native_source_path_hint() -> PathBuf {
-    if std::env::var(CLAUDE_CODE_OAUTH_TOKEN_ENV)
+    if jcode_env::var(CLAUDE_CODE_OAUTH_TOKEN_ENV)
         .map(|value| !value.trim().is_empty())
         .unwrap_or(false)
     {

@@ -380,7 +380,7 @@ const ALLOW_HOOKS_IN_TEST_ENV: &str = "JCODE_TEST_ALLOW_HOOKS";
 /// this crate's dev-dependency in jcode-app-core; a test that asserts hook
 /// behavior opts back in with [`TestHooksGuard::allow`].
 fn hooks_suppressed() -> bool {
-    if std::env::var_os(HOOKS_DISABLED_ENV).is_some() {
+    if jcode_env::var_os(HOOKS_DISABLED_ENV).is_some() {
         return true;
     }
     // `cfg(test)` keeps this crate's own unit tests working: their subject *is* a
@@ -388,7 +388,7 @@ fn hooks_suppressed() -> bool {
     // target, and those must not run the machine's hooks.
     cfg!(feature = "test-isolated-hooks")
         && !cfg!(test)
-        && std::env::var_os(ALLOW_HOOKS_IN_TEST_ENV).is_none()
+        && jcode_env::var_os(ALLOW_HOOKS_IN_TEST_ENV).is_none()
 }
 
 /// Lets one test run the machine's real hooks, for tests whose subject *is* a
@@ -402,7 +402,7 @@ pub struct TestHooksGuard {
 impl TestHooksGuard {
     #[doc(hidden)]
     pub fn allow() -> Self {
-        let previous = std::env::var_os(ALLOW_HOOKS_IN_TEST_ENV);
+        let previous = jcode_env::var_os(ALLOW_HOOKS_IN_TEST_ENV);
         crate::env::set_var(ALLOW_HOOKS_IN_TEST_ENV, "1");
         Self { previous }
     }
@@ -419,7 +419,7 @@ impl Drop for TestHooksGuard {
 
 fn expand_home(program: &str) -> PathBuf {
     if let Some(rest) = program.strip_prefix("~/")
-        && let Some(home) = dirs::home_dir()
+        && let Some(home) = jcode_env::home_dir()
     {
         return home.join(rest);
     }
@@ -549,7 +549,7 @@ fn build_hook_process(
     let (program, args) = parts
         .split_first()
         .expect("parse_hook_command guarantees at least one part");
-    let mut cmd = std::process::Command::new(expand_home(program));
+    let mut cmd = jcode_env::command(expand_home(program));
     cmd.args(args);
     if let Some(cwd) = event.cwd.as_deref().filter(|cwd| !cwd.is_empty())
         && std::path::Path::new(cwd).is_dir()

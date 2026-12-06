@@ -95,7 +95,7 @@ fn last_check_time() -> Option<std::time::SystemTime> {
 /// Opt-in: `[companion] browser_updates = true`, overridable either way by
 /// `JCODE_BROWSER_AUTO_UPDATE` (1/true/on/yes vs 0/false/off/no).
 pub(super) fn auto_update_disabled() -> bool {
-    match std::env::var("JCODE_BROWSER_AUTO_UPDATE").as_deref() {
+    match jcode_env::var("JCODE_BROWSER_AUTO_UPDATE").as_deref() {
         Ok("0" | "false" | "off" | "no") => true,
         Ok("1" | "true" | "on" | "yes") => false,
         _ => !crate::config::config().companion.browser_updates,
@@ -229,13 +229,13 @@ pub(super) fn stop_hosts_running(host: &std::path::Path) {
             };
             if std::path::Path::new(old) == host {
                 // SAFETY: plain signal to a process we matched by executable.
-                unsafe { libc::kill(pid, libc::SIGTERM) };
+                let _ = jcode_sys::kill(pid, libc::SIGTERM);
             }
         }
     }
     #[cfg(target_os = "macos")]
     {
-        let status = std::process::Command::new("pkill")
+        let status = jcode_env::command("pkill")
             .arg("-f")
             .arg(host)
             .stdin(std::process::Stdio::null())

@@ -38,7 +38,7 @@ fn telemetry_page_is_informational_and_returns_to_summary() {
         }
         assert!(!crate::telemetry::is_enabled());
         let marker =
-            std::path::Path::new(&std::env::var_os("JCODE_HOME").unwrap()).join("no_telemetry");
+            std::path::Path::new(&jcode_env::var_os("JCODE_HOME").unwrap()).join("no_telemetry");
         assert!(
             !marker.exists(),
             "the page must not persist any telemetry state"

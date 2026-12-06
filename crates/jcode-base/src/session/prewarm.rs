@@ -137,7 +137,7 @@ mod tests {
         fn new() -> Self {
             let lock = crate::storage::lock_test_env();
             let dir = tempfile::tempdir().unwrap();
-            let prev = std::env::var_os("JCODE_HOME");
+            let prev = jcode_env::var_os("JCODE_HOME");
             crate::env::set_var("JCODE_HOME", dir.path());
             store::probe::reset();
             Self {

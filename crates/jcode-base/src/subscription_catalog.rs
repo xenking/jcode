@@ -358,7 +358,7 @@ fn reset_models_served() {
 }
 
 pub fn is_runtime_mode_enabled() -> bool {
-    std::env::var(JCODE_SUBSCRIPTION_ACTIVE_ENV)
+    jcode_env::var(JCODE_SUBSCRIPTION_ACTIVE_ENV)
         .ok()
         .map(|value| {
             matches!(

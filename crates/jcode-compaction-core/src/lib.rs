@@ -1,7 +1,11 @@
+#![deny(unsafe_code)]
+
 pub mod shake;
 pub mod snapcompact;
 
 use jcode_message_types::{ContentBlock, Estimator, Message, Role, TokenFamily};
+
+use jcode_message_types::{ContentBlock, Message, Role};
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 

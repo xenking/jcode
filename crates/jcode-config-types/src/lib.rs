@@ -5,6 +5,10 @@
 //! ask for a change rather than assigning fields. This root only wires the
 //! modules together and re-exports their public names.
 
+#![deny(unsafe_code)]
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 #[path = "sections/agents.rs"]

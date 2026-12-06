@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(unsafe_code))]
+pub mod account_routing;
 pub mod anthropic;
 pub mod attempt_tracker;
 pub mod auth_mode;
@@ -46,6 +48,9 @@ pub fn worker_request_is_pinned() -> bool {
 
 pub use request_scope::{
     RequestScope, account_limit_fail_fast, roll_back_for_replay, with_account_limit_fail_fast,
+pub use account_routing::{
+    VAULT_ROUTING_MANIFEST_VERSION, VaultAccountRoute, VaultRoutingManifest, account_routing_rank,
+    order_account_candidates, rotate_account_candidates,
 };
 
 pub use jcode_usage_types::{ModelUsage, compare_model_usage};
@@ -66,6 +71,8 @@ pub use catalog_refresh::{ModelCatalogRefreshSummary, summarize_model_catalog_re
 pub use failover::{
     FailoverDecision, ProviderFailoverPrompt, classify_failover_error_message,
     is_definitive_usage_exhaustion, is_exhausted_account_limit, parse_failover_prompt_message,
+    AutomaticFailoverEligibility, FailoverDecision, ProviderFailoverPrompt,
+    classify_failover_error_message, is_definitive_usage_exhaustion, parse_failover_prompt_message,
 };
 pub use fallback_pick::{
     FallbackPickOptions, error_looks_like_credential_failure, model_generation_rank,
@@ -291,6 +298,13 @@ pub trait Provider: Send + Sync {
         None
     }
 
+    /// Authoritative API method for relay or dual-auth runtimes whose display
+    /// name does not identify the selected upstream. Never infer a billing
+    /// identity from a generic relay name or another account's global login.
+    fn active_route_api_method(&self) -> Option<String> {
+        None
+    }
+
     /// The explicitly bound OAuth account, independent of the global active login.
     fn oauth_account_label(&self) -> Option<String> {
         None
@@ -353,6 +367,8 @@ pub trait Provider: Send + Sync {
         fork.set_route_selection(selection)?;
         Ok(fork)
     }
+    /// Allow consented account rotation for an automatically selected source route.
+    fn set_automatic_account_failover(&self, _enabled: bool) {}
 
     /// List available models for this provider.
     fn available_models(&self) -> Vec<&'static str> {

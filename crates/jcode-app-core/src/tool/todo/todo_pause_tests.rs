@@ -146,7 +146,7 @@ async fn agent_todo_delta_keeps_first_snapshot_and_opens_exact_previous_version(
 #[tokio::test]
 async fn requires_user_auth_validates_updates_clears_and_ends_with_the_todo() {
     let _lock = crate::storage::lock_test_env();
-    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
     let dir = tempfile::tempdir().unwrap();
     crate::env::set_var("JCODE_HOME", dir.path());
     let tool = TodoTool::new();
@@ -199,7 +199,7 @@ async fn requires_user_auth_validates_updates_clears_and_ends_with_the_todo() {
 #[tokio::test]
 async fn cancel_archives_original_only_after_all_edits_and_dependencies_validate() {
     let _lock = crate::storage::lock_test_env();
-    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
     let dir = tempfile::tempdir().unwrap();
     crate::env::set_var("JCODE_HOME", dir.path());
     let tool = TodoTool::new();
@@ -285,7 +285,7 @@ fn waiting_on_accepts_object_or_list_and_keeps_the_reason_with_its_ids() {
 #[tokio::test]
 async fn removed_item_blockers_are_rejected_with_the_replacement() {
     let _lock = crate::storage::lock_test_env();
-    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
     let dir = tempfile::tempdir().unwrap();
     crate::env::set_var("JCODE_HOME", dir.path());
     let tool = TodoTool::new();
@@ -320,7 +320,7 @@ async fn removed_item_blockers_are_rejected_with_the_replacement() {
 #[tokio::test]
 async fn goal_cannot_complete_is_recorded_reported_and_cleared_by_empty_string() {
     let _lock = crate::storage::lock_test_env();
-    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
     let dir = tempfile::tempdir().unwrap();
     crate::env::set_var("JCODE_HOME", dir.path());
     let tool = TodoTool::new();
@@ -370,7 +370,7 @@ async fn goal_cannot_complete_is_recorded_reported_and_cleared_by_empty_string()
 #[tokio::test]
 async fn resuming_or_adding_work_in_goal_clears_stale_cannot_complete() {
     let _lock = crate::storage::lock_test_env();
-    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
     let dir = tempfile::tempdir().unwrap();
     crate::env::set_var("JCODE_HOME", dir.path());
     let tool = TodoTool::new();

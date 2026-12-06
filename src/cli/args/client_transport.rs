@@ -1,4 +1,4 @@
-use super::Args;
+use super::{Args, Command};
 
 pub(in crate::cli) enum ServerlessTarget<'a> {
     ExistingSocket,
@@ -21,13 +21,22 @@ impl Args {
             .serverless_url
             .as_deref()
             .filter(|url| !url.trim().is_empty());
+        if self.no_serverless {
+            return None;
+        }
         if !self.serverless
-            && (self.no_serverless
-                || self.command.is_some()
-                || self.socket.is_some()
-                || !default_enabled(url.is_some()))
+            && !crate::session_policy::should_default_to_serverless(
+                self.serverless,
+                self.no_serverless,
+                self.command.is_some(),
+                self.socket.is_some(),
+                || default_enabled(url.is_some()),
+            )
         {
             return None;
+        }
+        if matches!(self.command, Some(Command::Run { .. })) {
+            return Some(ServerlessTarget::Gateway(url));
         }
         if self.socket.is_some() {
             return Some(ServerlessTarget::ExistingSocket);

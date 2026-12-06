@@ -11,3 +11,6 @@ serde_json = "1"
 fontdue = "0.9"
 png = "=0.17.16"
 thiserror = "2"
+
+[lints]
+workspace = true
