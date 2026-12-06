@@ -66,7 +66,13 @@ fn collect(command: &str, mut ctx: RiskContext, targets: &mut Vec<PathBuf>, dept
         };
         let name = program.basename();
         if name == "cd" {
-            if let [dir] = args {
+            // `cd -P dir` and `cd -L -- dir` change to `dir` like a bare `cd dir`.
+            let operands: Vec<_> = args
+                .iter()
+                .skip_while(|arg| matches!(arg.text.as_str(), "-L" | "-P" | "-e" | "-@"))
+                .filter(|arg| arg.text != "--")
+                .collect();
+            if let [dir] = operands[..] {
                 let path = paths::expand(&dir.text, &ctx);
                 if !path.to_string_lossy().contains(['$', '`']) {
                     ctx.working_dir = Some(path);
@@ -83,7 +89,24 @@ fn collect(command: &str, mut ctx: RiskContext, targets: &mut Vec<PathBuf>, dept
             continue;
         }
         if name == "git" {
-            targets.extend(git_outputs(args).map(|path| paths::expand(path, &ctx)));
+            // `-C dir` moves git before it writes, so outputs are relative to it.
+            let mut git_ctx = ctx.clone();
+            let mut words = args.iter().map(|arg| arg.text.as_str());
+            while let Some(word) = words.next() {
+                match word {
+                    "-C" => {
+                        if let Some(dir) = words.next() {
+                            git_ctx.working_dir = Some(paths::expand(dir, &git_ctx));
+                        }
+                    }
+                    "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env" => {
+                        words.next();
+                    }
+                    _ if word.starts_with('-') => {}
+                    _ => break,
+                }
+            }
+            targets.extend(git_outputs(args).map(|path| paths::expand(path, &git_ctx)));
             continue;
         }
         if READ_ONLY_PROGRAMS.contains(&name.as_str()) || super::read_only_find_payload(words) {
@@ -167,6 +190,13 @@ mod tests {
             ("git bundle create ~/.cfg HEAD", "/home/u/.cfg"),
             ("cd \"$HOME\" && printf x > .cfg", "/home/u/.cfg"),
             ("cd ${HOME}/sub && tee .cfg", "/home/u/sub/.cfg"),
+            ("cd -P \"$HOME/sub\" && printf x > .cfg", "/home/u/sub/.cfg"),
+            ("cd -L -- ~/sub && tee .cfg", "/home/u/sub/.cfg"),
+            (
+                "git -C \"$HOME/sub\" diff --output=.cfg",
+                "/home/u/sub/.cfg",
+            ),
+            ("git -C ~ -C sub diff --output .cfg", "/home/u/sub/.cfg"),
         ] {
             assert!(names(command, path), "{command}: {:?}", targets(command));
         }
