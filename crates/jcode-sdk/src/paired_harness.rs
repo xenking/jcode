@@ -621,6 +621,28 @@ mod tests {
         server.join().unwrap();
     }
 
+    use tokio_tungstenite::tungstenite::handshake::server::{
+        Callback, ErrorResponse, Request, Response,
+    };
+
+    struct ExpectedHandshake(String);
+
+    impl Callback for ExpectedHandshake {
+        fn on_request(
+            self,
+            request: &Request,
+            response: Response,
+        ) -> std::result::Result<Response, ErrorResponse> {
+            assert_eq!(request.uri().path(), "/harness/v1");
+            assert!(request.uri().query().is_none());
+            assert_eq!(
+                request.headers()["authorization"],
+                format!("Bearer {}", self.0)
+            );
+            Ok(response)
+        }
+    }
+
     #[test]
     fn client_sends_bearer_and_speaks_harness_frames() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -636,12 +658,9 @@ mod tests {
             rt.block_on(async move {
                 let listener = tokio::net::TcpListener::from_std(listener).unwrap();
                 let (stream, _) = listener.accept().await.unwrap();
-                let mut ws = tokio_tungstenite::accept_hdr_async(stream, |request: &tokio_tungstenite::tungstenite::handshake::server::Request, response| {
-                    assert_eq!(request.uri().path(), "/harness/v1");
-                    assert!(request.uri().query().is_none());
-                    assert_eq!(request.headers()["authorization"], format!("Bearer {expected}"));
-                    Ok(response)
-                }).await.unwrap();
+                let mut ws = tokio_tungstenite::accept_hdr_async(stream, ExpectedHandshake(expected))
+                    .await
+                    .unwrap();
                 let hello = ws.next().await.unwrap().unwrap().into_text().unwrap();
                 let hello: serde_json::Value = serde_json::from_str(&hello).unwrap();
                 assert_eq!(hello["req"], "hello");
