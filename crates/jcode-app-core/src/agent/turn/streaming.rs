@@ -38,6 +38,27 @@ pub(super) fn send_stream_keepalive_mpsc(event_tx: &UnbatchedSender) {
 }
 
 impl Agent {
+    pub(super) async fn prepare_provider_attempt(
+        &mut self,
+        budget: &super::spawn_budget::WorkerBudget<'_>,
+        messages: &[Message],
+        tools: &[ToolDefinition],
+        system: &crate::prompt::SplitSystemPrompt,
+    ) -> anyhow::Result<Option<StreamUsageRecorder>> {
+        self.enforce_worker_request()?;
+        let recorder = StreamUsageRecorder::new(
+            &self.session,
+            self.provider.as_ref(),
+            messages,
+            tools,
+            system,
+        );
+        let admitted = budget
+            .reserve_request(&mut self.session, recorder.estimated_prompt_tokens())
+            .await?;
+        Ok(admitted.then_some(recorder))
+    }
+
     pub(super) async fn wait_for_egress_mpsc(
         &self,
         proxy: &RequiredProxyUnavailable,
@@ -605,10 +626,10 @@ impl Agent {
     /// The provider is about to replay a request whose attempt failed
     /// mid-stream. Book the failed attempt, then admit the replay like a new
     /// round. The provider sends it only if this succeeds.
-    pub(in crate::agent) fn rollback_attempt(
+    pub(in crate::agent) async fn rollback_attempt(
         &mut self,
         recorder: &mut StreamUsageRecorder,
-        budget: &mut super::spawn_budget::WorkerBudget,
+        budget: &mut super::spawn_budget::WorkerBudget<'_>,
     ) -> anyhow::Result<()> {
         recorder.book_spawn_attempt(
             &mut self.session,
@@ -616,7 +637,9 @@ impl Agent {
         );
         let unknown = recorder.end_for_retry(self.provider.as_ref());
         self.book_unknown_spend(unknown);
-        budget.admit_replay(&mut self.session, recorder.estimated_prompt_tokens())
+        budget
+            .admit_replay(&mut self.session, recorder.estimated_prompt_tokens())
+            .await
     }
 
     fn book_unknown_spend(&mut self, unknown: Option<UnknownSpend>) {

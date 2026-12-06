@@ -1,4 +1,5 @@
 use super::pending::submit_in;
+use super::provider_requests::reserve_in;
 use super::*;
 
 fn db() -> Connection {
@@ -11,6 +12,7 @@ fn delta(tool_calls: u64, runtime_secs: u64) -> BudgetDelta {
     BudgetDelta {
         tool_calls,
         runtime_secs,
+        ..Default::default()
     }
 }
 
@@ -30,6 +32,134 @@ fn calls(tool_calls: u64) -> SpawnLimits {
         tool_calls: Some(tool_calls),
         ..Default::default()
     }
+}
+
+fn requests(limit: u32) -> SpawnLimits {
+    SpawnLimits {
+        requests: Some(limit),
+        ..Default::default()
+    }
+}
+
+fn more_requests(requests: u32) -> BudgetDelta {
+    BudgetDelta {
+        requests,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn requests_resume_only_after_a_grant_and_stay_granted_across_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.sqlite3");
+    let mut db = Connection::open(&path).unwrap();
+    initialize(&db).unwrap();
+    register(&db, "worker", requests(1), 0).unwrap();
+    assert_eq!(
+        reserve_in(&mut db, "worker", 0).unwrap(),
+        ProviderRequest::Allowed
+    );
+    assert_eq!(
+        reserve_in(&mut db, "worker", 1).unwrap(),
+        ProviderRequest::Exhausted { used: 1, limit: 1 }
+    );
+    let extra = more_requests(1);
+    let extension = request("worker", "root", extra);
+    submit_in(&mut db, extension.clone(), 1).unwrap();
+    assert_eq!(
+        reserve_in(&mut db, "worker", 1).unwrap(),
+        ProviderRequest::Pending
+    );
+    decide_in(
+        &mut db,
+        "worker",
+        "root",
+        &extension.id,
+        &BudgetDecision::Grant { extra },
+        2,
+    )
+    .unwrap();
+    drop(db);
+    let mut db = Connection::open(&path).unwrap();
+    assert_eq!(
+        reserve_in(&mut db, "worker", 1).unwrap(),
+        ProviderRequest::Allowed
+    );
+    assert_eq!(
+        reserve_in(&mut db, "worker", 2).unwrap(),
+        ProviderRequest::Exhausted { used: 2, limit: 2 }
+    );
+}
+
+#[test]
+fn denied_requests_do_not_dispatch_or_request_again() {
+    let mut db = db();
+    register(&db, "worker", requests(1), 0).unwrap();
+    // A worker already at its limit before upgrading still needs a grant.
+    assert_eq!(
+        reserve_in(&mut db, "worker", 1).unwrap(),
+        ProviderRequest::Exhausted { used: 1, limit: 1 }
+    );
+    let extension = request("worker", "root", more_requests(1));
+    submit_in(&mut db, extension.clone(), 1).unwrap();
+    let reason = "No more provider calls".to_string();
+    decide_in(
+        &mut db,
+        "worker",
+        "root",
+        &extension.id,
+        &BudgetDecision::Deny {
+            reason: reason.clone(),
+        },
+        2,
+    )
+    .unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            reserve_in(&mut db, "worker", 1).unwrap(),
+            ProviderRequest::Denied(reason.clone())
+        );
+    }
+}
+
+#[test]
+fn a_coordinator_cannot_widen_its_request_ceiling_or_spend_delegated_requests() {
+    let mut db = db();
+    register(&db, "parent", requests(2), 0).unwrap();
+    assert_eq!(
+        reserve_in(&mut db, "parent", 0).unwrap(),
+        ProviderRequest::Allowed
+    );
+    let extra = more_requests(1);
+    let grant = BudgetDecision::Grant { extra };
+    for (child, cap) in [("at-ceiling", 2), ("first", 1), ("second", 1)] {
+        register(&db, child, requests(cap), 0).unwrap();
+        submit_in(&mut db, request(child, "parent", extra), 1).unwrap();
+    }
+    assert!(
+        decide_in(
+            &mut db,
+            "at-ceiling",
+            "parent",
+            "request-at-ceiling",
+            &grant,
+            2
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("exceed the coordinator's grant")
+    );
+    decide_in(&mut db, "first", "parent", "request-first", &grant, 2).unwrap();
+    assert!(
+        decide_in(&mut db, "second", "parent", "request-second", &grant, 2)
+            .unwrap_err()
+            .to_string()
+            .contains("remaining budget")
+    );
+    assert_eq!(
+        reserve_in(&mut db, "parent", 1).unwrap(),
+        ProviderRequest::Exhausted { used: 2, limit: 2 }
+    );
 }
 
 #[test]

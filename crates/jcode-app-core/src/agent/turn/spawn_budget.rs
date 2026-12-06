@@ -1,6 +1,7 @@
 use crate::session::Session;
-use crate::turn_cancel_registry::{self, TurnInterruptionReason};
+use crate::turn_cancel_registry::{self, ActiveTurnGuard, StopIntent, TurnInterruptionReason};
 use anyhow::{Context, Result, bail};
+use jcode_base::worker_budget::{self, ProviderRequest};
 use jcode_provider_core::request_scope::{ReplayGate, ReplayVerdicts};
 use jcode_session_types::{SpawnLimitKind as Limit, SpawnLimits, SpawnUsage};
 use std::time::Duration;
@@ -34,11 +35,12 @@ impl LegacyRuntime {
     }
 }
 
-#[derive(Default)]
-pub(super) struct WorkerBudget {
+pub(super) struct WorkerBudget<'turn> {
+    cancel: &'turn ActiveTurnGuard,
     noticed: Option<Limit>,
     closing: Option<(Limit, u64)>,
     legacy_runtime: Option<LegacyRuntime>,
+    native_requests: bool,
     /// How the current dispatch answers its provider's replay requests.
     replay_verdicts: Option<ReplayVerdicts>,
 }
@@ -59,15 +61,24 @@ impl WorkerRequest {
     }
 }
 
-impl WorkerBudget {
-    pub(super) fn for_turn(session: &Session) -> Result<Self> {
-        let mut budget = Self::default();
-        if let Some(limit) = session
-            .spawn_grant()
-            .and_then(|grant| grant.limits.runtime_secs)
-            && jcode_base::worker_budget::effective_limits(session.id())?.is_none()
+impl<'turn> WorkerBudget<'turn> {
+    pub(super) fn for_turn(session: &Session, cancel: &'turn ActiveTurnGuard) -> Result<Self> {
+        let mut budget = Self {
+            cancel,
+            noticed: None,
+            closing: None,
+            legacy_runtime: None,
+            native_requests: false,
+            replay_verdicts: None,
+        };
+        if let Some(limits) = session.spawn_limits()
+            && (limits.requests.is_some() || limits.runtime_secs.is_some())
         {
-            budget.legacy_runtime = Some(LegacyRuntime::new(session, limit));
+            if let Some(native) = worker_budget::effective_limits(session.id())? {
+                budget.native_requests = native.requests.is_some();
+            } else if let Some(limit) = limits.runtime_secs {
+                budget.legacy_runtime = Some(LegacyRuntime::new(session, limit));
+            }
         }
         Ok(budget)
     }
@@ -76,7 +87,7 @@ impl WorkerBudget {
     /// provider must ask before it replays a request that failed mid-stream.
     pub(super) fn request_scope(&mut self, session: &Session) -> WorkerRequest {
         let (gate, verdicts) = jcode_provider_core::request_scope::replay_gate();
-        let budgeted = session.spawn_grant().is_some();
+        let budgeted = session.spawn_limits().is_some();
         self.replay_verdicts = budgeted.then_some(verdicts);
         WorkerRequest {
             pinned: session.is_swarm_worker(),
@@ -86,28 +97,32 @@ impl WorkerBudget {
 
     /// A provider replay is another billable request: it passes the same
     /// admission and reservation as a new round before the provider sends it.
-    pub(super) fn admit_replay(
+    pub(super) async fn admit_replay(
         &mut self,
         session: &mut Session,
         estimated_tokens: u64,
     ) -> Result<()> {
-        let admitted = self
-            .before_round(session)
-            .and_then(|_| reserve_request(session, estimated_tokens));
+        let admitted = match self.before_round(session) {
+            Ok(_) => self.reserve_request(session, estimated_tokens).await,
+            Err(err) => Err(err),
+        };
         if let Some(verdicts) = &self.replay_verdicts {
-            let _ = verdicts.send(admitted.is_ok());
+            let _ = verdicts.send(matches!(admitted, Ok(true)));
         }
-        admitted
+        admitted.map(|_| ())
     }
 
     pub(super) fn before_round(&mut self, session: &mut Session) -> Result<Option<String>> {
-        let Some(limits) = session.spawn_grant().map(|grant| grant.limits) else {
+        let Some(mut limits) = session.spawn_limits() else {
             return if session.is_swarm_worker() {
                 jcode_base::worker_budget::take_warning(session.id())
             } else {
                 Ok(None)
             };
         };
+        if self.native_requests {
+            limits.requests = None;
+        }
         session.settle_interrupted_spawn_attempts()?;
         let usage = session.spawn_usage();
         // Unknown cost fails closed in every state, the closing window included.
@@ -128,10 +143,11 @@ impl WorkerBudget {
             }
             return Ok(None);
         }
-        if let Some(reason) = usage
-            .stopped_by
-            .filter(|reason| *reason != Limit::Runtime || self.legacy_runtime.is_some())
-        {
+        if let Some(reason) = usage.stopped_by.filter(|reason| match reason {
+            Limit::Runtime => self.legacy_runtime.is_some(),
+            Limit::Requests => !self.native_requests,
+            _ => true,
+        }) {
             bail!(reason);
         }
         let runtime = self
@@ -165,6 +181,58 @@ impl WorkerBudget {
             )));
         }
         jcode_base::worker_budget::take_warning(session.id())
+    }
+
+    pub(super) async fn reserve_request(
+        &self,
+        session: &mut Session,
+        estimated_prompt_tokens: u64,
+    ) -> Result<bool> {
+        let Some(limits) = session.spawn_limits() else {
+            return Ok(true);
+        };
+        if limits
+            .context_tokens
+            .is_some_and(|cap| estimated_prompt_tokens > cap)
+        {
+            session.stop_spawn_budget(Limit::Context)?;
+            bail!(Limit::Context);
+        }
+        if self.native_requests {
+            loop {
+                if self.cancel.stop_intent() == StopIntent::Abort
+                    || session.migration_lease_block().is_some()
+                {
+                    return Ok(false);
+                }
+                match worker_budget::reserve_provider_request(
+                    session.id(),
+                    session.spawn_usage().requests,
+                )? {
+                    ProviderRequest::Allowed => break,
+                    ProviderRequest::Pending => {}
+                    ProviderRequest::Exhausted { used, limit } => {
+                        crate::tool::request_provider_budget(session.id(), used, limit)
+                            .await
+                            .with_context(|| {
+                                format!(
+                                    "{0} ({used}/{limit}): could not request an extension",
+                                    Limit::Requests
+                                )
+                            })?;
+                    }
+                    ProviderRequest::Denied(reason) => bail!(
+                        "{}: coordinator denied the extension: {reason}",
+                        Limit::Requests
+                    ),
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        }
+        session
+            .reserve_spawn_request()
+            .context("could not persist worker request reservation")?;
+        Ok(true)
     }
 
     pub(super) fn runtime_ended(&self, session: &mut Session) -> Result<()> {
@@ -207,23 +275,6 @@ fn measurements(
             )
         }),
     ]
-}
-
-pub(super) fn reserve_request(session: &mut Session, estimated_prompt_tokens: u64) -> Result<()> {
-    let Some(grant) = session.spawn_grant() else {
-        return Ok(());
-    };
-    if grant
-        .limits
-        .context_tokens
-        .is_some_and(|cap| estimated_prompt_tokens > cap)
-    {
-        session.stop_spawn_budget(Limit::Context)?;
-        bail!(Limit::Context);
-    }
-    session
-        .reserve_spawn_request()
-        .context("could not persist worker request reservation")
 }
 
 #[cfg(test)]

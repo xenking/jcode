@@ -151,9 +151,10 @@ pub(super) fn submit_in(
     );
     ensure!(
         request.extra != BudgetDelta::default() && request.extra.fits(BudgetDelta::MAX_EXTENSION),
-        "extension must be positive and at most {} calls / {} seconds",
+        "extension must be positive and at most {} calls / {} seconds / {} provider requests",
         BudgetDelta::MAX_EXTENSION.tool_calls,
-        BudgetDelta::MAX_EXTENSION.runtime_secs
+        BudgetDelta::MAX_EXTENSION.runtime_secs,
+        BudgetDelta::MAX_EXTENSION.requests,
     );
     ensure!(
         [&request.reason, &request.remaining_work]
@@ -164,6 +165,10 @@ pub(super) fn submit_in(
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut budget =
         load(&tx, &request.worker)?.context("only a budgeted worker can request an extension")?;
+    ensure!(
+        request.extra.requests == 0 || budget.limits.requests.is_some(),
+        "requests is already unlimited",
+    );
     ensure!(
         request.extra.tool_calls == 0 || budget.limits.tool_calls.is_some(),
         "tool_calls is already unlimited"

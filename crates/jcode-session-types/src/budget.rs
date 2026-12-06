@@ -40,23 +40,34 @@ fn nonzero(value: u64) -> Option<u64> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BudgetDelta {
+    #[serde(skip_serializing_if = "is_zero")]
+    pub requests: u32,
     pub tool_calls: u64,
     pub runtime_secs: u64,
 }
 
 impl BudgetDelta {
     pub const MAX_EXTENSION: Self = Self {
+        requests: 600,
         tool_calls: 600,
         runtime_secs: 480 * 60,
     };
 
     pub fn fits(self, other: Self) -> bool {
-        self.tool_calls <= other.tool_calls && self.runtime_secs <= other.runtime_secs
+        self.requests <= other.requests
+            && self.tool_calls <= other.tool_calls
+            && self.runtime_secs <= other.runtime_secs
     }
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BudgetUsage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests: Option<u32>,
     pub tool_calls: u64,
     pub delegated: BudgetDelta,
     pub warned: bool,
@@ -75,6 +86,8 @@ pub struct BudgetRequest {
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct BudgetMeter {
     pub usage: BudgetDelta,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_limit: Option<u32>,
     pub tool_call_limit: Option<u64>,
     pub runtime_secs_limit: Option<u64>,
 }
@@ -113,4 +126,16 @@ pub enum BudgetWake<'a> {
 pub enum BudgetDecision {
     Grant { extra: BudgetDelta },
     Deny { reason: String },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_count_round_trips_in_typed_grant() {
+        let wire = serde_json::json!({"decision": "grant", "extra": {"requests": 2}});
+        let grant: BudgetDecision = serde_json::from_value(wire).unwrap();
+        assert_eq!(serde_json::to_value(grant).unwrap()["extra"]["requests"], 2);
+    }
 }

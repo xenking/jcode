@@ -46,6 +46,7 @@ mod codemode;
 pub(crate) mod codemode_ledger;
 #[path = "swarm/communicate.rs"]
 mod communicate;
+pub(crate) use communicate::request_provider_budget;
 pub(crate) use communicate::swarm_instruction_tokens;
 #[cfg(target_os = "macos")]
 #[path = "ui/computer/mod.rs"]

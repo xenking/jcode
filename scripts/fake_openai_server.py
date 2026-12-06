@@ -182,6 +182,8 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         models = ["fake-model"] + ([PREMIUM_MODEL] if PREMIUM_MODEL else [])
+        if CONTROL and (CONTROL / "cold-model").exists():
+            models.append("gpt-5.2-chat")
         body = json.dumps({"data": [{"id": model, "object": "model"} for model in models]}).encode()
         self.send_response(200)
         self.send_header("content-type", "application/json")
@@ -556,6 +558,32 @@ class H(BaseHTTPRequestHandler):
                     "label": "premium-" + token, "prompt": "premium-child-" + token,
                     "spawn_mode": "headless",
                 })}}]
+        elif CONTROL and not has_tool_result and (match := re.search(
+                r"\[e2e:ready-worker:(lead|spawn|wake|notify|interrupt|resume|list|broadcast):"
+                r"([a-z0-9_]+)(?::([a-z0-9_-]+))?\]", prompt)):
+            action, token, target = match.groups()
+            args = {"intent": "Exercise swarm delivery to a ready worker"}
+            if action == "lead":
+                args.update(action="spawn", label="lead-" + token,
+                            prompt=f"[e2e:ready-worker:spawn:{token}_leaf]", spawn_mode="headless",
+                            spawn={"depth": 1, "max_agents": 1}, tools=["swarm"],
+                            working_dir=str(CONTROL.parent / "nested-lead"))
+            elif action == "spawn":
+                args.update(action="spawn", label="ready-" + token, prompt="worker_seed_" + token,
+                            spawn_mode="headless")
+                if token.endswith("_leaf"):
+                    args["working_dir"] = str(CONTROL.parent / "nested-a")
+            elif action == "list":
+                args.update(action=action)
+            elif action == "resume":
+                args.update(action=action, to_session=target, message="worker_receipt_" + token)
+            elif action == "broadcast":
+                args.update(action="message", delivery="wake", message="worker_receipt_" + token)
+            else:
+                args.update(action="message", to_session=target, delivery=action,
+                            message="worker_receipt_" + token)
+            tool_calls = [{"id": "call_ready_" + token, "type": "function", "function": {
+                "name": "swarm", "arguments": json.dumps(args)}}]
         elif CONTROL and (match := re.search(r"\[e2e:worker-spawn:([a-z0-9_]+)\]", prompt)) and not has_tool_result:
             tool_calls = [{"id": "call_worker_reload_spawn", "type": "function", "function": {
                 "name": "swarm", "arguments": json.dumps({
@@ -624,6 +652,8 @@ class H(BaseHTTPRequestHandler):
             # A tool-free side call (advisor, title) cannot answer with tool calls.
             tool_calls = None
         input_tokens = int(usage_marker.group(1)) if usage_marker else 1
+        if CONTROL and req.get("model") == "gpt-5.2-chat" and (CONTROL / "cold-model").exists():
+            input_tokens = 100_000
         usage = {"prompt_tokens": input_tokens, "completion_tokens": 1, "total_tokens": input_tokens + 1}
         if not req.get("stream"):
             message = {"role": "assistant", "content": None if tool_calls else text}

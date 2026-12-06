@@ -222,15 +222,20 @@ async fn idle_unload_preserves_attached_busy_pending_tool_and_active_coordinator
 
 #[tokio::test]
 async fn idle_unload_default_swarm_dm_wakes_a_finished_worker() {
-    check_idle_unload_dm(false).await;
+    check_idle_unload_dm(false, "completed").await;
 }
 
 #[tokio::test]
 async fn idle_unload_cold_large_swarm_dm_queues_without_starting_a_turn() {
-    check_idle_unload_dm(true).await;
+    check_idle_unload_dm(true, "completed").await;
 }
 
-async fn check_idle_unload_dm(large_context: bool) {
+#[tokio::test]
+async fn coordinator_dm_promptly_wakes_an_owned_cold_ready_worker() {
+    check_idle_unload_dm(true, "ready").await;
+}
+
+async fn check_idle_unload_dm(large_context: bool, status: &str) {
     let _env = crate::storage::lock_test_env();
     let home = IsolatedReloadRecoveryEnv::new();
     let provider = TerminalSocketProvider::default();
@@ -256,7 +261,7 @@ async fn check_idle_unload_dm(large_context: bool) {
         "session_unload_worker"
     };
     seed(&server, worker, home._home.path(), false).await;
-    let mut recipient = member(worker, "agent", "completed", Some(root));
+    let mut recipient = member(worker, "agent", status, Some(root));
     if large_context {
         recipient.runtime.model = Some("claude-sonnet-4-6".into());
     }
@@ -281,14 +286,14 @@ async fn check_idle_unload_dm(large_context: bool) {
     );
     assert_eq!(
         server.handles.swarm_state.members.read().await[worker].status,
-        "completed"
+        status
     );
     if large_context {
         crate::session_metrics::record_token_usage(worker, 950_000, 1);
     }
     let (tx, mut rx) = mpsc::unbounded_channel();
     provider.finish_first.notify_one();
-    crate::server::client_comm_message::handle_comm_message(
+    let send = crate::server::client_comm_message::handle_comm_message(
         11,
         root.into(),
         "wake from idle unload DM".into(),
@@ -309,9 +314,11 @@ async fn check_idle_unload_dm(large_context: bool) {
         &server.handles.event_counter,
         &server.handles.swarm_event_tx,
         &server.handles.client_connections,
-    )
-    .await;
-    if large_context {
+    );
+    tokio::time::timeout(Duration::from_secs(2), send)
+        .await
+        .expect("coordinator should receive a delivery result without waiting for the worker");
+    if large_context && status == "completed" {
         assert!(
             !server.handles.sessions.contains(worker).await,
             "expensive cold DM unexpectedly restored the sleeping worker"
@@ -383,6 +390,10 @@ async fn check_idle_unload_dm(large_context: bool) {
         crate::session_metrics::forget(worker);
         return;
     }
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        ServerEvent::Done { id: 11 }
+    ));
     tokio::time::timeout(Duration::from_secs(5), async {
         while provider.calls.load(Ordering::SeqCst) == 0 {
             tokio::task::yield_now().await;
@@ -404,4 +415,5 @@ async fn check_idle_unload_dm(large_context: bool) {
             .any(|text| text.contains("idle unload original user"))
     );
     assert!(agent.iter_messages().any(|msg| msg.content.iter().any(|block| matches!(block, ContentBlock::Text { text, .. } if text.contains("wake from idle unload DM")))));
+    crate::session_metrics::forget(worker);
 }

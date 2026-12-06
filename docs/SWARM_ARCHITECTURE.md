@@ -77,9 +77,11 @@ A level can set `profiles`, `models`, `effort_cap`, `max_agents`, `requests`,
 `tool_calls`, `runtime_secs`, `cost_usd`, and `context_tokens`. Unspecified fields inherit the
 previous level. The daemon saves the model and effort ceiling in the effective
 grant. Retuning, fallback, and resume cannot widen it. A spawn's `limits` field
-expresses cost as `cost_usd_milli`. At a request or cost threshold, the next
-round includes a reminder. At 150% it uses FinishNow, with a bounded closing
-window. Zero grants no request and no closing window. A context cap rejects an
+expresses cost as `cost_usd_milli`. At a cost threshold, the next round includes
+a reminder. At 150% it uses FinishNow, with a bounded closing window. Workers
+without a native ledger still use that closing policy for provider requests.
+With a native ledger, `limits.requests` is an exact dispatch cap. Zero grants
+no request until a coordinator approves an extension. A context cap rejects an
 over-cap estimate before provider dispatch. A level or explicit spawn limit of
 zero is a limit, not a way to bypass a parent's cap.
 A level `max_agents` of zero, or a spawn right with no agents, refuses the spawn
@@ -113,8 +115,12 @@ next non-reporting call, including through batch or codemode. The worker sees
 one warning at 80% of its current budget and a `worker_budget_exhausted` error
 at the limit. A grant rearms the warning.
 
-The worker calls `swarm request_budget` with extra `tool_calls` or
-`runtime_secs`, `reason`, and `remaining_work`. The direct parent receives the
+The worker calls `swarm request_budget` with extra `tool_calls`, `runtime_secs`,
+or `requests`, plus `reason` and `remaining_work`. At a native `limits.requests`
+cap, the daemon submits the typed request on the worker's behalf before another
+turn dispatch, including a mid-stream replay. A grant resumes the
+pending work. A denial stops it with the coordinator's reason and uses no
+additional provider request. The direct parent receives the
 request even when idle with a client attached. The wake includes usage and
 limits. `swarm status` and `swarm list` show budgets and pending request IDs for
 visible workers. The coordinator uses `grant_budget` or `deny_budget` with
@@ -126,15 +132,16 @@ coordinator becomes unavailable, the daemon redirects it to the swarm root
 when that changes the recipient. The old request ID can no longer be used.
 If the final window expires, the worker receives a denial with a timeout reason.
 
-A grant cannot exceed the requested amount, the per-request ceiling (600 calls
-and 28,800 seconds), or a budgeted coordinator's remaining authority. The
-coordinator's budget is debited when it delegates. A request or grant does not
-alter the worker's provider request, cost, context, tool allowlist, or
-spawn-depth limits.
+A grant cannot exceed the requested amount, the per-request ceiling (600 tool
+calls, 28,800 seconds, and 600 provider requests), or a budgeted coordinator's
+remaining authority. The coordinator's budget is debited when it delegates.
+It cannot raise a worker's provider request cap above its own. Extensions do
+not alter cost, context, tool allowlist, or spawn-depth limits.
 
 The daemon records usage, pending requests and both decisions in its persistent
 worker budget ledger. An approved worker continues with the same session and
-history. A tool allowlist that excludes `swarm` also excludes budget requests.
+history. A tool allowlist that excludes `swarm` prevents explicit budget tool
+calls, not the daemon's notice that it has stopped at a provider request cap.
 
 The daemon skips the standard `worker-budget` pre-tool entry only for workers
 with a native ledger. Keep the hook configured while older workers are still
