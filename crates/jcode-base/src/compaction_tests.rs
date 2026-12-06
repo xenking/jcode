@@ -2968,6 +2968,5 @@ fn observed_count_does_not_reweight_unreported_prefix() {
     manager.update_observed_input_tokens((raw * 2) as u64);
     assert_eq!(manager.effective_token_count_with(&messages), raw * 2);
     manager.observed_input_tokens = None;
-    assert_eq!(manager.token_estimate_with(&messages), raw
-    );
+    assert_eq!(manager.token_estimate_with(&messages), raw);
 }

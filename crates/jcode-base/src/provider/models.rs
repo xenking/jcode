@@ -514,11 +514,14 @@ pub fn get_best_available_openai_model_for_scope(scope: &str) -> Option<String> 
         return None;
     }
     let config = crate::config::Config::load().provider;
-    let models: Vec<String> = OPENAI_MODEL_CATALOG_SERVICE.model_ids(scope)?
+    let models: Vec<String> = OPENAI_MODEL_CATALOG_SERVICE
+        .model_ids(scope)?
         .into_iter()
-        .filter(|model| runtime_model_unavailability(scope, model).is_none()
-            && !config.failover_model_excluded(model)
-            && super::model_subset::allows_automatic(model, Some("openai")))
+        .filter(|model| {
+            runtime_model_unavailability(scope, model).is_none()
+                && !config.failover_model_excluded(model)
+                && super::model_subset::allows_automatic(model, Some("openai"))
+        })
         .collect();
     let candidates: Vec<&str> = models.iter().map(String::as_str).collect();
     crate::auth::lifecycle::preferred_model_for_provider("openai", &candidates)

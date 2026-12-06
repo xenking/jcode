@@ -55,7 +55,10 @@ pub fn peer_pid(socket: impl AsFd) -> io::Result<i32> {
         return Err(io::Error::last_os_error());
     }
     if pid <= 0 || len as usize != std::mem::size_of_val(&pid) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid Unix socket peer PID"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid Unix socket peer PID",
+        ));
     }
     Ok(pid)
 }
@@ -79,7 +82,13 @@ pub fn proc_vnode_fd_path(pid: i32, fd: i32) -> Option<PathBuf> {
     let size = std::mem::size_of::<VnodeFdInfoWithPath>() as i32;
     // SAFETY: `info` is writable for `size` bytes and matches the requested ABI flavor.
     let read = unsafe {
-        libc::proc_pidfdinfo(pid, fd, PROC_PIDFDVNODEPATHINFO, info.as_mut_ptr().cast(), size)
+        libc::proc_pidfdinfo(
+            pid,
+            fd,
+            PROC_PIDFDVNODEPATHINFO,
+            info.as_mut_ptr().cast(),
+            size,
+        )
     };
     if read != size {
         return None;
@@ -87,7 +96,10 @@ pub fn proc_vnode_fd_path(pid: i32, fd: i32) -> Option<PathBuf> {
     // SAFETY: proc_pidfdinfo reported filling the entire plain-data struct.
     let info = unsafe { info.assume_init() };
     let bytes = info.vnode.vip_path.as_flattened();
-    let len = bytes.iter().position(|byte| *byte == 0).unwrap_or(bytes.len());
+    let len = bytes
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(bytes.len());
     Some(PathBuf::from(std::ffi::OsString::from_vec(
         bytes[..len].iter().map(|byte| *byte as u8).collect(),
     )))

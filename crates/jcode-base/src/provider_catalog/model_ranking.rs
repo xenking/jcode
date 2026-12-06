@@ -299,7 +299,8 @@ pub(crate) fn globally_preferred_model_rank(model: &str) -> (u8, usize) {
     let claude_default = normalize_model_for_preference(jcode_provider_core::DEFAULT_CLAUDE_MODEL);
 
     let generation = jcode_provider_core::model_generation_rank(model);
-    let default_generation = jcode_provider_core::model_generation_rank(jcode_provider_core::DEFAULT_OPENAI_MODEL);
+    let default_generation =
+        jcode_provider_core::model_generation_rank(jcode_provider_core::DEFAULT_OPENAI_MODEL);
     let newer_gpt = model_routing_policy::parse_gpt_frontier_version(&normalized).is_some()
         && generation < default_generation;
     if newer_gpt || normalized == openai_default {

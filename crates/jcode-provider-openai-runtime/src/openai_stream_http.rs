@@ -229,7 +229,14 @@ pub(crate) async fn stream_response_explicit(
                             .map(|hint| hint.remaining().as_secs().to_string())
                             .unwrap_or_else(|| "none".to_string()),
                     ),
-                    ("body", if tenant { "<tenant upstream error body omitted>".to_owned() } else { body.clone() }),
+                    (
+                        "body",
+                        if tenant {
+                            "<tenant upstream error body omitted>".to_owned()
+                        } else {
+                            body.clone()
+                        },
+                    ),
                     (
                         "elapsed_ms",
                         stream_started_at.elapsed().as_millis().to_string(),
@@ -242,7 +249,8 @@ pub(crate) async fn stream_response_explicit(
             matches!(tier, "fast" | "priority" | "ultrafast")
                 && (status == StatusCode::FORBIDDEN || status == StatusCode::BAD_REQUEST)
         });
-        if !tenant && !speed_denial
+        if !tenant
+            && !speed_denial
             && let Some(reason) = classify_unavailable_model_error(status, &body)
             && let Some(model_name) = request.get("model").and_then(|m| m.as_str())
         {
@@ -402,7 +410,14 @@ pub(crate) async fn stream_response_explicit(
                             || {
                                 vec![
                                     ("model", request_model.clone()),
-                                    ("error", if tenant { "<tenant upstream error omitted>".to_owned() } else { message.clone() }),
+                                    (
+                                        "error",
+                                        if tenant {
+                                            "<tenant upstream error omitted>".to_owned()
+                                        } else {
+                                            message.clone()
+                                        },
+                                    ),
                                     (
                                         "elapsed_ms",
                                         stream_started_at.elapsed().as_millis().to_string(),

@@ -459,6 +459,7 @@ struct MessageMeta {
     codemode: Option<Box<jcode_session_types::CodemodeSummary>>,
     ask: Option<Box<jcode_session_types::AskRecord>>,
     memory: Option<Box<jcode_session_types::MemoryDisplay>>,
+}
 
 /// Runtime label for new sessions, from the environment `--serverless` sets.
 fn current_runtime_label() -> Option<String> {

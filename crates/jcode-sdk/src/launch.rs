@@ -586,7 +586,8 @@ fn spawn_detached_at(
     sockets: Option<(&Path, &Path)>,
 ) -> std::io::Result<()> {
     use jcode_build_support::runtime_generation as generation;
-    let mut command = jcode_env::command(target.map_or(program, |target| target.binary_path.as_path()));
+    let mut command =
+        jcode_env::command(target.map_or(program, |target| target.binary_path.as_path()));
     command
         .env_remove(generation::TARGET_ENV)
         .env_remove(generation::RELOAD_ID_ENV)
