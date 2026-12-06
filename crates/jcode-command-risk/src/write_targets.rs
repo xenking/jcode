@@ -104,7 +104,7 @@ fn collect(command: &str, mut ctx: RiskContext, targets: &mut Vec<PathBuf>, dept
 /// `--output`, `-o` (`format-patch`, `archive`) and `--file`, and the bundle
 /// `git bundle create` names. Every other git word only reads or edits the
 /// repository it runs in.
-fn git_outputs<'a>(args: &'a [super::Token]) -> impl Iterator<Item = &'a str> {
+fn git_outputs(args: &[super::Token]) -> impl Iterator<Item = &str> {
     let words: Vec<&str> = args.iter().map(|arg| arg.text.as_str()).collect();
     let mut found = Vec::new();
     for (index, word) in words.iter().enumerate() {
