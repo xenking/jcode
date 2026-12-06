@@ -601,10 +601,6 @@ pub async fn run_pre_tool_gate_with_budget(
     let mut outcome = GateOutcome::allow();
     let mut current_input = tool_input_json.to_string();
     for command_line in hook_commands("pre_tool", Some(tool_name)) {
-        // Avoid enforcing the retired per-worker budget twice during rollout.
-        if native_budget && command_line.trim() == concat!("~/.", "jcode", "/hooks/worker-budget") {
-            continue;
-        }
         let mut event = HookEvent::new("pre_tool")
             .session_id(session_id)
             .field("TOOL_NAME", tool_name)
