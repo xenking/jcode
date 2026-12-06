@@ -546,7 +546,8 @@ impl Registry {
                     .check_builtin(tool.as_ref(), resolved, input)
                     .is_ok() =>
             {
-                tool.mcp_approval(input).await
+                tool.mcp_approval(input, jcode_tool_core::McpApprovalProbe::Current)
+                    .await
             }
             _ => None,
         }
@@ -624,7 +625,11 @@ impl Registry {
             .cloned()
             .collect();
         for tool in gated {
-            if tool.mcp_approval(&Value::Null).await.is_some() {
+            if tool
+                .mcp_approval(&Value::Null, jcode_tool_core::McpApprovalProbe::Current)
+                .await
+                .is_some()
+            {
                 return true;
             }
         }
@@ -981,11 +986,8 @@ impl Registry {
                 None
             }
         };
-        let approval = if is_custom {
-            Ok(None)
-        } else {
-            mcp_approval::authorize(&ctx, &input, tool.mcp_approval(&input).await, prepared).await
-        };
+        let approval =
+            mcp_approval::authorize(&ctx, &input, tool.as_ref(), is_custom, prepared).await;
         let mut approval_note = match approval {
             Ok(note) => note,
             Err(error) => {

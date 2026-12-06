@@ -5,18 +5,33 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
-pub(super) async fn target_supports_boundary(path: &std::path::Path) -> bool {
+#[derive(Default, Deserialize)]
+pub(super) struct TargetCapabilities {
+    #[serde(default)]
+    pub(super) boundary_reload_v1: bool,
+    #[serde(default)]
+    pub(super) blocking_card_handoff_v1: bool,
+}
+
+pub(super) async fn target_capabilities(path: &std::path::Path) -> TargetCapabilities {
     let Ok(output) = tokio::process::Command::new(path)
         .args(["version", "--json"])
         .kill_on_drop(true)
         .output()
         .await
     else {
-        return false;
+        return TargetCapabilities::default();
     };
-    output.status.success()
-        && serde_json::from_slice::<serde_json::Value>(&output.stdout)
-            .is_ok_and(|report| report["boundary_reload_v1"] == true)
+    if !output.status.success() {
+        return TargetCapabilities::default();
+    }
+    match serde_json::from_slice(&output.stdout) {
+        Ok(capabilities) => capabilities,
+        Err(error) => {
+            crate::logging::warn(&format!("Cannot read reload target capabilities: {error}"));
+            TargetCapabilities::default()
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]

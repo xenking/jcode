@@ -1288,6 +1288,7 @@ fn list_cli_providers_includes_conifer() {
 fn version_command_plain_output_includes_core_fields() {
     let report = super::report_info::VersionReport {
         boundary_reload_v1: true,
+        blocking_card_handoff_v1: true,
         version: "v1.2.3 (abc1234)".to_string(),
         semver: "1.2.3".to_string(),
         base_semver: "1.2.0".to_string(),

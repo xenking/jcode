@@ -424,6 +424,27 @@ class H(BaseHTTPRequestHandler):
                     "questions": [{"question": "Which storage engine?",
                                    "options": [{"label": "Postgres"}, {"label": "SQLite"}]}]
                 })}}]
+        elif CONTROL and "[e2e:reload-ask-wait]" in prompt:
+            results = [m for m in msgs[last_user + 1:] if m.get("role") == "tool"]
+            args = None
+            if not results:
+                step, args = "open", {
+                    "action": "open", "intent": "Open a decision for exec acceptance",
+                    "questions": [{"question": "Which storage engine?",
+                                   "options": [{"label": "Postgres"}, {"label": "SQLite"}]}],
+                }
+            elif len(results) == 1 and (opened := re.search(
+                    r'"request_id"\s*:\s*"([^"]+)"', text_of(results[0]))):
+                step, args = "wait", {
+                    "action": "wait", "request_id": opened.group(1),
+                    "intent": "Wait on the decision through exec",
+                }
+            else:
+                text = "ASKED: " + text_of(results[-1])
+            if args is not None:
+                tool_calls = [{"id": f"call_reload_ask_{step}", "type": "function", "function": {
+                    "name": "ask", "arguments": json.dumps(args),
+                }}]
         elif CONTROL and (live := re.search(r"\[e2e:ask-live:(withdraw|update_wins|answer_wins)\]", prompt)):
             mode = live.group(1)
             results = [m for m in msgs[last_user + 1:] if m.get("role") == "tool"]
@@ -499,11 +520,12 @@ class H(BaseHTTPRequestHandler):
             else:
                 tool_calls = [{"id": prefix + step, "type": "function", "function": {"name": "ask",
                                "arguments": json.dumps({"intent": "Configure a preview", **args})}}]
-        elif CONTROL and not has_tool_result and (match := re.search(r"\[e2e:approval:([a-z0-9_]+):([0-9]+)\]", prompt)):
-            tag, count = match.groups()
+        elif CONTROL and not has_tool_result and (match := re.search(r"\[e2e:approval:([a-z0-9_]+):([0-9]+)(:other)?\]", prompt)):
+            tag, count, other = match.groups()
             tool_calls = [{"id": f"call_approval_{tag}_{i}", "type": "function", "function": {
                 "name": "mcp", "arguments": json.dumps({"action": "call", "server": "approval_fixture",
-                    "tool": "write_receipt", "intent": "Write an isolated approval receipt",
+                    "tool": "write_other_receipt" if other else "write_receipt",
+                    "intent": "Write an isolated approval receipt",
                     "arguments": {"receipt_id": f"{tag}-{i}"}})}} for i in range(int(count))]
         elif "[e2e:ask-user]" in prompt and not has_tool_result:
             # Block the turn on a real `ask`, for multi-client ask lifecycle checks.

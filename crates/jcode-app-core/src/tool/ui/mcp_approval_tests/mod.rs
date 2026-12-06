@@ -1033,6 +1033,7 @@ async fn a_client_that_attaches_while_the_call_waits_gets_the_card() {
         tool: "write-item".into(),
         arguments: json!({"n": 5}),
         project_dir: None,
+        server_fingerprint: "fixture".into(),
         every_time: false,
     };
     drop(f);
@@ -1054,6 +1055,7 @@ async fn with_nobody_attaching_the_wait_ends_with_an_actionable_refusal() {
         tool: "plan_item".into(),
         arguments: json!({}),
         project_dir: None,
+        server_fingerprint: "fixture".into(),
         every_time: false,
     };
     let started = Instant::now();

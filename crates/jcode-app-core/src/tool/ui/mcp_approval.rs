@@ -19,14 +19,13 @@
 //! model), and that client's answer resolves the call.
 
 use super::ToolContext;
+use super::interactive::mcp_decision as decision;
 use super::interactive::{self, AskFailure, AskRequest};
-use crate::mcp::approvals::{self, Grant};
 use crate::protocol::{ApprovalChoice, AskKind, AskOption, AskQuestion, AskResponse, ToolApproval};
 use anyhow::Result;
-use jcode_tool_core::McpApprovalRequest;
+use jcode_tool_core::{McpApprovalProbe, McpApprovalRequest, Tool};
 use serde_json::Value;
 use std::future::Future;
-use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -46,21 +45,6 @@ fn attach_wait() -> Duration {
             Err(_) => DEFAULT_ATTACH_WAIT,
         },
         Err(_) => DEFAULT_ATTACH_WAIT,
-    }
-}
-
-/// What the user chose. Only the exact option labels the card offers count;
-/// anything else, including a free-text answer, is a denial.
-pub(super) fn decision(response: &AskResponse) -> ApprovalChoice {
-    let Some(answers) = &response.answers else {
-        return ApprovalChoice::Deny;
-    };
-    match answers.as_slice() {
-        [answer] if answer.other.is_none() => match answer.selected.as_slice() {
-            [choice] => ApprovalChoice::from_label(choice).unwrap_or(ApprovalChoice::Deny),
-            _ => ApprovalChoice::Deny,
-        },
-        _ => ApprovalChoice::Deny,
     }
 }
 
@@ -239,8 +223,7 @@ async fn prepare(
     log("asked", &ctx, &request, chain.last().map(String::as_str));
     // The wait sits inside the parked ask, like the question itself, so a
     // reload does not wait for a person who is not there.
-    let scope = (!*every_time).then(|| Scope::from(&request));
-    let answer = interactive::prepare_ask(
+    let answer = interactive::prepare_mcp_ask(
         AskRequest {
             requester: ctx.session_id.clone(),
             call,
@@ -251,8 +234,9 @@ async fn prepare(
             attach_wait: Some(wait),
             parks_turn: true,
         },
-        Some(interactive::approval_note_body()),
-        scope,
+        interactive::approval_note_body(),
+        &ctx,
+        &request,
     )
     .await?;
     Ok(async move {
@@ -265,9 +249,25 @@ async fn prepare(
 pub(super) async fn authorize(
     ctx: &ToolContext,
     input: &Value,
-    request: Option<McpApprovalRequest>,
+    tool: &dyn Tool,
+    is_custom: bool,
     prepared: Option<PreparedApproval>,
 ) -> Result<Option<String>> {
+    let replay =
+        || interactive::mcp_replay_probe(&ctx.session_id, &ctx.message_id, &ctx.tool_call_id);
+    let probe = replay();
+    if is_custom && probe.is_none() {
+        return Ok(None);
+    }
+    let mut request = tool
+        .mcp_approval(input, probe.unwrap_or(McpApprovalProbe::Current))
+        .await;
+    // An answer can install its grant while the policy check is in flight.
+    if request.is_none()
+        && let Some(updated) = replay().filter(|updated| Some(*updated) != probe)
+    {
+        request = tool.mcp_approval(input, updated).await;
+    }
     if let Some(prepared) = prepared.filter(|prepared| {
         prepared.input == *input
             && request
@@ -278,6 +278,9 @@ pub(super) async fn authorize(
     }
     match request {
         Some(request) => require(ctx, &request).await,
+        None if replay().is_some() => {
+            anyhow::bail!("MCP policy changed while waiting for approval. Reissue the tool call.")
+        }
         None => Ok(None),
     }
 }
@@ -366,82 +369,6 @@ fn process_reply(
         return Err(Refusal::error("Denied by the user", message));
     }
     Ok(note.map(str::to_owned))
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(super) struct Scope {
-    pub project_dir: Option<PathBuf>,
-    pub server: String,
-    pub tool: String,
-}
-
-impl From<&McpApprovalRequest> for Scope {
-    fn from(request: &McpApprovalRequest) -> Self {
-        Self {
-            project_dir: request.project_dir.clone(),
-            server: request.server.clone(),
-            tool: request.tool.clone(),
-        }
-    }
-}
-
-impl Scope {
-    fn session_path(session: &str) -> Result<PathBuf> {
-        anyhow::ensure!(
-            !session.is_empty()
-                && session
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')),
-            "invalid session ID for approval grant"
-        );
-        Ok(crate::session::session_path(session)?.with_extension("mcp-session-grants"))
-    }
-
-    fn session_grants(path: &std::path::Path) -> Result<Vec<Self>> {
-        match std::fs::read(path) {
-            Ok(raw) => Ok(serde_json::from_slice(&raw)?),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    pub fn already_granted(&self, session: &str) -> bool {
-        Self::session_path(session)
-            .and_then(|path| Self::session_grants(&path))
-            .is_ok_and(|grants| grants.contains(self))
-            || approvals::locate(self.project_dir.as_deref(), &self.server).is_some_and(|located| {
-                use crate::mcp::McpApproval;
-                located.config.approval == McpApproval::Annotations
-                    && located
-                        .config
-                        .approve_free
-                        .iter()
-                        .any(|tool| tool == &self.tool || tool == approvals::ALL_TOOLS)
-            })
-    }
-
-    pub fn save(&self, session: &str, choice: ApprovalChoice) -> Result<()> {
-        match choice {
-            ApprovalChoice::AllowForSession => {
-                let path = Self::session_path(session)?;
-                let mut grants = Self::session_grants(&path)?;
-                if !grants.contains(self) {
-                    grants.push(self.clone());
-                    crate::storage::write_bytes(&path, &serde_json::to_vec(&grants)?)?;
-                }
-            }
-            ApprovalChoice::AlwaysAllowTool | ApprovalChoice::AlwaysAllowServer => {
-                let grant = if choice == ApprovalChoice::AlwaysAllowTool {
-                    Grant::Tool(&self.tool)
-                } else {
-                    Grant::Server
-                };
-                approvals::grant(self.project_dir.as_deref(), &self.server, grant)?;
-            }
-            _ => {}
-        }
-        Ok(())
-    }
 }
 
 /// The arguments as the user is shown them: without the harness's own flags.
