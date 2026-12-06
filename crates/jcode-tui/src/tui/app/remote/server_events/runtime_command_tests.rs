@@ -149,6 +149,84 @@ fn pending_decision_stays_answerable_until_its_ask_closes() {
 }
 
 #[test]
+fn hook_approval_leaves_sending_on_its_ack_or_connection_loss() {
+    use crate::protocol::{AskKind, AskOption, AskQuestion};
+    use crossterm::event::KeyCode;
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    for disconnect in [false, true] {
+        let mut app = create_test_app();
+        let mut remote = RemoteConnection::dummy();
+        app.is_processing = true;
+        app.current_message_id = Some(99);
+        handle_server_event(
+            &mut app,
+            ServerEvent::TurnStarted {
+                identity: crate::protocol::TurnIdentity {
+                    runtime_generation: "hook-test".into(),
+                    turn_id: 1,
+                },
+            },
+            &mut remote,
+        );
+        let request = ServerEvent::AskUserRequest {
+            request_id: "hook-approval-repro".into(),
+            tool_call_id: "guarded-bash".into(),
+            questions: vec![AskQuestion {
+                question: "Allow this guarded Bash call?".into(),
+                header: Some("Hook approval".into()),
+                options: ["Deny", "Allow once"]
+                    .into_iter()
+                    .map(|label| AskOption {
+                        label: label.into(),
+                        description: None,
+                    })
+                    .collect(),
+                multi_select: false,
+                allow_other: false,
+                approval: None,
+            }],
+            requester_label: None,
+            kind: AskKind::HookApproval,
+            revision: None,
+            body: Some(Box::new(
+                jcode_applet_types::compile_express(
+                    r#"root = Form([{"type":"input","bind":"approval_note","multiline":true,"field":{"label":"Note to the agent (optional)","max_length":4096}}])"#,
+                )
+                .unwrap(),
+            )),
+            opened_by: None,
+        };
+        handle_server_event(&mut app, request.clone(), &mut remote);
+        let (request_id, response) = app.handle_ask_picker_key(KeyCode::Char('2')).unwrap();
+        assert_eq!(response.answers.unwrap()[0].selected, ["Allow once"]);
+        app.sent_ask_answer(&request_id, 17);
+        assert_eq!(
+            app.ask_picker.as_ref().unwrap().view().status.as_deref(),
+            Some("Sending…")
+        );
+        handle_server_event(&mut app, ServerEvent::Done { id: 18 }, &mut remote);
+        assert!(
+            app.ask_picker.is_some(),
+            "unrelated ack cannot dismiss a card"
+        );
+        if disconnect {
+            crate::tui::app::remote::handle_disconnect(&mut app, &mut Default::default(), None);
+            assert!(app.ask_picker.is_none(), "the old ack cannot arrive");
+            // A replayed request means the daemon still needs a decision.
+            handle_server_event(&mut app, request, &mut remote);
+            assert!(app.handle_ask_picker_key(KeyCode::Char('2')).is_some());
+        } else {
+            handle_server_event(&mut app, ServerEvent::Done { id: 17 }, &mut remote);
+            assert!(app.ask_picker.is_none(), "matching ack must close the card");
+            assert!(app.is_processing);
+            assert_eq!(app.current_message_id, Some(99));
+        }
+    }
+}
+
+#[test]
 fn runtime_command_error_preserves_active_turn_and_clears_request_ownership() {
     let mut app = create_test_app();
     let runtime = tokio::runtime::Runtime::new().unwrap();

@@ -106,6 +106,7 @@ impl App {
             }
             status_spinner_renderer.invalidate();
             needs_redraw = true;
+            self.queued_prompt_edit_supported = false;
             // The Pong lists what this server supports. Until it arrives no
             // focus is reported, which the server treats as focused.
             if let Err(error) = remote_conn.request_capabilities().await {

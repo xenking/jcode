@@ -451,59 +451,55 @@ pub(super) fn draw_queued(frame: &mut Frame, app: &dyn TuiState, area: Rect, sta
             let normalized_msg = normalize_repaint_sensitive_notice_text(msg);
             let distance = pending_count.saturating_sub(i);
             let num_color = rainbow_prompt_color(distance);
-            let (indicator, indicator_color, msg_color, dim) = match msg_type {
-                QueuedMsgType::Server(_, true, true) => {
-                    ("> edit", queued_color(), queued_color(), false)
+            use crate::protocol::QueuedPromptMode;
+            let (prefix, indicator, color, dim) = match msg_type {
+                QueuedMsgType::Server(mode, selected, editing) => {
+                    let (label, color) = match (mode, editing) {
+                        (_, true) => ("edit", queued_color()),
+                        (QueuedPromptMode::Steer, _) => ("steer", pending_color()),
+                        (QueuedPromptMode::AfterYield, _) => ("after", queued_color()),
+                        (QueuedPromptMode::Queue, _) => ("queue", queued_color()),
+                    };
+                    let prefix = if *selected { "> " } else { "  " };
+                    (prefix, label, color, !selected)
                 }
-                QueuedMsgType::Server(_, false, true) => {
-                    ("  edit", queued_color(), queued_color(), true)
-                }
-                QueuedMsgType::Server(crate::protocol::QueuedPromptMode::Steer, true, _) => {
-                    ("> steer", pending_color(), pending_color(), false)
-                }
-                QueuedMsgType::Server(crate::protocol::QueuedPromptMode::Steer, false, _) => {
-                    ("  steer", pending_color(), pending_color(), true)
-                }
-                QueuedMsgType::Server(crate::protocol::QueuedPromptMode::AfterYield, true, _) => {
-                    ("> after", queued_color(), queued_color(), false)
-                }
-                QueuedMsgType::Server(crate::protocol::QueuedPromptMode::AfterYield, false, _) => {
-                    ("  after", queued_color(), queued_color(), true)
-                }
-                QueuedMsgType::Server(crate::protocol::QueuedPromptMode::Queue, true, _) => {
-                    ("> queue", queued_color(), queued_color(), false)
-                }
-                QueuedMsgType::Server(crate::protocol::QueuedPromptMode::Queue, false, _) => {
-                    ("  queue", queued_color(), queued_color(), true)
-                }
-                QueuedMsgType::Pending => ("queued ⏎", pending_color(), pending_color(), true),
-                QueuedMsgType::Interleave => ("⚡", asap_color(), asap_color(), false),
-                QueuedMsgType::Queued => ("⏳", queued_color(), queued_color(), true),
+                QueuedMsgType::Pending => ("", "queued ⏎", pending_color(), true),
+                QueuedMsgType::Interleave => ("", "⚡", asap_color(), false),
+                QueuedMsgType::Queued => ("", "⏳", queued_color(), true),
             };
-            let mut msg_style = Style::default().fg(msg_color);
+            let mut msg_style = Style::default().fg(color);
             if dim {
                 msg_style = msg_style.dim();
             }
-            Line::from(vec![
+            let mut spans = vec![
                 Span::styled(format!("{}", start_num + i), Style::default().fg(num_color)),
                 Span::raw(" "),
-                Span::styled(indicator, Style::default().fg(indicator_color)),
+                Span::styled(prefix, Style::default().fg(color)),
+                Span::styled(indicator, Style::default().fg(color)),
                 Span::raw(" "),
-                Span::styled(normalized_msg, msg_style),
-            ])
+            ];
+            let hint = " [↑ edit]";
+            let remaining = usize::from(area.width)
+                .saturating_sub(spans.iter().map(Span::width).sum::<usize>());
+            let hint_span = Span::styled(hint, Style::default().fg(dim_color()));
+            if i == first
+                && matches!(msg_type, QueuedMsgType::Server(_, _, false))
+                && app.queued_prompt_edit_available()
+                && remaining > hint_span.width()
+            {
+                let preview = truncate_cells(&normalized_msg, remaining - hint_span.width());
+                spans.extend([Span::styled(preview, msg_style), hint_span]);
+            } else {
+                spans.push(Span::styled(normalized_msg, msg_style));
+            }
+            Line::from(spans)
         })
         .collect();
 
-    let paragraph = if app.centered_mode() {
-        Paragraph::new(
-            lines
-                .iter()
-                .map(|line| line.clone().alignment(Alignment::Center))
-                .collect::<Vec<_>>(),
-        )
-    } else {
-        Paragraph::new(lines)
-    };
+    let mut paragraph = Paragraph::new(lines);
+    if app.centered_mode() {
+        paragraph = paragraph.alignment(Alignment::Center);
+    }
     frame.render_widget(paragraph, area);
 }
 

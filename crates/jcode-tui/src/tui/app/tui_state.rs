@@ -232,11 +232,9 @@ impl crate::tui::TuiState for App {
     fn queued_messages(&self) -> &[String] {
         &self.queued_messages
     }
-
     fn queued_commands(&self) -> &[String] {
         &self.queued_commands
     }
-
     fn interleave_message(&self) -> Option<&str> {
         self.interleave_message.as_deref()
     }
@@ -248,7 +246,9 @@ impl crate::tui::TuiState for App {
     fn server_queued_prompts(&self) -> &[crate::protocol::QueuedPrompt] {
         &self.server_queued_prompts
     }
-
+    fn queued_prompt_edit_available(&self) -> bool {
+        self.queued_prompt_edit_supported && self.can_recall_queued_prompt()
+    }
     fn selected_queued_prompt(&self) -> Option<usize> {
         self.selected_queued_prompt
     }

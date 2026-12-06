@@ -824,7 +824,8 @@ fn send_action(app: &App, alternate_shortcut: bool) -> SendAction {
         return SendAction::Submit;
     }
     if !alternate_shortcut
-        && ((app.is_remote
+        && ((!app.is_processing
+            && app.is_remote
             && (!app.server_queued_prompts.is_empty()
                 || app
                     .pending_queue_requests
@@ -852,8 +853,6 @@ fn send_action(app: &App, alternate_shortcut: bool) -> SendAction {
 
 #[path = "input/composer_ops.rs"]
 mod composer_ops;
-
-impl App {}
 
 pub(super) fn is_next_prompt_new_session_hotkey(code: KeyCode, modifiers: KeyModifiers) -> bool {
     if code != KeyCode::Char(' ') {
