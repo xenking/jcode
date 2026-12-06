@@ -52,10 +52,16 @@ pub(super) async fn send_final_usage(
                 state.cache_read_input_tokens, state.cache_creation_input_tokens
             ));
         }
-        if let Some(long_ttl) = state.cache_creation_1h {
-            let _ = tx
+        if let Some(long_ttl) = state.cache_creation_1h
+            && tx
                 .send(Ok(StreamEvent::CacheWriteLongTtlTokens(long_ttl)))
-                .await;
+                .await
+                .is_err()
+        {
+            jcode_base::logging::debug(
+                "Anthropic cache usage consumer disconnected after accounting",
+            );
+            return;
         }
         if tx
             .send(Ok(StreamEvent::TokenUsage {

@@ -899,7 +899,7 @@ pub enum StreamEvent {
     /// duplicating. Safe for jcode HTTP providers because tools only execute
     /// after the stream completes, so a partial attempt has no side effects.
     RetryRollback { attempt: u32, max: u32 },
-    /// Token usage update
+    /// Cumulative provider counters, including billed reasoning in output.
     TokenUsage {
         input_tokens: Option<u64>,
         output_tokens: Option<u64>,
@@ -908,9 +908,7 @@ pub enum StreamEvent {
     },
     /// Subset of cache writes with the longer provider TTL (Claude 1h, OpenAI 12h).
     CacheWriteLongTtlTokens(u64),
-    /// Active transport/connection type for this stream
     ConnectionType { connection: String },
-    /// Connection phase update (for status bar transparency)
     ConnectionPhase { phase: ConnectionPhase },
     /// Provider-supplied human-readable transport detail for the status line
     StatusDetail { detail: String },

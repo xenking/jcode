@@ -740,11 +740,10 @@ impl Agent {
                         crate::telemetry::record_connection_type(&connection);
                         self.last_connection_type = Some(connection);
                     }
-                    StreamEvent::ConnectionPhase { phase } => {
-                        if trace {
-                            eprintln!("[trace] connection_phase={}", phase);
-                        }
+                    StreamEvent::ConnectionPhase { phase } if trace => {
+                        eprintln!("[trace] connection_phase={phase}")
                     }
+                    StreamEvent::ConnectionPhase { .. } => {}
                     StreamEvent::StatusDetail { detail } => {
                         if trace {
                             eprintln!("[trace] status_detail={}", detail);
@@ -763,9 +762,7 @@ impl Agent {
                             eprintln!("[trace] provider_service_tier={tier}");
                         }
                     }
-                    StreamEvent::ResolvedModel { model } => {
-                        usage_recorder.resolve_model(model);
-                    }
+                    StreamEvent::ResolvedModel { model } => usage_recorder.resolve_model(model),
                     StreamEvent::RetryRollback { attempt, max } => {
                         // Preserve reported usage from the failed attempt, but
                         // never let its model or counters bleed into the retry.
