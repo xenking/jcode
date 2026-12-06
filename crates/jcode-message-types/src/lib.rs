@@ -33,7 +33,6 @@ pub use token_estimate::{Estimator, TokenFamily, estimate_text};
 pub struct ToolDefinition {
     pub name: String,
     /// Prompt-visible text sent to the model by provider adapters.
-    /// Use ToolDefinition::description_token_estimate() when reviewing tool bloat.
     pub description: String,
     pub input_schema: serde_json::Value,
     /// Provider-native deferred loading. A deferred definition is sent in the
@@ -47,7 +46,6 @@ pub struct ToolDefinition {
 }
 
 impl ToolDefinition {
-    /// Construct an eagerly loaded definition.
     pub fn new(
         name: impl Into<String>,
         description: impl Into<String>,
@@ -908,7 +906,9 @@ pub enum StreamEvent {
     },
     /// Subset of cache writes with the longer provider TTL (Claude 1h, OpenAI 12h).
     CacheWriteLongTtlTokens(u64),
+    /// Active transport/connection type for this stream
     ConnectionType { connection: String },
+    /// Connection phase update (for status bar transparency)
     ConnectionPhase { phase: ConnectionPhase },
     /// Provider-supplied human-readable transport detail for the status line
     StatusDetail { detail: String },
