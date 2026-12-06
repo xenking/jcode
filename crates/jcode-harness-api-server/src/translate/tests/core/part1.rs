@@ -23,8 +23,10 @@ fn legacy_swarm_statuses_have_distinct_receive_order_stamps() {
 
 #[test]
 fn swarm_snapshot_during_attach_names_the_attach_target() {
-    let mut state = BridgeState::default();
-    state.pending_attach_id = Some((1, 2, Some("coordinator".into())));
+    let mut state = BridgeState {
+        pending_attach_id: Some((1, 2, Some("coordinator".into()))),
+        ..BridgeState::default()
+    };
     let frames = state.legacy_event_to_api(&json!({
         "type": "swarm_status", "members": [{
             "session_id": "worker", "status": "running",
