@@ -146,20 +146,7 @@ impl Agent {
                 && let Some((message, persisted)) =
                     self.prepare_memory_injection_message(&messages, memory)
             {
-                let memory_count = memory.count.max(1);
-                let computed_age_ms = memory.computed_at.elapsed().as_millis() as u64;
-                crate::memory::record_injected_prompt(
-                    &memory.prompt,
-                    memory_count,
-                    computed_age_ms,
-                );
-                let _ = event_tx.send(ServerEvent::MemoryInjected {
-                    count: memory_count,
-                    prompt: memory.prompt.clone(),
-                    display_prompt: memory.display_prompt.clone(),
-                    prompt_chars: memory.prompt.chars().count(),
-                    computed_age_ms,
-                });
+                let _ = event_tx.send(Self::memory_injected_event(memory));
                 if persisted {
                     messages_with_memory.push(message);
                 } else {
@@ -798,6 +785,7 @@ impl Agent {
                                     });
                                 }
                                 let _ = event_tx.send(ServerEvent::ToolDone {
+                                    memory: None,
                                     codemode: None,
                                     ask: None,
                                     id,
@@ -948,6 +936,7 @@ impl Agent {
                             .cloned()
                             .unwrap_or_default();
                         let _ = event_tx.send(ServerEvent::ToolDone {
+                            memory: None,
                             codemode: None,
                             ask: None,
                             id: tool_use_id.clone(),
@@ -1733,6 +1722,7 @@ impl Agent {
                 self.refuse_finish_tools(&tool_calls)?;
                 for call in &tool_calls {
                     let _ = event_tx.send(ServerEvent::ToolDone {
+                        memory: None,
                         id: call.id.clone(),
                         name: call.name.clone(),
                         output: FINISH_TOOL_REFUSAL.into(),

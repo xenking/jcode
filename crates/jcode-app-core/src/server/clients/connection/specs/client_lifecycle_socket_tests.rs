@@ -251,19 +251,7 @@ mod desktop_capabilities;
 #[path = "client_lifecycle_socket_tests/rollout.rs"]
 mod rollout;
 
-async fn sdk_socket_workflow(response_only: bool, terminal_race: bool, identity_capability: bool) {
-    sdk_socket_cancel_workflow(
-        response_only,
-        terminal_race,
-        identity_capability,
-        false,
-        false,
-        false,
-        false,
-        None,
-    )
-    .await;
-}
+include!("socket_workflow_tests.rs");
 
 #[allow(clippy::too_many_arguments)]
 async fn sdk_socket_cancel_workflow(
@@ -1479,6 +1467,7 @@ async fn sdk_socket_cancel_workflow(
     });
     for index in 0..8 {
         other_session.append_stored_message(crate::session::StoredMessage {
+            memory: None,
             codemode: None,
             ask: None,
             attachment_data: None,

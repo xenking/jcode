@@ -107,6 +107,9 @@ pub(super) fn records(session: &crate::session::Session) -> Result<Vec<String>, 
         if let Some(record) = client_ask {
             row["ask"] = serde_json::json!(record);
         }
+        if let Some(memory) = message.memory {
+            row["memory"] = serde_json::json!(memory);
+        }
         records.push(
             serde_json::json!({
                 "message": row,

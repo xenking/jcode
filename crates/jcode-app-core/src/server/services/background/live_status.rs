@@ -306,6 +306,7 @@ mod tests {
         );
         p.observe(
             &ServerEvent::ToolDone {
+                memory: None,
                 codemode: None,
                 ask: None,
                 id: "native".into(),
@@ -410,6 +411,7 @@ mod tests {
         assert_eq!(p.value.tool_intent.as_deref(), Some("Run tests"));
         p.observe(
             &ServerEvent::ToolDone {
+                memory: None,
                 codemode: None,
                 ask: None,
                 id: "t".into(),

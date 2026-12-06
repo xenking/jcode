@@ -64,6 +64,7 @@ fn saved(id: &str, model: &str, method: Option<&str>, provider: Fake) -> Arc<Mut
         ..session.route()
     });
     session.append_stored_message(crate::session::StoredMessage {
+        memory: None,
         codemode: None,
         ask: None,
         attachment_data: None,

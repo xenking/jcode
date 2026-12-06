@@ -325,6 +325,9 @@ pub struct HistoryMessage {
     /// The typed answer when this row is a completed `ask`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<Box<jcode_session_types::AskRecord>>,
+    /// Display-only memory entries of a memory call or injection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<Box<jcode_session_types::MemoryDisplay>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_stats: Option<jcode_session_types::ResponseStats>,
     pub role: String,
@@ -347,6 +350,7 @@ impl From<jcode_session_types::RenderedMessage> for HistoryMessage {
             is_error: msg.is_error,
             codemode: msg.codemode,
             ask: msg.ask,
+            memory: msg.memory,
             response_stats: msg.response_stats,
             role: msg.role,
             content: msg.content,

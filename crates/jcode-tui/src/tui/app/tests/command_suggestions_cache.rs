@@ -84,6 +84,7 @@ fn advancing_the_epoch_forces_recomputation_for_identical_input() {
     app.session
         .messages_mut_for_tests()
         .push(crate::session::StoredMessage {
+            memory: None,
             codemode: None,
             ask: None,
             attachment_data: None,

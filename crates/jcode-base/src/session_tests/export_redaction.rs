@@ -1,6 +1,59 @@
 use super::*;
 
 #[test]
+fn redacted_export_omits_private_memory_display_metadata() -> Result<()> {
+    use jcode_session_types::{MemoryDisplay, MemoryDisplayItem};
+
+    let mut session = Session::create(None, None);
+    let entry: MemoryDisplayItem = serde_json::from_value(serde_json::json!({
+        "id": "remembered-entry", "category": "fact", "content": "private memory body",
+        "tags": ["private memory tag"]
+    }))?;
+    session.add_tool_result(
+        vec![ContentBlock::ToolResult {
+            tool_use_id: "memory-to-export".into(),
+            content: "Memory call finished".into(),
+            is_error: None,
+        }],
+        10,
+        None,
+        None,
+        Some(Box::new(serde_json::from_value::<MemoryDisplay>(
+            serde_json::json!({
+                "action": "recalled", "query": "private memory query", "items": [entry.clone()]
+            }),
+        )?)),
+    );
+    const RECALL_SECRET: &str = "sk-or-v1-abcdefghijklmnopqrstuvwxyz0123456789";
+    session.record_memory_injection(
+        "Memory recall".into(),
+        format!("Memory recall text\nOPENROUTER_API_KEY={RECALL_SECRET}"),
+        1,
+        0,
+        vec![],
+        vec![entry],
+    );
+
+    let exported = serde_json::to_string(&session.redacted_for_export())?;
+    let original = serde_json::to_string(&session)?;
+    for private in [
+        "private memory body",
+        "private memory tag",
+        "private memory query",
+        RECALL_SECRET,
+    ] {
+        assert!(original.contains(private));
+        assert!(
+            !exported.contains(private),
+            "private metadata survived export"
+        );
+    }
+    assert!(exported.contains("Memory call finished"));
+    assert!(exported.contains("Memory recall text"));
+    Ok(())
+}
+
+#[test]
 fn test_redacted_for_export_redacts_tool_result_and_tool_input() -> Result<()> {
     let mut session = Session::create_with_id(
         "session_redact_persist_test".to_string(),

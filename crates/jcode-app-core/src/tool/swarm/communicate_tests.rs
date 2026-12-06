@@ -302,6 +302,7 @@ fn in_flight_count_excludes_foreign_queued_session() {
 fn latest_assistant_report_uses_last_non_empty_assistant_message() {
     let messages = vec![
         HistoryMessage {
+            memory: None,
             codemode: None,
             ask: None,
             tool_duration_ms: None,
@@ -315,6 +316,7 @@ fn latest_assistant_report_uses_last_non_empty_assistant_message() {
             tool_data: None,
         },
         HistoryMessage {
+            memory: None,
             codemode: None,
             ask: None,
             tool_duration_ms: None,
@@ -328,6 +330,7 @@ fn latest_assistant_report_uses_last_non_empty_assistant_message() {
             tool_data: None,
         },
         HistoryMessage {
+            memory: None,
             codemode: None,
             ask: None,
             tool_duration_ms: None,

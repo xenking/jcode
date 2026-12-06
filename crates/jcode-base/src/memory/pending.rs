@@ -81,6 +81,9 @@ pub struct PendingMemory {
     /// Optional UI-focused rendering of the injected memory payload.
     /// This can contain extra display-only metadata that is not sent to the model.
     pub display_prompt: Option<String>,
+    /// The injected entries in the order `display_prompt` lists them, so a
+    /// client never has to split that text back into entries.
+    pub display_items: Vec<jcode_session_types::MemoryDisplayItem>,
     /// When this was computed.
     pub computed_at: Instant,
     /// Number of relevant memories found.
@@ -341,7 +344,15 @@ pub fn set_pending_memory_with_ids_and_display(
     memory_ids: Vec<String>,
     display_prompt: Option<String>,
 ) {
-    store_pending_memory(session_id, prompt, count, memory_ids, display_prompt, None);
+    store_pending_memory(
+        session_id,
+        prompt,
+        count,
+        memory_ids,
+        display_prompt,
+        Vec::new(),
+        None,
+    );
 }
 
 /// Publish a result bound to the selected project and its current memory
@@ -439,12 +450,14 @@ fn publish_scoped_memory(
         );
         return;
     }
+    let display_items = super::relevant_display_items(&entries, entries.len());
     store_pending_memory(
         session_id,
         prompt,
         count,
         memory_ids,
         display_prompt,
+        display_items,
         Some(PendingBinding {
             project_dir: project_dir.map(str::to_owned),
             snapshots,
@@ -458,6 +471,7 @@ fn store_pending_memory(
     count: usize,
     memory_ids: Vec<String>,
     display_prompt: Option<String>,
+    display_items: Vec<jcode_session_types::MemoryDisplayItem>,
     binding: Option<PendingBinding>,
 ) {
     crate::memory_log::log_pending_prepared(session_id, &prompt, count, &memory_ids);
@@ -489,6 +503,7 @@ fn store_pending_memory(
                 pending: PendingMemory {
                     prompt,
                     display_prompt,
+                    display_items,
                     computed_at: Instant::now(),
                     count,
                     memory_ids,

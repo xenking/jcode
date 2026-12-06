@@ -121,7 +121,7 @@ pub(crate) async fn execute_with_background_budget(
     let tool_name = name.clone();
     let bash_handoff = BashHandoff::for_tool(&name);
     let bash_handoff_for_tool = bash_handoff.clone();
-    let shutdown = ctx.graceful_shutdown_signal.clone();
+    let tool_ctx = ctx.clone();
     let prepared =
         match crate::tool::mcp_approval::PREPARED.try_with(|slot| slot.borrow_mut().take()) {
             Ok(prepared) => prepared,
@@ -142,21 +142,12 @@ pub(crate) async fn execute_with_background_budget(
         crate::tool::mcp_approval::PREPARED
             .scope(
                 std::cell::RefCell::new(prepared),
-                run_tool(registry, tool_name, input, ctx, bash_handoff_for_tool),
+                run_tool(registry, tool_name, input, tool_ctx, bash_handoff_for_tool),
             )
             .await
     })
     .ok_or_else(|| anyhow::anyhow!("Session transfer in progress; tool not accepted"))?;
-    wait_for_started_tool(
-        name,
-        display_name,
-        session_id,
-        shutdown,
-        handoff,
-        bash_handoff,
-        work,
-    )
-    .await
+    wait_for_started_tool(name, display_name, ctx, handoff, bash_handoff, work).await
 }
 
 pub(in crate::agent) async fn wait_for_started_read(
@@ -177,16 +168,8 @@ pub(in crate::agent) async fn wait_for_started_read(
     let mut guard = AbortOnDrop(Some(work.abort_handle()));
     let handoff = handoff_budget(&name, &input, foreground_budget())
         .map(|budget| budget.saturating_sub(started.elapsed()));
-    let result = wait_for_started_tool(
-        name,
-        handoff_display_name(&input),
-        ctx.session_id,
-        ctx.graceful_shutdown_signal,
-        handoff,
-        None,
-        work,
-    )
-    .await;
+    let result =
+        wait_for_started_tool(name, handoff_display_name(&input), ctx, handoff, None, work).await;
     guard.0 = None;
     result
 }
@@ -194,12 +177,12 @@ pub(in crate::agent) async fn wait_for_started_read(
 async fn wait_for_started_tool(
     name: String,
     display_name: Option<String>,
-    session_id: String,
-    mut shutdown: Option<InterruptSignal>,
+    ctx: ToolContext,
     handoff: Option<Duration>,
     bash_handoff: Option<BashHandoff>,
     mut work: tokio::task::JoinHandle<Result<crate::tool::ToolOutput>>,
 ) -> Result<crate::tool::ToolOutput> {
+    let mut shutdown = ctx.graceful_shutdown_signal;
     let shutdown_requested = async {
         match shutdown.as_mut() {
             Some(signal) => signal.notified().await,
@@ -216,7 +199,7 @@ async fn wait_for_started_tool(
             match tokio::time::timeout(CANCEL_TOOL_GRACE, &mut work).await {
                 Ok(joined) => joined.map_err(|e| anyhow::anyhow!("Tool task panicked: {}", e))?,
                 Err(_) => {
-                    if crate::turn_cancel_registry::cancellation_stops_running_work(&session_id) {
+                    if crate::turn_cancel_registry::cancellation_stops_running_work(&ctx.session_id) {
                         work.abort();
                     }
                     Ok(interrupted_tool_output(&name))
@@ -235,15 +218,80 @@ async fn wait_for_started_tool(
                     }
                 };
             }
-            let info = crate::background::global()
-                .adopt_with_options(&name, display_name, &session_id, true, false, work)
-                .await;
-            Ok(crate::tool::ToolOutput::new(format!(
-                "Tool '{}' was moved to background {} (task_id: {}).\n\n{}",
-                name, automatic_handoff_reason(handoff.unwrap_or_default()), info.task_id, crate::tool::BACKGROUND_WAIT_GUIDANCE
-            )).with_metadata(serde_json::json!({"background": true})))
+            Ok(crate::tool::ToolOutput::new(adopt_tool_call(
+                &name,
+                display_name,
+                &ctx.session_id,
+                &ctx.tool_call_id,
+                &automatic_handoff_reason(handoff.unwrap_or_default()),
+                work,
+            ).await).with_metadata(serde_json::json!({"background": true})))
         }
     }
+}
+
+pub(super) async fn adopt_tool_call(
+    name: &str,
+    display_name: Option<String>,
+    session_id: &str,
+    call_id: &str,
+    reason: &str,
+    work: tokio::task::JoinHandle<Result<crate::tool::ToolOutput>>,
+) -> String {
+    use crate::tool::codemode_ledger::{error_summary, output_summary};
+
+    let (link, work) = if jcode_session_types::is_receipted_wrapper(name) {
+        struct AbortOnDrop(tokio::task::JoinHandle<Result<crate::tool::ToolOutput>>);
+        impl Drop for AbortOnDrop {
+            fn drop(&mut self) {
+                self.0.abort();
+            }
+        }
+        let mut work = AbortOnDrop(work);
+        let name = name.to_owned();
+        let session = session_id.to_owned();
+        let call = call_id.to_owned();
+        let (link, handoff) = tokio::sync::oneshot::channel::<String>();
+        let work = tokio::spawn(async move {
+            let handoff = handoff.await;
+            let result = (&mut work.0).await?;
+            let summary = match &result {
+                Ok(output) => output_summary(&name, output),
+                Err(error) => error_summary(error),
+            };
+            if let Some(summary) = summary
+                && let Ok(handoff) = handoff
+                && let Err(error) = tokio::task::spawn_blocking(move || {
+                    crate::session::store_background_receipts(&session, &call, &handoff, *summary)
+                })
+                .await
+                .unwrap_or_else(|error| Err(error.into()))
+            {
+                crate::logging::warn(&format!(
+                    "Could not store background tool receipts: {error}"
+                ));
+            }
+            result
+        });
+        (Some(link), work)
+    } else {
+        (None, work)
+    };
+
+    let info = crate::background::global()
+        .adopt_with_options(name, display_name, session_id, true, false, work)
+        .await;
+    let handoff = format!(
+        "Tool '{name}' was moved to background {reason} (task_id: {}).\n\n{}",
+        info.task_id,
+        crate::tool::BACKGROUND_WAIT_GUIDANCE
+    );
+    if let Some(link) = link
+        && link.send(handoff.clone()).is_err()
+    {
+        crate::logging::debug("The background receipt recorder stopped during handoff");
+    }
+    handoff
 }
 
 pub(in crate::agent) async fn run_tool(

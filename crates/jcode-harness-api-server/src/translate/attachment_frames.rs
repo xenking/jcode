@@ -10,6 +10,116 @@ fn history_tool_preserves_duration() {
 }
 
 impl BridgeState {
+    pub(super) fn memory_injected_frame(session_id: String, event: &Value) -> Vec<ServerFrame> {
+        // Same contract as the compaction divider: the label and the
+        // detail are composed by one shared formatter, and the daemon
+        // stores the identical row, so a reload cannot disagree with
+        // what this live event said was recalled.
+        let count = event["count"].as_u64().unwrap_or(0) as usize;
+        let display = event["display_prompt"].as_str().map(str::to_string);
+        let display = display.unwrap_or_else(|| {
+            let prompt = event["prompt"].as_str().unwrap_or("");
+            if prompt.trim().is_empty() {
+                // The daemon stores this placeholder for an empty
+                // payload; use it so the live row matches the reloaded
+                // one even when nothing was recalled.
+                "# Memory\n\n## Notes\n1. (empty injection payload)".to_string()
+            } else {
+                prompt.to_string()
+            }
+        });
+        vec![ServerFrame::event(ApiEvent::MemoryInjected {
+            session_id,
+            count,
+            content: jcode_session_types::memory_injection_content(count, &display),
+            memory: Self::memory_display(event),
+        })]
+    }
+
+    /// The last `limit` messages of a session, read from its stored record.
+    ///
+    /// Content blocks are flattened to their text, which is what a preview
+    /// wants: a reader glancing at another session needs the words, not the
+    /// tool-call structure around them.
+    pub(super) fn stored_tail(session_id: &str, limit: usize) -> Vec<HistoryMessage> {
+        let Some(path) = Self::session_record_path(session_id) else {
+            return vec![];
+        };
+        let limit = limit.min(128);
+        if limit == 0 {
+            return vec![];
+        }
+        let Ok(snapshot) = std::fs::File::open(&path) else {
+            return vec![];
+        };
+        let Ok(value) = serde_json::from_reader::<_, Value>(std::io::BufReader::new(snapshot))
+        else {
+            return vec![];
+        };
+        let mut tail = std::collections::VecDeque::with_capacity(limit);
+        let mut seen = std::collections::HashSet::new();
+        let mut append = |message: &Value| {
+            let Some(role @ ("assistant" | "user")) = message["role"].as_str() else {
+                return;
+            };
+            if StoredDisplayRole::deserialize(&message["display_role"])
+                .is_ok_and(StoredDisplayRole::is_context)
+            {
+                return;
+            }
+            if let Some(id) = message["id"].as_str()
+                && !seen.insert(id.to_owned())
+            {
+                return;
+            }
+            let content = message["attachment_data"]["display_content"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| flatten_content(&message["content"]));
+            let mut attachments: Vec<jcode_session_types::StoredAttachment> = Vec::new();
+            if let Some(items) = message["attachment_data"].get("items") {
+                match serde::Deserialize::deserialize(items) {
+                    Ok(parsed) => attachments = parsed,
+                    Err(error) => eprintln!("Invalid stored preview attachments: {error}"),
+                }
+            }
+            if content.trim().is_empty() && attachments.is_empty() {
+                return;
+            }
+            if tail.len() == limit {
+                tail.pop_front();
+            }
+            tail.push_back(HistoryMessage {
+                attachments,
+                response_stats: None,
+                timestamp_ms: None,
+                role: role.to_owned(),
+                content,
+                tool: None,
+                ask: None,
+                memory: None,
+            });
+        };
+        for message in value["messages"].as_array().into_iter().flatten() {
+            append(message);
+        }
+        drop(value);
+        if let Ok(journal) = std::fs::File::open(path.with_extension("journal.jsonl")) {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(journal)
+                .lines()
+                .map_while(Result::ok)
+            {
+                if let Ok(entry) = serde_json::from_str::<Value>(&line) {
+                    for message in entry["append_messages"].as_array().into_iter().flatten() {
+                        append(message);
+                    }
+                }
+            }
+        }
+        tail.into_iter().collect()
+    }
+
     pub(super) fn tool_done(event: &Value, session_id: String) -> Vec<ServerFrame> {
         vec![ServerFrame::event(ApiEvent::ToolDone {
             codemode: Self::codemode_summary(event),
@@ -23,6 +133,7 @@ impl BridgeState {
             name: event["name"].as_str().unwrap_or("").to_string(),
             output: event["output"].as_str().unwrap_or("").to_string(),
             error: event["error"].as_str().map(str::to_string),
+            memory: Self::memory_display(event),
         })]
     }
 
@@ -49,6 +160,18 @@ impl BridgeState {
     ) -> Option<Box<jcode_harness_api::CodemodeSummary>> {
         event.get("codemode_status")?;
         serde::Deserialize::deserialize(event).ok()
+    }
+
+    /// Memory entries of a `memory` tool result, injection event or history
+    /// row. Display-only: a malformed payload drops the entries, not the row.
+    pub(super) fn memory_display(event: &Value) -> Option<Box<jcode_session_types::MemoryDisplay>> {
+        match serde::Deserialize::deserialize(event.get("memory")?) {
+            Ok(display) => Some(display),
+            Err(error) => {
+                eprintln!("Invalid memory display metadata: {error}");
+                None
+            }
+        }
     }
 
     /// The typed answer of an `ask` row or event; sessions saved before records

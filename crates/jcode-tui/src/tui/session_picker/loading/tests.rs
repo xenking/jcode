@@ -676,6 +676,7 @@ fn load_sessions_prefers_custom_title_over_generated_title() {
     );
     session.rename_title(Some("Custom release planning".to_string()));
     session.append_stored_message(crate::session::StoredMessage {
+        memory: None,
         codemode: None,
         ask: None,
         attachment_data: None,
@@ -717,6 +718,7 @@ fn load_sessions_prefers_generated_title_over_todo_lane_label() {
         Some("Generated first prompt".to_string()),
     );
     session.append_stored_message(crate::session::StoredMessage {
+        memory: None,
         codemode: None,
         ask: None,
         attachment_data: None,
@@ -834,6 +836,7 @@ fn load_sessions_keeps_custom_title_over_todo_group() {
     );
     session.rename_title(Some("Manual session title".to_string()));
     session.append_stored_message(crate::session::StoredMessage {
+        memory: None,
         codemode: None,
         ask: None,
         attachment_data: None,
@@ -885,71 +888,7 @@ fn load_sessions_keeps_custom_title_over_todo_group() {
     assert_eq!(loaded.title, "Manual session title");
 }
 
-#[test]
-fn load_sessions_caps_saved_sessions_within_global_scan_limit() {
-    let _env_lock = crate::storage::lock_test_env();
-    let temp = tempfile::tempdir().expect("temp dir");
-    let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
-    let _scan_limit = EnvVarGuard::set_str("JCODE_SESSION_PICKER_MAX_SESSIONS", "50");
-
-    let mut saved_session = Session::create_with_id(
-        "session_saved_beyond_scan_limit".to_string(),
-        Some("/tmp/saved-beyond-scan".to_string()),
-        Some("Saved Beyond Scan".to_string()),
-    );
-    saved_session.mark_saved(Some("Pinned Session".to_string()));
-    saved_session.append_stored_message(crate::session::StoredMessage {
-        codemode: None,
-        ask: None,
-        attachment_data: None,
-        id: "saved-msg".to_string(),
-        role: crate::message::Role::User,
-        content: vec![crate::message::ContentBlock::Text {
-            text: "keep this bookmarked session visible".to_string(),
-            cache_control: None,
-        }]
-        .into(),
-        display_role: None,
-        timestamp: None,
-        tool_duration_ms: None,
-        token_usage: None,
-    });
-    saved_session.save().expect("save saved session");
-
-    for idx in 0..55 {
-        let mut session = Session::create_with_id(
-            format!("session_newer_unsaved_{idx:03}"),
-            Some(format!("/tmp/newer-unsaved-{idx:03}")),
-            Some(format!("Newer Unsaved {idx:03}")),
-        );
-        session.append_stored_message(crate::session::StoredMessage {
-            codemode: None,
-            ask: None,
-            attachment_data: None,
-            id: format!("msg-{idx}"),
-            role: crate::message::Role::User,
-            content: vec![crate::message::ContentBlock::Text {
-                text: format!("newer unsaved session {idx:03}"),
-                cache_control: None,
-            }]
-            .into(),
-            display_role: None,
-            timestamp: None,
-            tool_duration_ms: None,
-            token_usage: None,
-        });
-        session.save().expect("save unsaved session");
-    }
-    invalidate_session_list_cache();
-
-    let sessions = load_sessions().expect("load sessions");
-    assert!(
-        sessions
-            .iter()
-            .all(|session| session.id != "session_saved_beyond_scan_limit"),
-        "old saved sessions must not bypass the combined recency budget"
-    );
-}
+include!("global_scan_tests.rs");
 
 #[test]
 fn load_sessions_preserves_snapshot_saved_when_journal_meta_omits_saved() {
@@ -964,6 +903,7 @@ fn load_sessions_preserves_snapshot_saved_when_journal_meta_omits_saved() {
     );
     session.mark_saved(Some("Legacy Saved".to_string()));
     session.append_stored_message(crate::session::StoredMessage {
+        memory: None,
         codemode: None,
         ask: None,
         attachment_data: None,
@@ -1055,6 +995,7 @@ fn session_matches_query_searches_jcode_transcript_contents() {
         Some("Transcript Search".to_string()),
     );
     session.append_stored_message(crate::session::StoredMessage {
+        memory: None,
         codemode: None,
         ask: None,
         attachment_data: None,
@@ -1104,6 +1045,7 @@ fn jcode_search_index_keeps_late_turns_after_reaching_its_budget() {
             format!("turn-{index} {}", "x".repeat(7_500))
         };
         session.append_stored_message(crate::session::StoredMessage {
+            memory: None,
             codemode: None,
             ask: None,
             attachment_data: None,
@@ -1393,6 +1335,7 @@ fn benchmark_resume_loading_reports_timings() {
             Some(format!("Resume Bench {idx:03}")),
         );
         session.append_stored_message(crate::session::StoredMessage {
+            memory: None,
             codemode: None,
             ask: None,
             attachment_data: None,
@@ -1409,6 +1352,7 @@ fn benchmark_resume_loading_reports_timings() {
             token_usage: None,
         });
         session.append_stored_message(crate::session::StoredMessage {
+            memory: None,
             codemode: None,
             ask: None,
             attachment_data: None,

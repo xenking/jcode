@@ -78,6 +78,13 @@ impl Session {
     pub fn inherit_messages(&mut self, parent: &Session) -> anyhow::Result<()> {
         super::render::todo_receipt::link_inherited_snapshots(parent, self)?;
         self.replace_messages(parent.messages.clone());
+        if let Err(error) =
+            super::background_receipts::inherit(&parent.id, &self.id, &self.messages)
+        {
+            crate::logging::warn(&format!(
+                "Could not open inherited background tool receipts: {error}"
+            ));
+        }
         Ok(())
     }
 

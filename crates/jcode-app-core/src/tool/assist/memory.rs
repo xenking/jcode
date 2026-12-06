@@ -5,8 +5,54 @@ use super::{Tool, ToolContext, ToolOutput};
 use crate::memory::{MemoryCategory, MemoryEntry, MemoryManager, MemoryScope};
 use anyhow::Result;
 use async_trait::async_trait;
+use jcode_session_types::{MemoryDisplay, MemoryDisplayAction, MemoryDisplayItem};
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+const DISPLAY_KEY: &str = "memory";
+
+/// Attach what this call read or wrote as entries. Clients draw entries from
+/// these and never split the model-visible text, whose numbered lists cannot
+/// be told apart from the numbered entries around them.
+fn shown(
+    output: ToolOutput,
+    action: MemoryDisplayAction,
+    query: Option<&str>,
+    items: Vec<MemoryDisplayItem>,
+) -> ToolOutput {
+    let display = MemoryDisplay {
+        action,
+        query: query.map(str::to_owned),
+        items,
+    };
+    output.with_metadata(json!({ DISPLAY_KEY: display }))
+}
+
+/// The display entries of a completed `memory` call.
+pub(crate) fn output_display(name: &str, output: &ToolOutput) -> Option<Box<MemoryDisplay>> {
+    if name.trim_start_matches("functions.") != "memory" {
+        return None;
+    }
+    match serde::Deserialize::deserialize(output.metadata.as_ref()?.get(DISPLAY_KEY)?) {
+        Ok(display) => Some(display),
+        Err(error) => {
+            crate::logging::warn(&format!("Invalid memory display metadata: {error}"));
+            None
+        }
+    }
+}
+
+fn id_item(id: &str) -> MemoryDisplayItem {
+    MemoryDisplayItem {
+        id: id.to_owned(),
+        category: String::new(),
+        content: String::new(),
+        tags: Vec::new(),
+        updated_at: None,
+        scope: None,
+        relevance: None,
+    }
+}
 
 pub struct MemoryTool {
     manager: MemoryManager,
@@ -164,6 +210,7 @@ impl Tool for MemoryTool {
                 if let Some(tags) = input.tags {
                     entry = entry.with_tags(tags);
                 }
+                let mut item = memory::display_item(&entry);
                 let id = if scope == "global" {
                     manager.remember_global(entry)?
                 } else {
@@ -183,10 +230,13 @@ impl Tool for MemoryTool {
                     category: category.to_string(),
                 });
                 memory::set_state(MemoryState::Idle);
-                Ok(ToolOutput::new(format!(
+                let output = ToolOutput::new(format!(
                     "Remembered {} ({}): \"{}\" [id: {}]",
                     category, scope, content, id
-                )))
+                ));
+                item.id = id;
+                item.scope = Some(scope.to_owned());
+                Ok(shown(output, MemoryDisplayAction::Saved, None, vec![item]))
             }
             "recall" => {
                 let limit = input.limit.unwrap_or(10);
@@ -205,7 +255,11 @@ impl Tool for MemoryTool {
                             action: "recall".into(),
                             detail: "recent".into(),
                         });
-                        let result = match manager.get_prompt_memories_scoped(limit, scope) {
+                        let entries = manager.recent_memories_scoped(limit, scope);
+                        let items = memory::recent_display_items(&entries, limit);
+                        let result = match crate::memory_types::format_entries_for_prompt(
+                            &entries, limit,
+                        ) {
                             Some(memories) => {
                                 let count =
                                     memories.lines().filter(|l| l.starts_with("- ")).count();
@@ -213,14 +267,24 @@ impl Tool for MemoryTool {
                                     query: "(recent)".into(),
                                     count,
                                 });
-                                Ok(ToolOutput::new(format!("Recent memories:\n{}", memories)))
+                                Ok(shown(
+                                    ToolOutput::new(format!("Recent memories:\n{}", memories)),
+                                    MemoryDisplayAction::Recalled,
+                                    None,
+                                    items,
+                                ))
                             }
                             None => {
                                 memory::add_event(MemoryEventKind::ToolRecalled {
                                     query: "(recent)".into(),
                                     count: 0,
                                 });
-                                Ok(ToolOutput::new("No memories stored yet."))
+                                Ok(shown(
+                                    ToolOutput::new("No memories stored yet."),
+                                    MemoryDisplayAction::Recalled,
+                                    None,
+                                    Vec::new(),
+                                ))
                             }
                         };
                         memory::set_state(MemoryState::Idle);
@@ -252,11 +316,18 @@ impl Tool for MemoryTool {
                         });
                         memory::set_state(MemoryState::Idle);
 
-                        if results.is_empty() {
-                            Ok(ToolOutput::new(format!(
+                        let items = results
+                            .iter()
+                            .map(|(entry, score)| MemoryDisplayItem {
+                                relevance: Some((score * 100.0).round().clamp(0.0, 100.0) as u8),
+                                ..memory::display_item(entry)
+                            })
+                            .collect();
+                        let output = if results.is_empty() {
+                            ToolOutput::new(format!(
                                 "No memories found matching '{}'. Try recall without query to see recent memories.",
                                 query
-                            )))
+                            ))
                         } else {
                             let mut out = format!(
                                 "Found {} relevant memories for '{}':\n\n",
@@ -278,8 +349,14 @@ impl Tool for MemoryTool {
                                     score * 100.0
                                 ));
                             }
-                            Ok(ToolOutput::new(out))
-                        }
+                            ToolOutput::new(out)
+                        };
+                        Ok(shown(
+                            output,
+                            MemoryDisplayAction::Recalled,
+                            Some(&query),
+                            items,
+                        ))
                     }
                     other => Err(anyhow::anyhow!(
                         "Unknown mode: {}. Use recent or jev (semantic/cascade are Jev aliases)",
@@ -305,8 +382,9 @@ impl Tool for MemoryTool {
                     count: results.len(),
                 });
                 memory::set_state(MemoryState::Idle);
-                if results.is_empty() {
-                    Ok(ToolOutput::new(format!("No memories matching '{}'", query)))
+                let items = results.iter().map(memory::display_item).collect();
+                let output = if results.is_empty() {
+                    ToolOutput::new(format!("No memories matching '{}'", query))
                 } else {
                     let mut out = format!("Found {} memories:\n\n", results.len());
                     for e in results {
@@ -315,8 +393,14 @@ impl Tool for MemoryTool {
                             e.category, e.content, e.id
                         ));
                     }
-                    Ok(ToolOutput::new(out))
-                }
+                    ToolOutput::new(out)
+                };
+                Ok(shown(
+                    output,
+                    MemoryDisplayAction::Searched,
+                    Some(&query),
+                    items,
+                ))
             }
             "list" => {
                 let scope = Self::parse_scope(input.scope.as_deref(), MemoryScope::All)?;
@@ -330,8 +414,9 @@ impl Tool for MemoryTool {
                 }
                 memory::add_event(MemoryEventKind::ToolListed { count: all.len() });
                 memory::set_state(MemoryState::Idle);
-                if all.is_empty() {
-                    Ok(ToolOutput::new("No memories stored."))
+                let items = all.iter().map(memory::display_item).collect();
+                let output = if all.is_empty() {
+                    ToolOutput::new("No memories stored.")
                 } else {
                     let mut out = format!("Memories ({}):\n\n", all.len());
                     for e in all {
@@ -340,8 +425,9 @@ impl Tool for MemoryTool {
                             e.category, e.content, e.id
                         ));
                     }
-                    Ok(ToolOutput::new(out))
-                }
+                    ToolOutput::new(out)
+                };
+                Ok(shown(output, MemoryDisplayAction::Listed, None, items))
             }
             "forget" => {
                 let id = input.id.ok_or_else(|| anyhow::anyhow!("id required"))?;
@@ -353,7 +439,12 @@ impl Tool for MemoryTool {
                 memory::add_event(MemoryEventKind::ToolForgot { id: id.clone() });
                 memory::set_state(MemoryState::Idle);
                 if found {
-                    Ok(ToolOutput::new(format!("Forgot: {}", id)))
+                    Ok(shown(
+                        ToolOutput::new(format!("Forgot: {}", id)),
+                        MemoryDisplayAction::Forgot,
+                        None,
+                        vec![id_item(&id)],
+                    ))
                 } else {
                     Ok(ToolOutput::new(format!("Not found: {}", id)))
                 }
@@ -380,10 +471,15 @@ impl Tool for MemoryTool {
                 });
                 memory::set_state(MemoryState::Idle);
 
-                Ok(ToolOutput::new(format!(
-                    "Tagged memory {} with: {}",
-                    id, tags_str
-                )))
+                Ok(shown(
+                    ToolOutput::new(format!("Tagged memory {} with: {}", id, tags_str)),
+                    MemoryDisplayAction::Tagged,
+                    None,
+                    vec![MemoryDisplayItem {
+                        tags,
+                        ..id_item(&id)
+                    }],
+                ))
             }
             "link" => {
                 let from_id = input
@@ -408,10 +504,15 @@ impl Tool for MemoryTool {
                     to: to_id.clone(),
                 });
                 memory::set_state(MemoryState::Idle);
-                Ok(ToolOutput::new(format!(
-                    "Linked memories {} -> {} (weight {:.2})",
-                    from_id, to_id, weight
-                )))
+                Ok(shown(
+                    ToolOutput::new(format!(
+                        "Linked memories {} -> {} (weight {:.2})",
+                        from_id, to_id, weight
+                    )),
+                    MemoryDisplayAction::Linked,
+                    None,
+                    vec![id_item(&from_id), id_item(&to_id)],
+                ))
             }
             "related" => {
                 let id = input.id.ok_or_else(|| anyhow::anyhow!("id required"))?;
@@ -428,11 +529,9 @@ impl Tool for MemoryTool {
                 });
                 memory::set_state(MemoryState::Idle);
 
-                if related.is_empty() {
-                    Ok(ToolOutput::new(format!(
-                        "No related memories found for {}",
-                        id
-                    )))
+                let items = related.iter().map(memory::display_item).collect();
+                let output = if related.is_empty() {
+                    ToolOutput::new(format!("No related memories found for {}", id))
                 } else {
                     let mut out = format!(
                         "Found {} memories related to {} (depth {}):\n\n",
@@ -446,8 +545,14 @@ impl Tool for MemoryTool {
                             e.category, e.content, e.id
                         ));
                     }
-                    Ok(ToolOutput::new(out))
-                }
+                    ToolOutput::new(out)
+                };
+                Ok(shown(
+                    output,
+                    MemoryDisplayAction::Related,
+                    Some(&id),
+                    items,
+                ))
             }
             other => Err(anyhow::anyhow!("Unknown action: {}", other)),
         }
@@ -684,6 +789,94 @@ mod tests {
             .unwrap();
         assert_eq!(remaining.output.matches("\n  id: ").count(), 2);
         assert!(!remaining.output.contains("global gamma"));
+    }
+
+    #[tokio::test]
+    async fn every_memory_read_and_write_carries_its_entries_for_display() {
+        let _guard = crate::storage::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let _env = OfflineEnv::new(home.path());
+        let project = tempfile::tempdir().unwrap();
+        let tool = MemoryTool::new();
+        let ctx = || test_ctx(Some(project.path().to_path_buf()));
+        let display = |output: &ToolOutput| output_display("memory", output).expect("display");
+
+        let empty = tool
+            .execute(json!({"action":"recall"}), ctx())
+            .await
+            .unwrap();
+        assert_eq!(empty.output, "No memories stored yet.");
+        let empty = display(&empty);
+        assert_eq!(empty.action, MemoryDisplayAction::Recalled);
+        assert!(empty.items.is_empty());
+
+        let numbered = "Deploy order:\n1. build\n2. test\n3. ship";
+        for (content, category) in [
+            (numbered, "fact"),
+            ("Release notes: **always** `cargo fmt`", "fact"),
+            ("Terse replies", "preference"),
+        ] {
+            let saved = tool
+                .execute(
+                    json!({"action":"remember", "content":content, "category":category}),
+                    ctx(),
+                )
+                .await
+                .unwrap();
+            let saved = display(&saved);
+            assert_eq!(saved.action, MemoryDisplayAction::Saved);
+            assert_eq!(saved.items[0].content, content);
+            assert_eq!(saved.items[0].scope.as_deref(), Some("project"));
+            assert!(saved.items[0].id.starts_with("mem"), "{saved:?}");
+        }
+
+        let recalled = tool
+            .execute(json!({"action":"recall"}), ctx())
+            .await
+            .unwrap();
+        // The model text numbers entries and the first entry's own list alike.
+        assert!(recalled.output.contains("1. build"), "{}", recalled.output);
+        let recalled = display(&recalled);
+        assert_eq!(recalled.items.len(), 3, "{recalled:?}");
+        assert!(recalled.items.iter().any(|item| item.content == numbered));
+        assert_eq!(
+            recalled
+                .items
+                .iter()
+                .map(|item| item.category.as_str())
+                .collect::<Vec<_>>(),
+            ["fact", "fact", "preference"]
+        );
+
+        let searched = tool
+            .execute(json!({"action":"search", "query":"Deploy"}), ctx())
+            .await
+            .unwrap();
+        let searched = display(&searched);
+        assert_eq!(searched.action, MemoryDisplayAction::Searched);
+        assert_eq!(searched.query.as_deref(), Some("Deploy"));
+        assert_eq!(searched.items.len(), 1);
+        assert_eq!(searched.items[0].content, numbered);
+
+        let listed = tool.execute(json!({"action":"list"}), ctx()).await.unwrap();
+        let listed = display(&listed);
+        assert_eq!(listed.action, MemoryDisplayAction::Listed);
+        assert_eq!(listed.items.len(), 3);
+
+        let id = listed.items[0].id.clone();
+        let forgot = tool
+            .execute(json!({"action":"forget", "id": id}), ctx())
+            .await
+            .unwrap();
+        let forgot = display(&forgot);
+        assert_eq!(forgot.action, MemoryDisplayAction::Forgot);
+        assert_eq!(forgot.items[0].id, id);
+        let missing = tool
+            .execute(json!({"action":"forget", "id": id}), ctx())
+            .await
+            .unwrap();
+        assert!(output_display("memory", &missing).is_none());
+        assert!(output_display("bash", &missing).is_none());
     }
 
     /// Issue #491 regression: project-scoped remember followed by list must

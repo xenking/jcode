@@ -109,6 +109,7 @@ async fn todo_receipt_preserves_the_card_after_session_reload() {
         0,
         None,
         None,
+        None,
     );
     session.save().unwrap();
     tool.execute(update("receipt task 0", "completed"), model(&id))

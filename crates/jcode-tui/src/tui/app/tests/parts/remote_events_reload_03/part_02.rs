@@ -30,6 +30,7 @@ fn compacted_prompt_marker_hydrates_remote_stub_and_composer_numbering() {
         ]
         .into_iter()
         .map(|message| crate::protocol::HistoryMessage {
+            memory: None,
             codemode: None,
             ask: None,
             tool_duration_ms: None,
@@ -89,6 +90,7 @@ fn test_metadata_only_history_preserves_fast_restored_startup_state() {
         ..session.route()
     });
     session.append_stored_message(crate::session::StoredMessage {
+        memory: None,
         codemode: None,
         ask: None,
         attachment_data: None,
@@ -202,6 +204,7 @@ fn test_duplicate_history_for_same_session_is_ignored_after_fast_path_restore() 
             id: 1,
             session_id: "ses_fast_path".to_string(),
             messages: vec![crate::protocol::HistoryMessage {
+                memory: None,
                 codemode: None,
                 ask: None,
                 tool_duration_ms: None,
@@ -418,6 +421,7 @@ fn test_compacted_history_event_applies_expanded_window() {
             session_id: "session_lazy_history".to_string(),
             messages: vec![
                 crate::protocol::HistoryMessage {
+                    memory: None,
                     codemode: None,
                     ask: None,
                     tool_duration_ms: None,
@@ -430,6 +434,7 @@ fn test_compacted_history_event_applies_expanded_window() {
                     tool_data: None,
                 },
                 crate::protocol::HistoryMessage {
+                    memory: None,
                     codemode: None,
                     ask: None,
                     tool_duration_ms: None,
@@ -442,6 +447,7 @@ fn test_compacted_history_event_applies_expanded_window() {
                     tool_data: None,
                 },
                 crate::protocol::HistoryMessage {
+                    memory: None,
                     codemode: None,
                     ask: None,
                     tool_duration_ms: None,
@@ -833,6 +839,7 @@ fn test_delta_history_rebuilds_transcript_from_advertised_prefix() {
         }]),
     });
     let tail = vec![crate::protocol::HistoryMessage {
+        memory: None,
         codemode: None,
         ask: None,
         tool_duration_ms: None,

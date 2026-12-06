@@ -1,11 +1,14 @@
+use super::codemode_ledger::{self, CallLedger};
 use super::session_policy::resolve_tool_name_for_session;
 use super::{Tool, ToolContext, ToolHost, ToolOutput, WeakHost, accepts_large_output};
 use crate::bus::{BatchSubcallProgress, BatchSubcallState};
 use crate::message::ToolCall;
 use anyhow::Result;
 use async_trait::async_trait;
+use jcode_session_types::CodemodeStatus;
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::time::Instant;
 
 #[path = "batch_input.rs"]
 mod input;
@@ -189,6 +192,7 @@ impl Tool for BatchTool {
             }
         }
         let group = &tokio::sync::RwLock::new(());
+        let ledger = &CallLedger::live(&ctx.session_id, &ctx.tool_call_id);
         let mut stream: futures::stream::FuturesUnordered<_> = subcalls
             .iter()
             .map(|(i, tool_name, parameters)| {
@@ -199,15 +203,29 @@ impl Tool for BatchTool {
                 let i = *i;
                 let prepared = approvals.remove(&i);
                 let tool_name = tool_name.clone();
-                let parameters = parameters.clone();
                 let sub_ctx = ctx.for_subcall(format!("batch-{}-{}", i + 1, tool_name.clone()));
                 async move {
+                    let started = Instant::now();
+                    ledger.dispatched(
+                        i,
+                        &tool_name,
+                        parameters,
+                        &sub_ctx.session_id,
+                        started,
+                        false,
+                    );
                     let result = super::mcp_approval::PREPARED
                         .scope(
                             std::cell::RefCell::new(prepared),
-                            registry.execute_batch_subcall(&tool_name, parameters, sub_ctx, group),
+                            registry.execute_batch_subcall(
+                                &tool_name,
+                                parameters.clone(),
+                                sub_ctx,
+                                group,
+                            ),
                         )
                         .await;
+                    ledger.finished(i, started.elapsed().as_millis() as u64, parameters, &result);
                     (i, tool_name, result)
                 }
             })
@@ -282,7 +300,10 @@ impl Tool for BatchTool {
 
         let mut result = ToolOutput::new(output);
         result.images = images;
-        Ok(result)
+        Ok(codemode_ledger::attach(
+            result,
+            ledger.summary(CodemodeStatus::Success),
+        ))
     }
 }
 

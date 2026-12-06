@@ -64,6 +64,7 @@ fn reload_interrupt_never_triggers_an_auto_poke() {
         app.session
             .messages_mut_for_tests()
             .push(crate::session::StoredMessage {
+                memory: None,
                 codemode: None,
                 ask: None,
                 attachment_data: None,

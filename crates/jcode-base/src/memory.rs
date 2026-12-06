@@ -38,8 +38,13 @@ pub use crate::memory_types::{
 };
 use crate::memory_types::{
     collect_skill_query_terms, format_entries_for_prompt, memory_matches_search,
-    normalize_memory_search_text, normalize_search_text, skill_retrieval_bonus,
+    normalize_memory_search_text, normalize_search_text, prompt_entries, relevant_prompt_entries,
+    skill_retrieval_bonus,
 };
+
+mod display;
+pub use display::{display_item, recent_display_items, relevant_display_items};
+
 pub use activity::{
     activity_snapshot, add_event, apply_remote_activity_snapshot, check_staleness, clear_activity,
     get_activity, pipeline_start, pipeline_update, record_injected_prompt, set_state,
@@ -859,28 +864,6 @@ impl MemoryManager {
 
     pub fn get_prompt_memories(&self, limit: usize) -> Option<String> {
         self.get_prompt_memories_scoped(limit, MemoryScope::All)
-    }
-
-    pub fn get_prompt_memories_scoped(&self, limit: usize, scope: MemoryScope) -> Option<String> {
-        let all_entries: Vec<_> = top_k_by_ord(
-            self.collect_memories_scoped(scope)
-                .ok()?
-                .into_iter()
-                .map(|entry| {
-                    let updated_at = entry.updated_at.timestamp_millis();
-                    (entry, updated_at)
-                }),
-            limit,
-        )
-        .into_iter()
-        .map(|(entry, _)| entry)
-        .collect();
-
-        if all_entries.is_empty() {
-            return None;
-        }
-
-        format_entries_for_prompt(&all_entries, limit)
     }
 
     pub async fn relevant_prompt_for_messages(

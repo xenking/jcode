@@ -22,6 +22,7 @@ fn recent_history_bootstrap_renders_latest_frame_without_older_transcript() {
             DisplayMessage::assistant(format!("RECENT{i:03} {}", "bounded history ".repeat(128)))
         }))
         .map(|message| crate::protocol::HistoryMessage {
+            memory: None,
             codemode: None,
             ask: None,
             tool_duration_ms: None,
@@ -31,7 +32,8 @@ fn recent_history_bootstrap_renders_latest_frame_without_older_transcript() {
             content: message.content,
             tool_calls: None,
             tool_data: None,
-            response_stats: None, timestamp_ms: None,
+            response_stats: None,
+            timestamp_ms: None,
         })
         .collect();
     let rt = tokio::runtime::Runtime::new().unwrap();

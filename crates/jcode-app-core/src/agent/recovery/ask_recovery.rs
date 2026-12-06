@@ -195,6 +195,7 @@ impl Agent {
                 .context("recovered ask is missing its persisted result")?;
             if event_tx
                 .send(ServerEvent::ToolDone {
+                    memory: None,
                     codemode: None,
                     ask: record,
                     id: ask.id,

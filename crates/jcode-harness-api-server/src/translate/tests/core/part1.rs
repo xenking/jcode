@@ -1,33 +1,6 @@
 use super::*;
 
-#[test]
-fn codemode_bridge_keeps_ordered_receipts_separate_from_the_wrapper_result() {
-    let mut state = state_with_session();
-    let calls = json!([
-        { "tool": "swarm", "action": "message", "actor": "fox", "target": "fish", "direction": "outbound", "status": "success", "duration_ms": 20, "preview": "Check" },
-        { "tool": "lookup", "status": "error", "duration_ms": 3, "diagnostic": "Resource not found" }
-    ]);
-    let body = "Note 🧪\n\ncalls:\ninside the body\n";
-    let wrapper = format!("{body}\ncalls:\n  #1 swarm ok\n");
-    let frames = state.legacy_event_to_api(&json!({
-        "type":"tool_done", "id":"wrapper", "name":"codemode", "output":wrapper,
-        "codemode_status":"error", "codemode_calls": calls, "report_body_bytes": body.len()
-    }));
-    let value = serde_json::to_value(&frames[0].event).unwrap();
-    assert_eq!(value["call_id"], "wrapper");
-    assert_eq!(value["output"], wrapper);
-    assert_eq!(value["codemode_calls"], calls);
-    assert_eq!(value["report_body_bytes"], body.len());
-    assert_eq!(value["codemode_status"], "error");
-    assert!(value.get("error").is_none());
-
-    let row = json!({"role":"tool", "tool_data":{"id":"wrapper", "name":"codemode"},
-        "codemode_status":"error", "codemode_calls": calls, "report_body_bytes": body.len()});
-    let history_tool = BridgeState::history_tool(&row).unwrap();
-    let history = serde_json::to_value(history_tool).unwrap();
-    assert_eq!(history["codemode_calls"], calls);
-    assert_eq!(history["report_body_bytes"], body.len());
-}
+include!("receipt_events_tests.rs");
 
 #[test]
 fn legacy_swarm_statuses_have_distinct_receive_order_stamps() {

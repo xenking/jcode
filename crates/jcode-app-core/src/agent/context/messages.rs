@@ -77,10 +77,11 @@ impl Agent {
         duration_ms: u64,
         codemode: Option<Box<jcode_session_types::CodemodeSummary>>,
         ask: Option<Box<jcode_session_types::AskRecord>>,
+        memory: Option<Box<jcode_session_types::MemoryDisplay>>,
     ) -> String {
         let id = self
             .session
-            .add_tool_result(content, duration_ms, codemode, ask);
+            .add_tool_result(content, duration_ms, codemode, ask, memory);
         self.note_session_message_added();
         id
     }

@@ -220,6 +220,7 @@ mod tests {
                 10,
                 None,
                 None,
+                None,
             );
         }
         let messages = agent.session.provider_messages();

@@ -4,6 +4,49 @@ use crate::message::{Message, ToolDefinition};
 use crate::prompt::SplitSystemPrompt;
 
 impl Agent {
+    pub(super) fn memory_injected_event(memory: &crate::memory::PendingMemory) -> ServerEvent {
+        let count = memory.count.max(1);
+        let computed_age_ms = memory.computed_at.elapsed().as_millis() as u64;
+        crate::memory::record_injected_prompt(&memory.prompt, count, computed_age_ms);
+        ServerEvent::MemoryInjected {
+            count,
+            prompt: memory.prompt.clone(),
+            display_prompt: memory.display_prompt.clone(),
+            prompt_chars: memory.prompt.chars().count(),
+            computed_age_ms,
+            memory: jcode_session_types::MemoryDisplay::auto_recalled(&memory.display_items),
+        }
+    }
+
+    pub(super) fn record_memory_injection_in_session(
+        &mut self,
+        memory: &crate::memory::PendingMemory,
+    ) {
+        let count = memory.count.max(1);
+        let age_ms = memory.computed_at.elapsed().as_millis() as u64;
+        let summary = if count == 1 {
+            "🧠 auto-recalled 1 memory".to_string()
+        } else {
+            format!("🧠 auto-recalled {} memories", count)
+        };
+        let display_prompt = memory.display_prompt.clone().unwrap_or_else(|| {
+            if memory.prompt.trim().is_empty() {
+                "# Memory\n\n## Notes\n1. (empty injection payload)".to_string()
+            } else {
+                memory.prompt.clone()
+            }
+        });
+
+        self.session.record_memory_injection(
+            summary,
+            display_prompt,
+            count as u32,
+            age_ms,
+            memory.memory_ids.clone(),
+            memory.display_items.clone(),
+        );
+    }
+
     /// Adopt the exact bytes this session sent, and its AGENTS.md and skill
     /// inputs. Legacy snapshots have only the latter and upgrade on next send.
     /// An explicit move to another directory keeps the existing recapture rule.

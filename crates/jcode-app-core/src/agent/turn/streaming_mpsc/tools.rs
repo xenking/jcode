@@ -231,6 +231,7 @@ impl Agent {
                 self.refuse_finish_tools(unstarted)?;
                 for call in unstarted {
                     let _ = event_tx.send(ServerEvent::ToolDone {
+                        memory: None,
                         id: call.id.clone(),
                         name: call.name.clone(),
                         output: super::turn_loop_policy::FINISH_TOOL_REFUSAL.into(),
@@ -270,6 +271,7 @@ impl Agent {
                 });
                 logging::warn(&error_msg);
                 let _ = event_tx.send(ServerEvent::ToolDone {
+                    memory: None,
                     codemode: None,
                     ask: None,
                     id: tc.id.clone(),
@@ -483,6 +485,7 @@ impl Agent {
                         let codemode =
                             crate::tool::codemode_ledger::output_summary(&tc.name, &output);
                         let ask = crate::tool::ask_output_record(&tc.name, &output);
+                        let memory = crate::tool::memory_output_display(&tc.name, &output);
                         let mut side_pane_images =
                             tool_output_side_pane_images(&tc.id, &tc.name, &tc.input, &output);
                         let mut blocks = tool_output_to_content_blocks(tc.id.clone(), output);
@@ -499,6 +502,7 @@ impl Agent {
                             tool_elapsed.as_millis() as u64,
                             codemode.clone(),
                             ask.clone(),
+                            memory.clone(),
                         );
                         label_session_images(&self.session, &message_id, 0, &mut side_pane_images);
                         if awaits_owner || !side_pane_images.is_empty() {
@@ -535,6 +539,7 @@ impl Agent {
                         let _ = event_tx.send(ServerEvent::ToolDone {
                             codemode,
                             ask,
+                            memory,
                             id: tc.id.clone(),
                             name: tc.name.clone(),
                             output: output_text,
@@ -562,6 +567,7 @@ impl Agent {
                         let _ = event_tx.send(ServerEvent::ToolDone {
                             codemode: codemode.clone(),
                             ask: None,
+                            memory: None,
                             id: tc.id.clone(),
                             name: tc.name.clone(),
                             output: error_msg.clone(),
@@ -576,6 +582,7 @@ impl Agent {
                             }],
                             tool_elapsed.as_millis() as u64,
                             codemode,
+                            None,
                             None,
                         );
                         self.emit_tool_token_usage(event_tx, &tc.id);
@@ -636,6 +643,7 @@ impl Agent {
                 // but do not publish a false ToolDone to live clients.
                 if !(is_reload && awaits_owner) {
                     let _ = event_tx.send(ServerEvent::ToolDone {
+                        memory: None,
                         codemode: None,
                         ask: None,
                         id: tc.id.clone(),
@@ -714,18 +722,6 @@ impl Agent {
                     tool_elapsed.as_secs_f64()
                 ));
 
-                let bg_info = crate::background::global()
-                    .adopt_with_options(
-                        &tc.name,
-                        tool_handoff::handoff_display_name(&tc.input),
-                        self.session.id(),
-                        true,
-                        false,
-                        tool_handle,
-                    )
-                    .await;
-                abort_tool_on_drop.0 = None;
-
                 let reason = if automatic_background {
                     tool_handoff::automatic_handoff_reason(
                         foreground_limit.unwrap_or(std::time::Duration::ZERO),
@@ -733,16 +729,20 @@ impl Agent {
                 } else {
                     "by the user".to_string()
                 };
-                let mut bg_msg = format!(
-                    "Tool '{}' was moved to background {} (task_id: {}).\n\n{}",
-                    tc.name,
-                    reason,
-                    bg_info.task_id,
-                    crate::tool::BACKGROUND_WAIT_GUIDANCE
-                );
+                let mut bg_msg = tool_handoff::adopt_tool_call(
+                    &tc.name,
+                    tool_handoff::handoff_display_name(&tc.input),
+                    self.session.id(),
+                    &tc.id,
+                    &reason,
+                    tool_handle,
+                )
+                .await;
+                abort_tool_on_drop.0 = None;
                 self.dedup_background_guidance(&mut bg_msg);
 
                 let _ = event_tx.send(ServerEvent::ToolDone {
+                    memory: None,
                     codemode: None,
                     ask: None,
                     id: tc.id.clone(),

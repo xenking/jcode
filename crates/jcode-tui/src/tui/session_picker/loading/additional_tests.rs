@@ -102,6 +102,7 @@ fn fork_intent_ignores_non_fork_reminders_and_assistant_quotes() {
 fn preview_loading_preserves_live_tool_duration_metadata() {
     let mut session = Session::create_with_id("preview_metadata".into(), None, None);
     session.append_stored_message(crate::session::StoredMessage {
+        memory: None,
         codemode: None,
         ask: None,
         attachment_data: None,
@@ -137,6 +138,7 @@ fn cloud_sessions_are_loaded_outside_the_recent_window_and_grouped_by_host() {
     let id = "session_cloudtest_1770000000000";
     let mut session = Session::create_with_id(id.to_string(), None, Some("Cloud work".into()));
     session.append_stored_message(crate::session::StoredMessage {
+        memory: None,
         codemode: None,
         ask: None,
         attachment_data: None,

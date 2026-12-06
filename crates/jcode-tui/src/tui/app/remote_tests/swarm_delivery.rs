@@ -85,6 +85,7 @@ fn confirmed_memory_delivery_is_visible_with_local_memory_disabled() {
     handle_server_event(
         &mut app,
         ServerEvent::MemoryInjected {
+            memory: None,
             count: 1,
             prompt: "A remembered preference".to_string(),
             display_prompt: None,
@@ -404,12 +405,14 @@ fn history_restore_renders_swarm_deliveries_as_one_row() {
             ("assistant", format!("DM from fox: {long}")),
         ] {
             messages.push(crate::protocol::HistoryMessage {
+                memory: None,
                 codemode: None,
                 ask: None,
                 tool_duration_ms: None,
                 is_error: false,
                 attachments: Vec::new(),
-                response_stats: None, timestamp_ms: None,
+                response_stats: None,
+                timestamp_ms: None,
                 role: role.to_string(),
                 content,
                 tool_calls: None,

@@ -59,7 +59,7 @@ fn memory_injection_is_forwarded_as_a_transcript_row() {
     assert!(
         matches!(
             &frames[0].event,
-            ApiEvent::MemoryInjected { session_id, count: 2, content }
+            ApiEvent::MemoryInjected { session_id, count: 2, content, memory: None }
                 if session_id == "s1"
                     && content == "auto-recalled 2 memories\n\n- [fact] the build uses mold\n- [pref] terse replies"
         ),

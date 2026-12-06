@@ -970,6 +970,7 @@ impl Agent {
                 }
                 for (id, name, content) in self.append_interrupted_tool_results(&interrupted)? {
                     let _ = event_tx.send(ServerEvent::ToolDone {
+                        memory: None,
                         codemode: None,
                         ask: None,
                         id,

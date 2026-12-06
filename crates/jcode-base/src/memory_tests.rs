@@ -266,6 +266,7 @@ fn pending_memory_freshness_and_clear() {
     insert_pending_memory_for_test(
         sid,
         PendingMemory {
+            display_items: Vec::new(),
             prompt: "stale".to_string(),
             display_prompt: None,
             computed_at: Instant::now() - Duration::from_secs(121),

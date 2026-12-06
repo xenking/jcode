@@ -71,6 +71,7 @@ pub(super) fn current_feedback_target_session_id(app: &App) -> String {
 
 fn judge_transcript_text_message(role: Role, text: String) -> StoredMessage {
     StoredMessage {
+        memory: None,
         codemode: None,
         ask: None,
         attachment_data: None,

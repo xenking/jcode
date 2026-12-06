@@ -58,7 +58,9 @@ pub use settings::{
 mod catalog_activity;
 mod crash;
 pub use agent_models::AgentModelOverrides;
+mod background_receipts;
 mod journal;
+pub use background_receipts::store_background_receipts;
 mod open_ask_history;
 pub use open_ask_history::store_open_ask;
 mod load_telemetry;
@@ -444,6 +446,7 @@ struct MessageMeta {
     display_role: Option<StoredDisplayRole>,
     codemode: Option<Box<jcode_session_types::CodemodeSummary>>,
     ask: Option<Box<jcode_session_types::AskRecord>>,
+    memory: Option<Box<jcode_session_types::MemoryDisplay>>,
 }
 
 impl Session {
@@ -1474,15 +1477,20 @@ impl Session {
         }
         for msg in &mut redacted.messages {
             redaction::redact_shared_content(&mut msg.content);
-            // The typed answer is not run through the secret redactor; the
-            // redacted result text above is what a shared copy keeps.
+            // Shared copies keep the redacted text, not private display data.
             msg.ask = None;
+            msg.memory = None;
             if let Some(summary) = msg.codemode.as_mut() {
                 summary.report_body_bytes = None;
                 for call in &mut summary.calls {
                     call.preview = None;
                 }
             }
+        }
+        for injection in &mut redacted.memory_injections {
+            injection.items.clear();
+            injection.summary = crate::message::redact_secrets(&injection.summary);
+            injection.content = crate::message::redact_secrets(&injection.content);
         }
         for event in &mut redacted.replay_events {
             match &mut event.kind {
@@ -1686,6 +1694,7 @@ impl Session {
         duration_ms: u64,
         codemode: Option<Box<jcode_session_types::CodemodeSummary>>,
         ask: Option<Box<jcode_session_types::AskRecord>>,
+        memory: Option<Box<jcode_session_types::MemoryDisplay>>,
     ) -> String {
         self.push_message(
             Role::User,
@@ -1694,6 +1703,7 @@ impl Session {
                 tool_duration_ms: Some(duration_ms),
                 codemode,
                 ask,
+                memory,
                 ..MessageMeta::default()
             },
         )
@@ -1711,6 +1721,7 @@ impl Session {
             display_role,
             codemode,
             ask,
+            memory,
         } = meta;
         let id = new_id("message");
         self.append_stored_message(StoredMessage {
@@ -1724,6 +1735,7 @@ impl Session {
             token_usage,
             codemode,
             ask,
+            memory,
         });
         id
     }
@@ -1944,30 +1956,6 @@ impl Session {
     /// Number of `/rewind` targets (see [`Self::rewind_target_stored_indices`]).
     pub fn rewind_target_count(&self) -> usize {
         self.rewind_target_stored_indices().len()
-    }
-
-    /// Record a memory injection event for replay visualization
-    pub fn record_memory_injection(
-        &mut self,
-        summary: String,
-        content: String,
-        count: u32,
-        age_ms: u64,
-        memory_ids: Vec<String>,
-    ) {
-        let injection = StoredMemoryInjection {
-            summary,
-            content,
-            count,
-            memory_ids,
-            age_ms: Some(age_ms),
-            before_message: Some(self.messages.len()),
-            timestamp: Utc::now(),
-        };
-        self.memory_profile_cache.memory_injections_count += 1;
-        self.memory_profile_cache.memory_injections_json_bytes += estimate_json_bytes(&injection);
-        self.memory_injections.push(injection);
-        self.mark_memory_injections_append_dirty();
     }
 
     pub fn injected_memory_ids(&self) -> Vec<String> {

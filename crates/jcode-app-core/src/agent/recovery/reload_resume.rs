@@ -185,6 +185,7 @@ impl Agent {
                 self.session.insert_message(
                     message_index + 1 + inserted + offset,
                     StoredMessage {
+                        memory: None,
                         codemode: None,
                         ask: None,
                         id: id::new_id("message"),
@@ -315,6 +316,7 @@ impl Agent {
         );
         self.persist_session_now()?;
         let _ = event_tx.send(ServerEvent::ToolDone {
+            memory: None,
             codemode: None,
             ask: None,
             id: tool.id.clone(),

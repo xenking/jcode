@@ -519,6 +519,7 @@ fn normalize_imported_history(session: &mut Session, apply_limits: bool) -> bool
             kept_reversed.insert(
                 0,
                 StoredMessage {
+                    memory: None,
                     codemode: None,
                     ask: None,
                     attachment_data: None,
@@ -801,6 +802,7 @@ fn import_session_from_file_with_target(
                 .unwrap_or_else(|| crate::id::new_id("msg"));
 
             imported_messages.push(StoredMessage {
+                memory: None,
                 codemode: None,
                 ask: None,
                 attachment_data: None,
@@ -954,33 +956,7 @@ fn take_over_live_claude_session_with_timeout(
     })
 }
 
-fn append_text_message(
-    session: &mut Session,
-    role: Role,
-    text: String,
-    timestamp: Option<DateTime<Utc>>,
-) {
-    let text = text.trim();
-    if text.is_empty() {
-        return;
-    }
-    session.append_stored_message(StoredMessage {
-        codemode: None,
-        ask: None,
-        attachment_data: None,
-        id: crate::id::new_id("msg"),
-        role,
-        content: vec![ContentBlock::Text {
-            text: text.to_string(),
-            cache_control: None,
-        }]
-        .into(),
-        display_role: None,
-        timestamp,
-        tool_duration_ms: None,
-        token_usage: None,
-    });
-}
+use content_conversion::append_text_message;
 
 fn finalize_imported_session(
     mut session: Session,

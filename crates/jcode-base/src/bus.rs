@@ -88,6 +88,16 @@ pub struct ManualToolCompleted {
     pub duration_ms: u64,
 }
 
+/// Display-only snapshot of the calls a running `codemode` or `batch` call
+/// `tool_call_id` has made so far. Published on every dispatch and finish,
+/// also after the parent moved to the background.
+#[derive(Clone, Debug)]
+pub struct ToolReceipts {
+    pub session_id: String,
+    pub tool_call_id: String,
+    pub summary: jcode_session_types::CodemodeSummary,
+}
+
 /// Type of file operation for swarm awareness
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum FileOp {
@@ -460,6 +470,7 @@ pub enum BusEvent {
     SubagentStatus(SubagentStatus),
     ManualToolCompleted(ManualToolCompleted),
     BatchProgress(BatchProgress),
+    ToolReceipts(ToolReceipts),
     /// File was touched by an agent (for swarm conflict detection)
     FileTouch(FileTouch),
     /// Streaming output tail from a swarm worker, for inline gallery viewports.
@@ -598,6 +609,7 @@ impl BusEvent {
             Self::SessionProviderChanged { session_id } => Some(session_id),
             Self::WorkerControlFailed { requester, .. } => Some(requester),
             Self::BatchProgress(event) => Some(&event.session_id),
+            Self::ToolReceipts(event) => Some(&event.session_id),
             Self::TodoUpdated(event) => Some(&event.session_id),
             Self::SwarmOutputTail(event) => Some(&event.session_id),
             _ => None,
@@ -741,6 +753,7 @@ impl Bus {
                 | BusEvent::SessionProviderChanged { .. }
                 | BusEvent::WorkerControlFailed { .. }
                 | BusEvent::BatchProgress(_)
+                | BusEvent::ToolReceipts(_)
                 | BusEvent::TodoUpdated(_)
                 | BusEvent::SwarmOutputTail(_)
         ) {

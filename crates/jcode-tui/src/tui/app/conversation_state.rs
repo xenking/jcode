@@ -837,6 +837,7 @@ impl App {
                     tool_duration_ms: None,
                 };
                 let stored_message = crate::session::StoredMessage {
+                    memory: None,
                     codemode: None,
                     ask: None,
                     attachment_data: None,

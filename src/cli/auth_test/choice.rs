@@ -309,13 +309,16 @@ async fn run_provider_tool_smoke_for_choice(
                 choice.as_arg_value()
             )
         })?;
-        validate_auth_test_tool_smoke_transcript(agent.iter_messages_from(transcript_start), &output)
-            .with_context(|| {
-                format!(
-                    "{} tool-enabled smoke prompt did not complete a valid real Jcode tool loop",
-                    choice.as_arg_value()
-                )
-            })?;
+        validate_auth_test_tool_smoke_transcript(
+            agent.iter_messages_from(transcript_start),
+            &output,
+        )
+        .with_context(|| {
+            format!(
+                "{} tool-enabled smoke prompt did not complete a valid real Jcode tool loop",
+                choice.as_arg_value()
+            )
+        })?;
 
         Ok(output.trim().to_string())
     })
@@ -598,6 +601,7 @@ mod auth_tool_smoke_tests {
         content: Vec<crate::message::ContentBlock>,
     ) -> crate::session::StoredMessage {
         crate::session::StoredMessage {
+            memory: None,
             codemode: None,
             ask: None,
             attachment_data: None,

@@ -359,6 +359,7 @@ pub(super) fn test_loading_preview_refreshes_search_index_for_picker_filtering()
         Some("Preview Search".to_string()),
     );
     session.append_stored_message(crate::session::StoredMessage {
+        memory: None,
         codemode: None,
         ask: None,
         attachment_data: None,

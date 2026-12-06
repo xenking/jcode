@@ -2,6 +2,7 @@ use super::*;
 
 fn message() -> StoredMessage {
     StoredMessage {
+        memory: None,
         codemode: None,
         ask: None,
         attachment_data: None,

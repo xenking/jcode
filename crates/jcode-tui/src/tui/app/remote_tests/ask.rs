@@ -62,6 +62,7 @@ fn live_ask_result_preserves_questions_without_tool_input_event() {
     handle_server_event(
         &mut app,
         ServerEvent::ToolDone {
+            memory: None,
             codemode: None,
             ask: None,
             id: "call-1".into(),

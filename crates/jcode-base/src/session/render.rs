@@ -84,6 +84,7 @@ fn display_replay_rows(
             Some((
                 timestamp,
                 RenderedMessage {
+                    memory: None,
                     role: role.clone(),
                     content: content.clone(),
                     ..Default::default()
@@ -821,7 +822,18 @@ fn render_messages_and_images_internal(
                     }
 
                     rendered.push(RenderedMessage {
-                        codemode: msg.codemode.clone(),
+                        codemode: msg.codemode.clone().or_else(|| {
+                            if !jcode_session_types::is_receipted_wrapper(&tool.name) {
+                                return None;
+                            }
+                            super::background_receipts::load(&session.id, tool_use_id, content)
+                                .unwrap_or_else(|error| {
+                                    crate::logging::warn(&format!(
+                                        "Could not load background tool receipts: {error}"
+                                    ));
+                                    None
+                                })
+                        }),
                         ask: (jcode_session_types::is_ask_tool(&tool.name)
                             && tool.input["action"] == "open")
                             .then_some(&tool)
@@ -841,6 +853,7 @@ fn render_messages_and_images_internal(
                                     .cloned()
                             })
                             .or_else(|| msg.ask.clone()),
+                        memory: msg.memory.clone(),
                         tool_duration_ms: msg.tool_duration_ms,
                         is_error: is_error.unwrap_or(false),
                         role: "tool".to_string(),
@@ -1042,6 +1055,7 @@ fn push_text_rows(
 /// recalled.
 fn memory_injection_row(injection: &StoredMemoryInjection) -> RenderedMessage {
     RenderedMessage {
+        memory: jcode_session_types::MemoryDisplay::auto_recalled(&injection.items),
         role: "memory".to_string(),
         content: jcode_session_types::memory_injection_content(
             injection.count as usize,

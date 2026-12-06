@@ -1,6 +1,6 @@
 //! Stored transcript rows as every client renders them.
 
-use crate::{AskRecord, CodemodeSummary, StoredAttachment};
+use crate::{AskRecord, CodemodeSummary, MemoryDisplay, StoredAttachment};
 use jcode_message_types::ToolCall;
 use serde::{Deserialize, Serialize};
 
@@ -52,6 +52,9 @@ pub struct RenderedMessage {
     /// The typed answer of an `ask` result; the result text is derived from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<Box<AskRecord>>,
+    /// Display-only memory entries of a memory call or injection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<Box<MemoryDisplay>>,
     /// Present only on the final visible assistant row of a completed stored
     /// user turn. Tool-only intermediate rounds contribute to these totals.
     #[serde(default, skip_serializing_if = "Option::is_none")]

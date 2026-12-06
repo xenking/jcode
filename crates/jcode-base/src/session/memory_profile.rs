@@ -3,6 +3,34 @@ use crate::process_memory::estimate_json_bytes;
 use serde::Serialize;
 use std::sync::{Arc, Mutex, Weak};
 
+impl super::Session {
+    /// Record a memory injection event for replay visualization
+    pub fn record_memory_injection(
+        &mut self,
+        summary: String,
+        content: String,
+        count: u32,
+        age_ms: u64,
+        memory_ids: Vec<String>,
+        items: Vec<jcode_session_types::MemoryDisplayItem>,
+    ) {
+        let injection = super::StoredMemoryInjection {
+            summary,
+            content,
+            count,
+            memory_ids,
+            age_ms: Some(age_ms),
+            before_message: Some(self.messages.len()),
+            items,
+            timestamp: chrono::Utc::now(),
+        };
+        self.memory_profile_cache.memory_injections_count += 1;
+        self.memory_profile_cache.memory_injections_json_bytes += estimate_json_bytes(&injection);
+        self.memory_injections.push(injection);
+        self.mark_memory_injections_append_dirty();
+    }
+}
+
 /// A weak identity keeps allocation reuse and in-place mutation from producing
 /// stale counts, without retaining the summary or encrypted payload. With a
 /// weak observer, `Arc::get_mut` fails and `Arc::make_mut` changes identity.
@@ -170,6 +198,7 @@ mod cached_size_tests {
     #[test]
     fn stored_sizes_match_full_serialization_after_metadata_and_content_changes() {
         let mut message = super::super::StoredMessage {
+            memory: None,
             codemode: None,
             ask: None,
             attachment_data: None,

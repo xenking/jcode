@@ -444,7 +444,7 @@ impl Tool for CodemodeTool {
             })
             .collect();
 
-        let ledger = Arc::new(CallLedger::default());
+        let ledger = Arc::new(CallLedger::live(&ctx.session_id, &ctx.tool_call_id));
         let console = Arc::new(Mutex::new(None));
         let approval_notes = Arc::<Mutex<Vec<String>>>::default();
         let host = Arc::new(RegistryHost {
