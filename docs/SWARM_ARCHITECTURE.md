@@ -50,10 +50,12 @@ Every explicit `swarm spawn` selects `isolation`:
   branch, not the spawner's branch or uncommitted files. `working_dir` selects
   the source repository. A non-Git directory is refused. The daemon never
   deletes a worker's worktree or branch, including after stop or reload.
-- `read-only` shares the selected directory but refuses tools whose effects
-  are not known to be read-only. This includes shell, unknown MCP tools, and
-  tool paths with configured hooks. The worker can record progress and submit
-  completion reports if granted those tools. This is not an OS sandbox.
+- `read-only` shares the selected directory. The worker's system prompt forbids
+  changing the checkout, including through shell commands. `edit`, `write`,
+  and `apply_patch` refuse mutations whose resolved destination is in the
+  checkout. Scratch and temp reports outside it are allowed. Other tools and
+  hooks work normally, including `bash` under the standard destructive-command
+  gate. This is a working agreement with a file-tool guard, not a sandbox.
 
 The spawn response and `swarm list` show the mode and working directory.
 Older wire clients and automatic lane dispatch can omit `isolation`. They

@@ -8,12 +8,12 @@ use async_trait::async_trait;
 use serde_json::Value;
 use std::ffi::OsString;
 
-struct TestHomeGuard {
+pub(super) struct TestHomeGuard {
     previous: Option<OsString>,
 }
 
 impl TestHomeGuard {
-    fn new(path: &std::path::Path) -> Self {
+    pub(super) fn new(path: &std::path::Path) -> Self {
         let previous = std::env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", path);
         Self { previous }
@@ -55,7 +55,7 @@ impl Provider for MockProvider {
     }
 }
 
-fn mcp_test_context(working_dir: &std::path::Path) -> ToolContext {
+pub(super) fn mcp_test_context(working_dir: &std::path::Path) -> ToolContext {
     ToolContext {
         session_id: "mcp-registry-lifetime".to_string(),
         message_id: "message".to_string(),
@@ -67,7 +67,7 @@ fn mcp_test_context(working_dir: &std::path::Path) -> ToolContext {
     }
 }
 
-async fn register_empty_mcp_tools(registry: &Registry, working_dir: &std::path::Path) {
+pub(super) async fn register_empty_mcp_tools(registry: &Registry, working_dir: &std::path::Path) {
     let pool = Arc::new(crate::mcp::SharedMcpPool::new(
         crate::mcp::McpConfig::default(),
     ));
