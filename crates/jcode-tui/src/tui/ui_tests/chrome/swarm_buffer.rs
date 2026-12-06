@@ -470,7 +470,7 @@ fn overscroll_line_orders_dir_git_context_then_model_on_the_right() {
         .find("29%")
         .expect("context percentage shown when roomy");
     let model = row
-        .find("GPT-5.6 Sol ◒")
+        .find("GPT-5.6 Sol ✶")
         .expect("model shown with effort glyph");
     assert!(
         dir < branch && branch < git && git < context && context < model,
@@ -651,7 +651,7 @@ fn widgets_render_detail_layer_without_repeating_status_line_facts() {
         .rev()
         .find(|r| r.contains("~/jcode"))
         .expect("status line");
-    for owned in ["GPT-5.6 Sol", "󰍛 29%", "◒", "main"] {
+    for owned in ["GPT-5.6 Sol", "󰍛 29%", "✶", "main"] {
         assert!(line.contains(owned), "line owns {owned:?}: {line}");
     }
     assert!(
