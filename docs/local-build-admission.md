@@ -105,27 +105,52 @@ before preparing a toolchain or seeding a slot. Cargo queries, remote compiles
 and artifact downloads, direct stock Cargo, older standalone justrust installs,
 and later rollout installation copies do not take a local compile lease.
 
-On an agent shortfall, admission examines only numeric managed justrust slots under
-the requested build directories on the short filesystem. It requires valid
-slot metadata, the native slot lock, unlocked Cargo profiles, no open files,
-and at least 30 minutes since any write in the slot. It leaves other output,
-source and worktrees alone. A busy slot stays even if the build is refused.
-The login `justrust-gc` sets cache-policy variables. The standalone
-`rust-disk-gc --guard` still runs for rollout and standalone Desktop packaging,
-as before. Agents do not call it: its `slots --clean` does not enforce this idle
-floor and its broader sweeps do not all hold the build's locks.
-
-To preview the requested budget and eligible slots without deleting or
-starting a build:
+## Inspect and reclaim build output
 
 ```bash
+python3 scripts/build-admission.py --inventory
+python3 scripts/build-admission.py --reclaim
+# Only after reviewing the preview:
+python3 scripts/build-admission.py --reclaim --apply
 python3 scripts/build-admission.py --dry-run --owner inspect --agent --cargo -- cargo check -p jcode-build-support
 ```
 
-The preview returns 75 on a shortfall. Reclaim sizes are allocated bytes before
-reflink sharing, not promised savings. Admission retries once using actual
-free space. `JCODE_BUILD_RECLAIM=''` disables reclamation, and an explicit
-`JCODE_BUILD_RECLAIM=/path/to/collector` opts into a separately managed collector.
+The inventory lists worktree targets, shared Cargo output, individual justrust
+slots, verify scratch under `/tmp` and `$TMPDIR`, and directories under
+`~/.jcode/scratch`. Sizes are allocated bytes and age is time since the newest
+file change. Process ownership is a same-user `lsof` snapshot. If `gh` can list
+open PRs for the origin, worktree rows also include matching branch PRs.
+Copies, hardlinks across rows, APFS clones, and snapshots make these numbers
+different from the space actual deletion can free. Use `df` for available space.
+
+The same collector is used by build reservations and rollout preflight. It
+stays on the short filesystem and stops when the required free space is reached.
+A single collection pass precedes a fresh reservation check, including after
+a lease wait expires. It considers only:
+
+- Numeric justrust slots with known metadata, 30 minutes since any write, and
+  no active slot lock, Cargo lock, or open files. Slot profiles may share
+  storage with other slots or caches and are not capped by admission.
+- Recognizable Cargo output in `~/.jcode/wt`, when `HEAD` is in `origin/HEAD`
+  or the clean worktree and output have been idle for at least 24 hours.
+  Cargo locks, reserved targets, live process references, source markers and
+  questionable paths veto removal. The worktree itself is never removed.
+- Private, owned verify scratch idle for at least 24 hours. Only recognized
+  or explicitly marked directories qualify. For older fixture layouts that
+  include a checkout, only disposable runtime output is considered, not the
+  checkout. Unknown `/tmp` trees, shared debug output, and general scratch
+  evidence are inventory-only.
+
+Preview never runs a collector that can delete data. A build-budget preview
+returns 75 on a shortfall. Set `JCODE_BUILD_RECLAIM=''` to disable automatic
+reclaim, or set it to the path of an explicitly managed collector. The old
+machine-local `rust-disk-gc --guard` is no longer invoked automatically.
+
+Local admission warns on stderr below 80 GiB. On a managed build, the default
+`JUSTRUST_DEPCACHE_MAX` is one quarter of the free space on the dependency
+cache filesystem, clamped to 1–150 GiB. An explicit cap takes precedence.
+The cap guides justrust's own cache pruning; admission does not delete cache
+entries or enforce a quota on shared Cargo output.
 
 Run the small offline macOS acceptance test from a Jcode checkout with the
 matching Desktop source checkout:

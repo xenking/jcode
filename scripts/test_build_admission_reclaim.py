@@ -5,6 +5,7 @@ import json
 import fcntl
 import os
 from pathlib import Path
+import runpy
 import select
 import shutil
 import subprocess
@@ -12,6 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 ADMISSION = Path(__file__).resolve().parent / "build-admission.py"
 GIB = 1024**3
@@ -50,7 +52,10 @@ class Reclaim(unittest.TestCase):
         env.pop("JCODE_BUILD_LEASE_FD", None)
         if reclaim is None:
             env.pop("JCODE_BUILD_RECLAIM")
-        return subprocess.run([sys.executable, ADMISSION, "--owner", owner, "--kind", "checkout",
+        fixture = ("import pathlib, runpy, sys; "
+                   "sys.exit(runpy.run_path(sys.argv[1])['main'](sys.argv[3:], roots={pathlib.Path(sys.argv[2])}))")
+        return subprocess.run([sys.executable, "-c", fixture, ADMISSION, self.temp.name,
+                               "--owner", owner, "--kind", "checkout",
                                "--path", str(self.work), "--", "/bin/echo", "admitted"],
                               env=env, capture_output=True, text=True, timeout=60)
 
@@ -74,17 +79,115 @@ class Reclaim(unittest.TestCase):
         self.assertEqual(result.returncode, 75)
         self.assertFalse(self.marker.exists())
 
-    def test_rollout_keeps_installed_guard_contract(self):
+    def test_rollout_does_not_run_legacy_machine_collector(self):
         guard = self.home / ".local/bin/rust-disk-gc"
         guard.parent.mkdir()
         guard.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{self.marker}"\n'
                          f'printf \'{{"floor":0,"checkout":0}}\' > "{self.state / "policy.json"}"\n')
         guard.chmod(0o755)
         result = self.admit(None, "rollout-checkout")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        mode, free = self.marker.read_text().splitlines()
-        self.assertEqual(mode, "--guard")
-        self.assertTrue(free.isdecimal())
+        self.assertEqual(result.returncode, 75, result.stderr)
+        self.assertFalse(self.marker.exists())
+
+
+class DiskHygiene(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory(prefix="disk-hygiene-fixture-")
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name).resolve()
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.tmp = self.root / "tmp"
+        self.tmp.mkdir()
+        self.main = runpy.run_path(str(ADMISSION))["main"]
+
+    def target(self, name, *, merged=False):
+        tree = self.home / ".jcode/wt" / name / "checkout"
+        tree.mkdir(parents=True)
+        def git(*args):
+            subprocess.run(["git", "-C", tree, *args], capture_output=True, check=True)
+        git("init", "-q")
+        (tree / ".gitignore").write_text("/target*\n")
+        (tree / "source.rs").write_text("untouched")
+        git("add", ".")
+        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "base")
+        if merged:
+            git("update-ref", "refs/remotes/origin/master", "HEAD")
+            git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master")
+        target = tree / "target-test"
+        (target / "debug/deps").mkdir(parents=True)
+        (target / ".rustc_info.json").write_text("{}")
+        (target / "debug/deps/libfixture.rlib").write_bytes(b"artifact")
+        return target
+
+    def temp(self, name, *, marked=True):
+        path = self.tmp / name
+        path.mkdir(mode=0o700)
+        if marked:
+            (path / ".jcode-verify-disposable").write_text("jcode-verify-v1\n")
+        return path
+
+    def reclaim(self, seconds, *args):
+        with patch.dict(os.environ, HOME=str(self.home)):
+            return self.main(["--reclaim", *args], now=lambda: time.time() + seconds, roots={self.tmp})
+
+    def test_dry_run_then_apply_preserve_source_unmarked_tmp_and_live_worktree(self):
+        merged = self.target("merged", merged=True)
+        idle = self.target("idle")
+        live = self.target("live", merged=True)
+        source = self.target("source", merged=True)
+        (source / "debug/Cargo.toml").write_text("source manifest")
+        tracked = self.target("tracked", merged=True)
+        subprocess.run(["git", "-C", tracked.parent, "add", "-f", "target-test/debug/deps/libfixture.rlib"], check=True)
+        marked = self.temp("jwr-abcdefgh")
+        unknown = self.temp("jv-abcdefgh", marked=False)
+        vw = self.temp("vw-abcdefgh", marked=False)
+        for name in ("repo/.git", "runtime/data", "ctl", "tmp"):
+            (vw / name).mkdir(parents=True)
+        (vw / "runtime/jcode").touch()
+        (vw / "repo/source.rs").write_text("untouched")
+        shared = self.home / ".jcode/shared-build/target/debug"
+        shared.mkdir(parents=True)
+        outside = self.root / "outside"
+        outside.mkdir()
+        (merged / "debug/external").symlink_to(outside, target_is_directory=True)
+        with subprocess.Popen(["sleep", "60"], cwd=live.parent) as child:
+            try:
+                self.assertEqual(self.reclaim(25 * 3600), 0)
+                self.assertTrue(all(path.exists() for path in [merged, idle, marked, vw / "runtime"]))
+                self.assertEqual(self.reclaim(25 * 3600, "--apply"), 0)
+            finally:
+                child.terminate()
+        self.assertTrue(all(not path.exists() for path in [merged, idle, marked, vw / "runtime", vw / "tmp"]))
+        for tree in [merged.parent, idle.parent, live.parent, source.parent]:
+            self.assertEqual((tree / "source.rs").read_text(), "untouched")
+        self.assertTrue(all(path.exists() for path in
+                            [outside, shared, live, source, tracked, unknown, vw / "repo/source.rs"]))
+
+    def test_recent_unmerged_and_marked_verify_are_retained(self):
+        recent = self.target("recent")
+        marked = self.temp("jv-11111111")
+        self.assertEqual(self.reclaim(0, "--apply"), 0)
+        self.assertTrue(recent.exists())
+        self.assertTrue(marked.exists())
+
+    def test_lease_protects_merged_target_even_before_a_process_opens_it(self):
+        merged = self.target("reserved", merged=True)
+        code = ("import runpy, sys; "
+                "sys.exit(runpy.run_path(sys.argv[1])['main'](sys.argv[2:], lambda _: 100 * 1024**3, roots=set()))")
+        argv = [sys.executable, "-c", code, str(ADMISSION), "--owner", "fixture", "--kind", "checkout",
+                "--path", merged, "--", "/bin/sh", "-c", "echo ready; read _"]
+        env = {k: v for k, v in os.environ.items() if not k.startswith("JCODE_BUILD_")}
+        env["HOME"] = str(self.home)
+        with subprocess.Popen(argv, env=env, cwd=self.root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) as child:
+            try:
+                self.assertTrue(select.select([child.stdout], [], [], 5)[0], "no ready signal")
+                self.assertEqual(child.stdout.readline().strip(), "ready")
+                self.assertEqual(self.reclaim(25 * 3600, "--apply"), 0)
+                self.assertTrue(merged.exists())
+            finally:
+                child.communicate("release\n", timeout=5)
 
 
 class ManagedSlots(unittest.TestCase):
@@ -133,13 +236,14 @@ class ManagedSlots(unittest.TestCase):
     def probe_command(self, free, *, reclaimed_slot=None, dry_run=False, agent_args=(), owner="fixture",
                       command=None, wait=0):
         source = """
-import pathlib, runpy, sys
+import os, pathlib, runpy, sys
 helper, free, now, removed, *args = sys.argv[1:]
 def probe(paths):
     return 64 * 1024**3 if removed and not pathlib.Path(removed).exists() else int(free)
-sys.exit(runpy.run_path(helper)['main'](args, probe, lambda: float(now)))
+sys.exit(runpy.run_path(helper)['main'](args, probe, lambda: float(now), {pathlib.Path(os.environ['TMPDIR'])}))
 """
-        env = {key: value for key, value in os.environ.items() if not key.startswith("JCODE_")}
+        env = {key: value for key, value in os.environ.items()
+               if not key.startswith("JCODE_") and key != "JUSTRUST_DEPCACHE_MAX"}
         env.update(HOME=str(self.home), TMPDIR=str(self.root), CARGO_HOME=str(self.home / ".cargo"),
                    RUSTUP_HOME=str(self.home / ".rustup"), SCCACHE_DIR="", XDG_CACHE_HOME="",
                    JCODE_BUILD_WAIT_SECONDS=str(wait), JUSTRUST_REAL_CARGO=str(self.fake_cargo),
@@ -158,7 +262,7 @@ sys.exit(runpy.run_path(helper)['main'](args, probe, lambda: float(now)))
         slot = self.slot(0)
         result = self.admit(64 * GIB)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stderr, "")
+        self.assertIn("build admission warning", result.stderr)
         self.assertTrue(self.built.exists())
         self.assertTrue(slot.exists())
 
@@ -176,10 +280,19 @@ sys.exit(runpy.run_path(helper)['main'](args, probe, lambda: float(now)))
         self.assertTrue(unrelated.exists())
         self.assertTrue(self.built.exists())
 
+    def test_cache_cap_scales_and_warning_threshold_is_visible(self):
+        command = ["/bin/sh", "-c", 'printf "%s\\n" "$JUSTRUST_DEPCACHE_MAX"']
+        for free in (40, 80, 120):
+            with self.subTest(free=free):
+                result = self.admit(free * GIB, command=command)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), str(free * GIB // 4))
+                self.assertEqual("build admission warning" in result.stderr, free < 80)
+
     def test_still_short_refuses_without_starting_build(self):
         result = self.admit(20 * GIB)
         self.assertEqual(result.returncode, 75, result.stderr)
-        self.assertEqual(len(result.stderr.splitlines()), 1)
+        self.assertEqual(len(result.stderr.splitlines()), 2)
         for text in ("20.00 GiB free", "28.00 GiB needed", "Active leases: none", str(self.target)):
             self.assertIn(text, result.stderr)
         self.assertFalse(self.built.exists())
@@ -334,6 +447,8 @@ sys.exit(runpy.run_path(helper)['main'](args, probe, lambda: float(now)))
         holder = self.hold(16 * GIB, owner="live-holder", agent_args=args)
         waiting = self.launch(16 * GIB, owner="queued", agent_args=args, wait=5)
         self.assertTrue(select.select([waiting.stderr], [], [], 3)[0], "no waiting diagnostic")
+        line = waiting.stderr.readline()
+        self.assertIn("build admission warning", line)
         line = waiting.stderr.readline()
         self.assertIn("waiting up to 5s", line)
         self.assertIn("live-holder", line)
