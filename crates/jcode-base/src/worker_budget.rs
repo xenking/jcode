@@ -46,6 +46,8 @@ struct Budget {
     started_at: i64,
     usage: BudgetUsage,
     pending: Option<BudgetRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_baseline: Option<BudgetDelta>,
     #[serde(default)]
     notice: Notice,
     #[serde(default)]
@@ -134,6 +136,7 @@ fn register(db: &Connection, id: &str, limits: SpawnLimits, started_at: i64) -> 
         started_at,
         usage: BudgetUsage::default(),
         pending: None,
+        pending_baseline: None,
         notice: Notice::default(),
         paused_since: None,
         denial: None,
@@ -334,6 +337,7 @@ fn decide_in(
         "only the coordinator receiving this request can decide it"
     );
     ensure!(pending.id == request_id, "budget request has changed");
+    budget.pending_baseline = None;
     budget.resume(now);
     match decision {
         BudgetDecision::Grant { extra } => {

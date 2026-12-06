@@ -21,29 +21,34 @@ fn set_in(
     if let Some((initial, started_at)) = worker {
         register(&tx, session, initial, started_at)?;
         let mut budget = load(&tx, session)?.context("worker budget ledger unavailable")?;
-        let before = budget.remaining(now);
+        if budget.pending.is_some() && budget.pending_baseline.is_none() {
+            budget.pending_baseline = Some(budget.remaining(now));
+        }
         budget.limits.tool_calls = grant.tool_calls;
         budget.limits.runtime_secs = grant.runtime_secs;
-        let after = budget.remaining(now);
-        let added = BudgetDelta {
-            requests: 0,
-            tool_calls: after.tool_calls.saturating_sub(before.tool_calls),
-            runtime_secs: after.runtime_secs.saturating_sub(before.runtime_secs),
-        };
-        if budget
-            .pending
-            .as_ref()
-            .is_some_and(|request| request.extra.fits(added))
-            && let Some(request) = budget.pending.take()
-        {
-            budget.resume(now);
-            budget.usage.warned = false;
-            budget.denial = None;
-            let outcome = BudgetDecision::Grant {
-                extra: request.extra,
+        if let Some(before) = budget.pending_baseline {
+            let after = budget.remaining(now);
+            let added = BudgetDelta {
+                requests: 0,
+                tool_calls: after.tool_calls.saturating_sub(before.tool_calls),
+                runtime_secs: after.runtime_secs.saturating_sub(before.runtime_secs),
             };
-            audit(&tx, &request, Some(&outcome), now)?;
-            resolved = Some(request);
+            if budget
+                .pending
+                .as_ref()
+                .is_some_and(|request| request.extra.fits(added))
+                && let Some(request) = budget.pending.take()
+            {
+                budget.pending_baseline = None;
+                budget.resume(now);
+                budget.usage.warned = false;
+                budget.denial = None;
+                let outcome = BudgetDecision::Grant {
+                    extra: request.extra,
+                };
+                audit(&tx, &request, Some(&outcome), now)?;
+                resolved = Some(request);
+            }
         }
         store(&tx, session, &budget)?;
     }
@@ -115,9 +120,8 @@ mod tests {
         };
         let mut budget = load(&db, "worker").unwrap().unwrap();
         budget.usage.tool_calls = 10;
-        budget.paused_since = Some(15);
-        budget.pending = Some(request.clone());
         store(&db, "worker", &budget).unwrap();
+        pending::submit_in(&mut db, request.clone(), 15).unwrap();
         let mut edit = SpawnGrantEdit {
             rights: SpawnRights {
                 depth: 0,
@@ -125,7 +129,7 @@ mod tests {
                 models: vec![],
                 profiles: vec![],
             },
-            tool_calls: Some(10),
+            tool_calls: Some(15),
             runtime_secs: Some(10),
         };
         assert_eq!(
@@ -136,7 +140,7 @@ mod tests {
         assert_eq!(unchanged.pending.as_ref(), Some(&request));
         assert_eq!(unchanged.paused_since, Some(15));
 
-        edit.tool_calls = Some(15);
+        assert_eq!(unchanged.remaining(20).tool_calls, 5);
         edit.runtime_secs = Some(40);
         assert_eq!(
             set_in(&mut db, "worker", edit, Some((limits, 5)), 30).unwrap(),
