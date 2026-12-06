@@ -79,7 +79,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           JCODE_API_KEY: ${{ secrets.JUSTRUST_API_KEY }}
-        run: bash scripts/justrust_ci_run.sh clippy --locked --workspace --all-targets -- -D warnings
+        run: bash scripts/justrust_ci_run.sh clippy --locked --workspace --all-targets --keep-going -- -D warnings
 
       - name: Enforce Cargo.lock is up to date
         if: ${{ !cancelled() }}
