@@ -18,8 +18,8 @@ use jcode_serverless::gateway::{
 };
 use ratatui::backend::TestBackend;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style};
-use ratatui::text::{Line, Span};
+use ratatui::style::Style;
+use ratatui::text::Line;
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use ratatui::{Frame, Terminal};
 use std::io::{IsTerminal, Read, Write};
@@ -513,11 +513,9 @@ fn render_header(frame: &mut Frame, area: Rect, state: &DashboardState) {
 
     let mut row2: Spans = Vec::new();
     if let Some(snap) = &state.snapshot {
-        let ok_pct = if snap.total_turns == 0 {
-            100
-        } else {
-            (((snap.total_turns - snap.failed_turns) * 100) / snap.total_turns) as u8
-        };
+        let ok_pct = ((snap.total_turns - snap.failed_turns) * 100)
+            .checked_div(snap.total_turns)
+            .unwrap_or(100) as u8;
         let active_sessions = snap.connected_clients.len().max(snap.active_workers.len());
         row2.push(s("uptime ", MUTED));
         row2.push(bold(fmt_uptime(snap.uptime_secs), INK));
