@@ -1027,6 +1027,7 @@ fn jemalloc_profiling_info() -> Option<AllocatorProfilingInfo> {
     Some(AllocatorProfilingInfo {
         available: true,
         enabled: mibs.enabled.read().ok(),
+        // SAFETY: the mallctl name is NUL-terminated and `prof.active` is a bool.
         active: unsafe { tikv_jemalloc_ctl::raw::read::<bool>(b"prof.active\0") }.ok(),
     })
 }

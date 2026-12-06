@@ -169,10 +169,10 @@ impl ProbeStream {
                 .as_millis()
                 .saturating_add(1)
                 .min(i32::MAX as u128) as i32;
-            if let Err(error) = jcode_sys::poll_events(&self.socket, events, timeout) {
-                if error.kind() != io::ErrorKind::Interrupted {
-                    return Err(error);
-                }
+            if let Err(error) = jcode_sys::poll_events(&self.socket, events, timeout)
+                && error.kind() != io::ErrorKind::Interrupted
+            {
+                return Err(error);
             }
         }
     }

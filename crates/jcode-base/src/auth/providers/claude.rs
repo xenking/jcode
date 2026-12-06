@@ -807,7 +807,7 @@ fn load_claude_code_keychain_credentials() -> Option<ClaudeCredentials> {
 #[cfg(target_os = "macos")]
 fn read_claude_code_keychain_blob() -> Option<String> {
     use std::io::Read;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::time::Duration;
 
     let mut child = jcode_env::command("/usr/bin/security")

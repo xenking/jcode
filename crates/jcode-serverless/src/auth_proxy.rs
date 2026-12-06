@@ -95,10 +95,14 @@ impl TenantGrantSigner {
 }
 
 /// Secret vault held exclusively inside the Auth Proxy process.
+/// One async refresh lock per (tenant, slot), so concurrent requests renew a
+/// credential once.
+type RefreshLocks = HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>;
+
 #[derive(Default, Clone)]
 pub struct TenantSecretVault {
     state: Arc<RwLock<VaultState>>,
-    refresh_locks: Arc<std::sync::Mutex<HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>>>,
+    refresh_locks: Arc<std::sync::Mutex<RefreshLocks>>,
     persistence: Option<Arc<persistence::VaultFile>>,
 }
 

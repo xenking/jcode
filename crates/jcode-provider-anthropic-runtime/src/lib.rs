@@ -56,11 +56,9 @@ use jcode_message_types::{ContentBlock, Role};
 use jcode_message_types::{Message, StreamEvent, ToolDefinition};
 #[cfg(test)]
 use jcode_provider_anthropic::{
-    ApiContentBlock, ApiSystem, ToolResultContent, ToolResultContentBlock,
+    ApiContentBlock, ApiMessage, ApiSystem, ApiTool, ToolResultContent, ToolResultContentBlock,
 };
-use jcode_provider_anthropic::{
-    ApiMessage, ApiMetadata, ApiOutputConfig, ApiRequest, ApiThinking, ApiTool,
-};
+use jcode_provider_anthropic::{ApiMetadata, ApiOutputConfig, ApiRequest, ApiThinking};
 use jcode_provider_core::{
     anthropic_is_1m_model as is_1m_model,
     anthropic_map_tool_name_from_oauth as map_tool_name_from_oauth,
@@ -109,6 +107,9 @@ struct DirectTransportConfig {
     api_url: String,
     #[cfg(test)]
     api_fixture_url: Option<String>,
+    /// Loopback OAuth endpoint for HTTP regressions. Production always uses
+    /// the fixed OAuth URL or the tenant's `api_url`.
+    #[cfg(any(test, feature = "test-support"))]
     oauth_api_url: Option<String>,
     tenant: bool,
     headers: std::result::Result<HeaderMap, String>,
@@ -122,6 +123,7 @@ impl DirectTransportConfig {
             api_url: direct_api_url(),
             #[cfg(test)]
             api_fixture_url: None,
+            #[cfg(any(test, feature = "test-support"))]
             oauth_api_url: None,
             tenant: false,
             headers: configured_direct_headers().map_err(|err| format!("{err:#}")),
@@ -618,6 +620,7 @@ impl AnthropicProvider {
                         API_URL.to_owned()
                     }
                 }),
+                #[cfg(any(test, feature = "test-support"))]
                 oauth_api_url: endpoint,
                 tenant: true,
                 headers: Ok(HeaderMap::new()),

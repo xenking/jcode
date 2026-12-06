@@ -356,13 +356,13 @@ pub async fn run_bridge(api_socket: PathBuf, legacy_socket: PathBuf) -> Result<(
     let mut idle_since = tokio::time::Instant::now();
     let mut tick = tokio::time::interval(std::time::Duration::from_millis(100));
     #[cfg(unix)]
-    let parent = unsafe { libc::getppid() };
+    let parent = jcode_sys::getppid();
     loop {
         tokio::select! {
             biased;
             _ = tick.tick() => {
                 #[cfg(unix)]
-                if unsafe { libc::getppid() } != parent {
+                if jcode_sys::getppid() != parent {
                     retiring.store(true, Ordering::Relaxed);
                 }
                 if retiring.load(Ordering::Relaxed)

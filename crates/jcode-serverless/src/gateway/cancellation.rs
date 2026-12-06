@@ -81,58 +81,6 @@ impl Drop for ActiveTurn {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn cancellation_is_scoped_by_tenant_session_and_turn() {
-        let registry = Arc::new(TurnCancellations::default());
-        let mut first = registry.register("a", "s", "one").unwrap();
-        let other = registry.register("b", "s", "one").unwrap();
-        registry.cancel("a", "s", "one").unwrap();
-        first.signal.wait_for(|cancelled| *cancelled).await.unwrap();
-        assert!(!*other.signal.borrow());
-        drop(first);
-        let next = registry.register("a", "s", "two").unwrap();
-        registry.cancel("a", "s", "one").unwrap();
-        assert!(
-            !*next.signal.borrow(),
-            "late Stop must not cancel the next turn"
-        );
-    }
-
-    #[test]
-    fn pending_cancel_budget_is_tenant_scoped_and_never_blocks_active_stop() {
-        let registry = Arc::new(TurnCancellations::default());
-        let active = registry.register("full", "active", "live").unwrap();
-        for index in 0..256 {
-            registry
-                .cancel("full", "pending", &index.to_string())
-                .unwrap();
-        }
-        assert!(registry.cancel("full", "pending", "overflow").is_err());
-        registry.cancel("other", "pending", "new").unwrap();
-        registry.cancel("full", "active", "live").unwrap();
-        assert!(*active.signal.borrow());
-    }
-
-    #[test]
-    fn precancel_is_retained_and_disconnect_is_not_cancellation() {
-        let registry = Arc::new(TurnCancellations::default());
-        registry.cancel("a", "s", "before-post").unwrap();
-        let precancelled = registry.register("a", "s", "before-post").unwrap();
-        assert!(*precancelled.signal.borrow());
-        drop(precancelled);
-        let disconnected = registry.register("a", "s", "disconnect").unwrap();
-        assert!(!*disconnected.signal.borrow());
-        assert!(registry.register("a", "s", "concurrent").is_err());
-        drop(disconnected);
-        let next = registry.register("a", "s", "concurrent").unwrap();
-        assert!(!*next.signal.borrow());
-    }
-}
-
 pub(super) async fn handle_cancel(
     stream: &mut TcpStream,
     ctx: &TenantContext,
@@ -184,5 +132,57 @@ pub(super) async fn handle_cancel(
             )
             .await
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancellation_is_scoped_by_tenant_session_and_turn() {
+        let registry = Arc::new(TurnCancellations::default());
+        let mut first = registry.register("a", "s", "one").unwrap();
+        let other = registry.register("b", "s", "one").unwrap();
+        registry.cancel("a", "s", "one").unwrap();
+        first.signal.wait_for(|cancelled| *cancelled).await.unwrap();
+        assert!(!*other.signal.borrow());
+        drop(first);
+        let next = registry.register("a", "s", "two").unwrap();
+        registry.cancel("a", "s", "one").unwrap();
+        assert!(
+            !*next.signal.borrow(),
+            "late Stop must not cancel the next turn"
+        );
+    }
+
+    #[test]
+    fn pending_cancel_budget_is_tenant_scoped_and_never_blocks_active_stop() {
+        let registry = Arc::new(TurnCancellations::default());
+        let active = registry.register("full", "active", "live").unwrap();
+        for index in 0..256 {
+            registry
+                .cancel("full", "pending", &index.to_string())
+                .unwrap();
+        }
+        assert!(registry.cancel("full", "pending", "overflow").is_err());
+        registry.cancel("other", "pending", "new").unwrap();
+        registry.cancel("full", "active", "live").unwrap();
+        assert!(*active.signal.borrow());
+    }
+
+    #[test]
+    fn precancel_is_retained_and_disconnect_is_not_cancellation() {
+        let registry = Arc::new(TurnCancellations::default());
+        registry.cancel("a", "s", "before-post").unwrap();
+        let precancelled = registry.register("a", "s", "before-post").unwrap();
+        assert!(*precancelled.signal.borrow());
+        drop(precancelled);
+        let disconnected = registry.register("a", "s", "disconnect").unwrap();
+        assert!(!*disconnected.signal.borrow());
+        assert!(registry.register("a", "s", "concurrent").is_err());
+        drop(disconnected);
+        let next = registry.register("a", "s", "concurrent").unwrap();
+        assert!(!*next.signal.borrow());
     }
 }

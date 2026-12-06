@@ -176,6 +176,10 @@ mod tests {
     }
 
     #[test]
+    #[allow(
+        clippy::zombie_processes,
+        reason = "the test reaps the child itself through waitpid_nohang"
+    )]
     fn reap_and_passwd() {
         let child = std::process::Command::new("sh")
             .args(["-c", "exit 7"])

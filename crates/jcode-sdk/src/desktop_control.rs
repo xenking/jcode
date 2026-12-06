@@ -145,7 +145,7 @@ pub fn condition_met(condition: &WaitCondition, state: &serde_json::Value) -> bo
 
 #[cfg(unix)]
 pub fn socket_dir() -> std::path::PathBuf {
-    std::env::var_os("JCODE_DESKTOP_CONTROL_DIR")
+    jcode_env::var_os("JCODE_DESKTOP_CONTROL_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from(format!("/tmp/jdc-{}", jcode_sys::geteuid())))
 }
