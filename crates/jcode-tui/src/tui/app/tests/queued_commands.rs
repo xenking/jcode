@@ -494,6 +494,39 @@ fn test_remote_queued_commands_run_before_queued_prompts() {
 // matching the ChatGPT queue gesture. Enter saves into the same slot; Esc
 // restores the original untouched.
 
+#[test]
+fn queue_advertises_plain_up_and_recalls_the_pending_prompt() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    let mut app = create_test_app();
+    app.is_remote = true;
+    queue_prompts(&mut app, &[("pending-edit", "queued for edit", true)]);
+
+    let mut terminal =
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 20)).unwrap();
+    terminal
+        .draw(|frame| crate::tui::ui::draw(frame, &app))
+        .unwrap();
+    assert!(buffer_to_text(&terminal).contains("↑ edit"));
+
+    let mut connection = crate::tui::backend::RemoteConnection::dummy();
+    connection.note_server_capabilities(&["queued_prompts".into(), "queued_prompt_editing".into()]);
+    runtime
+        .block_on(remote::handle_remote_key(
+            &mut app,
+            KeyCode::Up,
+            KeyModifiers::NONE,
+            &mut connection,
+        ))
+        .unwrap();
+    assert_eq!(app.input, "queued for edit");
+    assert!(app.queued_prompt_edit_active());
+    terminal
+        .draw(|frame| crate::tui::ui::draw(frame, &app))
+        .unwrap();
+    assert!(!buffer_to_text(&terminal).contains("↑ edit"));
+}
+
 fn queue_prompts(app: &mut App, entries: &[(&str, &str, bool)]) {
     app.server_queued_prompts = entries
         .iter()

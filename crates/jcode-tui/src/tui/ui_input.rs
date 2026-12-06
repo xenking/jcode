@@ -484,13 +484,21 @@ pub(super) fn draw_queued(frame: &mut Frame, app: &dyn TuiState, area: Rect, sta
             if dim {
                 msg_style = msg_style.dim();
             }
-            Line::from(vec![
+            let mut spans = vec![
                 Span::styled(format!("{}", start_num + i), Style::default().fg(num_color)),
                 Span::raw(" "),
                 Span::styled(indicator, Style::default().fg(indicator_color)),
                 Span::raw(" "),
-                Span::styled(normalized_msg, msg_style),
-            ])
+            ];
+            if i == first
+                && matches!(msg_type, QueuedMsgType::Server(_, _, false))
+                && app.input().is_empty()
+                && !app.input_image_attached(1)
+            {
+                spans.push(Span::styled("[↑ edit] ", Style::default().fg(dim_color())));
+            }
+            spans.push(Span::styled(normalized_msg, msg_style));
+            Line::from(spans)
         })
         .collect();
 
