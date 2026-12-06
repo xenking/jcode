@@ -81,6 +81,13 @@ impl Session {
     pub fn inherit_from(&mut self, parent: &Session, axes: Inherit) {
         if axes.contains(Inherit::MESSAGES) {
             self.replace_messages(parent.messages.clone());
+            if let Err(error) =
+                super::background_receipts::inherit(&parent.id, &self.id, &self.messages)
+            {
+                crate::logging::warn(&format!(
+                    "Could not open inherited background tool receipts: {error}"
+                ));
+            }
         }
         if axes.contains(Inherit::COMPACTION) {
             self.compaction = parent.compaction.clone();

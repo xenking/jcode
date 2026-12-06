@@ -1,16 +1,20 @@
 use super::tool_result_dir;
-use jcode_session_types::CodemodeSummary;
+use crate::message::ContentBlock;
+use jcode_session_types::{CodemodeSummary, StoredMessage, is_receipted_wrapper};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::path::PathBuf;
+
+fn directory(session_id: &str) -> anyhow::Result<PathBuf> {
+    Ok(tool_result_dir(session_id)?.join("background-receipts"))
+}
 
 fn path(session_id: &str, call_id: &str, handoff: &str) -> anyhow::Result<PathBuf> {
     let mut digest = Sha256::new();
     digest.update((call_id.len() as u64).to_le_bytes());
     digest.update(call_id.as_bytes());
     digest.update(handoff.as_bytes());
-    Ok(tool_result_dir(session_id)?
-        .join("background-receipts")
-        .join(format!("{:x}.json", digest.finalize())))
+    Ok(directory(session_id)?.join(format!("{:x}.json", digest.finalize())))
 }
 
 pub(super) fn load(
@@ -36,4 +40,38 @@ pub fn store_background_receipts(
 ) -> anyhow::Result<()> {
     summary.report_body_bytes = None;
     crate::storage::write_json_secret_sidecar(&path(session_id, call_id, handoff)?, &summary)
+}
+
+pub(super) fn inherit(parent: &str, child: &str, messages: &[StoredMessage]) -> anyhow::Result<()> {
+    if !directory(parent)?.try_exists()? {
+        return Ok(());
+    }
+    let blocks = || messages.iter().flat_map(|message| message.content.iter());
+    let wrapper_ids: HashSet<&str> = blocks()
+        .filter_map(|block| match block {
+            ContentBlock::ToolUse { id, name, .. } if is_receipted_wrapper(name) => {
+                Some(id.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    for block in blocks() {
+        if let ContentBlock::ToolResult {
+            tool_use_id,
+            content,
+            ..
+        } = block
+            && wrapper_ids.contains(tool_use_id.as_str())
+            && let Err(error) = load(parent, tool_use_id, content).and_then(|summary| match summary
+            {
+                Some(summary) => store_background_receipts(child, tool_use_id, content, *summary),
+                None => Ok(()),
+            })
+        {
+            crate::logging::warn(&format!(
+                "Could not inherit background tool receipts: {error}"
+            ));
+        }
+    }
+    Ok(())
 }

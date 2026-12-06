@@ -89,6 +89,15 @@ async fn backgrounded_codemode_receipts_survive_session_reload() {
         receipts.report_body_bytes, None,
         "the row holds the handoff, not the report"
     );
+
+    let mut child = Session::create(Some(session_id), None);
+    child.inherit_from(&reloaded, crate::session::Inherit::MESSAGES);
+    child.save().unwrap();
+    let child = Session::load(child.id()).unwrap();
+    let child_rows = render_messages(&child);
+    let inherited = child_rows.iter().find(|row| row.role == "tool").unwrap();
+    assert_eq!(inherited.content, row.content);
+    assert_eq!(inherited.codemode.as_deref(), Some(receipts.as_ref()));
 }
 
 #[tokio::test(start_paused = true)]
