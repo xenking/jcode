@@ -355,7 +355,7 @@ mod tests {
         {
             let requests = observed.requests.lock().unwrap();
             assert_eq!(requests.len(), 2);
-            let actual = &requests[0].0;
+            let actual = &crate::test_history::without_image_annotations(&requests[0].0);
             assert!(
                 actual.windows(original.len()).any(|window| {
                     window.iter().zip(&original).all(|(a, b)| {

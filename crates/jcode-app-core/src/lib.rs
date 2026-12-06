@@ -59,6 +59,8 @@ pub(crate) mod serde_coerce;
 pub mod server_client;
 pub mod server_endpoint;
 #[cfg(test)]
+mod test_history;
+#[cfg(test)]
 mod test_tokens;
 mod wake_store;
 pub use jcode_base::external_auth;

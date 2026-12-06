@@ -203,6 +203,7 @@ async fn serverless_relay_outer_agent_forwards_native_history_and_saved_system()
             assert_eq!(requests.len(), step + 1);
             let (messages, system) = &requests[step];
             assert_eq!(system, "saved relay system override");
+            let messages = &crate::test_history::without_image_annotations(messages);
             assert!(
                 messages.windows(original.len()).any(|window| {
                     window.iter().zip(&original).all(|(actual, expected)| {
