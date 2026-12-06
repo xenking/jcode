@@ -122,13 +122,41 @@ cp "$FIXTURES/${url##*/}" "$out"
         self.assertNotEqual(self.run_install().returncode, 0)
         self.assertFalse((self.root / "curl_log").exists())
 
-    def test_default_directory_without_github_path(self):
+    def test_no_local_default_even_with_runner_temp(self):
         self.fixture()
         self.env.pop("JUSTRUST_INSTALL_DIR")
-        self.env.pop("GITHUB_PATH")
+        self.env.pop("CI", None)
+        self.env["RUNNER_TEMP"] = str(self.root / "runner temp")
+        existing = self.root / ".local/bin/justrust"
+        existing.parent.mkdir(parents=True)
+        existing.write_text("owner's justrust")
+        result = self.run_install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("JUSTRUST_INSTALL_DIR", result.stderr)
+        self.assertEqual(existing.read_text(), "owner's justrust")
+        self.assertFalse((self.root / "curl_log").exists())
+        self.assertFalse(self.pathfile.exists())
+
+    def test_ci_default_installs_and_exports_runner_temp_bin(self):
+        self.fixture()
+        self.env.pop("JUSTRUST_INSTALL_DIR")
+        runner = self.root / "runner temp"
+        self.env.update(CI="true", RUNNER_TEMP=str(runner))
         result = self.run_install()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue((self.root / ".local/bin/justrust").exists())
+        install = runner / "justrust/bin"
+        self.assertTrue((install / "justrust").is_file())
+        self.assertEqual(self.pathfile.read_text().splitlines(), [str(install.resolve())])
+        self.assertFalse((self.root / ".local").exists())
+
+    def test_ci_without_runner_temp_fails_before_download(self):
+        self.env.pop("JUSTRUST_INSTALL_DIR")
+        self.env.pop("RUNNER_TEMP", None)
+        self.env["CI"] = "true"
+        result = self.run_install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("RUNNER_TEMP", result.stderr)
+        self.assertFalse((self.root / "curl_log").exists())
 
     def test_shasum_fallback(self):
         # Isolate PATH so sha256sum is genuinely unavailable.

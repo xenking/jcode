@@ -3,6 +3,13 @@
 set -euo pipefail
 readonly version='v0.1.0-alpha.17'
 fail() { printf 'install_justrust_ci: %s\n' "$*" >&2; exit 1; }
+install_dir=${JUSTRUST_INSTALL_DIR:-}
+if [[ -z "$install_dir" ]]; then
+    [[ "${CI:-}" == true || "${CI:-}" == 1 ]] || fail 'set JUSTRUST_INSTALL_DIR explicitly outside CI'
+    [[ -n "${RUNNER_TEMP:-}" ]] || fail 'CI default requires RUNNER_TEMP or an explicit JUSTRUST_INSTALL_DIR'
+    install_dir="$RUNNER_TEMP/justrust/bin"
+fi
+[[ "$install_dir" != *$'\n'* && "$install_dir" != *$'\r'* ]] || fail 'invalid install directory'
 case "$(uname -s):$(uname -m)" in
     Linux:x86_64) target=x86_64-unknown-linux-musl ;;
     Linux:aarch64|Linux:arm64) target=aarch64-unknown-linux-musl ;;
@@ -21,8 +28,6 @@ if [[ -n "${JUSTRUST_TEST_BASE_URL:-}" ]]; then
     [[ "${JUSTRUST_ALLOW_TEST_URL:-}" == 1 ]] || fail 'test URL requires JUSTRUST_ALLOW_TEST_URL=1'
     base=${JUSTRUST_TEST_BASE_URL%/}
 fi
-install_dir=${JUSTRUST_INSTALL_DIR:-"$HOME/.local/bin"}
-[[ "$install_dir" != *$'\n'* && "$install_dir" != *$'\r'* ]] || fail 'invalid install directory'
 archive="justrust-$target.tar.gz"
 work=$(mktemp -d)
 staged=''
