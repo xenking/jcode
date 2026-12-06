@@ -738,23 +738,22 @@ async fn desktop_tool_keeps_its_steering() {
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
     let registry = Registry::new(provider).await;
     let definitions = registry.definitions(None).await;
-    let description = |name: &str| {
-        definitions
-            .iter()
-            .find(|def| def.name == name)
-            .map(|def| def.description.as_str())
-            .unwrap_or_else(|| panic!("{name} is not registered"))
-    };
-
-    let desktop = description("macos_computer_use");
-    assert!(
-        desktop.contains("act only on the requested task"),
-        "desktop control keeps the restraint: {desktop}"
-    );
-    assert!(
-        desktop.contains("background"),
-        "desktop control keeps the background-first rule: {desktop}"
-    );
+    let tool = definitions
+        .iter()
+        .find(|def| def.name == "macos_computer_use");
+    if cfg!(target_os = "macos") {
+        let desktop = &tool.expect("registered on macOS").description;
+        assert!(
+            desktop.contains("act only on the requested task"),
+            "{desktop}"
+        );
+        assert!(desktop.contains("background"), "{desktop}");
+    } else {
+        assert!(
+            tool.is_none(),
+            "macOS desktop control must not register elsewhere"
+        );
+    }
 }
 
 fn collect_param_descriptions(schema: &Value, path: &str, out: &mut Vec<(String, String)>) {
@@ -1269,11 +1268,11 @@ fn the_dialect_sweep_catches_the_issue_754_schema() {
 /// name disappearing means a tool became strict-eligible and the list is stale.
 #[tokio::test]
 async fn only_the_known_open_world_tools_are_ineligible_for_openai_strict_mode() {
-    // Applet views, state, and patch payloads accept open objects.
+    // Applet views (including ask forms), applet state, and patches accept open objects.
     // todo's update items are open on purpose: repeating every item field a
     // third time cost ~230 tokens per request. apply_todo_patch rejects
     // unknown fields instead.
-    const KNOWN_OPEN_WORLD_TOOLS: &[&str] = &["applet", "batch", "browser", "todo"];
+    const KNOWN_OPEN_WORLD_TOOLS: &[&str] = &["applet", "ask", "batch", "browser", "todo"];
 
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
     let registry = Registry::new(provider).await;

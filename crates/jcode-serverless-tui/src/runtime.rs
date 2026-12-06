@@ -162,6 +162,18 @@ impl Drop for TerminalMode {
     }
 }
 
+fn parse_dump_size(size: &str) -> Result<(u16, u16)> {
+    let (width, height) = size
+        .split_once('x')
+        .context("--dump size must be WIDTHxHEIGHT")?;
+    let size = (width.parse()?, height.parse()?);
+    anyhow::ensure!(
+        size.0 > 0 && size.1 > 0,
+        "--dump dimensions must be positive"
+    );
+    Ok(size)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,16 +204,4 @@ mod tests {
         assert_eq!(dashboard_lock(&shared).poll_count, 7);
         assert!(!shared.is_poisoned());
     }
-}
-
-fn parse_dump_size(size: &str) -> Result<(u16, u16)> {
-    let (width, height) = size
-        .split_once('x')
-        .context("--dump size must be WIDTHxHEIGHT")?;
-    let size = (width.parse()?, height.parse()?);
-    anyhow::ensure!(
-        size.0 > 0 && size.1 > 0,
-        "--dump dimensions must be positive"
-    );
-    Ok(size)
 }

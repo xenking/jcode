@@ -601,19 +601,14 @@ mod tests {
             ("ordinary", ordinary.as_str(), 100_000),
             ("invalid", "@@not base64@@", 100_000),
         ] {
-            for (label, check) in [
-                (
-                    "baseline",
-                    baseline_needs_change as fn(&str, &str, u32) -> bool,
-                ),
-                ("shared", |media: &str, data: &str, edge| {
-                    data.len() > IMAGE_BASE64_BYTE_LIMIT
-                        || decoded_image_needs_change(media, data, edge)
-                }),
-            ] {
+            for (label, baseline) in [("baseline", true), ("shared", false)] {
                 let start = cpu_ns();
                 for _ in 0..iterations {
-                    std::hint::black_box(check("image/png", std::hint::black_box(data), 8000));
+                    std::hint::black_box(preflight_probe(
+                        "image/png",
+                        Some(std::hint::black_box(data)),
+                        baseline,
+                    ));
                 }
                 eprintln!(
                     "image-preflight {name} {label}: iterations={iterations} cpu_ns={}",

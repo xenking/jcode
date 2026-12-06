@@ -78,7 +78,7 @@ fn live_queries_and_fragmented_color_replies_work_through_crossterm() {
                 &mut slave,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
-                &mut size,
+                &raw mut size,
             )
         },
         0

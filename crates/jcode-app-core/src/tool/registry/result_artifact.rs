@@ -361,7 +361,7 @@ impl Tool for ReadResultTool {
         "read_result"
     }
     fn description(&self) -> &str {
-        "Read a result: handle from this session. Page exact bytes (base64) or lines, select a JSON pointer and project fields, or search text. Offsets are zero-based."
+        "Read a stored result by handle. Page bytes or lines, project JSON, or search text."
     }
     fn effect(&self, _: &Value, _: &ToolContext) -> ToolEffect {
         ToolEffect::HostRead

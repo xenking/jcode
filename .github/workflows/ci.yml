@@ -75,6 +75,11 @@ jobs:
         env:
           JCODE_API_KEY: ${{ secrets.JUSTRUST_API_KEY }}
         run: bash scripts/justrust_ci_run.sh clippy --locked --all-targets --all-features -- -D warnings
+      - name: Run workspace clippy with warnings denied
+        if: ${{ !cancelled() }}
+        env:
+          JCODE_API_KEY: ${{ secrets.JUSTRUST_API_KEY }}
+        run: bash scripts/justrust_ci_run.sh clippy --locked --workspace --all-targets --keep-going -- -D warnings
 
       - name: Enforce Cargo.lock is up to date
         if: ${{ !cancelled() }}
@@ -272,7 +277,7 @@ jobs:
           # race on the shared `~/.rustup/downloads/*.partial` file and fail with
           # "could not rename ... No such file or directory". Fetching it once here
           # removes the race. (Was failing every Build & Test job.)
-          components: rust-src
+          components: ${{ runner.os == 'macOS' && 'rust-src, clippy' || 'rust-src' }}
 
       - uses: Swatinem/rust-cache@v2
         if: ${{ runner.os == 'macOS' || env.JCODE_CI_HAS_JUSTRUST != 'true' }}
@@ -362,6 +367,17 @@ jobs:
         run: |
           cargo test --locked --target ${{ matrix.target }} -p jcode-base --lib browser_session -- --nocapture
           cargo test --locked --target ${{ matrix.target }} -p jcode-app-core --lib browser_session -- --nocapture
+
+      - name: Run app-core and provider contract tests
+        shell: bash
+        run: |
+          cargo_bin="$(rustup which cargo)"
+          python3 .github/scripts/run_with_timeout.py 1200 "$cargo_bin" test --locked --target ${{ matrix.target }} \
+            -p jcode-app-core -p jcode-provider-openai-runtime --lib --no-fail-fast
+          python3 .github/scripts/run_with_timeout.py 600 "$cargo_bin" test --locked --target ${{ matrix.target }} \
+            -p jcode-schema-dialect --test recovery_coverage
+          CEREBRAS_API_KEY=fixture-credential python3 .github/scripts/run_with_timeout.py 600 "$cargo_bin" test --locked \
+            --target ${{ matrix.target }} -p jcode --bin jcode auto_provider_noninteractive_skips_untrusted_external_auth_instead_of_blocking
 
       - name: Run automatic model discovery regressions (Linux only)
         if: runner.os == 'Linux'
@@ -549,6 +565,11 @@ jobs:
         shell: bash
         run: |
           scripts/check_warning_budget.sh
+
+      - name: Lint Anthropic test targets (macOS)
+        if: runner.os == 'macOS'
+        # Its Linux-only replay probes must leave the other test targets clean.
+        run: bash scripts/justrust_ci_run.sh clippy --locked --target ${{ matrix.target }} -p jcode-provider-anthropic --all-targets -- -D warnings
 
       - name: Security preflight (Linux)
         if: ${{ !cancelled() && runner.os == 'Linux' }}

@@ -70,7 +70,7 @@ async fn jarvis_delegation_policy_only_changes_the_attached_root() {
             .description
     };
     let baseline = swarm(agent.tool_definitions_for_debug().await);
-    assert!(baseline.contains("keep working yourself"));
+    assert!(baseline.contains(crate::prompt::DEFAULT_SWARM_PROMPT.trim()));
     assert!(
         !agent
             .build_system_prompt_split(None)
@@ -106,7 +106,7 @@ async fn jarvis_delegation_policy_only_changes_the_attached_root() {
     }
     let description = swarm(agent.tool_definitions_for_debug().await);
     assert!(description.contains("single-lane work"));
-    assert!(!description.contains("keep working yourself"));
+    assert!(!description.contains(crate::prompt::DEFAULT_SWARM_PROMPT.trim()));
     agent.session.apply_lineage(crate::session::Lineage {
         parent_id: Some("coordinator".into()),
         ..agent.session.lineage()

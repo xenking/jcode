@@ -60,6 +60,7 @@ async fn registry() -> Registry {
 
 #[tokio::test]
 async fn large_result_roundtrip_via_mcp_and_codemode() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let registry = registry().await;
     let session = format!("result-fixture-{}", uuid::Uuid::new_v4());
     let script = registry

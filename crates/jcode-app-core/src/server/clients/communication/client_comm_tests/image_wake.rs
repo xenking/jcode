@@ -14,17 +14,14 @@ use tokio::sync::{Mutex, RwLock, broadcast, mpsc};
 
 /// A temporary `JCODE_HOME` holding one saved session with one PNG.
 struct ImageHome {
-    dir: tempfile::TempDir,
-    previous: Option<std::ffi::OsString>,
+    sandbox: crate::auth::test_sandbox::AuthTestSandbox,
     image_id: String,
 }
 
 impl ImageHome {
     fn new() -> Self {
         use base64::Engine as _;
-        let dir = tempfile::tempdir().expect("temp home");
-        let previous = std::env::var_os("JCODE_HOME");
-        crate::env::set_var("JCODE_HOME", dir.path());
+        let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().expect("temp home");
         let mut png = std::io::Cursor::new(Vec::new());
         image::DynamicImage::new_rgb8(2, 3)
             .write_to(&mut png, image::ImageFormat::Png)
@@ -45,24 +42,11 @@ impl ImageHome {
         );
         source.save().expect("save source session");
         let image_id = source.session_images().remove(0).image_id;
-        Self {
-            dir,
-            previous,
-            image_id,
-        }
+        Self { sandbox, image_id }
     }
 
     fn deferred_wakes(&self) -> usize {
-        std::fs::read_dir(self.dir.path().join("deferred-wakes")).map_or(0, |dir| dir.count())
-    }
-}
-
-impl Drop for ImageHome {
-    fn drop(&mut self) {
-        match self.previous.take() {
-            Some(home) => crate::env::set_var("JCODE_HOME", home),
-            None => crate::env::remove_var("JCODE_HOME"),
-        }
+        std::fs::read_dir(self.sandbox.root().join("deferred-wakes")).map_or(0, |dir| dir.count())
     }
 }
 
@@ -185,7 +169,6 @@ async fn wake_busy_worker(message: String) -> (Fixture, tokio::sync::OwnedMutexG
 
 #[tokio::test]
 async fn image_wake_to_a_running_worker_waits_for_its_next_safe_point() {
-    let _env = crate::storage::lock_test_env();
     let home = ImageHome::new();
     let (fixture, _busy) = wake_busy_worker(format!("see [#{}]", home.image_id)).await;
 
@@ -229,7 +212,6 @@ async fn assert_delivered_once(fixture: &Fixture) {
 
 #[tokio::test]
 async fn image_wake_injected_mid_turn_is_not_delivered_again_when_the_turn_closes() {
-    let _env = crate::storage::lock_test_env();
     let home = ImageHome::new();
     let (fixture, mut busy) = wake_busy_worker(format!("see [#{}]", home.image_id)).await;
 
@@ -242,7 +224,6 @@ async fn image_wake_injected_mid_turn_is_not_delivered_again_when_the_turn_close
 
 #[tokio::test]
 async fn image_wake_gets_its_own_turn_when_the_running_turn_closes_first() {
-    let _env = crate::storage::lock_test_env();
     let home = ImageHome::new();
     let (fixture, busy) = wake_busy_worker(format!("see [#{}]", home.image_id)).await;
 
@@ -268,7 +249,6 @@ async fn image_wake_gets_its_own_turn_when_the_running_turn_closes_first() {
 
 #[tokio::test]
 async fn image_wake_remains_durable_until_the_previous_turn_releases_its_lease() {
-    let _env = crate::storage::lock_test_env();
     let home = ImageHome::new();
     let (fixture, busy) = wake_busy_worker(format!("see [#{}]", home.image_id)).await;
     let session_id = busy.session_id().to_owned();

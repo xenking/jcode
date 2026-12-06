@@ -90,21 +90,22 @@ async fn worker_http_tools(
         result = &mut capture => result.unwrap().expect("capture provider request"),
         _ = worker.run_once_capture("inspect tools") => capture.await.unwrap().expect("capture provider request"),
     };
-    let expected_model = match route {
-        "openai" => "gpt-6.1-sol",
-        "opencode-go" => "deepseek-v4.1-flash",
+    let (expected_model, runner, other_runner) = match route {
+        "openai" => ("gpt-6.1-sol", "exec", "codemode"),
+        "opencode-go" => ("deepseek-v4.1-flash", "codemode", "exec"),
         _ => panic!("unexpected route {route}"),
     };
     assert_eq!(body["model"], expected_model, "wrong {route} model");
     let tools = body["tools"].as_array().expect("tools array");
-    for name in ["agentgrep", "codemode"] {
-        assert!(
-            tools
-                .iter()
-                .any(|tool| tool["name"] == name || tool["function"]["name"] == name),
-            "{route}: missing {name}"
-        );
+    let has_tool = |name: &str| {
+        tools
+            .iter()
+            .any(|tool| tool["name"] == name || tool["function"]["name"] == name)
+    };
+    for name in ["agentgrep", runner] {
+        assert!(has_tool(name), "{route}: missing {name}");
     }
+    assert!(!has_tool(other_runner), "{route}: leaked {other_runner}");
 }
 
 #[tokio::test]

@@ -1,16 +1,23 @@
 //! Exact-output legacy comparison and opt-in real thread CPU/allocation probe.
 use super::native_display_legacy::*;
 use super::*;
+#[cfg(target_os = "linux")]
 use std::alloc::{GlobalAlloc, Layout, System};
+#[cfg(target_os = "linux")]
 use std::cell::Cell;
+#[cfg(target_os = "linux")]
 use std::hint::black_box;
 
+#[cfg(target_os = "linux")]
 thread_local! {
     static COUNTS: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
 }
+#[cfg(target_os = "linux")]
 struct CountingAllocator;
+#[cfg(target_os = "linux")]
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
+#[cfg(target_os = "linux")]
 fn record(bytes: usize) {
     let _ = COUNTS.try_with(|counts| {
         if let Some((calls, total)) = counts.get() {
@@ -18,6 +25,7 @@ fn record(bytes: usize) {
         }
     });
 }
+#[cfg(target_os = "linux")]
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         record(layout.size());
@@ -36,6 +44,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
     }
 }
 /// Counts allocation/reallocation requests and requested bytes, not RSS or live memory.
+#[cfg(target_os = "linux")]
 pub(super) fn measure_allocations<T>(f: impl FnOnce() -> T) -> (T, (u64, u64)) {
     struct Reset;
     impl Drop for Reset {
@@ -252,10 +261,9 @@ fn native_display_frozen_legacy_exact_outputs() {
 #[cfg(target_os = "linux")]
 fn native_display_actual_cpu_allocation_probe() {
     let iterations = 2000;
-    assert!(
-        !cfg!(debug_assertions),
-        "CPU probe requires an optimized build"
-    );
+    if cfg!(debug_assertions) {
+        panic!("CPU probe requires an optimized build");
+    }
     for (name, blocks) in cases() {
         for mode in ["fallback", "replay", "downgrade"] {
             let replay = mode != "fallback";
@@ -312,7 +320,9 @@ fn native_display_actual_cpu_allocation_probe() {
 #[ignore = "optimized three-way actual thread CPU/allocation probe"]
 #[cfg(target_os = "linux")]
 fn borrowed_replay_actual_cpu_allocation_probe() {
-    assert!(!cfg!(debug_assertions));
+    if cfg!(debug_assertions) {
+        panic!("CPU probe requires an optimized build");
+    }
     let iterations = 2000;
     for (name, blocks) in cases() {
         for replay in [false, true] {

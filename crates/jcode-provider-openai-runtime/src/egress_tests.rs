@@ -73,7 +73,7 @@ fn served(upstream: &Upstream) -> usize {
 
 /// The store assigns the label, so the policy names the stored one.
 fn account(requested: &str) -> String {
-    let label = jcode_base::auth::codex::upsert_account(jcode_base::auth::codex::OpenAiAccount {
+    jcode_base::auth::codex::upsert_account(jcode_base::auth::codex::OpenAiAccount {
         label: requested.into(),
         access_token: "fixture-key".into(),
         refresh_token: "fixture-refresh".into(),
@@ -82,8 +82,7 @@ fn account(requested: &str) -> String {
         expires_at: None,
         email: None,
     })
-    .unwrap();
-    label
+    .unwrap()
 }
 
 fn activate(label: &str) {

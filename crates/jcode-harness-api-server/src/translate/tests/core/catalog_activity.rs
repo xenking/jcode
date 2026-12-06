@@ -375,8 +375,10 @@ fn session_catalog_rows_do_not_depend_on_the_page_limit() {
                         .to_string(),
                 )
                 .unwrap();
-                let mut bridge = BridgeState::default();
-                bridge.session_id = Some("attached".into());
+                let mut bridge = BridgeState {
+                    session_id: Some("attached".into()),
+                    ..BridgeState::default()
+                };
                 bridge.user_connected_sessions.insert("connected".into());
                 let ApiEvent::Sessions { sessions, .. } = only_reply_event(
                     bridge.api_request_to_legacy(&json!({"req": "list_sessions", "id": 1,

@@ -188,21 +188,17 @@ async fn bash_search_hint_is_scoped_and_nonblocking() {
     ctx.working_dir = Some(dir.path().into());
     let tool = BashTool::new();
     let run = |command: &str| tool.execute(json!({"command": command}), ctx.clone());
-    let result = run("rg foo src").await.unwrap();
-    assert!(result.output.contains("foo"));
-    assert!(result.output.contains("agentgrep"));
-    assert!(
-        !run("rg foo src")
-            .await
-            .unwrap()
-            .output
-            .contains("agentgrep")
-    );
+    let result = run("grep foo src/a").await.unwrap();
+    let output = &result.output;
+    assert!(output.lines().any(|s| s == "foo"), "{output}");
+    assert!(output.contains("agentgrep"));
+    let next = run("grep foo src/a").await.unwrap();
+    assert!(!next.output.contains("agentgrep"));
     for command in [
         "git log",
         "justrust test",
-        "rg foo src > output",
-        "rg foo src | tee output",
+        "grep foo src/a > output",
+        "grep foo src/a | tee output",
     ] {
         let mut other = ctx.clone();
         other.session_id = format!("search-hint-{command}");

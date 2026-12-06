@@ -250,8 +250,8 @@ async fn swarm_summary_reads_a_busy_runtime_without_waiting() {
 
     request(outsider, target, None).await.unwrap();
     assert!(
-        matches!(rx.try_recv().unwrap(), ServerEvent::Error { message, retry_after_secs: None, .. }
-        if message.contains("not in the same swarm"))
+        matches!(rx.try_recv().unwrap(), ServerEvent::Error { id: 1, message, retry_after_secs: None }
+        if message.contains("outside the swarm scope"))
     );
     assert!(rx.try_recv().is_err());
 

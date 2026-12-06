@@ -1294,13 +1294,9 @@ mod live_image_tests {
         let mut ihdr = side.to_be_bytes().to_vec();
         ihdr.extend(side.to_be_bytes());
         ihdr.extend([8, 2, 0, 0, 0]);
-        let mut raw = Vec::new();
-        for _ in 0..side {
-            raw.push(0);
-            for _ in 0..side {
-                raw.extend(rgb);
-            }
-        }
+        let mut row = vec![0];
+        row.extend(rgb.repeat(side as usize));
+        let raw = row.repeat(side as usize);
         let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
         z.write_all(&raw).unwrap();
         let mut png = b"\x89PNG\r\n\x1a\n".to_vec();

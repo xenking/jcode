@@ -19,11 +19,10 @@ fn measure(
 
 #[test]
 #[ignore = "optimized alternating CPU/allocation probe: run --release --ignored --nocapture"]
-fn alternating_repair_cpu_and_allocations() {
-    assert!(
-        !cfg!(debug_assertions),
-        "CPU probe requires an optimized build"
-    );
+fn alternating_repair_cpu_and_allocations() -> Result<(), &'static str> {
+    if cfg!(debug_assertions) {
+        return Err("CPU probe requires an optimized build");
+    }
     let normal: Vec<_> = (0..256)
         .map(|i| {
             message(
@@ -114,4 +113,5 @@ fn alternating_repair_cpu_and_allocations() {
         assert!(optimized.2 <= legacy.2);
         assert!(optimized.0 <= legacy.0, "thread CPU regression on {name}");
     }
+    Ok(())
 }
