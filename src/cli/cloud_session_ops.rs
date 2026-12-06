@@ -49,10 +49,10 @@ pub(super) fn fork(
         bail!("cannot fork a non-owning local transcript: {block}");
     }
     let mut child = session::Session::create(Some(parent_id.clone()), None);
+    child.inherit_messages(&parent)?;
     child.inherit_from(
         &parent,
-        Inherit::MESSAGES
-            | Inherit::COMPACTION
+        Inherit::COMPACTION
             | Inherit::SYSTEM_PROMPT
             | Inherit::WORKING_DIR
             | Inherit::ROUTE

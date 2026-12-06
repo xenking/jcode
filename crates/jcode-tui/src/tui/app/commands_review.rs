@@ -697,7 +697,7 @@ fn clone_session_for_review(
 ) -> anyhow::Result<(String, String)> {
     let parent_session_id = current_feedback_target_session_id(app);
     let mut child = Session::create(Some(parent_session_id), Some(session_title.to_string()));
-    child.replace_messages(app.session.cloned_messages());
+    child.inherit_messages(&app.session)?;
     child.inherit_from(
         &app.session,
         Inherit::COMPACTION | Inherit::WORKING_DIR | Inherit::SUBAGENT_MODEL,
@@ -727,10 +727,10 @@ fn clone_session_for_review(
 fn clone_session_for_prompt(app: &App) -> anyhow::Result<(String, String)> {
     let parent_session_id = active_session_id(app);
     let mut child = Session::create(Some(parent_session_id.clone()), None);
+    child.inherit_messages(&app.session)?;
     child.inherit_from(
         &app.session,
-        Inherit::MESSAGES
-            | Inherit::COMPACTION
+        Inherit::COMPACTION
             | Inherit::SYSTEM_PROMPT
             | Inherit::WORKING_DIR
             | Inherit::ROUTE

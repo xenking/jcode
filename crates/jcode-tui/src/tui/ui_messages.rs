@@ -948,11 +948,6 @@ struct ToolOutputTokenBadge {
     color: Color,
 }
 
-fn tool_output_token_badge(content: &str) -> ToolOutputTokenBadge {
-    let tokens = crate::message::estimate_text(crate::message::TokenFamily::default(), content);
-    token_badge_for_count(tokens)
-}
-
 fn token_badge_for_count(tokens: usize) -> ToolOutputTokenBadge {
     let color = match crate::util::approx_tool_output_token_severity(tokens) {
         crate::util::ApproxTokenSeverity::Normal => rgb(118, 118, 118),

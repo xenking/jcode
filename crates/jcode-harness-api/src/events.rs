@@ -262,6 +262,14 @@ pub enum ApiEvent {
         ask: Option<Box<jcode_session_types::AskRecord>>,
     },
 
+    /// Estimated provider context charge of both sides of a completed tool call.
+    ToolTokenUsage {
+        session_id: String,
+        call_id: String,
+        argument_tokens: usize,
+        result_tokens: usize,
+    },
+
     /// Images the model just received from a tool result or image generator.
     /// Clients should render these at their transcript anchor immediately.
     SidePaneImages {
@@ -1267,27 +1275,7 @@ pub struct RenderedImage {
 }
 
 #[cfg(test)]
-mod image_history_tests {
-    use super::*;
-
-    #[test]
-    fn image_history_boundary_is_optional_and_round_trips() {
-        let legacy = serde_json::json!({"media_type": "image/png", "data": "bytes", "label": null,
-            "source": {"kind": "tool_result", "tool_name": "read"}, "anchor": {"kind": "tool_call", "id": "read-1"}});
-        let mut image: RenderedImage = serde_json::from_value(legacy.clone()).unwrap();
-        assert_eq!(image.history_message_index, None);
-        assert_eq!(serde_json::to_value(&image).unwrap(), legacy);
-        for boundary in [0, 3] {
-            image.history_message_index = Some(boundary);
-            let encoded = serde_json::to_value(&image).unwrap();
-            assert_eq!(encoded["history_message_index"], boundary);
-            assert_eq!(
-                serde_json::from_value::<RenderedImage>(encoded).unwrap(),
-                image
-            );
-        }
-    }
-}
+mod image_history_tests;
 
 #[cfg(test)]
 mod response_stats_tests;

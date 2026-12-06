@@ -1585,7 +1585,7 @@ impl Agent {
                         {
                             ambient_cycle_ended = true;
                         }
-                        let output = cap_tool_output_for_history(&tc.name, output);
+                        let output = self.shape_tool_output_for_history(&tc.name, output);
                         Bus::global().publish(BusEvent::ToolUpdated(ToolEvent {
                             session_id: self.session.id().to_owned(),
                             message_id: message_id.clone(),

@@ -123,6 +123,9 @@ impl Agent {
             .message_at(stored_len)
             .map(|message| message.timestamp)
         {
+            // The last todo result the model saw may be in the discarded suffix.
+            crate::tool::todo::output::invalidate_model_view(self.session.id())
+                .map_err(|error| format!("Could not reset the todo receipt baseline: {error:#}"))?;
             if snapshot
                 .compaction
                 .as_ref()
@@ -184,6 +187,12 @@ impl Agent {
         let Some(snapshot) = self.rewind_undo_snapshot.take() else {
             return Err("No rewind to undo.".to_string());
         };
+        if let Err(error) = crate::tool::todo::output::invalidate_model_view(self.session.id()) {
+            self.rewind_undo_snapshot = Some(snapshot);
+            return Err(format!(
+                "Could not reset the todo receipt baseline: {error:#}"
+            ));
+        }
 
         let current_count = self.session.rewind_target_count();
         let restored = snapshot.visible_message_count.saturating_sub(current_count);
