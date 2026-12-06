@@ -150,6 +150,8 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         crate::config::invalidate_config_cache();
     }
 
+    #[cfg(unix)]
+    let explicit_serverless = args.explicit_serverless();
     match args.command {
         Some(Command::Mcp { action }) => super::mcp::run(action).await?,
         Some(Command::Serve {
@@ -216,18 +218,15 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             stdio,
             require_serverless_context,
         }) => {
-            validate_serverless_context_guard(
-                require_serverless_context,
-                args.explicit_serverless(),
-            )?;
-            if stdio || args.explicit_serverless() {
+            validate_serverless_context_guard(require_serverless_context, explicit_serverless)?;
+            if stdio || explicit_serverless {
                 if stdio {
                     crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
                 }
                 // Explicit sockets and SSH tunnels must also fail closed:
                 // absence of a remote daemon never permits local inference.
                 prepare_api_daemon(
-                    args.explicit_serverless(),
+                    explicit_serverless,
                     server_is_running(),
                     spawn_server(
                         &args.provider,
@@ -255,7 +254,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             // over a daemon that was fine, so report and listen anyway. If the
             // daemon really is absent, per-client dials fail with a message
             // naming the socket, which is the smaller and more accurate error.
-            if !args.explicit_serverless()
+            if !explicit_serverless
                 && let Err(error) = spawn_server(
                     &args.provider,
                     args.model.as_deref(),
