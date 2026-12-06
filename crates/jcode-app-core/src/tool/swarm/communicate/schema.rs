@@ -162,9 +162,9 @@ pub(super) fn parameters() -> Value {
                     "models": {"type": "array", "items": {"type": "string"}}
                 }
             },
-            "requests": {"type": "integer", "minimum": 0, "description": "Extra provider requests to request or grant."},
-            "tool_calls": {"type": "integer", "minimum": 0, "description": "Extra calls to request or grant."},
-            "runtime_secs": {"type": "integer", "minimum": 0, "description": "Extra seconds to request or grant."},
+            "requests": {"type": "integer", "minimum": 0, "description": "Extra provider requests."},
+            "tool_calls": {"type": "integer", "minimum": 0, "description": "Extra tool calls."},
+            "runtime_secs": {"type": "integer", "minimum": 0, "description": "Extra seconds."},
             "request_id": {"type": "string", "description": "Required for grant_budget and deny_budget."},
             "reason": {"type": "string", "description": "Required for request_budget and deny_budget."},
             "remaining_work": {"type": "string", "description": "Required work summary for request_budget."},
