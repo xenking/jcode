@@ -28,7 +28,7 @@ pub(crate) fn copilot_pricing(model: &str) -> RouteCheapnessEstimate {
 
 struct OpenRouterPrices {
     rates: RouteCheapnessEstimate,
-    cache_write_usd_per_token: Option<f64>,
+    cache_write_usd_per_mtok: Option<f64>,
 }
 
 fn openrouter_prices_from_model(
@@ -46,9 +46,9 @@ fn openrouter_prices_from_model(
             confidence,
             note,
         )?,
-        cache_write_usd_per_token: pricing.input_cache_write.as_deref().and_then(
+        cache_write_usd_per_mtok: pricing.input_cache_write.as_deref().and_then(
             |price| match price.parse::<f64>() {
-                Ok(rate) if rate.is_finite() && rate >= 0.0 => Some(rate),
+                Ok(rate) if rate.is_finite() && rate >= 0.0 => Some(rate * 1_000_000.0),
                 _ => None,
             },
         ),
@@ -396,7 +396,7 @@ fn usage_cost_micros(
     };
     let openrouter_write_price = router
         .as_ref()
-        .and_then(|price| price.cache_write_usd_per_token);
+        .and_then(|price| price.cache_write_usd_per_mtok);
     let estimate = if let Some(router) = router {
         router.rates
     } else if anthropic && service_tier == Some("fast") {
@@ -698,7 +698,7 @@ mod tests {
         assert_eq!(prices.rates.input_price_per_mtok_micros, Some(2_500_000));
         assert_eq!(prices.rates.output_price_per_mtok_micros, Some(15_000_000));
         assert_eq!(prices.rates.cache_read_price_per_mtok_micros, Some(250_000));
-        assert_eq!(prices.cache_write_usd_per_token, Some(0.000003));
+        assert_eq!(prices.cache_write_usd_per_mtok, Some(3.0));
     }
 
     #[test]
