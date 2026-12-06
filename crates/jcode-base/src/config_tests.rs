@@ -562,11 +562,7 @@ fn test_env_override_lifecycle_hooks() {
     let mut cfg = Config::default();
     cfg.apply_env_overrides();
     assert_eq!(
-        cfg.hooks
-            .turn_end
-            .unwrap()
-            .for_tool(None)
-            .collect::<Vec<_>>(),
+        Vec::from_iter(cfg.hooks.turn_end.unwrap().for_tool(None)),
         vec!["notify-one --direct", "notify-two 'quoted arg'"]
     );
 
