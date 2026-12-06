@@ -824,7 +824,8 @@ fn send_action(app: &App, alternate_shortcut: bool) -> SendAction {
         return SendAction::Submit;
     }
     if !alternate_shortcut
-        && ((app.is_remote
+        && ((!app.is_processing
+            && app.is_remote
             && (!app.server_queued_prompts.is_empty()
                 || app
                     .pending_queue_requests
