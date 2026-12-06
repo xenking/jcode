@@ -10,7 +10,6 @@ const CURSOR_API_BASE: &str = "https://api2.cursor.sh";
 const CURSOR_OAUTH_CLIENT_ID: &str = "KbZUR41cY7W6zRSdpSUJ7I7mLYBKOCmB";
 pub(crate) const CURSOR_AUTH_FILE_SOURCE_ID: &str = "cursor_auth_json";
 const CURSOR_VSCDB_SOURCE_ID: &str = "cursor_vscdb";
-const CURSOR_DIRECT_CLIENT_VERSION_DEFAULT: &str = "3.8.24";
 
 pub mod login;
 use login::{CURSOR_LOGIN_SOURCE, load_login};
@@ -175,14 +174,6 @@ pub fn trust_external_auth_source(source: ExternalCursorAuthSource) -> Result<()
     Ok(())
 }
 
-/// Resolve the advertised client version for native Cursor API requests.
-pub fn cursor_direct_client_version() -> String {
-    jcode_env::var("JCODE_CURSOR_CLIENT_VERSION")
-        .ok()
-        .map(|raw| raw.trim().to_string())
-        .filter(|raw| !raw.is_empty())
-        .unwrap_or_else(|| CURSOR_DIRECT_CLIENT_VERSION_DEFAULT.to_string())
-}
 /// Check if Cursor IDE's local vscdb has an access token.
 pub(crate) fn has_cursor_vscdb_token() -> bool {
     vscdb_trusted() && read_vscdb_token().is_ok()
