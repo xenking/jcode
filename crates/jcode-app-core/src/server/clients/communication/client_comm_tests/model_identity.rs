@@ -54,6 +54,7 @@ async fn failover_regression_busy_model_identity_tracks_the_serving_route() {
 }
 
 async fn check_busy_model_identity(switch: bool) {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let requester = test_agent().await;
     let peer = if switch {
         let provider: Arc<dyn Provider> = Arc::new(SwitchedWorker::default());
