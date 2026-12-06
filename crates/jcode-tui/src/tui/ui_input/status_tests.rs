@@ -594,8 +594,8 @@ fn swarm_effort_model_status_uses_shared_label() {
         Some(crate::tui::app::effort_display_label("swarm"))
     );
     // Rungs are glyphs on the pinned line; the name lives in /effort and /model.
-    assert_eq!(overscroll_short_reasoning(" high "), Some("◒"));
-    assert_eq!(overscroll_short_reasoning("max"), Some("◉"));
+    assert_eq!(overscroll_short_reasoning(" high "), Some("✶"));
+    assert_eq!(overscroll_short_reasoning("max"), Some("✹"));
     assert_eq!(overscroll_short_reasoning("future"), Some("future"));
     assert_eq!(overscroll_short_reasoning(" "), None);
 }

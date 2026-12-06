@@ -39,11 +39,11 @@ pub(crate) fn effort_menu_label(effort: &'static str) -> &'static str {
     match effort {
         "none" => "⦸ None",
         "minimal" => "○ Minimal",
-        "low" => "◔ Low",
-        "medium" => "◑ Medium",
-        "high" => "◒ High",
-        "xhigh" => "◕ xHigh",
-        "max" => "◉ Max",
+        "low" => "✧ Low",
+        "medium" => "✦ Medium",
+        "high" => "✶ High",
+        "xhigh" => "✷ xHigh",
+        "max" => "✹ Max",
         other => effort_display_label(other),
     }
 }
@@ -58,10 +58,51 @@ pub(crate) fn effort_glyph_label(effort: &str) -> String {
 }
 
 /// Glyph alone, for compact chrome (status line, cards, badges). Modes keep
-/// their word because a circle would claim a rung they do not have.
+/// their word because a glyph would claim a rung they do not have.
 pub(crate) fn effort_compact(effort: &str) -> String {
     match jcode_provider_core::reasoning_effort_glyph(effort) {
         Some(glyph) => glyph.to_string(),
         None => effort_display_label(effort).to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use unicode_width::UnicodeWidthStr;
+
+    const RUNGS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+    /// The static menu labels cannot call the provider-core table, so pin them
+    /// to it: a glyph change in one place must not leave the other behind.
+    #[test]
+    fn menu_labels_lead_with_the_canonical_glyph() {
+        for rung in RUNGS {
+            let glyph =
+                jcode_provider_core::reasoning_effort_glyph(rung).expect("rung has a glyph");
+            let label = effort_menu_label(rung);
+            assert!(label.starts_with(&format!("{glyph} ")), "{rung}: {label}");
+        }
+    }
+
+    /// Spark marks for low..max, exactly as approved: one scalar each, no
+    /// variation selector, and one terminal cell so status-line and picker
+    /// alignment keeps working.
+    #[test]
+    fn spark_glyphs_are_single_cell() {
+        let spark = ["low", "medium", "high", "xhigh", "max"].map(|rung| {
+            jcode_provider_core::reasoning_effort_glyph(rung).expect("rung has a glyph")
+        });
+        assert_eq!(
+            spark,
+            ["\u{2727}", "\u{2726}", "\u{2736}", "\u{2737}", "\u{2739}"]
+        );
+        for rung in RUNGS {
+            let glyph =
+                jcode_provider_core::reasoning_effort_glyph(rung).expect("rung has a glyph");
+            assert_eq!(glyph.chars().count(), 1, "{rung}: {glyph:?}");
+            assert_eq!(glyph.width(), 1, "{rung}: {glyph:?}");
+            assert_eq!(effort_compact(rung).width(), 1, "{rung}");
+        }
     }
 }
