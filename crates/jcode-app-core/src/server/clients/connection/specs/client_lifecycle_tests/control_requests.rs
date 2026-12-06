@@ -205,7 +205,7 @@ async fn background_request_is_refused_while_a_prompt_waits_for_a_person() {
             parks_turn: false,
         },
     ));
-    let _shown = requests.recv().await.unwrap();
+    let shown = requests.recv().await.unwrap();
 
     assert!(
         !control.request_background_current_tool(),
@@ -213,12 +213,17 @@ async fn background_request_is_refused_while_a_prompt_waits_for_a_person() {
     );
     assert!(!background_signal.is_set());
 
-    assert!(crate::tool::interactive::answer_with_text(
+    assert!(!crate::tool::interactive::answer_with_text(
         session_id,
         "no",
         vec![]
     ));
-    let _ = prompt.await;
+    assert!(!control.request_background_current_tool());
+    shown
+        .response_tx
+        .send(serde_json::to_string(&crate::protocol::AskResponse::declined()).unwrap())
+        .unwrap();
+    assert!(prompt.await.unwrap().unwrap().is_declined());
     assert!(
         control.request_background_current_tool(),
         "once the prompt is answered the tool can be moved again"
