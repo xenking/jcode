@@ -1,6 +1,29 @@
 use super::*;
 
 impl Session {
+    pub fn mode_notice(message: &StoredMessage) -> Option<&str> {
+        match (
+            &message.role,
+            message.display_role,
+            message.content.as_ref(),
+        ) {
+            (Role::User, Some(StoredDisplayRole::System), [ContentBlock::Text { text, .. }]) => {
+                let body = text.strip_prefix("<system-reminder>\n# Active Skill\n\n")?;
+                (body.starts_with("Active mode: ")
+                    || body.starts_with("Active modes: ")
+                    || body.starts_with("Session mode is off."))
+                .then_some(text)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn latest_mode_notice(&self, start: usize) -> Option<&str> {
+        self.iter_messages_from(start)
+            .rev()
+            .find_map(Self::mode_notice)
+    }
+
     pub fn pinned_skill_names(&self) -> &[String] {
         if self.pinned_skills.is_empty() {
             self.pinned_skill.as_slice()

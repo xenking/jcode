@@ -1,6 +1,49 @@
 use super::*;
 
 impl Agent {
+    pub(super) fn log_provider_message_count(source: &str, messages: &[Message]) {
+        logging::debug_lazy(|| {
+            let users = messages.iter().filter(|msg| msg.role == Role::User).count();
+            format!(
+                "messages_for_provider ({source}): returning {} messages (user={users}, other={})",
+                messages.len(),
+                messages.len() - users,
+            )
+        });
+    }
+
+    /// Trim only the outbound copy and only near the provider body limit.
+    pub(super) fn bounded_outbound_images(mut messages: Vec<Message>) -> Vec<Message> {
+        let total: usize = messages
+            .iter()
+            .flat_map(|message| message.content.iter())
+            .filter_map(|block| match block {
+                ContentBlock::Image { data, .. } => Some(data.len()),
+                _ => None,
+            })
+            .sum();
+        let budget = crate::compaction::TOOL_IMAGE_DECAY_KEEP_CHARS;
+        if total <= budget {
+            return messages;
+        }
+        let mut contents: Vec<&mut jcode_message_types::SharedContent> = messages
+            .iter_mut()
+            .map(|message| &mut message.content)
+            .collect();
+        // A cut following every new screenshot would rebuild the prompt cache.
+        let stripped = crate::compaction::strip_oldest_images_in_steps(
+            &mut contents,
+            budget,
+            crate::compaction::OUTBOUND_IMAGE_TRIM_STEP_CHARS,
+        );
+        if stripped > 0 {
+            logging::warn(&format!(
+                "Outbound image payload {total} chars exceeds the {budget} char budget; stripped {stripped} older screenshot(s) from this request only"
+            ));
+        }
+        messages
+    }
+
     pub(crate) fn record_swarm_worker_notice(&mut self, message: &str) {
         self.session
             .record_replay_display_message("swarm_worker_notice", None, message);

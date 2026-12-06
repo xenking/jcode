@@ -488,22 +488,7 @@ impl Agent {
             .compaction()
             .as_ref()
             .map_or(0, |state| state.compacted_count);
-        let announced = self
-            .session
-            .iter_messages()
-            .skip(start)
-            .rev()
-            .flat_map(|m| &m.content)
-            .find_map(|block| match block {
-                ContentBlock::Text { text, .. }
-                    if text.starts_with("<system-reminder>\n# Active Skill\n") =>
-                {
-                    Some(text)
-                }
-                _ => None,
-            })
-            .is_some_and(|text| text == &announcement);
-        if !announced {
+        if self.session.latest_mode_notice(start) != Some(announcement.as_str()) {
             self.announce_active_skill();
         }
     }
@@ -516,10 +501,60 @@ impl Agent {
             return false;
         }
         if !self.session.pinned_skill_names().contains(&name) {
-            self.session.set_pinned_skill_names(vec![name.clone()]);
+            self.session.set_pinned_skill_names(vec![name]);
         }
-        self.active_skill = Some(name);
-        self.announce_active_skill_inner()
+        self.restore_pinned_skill();
+        true
+    }
+
+    pub(super) fn shape_pinned_modes(session: &Session, messages: &mut Vec<Message>) {
+        let notices: std::collections::HashSet<_> = session
+            .iter_messages_from(
+                session
+                    .compaction()
+                    .as_ref()
+                    .map_or(0, |state| state.compacted_count),
+            )
+            .filter_map(|stored| Some((stored.timestamp, Session::mode_notice(stored)?)))
+            .collect();
+        if notices.len() < 2 {
+            return;
+        }
+        let mut keep = None;
+        let mut notices_in_request =
+            messages
+                .iter()
+                .enumerate()
+                .rev()
+                .filter_map(
+                    |(index, message)| match (&message.role, message.content.as_ref()) {
+                        (Role::User, [ContentBlock::Text { text, .. }])
+                            if notices.contains(&(message.timestamp, text.as_str())) =>
+                        {
+                            Some((index, text.as_str()))
+                        }
+                        _ => None,
+                    },
+                );
+        let Some((latest_index, latest)) = notices_in_request.next() else {
+            return;
+        };
+        let mut stale = false;
+        let mut remove = std::collections::HashSet::new();
+        for (index, text) in std::iter::once((latest_index, latest)).chain(notices_in_request) {
+            if !stale && text == latest {
+                remove.extend(keep.replace(index));
+            } else {
+                stale = true;
+                remove.insert(index);
+            }
+        }
+        let mut index = 0;
+        messages.retain(|_| {
+            let retain = !remove.contains(&index);
+            index += 1;
+            retain
+        });
     }
 
     pub(super) fn active_skill_announcement(&self) -> Option<String> {

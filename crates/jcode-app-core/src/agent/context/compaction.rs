@@ -391,10 +391,7 @@ impl Agent {
         self.tool_lock.unlock();
         self.provider_session_id = None;
         self.session.forget_provider_session();
-        if self.session.pinned_skill().is_some() {
-            self.active_skill = self.session.pinned_skill().map(str::to_owned);
-            self.announce_active_skill();
-        }
+        self.restore_pinned_skill();
     }
 
     pub fn poll_compaction_completion_event(&mut self) -> Option<CompactionEvent> {

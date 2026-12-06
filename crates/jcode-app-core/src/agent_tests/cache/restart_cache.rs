@@ -172,7 +172,8 @@ async fn restore_wire(dialect: Dialect, case: &str) {
         }
         agent.add_message(Role::User, blocks);
     }
-    if matches!(case, "summary" | "legacy_plan" | "snapcompact" | "native") {
+    let has_checkpoint = matches!(case, "summary" | "legacy_plan" | "snapcompact" | "native");
+    if has_checkpoint {
         agent
             .session
             .adopt_compaction(Some(crate::session::StoredCompactionState {
@@ -200,7 +201,7 @@ async fn restore_wire(dialect: Dialect, case: &str) {
             }));
         agent.seed_compaction_from_session();
     }
-    let before = request(&mut agent, dialect).await;
+    let mut before = request(&mut agent, dialect).await;
     if case == "snapcompact" {
         assert!(before.to_string().contains("Active decision."));
         assert!(!before.to_string().contains("Late decision"));
@@ -236,7 +237,26 @@ async fn restore_wire(dialect: Dialect, case: &str) {
     );
     restored.restore_session(&id).unwrap();
     append_text(&mut restored, Role::User, "New request after restart.");
-    let after = request(&mut restored, dialect).await;
+    let mut after = request(&mut restored, dialect).await;
+    if has_checkpoint {
+        for wire in [&mut before, &mut after] {
+            let items = wire["items"].as_array_mut().unwrap();
+            let tail = items.last_mut().unwrap();
+            assert_eq!(tail["role"], "user");
+            let content = tail["content"].as_array_mut().unwrap();
+            let plan = content.pop().unwrap();
+            assert!(
+                plan["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("[>] Retain the plan")
+            );
+            if content.is_empty() {
+                items.pop();
+            }
+            assert!(!wire["items"].to_string().contains("[>] Retain the plan"));
+        }
+    }
     assert_eq!(before["system"], after["system"], "{case}: static system");
     let a = before["items"].as_array().unwrap();
     let b = after["items"].as_array().unwrap();

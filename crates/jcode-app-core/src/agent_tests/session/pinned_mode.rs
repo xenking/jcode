@@ -1,12 +1,16 @@
 use super::*;
 
 fn mode_agent() -> (tempfile::TempDir, Agent) {
+    mode_agent_with("pinned-probe")
+}
+
+fn mode_agent_with(name: &str) -> (tempfile::TempDir, Agent) {
     let project = tempfile::tempdir().unwrap();
-    let dir = project.path().join(".jcode/skills/pinned-probe");
+    let dir = project.path().join(".jcode/skills").join(name);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("SKILL.md"),
-        "---\nname: pinned-probe\ndescription: Mode test\n---\nPINNED_MODE_BODY\n",
+        format!("---\nname: {name}\ndescription: Mode test\n---\nPINNED_MODE_BODY\n"),
     )
     .unwrap();
     let agent = Agent::new_with_initial_working_dir(
@@ -26,14 +30,14 @@ fn mode_announcements(messages: &[Message]) -> usize {
 #[test]
 fn runtime_skills_list_reports_the_winning_skill_origin() {
     let home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
-    let user_skill = home.root().join("skills/pinned-probe");
+    let user_skill = home.root().join("skills/origin-probe");
     std::fs::create_dir_all(&user_skill).unwrap();
     std::fs::write(
         user_skill.join("SKILL.md"),
-        "---\nname: pinned-probe\ndescription: User override\nmode: true\n---\nUSER\n",
+        "---\nname: origin-probe\ndescription: User override\nmode: true\n---\nUSER\n",
     )
     .unwrap();
-    let (project, agent) = mode_agent();
+    let (project, agent) = mode_agent_with("origin-probe");
     *agent.registry.skills().try_write().unwrap() = SkillRegistry::load_global().unwrap();
     let snapshot = agent.runtime_skills_snapshot();
     let rows = snapshot["skills"].as_array().unwrap();
@@ -42,13 +46,13 @@ fn runtime_skills_list_reports_the_winning_skill_origin() {
             .find(|row| row["name"] == name)
             .unwrap_or_else(|| panic!("missing skill {name}"))
     };
-    let local = find("pinned-probe");
+    let local = find("origin-probe");
     assert_eq!(local["description"], "Mode test");
     assert_eq!(local["mode"], false);
     assert_eq!(local["source"], "project");
     assert_eq!(
         local["path"],
-        serde_json::json!(project.path().join(".jcode/skills/pinned-probe/SKILL.md"))
+        serde_json::json!(project.path().join(".jcode/skills/origin-probe/SKILL.md"))
     );
     let bundled = find("native-ui");
     assert_eq!(bundled["mode"], true);
@@ -158,11 +162,20 @@ async fn pinned_mode_reappears_once_in_compacted_provider_transcript() {
         if poll_first {
             assert!(agent.poll_compaction_completion_event().is_some());
         }
-        let (messages, _) = agent.messages_for_provider(None).await.unwrap();
+        assert!(
+            agent.active_skill_announcement().is_some(),
+            "missing source, inherited={inherited}"
+        );
+        let (messages, event) = agent.messages_for_provider(None).await.unwrap();
+        let durable = agent.session.messages_for_provider();
+        let end = agent.registry.compaction().read().await.compacted_count();
         assert_eq!(
             mode_announcements(&messages),
             1,
-            "first request after compaction, poll_first={poll_first}"
+            "first request after compaction, poll_first={poll_first}, inherited={inherited}, event={}, durable={}, active={}",
+            event.is_some(),
+            mode_announcements(&durable),
+            mode_announcements(&durable[end.min(durable.len())..]),
         );
         let len = agent.session.message_count();
         assert_eq!(
@@ -237,6 +250,18 @@ async fn three_pinned_modes_survive_messages_reconnects_and_a_daemon_restart() {
         assert!(agent.set_queued_active_skill(Some(primary.into())));
         assert_eq!(agent.session_for_split().pinned_skill_names(), modes);
     }
+    let (messages, _) = agent.messages_for_provider(None).await.unwrap();
+    assert_eq!(
+        messages
+            .iter()
+            .flat_map(|message| &message.content)
+            .filter(|block| {
+                matches!(block, ContentBlock::Text { text, .. } if text.contains("BODY_selfdev"))
+            })
+            .count(),
+        1,
+        "primary-skill sync repeated the complete mode set"
+    );
     // A reconnect reports the primary again and a client may report none.
     assert!(agent.set_remote_active_skill(None));
     assert_eq!(agent.session_for_split().pinned_skill_names(), modes);
@@ -259,4 +284,106 @@ async fn three_pinned_modes_survive_messages_reconnects_and_a_daemon_restart() {
         serde_json::json!(modes),
         "the pins are what reached disk, not only memory"
     );
+}
+
+#[tokio::test]
+async fn saved_duplicate_modes_do_not_reach_provider_input() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let (_project, mut agent) = mode_agent();
+    agent.set_pinned_skill(Some("pinned-probe")).unwrap();
+    let announcement = agent.active_skill_announcement().unwrap();
+    agent.add_message(Role::User, Message::user("unrelated owner message").content);
+    agent.add_message_with_display_role(
+        Role::User,
+        Message::user(&announcement).content,
+        Some(StoredDisplayRole::System),
+    );
+    agent.add_message(Role::User, Message::user("next owner message").content);
+    let (messages, _) = agent.messages_for_provider(None).await.unwrap();
+    let serialized = serde_json::to_string(&messages).unwrap();
+    assert_eq!(serialized.matches("PINNED_MODE_BODY").count(), 1);
+    assert!(serialized.contains("unrelated owner message"));
+    assert!(serialized.contains("next owner message"));
+}
+
+#[tokio::test]
+async fn await_notices_keep_new_outputs_and_status_transitions_in_provider_input() {
+    use jcode_session_types::{WakeKind, WakeKinds};
+
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let (_project, mut agent) = mode_agent();
+    let role = StoredDisplayRole::AutomaticWake(WakeKinds::from(WakeKind::AwaitResolved));
+    let guidance = format!(
+        "<system-reminder>\n{}\n</system-reminder>",
+        crate::comm_format::AWAIT_RESOLVED_GUIDANCE,
+    );
+    for (status, report) in [
+        ("ready", "Alpha first report"),
+        ("ready", "Alpha first report"),
+        ("ready", "Alpha changed report"),
+        ("completed", "Alpha changed report"),
+    ] {
+        agent.add_message_with_display_role(
+            Role::User,
+            Message::user(&guidance).content,
+            Some(StoredDisplayRole::System),
+        );
+        agent.add_message_with_display_role(
+            Role::User,
+            Message::user(&format!(
+                "🐝 **Swarm await finished**\n\nAwait satisfied. alpha\n\nMember statuses:\n  ✓ alpha ({status})\n\nRecent outputs:\n\n--- alpha ({status}) ---\n{report}\n"
+            )).content,
+            Some(role),
+        );
+    }
+    let (messages, _) = agent.messages_for_provider(None).await.unwrap();
+    let wire = serde_json::to_string(&messages).unwrap();
+    assert_eq!(wire.matches("Alpha first report").count(), 1);
+    assert_eq!(wire.matches("Alpha changed report").count(), 1);
+    assert_eq!(wire.matches("✓ ready: alpha").count(), 3);
+    assert_eq!(wire.matches("✓ completed: alpha").count(), 1);
+    assert_eq!(wire.matches("alpha: Same report as above.").count(), 1);
+    assert_eq!(
+        wire.matches(crate::comm_format::AWAIT_RESOLVED_GUIDANCE)
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn compact_await_preserves_member_states_and_first_report_delivery() {
+    use jcode_session_types::{WakeKind, WakeKinds};
+
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let (_project, mut agent) = mode_agent();
+    let messages = [
+        (
+            WakeKind::WorkerReported,
+            "Agent alpha finished their work and is ready for more.\n\nFinal response:\nAlpha delivered evidence.\n\nIntegrate results. Continue actionable work or stop idle workers.",
+        ),
+        (
+            WakeKind::AwaitResolved,
+            "🐝 **Swarm await finished**\n\nAwait satisfied. Matched 1 member: alpha\n\nMember statuses:\n  ✓ alpha (ready)\n  ✗ beta (running)\n  ✗ gamma (running)\n\nRecent outputs:\n\n--- alpha (ready) ---\nAlpha delivered evidence.\n",
+        ),
+        (
+            WakeKind::AwaitResolved,
+            "🐝 **Swarm await finished**\n\nAwait satisfied. Matched 1 member: beta\n\nMember statuses:\n  ✗ alpha (running)\n  ✓ beta (ready)\n  ✗ gamma (running)\n\nRecent outputs:\n\n--- beta (ready) ---\nDifferent new report.\n",
+        ),
+    ];
+    for (kind, text) in messages {
+        agent.add_message_with_display_role(
+            Role::User,
+            Message::user(text).content,
+            Some(StoredDisplayRole::AutomaticWake(WakeKinds::from(kind))),
+        );
+    }
+    let (messages, _) = agent.messages_for_provider(None).await.unwrap();
+    let wire = serde_json::to_string(&messages).unwrap();
+    assert_eq!(wire.matches("Alpha delivered evidence.").count(), 1);
+    assert_eq!(wire.matches("Different new report.").count(), 1);
+    assert!(wire.contains("Integrate results. Continue actionable work or stop idle workers."));
+    assert!(wire.contains("✗ running: beta, gamma"));
+    assert!(wire.contains("✗ running: alpha, gamma"));
+    assert!(wire.contains("✓ ready: alpha"));
+    assert!(wire.contains("✓ ready: beta"));
 }

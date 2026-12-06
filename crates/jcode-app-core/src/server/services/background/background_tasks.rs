@@ -320,8 +320,7 @@ pub(super) async fn dispatch_swarm_await_completion(
     }
 
     let wake_kind = "swarm_await_completed";
-    let instruction =
-        "A swarm await you started just resolved. Review the result and continue if useful.";
+    let instruction = crate::comm_format::AWAIT_RESOLVED_GUIDANCE;
 
     if emit_external_wake(
         &event.session_id,
@@ -438,19 +437,27 @@ pub(super) async fn dispatch_swarm_worker_report(
         &event.session_id,
         WakeKind::WorkerReported,
         &event.notification,
-        Some("A worker has reported back. Integrate its result and check the remaining todo plan. Reassign available workers to actionable work, or explicitly stop them if no work remains. Do not end coordination with an unfinished actionable plan just because this worker finished its chunk. Respect user cancellation and genuine external blockers.".to_string()),
+        Some(crate::comm_format::WORKER_REPORTED_GUIDANCE.to_string()),
         sessions,
         swarm,
         None,
-    ).await.unwrap_or(false) {
+    )
+    .await
+    .unwrap_or(false)
+    {
         let queued = queue_soft_interrupt_for_session(
             &event.session_id,
-            format!("{}\n\nIntegrate results. Continue actionable work or stop idle workers.", event.notification),
+            format!(
+                "{}{}",
+                event.notification,
+                crate::comm_format::WORKER_REPORT_FALLBACK_SUFFIX,
+            ),
             false,
             SoftInterruptSource::AutomaticWake(WakeKind::WorkerReported),
             soft_interrupt_queues,
             sessions,
-        ).await;
+        )
+        .await;
         if !queued {
             crate::logging::warn("Could not queue worker report for coordinator session");
         }
