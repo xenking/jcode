@@ -372,16 +372,21 @@ pub(super) async fn dispatch_swarm_await_completion(
 pub(super) async fn dispatch_swarm_worker_report(
     event: &crate::bus::SwarmWorkerReported,
     sessions: &SessionAgents,
-    soft_interrupt_queues: &SessionInterruptQueues,
     swarm: LiveTurnSwarmContext,
 ) {
-    // Do not revive a coordinator that the user explicitly stopped.
-    if swarm
-        .members
-        .read()
-        .await
-        .get(&event.session_id)
-        .is_none_or(|member| matches!(member.status.as_str(), "stopped" | "crashed" | "failed"))
+    // Reload marks unattached clients stopped (or crashed if they were busy).
+    // That is not cancellation, even if the report arrives before reattach.
+    if crate::turn_activity::session_is_stopped(&event.session_id)
+        || swarm
+            .members
+            .read()
+            .await
+            .get(&event.session_id)
+            .is_none_or(|member| {
+                member.status == "failed"
+                    || (member.is_headless
+                        && matches!(member.status.as_str(), "stopped" | "crashed"))
+            })
     {
         return;
     }
@@ -395,7 +400,7 @@ pub(super) async fn dispatch_swarm_worker_report(
     {
         return;
     }
-    if !accept_automatic_wake(
+    if let Err(error) = accept_automatic_wake(
         &event.session_id,
         WakeKind::WorkerReported,
         &event.notification,
@@ -405,24 +410,8 @@ pub(super) async fn dispatch_swarm_worker_report(
         None,
     )
     .await
-    .unwrap_or(false)
     {
-        let queued = queue_soft_interrupt_for_session(
-            &event.session_id,
-            format!(
-                "{}{}",
-                event.notification,
-                crate::comm_format::WORKER_REPORT_FALLBACK_SUFFIX,
-            ),
-            false,
-            SoftInterruptSource::AutomaticWake(WakeKind::WorkerReported),
-            soft_interrupt_queues,
-            sessions,
-        )
-        .await;
-        if !queued {
-            crate::logging::warn("Could not queue worker report for coordinator session");
-        }
+        crate::logging::warn(&format!("Could not deliver worker report: {error:#}"));
     }
 }
 

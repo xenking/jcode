@@ -37,11 +37,18 @@ pub(super) async fn run_or_defer_wake(
                 return Ok(true);
             }
         }
-        if !fenced() {
+        // A worker report must open its own turn if the recipient is detached
+        // or the current turn has already passed its last input drain.
+        let worker_report = input.display_role
+            == Some(crate::session::StoredDisplayRole::AutomaticWake(
+                jcode_session_types::WakeKind::WorkerReported.into(),
+            ));
+        if !fenced() && !worker_report {
             return Ok(false);
         }
     }
 
+    let _admission = activity.admit_queue_delivery(session_id)?;
     defer_wake(session_id, input, sessions, swarm, delivery_id)?;
     Ok(true)
 }

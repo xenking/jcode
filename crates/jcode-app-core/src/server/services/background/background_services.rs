@@ -1041,7 +1041,6 @@ impl Server {
                     background_tasks::dispatch_swarm_worker_report(
                         &event,
                         &sessions,
-                        &soft_interrupt_queues,
                         live_turn::LiveTurnSwarmContext::new(
                             &swarm_members,
                             &swarms_by_id,
