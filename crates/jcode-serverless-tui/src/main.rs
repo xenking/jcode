@@ -515,7 +515,7 @@ fn render_header(frame: &mut Frame, area: Rect, state: &DashboardState) {
     let mut row2: Spans = Vec::new();
     if let Some(snap) = &state.snapshot {
         let ok_pct = NonZeroU64::new(snap.total_turns).map_or(100, |total| {
-            (((snap.total_turns - snap.failed_turns) * 100) / total.get()) as u8
+            (((snap.total_turns - snap.failed_turns) * 100) / total) as u8
         });
         let active_sessions = snap.connected_clients.len().max(snap.active_workers.len());
         row2.push(s("uptime ", MUTED));
@@ -811,9 +811,8 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
             && let Some(res) = &snap.host
         {
             let cpu_left = 100u8.saturating_sub(res.cpu_pct);
-            let mem_used_pct = NonZeroU64::new(res.mem_total_mb).map_or(0, |total| {
-                ((res.mem_used_mb * 100) / total.get()).min(100) as u8
-            });
+            let mem_used_pct = NonZeroU64::new(res.mem_total_mb)
+                .map_or(0, |total| ((res.mem_used_mb * 100) / total).min(100) as u8);
             let mem_left = 100u8.saturating_sub(mem_used_pct);
             let disk_used_pct = if res.disk_total_gb <= 0.01 {
                 0
