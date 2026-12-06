@@ -5,14 +5,21 @@
 //! `jcode_base::provider::external` at startup.
 //!
 //! The pure model-catalog data (`AVAILABLE_MODELS`, `is_known_model`) stays in
-//! `jcode_base::provider::cursor` because base's model-routing logic needs it
+//! `jcode_base::provider_catalog::cursor` because base's model-routing logic needs it
 //! without a runtime.
+//!
+//! Response model attribution is currently unavailable: the decoded ChatService
+//! and AgentService response schemas do not expose a verified served-model
+//! field. Catalog IDs and AgentService's locally resolved request model are
+//! request metadata, not evidence of which model answered. Do not emit
+//! `StreamEvent::ResolvedModel` from those values. Unknown protobuf fields must
+//! not be guessed to contain model identity.
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use chrono::Utc;
 use jcode_base::auth::cursor as cursor_auth;
-use jcode_base::provider::cursor::{AVAILABLE_MODELS, DEFAULT_MODEL};
+use jcode_base::provider_catalog::cursor::{AVAILABLE_MODELS, DEFAULT_MODEL};
 use jcode_message_types::{ContentBlock, Message, Role, StreamEvent, ToolDefinition};
 use jcode_provider_core::{EventStream, NativeToolResult, NativeToolResultSender, Provider};
 use serde::Deserialize;
@@ -30,7 +37,65 @@ const MODELS_API_URL: &str = "https://api.cursor.com/v0/models";
 const MAX_AGENT_MODELS_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_PROMPT_CHARS: usize = 120_000;
 
-fn build_cli_prompt(system: &str, messages: &[Message]) -> String {
+fn canonical_input_payload(model: &str, system: &str, prompt: &str) -> Value {
+    json!({
+        "model": model,
+        "system": (!system.trim().is_empty()).then_some(system),
+        "prompt": prompt,
+    })
+}
+
+/// Images sent to Cursor per request. Every turn is a fresh Cursor
+/// conversation carrying the whole flattened history, so only the newest
+/// images travel as bytes and older ones stay as text markers.
+const MAX_ATTACHED_IMAGES: usize = 8;
+
+/// An image for `UserMessage.selected_context.selected_images`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CursorImage {
+    pub(crate) mime_type: String,
+    pub(crate) data: Vec<u8>,
+}
+
+/// The flattened conversation text plus the image bytes its markers refer to.
+pub(crate) struct CursorPrompt {
+    pub(crate) text: String,
+    pub(crate) images: Vec<CursorImage>,
+}
+
+fn is_attachable_mime(media_type: &str) -> bool {
+    // Cursor's agent accepts only these formats.
+    matches!(
+        media_type,
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+    )
+}
+
+fn decode_attachable_image(media_type: &str, data: &str) -> Option<CursorImage> {
+    use base64::Engine as _;
+    if !is_attachable_mime(media_type) {
+        return None;
+    }
+    let data = base64::engine::general_purpose::STANDARD
+        .decode(data.trim())
+        .ok()?;
+    Some(CursorImage {
+        mime_type: media_type.to_string(),
+        data,
+    })
+}
+
+fn build_cli_prompt(system: &str, messages: &[Message]) -> CursorPrompt {
+    let total_images = messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .filter(|block| {
+            matches!(block, ContentBlock::Image { media_type, .. } if is_attachable_mime(media_type))
+        })
+        .count();
+    let first_attached = total_images.saturating_sub(MAX_ATTACHED_IMAGES);
+    let mut image_index = 0usize;
+    let mut images = Vec::new();
     let mut out = String::new();
 
     if !system.trim().is_empty() {
@@ -83,13 +148,38 @@ fn build_cli_prompt(system: &str, messages: &[Message]) -> String {
                     out.push_str(content);
                     out.push('\n');
                 }
-                ContentBlock::Image { .. } => {
-                    out.push_str("[image]\n");
+                ContentBlock::Image { media_type, data } => {
+                    let candidate = is_attachable_mime(media_type);
+                    let attached = (candidate && image_index >= first_attached)
+                        .then(|| decode_attachable_image(media_type, data))
+                        .flatten();
+                    if candidate {
+                        image_index += 1;
+                    }
+                    match attached {
+                        Some(image) => {
+                            images.push(image);
+                            out.push_str(&format!(
+                                "[image {}: attached to this request]\n",
+                                images.len()
+                            ));
+                        }
+                        None if candidate && image_index <= first_attached => {
+                            out.push_str(&format!(
+                            "[image not attached: only the newest {MAX_ATTACHED_IMAGES} images are sent]\n"
+                        ))
+                        }
+                        None => out.push_str(&format!(
+                            "[image not attached: unsupported or unreadable {media_type}]\n"
+                        )),
+                    }
                 }
                 ContentBlock::OpenAICompaction { .. } => {
                     out.push_str("[openai native compaction]\n");
                 }
-                ContentBlock::ToolReference { .. } | ContentBlock::ProviderNative { .. } => {}
+                ContentBlock::ToolReference { .. }
+                | ContentBlock::ProviderNative { .. }
+                | ContentBlock::Unknown => {}
             }
         }
         out.push('\n');
@@ -98,16 +188,19 @@ fn build_cli_prompt(system: &str, messages: &[Message]) -> String {
     out.push_str("Assistant:\n");
 
     if out.chars().count() <= MAX_PROMPT_CHARS {
-        return out;
+        return CursorPrompt { text: out, images };
     }
 
     let mut kept = out.chars().rev().take(MAX_PROMPT_CHARS).collect::<Vec<_>>();
     kept.reverse();
     let tail: String = kept.into_iter().collect();
-    format!(
-        "[Earlier conversation truncated to fit prompt limits]\n\n{}",
-        tail
-    )
+    CursorPrompt {
+        text: format!(
+            "[Earlier conversation truncated to fit prompt limits]\n\n{}",
+            tail
+        ),
+        images,
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -239,6 +332,13 @@ fn read_protobuf_varint(payload: &[u8]) -> Result<(u64, &[u8])> {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 struct PersistedCatalog {
     models: Vec<String>,
+    fetched_at_rfc3339: String,
+}
+
+/// Write-only view that keeps the caller's model strings in place.
+#[derive(Serialize)]
+struct PersistedCatalogRef<'a> {
+    models: &'a [String],
     fetched_at_rfc3339: String,
 }
 
@@ -426,6 +526,9 @@ pub struct CursorCliProvider {
     /// `/fast` override. `None` keeps the model's own default (Composer runs
     /// Fast, other models run Standard unless their id carries `-fast`).
     fast: Arc<RwLock<Option<bool>>>,
+    /// Reasoning level chosen for a model the catalog lists once per level.
+    /// `model` then holds the shared stem and this picks the concrete id.
+    effort: Arc<RwLock<Option<String>>>,
     multiplexer: ToolResultMultiplexer,
     result_tx: NativeToolResultSender,
     loop_started: Arc<std::sync::atomic::AtomicBool>,
@@ -451,8 +554,8 @@ impl CursorCliProvider {
         let Ok(path) = Self::persisted_catalog_path() else {
             return;
         };
-        let payload = PersistedCatalog {
-            models: models.to_vec(),
+        let payload = PersistedCatalogRef {
+            models,
             fetched_at_rfc3339: Utc::now().to_rfc3339(),
         };
         if let Err(error) = jcode_base::storage::write_json(&path, &payload) {
@@ -462,6 +565,54 @@ impl CursorCliProvider {
                 error
             ));
         }
+    }
+
+    /// Every concrete catalog id, fetched and built in, before any grouping.
+    fn catalog_ids(&self) -> Vec<String> {
+        let dynamic = self
+            .fetched_models
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        merge_cursor_models(&dynamic, "")
+    }
+
+    /// Levels the catalog offers for the current model, weakest first. Empty
+    /// unless the model is a stem shared by two or more levelled ids.
+    fn effort_levels(&self) -> Vec<&'static str> {
+        let ids = self.catalog_ids();
+        jcode_provider_core::effort_variants::variant_levels(
+            ids.iter().map(String::as_str),
+            &self.model(),
+        )
+    }
+
+    /// The id sent to Cursor: the current model, or for a grouped model the
+    /// concrete id at the chosen level.
+    fn concrete_model(&self) -> String {
+        let model = self.model();
+        let levels = self.effort_levels();
+        let Some(level) = self.reasoning_effort_in(&levels) else {
+            return model;
+        };
+        let ids = self.catalog_ids();
+        jcode_provider_core::effort_variants::concrete_variant_id(
+            ids.iter().map(String::as_str),
+            &model,
+            level,
+        )
+        .map_or(model, str::to_string)
+    }
+
+    fn reasoning_effort_in(&self, levels: &[&'static str]) -> Option<&'static str> {
+        let chosen = self
+            .effort
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        chosen
+            .and_then(|chosen| levels.iter().copied().find(|level| *level == chosen))
+            .or_else(|| jcode_provider_core::effort_variants::default_variant_effort(levels))
     }
 
     fn seed_cached_catalog(&self) {
@@ -497,6 +648,7 @@ impl CursorCliProvider {
             model: Arc::new(RwLock::new(model)),
             fetched_models: Arc::new(RwLock::new(Vec::new())),
             fast: Arc::new(RwLock::new(None)),
+            effort: Arc::new(RwLock::new(None)),
             multiplexer,
             result_tx,
             loop_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -522,26 +674,25 @@ impl Provider for CursorCliProvider {
         system: &str,
         resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
-        let prompt = build_cli_prompt(system, messages);
-        let model = self
-            .model
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
-        let prompt_items = vec![Value::String(prompt.clone())];
-        let system_value = (!system.trim().is_empty()).then(|| Value::String(system.to_string()));
-        let payload = json!({
-            "model": &model,
-            "system": system_value.as_ref(),
-            "prompt": &prompt,
-        });
+        let CursorPrompt {
+            text: prompt,
+            images,
+        } = build_cli_prompt(system, messages);
+        let model = self.concrete_model();
+        let payload = canonical_input_payload(&model, system, &prompt);
+        let prompt_items = std::slice::from_ref(
+            payload
+                .get("prompt")
+                .context("canonical Cursor payload is missing its prompt")?,
+        );
+        let system_value = payload.get("system").filter(|value| !value.is_null());
         jcode_provider_core::fingerprint::log_provider_canonical_input(
             "cursor",
             &model,
             "cursor_cli_prompt",
             &payload,
-            &prompt_items,
-            system_value.as_ref(),
+            prompt_items,
+            system_value,
             None,
             Some(0),
             &[
@@ -574,6 +725,7 @@ impl Provider for CursorCliProvider {
                 client,
                 tx.clone(),
                 &prompt,
+                &images,
                 &model,
                 fast_override,
                 &model_catalog,
@@ -612,11 +764,80 @@ impl Provider for CursorCliProvider {
         if trimmed.is_empty() {
             anyhow::bail!("Cursor model cannot be empty");
         }
+        // A concrete id of a grouped model (`m-low`) is that model's stem plus
+        // a level, so old sessions and picker rows reach the same state.
+        let ids = self.catalog_ids();
+        let (stem, level) =
+            match jcode_provider_core::effort_variants::split_effort_variant(trimmed) {
+                Some((stem, level))
+                    if !jcode_provider_core::effort_variants::variant_levels(
+                        ids.iter().map(String::as_str),
+                        &stem,
+                    )
+                    .is_empty() =>
+                {
+                    (stem, Some(level.to_string()))
+                }
+                _ => (trimmed.to_string(), None),
+            };
+        let grouped = !jcode_provider_core::effort_variants::variant_levels(
+            ids.iter().map(String::as_str),
+            &stem,
+        )
+        .is_empty();
         *self
             .model
             .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = trimmed.to_string();
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = stem;
+        let mut effort = self
+            .effort
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if level.is_some() || !grouped {
+            *effort = level;
+        }
         Ok(())
+    }
+
+    fn reasoning_effort(&self) -> Option<String> {
+        self.reasoning_effort_in(&self.effort_levels())
+            .map(str::to_string)
+    }
+
+    fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
+        let levels = self.effort_levels();
+        if levels.is_empty() {
+            anyhow::bail!(
+                "Cursor model '{}' does not support reasoning effort switching",
+                self.model()
+            );
+        }
+        let requested = effort.trim().to_ascii_lowercase();
+        let chosen = match requested.as_str() {
+            "" | "default" | "auto" => None,
+            level => Some(
+                levels
+                    .iter()
+                    .find(|candidate| **candidate == level)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "Invalid reasoning effort '{level}' for Cursor model '{}'. Valid values: {}",
+                            self.model(),
+                            levels.join(", ")
+                        )
+                    })?
+                    .to_string(),
+            ),
+        };
+        *self
+            .effort
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = chosen;
+        Ok(())
+    }
+
+    fn available_efforts(&self) -> Vec<&'static str> {
+        self.effort_levels()
     }
 
     fn available_models(&self) -> Vec<&'static str> {
@@ -628,18 +849,22 @@ impl Provider for CursorCliProvider {
     }
 
     fn available_models_display(&self) -> Vec<String> {
-        let dynamic = self
-            .fetched_models
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
-        merge_cursor_models(&dynamic, &self.model())
+        let mut names = Vec::new();
+        for route in self.model_routes() {
+            if !names.contains(&route.model) {
+                names.push(route.model);
+            }
+        }
+        names
     }
 
     fn model_routes(&self) -> Vec<jcode_provider_core::ModelRoute> {
-        self.available_models_display()
+        let routes = self
+            .catalog_ids()
             .into_iter()
             .map(|model| jcode_provider_core::ModelRoute {
+                speed_options: Vec::new(),
+                reasoning_efforts: None,
                 model,
                 provider: "Cursor".to_string(),
                 api_method: "cursor".to_string(),
@@ -647,8 +872,37 @@ impl Provider for CursorCliProvider {
                 detail: String::new(),
                 usage: None,
                 cheapness: None,
+                account: None,
+                icon: None,
             })
-            .collect()
+            .collect();
+        // One row per model: ids that differ only by reasoning level group
+        // under their stem, and the level is picked with the effort control.
+        let mut routes = jcode_provider_core::effort_variants::group_effort_variant_routes(routes);
+        let current = self.model();
+        if !current.trim().is_empty() && !routes.iter().any(|route| route.model == current) {
+            let mut route =
+                routes
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| jcode_provider_core::ModelRoute {
+                        speed_options: Vec::new(),
+                        reasoning_efforts: None,
+                        model: String::new(),
+                        provider: "Cursor".to_string(),
+                        api_method: "cursor".to_string(),
+                        available: true,
+                        detail: String::new(),
+                        usage: None,
+                        cheapness: None,
+                        account: None,
+                        icon: None,
+                    });
+            route.model = current;
+            route.reasoning_efforts = None;
+            routes.push(route);
+        }
+        routes
     }
 
     async fn prefetch_models(&self) -> Result<()> {
@@ -730,6 +984,12 @@ impl Provider for CursorCliProvider {
                     .read()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()),
             )),
+            effort: Arc::new(RwLock::new(
+                self.effort
+                    .read()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clone(),
+            )),
             multiplexer: self.multiplexer.clone(),
             result_tx: self.result_tx.clone(),
             loop_started: self.loop_started.clone(),
@@ -750,7 +1010,7 @@ impl Provider for CursorCliProvider {
             .fast
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        agent_transport::resolve_model_id(&self.model(), fast_override)
+        agent_transport::resolve_model_id(&self.concrete_model(), fast_override)
             .fast
             .then(|| "priority".to_string())
     }
@@ -781,6 +1041,7 @@ async fn run_native_text_command(
     client: reqwest::Client,
     tx: mpsc::Sender<Result<StreamEvent>>,
     prompt: &str,
+    images: &[CursorImage],
     model: &str,
     fast_override: Option<bool>,
     model_catalog: &[String],
@@ -819,6 +1080,7 @@ async fn run_native_text_command(
     let first_result = crate::agent_transport::run_agent_turn(
         &tokens.access_token,
         prompt,
+        images,
         model,
         fast_override,
         model_catalog,
@@ -842,6 +1104,7 @@ async fn run_native_text_command(
             crate::agent_transport::run_agent_turn(
                 &refreshed.access_token,
                 prompt,
+                images,
                 model,
                 fast_override,
                 model_catalog,
@@ -859,5 +1122,240 @@ async fn run_native_text_command(
 }
 
 #[cfg(test)]
+mod catalog_persistence_tests {
+    use super::*;
+
+    #[test]
+    fn borrowed_catalog_matches_owned_json_without_copying_models() {
+        for models in [
+            Vec::<String>::new(),
+            vec![
+                "future-cursor-model-2099".to_string(),
+                "模型-🦀".to_string(),
+                "escaped-\"model\"\\path\n\t".to_string(),
+            ],
+        ] {
+            let timestamp = "2026-11-16T06:29:12.910+00:00";
+            let legacy = PersistedCatalog {
+                models: models.clone(),
+                fetched_at_rfc3339: timestamp.to_string(),
+            };
+            let borrowed = PersistedCatalogRef {
+                models: &models,
+                fetched_at_rfc3339: timestamp.to_string(),
+            };
+            assert_eq!(borrowed.models.as_ptr(), models.as_ptr());
+            for (view, source) in borrowed.models.iter().zip(&models) {
+                assert!(std::ptr::eq(view, source));
+                assert_eq!(view.as_ptr(), source.as_ptr());
+            }
+            assert_eq!(
+                serde_json::to_vec(&borrowed).unwrap(),
+                serde_json::to_vec(&legacy).unwrap()
+            );
+            assert_eq!(
+                serde_json::to_vec_pretty(&borrowed).unwrap(),
+                serde_json::to_vec_pretty(&legacy).unwrap()
+            );
+            let round_trip: PersistedCatalog =
+                serde_json::from_slice(&serde_json::to_vec(&borrowed).unwrap()).unwrap();
+            assert_eq!(round_trip.models, models);
+            assert_eq!(round_trip.fetched_at_rfc3339, timestamp);
+        }
+    }
+}
+
+#[cfg(test)]
+mod canonical_input_tests {
+    use super::*;
+    use jcode_provider_core::fingerprint::stable_hash_json;
+
+    #[test]
+    fn prompt_sends_newest_screenshots_as_bytes_and_marks_the_rest() {
+        use base64::Engine as _;
+        let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        let mut messages = (0..MAX_ATTACHED_IMAGES as u8)
+            .map(|n| Message::user_with_images("shot", vec![("image/png".into(), encode(&[n]))]))
+            .collect::<Vec<_>>();
+        messages.insert(
+            0,
+            Message::user_with_images("old", vec![("image/png".into(), encode(b"old"))]),
+        );
+        messages.push(Message::user_with_images(
+            "tiff",
+            vec![("image/tiff".into(), encode(b"tiff"))],
+        ));
+
+        let prompt = build_cli_prompt("", &messages);
+
+        let sent = prompt
+            .images
+            .iter()
+            .map(|i| i.data.clone())
+            .collect::<Vec<_>>();
+        let newest = (0..MAX_ATTACHED_IMAGES as u8)
+            .map(|n| vec![n])
+            .collect::<Vec<_>>();
+        assert_eq!(sent, newest);
+        assert!(prompt.text.contains("[image 1: attached to this request]"));
+        assert!(
+            prompt
+                .text
+                .contains(&format!("[image {MAX_ATTACHED_IMAGES}: attached"))
+        );
+        assert!(prompt.text.contains("only the newest"));
+        assert!(prompt.text.contains("unsupported or unreadable image/tiff"));
+    }
+
+    #[test]
+    fn borrowed_cursor_fingerprint_matches_legacy_payload() {
+        for system in ["", " \t\n", "  系統 🦀\nkeep whitespace  "] {
+            let model = "cursor-test-model";
+            let prompt = build_cli_prompt(system, &[]).text;
+            let original_prompt = prompt.clone();
+            let original_ptr = prompt.as_ptr();
+            let legacy_items = vec![Value::String(prompt.clone())];
+            let legacy_system =
+                (!system.trim().is_empty()).then(|| Value::String(system.to_string()));
+            let legacy_payload = json!({
+                "model": model,
+                "system": legacy_system.as_ref(),
+                "prompt": &prompt,
+            });
+            let payload = canonical_input_payload(model, system, &prompt);
+            let items = std::slice::from_ref(payload.get("prompt").unwrap());
+            let system_value = payload.get("system").filter(|value| !value.is_null());
+
+            assert_eq!(payload.as_object().unwrap().len(), 3);
+            assert_eq!(payload, legacy_payload);
+            assert_eq!(
+                serde_json::to_vec(&payload).unwrap(),
+                serde_json::to_vec(&legacy_payload).unwrap()
+            );
+            assert_eq!(
+                stable_hash_json(&payload),
+                stable_hash_json(&legacy_payload)
+            );
+            assert_eq!(items.len(), 1);
+            assert!(std::ptr::eq(&items[0], &payload["prompt"]));
+            assert_eq!(items, legacy_items);
+            assert_eq!(stable_hash_json(items), stable_hash_json(&legacy_items));
+            assert_eq!(
+                stable_hash_json(&items[0]),
+                stable_hash_json(&legacy_items[0])
+            );
+            assert_eq!(system_value, legacy_system.as_ref());
+            assert_eq!(
+                system_value.map(stable_hash_json),
+                legacy_system.as_ref().map(stable_hash_json)
+            );
+            assert_eq!(payload["system"].is_null(), system.trim().is_empty());
+            assert_eq!(payload["prompt"].as_str(), Some(original_prompt.as_str()));
+            assert_eq!(prompt, original_prompt);
+            assert_eq!(prompt.as_ptr(), original_ptr);
+            // Like the CLI task, the caller can still move the original allocation.
+            let moved_prompt = prompt;
+            assert_eq!(moved_prompt.as_ptr(), original_ptr);
+        }
+    }
+}
+
+#[cfg(test)]
 #[path = "cursor_tests.rs"]
 mod cursor_tests;
+
+#[cfg(test)]
+mod live_image_tests {
+    use super::*;
+
+    fn solid_png(rgb: [u8; 3], side: u32) -> Vec<u8> {
+        use std::io::Write as _;
+        fn crc32(bytes: &[u8]) -> u32 {
+            let mut crc = !0u32;
+            for &b in bytes {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    crc = if crc & 1 == 1 {
+                        0xEDB8_8320 ^ (crc >> 1)
+                    } else {
+                        crc >> 1
+                    };
+                }
+            }
+            !crc
+        }
+        fn chunk(out: &mut Vec<u8>, kind: &[u8], data: &[u8]) {
+            out.extend((data.len() as u32).to_be_bytes());
+            let mut body = kind.to_vec();
+            body.extend(data);
+            out.extend(&body);
+            out.extend(crc32(&body).to_be_bytes());
+        }
+        let mut ihdr = side.to_be_bytes().to_vec();
+        ihdr.extend(side.to_be_bytes());
+        ihdr.extend([8, 2, 0, 0, 0]);
+        let mut row = vec![0];
+        row.extend(rgb.repeat(side as usize));
+        let raw = row.repeat(side as usize);
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        z.write_all(&raw).unwrap();
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        chunk(&mut png, b"IHDR", &ihdr);
+        chunk(&mut png, b"IDAT", &z.finish().unwrap());
+        chunk(&mut png, b"IEND", &[]);
+        png
+    }
+
+    /// Live: `JCODE_CURSOR_LIVE_MODEL=grok-4.6 cargo test -p jcode-provider-cursor-runtime
+    /// --lib live_cursor_model_sees_the_attached_image -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore = "needs a logged-in Cursor account"]
+    async fn live_cursor_model_sees_the_attached_image() {
+        use base64::Engine as _;
+        let _ = tokio_rustls::rustls::crypto::ring::default_provider().install_default();
+        let png = solid_png([220, 20, 20], 64);
+        let message = Message::user_with_images(
+            "What single colour fills the attached image? Answer with one word.",
+            vec![(
+                "image/png".into(),
+                base64::engine::general_purpose::STANDARD.encode(png),
+            )],
+        );
+        let prompt = build_cli_prompt("", &[message]);
+        assert_eq!(prompt.images.len(), 1);
+        let model = std::env::var("JCODE_CURSOR_LIVE_MODEL").unwrap_or("composer-2.5".into());
+        let (tx, mut rx) = mpsc::channel(256);
+        let (_tool_tx, tool_rx) = mpsc::channel(1);
+        let run = run_native_text_command(
+            reqwest::Client::new(),
+            tx,
+            &prompt.text,
+            &prompt.images,
+            &model,
+            None,
+            &[],
+            None,
+            None,
+            "live-image",
+            &[],
+            "",
+            tool_rx,
+        );
+        let collect = async {
+            let mut text = String::new();
+            while let Some(event) = rx.recv().await {
+                match event {
+                    Ok(StreamEvent::TextDelta(delta)) => text.push_str(&delta),
+                    Ok(StreamEvent::MessageEnd { .. }) => break,
+                    Err(err) => panic!("stream error: {err:#}"),
+                    _ => {}
+                }
+            }
+            text
+        };
+        let (result, text) = tokio::join!(run, collect);
+        result.unwrap();
+        println!("{model} answered: {text}");
+        assert!(text.to_lowercase().contains("red"), "{text}");
+    }
+}

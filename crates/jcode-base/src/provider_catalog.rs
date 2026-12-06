@@ -6,15 +6,12 @@ pub use jcode_provider_env::{
 pub use jcode_provider_metadata::*;
 use std::collections::{HashMap, HashSet};
 
+pub mod antigravity;
+pub mod cursor;
+
 pub const OPENAI_COMPAT_LOCAL_ENABLED_ENV: &str = "JCODE_OPENAI_COMPAT_LOCAL_ENABLED";
 pub const MINIMAX_CHINA_API_BASE: &str = "https://api.minimaxi.com/v1";
 pub const MINIMAX_CHINA_SETUP_URL: &str = "https://platform.minimaxi.com/docs/llms.txt";
-
-mod profile_credentials;
-pub use profile_credentials::{
-    load_openai_compatible_profile_api_key, load_runtime_api_key,
-    openai_compatible_profile_is_configured,
-};
 
 pub fn api_base_uses_localhost(raw: &str) -> bool {
     let Ok(parsed) = url::Url::parse(raw) else {
@@ -65,7 +62,7 @@ pub fn resolve_openai_compatible_profile_with_api_key_hint(
 /// disk and ranks it, which costs milliseconds per profile. Credential checks
 /// (auth status, which runs on the TUI's first frame across every profile)
 /// never look at the model, so they use this cheaper path.
-fn resolve_openai_compatible_profile_endpoint(
+pub(crate) fn resolve_openai_compatible_profile_endpoint(
     profile: OpenAiCompatibleProfile,
     api_key_hint: Option<&str>,
 ) -> ResolvedOpenAiCompatibleProfile {
@@ -91,6 +88,20 @@ fn resolve_openai_compatible_profile_endpoint(
     }
 
     apply_profile_key_based_endpoint_overrides(profile, &mut resolved, api_key_hint);
+
+    // `[api_key_profiles.<id>] base_url` points a built-in profile at a proxy
+    // or a loopback fixture.
+    if profile.id != OPENAI_COMPAT_PROFILE.id
+        && let Some(base) = crate::config::config().api_key_profile_base_url(profile.id)
+    {
+        match normalize_api_base(base) {
+            Some(normalized) => resolved.api_base = normalized,
+            None => crate::logging::warn(&format!(
+                "Ignoring invalid api_key_profiles.{}.base_url",
+                profile.id
+            )),
+        }
+    }
 
     if profile.id != OPENAI_COMPAT_PROFILE.id {
         return resolved;
@@ -196,119 +207,19 @@ fn newest_released_model_for_resolved_openai_compatible_profile(
     ranked
 }
 
-fn rank_newest_released_model(
-    profile_id: &str,
-    resolved: &ResolvedOpenAiCompatibleProfile,
-    cache: jcode_provider_openrouter::DiskCache,
-) -> Option<String> {
-    let source_matches = cache
-        .source_api_base
-        .as_deref()
-        .and_then(normalize_api_base)
-        == normalize_api_base(&resolved.api_base);
-    if !source_matches {
-        return None;
-    }
+mod model_ranking;
+pub use model_ranking::is_listable_model_name;
+pub(crate) use model_ranking::{
+    globally_preferred_model_rank, newest_frontier_release, preferred_model_rank,
+    provider_preferred_model_orders, ranked_flagship_for_provider,
+};
 
-    // Proxies with a curated flagship order (OpenRouter carries Claude/GPT
-    // under vendor prefixes) rank by quality first. Plain recency picks
-    // whatever shipped last; live, that put OpenRouter on
-    // `mistralai/mistral-large-4-0` over `anthropic/claude-opus-5.5`.
-    let chat_ids: Vec<&str> = cache
-        .models
-        .iter()
-        .map(|model| model.id.trim())
-        .filter(|id| !id.is_empty() && crate::provider::is_listable_model_name(id))
-        .collect();
-    if let Some(flagship) =
-        crate::auth::lifecycle::ranked_flagship_for_provider(profile_id, &chat_ids)
-    {
-        return Some(flagship);
-    }
-
-    cache
-        .models
-        .into_iter()
-        .enumerate()
-        .filter_map(|(index, model)| {
-            let id = model.id.trim().to_string();
-            let created = model.created?;
-            // Never auto-select an obviously non-chat model (TTS/speech/embeddings/
-            // rerankers/image/etc.) as a profile's default. Catalogs like Groq,
-            // NVIDIA NIM, and Chutes expose their entire model list, and the
-            // newest-released entry is frequently a non-chat model (e.g. Groq's
-            // `canopylabs/orpheus-*` TTS), which must not become the chat default.
-            if id.is_empty() || !crate::provider::is_listable_model_name(&id) {
-                return None;
-            }
-            let tier = openai_compatible_model_quality_tier(&id);
-            Some((tier, created, std::cmp::Reverse(index), id))
-        })
-        // Pick the strongest tier first, then the newest within that tier, then
-        // catalog order. Ranking by quality *before* recency stops a brand-new
-        // cheap/small model (e.g. a freshly released `*-flash`/`*-mini`) from
-        // becoming the default of a heterogeneous proxy catalog (OpenCode Zen,
-        // Groq, ...) when a stronger sibling is available.
-        .max_by_key(|(tier, created, reverse_index, _)| (*tier, *created, *reverse_index))
-        .map(|(_, _, _, id)| id)
-}
-
-/// Cheap/small/fast tier markers. A model id whose tokens include one of these
-/// is a cheaper or smaller variant that must not become a profile's default
-/// while a stronger sibling exists. Matched on whole tokens (split on
-/// non-alphanumeric) so brand names like `minimax` are not mistaken for
-/// `mini`/`max`.
-const OPENAI_COMPAT_CHEAP_TIER_MARKERS: &[&str] = &[
-    "mini",
-    "nano",
-    "lite",
-    "small",
-    "tiny",
-    "flash",
-    "instant",
-    "air",
-    "micro",
-    "lightning",
-    "haiku",
-    "scout",
-    "edge",
-    "lowcost",
-];
-
-/// Flagship/strong tier markers. A model id whose tokens include one of these
-/// advertises itself as a provider's top-tier or specialized-strong model.
-const OPENAI_COMPAT_FLAGSHIP_TIER_MARKERS: &[&str] = &[
-    "opus", "max", "ultra", "pro", "plus", "large", "coder", "code", "reasoner", "405b", "480b",
-    "235b", "671b", "256b",
-];
-
-/// Coarse cross-vendor quality tier for an openai-compatible catalog model id
-/// (higher is stronger): `2` = flagship-marked, `0` = cheap/small-marked, `1`
-/// otherwise (a bare frontier id like `gpt-5.5` or `minimax-m2.7`).
-///
-/// This relies on the near-universal naming convention that cheaper variants
-/// carry a size/speed marker (`mini`, `flash`, `air`, ...) and flagship variants
-/// carry a top-tier marker (`max`, `pro`, `opus`, `coder`, ...). It is a coarse
-/// heuristic only used to break the "newest model" tie sensibly; the user can
-/// always override the selected model.
-fn openai_compatible_model_quality_tier(model_id: &str) -> u8 {
-    let lower = model_id.to_ascii_lowercase();
-    let tokens: Vec<&str> = lower
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|t| !t.is_empty())
-        .collect();
-    let has = |markers: &[&str]| markers.iter().any(|marker| tokens.contains(marker));
-    // Flagship markers win when both are present (e.g. `qwen3-coder-30b`): a
-    // strong-specialization signal outweighs a size token.
-    if has(OPENAI_COMPAT_FLAGSHIP_TIER_MARKERS) {
-        return 2;
-    }
-    if has(OPENAI_COMPAT_CHEAP_TIER_MARKERS) {
-        return 0;
-    }
-    1
-}
-
+mod login_identity;
+pub use login_identity::normalized_auth_provider_id;
+pub(crate) use login_identity::normalized_login_provider_id;
+#[cfg(test)]
+use model_ranking::openai_compatible_model_quality_tier;
+use model_ranking::rank_newest_released_model;
 fn apply_profile_key_based_endpoint_overrides(
     profile: OpenAiCompatibleProfile,
     resolved: &mut ResolvedOpenAiCompatibleProfile,
@@ -1226,7 +1137,7 @@ pub fn openrouter_like_api_key_sources() -> Vec<(String, String)> {
     dedup_sources(sources)
 }
 
-fn parse_bool_like(value: &str) -> bool {
+pub(crate) fn parse_bool_like(value: &str) -> bool {
     matches!(
         value.trim().to_ascii_lowercase().as_str(),
         "1" | "true" | "yes" | "on"
@@ -1256,25 +1167,6 @@ pub fn active_named_provider_profile_credential_source() -> Option<(String, Stri
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| "openrouter.env".to_string());
     Some((key_env, env_file))
-}
-
-/// Whether the active named provider profile has credentials available.
-///
-/// Returns `None` when no named profile is active (so callers fall back to the
-/// built-in profile checks), `Some(true)` when the profile is no-auth or has a
-/// key, and `Some(false)` when a key is required but missing.
-fn active_named_provider_profile_is_configured() -> Option<bool> {
-    let (key_env, env_file) = active_named_provider_profile_credential_source()?;
-
-    // A no-auth profile (localhost or explicit allow-no-auth) is configured.
-    if std::env::var("JCODE_OPENROUTER_ALLOW_NO_AUTH")
-        .map(|v| parse_bool_like(&v))
-        .unwrap_or(false)
-    {
-        return Some(true);
-    }
-
-    Some(load_api_key_from_env_or_config(&key_env, &env_file).is_some())
 }
 
 pub fn configured_api_key_source(

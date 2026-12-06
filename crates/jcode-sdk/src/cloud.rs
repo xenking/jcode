@@ -26,9 +26,9 @@ use std::time::{Duration, Instant};
 mod timing;
 #[cfg(test)]
 mod timing_tests;
+#[cfg(test)]
+mod transport_tests;
 
-/// Production control plane.
-pub const DEFAULT_API_BASE: &str = "https://api.jcode.sh/v1";
 /// How long [`CloudClient::wait_for_host`] waits for a host to provision.
 pub const PROVISION_DEADLINE: Duration = Duration::from_secs(8 * 60);
 const POLL_INTERVAL: Duration = Duration::from_secs(4);
@@ -43,12 +43,10 @@ pub struct Account {
     pub given_name: Option<String>,
     #[serde(default)]
     pub name: Option<String>,
-    #[serde(default = "default_base")]
+    /// Account control plane this account was vetted against. Empty means the
+    /// caller never configured one; this fork has no hosted default.
+    #[serde(default)]
     pub api_base: String,
-}
-
-fn default_base() -> String {
-    DEFAULT_API_BASE.into()
 }
 
 /// APNs environment a device token belongs to. Development-signed builds get
@@ -218,7 +216,7 @@ impl CloudTarget {
 /// Talks to the Jcode Cloud control plane.
 #[derive(Debug, Clone)]
 pub struct CloudClient {
-    /// e.g. `https://api.jcode.sh/v1`, no trailing slash.
+    /// Account control plane, no trailing slash. Empty means not configured.
     pub api_base: String,
     /// Identifies the app to the account service (`jcode-ios`, `jcode-desktop`).
     pub client_name: String,
@@ -230,7 +228,7 @@ pub struct CloudClient {
 impl CloudClient {
     pub fn new(client_name: impl Into<String>) -> Self {
         Self {
-            api_base: DEFAULT_API_BASE.into(),
+            api_base: String::new(),
             client_name: client_name.into(),
             timeout: Duration::from_secs(30),
             poll_interval: POLL_INTERVAL,
@@ -242,8 +240,14 @@ impl CloudClient {
         self
     }
 
-    fn url(&self, path: &str) -> String {
-        format!("{}{path}", self.api_base)
+    fn url(&self, path: &str) -> Result<String> {
+        if self.api_base.is_empty() {
+            return Err(Error::new(
+                ErrorKind::CloudNotConfigured,
+                "no account API base is configured",
+            ));
+        }
+        Ok(format!("{}{path}", self.api_base))
     }
 
     fn account(&self, reply: LoginReply) -> Account {
@@ -287,7 +291,7 @@ impl CloudClient {
         let profile: Profile = serde_json::from_value(body).map_err(|e| {
             Error::new(
                 ErrorKind::UnexpectedReply,
-                format!("Unexpected reply from jcode.sh: {e}"),
+                format!("Unexpected reply from the account service: {e}"),
             )
         })?;
         Ok(Account {
@@ -342,7 +346,7 @@ impl CloudClient {
                 serde_json::from_value(body).map_err(|e| {
                     Error::new(
                         ErrorKind::UnexpectedReply,
-                        format!("Unexpected reply from jcode.sh: {e}"),
+                        format!("Unexpected reply from the account service: {e}"),
                     )
                 })
             })?;
@@ -535,7 +539,26 @@ impl CloudClient {
     }
 
     fn agent(&self) -> ureq::Agent {
-        ureq::Agent::config_builder()
+        // Mobile creates short-lived CloudClients while polling a waking host.
+        // Keep the transport, not account state, across those calls so every
+        // poll does not repeat TCP/TLS setup. ureq pools sockets by origin.
+        // Neither credentials nor response bodies enter this bounded cache.
+        type Agents = std::collections::VecDeque<(String, Duration, ureq::Agent)>;
+        static AGENTS: std::sync::Mutex<Agents> =
+            std::sync::Mutex::new(std::collections::VecDeque::new());
+        let mut agents = AGENTS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = agents
+            .iter()
+            .position(|(name, timeout, _)| name == &self.client_name && *timeout == self.timeout)
+            .and_then(|index| agents.remove(index))
+        {
+            let agent = entry.2.clone();
+            agents.push_back(entry);
+            return agent;
+        }
+        let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(self.timeout))
             .http_status_as_error(false)
             .user_agent(format!(
@@ -544,7 +567,12 @@ impl CloudClient {
                 env!("CARGO_PKG_VERSION")
             ))
             .build()
-            .into()
+            .into();
+        if agents.len() >= 8 {
+            agents.pop_front();
+        }
+        agents.push_back((self.client_name.clone(), self.timeout, agent.clone()));
+        agent
     }
 
     fn post_raw(
@@ -565,9 +593,10 @@ impl CloudClient {
     ) -> Result<(u16, serde_json::Value)> {
         let operation = timing::operation(method, path);
         let send_started = Instant::now();
+        let url = self.url(path)?;
         let mut req = ureq::http::Request::builder()
             .method(method)
-            .uri(self.url(path))
+            .uri(url)
             .header("Content-Type", "application/json");
         if let Some(k) = api_key {
             req = req.header("Authorization", format!("Bearer {k}"));
@@ -587,7 +616,7 @@ impl CloudClient {
         let mut resp = response.map_err(|e| {
             Error::new(
                 ErrorKind::ConnectFailed,
-                format!("Could not reach jcode.sh: {e}"),
+                format!("Could not reach the account service: {e}"),
             )
         })?;
         let status = resp.status().as_u16();
@@ -623,7 +652,7 @@ impl CloudClient {
                 serde_json::from_value(body).map_err(|e| {
                     Error::new(
                         ErrorKind::UnexpectedReply,
-                        format!("Unexpected reply from jcode.sh: {e}"),
+                        format!("Unexpected reply from the account service: {e}"),
                     )
                 })
             });
@@ -848,7 +877,7 @@ mod tests {
     fn account_legacy_persistence_and_profile_roundtrip() {
         let legacy: Account =
             serde_json::from_str(r#"{"api_key":"legacy","email":"a@b"}"#).unwrap();
-        assert_eq!(legacy.api_base, DEFAULT_API_BASE);
+        assert_eq!(legacy.api_base, "");
         assert_eq!(legacy.given_name, None);
         assert_eq!(legacy.name, None);
         let account = Account {
@@ -1045,7 +1074,6 @@ mod tests {
         assert!(cloud.reset_push_badge(&account).is_err());
     }
 
-    #[test]
     #[test]
     fn unauthorized_host_connect_is_cloud_auth() {
         let (base, _seen) = serve(vec![(

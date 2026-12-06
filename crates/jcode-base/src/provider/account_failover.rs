@@ -27,6 +27,23 @@ impl super::MultiProvider {
         }
     }
 
+    /// The account serving the OpenRouter slot (a labelled key, else the direct
+    /// profile), so a cooldown lands on it and not on every runtime in the slot.
+    pub(super) fn provider_runtime_cooldown_scope(
+        &self,
+        provider: ActiveProvider,
+    ) -> Option<String> {
+        if provider != ActiveProvider::OpenRouter {
+            return None;
+        }
+        let runtime = self.active_openrouter_execution_provider()?;
+        runtime.serving_api_key_account().or_else(|| {
+            runtime
+                .direct_openai_compatible_route_parts()
+                .map(|(_, api_method, _)| api_method)
+        })
+    }
+
     pub(super) fn provider_runtime_cooldown_key(&self, provider: ActiveProvider) -> &'static str {
         match provider {
             ActiveProvider::OpenAI if !self.provider_uses_oauth_accounts(provider) => "openai-api",
@@ -55,10 +72,35 @@ pub(super) fn account_usage_probe(
     crate::usage::account_usage_probe_sync(kind)
 }
 
+static ROUTING_DECIDER: std::sync::OnceLock<fn(&str, &str) -> bool> = std::sync::OnceLock::new();
+
+/// Installs the daemon's routing service as the decider `routing_decides`
+/// asks; the service sits above providers, so it registers itself here.
+/// Without one (no daemon in this process) the account pool decides.
+pub fn set_routing_decider(applies: fn(&str, &str) -> bool) {
+    let _ = ROUTING_DECIDER.set(applies);
+}
+
+/// Whether the routing service, not the account pool, chooses `provider`'s
+/// account for `model`. With routing in `auto` it is the only decider: the pool
+/// rotation, same-provider failover prompts and banked-reset spending in this
+/// module stand down, so one account is chosen and one redeemer claims a grant.
+pub(super) fn routing_decides(provider: ActiveProvider, model: &str) -> bool {
+    let provider = match provider {
+        ActiveProvider::Claude => "claude",
+        ActiveProvider::OpenAI => "openai",
+        _ => return false,
+    };
+    ROUTING_DECIDER
+        .get()
+        .is_some_and(|applies| applies(provider, model))
+}
+
 pub(super) fn same_provider_account_failover_enabled() -> bool {
     crate::config::Config::load()
         .provider
         .same_provider_account_failover
+        && crate::auth::account_pool::AccountPool::load().auto_switch()
 }
 
 pub(super) fn active_account_label_for_provider(provider: ActiveProvider) -> Option<String> {
@@ -106,7 +148,7 @@ pub(super) fn same_provider_account_candidates(provider: ActiveProvider) -> Vec<
     same_provider_account_rotation(provider)
         .into_iter()
         .filter(|label| {
-            super::models::provider_unavailability_detail_for_account_label(
+            crate::routing_availability::provider_unavailability_detail_for_account_label(
                 super::MultiProvider::provider_key(provider),
                 Some(label),
             )
@@ -132,20 +174,27 @@ pub fn has_eligible_alternate_account(provider: &str) -> bool {
 /// Whether the multi-account router owns an OAuth account failure. Includes
 /// cooling-down pool members so the final login in a rotation also returns its
 /// failure immediately rather than sleeping before reporting pool exhaustion.
-pub fn has_alternate_account_in_pool(provider: &str) -> bool {
+pub fn has_alternate_account_in_pool(provider: &str, model: &str) -> bool {
     let provider = match provider {
         "claude" | "anthropic" => ActiveProvider::Claude,
         "openai" => ActiveProvider::OpenAI,
         _ => return false,
     };
-    same_provider_account_failover_enabled()
+    !routing_decides(provider, model)
+        && same_provider_account_failover_enabled()
         && active_account_label_for_provider(provider).is_some()
         && !same_provider_account_rotation(provider).is_empty()
 }
 
 pub(super) fn account_switch_guidance(provider: ActiveProvider) -> Option<String> {
     let kind = multi_account_provider_kind(provider)?;
-    active_account_label_for_provider(provider)?;
+    let label = active_account_label_for_provider(provider)?;
+    if !crate::auth::account_pool::AccountPool::load().auto_switch() {
+        return Some(format!(
+            "Auto-switch is off, so Jcode stayed on {} account `{label}`. Switch account yourself or turn Auto-switch on in Accounts.",
+            kind.display_name()
+        ));
+    }
     let alternatives = same_provider_account_candidates(provider);
     Some(if alternatives.is_empty() {
         format!(

@@ -1,0 +1,314 @@
+[
+  {
+    "path": "crates/jcode-base/src/prompt_tests.rs",
+    "sha256": "12e06d8cc87648941b37a6dfbc7986f5462b609d57bc8bee28f38a6bb0723924",
+    "count": 1,
+    "reason": "Upstream master uses this exact text to test character-aware skill description clipping."
+  },
+  {
+    "path": "crates/jcode-base/src/prompt_tests.rs",
+    "sha256": "8bd7f1aeadc4c9394a7c34f65221bb87c5af9566169e195a75871d1f3de4cf59",
+    "count": 1,
+    "reason": "Upstream master uses this exact text to test character-aware skill description clipping."
+  },
+  {
+    "path": "crates/jcode-base/src/prompt_tests.rs",
+    "sha256": "c16abc1c4e80bb9ebf55908b94f6005dca54a194ddecaa3763a4002884590a97",
+    "count": 1,
+    "reason": "Upstream master uses this exact text to test character-aware skill description clipping."
+  },
+  {
+    "path": "crates/jcode-harness-api-server/src/search_index.rs",
+    "sha256": "3e8f87eb37a42415575fe07ffa7f02189c2f5abbe5a1699d85287b1ce2627a80",
+    "count": 1,
+    "reason": "Search normalizes the actual Cyrillic code points for yo and ye."
+  },
+  {
+    "path": "crates/jcode-harness-api-server/src/search_index.rs",
+    "sha256": "4c1ce28ff28719e056a919d5c540f8bc5deae479918175c68e1ca15ae65322d9",
+    "count": 1,
+    "reason": "Search normalizes the actual Cyrillic code points for yo and ye."
+  },
+  {
+    "path": "crates/jcode-harness-api-server/src/search_index.rs",
+    "sha256": "6783d8cb9db2a36e4a465ddd23bfad2fb902a13aebd7c372405300e9da9ce63c",
+    "count": 1,
+    "reason": "Search normalizes the actual Cyrillic code points for yo and ye."
+  },
+  {
+    "path": "crates/jcode-harness-api-server/src/tests/search_index_tests.rs",
+    "sha256": "b263efaebfdc7dc137498b42eb7a5fc7767275e78b0c3a977750d22b42c5b52d",
+    "count": 1,
+    "reason": "Neutral Russian text verifies that real Cyrillic queries and yo variants reach the same index results."
+  },
+  {
+    "path": "crates/jcode-harness-api-server/src/tests/search_index_tests.rs",
+    "sha256": "97c83af0d72c7b8d28abb19c9162bf0da4f36d05ca82ca66eaad258cf97aa9f4",
+    "count": 1,
+    "reason": "Neutral Russian text verifies that real Cyrillic queries and yo variants reach the same index results."
+  },
+  {
+    "path": "crates/jcode-harness-api-server/src/tests/search_index_tests.rs",
+    "sha256": "466fdf3807669828c8878143634d4790f280c327eaecb7931f9cc5820f84d9e3",
+    "count": 1,
+    "reason": "Neutral Russian text verifies that real Cyrillic queries and yo variants reach the same index results."
+  },
+  {
+    "path": "crates/jcode-harness-api-server/src/tests/search_index_tests.rs",
+    "sha256": "e326f22606c8a3840f566d411bc1fc9d1028cc698fde7f8e62f5f346ad244f4a",
+    "count": 1,
+    "reason": "Neutral Russian text verifies that real Cyrillic queries and yo variants reach the same index results."
+  },
+  {
+    "path": "crates/jcode-harness-api-server/src/tests/search_index_tests.rs",
+    "sha256": "77f6766a994c17be26ee2ae49f1ac2328161e8394582d71532d6cc5f97b5636b",
+    "count": 1,
+    "reason": "Neutral Russian text verifies that real Cyrillic queries and yo variants reach the same index results."
+  },
+  {
+    "path": "crates/jcode-harness-api-server/src/tests/search_index_tests.rs",
+    "sha256": "52b2c08c04a2e9dc9c142fe792310d232ff9001b75d4911fe78b76afe1bf70dc",
+    "count": 1,
+    "reason": "Neutral Russian text verifies that real Cyrillic queries and yo variants reach the same index results."
+  },
+  {
+    "path": "crates/jcode-harness-api-server/src/tests/search_index_tests.rs",
+    "sha256": "2921ff2d9f3d6c822c8d85831138eb23554714e7e821ea356af94a39ce74cc68",
+    "count": 1,
+    "reason": "Neutral Russian text verifies that real Cyrillic queries and yo variants reach the same index results."
+  },
+  {
+    "path": "crates/jcode-message-types/src/token_estimate_fixtures.json",
+    "sha256": "c248527540a4887f486a3c1df563df5e74577ee354eaf929faafbdffcb8499ab",
+    "count": 1,
+    "reason": "The neutral Cyrillic tokenizer calibration sample must retain exact text so its reference token counts stay valid."
+  },
+  {
+    "path": "crates/jcode-session-types/src/title.rs",
+    "sha256": "ef26d8a6ccd24fc55161fd44c5e11c3be0d3f7fbf911acea2ddfaa758304df2d",
+    "count": 1,
+    "reason": "Localized stop words preserve title generation for Russian sessions."
+  },
+  {
+    "path": "crates/jcode-session-types/src/title.rs",
+    "sha256": "190159c498684363c81aefd4f523d9230ff6195c331f96a728cb540f0d7c6fd0",
+    "count": 1,
+    "reason": "Localized stop words preserve title generation for Russian sessions."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/session_picker_tests/ctrl_layout.rs",
+    "sha256": "720ac3f91964cb8c5d524a8bdc481e179feaf5dcd6aff2d57fa0eaf9796b3d85",
+    "count": 1,
+    "reason": "The session picker test exercises a physical Ctrl shortcut on a Cyrillic layout."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "d821bf8447cf7fdc746983fef53b32b756e4d77fa4d3456c3cfe1757264cb827",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "aaa2c9873ff2fbecf96cec3f4413850b0e98523846dc9b045abeda01359d7f4d",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "d3c00cc2a4d74bb7b3c01128a96f71ad93d2c6574d983a6d4660a7b57453b6af",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "e5028c054acf26fad96174b51060e3a9e6b94e1891477c00718eee0d0406227c",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "9ab0a0cca544681f185cb2981d598729a62e6963967bc3b99bf46e9f9f09aa7c",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "e3fbcdc1544f873859fef3350dceacd51d014dc41054a82c09f0f9daf0787fcb",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "e52855fcd42ea65bd24f8816b45037f2ba04dd8edd0c041a62a9e9b41bf7b5cc",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "93bdf5ad2306807bed631520b4d349b87adcecedef6c61a2eea8f68bc4aeaa9f",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "036df5bb73315cc0f85d1dcd372667e77cf8380ebe19498f4af45de481fb6ced",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "bdfbf78ae9707b906a019e045b66f54f199f496a5e1077aec9022bfb63fb63d5",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "2db1fe7d39e18f846b62cc016ff230e764a1e3a0c588c585421c300f9c31083a",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "df440ec01df87330ab78f5cdebbf48228c5a721674fcd94074de52926b168c77",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "319b16e1e0d4d69818b19d5182e50c4acad4313c251973b26092f8c59adb79ea",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "4e4679ebea2a10c3a0d72e1e5d1024d53da83556faa6fc4f24ad54356ca73228",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "8b2f2dea36516db5f676c18985bfa0084aaca36b88794777e290db099bab6efc",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "c31b60ce1810cfdb323bd4f7ffa3734298fea2dc1a00bb61097b12282cf64d69",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "f64f19f8c961f45489ba3360e4f64cb2072f0a3d34be448bd6ad2a725e05cfe9",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "e5e4822fb1dfe59945a5e69b4ca9abf7a0edb0c6ae5dc4690992b27d0130cffe",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "0077123b277da5d06473cfbf5b29e99b52be87862e8ac040c3f363917193fe01",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "eee3121048c1de8b941fce560a64fc575c60472cda012902cf679e92de937557",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "8eab653f1fc54fd7f8a92a2e0a14fa274893c528c213206f12d92f4aaf7cc8a0",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "2f76694df5e0ba5d6720abc946e5ee25c2b3f521fabf68d9893a56bf08e1d82f",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "129143e0dbb397b68b76cae7871c3f1debd5df4baa3f3b45521537c463b77334",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "664227c559f69a9ddcc6aae2033559611aee79255813ec1a0dfa8e51cc849fa3",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "b41d38f1b34f20ef4f559084453da8229a486228f3e7d3c8db34ce38afb9a909",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "d28b01766d930bbe2b7003f8f7778d78a8f9fafeca3368ce2e2f9c92a546394e",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "1454ec00da01aa6f3b931e9eeb23ee4e32753083b206fddec51887295a8d87ef",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "08c9c5d40e8597a80e0042aa5a3429944537f50d569940ceb9bd99a1cce227f3",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "066c8f2030c8c0bcde48aeb652c9e4c3245714eec2aa8d032c79742dbef323b9",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "96b2c3447ac31741921919cb6a06a1aaa5c792dd80882ae14df5e501f9262c03",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "7e2c6073d388901ac8c249c7a9fc45d4247b6ed33affefa75b4014bc431abe84",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "2b4c71c7e7c5a849ab305cfeac77a46c358ea600e4f565678f122aeb7a9b6e86",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "ad672adca4a61ec4fe3126d2db937cec51612193ac8bf98e41ba43c3fe72acca",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "64c55c7f533303081fe7698e1412bdc683251267c0ac2c9c1ea7237e523c82eb",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  },
+  {
+    "path": "crates/jcode-tui/src/tui/terminal_events.rs",
+    "sha256": "9d29e9544e8830c46240d0dd9a8228aabe0d825f2a863f703d1367a5ee9443b0",
+    "count": 1,
+    "reason": "The Cyrillic keyboard map and regression cases require actual layout characters and casing."
+  }
+]

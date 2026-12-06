@@ -1,21 +1,75 @@
+mod attempt_timing;
+pub use attempt_timing::{AttemptClock, AttemptTiming, output_tps_milli};
+
 use chrono::{DateTime, Utc};
-use jcode_message_types::{ContentBlock, Message, Role, ToolCall};
+use jcode_message_types::{ContentBlock, Message, Role, SharedContent};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-mod ask;
+pub mod account_icon;
+pub mod assistant_text;
+mod codemode;
+pub use codemode::*;
+mod context_breakdown;
+pub use context_breakdown::{
+    CONTEXT_BREAKDOWN_CAPABILITY, ContextActionForecast, ContextActionMeasurement,
+    ContextActionSavings, ContextActionStatus, ContextBreakdown, ContextBreakdownCategory,
+    ContextBreakdownKind, ContextConversationBreakdown, ContextConversationPart,
+    ContextConversationTool, ContextMeter, ContextMeterState, ContextOccupancySource,
+};
+pub mod desktop_state;
+mod memory;
+mod shake_tools;
+pub use shake_tools::{
+    SHAKE_TOOLS_CAPABILITY, ShakeToolsAction, ShakeToolsResult, ShakeToolsStats,
+};
+pub mod budget;
+mod rewind;
+pub mod routing;
+pub mod routing_acct;
+pub mod routing_gate;
+mod spawn_grant;
+pub use rewind::{RewindAnchor, RewindMessageKey};
+pub use spawn_grant::{
+    SpawnGrant, SpawnGrantEdit, SpawnLimits, SpawnModelPolicy, SpawnRights, WorkerIsolation,
+};
+mod spawn_usage;
+pub use spawn_usage::{SpawnAttemptCost, SpawnLimitKind, SpawnUsage, SwarmUsage};
 mod title;
-pub use ask::*;
+pub use jcode_message_types::ask::{
+    APPROVAL_NOTE_FIELD, ASK_DECLINED_MESSAGE, ASK_MAX_OPTIONS, ASK_MAX_QUESTIONS, ASK_MIN_OPTIONS,
+    ASK_TOOL_NAME, ApprovalChoice, AskAnswer, AskAnswerRejection, AskClosure, AskKind, AskOpener,
+    AskOption, AskQuestion, AskRecord, AskResponse, ClientAskResolution, OpenClientAsk,
+    ToolApproval, is_ask_tool, validate_ask_questions,
+};
+pub use memory::{
+    MemoryDisplay, MemoryDisplayAction, MemoryDisplayItem, StoredMemoryInjection,
+    memory_injection_content, memory_injection_label,
+};
 mod transcription;
-pub use title::prompt_title;
+pub use title::{
+    AUTO_LANE_START, DEFAULT_TITLE_MODELS, TITLE_CHAR_MAX, TITLE_SYSTEM_PROMPT, TITLE_WORD_MAX,
+    TitleAction, TitleDecisionInput, TitleSkipReason, TitleStage, build_title_user_message,
+    clean_prompt_text, needs_title_backfill, plan_title_update, prompt_title, sanitize_title,
+    title_model_candidates,
+};
 pub use transcription::{
     TRANSCRIPTION_CLOSE, TRANSCRIPTION_OPEN, strip_transcription, wrap_transcription,
 };
+pub const FILE_ATTACHMENTS_CAPABILITY: &str = "file_attachments_v1";
+mod catalog;
+pub use catalog::{
+    SIDE_QUESTION_VISIBILITY_DIR, SIDE_QUESTIONS_CAPABILITY, SessionCatalogActivity,
+    SessionCatalogContext, SessionOrigin, SideQuestionTopic, legacy_agent_session,
+    read_legacy_catalog_activity,
+};
 
-/// Identifies a session to resume, across the agent backends jcode can import
-/// from. This is pure data (only ids/paths) with no UI dependency; it lives in
-/// `jcode-session-types` so the foundation/import layer can match on it without
-/// depending on any `jcode-tui-*` crate. The session-picker UI re-exports it.
+mod attachments;
+pub use attachments::{
+    Attachment, MessageAttachments, StoredAttachment, paste_label, paste_marker,
+};
+
+/// Identifies a local or imported session to resume.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ResumeTarget {
     JcodeSession {
@@ -55,47 +109,8 @@ impl ResumeTarget {
     }
 }
 
-/// Durable usage for one user turn, summed across its assistant/tool rounds.
-/// Input is the raw provider-reported count, not normalized across providers.
-/// Cache reads may be included in input (OpenAI) or separate (Anthropic).
-/// Missing telemetry is unknown, not zero. Counts are absent if any assistant
-/// round lacks that metric. This is not a session total or a billing estimate.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-pub struct ResponseStats {
-    /// Whole-turn wall-clock seconds, including tools. Currently not persisted,
-    /// so restored history leaves this absent. Never inferred from tool timings.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub duration_secs: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub input_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_read_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_creation_tokens: Option<u64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RenderedMessage {
-    /// Execution duration for a completed tool row, when recorded by the runner.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_duration_ms: Option<u64>,
-    /// Present only on the final visible assistant row of a completed stored
-    /// user turn. Tool-only intermediate rounds contribute to these totals.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub response_stats: Option<ResponseStats>,
-    pub role: String,
-    pub content: String,
-    pub tool_calls: Vec<String>,
-    pub tool_data: Option<ToolCall>,
-    /// Index of the stored session message this rendered message came from.
-    /// `None` for synthetic UI-only messages (e.g. the compacted-history
-    /// notice). Used to map user-facing rewind targets back to the stored
-    /// transcript (issue #432).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stored_index: Option<usize>,
-}
+mod rendered_message;
+pub use rendered_message::{RenderedMessage, ResponseStats};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RenderedCompactedHistoryInfo {
@@ -124,7 +139,7 @@ pub enum RenderedImageSource {
 /// Where an image belongs in the transcript flow. Used by UIs to render the
 /// image inline at the message that produced it instead of appending it at the
 /// bottom of the transcript.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RenderedImageAnchor {
     /// The image came from the tool result for this tool call id.
@@ -132,6 +147,13 @@ pub enum RenderedImageAnchor {
     /// The image was attached to the nth (0-based) user prompt in the rendered
     /// transcript.
     UserPrompt { ordinal: usize },
+}
+
+/// The user-facing number and immutable wire identity of one session image.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionImageRef {
+    pub image_id: String,
+    pub ordinal: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -153,9 +175,11 @@ pub struct RenderedImage {
     /// for multiple images at the same boundary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history_message_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_image: Option<SessionImageRef>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[derive(Debug, Clone, Serialize, PartialEq, Default)]
 pub enum SessionStatus {
     #[default]
     Active,
@@ -169,6 +193,63 @@ pub enum SessionStatus {
     Error {
         message: String,
     },
+    Unknown,
+}
+
+#[derive(Deserialize)]
+#[serde(remote = "SessionStatus")]
+enum KnownSessionStatus {
+    Active,
+    Closed,
+    Crashed {
+        message: Option<String>,
+    },
+    Reloaded,
+    Compacted,
+    RateLimited,
+    Error {
+        message: String,
+    },
+    #[serde(skip)]
+    Unknown,
+}
+
+impl<'de> Deserialize<'de> for SessionStatus {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let tag = match &value {
+            serde_json::Value::String(tag) => Some(tag.as_str()),
+            serde_json::Value::Object(map) if map.len() == 1 => {
+                map.keys().next().map(String::as_str)
+            }
+            _ => None,
+        };
+        match tag {
+            Some(
+                "Active" | "Closed" | "Crashed" | "Reloaded" | "Compacted" | "RateLimited"
+                | "Error",
+            ) => KnownSessionStatus::deserialize(value).map_err(D::Error::custom),
+            Some(_) => Ok(Self::Unknown),
+            None => Err(D::Error::custom("invalid session status")),
+        }
+    }
+}
+
+#[test]
+fn session_status_unknown_and_known_payloads() {
+    assert_eq!(
+        serde_json::from_str::<SessionStatus>(r#""future""#).unwrap(),
+        SessionStatus::Unknown
+    );
+    let status = SessionStatus::Error {
+        message: "failed".into(),
+    };
+    assert_eq!(
+        serde_json::from_value::<SessionStatus>(serde_json::to_value(&status).unwrap()).unwrap(),
+        status
+    );
+    assert!(serde_json::from_str::<SessionStatus>(r#"{"Error":{"other":1}}"#).is_err());
 }
 
 impl SessionStatus {
@@ -181,6 +262,7 @@ impl SessionStatus {
             SessionStatus::Compacted => "compacted",
             SessionStatus::RateLimited => "rate limited",
             SessionStatus::Error { .. } => "error",
+            SessionStatus::Unknown => "unknown",
         }
     }
 
@@ -193,6 +275,7 @@ impl SessionStatus {
             SessionStatus::Compacted => "📦",
             SessionStatus::RateLimited => "⏳",
             SessionStatus::Error { .. } => "❌",
+            SessionStatus::Unknown => "?",
         }
     }
 
@@ -217,64 +300,28 @@ pub enum SessionImproveMode {
     RefactorPlan,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GitState {
-    pub root: String,
-    pub head: Option<String>,
-    pub branch: Option<String>,
-    pub dirty: Option<bool>,
-}
+mod env_snapshot;
+pub use env_snapshot::{EnvSnapshot, GitState};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct EnvSnapshot {
-    pub captured_at: chrono::DateTime<chrono::Utc>,
-    pub reason: String,
-    pub session_id: String,
-    pub working_dir: Option<String>,
-    pub provider: String,
-    pub model: String,
-    pub jcode_version: String,
-    pub jcode_git_hash: Option<String>,
-    pub jcode_git_dirty: Option<bool>,
-    pub os: String,
-    pub arch: String,
-    pub pid: u32,
-    pub is_selfdev: bool,
-    pub is_debug: bool,
-    pub is_canary: bool,
-    pub testing_build: Option<String>,
-    pub working_git: Option<GitState>,
-}
+/// Appended to a partial assistant message when a server reload stops
+/// generation mid-stream. It is a durable interruption signal, never
+/// conversation content: it is stripped before a resumed request and before
+/// rendering, so neither the model nor the user sees it.
+pub const RELOAD_INTERRUPTED_MARKER: &str = "\n\n[generation interrupted - server reloading]";
 
-/// A memory injection event, stored for replay visualization
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StoredMemoryInjection {
-    /// Human-readable summary (e.g., "🧠 auto-recalled 3 memories")
-    pub summary: String,
-    /// The recalled memory content that was injected
-    pub content: String,
-    /// Number of memories recalled
-    pub count: u32,
-    /// Stable memory IDs included in this injection, used to avoid re-injecting
-    /// the same memories after session resume/reload.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub memory_ids: Vec<String>,
-    /// Age of memories in milliseconds
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub age_ms: Option<u64>,
-    /// Message index this injection occurred before (for replay timing)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub before_message: Option<usize>,
-    /// Timestamp when injection occurred
-    pub timestamp: DateTime<Utc>,
+/// Remove the reload interruption marker from displayed or replayed text.
+pub fn strip_reload_interruption_marker(text: &str) -> &str {
+    text.strip_suffix(RELOAD_INTERRUPTED_MARKER).unwrap_or(text)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredMessage {
     pub id: String,
     pub role: Role,
-    pub content: Vec<ContentBlock>,
+    pub content: SharedContent,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment_data: Option<MessageAttachments>,
+    #[serde(flatten, with = "stored_display_role_wire")]
     pub display_role: Option<StoredDisplayRole>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timestamp: Option<DateTime<Utc>>,
@@ -282,13 +329,52 @@ pub struct StoredMessage {
     pub tool_duration_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_usage: Option<StoredTokenUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codemode: Option<Box<CodemodeSummary>>,
+    /// The typed answer of an `ask` result; the result text is derived from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<Box<AskRecord>>,
+    /// Display-only memory entries of a memory call or injection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<Box<MemoryDisplay>>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+mod display_role;
+pub use display_role::StoredDisplayRole;
+pub use display_role::wire as stored_display_role_wire;
+mod wake;
+pub use wake::{WakeKind, WakeKinds};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum StoredDisplayRole {
-    System,
-    BackgroundTask,
+pub enum UnknownSpendReason {
+    StreamInterrupted,
+    ServerError,
+    Cancelled,
+    Timeout,
+    NoUsageReported,
+    UnconfirmedSend,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnknownSpendTotals {
+    pub unknown_attempts: u64,
+    pub unknown_input_tokens_estimate: u64,
+    pub last_reason: Option<UnknownSpendReason>,
+}
+
+impl UnknownSpendTotals {
+    pub fn is_empty(&self) -> bool {
+        self.unknown_attempts == 0
+    }
+
+    pub fn record(&mut self, reason: UnknownSpendReason, estimated_input_tokens: u64) {
+        self.unknown_attempts = self.unknown_attempts.saturating_add(1);
+        self.unknown_input_tokens_estimate = self
+            .unknown_input_tokens_estimate
+            .saturating_add(estimated_input_tokens);
+        self.last_reason = Some(reason);
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -303,13 +389,23 @@ pub struct StoredTokenUsage {
     pub cache_read_input_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_creation_input_tokens: Option<u64>,
+    /// Legacy elapsed time for the provider request that produced this usage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_elapsed_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attempt_timings: Vec<AttemptTiming>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct StoredCompactionState {
     pub summary_text: String,
+    /// Frozen when this checkpoint is first prepared for playback. An empty
+    /// snapshot means there was no plan, not that playback should reread it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub openai_encrypted_content: Option<String>,
+    pub plan_context: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    // Shared with manager summaries and copy-on-write session snapshots.
+    pub openai_encrypted_content: Option<std::sync::Arc<str>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapcompact: Option<jcode_message_types::SnapcompactArchive>,
     pub covers_up_to_turn: usize,
@@ -444,12 +540,15 @@ pub fn session_search_raw_matches_query(raw: &[u8], query: &SessionSearchQueryPr
         if contains_case_insensitive_bytes(raw, query.normalized.as_bytes()) {
             return true;
         }
-        let matched_terms = query
-            .terms
-            .iter()
-            .filter(|term| contains_case_insensitive_bytes(raw, term.as_bytes()))
-            .count();
-        return matched_terms >= query.min_term_matches;
+        // Public profiles may request zero hits. Avoid underflow, and stop once
+        // enough terms match without changing duplicate or empty-term semantics.
+        return query.min_term_matches == 0
+            || query
+                .terms
+                .iter()
+                .filter(|term| contains_case_insensitive_bytes(raw, term.as_bytes()))
+                .nth(query.min_term_matches - 1)
+                .is_some();
     }
 
     let Ok(raw_text) = std::str::from_utf8(raw) else {
@@ -505,6 +604,26 @@ pub fn tokenize_session_search_query(query: &str) -> Vec<String> {
 
     terms
 }
+
+/// Tokenize text already lowercased as a whole, preserving index Unicode boundaries.
+/// Ordinary queries intentionally retain split-then-lowercase behavior.
+pub fn tokenize_prelowercased_session_search_text(text: &str) -> Vec<String> {
+    let mut terms = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    for token in text.split(|c: char| !c.is_alphanumeric()) {
+        if token.is_empty() || is_session_search_stop_word(token) {
+            continue;
+        }
+        let keep = token.chars().count() >= 2 || token.chars().all(|c| c.is_ascii_digit());
+        if keep && seen.insert(token) {
+            terms.push(token.to_owned());
+        }
+    }
+    terms
+}
+
+#[cfg(test)]
+mod prelowercased_tokenization_tests;
 
 pub fn is_session_search_stop_word(token: &str) -> bool {
     matches!(

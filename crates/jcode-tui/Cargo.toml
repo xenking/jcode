@@ -23,11 +23,13 @@ path = "src/bin/replay_frames.rs"
 required-features = ["dev-bins"]
 
 [dependencies]
+jcode-companion = { path = "../jcode-companion" }
 clap = { version = "4", features = ["derive"], optional = true }
 # Application core (server, agent, provider, auth, session, tool, config, ...).
 # Re-exported via `pub use jcode_app_core::*` in lib.rs. default-features=false
 # so this crate (and ultimately the root crate) controls app-core's features.
 jcode-app-core = { path = "../jcode-app-core", default-features = false }
+jcode-applet-types = { path = "../jcode-applet-types" }
 
 # Pure math kernels for the idle animations (3D samplers, glyph chooser,
 # HSV->RGB). Pinned to opt-level = 3 in all profiles via workspace Cargo.toml so
@@ -59,7 +61,6 @@ sha2 = "0.10"
 rand = "0.9.3"
 hex = "0.4"
 url = "2"
-urlencoding = "2"
 
 # TUI
 ratatui = "0.30"
@@ -77,6 +78,7 @@ jcode-fuzzy = { path = "../jcode-fuzzy" }
 jcode-config-types = { path = "../jcode-config-types" }
 jcode-selfdev-types = { path = "../jcode-selfdev-types" }
 jcode-session-types = { path = "../jcode-session-types" }
+jcode-slash-command = { path = "../jcode-slash-command" }
 jcode-provider-core = { path = "../jcode-provider-core" }
 jcode-tui-markdown = { path = "../jcode-tui-markdown" }
 jcode-tui-messages = { path = "../jcode-tui-messages" }

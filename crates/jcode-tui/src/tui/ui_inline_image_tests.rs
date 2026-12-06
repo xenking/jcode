@@ -566,6 +566,7 @@ fn rendered_image(
     anchor: Option<crate::session::RenderedImageAnchor>,
 ) -> crate::session::RenderedImage {
     crate::session::RenderedImage {
+        session_image: None,
         history_message_index: None,
         media_type: "image/png".to_string(),
         data: TINY_PNG_B64.to_string(),
@@ -596,6 +597,26 @@ fn resolve_anchored_items_buckets_by_anchor() {
 }
 
 #[test]
+fn swarm_image_uses_the_dm_occurrence_not_a_prompt_slot() {
+    let id = "img_0123456789abcdef0123456789abcdef";
+    let mut image = rendered_image(None);
+    image.history_message_index = Some(1);
+    image.session_image = Some(jcode_session_types::SessionImageRef {
+        image_id: id.into(),
+        ordinal: 1,
+    });
+    let items = resolve_anchored_items(&[image]);
+    let body = format!("before [#{id}] after");
+    let dm = jcode_tui_messages::DisplayMessage::swarm(
+        "DM from fox",
+        jcode_tui_messages::encode_collapsible_swarm_content("preview", &body),
+    );
+    assert!(items.by_prompt.is_empty());
+    assert_eq!(items.swarm_images(&dm.content).count(), 1);
+    assert!(items.unplaced_items(&[dm]).is_empty());
+}
+
+#[test]
 fn resolving_hidden_images_does_not_stage_payload_bytes() {
     use base64::Engine as _;
     use image::ImageEncoder as _;
@@ -608,6 +629,7 @@ fn resolving_hidden_images_does_not_stage_payload_bytes() {
         .expect("encode fixture");
     let data = base64::engine::general_purpose::STANDARD.encode(png);
     let image = crate::session::RenderedImage {
+        session_image: None,
         history_message_index: None,
         media_type: "image/png".to_string(),
         data,

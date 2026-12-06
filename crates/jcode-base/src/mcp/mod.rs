@@ -5,8 +5,10 @@
 //! Supports shared server pools so multiple sessions reuse the same
 //! MCP server processes instead of spawning duplicates.
 
+pub mod approvals;
 pub mod budget;
 mod client;
+pub mod failure_ledger;
 mod manager;
 pub mod oauth;
 pub mod pool;
@@ -18,11 +20,12 @@ mod tool;
 pub use client::{
     DEFAULT_MCP_REQUEST_TIMEOUT, McpClient, McpHandle, interactive_connect, request_timeout_for,
 };
-pub use manager::McpManager;
+pub use manager::{McpAttachment, McpManager};
 pub use pool::{SharedMcpPool, get_shared_pool, init_shared_pool};
 pub use protocol::*;
 pub use schema_cache::{McpSchemaCache, fingerprint_config};
 pub use tool::{
-    McpTool, create_mcp_tools, create_mcp_tools_from_cached, create_mcp_tools_from_cached_many,
-    dispatch_name, dispatch_names, take_accept_large_output,
+    McpTool, approval_request, create_mcp_tools, create_mcp_tools_from_cached,
+    create_mcp_tools_from_cached_many, dispatch_name, dispatch_names, render_tool_result,
+    take_accept_large_output,
 };

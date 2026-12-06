@@ -503,7 +503,7 @@ fn test_on_auth_changed_hot_initializes_copilot_and_marks_routes_available() {
 }
 
 #[test]
-fn test_startup_initializes_antigravity_when_cached_tokens_are_expired() {
+fn test_startup_initializes_antigravity_from_official_cli() {
     with_clean_provider_test_env(|| {
         let runtime = enter_test_runtime();
         let _enter = runtime.enter();
@@ -522,6 +522,7 @@ fn test_startup_initializes_antigravity_when_cached_tokens_are_expired() {
             project_id: None,
         })
         .expect("save expired antigravity auth");
+        crate::env::set_var("JCODE_ANTIGRAVITY_CLI", std::env::current_exe().unwrap());
 
         let auth_status = crate::auth::AuthStatus::check_fast();
         let provider = MultiProvider::from_auth_status(auth_status);
@@ -534,7 +535,7 @@ fn test_startup_initializes_antigravity_when_cached_tokens_are_expired() {
 }
 
 #[test]
-fn test_on_auth_changed_hot_initializes_antigravity_when_tokens_exist_but_are_expired() {
+fn test_on_auth_changed_hot_initializes_antigravity_from_official_cli() {
     with_clean_provider_test_env(|| {
         let runtime = enter_test_runtime();
         let _enter = runtime.enter();
@@ -553,6 +554,7 @@ fn test_on_auth_changed_hot_initializes_antigravity_when_tokens_exist_but_are_ex
             project_id: None,
         })
         .expect("save expired antigravity auth");
+        crate::env::set_var("JCODE_ANTIGRAVITY_CLI", std::env::current_exe().unwrap());
 
         let provider = MultiProvider {
             anthropic: RwLock::new(None),
@@ -624,6 +626,8 @@ fn test_summarize_model_catalog_refresh_ignores_display_only_age_suffix_changes(
         vec!["anthropic/claude-sonnet-4".to_string()],
         vec!["anthropic/claude-sonnet-4".to_string()],
         vec![ModelRoute {
+            speed_options: Vec::new(),
+            reasoning_efforts: None,
             model: "anthropic/claude-sonnet-4".to_string(),
             provider: "Fireworks".to_string(),
             api_method: "openrouter".to_string(),
@@ -631,8 +635,12 @@ fn test_summarize_model_catalog_refresh_ignores_display_only_age_suffix_changes(
             detail: "fast, 5m ago".to_string(),
             usage: None,
             cheapness: None,
+            account: None,
+            icon: None,
         }],
         vec![ModelRoute {
+            speed_options: Vec::new(),
+            reasoning_efforts: None,
             model: "anthropic/claude-sonnet-4".to_string(),
             provider: "Fireworks".to_string(),
             api_method: "openrouter".to_string(),
@@ -640,6 +648,8 @@ fn test_summarize_model_catalog_refresh_ignores_display_only_age_suffix_changes(
             detail: "fast, 6m ago".to_string(),
             usage: None,
             cheapness: None,
+            account: None,
+            icon: None,
         }],
     );
 
@@ -655,6 +665,8 @@ fn test_summarize_model_catalog_refresh_still_counts_meaningful_detail_changes()
         vec!["anthropic/claude-sonnet-4".to_string()],
         vec!["anthropic/claude-sonnet-4".to_string()],
         vec![ModelRoute {
+            speed_options: Vec::new(),
+            reasoning_efforts: None,
             model: "anthropic/claude-sonnet-4".to_string(),
             provider: "Fireworks".to_string(),
             api_method: "openrouter".to_string(),
@@ -662,8 +674,12 @@ fn test_summarize_model_catalog_refresh_still_counts_meaningful_detail_changes()
             detail: "fast, 5m ago".to_string(),
             usage: None,
             cheapness: None,
+            account: None,
+            icon: None,
         }],
         vec![ModelRoute {
+            speed_options: Vec::new(),
+            reasoning_efforts: None,
             model: "anthropic/claude-sonnet-4".to_string(),
             provider: "Fireworks".to_string(),
             api_method: "openrouter".to_string(),
@@ -671,6 +687,8 @@ fn test_summarize_model_catalog_refresh_still_counts_meaningful_detail_changes()
             detail: "cached, 6m ago".to_string(),
             usage: None,
             cheapness: None,
+            account: None,
+            icon: None,
         }],
     );
 

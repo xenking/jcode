@@ -28,6 +28,11 @@ session's runtime host, including SSH and managed remote runtimes.
 
 - `skills`: loaded global/project-overlay skills, descriptions, paths, active
   skill, and shared endorsed recommendations. Refreshes the global registry.
+- `mode`: pinned session skills; `toggle <skill>` adds or removes one, `off`
+  clears them. A mode is a skill with `mode: true`. The built-in `native-ui`
+  skill is an optional authoring reference. Standard agent profiles advertise
+  `applet` regardless of pinned skills, subject to tool policy. Rendering and
+  actions require a compatible Desktop client attached to the owning session.
 - `context`: assembled static/dynamic system prompt, effective/current tools,
   active conversation messages and context-window metadata. Does not consume
   pending memory, prewarm a provider, or run inference.

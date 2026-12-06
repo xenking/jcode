@@ -1,10 +1,10 @@
 //! MCP Tool - wraps MCP server tools for jcode's tool system
 
 use super::manager::McpManager;
-use super::protocol::{ContentBlock, McpToolDef};
+use super::protocol::{ContentBlock, McpToolDef, ToolCallResult};
 use anyhow::Result;
 use async_trait::async_trait;
-use jcode_tool_core::{Tool, ToolContext};
+use jcode_tool_core::{McpApprovalProbe, McpApprovalRequest, Tool, ToolContext};
 use jcode_tool_types::ToolOutput;
 use serde_json::Value;
 use std::sync::Arc;
@@ -33,6 +33,15 @@ impl McpTool {
 
 #[async_trait]
 impl Tool for McpTool {
+    fn effect(&self, _input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
+        use jcode_tool_core::ToolEffect;
+        if self.tool_def.is_read_only() {
+            ToolEffect::NetworkRead
+        } else {
+            ToolEffect::Unknown
+        }
+    }
+
     fn name(&self) -> &str {
         // This will be overridden in registration with prefixed name
         &self.tool_def.name
@@ -40,6 +49,15 @@ impl Tool for McpTool {
 
     fn mcp_identity(&self) -> Option<(&str, &str)> {
         Some((&self.server_name, &self.tool_def.name))
+    }
+
+    async fn mcp_approval(
+        &self,
+        input: &Value,
+        probe: McpApprovalProbe,
+    ) -> Option<McpApprovalRequest> {
+        let manager = self.manager.read().await;
+        approval_request(&manager, &self.server_name, &self.tool_def, input, probe).await
     }
 
     fn description(&self) -> &str {
@@ -50,78 +68,131 @@ impl Tool for McpTool {
         self.tool_def.input_schema.clone()
     }
 
+    fn output_schema(&self) -> Option<Value> {
+        self.tool_def.output_schema.clone()
+    }
+
+    fn mcp_annotations(&self) -> Option<Value> {
+        self.tool_def
+            .annotations
+            .as_ref()
+            .and_then(|annotations| serde_json::to_value(annotations).ok())
+    }
+
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
         let mut input = if input.is_null() {
             Value::Object(serde_json::Map::new())
         } else {
             input
         };
-        // `intent` is a jcode-injected display-only parameter (see
-        // ensure_intent_in_schema). Strip it before forwarding unless the
-        // MCP server's own schema declares an `intent` property.
-        let server_declares_intent = self
-            .tool_def
-            .input_schema
-            .get("properties")
-            .and_then(|p| p.as_object())
-            .is_some_and(|p| p.contains_key("intent"));
-        if !server_declares_intent && let Some(object) = input.as_object_mut() {
-            object.remove("intent");
-        }
         // The escape hatch is jcode's, not the server's: read it, never forward it.
-        let accept_large_output = take_accept_large_output(&mut input);
+        take_accept_large_output(&mut input);
         let manager = self.manager.read().await;
         let result = manager
             .call_tool(&self.server_name, &self.tool_def.name, input)
             .await?;
 
-        // Convert MCP content blocks to output string
-        let mut output_parts = Vec::new();
-        for block in result.content {
-            match block {
-                ContentBlock::Text { text } => {
+        Ok(render_tool_result(
+            result,
+            &ctx,
+            format!("mcp:{}:{}", self.server_name, self.tool_def.name),
+            self.tool_def.output_schema.is_some(),
+        ))
+    }
+}
+
+pub async fn approval_request(
+    manager: &McpManager,
+    server: &str,
+    tool: &McpToolDef,
+    input: &Value,
+    probe: McpApprovalProbe,
+) -> Option<McpApprovalRequest> {
+    use super::protocol::{ALL_TOOLS, CallApproval, McpApproval};
+    let mut config = manager.live_server_config(server)?;
+    let saved = match probe {
+        McpApprovalProbe::Current => None,
+        McpApprovalProbe::SavedToolGrant => Some(tool.name.as_str()),
+        McpApprovalProbe::SavedServerGrant => Some(ALL_TOOLS),
+    };
+    if let Some(saved) = saved {
+        if config.approval != McpApproval::Annotations
+            || !config.approve_free.iter().any(|name| name == saved)
+        {
+            return None;
+        }
+        config
+            .approve_free
+            .retain(|name| name != &tool.name && name != ALL_TOOLS);
+    }
+    let decision = manager.call_approval(server, &config, tool, input).await;
+    (decision != CallApproval::Free).then(|| McpApprovalRequest {
+        server: server.into(),
+        tool: tool.name.clone(),
+        arguments: input.clone(),
+        project_dir: manager.project_dir().map(std::path::Path::to_path_buf),
+        server_fingerprint: super::fingerprint_config(&config),
+        every_time: decision == CallApproval::AskEveryTime,
+    })
+}
+
+pub fn render_tool_result(
+    result: ToolCallResult,
+    ctx: &ToolContext,
+    title: String,
+    typed: bool,
+) -> ToolOutput {
+    // Convert MCP content blocks to output string
+    let mut output_parts = Vec::new();
+    for block in result.content {
+        match block {
+            ContentBlock::Text { text } => {
+                output_parts.push(text);
+            }
+            ContentBlock::Image { data, mime_type } => {
+                output_parts.push(format!("[Image: {} ({} bytes)]", mime_type, data.len()));
+            }
+            ContentBlock::Resource { resource } => {
+                if let Some(rendered) = crate::applets::mount_mcp_resource(
+                    &ctx.session_id,
+                    &ctx.tool_call_id,
+                    &resource.uri,
+                    resource.mime_type.as_deref(),
+                    resource.text.as_deref(),
+                ) {
+                    output_parts.push(rendered);
+                } else if let Some(text) = resource.text {
                     output_parts.push(text);
-                }
-                ContentBlock::Image { data, mime_type } => {
-                    output_parts.push(format!("[Image: {} ({} bytes)]", mime_type, data.len()));
-                }
-                ContentBlock::Resource { resource } => {
-                    if let Some(rendered) = crate::applets::mount_mcp_resource(
-                        &ctx.session_id,
-                        &ctx.tool_call_id,
-                        &resource.uri,
-                        resource.mime_type.as_deref(),
-                        resource.text.as_deref(),
-                    ) {
-                        output_parts.push(rendered);
-                    } else if let Some(text) = resource.text {
-                        output_parts.push(text);
-                    } else if let Some(blob) = resource.blob {
-                        output_parts.push(format!(
-                            "[Resource: {} ({} bytes)]",
-                            resource.uri,
-                            blob.len()
-                        ));
-                    } else {
-                        output_parts.push(format!("[Resource: {}]", resource.uri));
-                    }
+                } else if let Some(blob) = resource.blob {
+                    output_parts.push(format!(
+                        "[Resource: {} ({} bytes)]",
+                        resource.uri,
+                        blob.len()
+                    ));
+                } else {
+                    output_parts.push(format!("[Resource: {}]", resource.uri));
                 }
             }
         }
+    }
 
-        let output = output_parts.join("\n");
-        let output = if accept_large_output {
-            output
-        } else {
-            super::budget::fit_to_budget(&output, super::budget::MCP_RESULT_TOKEN_BUDGET)
-        };
-        let title = format!("mcp:{}:{}", self.server_name, self.tool_def.name);
-
-        if result.is_error {
-            Ok(ToolOutput::new(format!("Error: {}", output)).with_title(title))
-        } else {
-            Ok(ToolOutput::new(output).with_title(title))
-        }
+    let output = output_parts.join("\n");
+    // A tool may return only `structuredContent`; the model still needs text.
+    let output = match (&result.structured_content, output.is_empty()) {
+        (Some(structured), true) => structured.to_string(),
+        _ => output,
+    };
+    if result.is_error {
+        let error = serde_json::json!({"kind":"mcp_tool_error", "message":output, "data":result.structured_content});
+        return ToolOutput::new(format!("Error: {output}"))
+            .with_title(title)
+            .with_structured(serde_json::json!({"isError":true, "error":error}))
+            .with_metadata(serde_json::json!({"mcp_is_error":true}));
+    }
+    let output = ToolOutput::new(output).with_title(title);
+    match result.structured_content {
+        Some(value) if typed => output.with_structured(value),
+        _ => output,
     }
 }
 
@@ -322,6 +393,7 @@ mod tests {
             name: name.to_string(),
             description: None,
             input_schema: json!({"type": "object"}),
+            ..Default::default()
         }
     }
 
@@ -395,6 +467,7 @@ mod tests {
                     name: "query-docs".to_string(),
                     description: None,
                     input_schema: json!({"type": "object"}),
+                    ..Default::default()
                 },
             ),
             (
@@ -403,6 +476,7 @@ mod tests {
                     name: "query_docs".to_string(),
                     description: None,
                     input_schema: json!({"type": "object"}),
+                    ..Default::default()
                 },
             ),
         ];

@@ -11,6 +11,9 @@
 /// [`reasoning_line_markup`]).
 pub const REASONING_SENTINEL: &str = "\u{2063}";
 
+/// Decoded contents of the invisible line between persisted reasoning parts.
+pub const REASONING_PART_BOUNDARY: &str = "\u{2063}\u{2063}";
+
 const REASONING_ESCAPES: &str = "\\*_`[]<>&~|$";
 
 /// Recover the original Markdown from a line produced by

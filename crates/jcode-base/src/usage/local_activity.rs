@@ -103,7 +103,7 @@ mod tests {
                     .any(|(key, value)| key == "Today" && value == "No recorded usage")
             );
 
-            crate::provider_activity::record_anthropic_oauth_usage(
+            crate::provider_activity_oauth::record_anthropic_oauth_usage(
                 label,
                 "claude-sonnet-4-6",
                 Some(100),
@@ -114,7 +114,7 @@ mod tests {
                 Some(10),
                 Some(20),
             );
-            crate::provider_activity::record_openai_oauth_usage(
+            crate::provider_activity_oauth::record_openai_oauth_usage(
                 label,
                 "gpt-5.5",
                 None,
@@ -141,9 +141,9 @@ mod tests {
                         continue;
                     }
                     let expected = if report.provider_name.starts_with("Anthropic") {
-                        crate::provider_activity::anthropic_oauth_usage_summary(label)
+                        crate::provider_activity_oauth::anthropic_oauth_usage_summary(label)
                     } else {
-                        crate::provider_activity::openai_oauth_usage_summary(label)
+                        crate::provider_activity_oauth::openai_oauth_usage_summary(label)
                     };
                     for row in expected {
                         assert_ne!(row.1, "No recorded usage");

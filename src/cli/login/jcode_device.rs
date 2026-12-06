@@ -108,7 +108,8 @@ fn persist_approved_key(approved: &ApprovedAccountKey) -> Result<()> {
 /// times out or the user cancels activation polling.
 pub(super) async fn login_jcode_device_flow(no_browser: bool) -> Result<LoginCompletion> {
     let client = crate::provider::shared_http_client();
-    let api_base = subscription_api::configured_api_base();
+    let api_base = subscription_api::configured_api_base()
+        .context(crate::subscription_catalog::CLOUD_NOT_CONFIGURED)?;
     let device = subscription_api::request_device_authorization(&client, &api_base, None)
         .await
         .map_err(anyhow::Error::new)

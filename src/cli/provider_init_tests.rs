@@ -294,6 +294,7 @@ fn test_init_provider_jcode_delegates_runtime_profile_to_wrapper() {
     let saved_home = std::env::var("JCODE_HOME").ok();
     crate::env::set_var("JCODE_HOME", dir.path());
     crate::subscription_catalog::clear_runtime_env();
+    crate::env::set_var("JCODE_API_BASE", "https://gateway.example/v1");
     crate::env::remove_var("JCODE_OPENROUTER_MODEL");
     crate::env::remove_var("JCODE_RUNTIME_PROVIDER");
     crate::env::remove_var("JCODE_ACTIVE_PROVIDER");
@@ -310,26 +311,21 @@ fn test_init_provider_jcode_delegates_runtime_profile_to_wrapper() {
         crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME
     );
     assert!(crate::subscription_catalog::is_runtime_mode_enabled());
+    // This fork serves no curated models; the base is the only model source.
+    assert!(crate::subscription_catalog::default_model().is_none());
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_MODEL").ok().as_deref(),
-        Some(crate::subscription_catalog::default_model().id)
+        std::env::var("JCODE_OPENROUTER_API_BASE").ok().as_deref(),
+        Some("https://gateway.example/v1")
     );
+    // With no curated model there is nothing to activate; the account base is
+    // the only runtime identity this fork binds.
     assert_eq!(
-        std::env::var("JCODE_ACTIVE_PROVIDER").ok().as_deref(),
-        Some("openrouter")
-    );
-    assert_eq!(
-        std::env::var("JCODE_RUNTIME_PROVIDER").ok().as_deref(),
-        Some("jcode")
-    );
-    assert_eq!(
-        std::env::var("JCODE_INITIAL_PROVIDER_EXPLICIT")
-            .ok()
-            .as_deref(),
-        Some("1")
+        std::env::var("JCODE_OPENROUTER_API_BASE").ok().as_deref(),
+        Some("https://gateway.example/v1")
     );
 
     crate::subscription_catalog::clear_runtime_env();
+    crate::env::remove_var("JCODE_API_BASE");
     crate::env::remove_var("JCODE_OPENROUTER_MODEL");
     crate::env::remove_var("JCODE_RUNTIME_PROVIDER");
     crate::env::remove_var("JCODE_ACTIVE_PROVIDER");
@@ -966,42 +962,34 @@ id = "llama3.1:8b"
     reason = "test env locks intentionally stay held across provider init to isolate process-global auth env"
 )]
 async fn auto_provider_noninteractive_skips_untrusted_external_auth_instead_of_blocking() {
-    let _guard = lock_env();
-    let _env_guard = crate::storage::lock_test_env();
-    let dir = TempDir::new().expect("temp dir");
-    let saved: Vec<(String, Option<String>)> = [
-        "JCODE_HOME",
-        "JCODE_NON_INTERACTIVE",
-        "JCODE_DEFERRED_AUTH_BOOTSTRAP",
-        "ANTHROPIC_API_KEY",
-        "OPENAI_API_KEY",
-        "OPENROUTER_API_KEY",
-        "GITHUB_TOKEN",
-        "GEMINI_API_KEY",
-        "CURSOR_API_KEY",
-        "JCODE_RUNTIME_PROVIDER",
-        "JCODE_ACTIVE_PROVIDER",
-        "JCODE_INITIAL_PROVIDER_EXPLICIT",
-    ]
-    .iter()
-    .map(|k| (k.to_string(), std::env::var(k).ok()))
-    .collect();
+    struct RestoreEnv([(&'static str, Option<std::ffi::OsString>); 4]);
 
-    crate::env::set_var("JCODE_HOME", dir.path());
-    crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
-    for key in [
-        "JCODE_DEFERRED_AUTH_BOOTSTRAP",
-        "ANTHROPIC_API_KEY",
-        "OPENAI_API_KEY",
-        "OPENROUTER_API_KEY",
-        "GITHUB_TOKEN",
-        "GEMINI_API_KEY",
-        "CURSOR_API_KEY",
-        "JCODE_ACTIVE_PROVIDER",
-        "JCODE_INITIAL_PROVIDER_EXPLICIT",
-    ] {
-        crate::env::remove_var(key);
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            for (key, value) in &self.0 {
+                match value {
+                    Some(value) => crate::env::set_var(key, value),
+                    None => crate::env::remove_var(key),
+                }
+            }
+        }
     }
+
+    let _guard = lock_env();
+    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().expect("auth sandbox");
+    let _restore = RestoreEnv(
+        [
+            "JCODE_NON_INTERACTIVE",
+            "JCODE_DEFERRED_AUTH_BOOTSTRAP",
+            "GITHUB_TOKEN",
+            "JCODE_ANTIGRAVITY_CLI",
+        ]
+        .map(|key| (key, std::env::var_os(key))),
+    );
+    crate::env::set_var("JCODE_ANTIGRAVITY_CLI", sandbox.root().join("missing-agy"));
+    crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
+    crate::env::remove_var("JCODE_DEFERRED_AUTH_BOOTSTRAP");
+    crate::env::remove_var("GITHUB_TOKEN");
 
     let opencode_path = crate::auth::claude::ExternalClaudeAuthSource::OpenCode
         .path()
@@ -1054,14 +1042,6 @@ async fn auto_provider_noninteractive_skips_untrusted_external_auth_instead_of_b
     // Serve opts in locally, rather than leaking a process-wide exemption.
     assert!(std::env::var_os("JCODE_DEFERRED_AUTH_BOOTSTRAP").is_none());
     assert!(init_provider(&ProviderChoice::Auto, None).await.is_err());
-
-    for (key, value) in saved {
-        if let Some(value) = value {
-            crate::env::set_var(&key, value);
-        } else {
-            crate::env::remove_var(&key);
-        }
-    }
 }
 
 #[test]

@@ -421,19 +421,26 @@ fn test_parse_openai_response_image_generation_saves_metadata_and_emits_event() 
 
 #[test]
 fn test_build_tools_sets_strict_true() {
-    let defs = vec![ToolDefinition {
-        name: "bash".to_string(),
-        description: "run shell".to_string(),
+    let mut tool = ToolDefinition {
+        name: "run_task".into(),
+        description: "Run a task".into(),
         input_schema: serde_json::json!({
             "type": "object",
             "required": ["command"],
-            "properties": { "command": { "type": "string" } }
+            "properties": { "command": { "type": "string" }, "options": { "type": "string" } }
         }),
         defer_loading: false,
-    }];
-    let api_tools = build_tools(&defs);
+    };
+    let api_tools = build_tools(std::slice::from_ref(&tool));
     assert_eq!(api_tools.len(), 1);
     assert_eq!(api_tools[0]["strict"], serde_json::json!(true));
+
+    for name in ["bash", "bg"] {
+        tool.name = name.into();
+        let api_tools = build_tools(std::slice::from_ref(&tool));
+        assert_eq!(api_tools[0]["strict"], serde_json::json!(false), "{name}");
+        assert_eq!(api_tools[0]["parameters"]["required"], serde_json::json!(["command"]));
+    }
 }
 
 #[test]

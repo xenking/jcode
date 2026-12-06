@@ -70,6 +70,10 @@ impl MultiProvider {
 
     pub(super) fn new_with_auth_status(auth_status: auth::AuthStatus) -> Self {
         let provider_init_start = std::time::Instant::now();
+        // A restarted/reexec'd daemon has no usage RAM yet. Restore dated,
+        // account-scoped last-good limits before choosing or binding a route.
+        // Render-time quota accessors remain strictly memory-only.
+        crate::usage::hydrate_persisted_account_usage();
         let cfg = crate::config::config();
         let provider_state = ProviderState::from_parts(cfg, &auth_status);
         let initial_provider = Self::initial_provider_from_env();
@@ -101,18 +105,18 @@ impl MultiProvider {
         }
 
         let creds_start = std::time::Instant::now();
-        let has_claude_creds =
-            auth::claude::load_credentials().is_ok() || anthropic::has_anthropic_api_key();
+        let has_claude_creds = auth::claude::load_credentials().is_ok()
+            || crate::auth::anthropic::has_anthropic_api_key();
         let has_openai_creds = auth::codex::load_credentials().is_ok();
         let has_copilot_api = provider_state.auth_status().copilot_has_api_token;
-        let has_antigravity_creds = auth::antigravity::load_tokens().is_ok();
+        let has_antigravity_creds = auth::antigravity::transport_available();
         let has_gemini_creds = auth::gemini::load_tokens().is_ok() || auth::gemini::has_api_key();
         let has_cursor_creds = provider_state
             .auth_status()
             .assessment_for_provider(crate::provider_catalog::CURSOR_LOGIN_PROVIDER)
             .is_available();
         let has_bedrock_creds = bedrock::BedrockProvider::has_credentials();
-        let has_openrouter_creds = openrouter::has_credentials();
+        let has_openrouter_creds = crate::auth::openrouter::has_credentials();
         let creds_ms = creds_start.elapsed().as_millis();
         let runtimes_start = std::time::Instant::now();
 
@@ -211,7 +215,7 @@ impl MultiProvider {
                     cfg.providers.get(profile_name).map(|profile| {
                         external::OpenRouterRuntimeSpec::NamedProfile {
                             name: profile_name.to_string(),
-                            config: profile.clone(),
+                            config: Box::new(profile.clone()),
                         }
                     })
                 })
@@ -350,6 +354,11 @@ impl MultiProvider {
         if !preserve_config_default {
             result.select_fresh_session_pool_route();
         }
+        if provider_state.default_model().is_none() {
+            let registry = ProviderRegistry::new(&result);
+            let profile = registry.active_compatible_profile_id();
+            model_subset::select_implicit_default(&result, profile.as_deref());
+        }
         let route_ms = route_start.elapsed().as_millis();
         crate::logging::info(&format!(
             "[TIMING] provider_init parts: creds={creds_ms}ms, runtimes={runtimes_ms}ms, route={route_ms}ms"
@@ -429,6 +438,9 @@ impl MultiProvider {
             return false;
         }
 
+        if !model_subset::allows_automatic(&self.model(), Some(self.name())) {
+            return false;
+        }
         let pool = crate::auth::account_pool::AccountPool::load();
         if self.active_provider() == ActiveProvider::OpenRouter {
             // A catalog profile can represent a saved login explicitly enrolled
@@ -475,7 +487,7 @@ impl MultiProvider {
         static FRESH_ROUTE_BUILD_LOCK: Mutex<()> = Mutex::new(());
         let key = (
             self.routes_memo_key_unscoped(),
-            pricing::auth_pricing_generation(),
+            crate::auth::pricing_inputs::auth_pricing_generation(),
             catalog_generation(),
             crate::auth::account_pool::AccountPool::load(),
         );
@@ -538,7 +550,7 @@ impl MultiProvider {
                     } else {
                         crate::usage::MultiAccountProviderKind::OpenAI
                     };
-                    exhausted = models::provider_unavailability_detail_for_account_label(
+                    exhausted = crate::routing_availability::provider_unavailability_detail_for_account_label(
                         provider,
                         Some(label),
                     )
@@ -597,9 +609,19 @@ impl MultiProvider {
                     .iter()
                     .filter(|route| route.0 == key && route.3 == ready)
                     .collect();
+                let candidate_models: Vec<&str> = candidates
+                    .iter()
+                    .map(|(_, model, _, _)| model.as_str())
+                    .collect();
+                let provider_key = key.split(':').next().unwrap_or(key);
+                let provider_preferred = crate::auth::lifecycle::preferred_model_for_provider(
+                    provider_key,
+                    &candidate_models,
+                );
                 candidates.sort_by_key(|(_, model, _, _)| {
                     (
                         configured_model != Some(model.as_str()),
+                        provider_preferred.as_deref() != Some(model.as_str()),
                         jcode_provider_core::model_generation_rank(model),
                     )
                 });
@@ -633,7 +655,7 @@ impl MultiProvider {
     }
 
     pub(super) fn spawn_anthropic_catalog_refresh_if_needed(&self) {
-        let api_stale = anthropic::load_anthropic_api_key().is_ok()
+        let api_stale = crate::auth::anthropic::load_anthropic_api_key().is_ok()
             && should_refresh_anthropic_model_catalog_for_scope(
                 &anthropic_catalog_scope_for_route(false),
             );

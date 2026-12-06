@@ -5,6 +5,16 @@
 
 use serde::Deserialize;
 
+pub(super) fn redacted_thinking(data: String) -> Option<jcode_message_types::StreamEvent> {
+    jcode_base::config::config()
+        .provider
+        .preserve_reasoning_context
+        .then(|| jcode_message_types::StreamEvent::ProviderNative {
+            provider: jcode_message_types::provider_native::PROVIDER_NATIVE_ANTHROPIC.to_string(),
+            item: serde_json::json!({"type": "redacted_thinking", "data": data}),
+        })
+}
+
 #[derive(Deserialize)]
 pub(crate) struct MessageStartEvent {
     pub(crate) message: MessageStartMessage,
@@ -40,10 +50,7 @@ pub(crate) enum ApiContentBlockStart {
         _signature: Option<String>,
     },
     #[serde(rename = "redacted_thinking")]
-    RedactedThinking {
-        #[serde(default, rename = "data")]
-        _data: String,
-    },
+    RedactedThinking { data: String },
     #[serde(rename = "tool_use")]
     ToolUse { id: String, name: String },
     /// A block type this build does not recognize (for example a newer
@@ -92,6 +99,7 @@ pub(crate) struct UsageInfo {
     pub(crate) cache_read_input_tokens: Option<u32>,
     pub(crate) cache_creation_input_tokens: Option<u32>,
     pub(crate) service_tier: Option<String>,
+    pub(crate) speed: Option<String>,
     pub(crate) cache_creation: Option<CacheCreationUsage>,
 }
 

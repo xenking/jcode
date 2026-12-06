@@ -1,0 +1,214 @@
+use super::*;
+
+#[cfg(test)]
+#[path = "reload/tests.rs"]
+mod tests;
+
+impl BackgroundTaskManager {
+    /// Abort every live in-process task before an exec-based server reload.
+    ///
+    /// `exec` replaces the process image without running destructors, so
+    /// without this the spawned task futures simply vanish: their
+    /// `kill_on_drop` children (e.g. cargo builds) are never killed and keep
+    /// running orphaned, and their status files stay `Running` until the next
+    /// process's reconcile sweep happens to notice. Aborting the handles here
+    /// drops the futures (killing children) and persisting a terminal
+    /// `Interrupted` status makes the interruption deterministic and immediately
+    /// visible to `bg wait`/`bg status` and self-dev queue reconciliation.
+    ///
+    /// Returns the number of tasks finalized.
+    pub async fn abort_live_tasks_for_reload(&self) -> usize {
+        let tasks: Vec<RunningTask> = {
+            let mut map = self.tasks.write().await;
+            map.drain().map(|(_, task)| task).collect()
+        };
+        let mut finalized = 0;
+        let mut pending_completions = Vec::new();
+
+        for task in tasks {
+            let interrupted = !task.terminal_claimed.swap(true, Ordering::Relaxed);
+            if interrupted {
+                task.handle.abort();
+            }
+            // Wait (bounded) for the aborted future to actually drop, so
+            // kill_on_drop children are killed before the upcoming exec.
+            match tokio::time::timeout(Duration::from_secs(2), task.handle).await {
+                Ok(Ok(Ok(_))) => {}
+                Ok(Ok(Err(error))) => crate::logging::warn(&format!(
+                    "Background task returned an error during reload: {error:#}"
+                )),
+                Ok(Err(error)) if error.is_cancelled() => {}
+                Ok(Err(error)) => {
+                    crate::logging::warn(&format!("Background task failed during reload: {error}"))
+                }
+                Err(error) => crate::logging::warn(&format!(
+                    "Background task did not stop before reload: {error}"
+                )),
+            }
+
+            if !interrupted {
+                continue;
+            }
+            let (notify_flag, wake_flag) = *task.delivery_flags.borrow();
+            let prior_status = self.read_status_file(&task.status_path).await;
+            // If the task won the race and finished naturally, keep its real
+            // terminal status instead of stamping it as interrupted.
+            if prior_status
+                .as_ref()
+                .is_some_and(|status| status.status != BackgroundTaskStatus::Running)
+            {
+                continue;
+            }
+            let error = "Interrupted by server reload: the owning server process was replaced before the task finished".to_string();
+            let mut final_status = TaskStatusFile {
+                task_id: task.task_id,
+                tool_name: task.tool_name,
+                display_name: prior_status
+                    .as_ref()
+                    .and_then(|status| status.display_name.clone())
+                    .or(task.display_name),
+                session_id: task.session_id,
+                status: BackgroundTaskStatus::Interrupted,
+                exit_code: None,
+                error: Some(error.clone()),
+                started_at: task.started_at_rfc3339,
+                completed_at: Some(chrono::Utc::now().to_rfc3339()),
+                duration_secs: Some(task.started_at.elapsed().as_secs_f64()),
+                pid: None,
+                owner_pid: Some(std::process::id()),
+                owner_instance: Some(model::process_instance_token().to_string()),
+                detached: false,
+                completion_delivered: None,
+                notify: notify_flag,
+                wake: wake_flag,
+                progress: prior_status
+                    .as_ref()
+                    .and_then(|status| status.progress.clone()),
+                event_history: match prior_status {
+                    Some(status) => status.event_history,
+                    None => Vec::new(),
+                },
+                stall_wake_seconds: None,
+                execution_timeout_ms: None,
+            };
+            push_task_event(
+                &mut final_status,
+                terminal_event_record(BackgroundTaskStatus::Interrupted, None, Some(&error)),
+            );
+            self.write_status_file(&task.status_path, &final_status)
+                .await;
+            if notify_flag || wake_flag {
+                pending_completions.push(BackgroundTaskCompleted {
+                    task_id: final_status.task_id.clone(),
+                    tool_name: final_status.tool_name.clone(),
+                    display_name: final_status.display_name.clone(),
+                    session_id: final_status.session_id.clone(),
+                    status: BackgroundTaskStatus::Interrupted,
+                    exit_code: None,
+                    output_preview: error.clone(),
+                    output_file: self
+                        .output_dir
+                        .join(format!("{}.output", final_status.task_id)),
+                    duration_secs: final_status.duration_secs.unwrap_or(0.0),
+                    notify: notify_flag,
+                    wake: wake_flag,
+                });
+            }
+            finalized += 1;
+        }
+
+        if !pending_completions.is_empty() {
+            let _guard = self.reload_completions.lock().await;
+            let pending_path = self.output_dir.join("reload-pending-completions.json");
+            let persist = async {
+                let mut existing = read_pending_completions(&pending_path).await?;
+                existing.extend(pending_completions);
+                crate::storage::write_json(&pending_path, &existing)
+            }
+            .await;
+            if let Err(error) = persist {
+                crate::logging::warn(&format!("Cannot persist reload completions: {error:#}"));
+            }
+        }
+
+        finalized
+    }
+
+    /// The only safe handoff for an opaque future with unknown side effects
+    /// is to let it finish on this process image. Durable process jobs are
+    /// not registered in `tasks` and never block an exec.
+    pub async fn drain_opaque_tasks_for_reload(&self) {
+        let started = Instant::now();
+        let mut interval = Duration::from_secs(10);
+        let mut next_report = interval;
+        loop {
+            let blocking: Vec<String> = {
+                let tasks = self.tasks.read().await;
+                if tasks.is_empty() {
+                    return;
+                }
+                tasks
+                    .values()
+                    .map(|task| format!("{} ({})", task.task_id, task.tool_name))
+                    .collect()
+            };
+            // A reload that never happens must be explainable from the log:
+            // name what it is waiting for instead of stalling silently.
+            if started.elapsed() >= next_report {
+                crate::logging::warn(&format!(
+                    "Server: reload has waited {}s for {} in-process background task(s) to finish: {}",
+                    started.elapsed().as_secs(),
+                    blocking.len(),
+                    blocking.join(", ")
+                ));
+                interval = (interval * 2).min(Duration::from_secs(300));
+                next_report = started.elapsed() + interval;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// Drain any reload-interrupted background task completions persisted for
+    /// `session_id` before `exec` replaced the previous server process.
+    pub async fn take_reload_pending_completions(
+        &self,
+        session_id: &str,
+    ) -> Vec<BackgroundTaskCompleted> {
+        let _guard = self.reload_completions.lock().await;
+        let pending_path = self.output_dir.join("reload-pending-completions.json");
+        let entries = match read_pending_completions(&pending_path).await {
+            Ok(entries) => entries,
+            Err(error) => {
+                // Preserve unreadable/corrupt data for diagnosis rather than deleting it.
+                crate::logging::warn(&format!("Cannot load reload completions: {error:#}"));
+                return Vec::new();
+            }
+        };
+        let (matched, remaining): (Vec<_>, Vec<_>) = entries
+            .into_iter()
+            .partition(|entry| entry.session_id == session_id);
+        if matched.is_empty() {
+            return Vec::new();
+        }
+        let update = if remaining.is_empty() {
+            tokio::fs::remove_file(&pending_path)
+                .await
+                .map_err(anyhow::Error::from)
+        } else {
+            crate::storage::write_json(&pending_path, &remaining)
+        };
+        if let Err(error) = update {
+            crate::logging::warn(&format!("Cannot drain reload completions: {error:#}"));
+            return Vec::new();
+        }
+        matched
+    }
+}
+
+async fn read_pending_completions(path: &std::path::Path) -> Result<Vec<BackgroundTaskCompleted>> {
+    match tokio::fs::read(path).await {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error.into()),
+    }
+}

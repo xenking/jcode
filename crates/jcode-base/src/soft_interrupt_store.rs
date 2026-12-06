@@ -5,39 +5,74 @@ use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PersistedSoftInterrupt {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    attachments: Vec<jcode_session_types::Attachment>,
     content: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     images: Vec<(String, String)>,
     urgent: bool,
     source: PersistedSoftInterruptSource,
+    /// A [`SoftInterruptSource::SwarmImages`] message is stored as `system`
+    /// plus this flag, so a build without that source still reads it as the
+    /// text-only peer notice it used to be.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    swarm_images: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wake_kind: Option<jcode_session_types::WakeKind>,
+    #[serde(default)]
+    after_yield: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    fifo_queue: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    system_reminder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    active_skill: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum PersistedSoftInterruptSource {
+    JarvisUser,
     User,
     System,
     BackgroundTask,
+    AutomaticWake(jcode_session_types::WakeKind),
+    FileActivity,
 }
 
 impl From<SoftInterruptSource> for PersistedSoftInterruptSource {
     fn from(value: SoftInterruptSource) -> Self {
         match value {
             SoftInterruptSource::User => Self::User,
-            SoftInterruptSource::System => Self::System,
+            SoftInterruptSource::JarvisUser => Self::JarvisUser,
+            SoftInterruptSource::System
+            | SoftInterruptSource::SwarmImages
+            | SoftInterruptSource::AutomaticWake(_) => Self::System,
             SoftInterruptSource::BackgroundTask => Self::BackgroundTask,
+            SoftInterruptSource::FileActivity => Self::FileActivity,
         }
     }
 }
 
-impl From<PersistedSoftInterruptSource> for SoftInterruptSource {
-    fn from(value: PersistedSoftInterruptSource) -> Self {
-        match value {
-            PersistedSoftInterruptSource::User => Self::User,
-            PersistedSoftInterruptSource::System => Self::System,
-            PersistedSoftInterruptSource::BackgroundTask => Self::BackgroundTask,
+impl PersistedSoftInterruptSource {
+    fn restore(
+        self,
+        swarm_images: bool,
+        wake_kind: Option<jcode_session_types::WakeKind>,
+    ) -> SoftInterruptSource {
+        match self {
+            Self::User => SoftInterruptSource::User,
+            Self::JarvisUser => SoftInterruptSource::JarvisUser,
+            Self::System if swarm_images => SoftInterruptSource::SwarmImages,
+            Self::System => wake_kind.map_or(
+                SoftInterruptSource::System,
+                SoftInterruptSource::AutomaticWake,
+            ),
+            Self::BackgroundTask => SoftInterruptSource::BackgroundTask,
+            Self::AutomaticWake(kind) => SoftInterruptSource::AutomaticWake(kind),
+            Self::FileActivity => SoftInterruptSource::FileActivity,
         }
     }
 }
@@ -45,11 +80,25 @@ impl From<PersistedSoftInterruptSource> for SoftInterruptSource {
 impl From<SoftInterruptMessage> for PersistedSoftInterrupt {
     fn from(value: SoftInterruptMessage) -> Self {
         Self {
+            attachments: value.attachments,
             content: value.content,
             images: value.images,
             urgent: value.urgent,
             source: value.source.into(),
+            swarm_images: value.source == SoftInterruptSource::SwarmImages,
+            wake_kind: match value.source {
+                SoftInterruptSource::AutomaticWake(kind) => Some(kind),
+                _ => None,
+            },
+            after_yield: value.mode != jcode_agent_runtime::QueuedMessageMode::Steer,
+            fifo_queue: matches!(
+                value.mode,
+                jcode_agent_runtime::QueuedMessageMode::Queue
+                    | jcode_agent_runtime::QueuedMessageMode::InFlightQueue
+            ),
             client_id: value.client_id,
+            system_reminder: value.system_reminder,
+            active_skill: value.active_skill,
         }
     }
 }
@@ -57,11 +106,24 @@ impl From<SoftInterruptMessage> for PersistedSoftInterrupt {
 impl From<PersistedSoftInterrupt> for SoftInterruptMessage {
     fn from(value: PersistedSoftInterrupt) -> Self {
         Self {
+            attachments: value.attachments,
             content: value.content,
             images: value.images,
             urgent: value.urgent,
-            source: value.source.into(),
+            source: value.source.restore(value.swarm_images, value.wake_kind),
+            mode: if value.fifo_queue {
+                jcode_agent_runtime::QueuedMessageMode::Queue
+            } else if value.after_yield {
+                jcode_agent_runtime::QueuedMessageMode::AfterYield
+            } else {
+                jcode_agent_runtime::QueuedMessageMode::Steer
+            },
             client_id: value.client_id,
+            system_reminder: value.system_reminder,
+            active_skill: value.active_skill,
+            // Editing holds are per-connection; a daemon restart drops them so
+            // a crash can never strand a queued prompt.
+            editing_by: None,
         }
     }
 }
@@ -97,14 +159,11 @@ pub fn take(session_id: &str) -> Result<Vec<SoftInterruptMessage>> {
 }
 
 pub fn overwrite(session_id: &str, interrupts: &[SoftInterruptMessage]) -> Result<()> {
-    let path = path_for_session(session_id)?;
     if interrupts.is_empty() {
-        if path.exists() {
-            let _ = std::fs::remove_file(path);
-        }
-        return Ok(());
+        return clear(session_id);
     }
 
+    let path = path_for_session(session_id)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -121,7 +180,14 @@ pub fn append(session_id: &str, interrupt: SoftInterruptMessage) -> Result<()> {
 }
 
 pub fn clear(session_id: &str) -> Result<()> {
-    overwrite(session_id, &[])
+    let path = path_for_session(session_id)?;
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(anyhow::Error::new(error).context(format!(
+            "Cannot clear persisted soft interrupts for {session_id}"
+        ))),
+    }
 }
 
 /// Drop persisted interrupts whose caller id is in `client_ids`, returning the

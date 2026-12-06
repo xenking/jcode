@@ -168,3 +168,30 @@ fn test_authorize_ws_device_rejects_unknown_and_revoked_with_401() {
         auth::authorize_ws_device(&registry, &token).expect_err("revoked token must be rejected");
     assert_eq!(err.status(), 401);
 }
+
+#[test]
+fn the_harness_connection_limit_defaults_and_is_bounded() {
+    assert_eq!(harness_connection_limit(16), 16);
+    // Keep enough capacity for legacy clients, which still use one socket per tab.
+    assert!(harness_connection_limit(0) >= 64);
+    assert_eq!(harness_connection_limit(40), 40);
+    assert_eq!(harness_connection_limit(1_000_000), 256);
+}
+
+#[test]
+fn a_paired_device_never_receives_the_full_login_email() {
+    let history = r#"{"type":"history","provider_oauth_email":"someone.private@example.com","session_id":"s"}"#;
+    let masked = super::mask_identity(history).expect("replace account identity");
+    assert!(!masked.contains("someone.private@example.com"), "{masked}");
+    let value: serde_json::Value = serde_json::from_str(&masked).unwrap();
+    assert_eq!(value["session_id"], "s");
+    assert!(
+        value["provider_oauth_email"]
+            .as_str()
+            .unwrap()
+            .contains('@')
+    );
+    // Events without the field pass through byte for byte.
+    let other = r#"{"type":"text_delta","text":"provider_oauth_email"}"#;
+    assert!(super::mask_identity(other).is_none());
+}

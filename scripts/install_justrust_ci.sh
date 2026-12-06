@@ -13,6 +13,17 @@ case "$(uname -s):$(uname -m)" in
     MINGW*:x86_64|MINGW*:aarch64|MINGW*:arm64) target=x86_64-pc-windows-msvc ;;
     *) fail 'unsupported host' ;;
 esac
+install_dir=${JUSTRUST_INSTALL_DIR:-}
+if [[ -z "$install_dir" ]]; then
+    [[ "${CI:-}" == true || "${CI:-}" == 1 ]] || fail 'set JUSTRUST_INSTALL_DIR explicitly outside CI'
+    [[ -n "${RUNNER_TEMP:-}" ]] || fail 'CI default requires RUNNER_TEMP or an explicit JUSTRUST_INSTALL_DIR'
+    runner_temp=$RUNNER_TEMP
+    if [[ "$target" == *windows* ]]; then
+        runner_temp=$(cygpath -u "$runner_temp")
+    fi
+    install_dir="$runner_temp/justrust/bin"
+fi
+[[ "$install_dir" != *$'\n'* && "$install_dir" != *$'\r'* ]] || fail 'invalid install directory'
 binary=justrust
 [[ "$target" != *windows* ]] || binary=justrust.exe
 base="https://github.com/1jehuang/justrust/releases/download/$version"
@@ -21,8 +32,6 @@ if [[ -n "${JUSTRUST_TEST_BASE_URL:-}" ]]; then
     [[ "${JUSTRUST_ALLOW_TEST_URL:-}" == 1 ]] || fail 'test URL requires JUSTRUST_ALLOW_TEST_URL=1'
     base=${JUSTRUST_TEST_BASE_URL%/}
 fi
-install_dir=${JUSTRUST_INSTALL_DIR:-"$HOME/.local/bin"}
-[[ "$install_dir" != *$'\n'* && "$install_dir" != *$'\r'* ]] || fail 'invalid install directory'
 archive="justrust-$target.tar.gz"
 work=$(mktemp -d)
 staged=''

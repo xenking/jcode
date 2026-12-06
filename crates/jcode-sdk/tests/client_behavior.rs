@@ -1,10 +1,4 @@
-//! Client behavior against a fake harness.
-//!
-//! The correlation logic is the part of an SDK that fails silently: a reply
-//! delivered to the wrong waiter, or a stream event swallowed by a request
-//! that happened to be in flight, produces a hang rather than an error. None
-//! of that is visible from a passing `cargo build`, so it is driven here
-//! against a scripted server on a real socket pair.
+//! Client request correlation against a scripted harness on a real socket pair.
 
 #![cfg(unix)]
 
@@ -22,6 +16,12 @@ use std::time::Duration;
 mod protocol_disconnect;
 #[path = "client_behavior/protocol_partial_disconnect.rs"]
 mod protocol_partial_disconnect;
+#[path = "client_behavior/search_sessions.rs"]
+mod search_sessions;
+#[path = "client_behavior/side_questions.rs"]
+mod side_questions;
+#[path = "client_behavior/swarm_status.rs"]
+mod swarm_status;
 
 /// A socket-pair transport, so the test drives the client over the same code
 /// path a real connection uses.
@@ -37,29 +37,19 @@ impl Transport for PairTransport {
 }
 
 fn session(id: &str) -> SessionInfo {
-    SessionInfo {
-        edit_stats: None,
-        user_connected: false,
-        parent_session_id: None,
-        agent_label: None,
-        swarm_status: None,
-        session_id: id.to_string(),
-        working_dir: None,
-        title: None,
-        status: "idle".to_string(),
-        transcript_bytes: None,
-        saved: false,
-        updated_at_ms: None,
-        last_active_at_ms: None,
-        archived: false,
-        archived_at_ms: None,
-        save_label: None,
-    }
+    serde_json::from_value(serde_json::json!({"session_id": id, "status": "idle"})).unwrap()
 }
 
 /// Start a fake harness on one end of a socket pair. `handle` is called for
 /// every client frame with a writer for replies.
 fn fake_harness(handle: impl Fn(&ClientFrame, &mut dyn Write) + Send + 'static) -> JcodeClient {
+    fake_harness_with_identity(None, handle)
+}
+
+fn fake_harness_with_identity(
+    runtime_identity: Option<jcode_sdk::api::ServingIdentity>,
+    handle: impl Fn(&ClientFrame, &mut dyn Write) + Send + 'static,
+) -> JcodeClient {
     let (ours, theirs) = UnixStream::pair().expect("socket pair");
     std::thread::spawn(move || {
         let mut reader = BufReader::new(theirs.try_clone().expect("clone"));
@@ -71,6 +61,7 @@ fn fake_harness(handle: impl Fn(&ClientFrame, &mut dyn Write) + Send + 'static) 
                     v: API_VERSION_MAJOR,
                     reply_to: Some(frame.id),
                     event: ApiEvent::HelloOk {
+                        runtime_identity: runtime_identity.clone(),
                         version: API_VERSION_MAJOR,
                         server: "fake-harness/1.0".to_string(),
                         capabilities: vec!["sessions".to_string()],
@@ -124,45 +115,27 @@ fn the_handshake_reports_the_server_and_its_capabilities() {
     );
 }
 
+#[test]
+fn handshake_and_clone_retain_the_bridge_serving_generation() {
+    let identity = jcode_sdk::api::ServingIdentity {
+        pid: 42,
+        binary_path: "/bundle/jcode".into(),
+        git_hash: "bundle-hash".into(),
+        version_label: Some("bundle".into()),
+        reload_id: None,
+        generation: 1,
+    };
+    let client = fake_harness_with_identity(Some(identity.clone()), |_, _| {});
+    assert_eq!(client.runtime_identity.as_ref(), Some(&identity));
+    assert_eq!(client.clone().runtime_identity.as_ref(), Some(&identity));
+    assert!(fake_harness(|_, _| {}).runtime_identity.is_none());
+}
+
 #[path = "client_behavior/soft_interrupt_tests.rs"]
 mod soft_interrupt_tests;
 
 #[path = "client_behavior/runtime_and_files.rs"]
 mod runtime_and_files;
-
-/// Replies must go to the request that asked for them, not to whichever one
-/// happens to be waiting. Answered out of order on purpose: in-order delivery
-/// would pass even with the correlation removed entirely.
-#[test]
-fn out_of_order_replies_reach_the_right_waiter() {
-    let client = fake_harness(|frame, writer| match &frame.request {
-        // Delay the first request's reply so the second overtakes it.
-        ApiRequest::AttachSession { session_id } => {
-            let id = session_id.clone();
-            std::thread::sleep(Duration::from_millis(120));
-            reply(
-                frame,
-                ApiEvent::Attached {
-                    session: session(&id),
-                },
-                writer,
-            );
-        }
-        ApiRequest::Ping => reply(frame, ApiEvent::Pong, writer),
-        _ => {}
-    });
-
-    let slow = {
-        let client = client.clone();
-        std::thread::spawn(move || client.attach_session("slow-session"))
-    };
-    std::thread::sleep(Duration::from_millis(20));
-    client
-        .ping()
-        .expect("the fast request must not wait on the slow one");
-    let attached = slow.join().expect("thread").expect("attach must succeed");
-    assert_eq!(attached.session_id, "slow-session");
-}
 
 /// An error frame becomes a typed failure with the wire code, so a caller can
 /// branch on the cause rather than matching on prose.
@@ -280,88 +253,7 @@ fn a_filtered_subscription_only_sees_its_own_session() {
     }
 }
 
-/// `run` collects one turn: text, reasoning, tool calls, usage. The turn ends
-/// on `turn_done` rather than on the stream closing.
-#[test]
-fn run_collects_one_turn() {
-    let client = fake_harness(|frame, writer| {
-        if let ApiRequest::SendMessage { session_id, .. } = &frame.request {
-            let s = session_id.clone();
-            push(
-                ApiEvent::MessageAccepted {
-                    session_id: s.clone(),
-                },
-                writer,
-            );
-            push(
-                ApiEvent::ReasoningDelta {
-                    session_id: s.clone(),
-                    text: "thinking".to_string(),
-                },
-                writer,
-            );
-            push(
-                ApiEvent::TextDelta {
-                    message_id: None,
-                    session_id: s.clone(),
-                    text: "hello ".to_string(),
-                },
-                writer,
-            );
-            push(
-                ApiEvent::ToolDone {
-                    session_id: s.clone(),
-                    call_id: "c1".to_string(),
-                    name: "bash".to_string(),
-                    output: "ok".to_string(),
-                    error: None,
-                },
-                writer,
-            );
-            push(
-                ApiEvent::TextDelta {
-                    message_id: None,
-                    session_id: s.clone(),
-                    text: "world".to_string(),
-                },
-                writer,
-            );
-            push(
-                ApiEvent::TokenUsage {
-                    session_id: s.clone(),
-                    input: 10,
-                    output: 5,
-                    cache_read_input: Some(2),
-                    cache_creation_input: Some(3),
-                    effective_budget: None,
-                },
-                writer,
-            );
-            push(
-                ApiEvent::TurnDone {
-                    session_id: s,
-                    pending_soft_interrupts: None,
-                },
-                writer,
-            );
-        }
-    });
-
-    let turn = client
-        .run("s1", "hi", Default::default())
-        .expect("the turn must complete");
-    assert_eq!(turn.text, "hello world");
-    assert_eq!(turn.final_text, "hello world");
-    assert!(turn.messages.is_empty());
-    assert_eq!(turn.reasoning, "thinking");
-    assert_eq!(turn.tool_calls.len(), 1);
-    assert_eq!(turn.tool_calls[0].name, "bash");
-    let usage = turn.usage.expect("usage");
-    assert_eq!(usage.input, 10);
-    assert_eq!(usage.output, 5);
-    assert_eq!(usage.cache_read_input, Some(2));
-    assert_eq!(usage.cache_creation_input, Some(3));
-}
+include!("client_behavior/turn_cases.rs");
 
 #[test]
 fn run_usage_is_latest_call_and_does_not_retain_previous_cache_counters() {
@@ -446,6 +338,7 @@ fn a_lost_connection_fails_requests_in_flight() {
                 v: API_VERSION_MAJOR,
                 reply_to: Some(hello.id),
                 event: ApiEvent::HelloOk {
+                    runtime_identity: None,
                     version: API_VERSION_MAJOR,
                     server: "fake/1.0".to_string(),
                     capabilities: vec![],
@@ -503,6 +396,8 @@ fn model_switch_preserves_identity_and_catalog_events_around_the_reply() {
         reply(frame, ApiEvent::Ok, writer);
         push(
             ApiEvent::RuntimeInfo {
+                speed_mode: Default::default(),
+                speed_options: Vec::new(),
                 session_id: session_id.clone(),
                 provider: Some("openai-api".into()),
                 model: Some("new-model".into()),
@@ -510,12 +405,16 @@ fn model_switch_preserves_identity_and_catalog_events_around_the_reply() {
                 auth_method: None,
                 account_label: None,
                 routes: vec![ModelRouteInfo {
+                    speed_options: Vec::new(),
+                    reasoning_efforts: None,
                     usage: None,
                     model: "new-model".into(),
                     provider: "openai-api".into(),
                     api_method: "responses".into(),
                     available: true,
                     detail: "ready".into(),
+                    account: None,
+                    icon: None,
                 }],
             },
             writer,
@@ -558,6 +457,35 @@ fn model_switch_refusal_is_a_typed_error_not_a_success() {
         jcode_sdk::ErrorKind::Harness(jcode_harness_api::ErrorCode::InvalidRequest)
     );
     assert!(error.message.contains("credential"));
+}
+
+#[test]
+fn peer_messages_are_filtered_by_session_over_sdk_transport() {
+    let client = fake_harness(|frame, writer| {
+        if let ApiRequest::Ping = frame.request {
+            reply(frame, ApiEvent::Pong, writer);
+            for session_id in ["other", "mine"] {
+                push(
+                    ApiEvent::PeerUserMessage {
+                        session_id: session_id.into(),
+                        content: "external prompt".into(),
+                    },
+                    writer,
+                );
+            }
+        }
+    });
+    let stream = client.events(Some("mine"));
+    let all = client.events(None);
+    client.ping().expect("ping");
+    assert!(
+        matches!(stream.next_timeout(Duration::from_secs(5)), Some(ApiEvent::PeerUserMessage { session_id, content }) if session_id == "mine" && content == "external prompt")
+    );
+    for expected in ["other", "mine"] {
+        assert!(
+            matches!(all.next_timeout(Duration::from_secs(5)), Some(ApiEvent::PeerUserMessage {session_id, ..}) if session_id == expected)
+        );
+    }
 }
 
 #[test]
@@ -608,6 +536,7 @@ fn send_system_reminder_is_hidden_and_does_not_wait_for_acceptance() {
     assert_eq!(
         received.recv_timeout(Duration::from_secs(5)).unwrap(),
         ApiRequest::SendMessage {
+            attachments: Vec::new(),
             session_id: "mine".into(),
             content: String::new(),
             system_reminder: Some("continue task".into()),
@@ -641,6 +570,7 @@ fn side_panel_events_hydrate_before_attach_and_route_only_to_matching_session() 
             reply(
                 frame,
                 ApiEvent::Attached {
+                    pending_ask_ids: None,
                     session: session(session_id),
                 },
                 writer,
@@ -926,6 +856,7 @@ fn create_session_options_preserve_system_prompt_wire_values() {
                 reply(
                     &frame,
                     ApiEvent::HelloOk {
+                        runtime_identity: None,
                         version: API_VERSION_MAJOR,
                         server: "fake-harness/1.0".into(),
                         capabilities: vec!["sessions".into()],
@@ -937,6 +868,7 @@ fn create_session_options_preserve_system_prompt_wire_values() {
                 reply(
                     &frame,
                     ApiEvent::Attached {
+                        pending_ask_ids: None,
                         session: session("created"),
                     },
                     &mut writer,
@@ -1013,6 +945,7 @@ fn set_session_env_sends_replacement_and_clear() {
                 reply(
                     &frame,
                     ApiEvent::HelloOk {
+                        runtime_identity: None,
                         version: API_VERSION_MAJOR,
                         server: "fake-harness/1.0".into(),
                         capabilities: vec!["sessions".into()],
@@ -1052,6 +985,47 @@ fn set_session_env_sends_replacement_and_clear() {
     }
     drop(client);
     server.join().expect("server thread");
+}
+
+#[test]
+fn ask_response_distinguishes_only_the_exact_stale_reply() {
+    use jcode_sdk::{AskResponse, ErrorKind, api::ErrorCode};
+    const STALE: &str =
+        "The input request is no longer pending on this connection; your answer was not accepted";
+    let client = fake_harness(|frame, writer| {
+        let ApiRequest::AskResponse { request_id, .. } = &frame.request else {
+            panic!("unexpected request: {:?}", frame.request);
+        };
+        let event = match request_id.as_str() {
+            "live" => ApiEvent::Ok,
+            "stale" => ApiEvent::Error {
+                code: ErrorCode::Internal,
+                message: STALE.into(),
+            },
+            _ => ApiEvent::Error {
+                code: ErrorCode::Internal,
+                message: format!("transport: {STALE}"),
+            },
+        };
+        reply(frame, event, writer);
+    });
+    client
+        .respond_to_ask("s1", "live", AskResponse::default())
+        .unwrap();
+    assert_eq!(
+        client
+            .respond_to_ask("s1", "stale", AskResponse::default())
+            .unwrap_err()
+            .kind,
+        ErrorKind::AskNotPending,
+    );
+    assert_eq!(
+        client
+            .respond_to_ask("s1", "other", AskResponse::default())
+            .unwrap_err()
+            .kind,
+        ErrorKind::Harness(ErrorCode::Internal),
+    );
 }
 
 #[test]
@@ -1248,3 +1222,6 @@ fn tool_names_arrive_before_any_arguments_and_interleaved_inputs_keep_call_ids()
         );
     }
 }
+
+#[path = "client_behavior/additional_tests.rs"]
+mod additional_the_handshake_reports_the_server_and_its_capabilities;

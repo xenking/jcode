@@ -37,14 +37,20 @@ pub(super) fn insert_session_configuration(result: &mut Value, state: &SessionUi
     }
 }
 
-pub(super) fn session_models(state: &SessionUiState) -> Option<Value> {
-    let current = state.model.as_deref()?;
+fn offered_models(state: &SessionUiState, current: &str) -> Vec<String> {
     let mut models = state.available_models.clone();
-    if !models.iter().any(|candidate| candidate == current) {
+    if !models.iter().any(|candidate| candidate == current)
+        && crate::provider::model_subset::allows_automatic(current, state.provider_name.as_deref())
+    {
         models.insert(0, current.to_string());
     }
+    models
+}
+
+pub(super) fn session_models(state: &SessionUiState) -> Option<Value> {
+    let current = state.model.as_deref()?;
     Some(json!({
-        "availableModels": models
+        "availableModels": offered_models(state, current)
             .into_iter()
             .map(|model| json!({ "modelId": model, "name": model }))
             .collect::<Vec<_>>(),
@@ -70,11 +76,7 @@ pub(super) fn session_config_options(state: &SessionUiState) -> Vec<Value> {
     let mut options = Vec::new();
 
     if let Some(model) = state.model.as_deref() {
-        let mut models = state.available_models.clone();
-        if !models.iter().any(|candidate| candidate == model) {
-            models.insert(0, model.to_string());
-        }
-        let select_options: Vec<Value> = models
+        let select_options: Vec<Value> = offered_models(state, model)
             .iter()
             .map(|name| json!({ "value": name, "name": name }))
             .collect();

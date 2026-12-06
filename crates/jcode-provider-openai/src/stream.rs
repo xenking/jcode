@@ -11,7 +11,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context as TaskContext, Poll};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const WEBSOCKET_FALLBACK_NOTICE: &str = "falling back from websockets to https transport";
 static FALLBACK_TOOL_CALL_COUNTER: AtomicU64 = AtomicU64::new(1);
 static NORMALIZED_NULL_TOOL_ARGUMENTS: AtomicU64 = AtomicU64::new(0);
 
@@ -19,26 +18,7 @@ fn truncated_stream_payload_context(data: &str) -> String {
     jcode_core::util::truncate_str(&data.trim().replace("\n", "\\n"), 240).to_string()
 }
 
-fn is_structured_response_event(data: &str) -> bool {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(data) else {
-        return false;
-    };
-    let Some(kind) = value.get("type").and_then(|kind| kind.as_str()) else {
-        return false;
-    };
-    kind.starts_with("response.") || kind == "error"
-}
-
-fn is_websocket_fallback_notice(data: &str) -> bool {
-    // The proxy injects the fallback notice as a plain-text control frame, not a
-    // structured Responses API event. A legitimate `response.*`/`error` event can
-    // contain this phrase in model output or tool-call arguments and must still be
-    // parsed normally.
-    if is_structured_response_event(data) {
-        return false;
-    }
-    data.to_lowercase().contains(WEBSOCKET_FALLBACK_NOTICE)
-}
+use crate::websocket_health::{is_structured_response_event, is_websocket_fallback_notice};
 
 fn extract_error_with_retry(
     response: &Option<Value>,
@@ -132,7 +112,14 @@ pub struct StreamingToolCallState {
     started: bool,
     emitted_arguments: usize,
     complete: bool,
+    custom: bool,
     order: usize,
+}
+
+impl StreamingToolCallState {
+    fn raw_exec(&self) -> bool {
+        self.custom && self.name.as_deref() == Some("exec")
+    }
 }
 
 fn normalize_openai_tool_arguments(raw_arguments: String) -> String {
@@ -223,6 +210,7 @@ fn update_tool_call_from_item(
     if let Some(name) = item.get("name").and_then(Value::as_str) {
         state.name = Some(name.to_string());
     }
+    state.custom |= item["type"] == "custom_tool_call";
     let arguments = item
         .get("arguments")
         .or_else(|| item.get("input"))
@@ -285,8 +273,15 @@ fn stream_tool_calls(
             });
             state.started = true;
         }
+        if state.raw_exec() && !state.complete {
+            continue;
+        }
         if state.complete {
-            state.arguments = normalize_openai_tool_arguments(std::mem::take(&mut state.arguments));
+            state.arguments = if state.raw_exec() {
+                crate::request::raw_exec_arguments(&state.arguments)
+            } else {
+                normalize_openai_tool_arguments(std::mem::take(&mut state.arguments))
+            };
         }
         // Hold only a possible empty/null value until it can be normalized.
         // Ordinary JSON fragments flow through without waiting for valid JSON.
@@ -314,7 +309,12 @@ fn complete_tool_arguments(state: &mut StreamingToolCallState, arguments: Option
     if let Some(arguments) = arguments {
         // A done snapshot normally repeats the deltas. Only its unseen suffix
         // may be appended, otherwise the consumer would parse duplicated JSON.
-        if !arguments.starts_with(&state.arguments[..state.emitted_arguments]) {
+        let expected_prefix = if state.raw_exec() {
+            state.arguments.as_str()
+        } else {
+            &state.arguments[..state.emitted_arguments]
+        };
+        if !arguments.starts_with(expected_prefix) {
             return false;
         }
         state.arguments = arguments;
@@ -330,6 +330,36 @@ pub fn parse_openai_response_event(
     streaming_tool_calls: &mut HashMap<String, StreamingToolCallState>,
     completed_tool_items: &mut HashSet<String>,
     pending: &mut VecDeque<StreamEvent>,
+) -> Option<StreamEvent> {
+    // Use only upstream response metadata, never the requested model alias.
+    // Keep this in the shared parser so WebSocket and HTTP transports agree.
+    let mut model = None;
+    let event = parse_openai_response_event_inner(
+        data,
+        saw_text_delta,
+        saw_thinking_delta,
+        streaming_tool_calls,
+        completed_tool_items,
+        pending,
+        &mut model,
+    );
+    if let Some(model) = model {
+        if let Some(event) = event {
+            pending.push_front(event);
+        }
+        return Some(StreamEvent::ResolvedModel { model });
+    }
+    event
+}
+
+fn parse_openai_response_event_inner(
+    data: &str,
+    saw_text_delta: &mut bool,
+    saw_thinking_delta: &mut bool,
+    streaming_tool_calls: &mut HashMap<String, StreamingToolCallState>,
+    completed_tool_items: &mut HashSet<String>,
+    pending: &mut VecDeque<StreamEvent>,
+    resolved_model: &mut Option<String>,
 ) -> Option<StreamEvent> {
     if data == "[DONE]" {
         return Some(StreamEvent::MessageEnd { stop_reason: None });
@@ -363,15 +393,25 @@ pub fn parse_openai_response_event(
         }
     };
 
+    *resolved_model = event
+        .response
+        .as_ref()
+        .and_then(|response| response.get("model"))
+        .and_then(Value::as_str)
+        .filter(|model| !model.trim().is_empty())
+        .map(str::to_owned);
+
     if matches!(
         event.kind.as_str(),
         "response.completed" | "response.incomplete"
     ) && let Some(response) = event.response.as_ref()
     {
-        jcode_logging::info(&format!(
-            "OPENAI_CACHE_RESPONSE: {}",
-            cache_response_evidence(response)
-        ));
+        jcode_logging::debug_lazy(|| {
+            format!(
+                "OPENAI_CACHE_RESPONSE: {}",
+                cache_response_evidence(response)
+            )
+        });
     }
 
     match event.kind.as_str() {
@@ -386,14 +426,11 @@ pub fn parse_openai_response_event(
                 return (!delta.is_empty()).then_some(StreamEvent::TextDelta(delta));
             }
         }
-        "response.reasoning_summary_part.added" => {
-            // Each summary part is a separate paragraph, not another token
-            // chunk. Preserve its boundary just as the item.done fallback's
-            // summary.join("\n") does, without splitting ordinary deltas or
-            // adding a leading blank line before the first part.
-            if event.summary_index.is_some_and(|index| index > 0) && *saw_thinking_delta {
-                return Some(StreamEvent::ThinkingDelta("\n".to_string()));
-            }
+        "response.reasoning_summary_part.added"
+            if event.summary_index.is_some_and(|index| index > 0) && *saw_thinking_delta =>
+        {
+            pending.push_back(StreamEvent::ThinkingStart);
+            return Some(StreamEvent::ThinkingEnd);
         }
         "response.reasoning.delta" | "response.reasoning_summary_text.delta" => {
             if let Some(delta) = event.delta {
@@ -437,6 +474,7 @@ pub fn parse_openai_response_event(
                 event.item_id.as_deref(),
                 event.call_id.as_deref(),
             )?;
+            state.custom |= event.kind == "response.custom_tool_call_input.delta";
             if let Some(call_id) = event.call_id.filter(|id| !id.trim().is_empty()) {
                 state.call_id = Some(call_id);
             }
@@ -456,6 +494,7 @@ pub fn parse_openai_response_event(
                 event.item_id.as_deref(),
                 event.call_id.as_deref(),
             )?;
+            state.custom |= event.kind == "response.custom_tool_call_input.done";
             if let Some(call_id) = event.call_id.filter(|id| !id.trim().is_empty()) {
                 state.call_id = Some(call_id);
             }
@@ -510,10 +549,9 @@ pub fn parse_openai_response_event(
                 .as_ref()
                 .and_then(extract_stop_reason_from_response)
                 .or_else(|| Some("incomplete".to_string()));
-            if let Some(response) = event.response
-                && let Some(usage_event) = extract_usage_from_response(&response)
-            {
-                pending.push_back(usage_event);
+            if let Some(response) = event.response {
+                pending.extend(extract_service_tier(&response));
+                append_usage(&response, pending);
             }
             pending.push_back(StreamEvent::MessageEnd { stop_reason });
             return pending.pop_front();
@@ -526,10 +564,8 @@ pub fn parse_openai_response_event(
                 .response
                 .as_ref()
                 .and_then(extract_stop_reason_from_response);
-            if let Some(response) = event.response
-                && let Some(usage_event) = extract_usage_from_response(&response)
-            {
-                pending.push_back(usage_event);
+            if let Some(response) = event.response {
+                append_usage(&response, pending);
             }
             pending.push_back(StreamEvent::MessageEnd { stop_reason });
             return pending.pop_front();
@@ -637,6 +673,11 @@ fn extract_stop_reason_from_response(response: &Value) -> Option<String> {
         .map(|value| value.to_string())
 }
 
+/// Project provider output text into the representation stored by the agent.
+pub fn render_openai_output_text(text: &str, annotations: Option<&Value>) -> String {
+    crate::citations::render_annotated_text(text, annotations)
+}
+
 pub fn handle_openai_output_item(
     item: Value,
     saw_text_delta: &mut bool,
@@ -680,7 +721,11 @@ pub fn handle_openai_output_item(
                     })
                 })
                 .unwrap_or_else(|| "{}".to_string());
-            let arguments = normalize_openai_tool_arguments(raw_arguments);
+            let arguments = if item_type == "custom_tool_call" && name == "exec" {
+                crate::request::raw_exec_arguments(&raw_arguments)
+            } else {
+                normalize_openai_tool_arguments(raw_arguments)
+            };
 
             pending.push_back(StreamEvent::ToolUseStart {
                 id: call_id.clone(),
@@ -716,10 +761,7 @@ pub fn handle_openai_output_item(
                         && let Some(t) = entry.get("text").and_then(|v| v.as_str())
                     {
                         text.push_str(t);
-                        rendered.push_str(&crate::citations::render_annotated_text(
-                            t,
-                            entry.get("annotations"),
-                        ));
+                        rendered.push_str(&render_openai_output_text(t, entry.get("annotations")));
                     }
                 }
             }
@@ -770,11 +812,14 @@ pub fn handle_openai_output_item(
             // Only replay the full summary when it was NOT already streamed
             // live via `response.reasoning_summary_text.delta`; otherwise the
             // thinking text renders twice (once streamed, once from item.done).
-            if !summary.is_empty() && !*saw_thinking_delta {
-                pending.push_back(StreamEvent::ThinkingStart);
-                pending.push_back(StreamEvent::ThinkingDelta(summary.join("\n")));
-                pending.push_back(StreamEvent::ThinkingEnd);
-                return pending.pop_front();
+            if !*saw_thinking_delta {
+                for part in summary.into_iter().filter(|part| !part.is_empty()) {
+                    pending.extend([
+                        StreamEvent::ThinkingStart,
+                        StreamEvent::ThinkingDelta(part),
+                        StreamEvent::ThinkingEnd,
+                    ]);
+                }
             }
             return pending.pop_front();
         }
@@ -918,6 +963,7 @@ pub struct OpenAIResponsesStream {
     /// so split CJK characters are not dropped (#609).
     utf8: jcode_core::util::Utf8StreamDecoder,
     pending: VecDeque<StreamEvent>,
+    resolved_model: Option<String>,
     saw_text_delta: bool,
     saw_thinking_delta: bool,
     streaming_tool_calls: HashMap<String, StreamingToolCallState>,
@@ -933,6 +979,7 @@ impl OpenAIResponsesStream {
             buffer: String::new(),
             utf8: jcode_core::util::Utf8StreamDecoder::new(),
             pending: VecDeque::new(),
+            resolved_model: None,
             saw_text_delta: false,
             saw_thinking_delta: false,
             streaming_tool_calls: HashMap::new(),
@@ -994,16 +1041,39 @@ fn extract_input_token_detail(usage: &Value, field: &str) -> Option<u64> {
         .find_map(|key| usage.get(key)?.get(field)?.as_u64())
 }
 
+fn append_usage(response: &Value, pending: &mut VecDeque<StreamEvent>) {
+    if let Some(long_ttl) = extract_long_cache_writes(response) {
+        pending.push_back(StreamEvent::CacheWriteLongTtlTokens(long_ttl));
+    }
+    pending.extend(extract_usage_from_response(response));
+}
+
+pub fn extract_long_cache_writes(response: &Value) -> Option<u64> {
+    response
+        .pointer("/usage/input_tokens_details/cache_write_tokens_details/ttl_12h_tokens")
+        .and_then(Value::as_u64)
+}
+
 /// Extract provider counters without converting inclusive OpenAI input totals.
 pub fn extract_usage_from_response(response: &Value) -> Option<StreamEvent> {
     let usage = response.get("usage")?;
     let input_tokens = usage.get("input_tokens").and_then(|v| v.as_u64());
-    let output_tokens = usage.get("output_tokens").and_then(|v| v.as_u64());
+    // Responses output_tokens already includes reasoning.
+    let output_tokens = usage.get("output_tokens").and_then(Value::as_u64);
     // OpenAI input_tokens is the total, including both cache-read and
     // cache-write subsets. Do not add these details to it or infer writes from
     // an uncached remainder: missing details mean unknown, not zero.
     let cache_read_input_tokens = extract_input_token_detail(usage, "cached_tokens");
-    let cache_creation_input_tokens = extract_input_token_detail(usage, "cache_write_tokens");
+    let cache_creation_input_tokens = extract_input_token_detail(usage, "cache_write_tokens")
+        .or_else(|| {
+            let writes = usage.pointer("/input_tokens_details/cache_write_tokens_details")?;
+            Some(
+                writes
+                    .get("ttl_30m_tokens")?
+                    .as_u64()?
+                    .saturating_add(writes.get("ttl_12h_tokens")?.as_u64()?),
+            )
+        });
     if input_tokens.is_some()
         || output_tokens.is_some()
         || cache_read_input_tokens.is_some()
@@ -1026,6 +1096,12 @@ impl Stream for OpenAIResponsesStream {
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
         loop {
             if let Some(event) = self.parse_next_event() {
+                if let StreamEvent::ResolvedModel { model } = &event {
+                    if self.resolved_model.as_ref() == Some(model) {
+                        continue;
+                    }
+                    self.resolved_model = Some(model.clone());
+                }
                 return Poll::Ready(Some(Ok(event)));
             }
 
@@ -1055,6 +1131,14 @@ impl Stream for OpenAIResponsesStream {
 #[cfg(test)]
 #[path = "stream_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "stream_benchmarks.rs"]
+mod benchmarks;
+
+#[cfg(test)]
+#[path = "resolved_model_tests.rs"]
+mod resolved_model_tests;
 
 #[cfg(test)]
 #[path = "stream_tool_tests.rs"]

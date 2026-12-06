@@ -21,9 +21,9 @@ fn header_invalidation_discards_composed_account_quota_frames() {
         inline_images_signature: (0, 0),
         inline_images_visible: true,
         expanded_images_version: 0,
-        swarm_members_signature: 0,
         latex_rendering: crate::config::LatexRenderingMode::default(),
         show_link_urls: false,
+        last_response_age_label: None,
     };
     {
         let mut cache = full_prep_cache().lock().unwrap();

@@ -2,105 +2,20 @@
 
 use super::*;
 
-/// A provider-reported account limit beyond the two legacy quota slots.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AccountUsageWindow {
-    pub label: String,
-    pub usage_ratio: f32,
-    pub resets_at: Option<String>,
-}
+/// Self-reported process image and exec generation, never a channel selection.
+pub type DaemonIdentity = jcode_selfdev_types::ServingIdentity;
 
-/// Credential-free usage attributed to an OAuth account on the daemon host.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AccountUsageSnapshot {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub additional_windows: Vec<AccountUsageWindow>,
-    pub label: String,
-    pub email: Option<String>,
-    pub exhausted: bool,
-    pub primary_label: Option<String>,
-    pub five_hour_ratio: Option<f32>,
-    pub secondary_label: Option<String>,
-    pub seven_day_ratio: Option<f32>,
-    pub resets_at: Option<String>,
-    pub error: Option<String>,
-    /// Banked usage resets claimable now. `None` when unknown.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub banked_resets: Option<u64>,
-    /// RFC3339 expiry of the soonest-expiring banked reset.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub banked_expires_at: Option<String>,
-    /// RFC3339 time the next banked reset unlocks when none are claimable.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub banked_next_at: Option<String>,
-}
+#[path = "account_usage.rs"]
+mod account_usage;
+pub use account_usage::{AccountUsageSnapshot, AccountUsageWindow};
 
 #[cfg(test)]
-mod account_usage_tests {
-    use super::*;
-
-    #[test]
-    fn account_usage_roundtrips_as_lightweight_control() {
-        let request = Request::AccountUsage { id: 71 };
-        assert!(request.is_lightweight_control_request());
-        assert_eq!(request.id(), 71);
-        let decoded: Request =
-            serde_json::from_str(&serde_json::to_string(&request).unwrap()).unwrap();
-        assert!(matches!(decoded, Request::AccountUsage { id: 71 }));
-        let snapshot = AccountUsageSnapshot {
-            additional_windows: vec![AccountUsageWindow {
-                label: "Future model / month".into(),
-                usage_ratio: 0.61,
-                resets_at: Some("2099-01-01T00:00:00Z".into()),
-            }],
-            label: "remote-account".into(),
-            email: None,
-            exhausted: false,
-            primary_label: Some("5h".into()),
-            five_hour_ratio: Some(0.35),
-            secondary_label: None,
-            seven_day_ratio: None,
-            resets_at: None,
-            error: None,
-            banked_resets: None,
-            banked_expires_at: None,
-            banked_next_at: None,
-        };
-        let event = ServerEvent::AccountUsage {
-            id: 71,
-            anthropic: vec![snapshot.clone()],
-            openai: Vec::new(),
-        };
-        let decoded: ServerEvent =
-            serde_json::from_str(&serde_json::to_string(&event).unwrap()).unwrap();
-        let ServerEvent::AccountUsage {
-            id,
-            anthropic,
-            openai,
-        } = decoded
-        else {
-            panic!("wrong response")
-        };
-        assert_eq!(id, 71);
-        assert_eq!(anthropic, vec![snapshot.clone()]);
-        assert!(openai.is_empty());
-        let mut legacy = serde_json::to_value(&snapshot).unwrap();
-        legacy.as_object_mut().unwrap().remove("additional_windows");
-        let legacy: AccountUsageSnapshot = serde_json::from_value(legacy).unwrap();
-        assert!(legacy.additional_windows.is_empty());
-    }
-}
-
-/// Identity of a turn within one runtime incarnation. Request IDs are not turn IDs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TurnIdentity {
-    pub runtime_generation: String,
-    pub turn_id: u64,
-}
+#[path = "account_usage_tests.rs"]
+mod account_usage_tests;
 
 /// Server event sent to client
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type")]
+#[serde(tag = "type", rename_all = "snake_case")]
 #[expect(
     clippy::large_enum_variant,
     reason = "wire protocol prioritizes straightforward serde payloads over boxing every larger event variant"
@@ -122,6 +37,8 @@ pub enum ServerEvent {
     TurnEvent {
         identity: TurnIdentity,
         event: Box<ServerEvent>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text_frames: Option<Vec<jcode_session_types::assistant_text::AssistantTextFrame>>,
     },
     /// Serialized todo card snapshot containing todos, plan, and goals.
     #[serde(rename = "todos")]
@@ -140,6 +57,11 @@ pub enum ServerEvent {
         anthropic: Vec<AccountUsageSnapshot>,
         openai: Vec<AccountUsageSnapshot>,
     },
+    #[serde(rename = "provider_usage")]
+    ProviderUsage {
+        id: u64,
+        providers: Vec<jcode_usage_types::RemoteProviderUsage>,
+    },
     #[serde(rename = "runtime_command_result")]
     RuntimeCommandResult {
         id: u64,
@@ -147,12 +69,17 @@ pub enum ServerEvent {
         data: serde_json::Value,
         message: String,
     },
+    #[serde(rename = "background_tasks")]
+    BackgroundTasks {
+        id: u64,
+        #[serde(flatten)]
+        snapshot: jcode_background_types::BackgroundTasksSnapshot,
+    },
     #[serde(rename = "tools")]
     Tools {
         id: u64,
         tools: Vec<SessionToolDefinition>,
     },
-    #[serde(rename = "tool_call")]
     ToolCall {
         session_id: String,
         call_id: String,
@@ -161,19 +88,26 @@ pub enum ServerEvent {
     },
     /// An autonomous wake was requested. In external wake mode this event is
     /// emitted instead of starting or injecting into a turn.
-    #[serde(rename = "wake_requested")]
     WakeRequested {
         session_id: String,
         reason: String,
         notification: String,
     },
 
+    /// Another session asked the user-facing client attached to this session to
+    /// raise it (select the tab, bring the window forward). Best effort.
+    FocusRequested {
+        session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_session: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_name: Option<String>,
+    },
+
     /// Acknowledgment of request
-    #[serde(rename = "ack")]
     Ack { id: u64 },
 
     /// Authoritative worker routing after a successful session preference update.
-    #[serde(rename = "agent_models_changed")]
     AgentModelsChanged {
         id: u64,
         session_id: String,
@@ -182,27 +116,17 @@ pub enum ServerEvent {
     },
 
     /// Streaming text delta
-    #[serde(rename = "text_delta")]
     TextDelta { text: String },
 
     /// Assistant text message boundary within a provider response.
-    #[serde(rename = "text_done")]
     TextDone,
 
-    /// Streaming reasoning/thinking delta (raw, unformatted model text).
-    ///
-    /// Unlike [`ServerEvent::TextDelta`], this carries the model's reasoning as
-    /// raw text deltas so the client can render the in-progress line live
-    /// (token-by-token) rather than waiting for a whole line to complete. The
-    /// client is responsible for the dim+italic styling. Clients that predate
-    /// this event simply ignore it (reasoning is still persisted as a
-    /// history-only trace and shown when the message commits).
+    /// Raw reasoning text for live client styling. Recorded in history even
+    /// when older clients ignore this event.
     #[serde(rename = "reasoning_delta")]
     ReasoningDelta { text: String },
 
-    /// Reasoning/thinking finished for the current step. Lets the client close
-    /// its live reasoning region (flush the partial line, add separators) before
-    /// normal output or a tool call begins.
+    /// Close the live reasoning region before normal text or a tool call.
     #[serde(rename = "reasoning_done")]
     ReasoningDone {
         /// Wall-clock reasoning duration in seconds, when known.
@@ -212,21 +136,17 @@ pub enum ServerEvent {
 
     /// Replace the current turn's streamed text content, for example when a
     /// provider retry rolls back a partial response.
-    #[serde(rename = "text_replace")]
     TextReplace { text: String },
 
     /// Source-aware correction of a completed provider message. Unlike the
     /// legacy response-wide replacement, preserve everything before an exact
     /// trailing old_text match (including already committed messages).
-    #[serde(rename = "text_suffix_replace")]
     TextSuffixReplace { old_text: String, new_text: String },
 
     /// Tool call started
-    #[serde(rename = "tool_start")]
     ToolStart { id: String, name: String },
 
     /// Tool input delta (streaming JSON)
-    #[serde(rename = "tool_input")]
     ToolInput {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
@@ -234,30 +154,42 @@ pub enum ServerEvent {
     },
 
     /// Tool call ended, now executing
-    #[serde(rename = "tool_exec")]
     ToolExec { id: String, name: String },
 
     /// Tool execution completed
-    #[serde(rename = "tool_done")]
     ToolDone {
         id: String,
         name: String,
         output: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
+        #[serde(default, flatten, skip_serializing_if = "Option::is_none")]
+        codemode: Option<Box<jcode_session_types::CodemodeSummary>>,
+        /// The typed answer when this is a completed `ask`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ask: Option<Box<jcode_session_types::AskRecord>>,
+        /// Display-only memory entries of a memory call or injection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        memory: Option<Box<jcode_session_types::MemoryDisplay>>,
+    },
+
+    /// The tool call and result charges in the provider conversation estimate.
+    #[serde(rename = "tool_token_usage")]
+    ToolTokenUsage {
+        call_id: String,
+        argument_tokens: usize,
+        result_tokens: usize,
     },
 
     /// Rendered images produced during the live turn, including image-bearing
     /// tool results and provider-native image generation. Lets remote clients
     /// render them inline immediately instead of waiting for History reload.
-    #[serde(rename = "side_pane_images")]
     SidePaneImages {
         session_id: String,
         images: Vec<jcode_session_types::RenderedImage>,
     },
 
     /// Image generated by a provider-native image generation tool.
-    #[serde(rename = "generated_image")]
     GeneratedImage {
         id: String,
         path: String,
@@ -269,8 +201,16 @@ pub enum ServerEvent {
     },
 
     /// Batch tool progress update, including currently-running subcalls
-    #[serde(rename = "batch_progress")]
     BatchProgress { progress: BatchProgress },
+
+    /// Display-only snapshot of the inner calls a running `codemode` or
+    /// `batch` call `id` has made so far. Unfinished calls are `running`.
+    /// Keeps arriving after the call moved to the background.
+    ToolReceipts {
+        id: String,
+        #[serde(flatten)]
+        codemode: Box<jcode_session_types::CodemodeSummary>,
+    },
 
     /// Token usage update
     #[serde(rename = "tokens")]
@@ -284,11 +224,50 @@ pub enum ServerEvent {
         /// Authoritative session context budget after applying its override.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effective_budget: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_tps_milli: Option<u64>,
+    },
+
+    /// Final counters for one completed provider request, not a stream snapshot.
+    RequestUsage {
+        session_id: String,
+        request_id: String,
+        provider: String,
+        model: String,
+        input: Option<u64>,
+        output: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attempt_timing: Option<jcode_session_types::AttemptTiming>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache_read_input: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache_creation_input: Option<u64>,
+    },
+
+    /// Prompt occupancy of the session's active context, replayed when a client
+    /// attaches so a resumed client can paint its context meter before the next
+    /// provider call reports usage.
+    ///
+    /// This is a persisted snapshot of a completed request, not a completed
+    /// call of the current turn: it must never contribute to turn stats, cost,
+    /// or the live activity projection.
+    ///
+    /// It names its session because it follows the attach history directly,
+    /// before a bridging client has learned which session the connection is
+    /// bound to from the correlated state reply.
+    ContextOccupancy {
+        session_id: String,
+        prompt_tokens: u64,
+    },
+
+    /// Cumulative keepalive-only usage, sent live and on attach.
+    CacheKeepalive {
+        session_id: String,
+        usage: jcode_message_types::CacheKeepaliveUsage,
     },
 
     /// Prompt-shape signature for the API request that will later report token
     /// usage. Remote clients use this to diagnose KV-cache misses.
-    #[serde(rename = "kv_cache_request")]
     KvCacheRequest {
         system_static_hash: u64,
         tools_hash: u64,
@@ -314,12 +293,13 @@ pub enum ServerEvent {
     /// Daemon-classified KV (prompt) cache miss for the request that just
     /// completed. Emitted after `tokens`. `reason` is a stable snake_case id
     /// (e.g. `prefix_changed`, `tools_changed`, `expired`, `model_switch`).
-    #[serde(rename = "kv_cache_miss")]
     KvCacheMiss {
         reason: String,
         /// True when the harness itself changed the cached prefix.
         harness_caused: bool,
+        /// Diagnostic shortfall, or current uncached input on a provider switch.
         missed_tokens: u64,
+        /// Prior reusable input, or current input on a provider switch.
         expected_tokens: u64,
         read_tokens: u64,
         /// Documented intentional invalidation that explains the miss.
@@ -330,22 +310,34 @@ pub enum ServerEvent {
     },
 
     /// Active transport/connection type for the current stream
-    #[serde(rename = "connection_type")]
     ConnectionType { connection: String },
 
     /// Connection phase update (authenticating, connecting, waiting, etc.)
-    #[serde(rename = "connection_phase")]
     ConnectionPhase { phase: String },
 
+    /// A provider quota decision, with unknown fields explicitly reported as such.
+    UsageLimit {
+        provider: String,
+        model: String,
+        account: Option<String>,
+        window: String,
+        reset: String,
+        action: String,
+        target: Option<String>,
+        message: String,
+    },
+
     /// Provider-supplied human-readable transport detail for the current stream.
-    #[serde(rename = "status_detail")]
     StatusDetail { detail: String },
 
     /// Effective tier reported for a request, alongside its configured tier.
-    #[serde(rename = "service_tier_reported")]
     ServiceTierReported {
         requested: Option<String>,
         tier: String,
+    },
+    SpeedReported {
+        requested: Option<jcode_message_types::SpeedMode>,
+        actual: jcode_message_types::SpeedMode,
     },
 
     /// Provider has finished the visible assistant message, but the turn may still be
@@ -356,7 +348,6 @@ pub enum ServerEvent {
     /// forwarded rather than dropped: `max_tokens` is the only signal that a
     /// turn was truncated by the output budget, and headless consumers
     /// (`run --ndjson`) have no other way to detect it.
-    #[serde(rename = "message_end")]
     MessageEnd {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stop_reason: Option<String>,
@@ -367,19 +358,15 @@ pub enum ServerEvent {
     /// discard all partial output from the current attempt (streamed text,
     /// reasoning, in-progress tool calls) so the replayed response renders
     /// cleanly instead of duplicating.
-    #[serde(rename = "retry_rollback")]
     RetryRollback { attempt: u32, max: u32 },
 
     /// Upstream provider info (e.g., which provider OpenRouter routed to)
-    #[serde(rename = "upstream_provider")]
     UpstreamProvider { provider: String },
 
     /// Swarm status update (subagent/session lifecycle info)
-    #[serde(rename = "swarm_status")]
     SwarmStatus { members: Vec<SwarmMemberStatus> },
 
     /// Full swarm plan snapshot for synchronization and UI rendering.
-    #[serde(rename = "swarm_plan")]
     SwarmPlan {
         swarm_id: String,
         version: u64,
@@ -393,7 +380,6 @@ pub enum ServerEvent {
     },
 
     /// Plan proposal payload delivered to the coordinator.
-    #[serde(rename = "swarm_plan_proposal")]
     SwarmPlanProposal {
         swarm_id: String,
         proposer_session: String,
@@ -404,29 +390,53 @@ pub enum ServerEvent {
         proposal_key: String,
     },
 
-    /// Soft interrupt message was injected at a safe point
-    #[serde(rename = "soft_interrupt_injected")]
+    /// Rejection before a queued prompt is persisted.
+    QueuedPromptRejected {
+        id: u64,
+        reason: QueuedPromptRejection,
+        skill: String,
+    },
+
+    /// Snapshot of user-authored prompts still owned by the session queue.
+    QueuedPrompts { id: u64, prompts: Vec<QueuedPrompt> },
+    RolloutAdmission {
+        hold: Option<crate::RolloutAdmissionHold>,
+    },
+
+    QueuedPromptRemoved {
+        id: u64,
+        prompt_id: String,
+        outcome: QueuedPromptRemovalOutcome,
+    },
+
+    /// A queued prompt's content was replaced in place.
+    QueuedPromptEdited {
+        id: u64,
+        prompt_id: String,
+        outcome: QueuedPromptEditOutcome,
+    },
+
+    /// A soft interrupt was delivered to the model.
     SoftInterruptInjected {
-        /// The injected message content
         content: String,
+        /// UTC Unix milliseconds of the stored message, if available.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timestamp_ms: Option<i64>,
         /// Optional display role override for the injected content (e.g. "system")
         #[serde(default, skip_serializing_if = "Option::is_none")]
         display_role: Option<String>,
-        /// Which injection point: "A" (after stream), "B" (no tools),
-        /// "C" (between tools), "D" (after all tools)
+        /// `A` after stream, `B` with no tools, `C` between tools, `D` after all tools.
         point: String,
         /// Number of tools skipped (only for urgent interrupt at point C)
         #[serde(skip_serializing_if = "Option::is_none")]
         tools_skipped: Option<usize>,
-        /// Caller ids of the queued messages combined into this injection, in
-        /// queue order. Messages queued without an id contribute nothing.
+        /// Caller IDs of the injected messages, in queue order.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         client_ids: Vec<String>,
     },
 
     /// Reply to a `cancel_soft_interrupts` that named `client_ids`. Decided
     /// under the queue lock, so an id is never both cancelled and injected.
-    #[serde(rename = "soft_interrupts_cancelled")]
     SoftInterruptsCancelled {
         id: u64,
         /// Requested ids that were still queued and are now removed.
@@ -436,7 +446,6 @@ pub enum ServerEvent {
     },
 
     /// Reply to `background_tool`.
-    #[serde(rename = "background_tool_result")]
     BackgroundToolResult {
         id: u64,
         /// A tool was executing and has been signalled to move to the
@@ -450,11 +459,9 @@ pub enum ServerEvent {
 
     /// Soft interrupts still queued when a turn ended. Sent immediately before
     /// the turn's terminal `done`/`error` on the same ordered stream.
-    #[serde(rename = "soft_interrupt_queue")]
     SoftInterruptQueue { pending: usize },
 
     /// Structured abnormal turn outcome, emitted before the terminal Done/Error.
-    #[serde(rename = "turn_stopped")]
     TurnStopped {
         reason: TurnStopReason,
         message: String,
@@ -466,7 +473,6 @@ pub enum ServerEvent {
     ///
     /// This is rendered as a system/status notice (not assistant content),
     /// so it does not blend into streaming model output.
-    #[serde(rename = "interrupted")]
     Interrupted,
 
     /// The provider ended the turn without any visible assistant output,
@@ -474,7 +480,6 @@ pub enum ServerEvent {
     /// `stop_reason: "refusal"`), or a reasoning-only response with no final
     /// text. Rendered as a system notice so the user learns why no response
     /// arrived instead of the turn ending silently.
-    #[serde(rename = "provider_guardrail")]
     ProviderGuardrail {
         /// Raw provider stop reason, when known (e.g. "refusal").
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -483,8 +488,14 @@ pub enum ServerEvent {
         message: String,
     },
 
+    /// The provider stopped a request, but jcode is retrying within the same turn.
+    ProviderGuardrailRetry {
+        turn_id: String,
+        attempt: u32,
+        max_attempts: u32,
+    },
+
     /// Relevant memory was injected into the conversation
-    #[serde(rename = "memory_injected")]
     MemoryInjected {
         /// Number of memories injected
         count: usize,
@@ -500,17 +511,22 @@ pub enum ServerEvent {
         /// Age of the precomputed memory payload at injection time
         #[serde(default)]
         computed_age_ms: u64,
+        /// Display-only memory entries of a memory call or injection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        memory: Option<Box<jcode_session_types::MemoryDisplay>>,
     },
 
     /// Memory activity state update for remote clients.
-    #[serde(rename = "memory_activity")]
     MemoryActivity { activity: MemoryActivitySnapshot },
 
     /// Context compaction occurred (background summary or emergency drop)
-    #[serde(rename = "compaction")]
     Compaction {
         /// What triggered it: "background", "hard_compact", "auto_recovery"
         trigger: String,
+        /// What replaced the folded history: `summary`, `snapcompact`, `native`,
+        /// or `drop` (emergency hard compaction). Absent from older daemons.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        method: Option<String>,
         /// Token count before compaction
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pre_tokens: Option<u64>,
@@ -535,26 +551,52 @@ pub enum ServerEvent {
         /// Count of recent messages still kept verbatim after compaction
         #[serde(default, skip_serializing_if = "Option::is_none")]
         active_messages: Option<usize>,
+        /// Ready-to-render transcript divider body (`label`, blank line, detail).
+        ///
+        /// Formatted by the daemon so every client, including the harness bridge
+        /// that has no application foundation linked in, draws the exact same
+        /// row as the one stored in history. Absent from older daemons.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        divider: Option<String>,
+    },
+
+    /// Background compaction started summarizing.
+    ///
+    /// Carries no result: clients render a running divider from it and replace
+    /// it when the matching [`Self::Compaction`] arrives.
+    CompactionStarted {
+        /// Compaction trigger label, e.g. `reactive` or `idle_precompact`
+        #[serde(default)]
+        trigger: String,
+        /// Estimated context tokens when the summary started
+        #[serde(default)]
+        pre_tokens: u64,
     },
 
     /// Message/turn completed
-    #[serde(rename = "done")]
     Done { id: u64 },
 
     /// A context-only user message was appended and persisted. This is distinct
     /// from `done`: no model turn was started and no turn boundary should be
     /// emitted to API clients.
-    #[serde(rename = "context_message_added")]
     ContextMessageAdded { id: u64 },
 
     /// Another client attached to this session started a turn with this
     /// message. Sent to every other live attachment so each window shows the
     /// prompt (or the auto-poke notice) instead of only the sender seeing it.
-    #[serde(rename = "peer_user_message")]
     PeerUserMessage { content: String },
 
+    /// Replace provisional attachment markers once the message is durable.
+    UserImageIds {
+        original_content: String,
+        content: String,
+        image_ids: Vec<String>,
+        /// One-based session ordinals, in the same order as `image_ids`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        image_ordinals: Vec<usize>,
+    },
+
     /// Error occurred
-    #[serde(rename = "error")]
     Error {
         id: u64,
         message: String,
@@ -563,7 +605,6 @@ pub enum ServerEvent {
     },
 
     /// Pong response
-    #[serde(rename = "pong")]
     Pong {
         id: u64,
         /// Native SSH protocol v1 supports opt-in disconnected turn continuation.
@@ -575,10 +616,16 @@ pub enum ServerEvent {
         /// Authoritative connected non-headless users. None on older daemons.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         user_connected_session_ids: Option<Vec<String>>,
+        /// Live working directories for connected non-headless user sessions
+        /// (needed when a fresh empty session is not yet persisted on disk).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user_connected_session_dirs: Option<std::collections::BTreeMap<String, String>>,
+        /// Absent on older daemons and on streaming keepalives.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        daemon_identity: Option<DaemonIdentity>,
     },
 
     /// Current state (debug)
-    #[serde(rename = "state")]
     State {
         id: u64,
         session_id: String,
@@ -587,21 +634,21 @@ pub enum ServerEvent {
         /// Soft interrupts queued and not yet injected. Omitted by older daemons.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pending_soft_interrupts: Option<usize>,
+        /// Structured inputs answerable on this attachment. Absent before attach or on older daemons.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pending_ask_ids: Option<Vec<String>>,
     },
 
     /// Response for debug command
-    #[serde(rename = "debug_response")]
     DebugResponse { id: u64, ok: bool, output: String },
 
     /// MCP status update (sent after background MCP connections complete)
-    #[serde(rename = "mcp_status")]
     McpStatus {
         /// Server names with tool counts in "name:count" format
         servers: Vec<String>,
     },
 
     /// Client debug command forwarded from debug socket to TUI
-    #[serde(rename = "client_debug_request")]
     ClientDebugRequest { id: u64, command: String },
 
     /// Session ID assigned
@@ -609,11 +656,9 @@ pub enum ServerEvent {
     SessionId { session_id: String },
 
     /// Server requests that this client/session close itself.
-    #[serde(rename = "session_close_requested")]
     SessionCloseRequested { reason: String },
 
     /// Session display title changed.
-    #[serde(rename = "session_renamed")]
     SessionRenamed {
         session_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -653,6 +698,10 @@ pub enum ServerEvent {
         /// Authoritative service tiers from the live provider, including an empty unsupported list.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         available_service_tiers: Option<Vec<String>>,
+        #[serde(default)]
+        speed_mode: jcode_message_types::SpeedMode,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        speed_options: Vec<jcode_message_types::SpeedOption>,
         /// Connected MCP server names
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         mcp_servers: Vec<String>,
@@ -715,6 +764,10 @@ pub enum ServerEvent {
         /// None means the provider has no known OAuth account label.
         #[serde(default)]
         provider_oauth_account_label: Option<String>,
+        /// Label of the serving OAuth login or API key, without a provider prefix.
+        /// The OAuth-only field above is retained for older clients.
+        #[serde(default)]
+        provider_account_label: Option<String>,
         /// Reasoning effort for providers that expose it
         #[serde(skip_serializing_if = "Option::is_none")]
         reasoning_effort: Option<String>,
@@ -724,6 +777,10 @@ pub enum ServerEvent {
         /// Session-scoped preferred model for subagents.
         #[serde(skip_serializing_if = "Option::is_none")]
         subagent_model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pinned_skill: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pinned_skills: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
         agent_model_overrides: std::collections::BTreeMap<String, String>,
         /// Session-scoped automatic review toggle.
@@ -744,6 +801,56 @@ pub enum ServerEvent {
         /// Session-scoped agent applet instances.
         #[serde(default, skip_serializing_if = "applets_is_empty")]
         applets: jcode_applet_types::AgentApplets,
+    },
+
+    #[serde(rename = "history_page")]
+    HistoryPage {
+        id: u64,
+        session_id: String,
+        fragments: Vec<serde_json::Value>,
+        before: Option<String>,
+    },
+
+    #[serde(rename = "history_image_chunk")]
+    HistoryImageChunk {
+        id: u64,
+        session_id: String,
+        key: String,
+        offset: usize,
+        total: usize,
+        data: String,
+    },
+
+    #[serde(rename = "session_images")]
+    SessionImages {
+        id: u64,
+        session_id: String,
+        images: Vec<serde_json::Value>,
+    },
+
+    #[serde(rename = "session_image")]
+    SessionImage {
+        id: u64,
+        session_id: String,
+        image_id: String,
+        media_type: String,
+        offset: usize,
+        total: usize,
+        data: String,
+    },
+
+    #[serde(rename = "context_breakdown")]
+    ContextBreakdown {
+        id: u64,
+        #[serde(flatten)]
+        breakdown: jcode_session_types::ContextBreakdown,
+    },
+
+    #[serde(rename = "shake_tools")]
+    ShakeTools {
+        id: u64,
+        session_id: String,
+        result: jcode_session_types::ShakeToolsResult,
     },
 
     /// Expanded compacted-history window (response to GetCompactedHistory).
@@ -778,6 +885,9 @@ pub enum ServerEvent {
         /// New socket path to connect to (if different)
         #[serde(skip_serializing_if = "Option::is_none")]
         new_socket: Option<String>,
+        /// Correlates reconnect to the listener that completed this handoff.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reload_id: Option<String>,
     },
 
     /// Progress update during server reload
@@ -803,6 +913,18 @@ pub enum ServerEvent {
         /// Normalized override, null when cleared.
         max_context_tokens: Option<usize>,
         effective_budget: usize,
+    },
+
+    /// Session reactive compaction threshold override changed.
+    #[serde(rename = "compaction_threshold_changed")]
+    CompactionThresholdChanged {
+        id: u64,
+        session_id: String,
+        /// Normalized override, null when cleared.
+        threshold_tokens: Option<usize>,
+        /// Resolved reactive trigger after the override; null when the session
+        /// is not in reactive compaction mode.
+        effective_threshold: Option<usize>,
     },
 
     /// Model changed (response to cycle_model)
@@ -845,12 +967,41 @@ pub enum ServerEvent {
         reasoning_effort: Option<String>,
     },
 
+    /// A model switch was accepted but cannot apply until the running turn
+    /// ends. The session keeps running its current model until a later
+    /// `model_changed` carrying the same `id` (or `model_change_cancelled`)
+    /// settles it.
+    #[serde(rename = "model_change_pending")]
+    ModelChangePending {
+        id: u64,
+        /// The model the switch will move to, or a short description when
+        /// the target is only known once it applies (cycling).
+        model: String,
+    },
+
+    /// A pending model switch will not apply: the user withdrew it, a newer
+    /// request replaced it, or the session ended. `id` is the id of the
+    /// request that settled it, `pending_id` the id of the switch itself.
+    #[serde(rename = "model_change_cancelled")]
+    ModelChangeCancelled {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pending_id: Option<u64>,
+        /// None when nothing was pending.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+    },
+
     /// Reasoning effort changed (response to set_reasoning_effort)
     #[serde(rename = "reasoning_effort_changed")]
     ReasoningEffortChanged {
         id: u64,
         #[serde(skip_serializing_if = "Option::is_none")]
         effort: Option<String>,
+        /// Updated model ID when changing effort switches to a sibling model
+        /// variant (for example Antigravity `gemini-4-neon-low` -> `gemini-4-neon-medium`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
@@ -865,6 +1016,15 @@ pub enum ServerEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         service_tier: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+
+    #[serde(rename = "speed_mode_changed")]
+    SpeedModeChanged {
+        id: u64,
+        speed_mode: jcode_message_types::SpeedMode,
+        speed_options: Vec<jcode_message_types::SpeedOption>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
 
@@ -960,6 +1120,9 @@ pub enum ServerEvent {
         id: u64,
         session_id: String,
         tool_calls: Vec<ToolCallSummary>,
+        /// Missing only on older daemons, which did not distinguish empty from unavailable.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        snapshot: Option<CommToolCallSnapshot>,
     },
 
     /// Response to comm_status request
@@ -1015,6 +1178,22 @@ pub enum ServerEvent {
         id: u64,
         session_id: String,
         new_session_id: String,
+        #[serde(default)]
+        isolation: jcode_session_types::WorkerIsolation,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        working_dir: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worker_speed: Option<jcode_message_types::WorkerSpeedStatus>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        approval_notes: Vec<String>,
+    },
+
+    #[serde(rename = "comm_worker_control_response")]
+    CommWorkerControlResponse {
+        id: u64,
+        target_session: String,
+        scheduled: bool,
+        message: String,
     },
 
     /// Response to comm_list_models request
@@ -1059,6 +1238,25 @@ pub enum ServerEvent {
         new_session_name: String,
     },
 
+    #[serde(rename = "side_question_forked")]
+    SideQuestionForked {
+        id: u64,
+        topic: jcode_session_types::SideQuestionTopic,
+    },
+
+    #[serde(rename = "side_questions")]
+    SideQuestions {
+        id: u64,
+        topics: Vec<jcode_session_types::SideQuestionTopic>,
+    },
+
+    #[serde(rename = "side_question_history")]
+    SideQuestionHistory {
+        id: u64,
+        session_id: String,
+        messages: Vec<jcode_session_types::RenderedMessage>,
+    },
+
     /// Response to compact request — context compaction status
     #[serde(rename = "compact_result")]
     CompactResult {
@@ -1084,13 +1282,159 @@ pub enum ServerEvent {
         message: String,
     },
 
-    /// The `ask` tool is blocked on the user answering these questions.
+    /// Current snapshot of the ask. A higher revision replaces the prior card.
     /// Reply with `Request::AskUserResponse`.
     #[serde(rename = "ask_user_request")]
     AskUserRequest {
         request_id: String,
         questions: Vec<AskQuestion>,
         tool_call_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        requester_label: Option<String>,
+        /// Who may answer; older daemons omit it, which means a plain question.
+        #[serde(default, skip_serializing_if = "AskKind::is_question")]
+        kind: AskKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<Box<jcode_applet_types::View>>,
+        /// Set when an attached client opened the ask, not the session's agent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opened_by: Option<AskOpener>,
+    },
+
+    /// Reply to `client_ask_open` or `client_ask_update`. `created` is false
+    /// when the key was already open; nothing changed then.
+    #[serde(rename = "client_ask_state")]
+    ClientAskState {
+        id: u64,
+        request_id: String,
+        revision: u64,
+        created: bool,
+    },
+
+    /// Reply to `client_ask_list`.
+    #[serde(rename = "client_asks")]
+    ClientAsks {
+        id: u64,
+        open: Vec<crate::OpenClientAsk>,
+        /// Records of answered client asks, oldest first, from the stored
+        /// transcript, so they survive a daemon restart.
+        resolved: Vec<AskRecord>,
+    },
+
+    /// An ask a client opened in this session ended. Pushed to every client
+    /// attached to the session; the opener matches `request_id` or `key`.
+    #[serde(rename = "client_ask_resolved")]
+    ClientAskResolved {
+        session_id: String,
+        request_id: String,
+        opened_by: AskOpener,
+        resolution: crate::ClientAskResolution,
+    },
+
+    /// An `ask_user_request` this client was shown no longer takes an answer:
+    /// it was answered on another client or its call stopped. Close its card.
+    #[serde(rename = "ask_closed")]
+    AskClosed {
+        request_id: String,
+        closure: AskClosure,
+    },
+
+    #[serde(rename = "ask_settled")]
+    AskSettled {
+        tool_call_id: String,
+        record: Box<jcode_session_types::AskRecord>,
+    },
+
+    #[serde(rename = "ask_answer_rejected")]
+    AskAnswerRejected {
+        id: u64,
+        reason: crate::AskAnswerRejection,
+    },
+
+    /// The routing policy chose the account for the turn just decided.
+    /// `pending` names an account a warm session would move to at its next
+    /// cache-cold seam, so the header chip can show the intended move.
+    #[serde(rename = "routing_decision")]
+    RoutingDecision {
+        account: String,
+        reason: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        warnings: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pending: Option<String>,
+    },
+
+    /// The turn is held until the user answers. Reply with
+    /// `Request::RoutingGateAnswer` carrying the same `gate_id`.
+    #[serde(rename = "routing_gate")]
+    RoutingGate {
+        gate_id: String,
+        reason: String,
+        options: Vec<RoutingGateOption>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<crate::RoutingGateLimit>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wait: Option<crate::RoutingGateWait>,
+    },
+
+    /// A gate was answered or abandoned. Clients close the matching view.
+    #[serde(rename = "routing_gate_closed")]
+    RoutingGateClosed { gate_id: String },
+
+    /// Text answer to `Request::RoutingIntent`, ready to print.
+    #[serde(rename = "routing_status")]
+    RoutingStatus { id: u64, text: String },
+
+    /// Answer to `Request::RoutingView`.
+    #[serde(rename = "routing_view")]
+    RoutingView { id: u64, view: RoutingView },
+
+    /// Answer to `desktop_state_get` / `desktop_state_subscribe`.
+    #[serde(rename = "desktop_state")]
+    DesktopState {
+        id: u64,
+        space: String,
+        rev: u64,
+        entries: Vec<DesktopStateEntry>,
+    },
+
+    /// A `desktop_state_put` was applied. `entries` are what changed.
+    #[serde(rename = "desktop_state_applied")]
+    DesktopStateApplied {
+        id: u64,
+        space: String,
+        rev: u64,
+        entries: Vec<DesktopStateEntry>,
+    },
+
+    /// A `desktop_state_put` lost to another writer. `entries` is what changed
+    /// since the request's `expected_rev` (all live entries when `full`).
+    #[serde(rename = "desktop_state_conflict")]
+    DesktopStateConflict {
+        id: u64,
+        space: String,
+        rev: u64,
+        full: bool,
+        entries: Vec<DesktopStateEntry>,
+    },
+
+    /// A `desktop_state_put` was refused; nothing was stored.
+    #[serde(rename = "desktop_state_rejected")]
+    DesktopStateRejected {
+        id: u64,
+        reason: DesktopStateRejection,
+        message: String,
+    },
+
+    /// Pushed to subscribers when another connection changed the space.
+    #[serde(rename = "desktop_state_changed")]
+    DesktopStateChanged {
+        space: String,
+        rev: u64,
+        device: String,
+        entries: Vec<DesktopStateEntry>,
     },
 
     /// A running command is waiting for stdin input from the user

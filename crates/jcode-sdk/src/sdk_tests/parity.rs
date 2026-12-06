@@ -36,23 +36,57 @@ const CAPABILITIES: &[Capability] = &[
     cap("create_session", "createSession"),
     cap("create_session_with_options", "createSession"),
     cap("attach_session", "attachSession"),
+    cap(
+        "attach_session_with_pending_asks",
+        "attachSessionWithPendingAsks",
+    ),
     cap("fork_session", "forkSession"),
+    cap("fork_side_question", "forkSideQuestion"),
+    cap("list_side_questions", "listSideQuestions"),
+    cap("get_side_question_history", "getSideQuestionHistory"),
+    cap("promote_side_question", "promoteSideQuestion"),
     cap("transfer_session", "transferSession"),
     cap("detach_session", "detachSession"),
     cap("send_message", "sendMessage"),
+    cap(
+        "send_message_with_attachments",
+        "sendMessageWithAttachments",
+    ),
+    cap("send_skill_message", "sendSkillMessage"),
     cap("send_message_with_reminder", "sendMessageWithReminder"),
     cap("send_system_reminder", "sendSystemReminder"),
     cap("cancel", "cancel"),
+    cap("retry_egress", "retryEgress"),
+    cap("force_stop_turn", "forceStopTurn"),
     cap("soft_interrupt", "softInterrupt"),
     cap("soft_interrupt_with_images", "softInterruptWithImages"),
+    cap("queue_prompt", "queuePrompt"),
+    cap("queue_prompt_with_reminder", "queuePromptWithReminder"),
+    cap("queue_prompt_with_skill", "queuePromptWithSkill"),
+    cap("set_queued_prompt_mode", "setQueuedPromptMode"),
+    cap("interrupt_queued_prompt", "interruptQueuedPrompt"),
+    cap("interrupt_queued_prompts", "interruptQueuedPrompts"),
+    cap("get_queued_prompts", "getQueuedPrompts"),
+    cap("remove_queued_prompt", "removeQueuedPrompt"),
+    cap("reorder_queued_prompts", "reorderQueuedPrompts"),
+    cap("set_queued_prompt_editing", "setQueuedPromptEditing"),
+    cap("edit_queued_prompt", "editQueuedPrompt"),
+    cap("edit_queued_prompt_with_attachments", "editQueuedPrompt"),
     cap("get_history", "getHistory"),
+    cap("get_history_page", "getHistoryPage"),
+    cap("get_history_image", "getHistoryImage"),
+    cap("get_compacted_history", "getCompactedHistory"),
     cap("get_history_with_images", "getHistoryWithImages"),
     cap("peek_session", "peekSession"),
     cap("clear", "clear"),
     cap("rewind", "rewind"),
+    cap("rewind_transcript", "rewindTranscript"),
     cap("rewind_undo", "rewindUndo"),
+    cap("respond_to_ask", "respondToAsk"),
     cap("respond_to_permission", "respondToPermission"),
     cap("list_models", "listModels"),
+    cap("list_draft_models", "listDraftModels"),
+    cap("transcribe_audio", "transcribeAudio"),
     cap("get_runtime_info", "getRuntimeInfo"),
     cap("runtime_command", "runtimeCommand"),
     cap("set_api_key", "setApiKey"),
@@ -60,21 +94,33 @@ const CAPABILITIES: &[Capability] = &[
     cap("notify_auth_changed", "notifyAuthChanged"),
     cap("invalidate_usage", "invalidateUsage"),
     cap("read_file", "readFile"),
+    cap("resolve_file_references", "resolveFileReferences"),
+    cap("open_file_reference", "openFileReference"),
     cap("find_files", "findFiles"),
+    cap("list_project_directories", "listProjectDirectories"),
     cap("search_text", "searchText"),
+    cap("search_sessions", "searchSessions"),
     cap("file_status", "fileStatus"),
     cap("todo_state", "todoState"),
     cap("ack_todo_follow_up", "ackTodoFollowUp"),
     cap("set_model", "setModel"),
+    cap("cancel_pending_model", "cancelPendingModel"),
+    cap("set_model_switch", "setModelSwitch"),
     cap("set_context_cap", "setContextCap"),
+    cap("set_compaction_threshold", "setCompactionThreshold"),
+    cap("answer_routing_gate", "answerRoutingGate"),
+    cap("routing_intent", "routingIntent"),
+    cap("routing_view", "routingView"),
     cap("configure_tools", "configureTools"),
     cap("list_tools", "listTools"),
     cap("submit_tool_result", "submitToolResult"),
     cap("set_reasoning_effort", "setReasoningEffort"),
+    cap("set_speed_mode", "setSpeedMode"),
     cap("compact", "compact"),
     cap("rename_session", "renameSession"),
     cap("set_session_env", "setSessionEnv"),
     cap("set_session_saved", "setSessionSaved"),
+    cap("set_spawn_grant", "setSpawnGrant"),
     cap("applet_action", "appletAction"),
     cap("close_applet", "closeApplet"),
     cap("cancel_soft_interrupts", "cancelSoftInterrupts"),
@@ -193,6 +239,8 @@ const RUST_ONLY: &[&str] = &[
     "connect_ssh",
     // Rust-only shared OpenSSH ownership lease for independent reconnects.
     "shared_ssh_transport",
+    // TypeScript can inspect the handshake capabilities directly.
+    "openrig_self_host_id",
     // `connect_with` is the explicit transport seam Rust tests use; TypeScript
     // accepts its transport through the options passed to `connect`.
     "connect_with",
@@ -203,6 +251,15 @@ const RUST_ONLY: &[&str] = &[
     "disconnect_reason",
     // TS reads `client.socketPath` as a field; Rust exposes it as an accessor.
     "socket_path",
+    // Rollout cancellation is driven by Rust clients (TUI, Desktop); the
+    // TypeScript SDK has no rollout surface yet.
+    "cancel_rollout",
+    // Rust's native SSH launcher; same rationale as `connect_ssh`.
+    "connect_native_ssh",
+    // The paired harness supervises a local CLI process pair, which
+    // TypeScript clients do not provision.
+    "connect_paired_harness",
+    "pair_harness",
 ];
 
 /// Public TypeScript methods not yet represented by an equivalent Rust method.
@@ -212,10 +269,28 @@ const RUST_ONLY: &[&str] = &[
 /// added here with a reviewable reason. Removing entries is the parity roadmap.
 const TS_ONLY: &[(&str, &str)] = &[("close", "Rust closes through Drop")];
 
+/// Every SDK source file that may hold `impl JcodeClient` blocks.
+///
+/// The list stays explicit so the checked surface is reviewable, but a
+/// size-budget split that moves methods into a new file must register it
+/// here or those methods silently escape the parity check.
+/// `every_impl_file_is_scanned` enforces that registration.
+const RUST_SOURCE_FILES: &[&str] = &[
+    "client.rs",
+    "client/file_previews.rs",
+    "client/queued_prompts.rs",
+    "client/routing.rs",
+    "client/session_policy.rs",
+    "client/side_questions.rs",
+    "native_ssh.rs",
+    "paired_harness.rs",
+    "structured.rs",
+];
+
 fn rust_client_source() -> String {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    ["client.rs", "structured.rs"]
-        .into_iter()
+    RUST_SOURCE_FILES
+        .iter()
         .map(|file| {
             std::fs::read_to_string(root.join(file)).unwrap_or_else(|error| {
                 panic!("the Rust SDK source {file} must be readable: {error}")
@@ -223,6 +298,49 @@ fn rust_client_source() -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// No `impl JcodeClient` block lives in a file the parity check skips.
+#[test]
+fn every_impl_file_is_scanned() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut unregistered = Vec::new();
+    let mut pending = vec![root.clone()];
+    while let Some(dir) = pending.pop() {
+        // Test sources describe the surface; they do not add to it.
+        if dir.file_name().and_then(|name| name.to_str()) == Some("sdk_tests") {
+            continue;
+        }
+        for entry in std::fs::read_dir(&dir).expect("the Rust SDK source must be readable") {
+            let path = entry.expect("the Rust SDK source must be readable").path();
+            if path.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            if path.extension().and_then(|extension| extension.to_str()) != Some("rs") {
+                continue;
+            }
+            let source =
+                std::fs::read_to_string(&path).expect("the Rust SDK source must be readable");
+            if !source.contains("impl JcodeClient {") {
+                continue;
+            }
+            let relative = path
+                .strip_prefix(&root)
+                .expect("the source path is under src")
+                .to_string_lossy()
+                .replace('\\', "/");
+            if !RUST_SOURCE_FILES.contains(&relative.as_str()) {
+                unregistered.push(relative);
+            }
+        }
+    }
+    assert!(
+        unregistered.is_empty(),
+        "these files hold impl JcodeClient blocks but are missing from \
+         RUST_SOURCE_FILES, so their public methods escape the parity check: \
+         {unregistered:?}"
+    );
 }
 
 fn ts_client_source() -> Option<String> {

@@ -1,0 +1,1303 @@
+use super::{ClientConnectionInfo, SessionAgents, SessionControlHandle, server_has_newer_binary};
+use crate::agent::Agent;
+use crate::bus::Bus;
+use crate::protocol::{
+    HistoryMessage, ServerEvent, SessionActivitySnapshot, TokenUsageTotals, encode_event,
+};
+use crate::provider::Provider;
+use crate::session::Session;
+use crate::transport::WriteHalf;
+use anyhow::Result;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, LazyLock, Mutex as StdMutex};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HistoryPayloadMode {
+    Full,
+}
+use tokio::io::AsyncWriteExt;
+use tokio::sync::{Mutex, RwLock};
+
+const ATTACH_MODEL_PREFETCH_DEBOUNCE_SECS: u64 = 15;
+
+#[path = "history_timing.rs"]
+mod history_timing;
+use history_timing::Timing;
+pub(super) use history_timing::send_resume_todos;
+
+pub(crate) use crate::provider_identity::provider_oauth_email;
+#[cfg(test)]
+use crate::provider_identity::selected_provider_oauth_email;
+
+fn optional_token_usage_totals(totals: TokenUsageTotals) -> Option<TokenUsageTotals> {
+    (totals.messages_with_token_usage > 0 || totals.unknown_attempts > 0).then_some(totals)
+}
+
+fn optional_total_tokens(totals: TokenUsageTotals) -> Option<(u64, u64)> {
+    (totals.messages_with_token_usage > 0).then_some((totals.input_tokens, totals.output_tokens))
+}
+
+static LAST_ATTACH_MODEL_PREFETCH: LazyLock<StdMutex<HashMap<String, Instant>>> =
+    LazyLock::new(|| StdMutex::new(HashMap::new()));
+
+fn should_debounce_attach_model_prefetch(provider_name: &str) -> bool {
+    let Ok(mut guard) = LAST_ATTACH_MODEL_PREFETCH.lock() else {
+        return false;
+    };
+
+    let now = Instant::now();
+    if let Some(last_run) = guard.get(provider_name)
+        && now.duration_since(*last_run) < Duration::from_secs(ATTACH_MODEL_PREFETCH_DEBOUNCE_SECS)
+    {
+        return true;
+    }
+
+    guard.insert(provider_name.to_string(), now);
+    false
+}
+
+#[path = "history_provider_label.rs"]
+mod history_provider_label;
+use history_provider_label::*;
+
+pub(super) async fn handle_get_state(
+    id: u64,
+    client_session_id: &str,
+    client_is_processing: bool,
+    pending_soft_interrupts: usize,
+    pending_ask_ids: Option<Vec<String>>,
+    sessions: &SessionAgents,
+    writer: &Arc<Mutex<WriteHalf>>,
+) -> Result<()> {
+    let session_count = {
+        let sessions_guard = sessions.snapshot().await;
+        sessions_guard.len()
+    };
+
+    write_event(
+        writer,
+        &ServerEvent::State {
+            id,
+            session_id: client_session_id.to_string(),
+            message_count: session_count,
+            is_processing: client_is_processing
+                || crate::turn_cancel_registry::has_active_turn(client_session_id),
+            pending_soft_interrupts: Some(pending_soft_interrupts),
+            pending_ask_ids,
+        },
+    )
+    .await
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "history fetch needs session state, client activity, provider handle, and server identity metadata"
+)]
+pub(super) async fn handle_get_history(
+    id: u64,
+    client_session_id: &str,
+    client_is_processing: bool,
+    agent: &Arc<Mutex<Agent>>,
+    provider: &Arc<dyn Provider>,
+    sessions: &SessionAgents,
+    client_connections: &Arc<RwLock<HashMap<String, ClientConnectionInfo>>>,
+    client_count: &Arc<RwLock<usize>>,
+    writer: &Arc<Mutex<WriteHalf>>,
+    server_name: &str,
+    server_icon: &str,
+    was_interrupted: Option<bool>,
+    supports_pdf_panels: bool,
+    supports_turn_identity: bool,
+    history_base: Option<crate::protocol::HistoryBase>,
+) -> Result<()> {
+    let mut timing = Timing::new("history", Some(id), client_session_id);
+    let history_start = Instant::now();
+    let activity =
+        session_activity_snapshot(client_connections, client_session_id, client_is_processing)
+            .await;
+
+    // Keep ownership from the nonblocking decision through snapshot preparation.
+    // A probe followed by send_history would release and re-acquire this mutex,
+    // allowing a new turn to make GetHistory wait for the entire turn.
+    let Ok(agent_guard) = agent.try_lock() else {
+        crate::logging::info(&format!(
+            "handle_get_history: session {} busy, falling back to persisted remote-startup snapshot",
+            client_session_id
+        ));
+        timing.stage("persisted");
+        let result = send_history_from_persisted_session(
+            id,
+            client_session_id,
+            provider,
+            sessions,
+            client_count,
+            writer,
+            server_name,
+            server_icon,
+            was_interrupted,
+            activity,
+            supports_pdf_panels,
+            supports_turn_identity,
+            history_base,
+        )
+        .await;
+        timing.result(&result);
+        result?;
+        crate::logging::info(&format!(
+            "[TIMING] handle_get_history: session={}, persisted_fallback total={}ms",
+            client_session_id,
+            history_start.elapsed().as_millis(),
+        ));
+        return Ok(());
+    };
+
+    timing.stage("live");
+    let result = send_history_with_guard(
+        id,
+        client_session_id,
+        agent_guard,
+        sessions,
+        client_count,
+        writer,
+        server_name,
+        server_icon,
+        was_interrupted,
+        activity,
+        HistoryPayloadMode::Full,
+        true,
+        supports_pdf_panels,
+        supports_turn_identity,
+        history_base,
+    )
+    .await;
+    timing.result(&result);
+    result?;
+    let send_history_ms = history_start.elapsed().as_millis();
+
+    let prefetch_start = Instant::now();
+    spawn_model_prefetch_update(Arc::clone(provider), Arc::clone(agent));
+    crate::logging::info(&format!(
+        "[TIMING] handle_get_history: session={}, send_history={}ms, prefetch_spawn={}ms, total={}ms",
+        client_session_id,
+        send_history_ms,
+        prefetch_start.elapsed().as_millis(),
+        history_start.elapsed().as_millis(),
+    ));
+    Ok(())
+}
+
+async fn build_model_catalog(
+    id: u64,
+    session_id: &str,
+    agent: &Arc<Mutex<Agent>>,
+    provider: &Arc<dyn Provider>,
+) -> Result<(ServerEvent, &'static str, u128)> {
+    let build_started = Instant::now();
+    // The agent's own provider answers while it is free (name and model are
+    // then one provider's); a busy agent is described by its record.
+    let live = super::available_models_cache::try_for_agent(agent, |agent_guard| {
+        let provider = agent_guard.provider_handle();
+        (
+            session_identity(None, Some(provider.as_ref()), provider.as_ref()),
+            provider.service_tier(),
+            Some(
+                provider
+                    .available_service_tiers()
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect(),
+            ),
+            provider.reasoning_effort(),
+        )
+    })
+    .await?;
+    let (
+        provider_model,
+        available_models,
+        available_model_routes,
+        service_tier,
+        available_service_tiers,
+        reasoning_effort,
+        source,
+        identity,
+    ) = {
+        match live {
+            Some((catalog, (identity, tier, tiers, effort))) => {
+                let catalog = catalog.snapshot();
+                // The catalog's name is the profile-aware label the agent's
+                // provider reported when it was built.
+                let identity = SessionIdentity {
+                    provider_name: catalog.provider_name.or(identity.provider_name),
+                    ..identity
+                };
+                (
+                    catalog.provider_model,
+                    catalog.available_models,
+                    catalog.model_routes,
+                    tier,
+                    tiers,
+                    effort,
+                    "live",
+                    identity,
+                )
+            }
+            None => {
+                crate::logging::warn(&format!(
+                    "handle_get_model_catalog: session {} busy, using provider/persisted fallback",
+                    session_id
+                ));
+                let session_id = session_id.to_string();
+                let registered = SessionControlHandle::provider_for_session(&session_id);
+                let provider = registered.clone().unwrap_or_else(|| Arc::clone(provider));
+                tokio::task::spawn_blocking(move || {
+                    let persisted = Session::load_for_remote_startup(&session_id)
+                        .or_else(|_| Session::load_startup_stub(&session_id))
+                        .ok();
+                    let persisted_model = persisted
+                        .as_ref()
+                        .and_then(|session| session.model().map(str::to_owned));
+                    let mut catalog =
+                        crate::provider::model_subset::offered_catalog(provider.as_ref());
+                    crate::model_usage::enrich_routes(&mut catalog.model_routes);
+                    // Name, credential and account come from the session's own
+                    // record, not the shared provider the catalog is built from:
+                    // that provider can be serving another session's model on
+                    // another account, and a lock-contention fallback is exactly
+                    // what a client cannot correct (#1286).
+                    let identity = session_identity(
+                        persisted.as_ref(),
+                        registered.as_deref(),
+                        provider.as_ref(),
+                    );
+                    (
+                        persisted_model.or_else(|| Some(provider.model())),
+                        catalog.available_models,
+                        catalog.model_routes,
+                        provider.service_tier(),
+                        Some(
+                            provider
+                                .available_service_tiers()
+                                .into_iter()
+                                .map(str::to_string)
+                                .collect(),
+                        ),
+                        crate::session_effort::session_effort(&session_id)
+                            .or_else(|| {
+                                persisted.as_ref().and_then(|session| {
+                                    session.reasoning_effort().map(str::to_owned)
+                                })
+                            })
+                            .or_else(|| provider.reasoning_effort()),
+                        "fallback",
+                        identity,
+                    )
+                })
+                .await?
+            }
+        }
+    };
+    let build_ms = build_started.elapsed().as_millis();
+
+    let event = ServerEvent::History {
+        id,
+        session_id: session_id.to_string(),
+        messages: Vec::new(),
+        messages_base_count: None,
+        images_unchanged: false,
+        images: Vec::new(),
+        provider_name: identity.provider_name,
+        provider_model,
+        available_models,
+        available_model_routes,
+        available_service_tiers,
+        mcp_servers: Vec::new(),
+        speed_mode: provider.speed_mode(),
+        speed_options: provider.speed_options(&provider.model()),
+        skills: Vec::new(),
+        total_tokens: None,
+        token_usage_totals: None,
+        all_sessions: Vec::new(),
+        client_count: None,
+        is_canary: None,
+        server_version: None,
+        server_name: None,
+        server_icon: None,
+        server_has_update: None,
+        was_interrupted: None,
+        reload_recovery: None,
+        connection_type: None,
+        status_detail: None,
+        upstream_provider: None,
+        resolved_credential: identity.credential,
+        provider_oauth_email: identity.oauth_email,
+        provider_oauth_account_label: identity.oauth_account_label,
+        provider_account_label: identity.account_label,
+        reasoning_effort,
+        // Catalog replies still use History, so the TUI applies this field as
+        // authoritative. Omitting it falsely turns off /fast status and its badge.
+        service_tier,
+        subagent_model: None,
+        pinned_skill: None,
+        pinned_skills: None,
+        agent_model_overrides: Default::default(),
+        autoreview_enabled: None,
+        autojudge_enabled: None,
+        compaction_mode: Default::default(),
+        activity: None,
+        side_panel: Default::default(),
+        applets: Default::default(),
+    };
+    Ok((event, source, build_ms))
+}
+
+pub(super) async fn handle_get_model_catalog(
+    id: u64,
+    session_id: &str,
+    agent: &Arc<Mutex<Agent>>,
+    provider: &Arc<dyn Provider>,
+    writer: &Arc<Mutex<WriteHalf>>,
+) -> Result<()> {
+    let started = Instant::now();
+    // Catalog discovery is ancillary to this attachment. A refresh racing the
+    // build (or a failed blocking worker) must not close the transport and
+    // revoke an otherwise healthy cloud session's owner.
+    let built = build_model_catalog(id, session_id, agent, provider).await;
+    let (event, source, build_ms) = match built {
+        Ok(built) => built,
+        Err(error) => {
+            crate::logging::warn(&format!(
+                "Model catalog request failed without disconnecting session {session_id}: {error:#}"
+            ));
+            return super::client_writer::write_direct_event(
+                writer,
+                &ServerEvent::Error {
+                    id,
+                    message: format!("Could not refresh model catalog: {error}"),
+                    retry_after_secs: None,
+                },
+            )
+            .await;
+        }
+    };
+    let encode_started = Instant::now();
+    let json = encode_event(&event);
+    let encode_ms = encode_started.elapsed().as_millis();
+    let write_started = Instant::now();
+    let mut writer_guard = writer.lock().await;
+    let writer_lock_ms = write_started.elapsed().as_millis();
+    writer_guard.write_all(json.as_bytes()).await?;
+    let write_ms = write_started
+        .elapsed()
+        .as_millis()
+        .saturating_sub(writer_lock_ms);
+    crate::logging::info(&format!(
+        "[TIMING] handle_get_model_catalog: session={}, source={}, bytes={}, build={}ms, encode={}ms, writer_lock={}ms, write={}ms, total={}ms",
+        session_id,
+        source,
+        json.len(),
+        build_ms,
+        encode_ms,
+        writer_lock_ms,
+        write_ms,
+        started.elapsed().as_millis()
+    ));
+    Ok(())
+}
+
+#[path = "history_paging.rs"]
+mod history_paging;
+pub(super) use history_paging::{
+    handle_get_compacted_history, handle_history_image_chunk, handle_history_page,
+    handle_session_images,
+};
+
+/// Window canonical rendered entries, not raw provider messages. Images follow
+/// their rendered entry and the synthetic marker occupies its own index.
+pub(super) fn recent_history_window(
+    mut messages: Vec<HistoryMessage>,
+    images: Vec<crate::session::RenderedImage>,
+    visible: usize,
+) -> (
+    Vec<HistoryMessage>,
+    Vec<crate::session::RenderedImage>,
+    crate::session::RenderedCompactedHistoryInfo,
+) {
+    let total = messages.len();
+    let start = total.saturating_sub(visible.max(1));
+    let archived_prompts = messages
+        .iter()
+        .filter(|message| {
+            message.role == "system"
+                && message
+                    .content
+                    .starts_with("Earlier conversation compacted - ")
+        })
+        .filter_map(|message| {
+            message
+                .content
+                .split("Hidden user prompts: ")
+                .nth(1)?
+                .split('.')
+                .next()?
+                .parse::<usize>()
+                .ok()
+        })
+        .sum::<usize>();
+    let is_prompt = |message: &&HistoryMessage| {
+        matches!(message.role.as_str(), "user" | "jarvis_user")
+            && !crate::session::is_attached_image_label_text(&message.content)
+    };
+    // Image anchors use ordinals of actual user rows, not decision cards.
+    let excluded_prompts = messages[..start].iter().filter(is_prompt).count();
+    let excluded_ask_answers = messages[..start]
+        .iter()
+        .filter(|message| {
+            message.role == "tool"
+                && message
+                    .tool_data
+                    .as_ref()
+                    .is_some_and(|tool| jcode_session_types::is_ask_tool(&tool.name))
+                && jcode_session_types::AskRecord::resolve(message.ask.as_deref(), &message.content)
+                    .is_some()
+        })
+        .count();
+    let hidden_user_prompts = archived_prompts + excluded_prompts + excluded_ask_answers;
+    let info = crate::session::RenderedCompactedHistoryInfo {
+        total_messages: total,
+        visible_messages: total - start,
+        remaining_messages: start,
+        hidden_user_prompts,
+    };
+    if start == 0 {
+        return (messages, images, info);
+    }
+    messages = messages.split_off(start);
+    messages.insert(0, HistoryMessage {
+        role: "system".to_owned(),
+        content: format!("{}{start} older historical messages hidden. Showing {} of {total} messages. Scroll to the top to load more. Hidden user prompts: {hidden_user_prompts}.", crate::protocol::RECENT_HISTORY_MARKER_PREFIX, info.visible_messages),
+        ..Default::default()
+    });
+    let visible_prompts = messages.iter().filter(is_prompt).count();
+    let images = images
+        .into_iter()
+        .filter_map(|mut image| {
+            match &mut image.anchor {
+                Some(crate::session::RenderedImageAnchor::UserPrompt { ordinal }) => {
+                    *ordinal = ordinal.checked_sub(excluded_prompts)?;
+                    if *ordinal >= visible_prompts {
+                        return None;
+                    }
+                }
+                Some(crate::session::RenderedImageAnchor::ToolCall { id }) => {
+                    if !messages.iter().any(|message| {
+                        message
+                            .tool_data
+                            .as_ref()
+                            .is_some_and(|tool| &tool.id == id)
+                    }) {
+                        return None;
+                    }
+                }
+                None if image.history_message_index.is_none() => return None,
+                None => {}
+            }
+            if let Some(index) = image.history_message_index {
+                if index < start || index > total {
+                    return None;
+                }
+                image.history_message_index = Some(index - start + 1);
+            }
+            Some(image)
+        })
+        .collect();
+    (messages, images, info)
+}
+
+fn apply_recent_history_base(
+    messages: Vec<HistoryMessage>,
+    images: Vec<crate::session::RenderedImage>,
+    history_base: Option<crate::protocol::HistoryBase>,
+    messages_base_count: Option<usize>,
+) -> (Vec<HistoryMessage>, Vec<crate::session::RenderedImage>) {
+    if messages_base_count.is_none()
+        && let Some(visible) = history_base
+            .filter(|base| base.count == 0)
+            .and_then(|base| base.recent_messages)
+    {
+        if visible == 0 {
+            return (Vec::new(), Vec::new());
+        }
+        let (messages, images, _) = recent_history_window(messages, images, visible);
+        return (messages, images);
+    }
+    (messages, images)
+}
+
+/// Trim History to the messages after the client's verified prefix.
+///
+/// Returns the full list with `None` when no base was offered, the base is
+/// longer than the transcript, or the fingerprint disagrees (rewind,
+/// compaction, edited tool output, different session), so a stale client
+/// prefix can never survive.
+pub(super) fn apply_history_base(
+    messages: Vec<HistoryMessage>,
+    history_base: Option<crate::protocol::HistoryBase>,
+) -> (Vec<HistoryMessage>, Option<usize>) {
+    let Some(base) = history_base else {
+        return (messages, None);
+    };
+    if base.count == 0 || base.count > messages.len() {
+        return (messages, None);
+    }
+    let fingerprint = crate::protocol::history_prefix_fingerprint(
+        messages[..base.count]
+            .iter()
+            .map(crate::protocol::HistoryMessageRef::from),
+    );
+    if fingerprint != base.fingerprint {
+        crate::logging::info(&format!(
+            "History base mismatch: count={}, sending full transcript of {} messages",
+            base.count,
+            messages.len()
+        ));
+        return (messages, None);
+    }
+    let mut messages = messages;
+    let tail = messages.split_off(base.count);
+    (tail, Some(base.count))
+}
+
+/// Omit History images the client already holds (matching fingerprint).
+pub(super) fn apply_history_images_base(
+    images: Vec<crate::session::RenderedImage>,
+    history_base: Option<crate::protocol::HistoryBase>,
+) -> (Vec<crate::session::RenderedImage>, bool) {
+    let Some(expected) = history_base.and_then(|base| base.images_fingerprint) else {
+        return (images, false);
+    };
+    if images.is_empty() || crate::protocol::history_images_fingerprint(&images) != expected {
+        return (images, false);
+    }
+    (Vec::new(), true)
+}
+
+fn history_reload_recovery_snapshot(
+    session_id: &str,
+) -> Option<crate::protocol::ReloadRecoverySnapshot> {
+    if crate::turn_activity::session_is_stopped(session_id) {
+        return None;
+    }
+    match super::reload_recovery::pending_directive_for_session(session_id) {
+        Ok(directive) => directive,
+        Err(error) => {
+            crate::logging::warn(&format!(
+                "Cannot read reload recovery for {session_id}: {error}"
+            ));
+            None
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "persisted history fallback still needs session/client/server metadata for a usable bootstrap payload"
+)]
+async fn send_history_from_persisted_session(
+    id: u64,
+    session_id: &str,
+    provider: &Arc<dyn Provider>,
+    sessions: &SessionAgents,
+    client_count: &Arc<RwLock<usize>>,
+    writer: &Arc<Mutex<WriteHalf>>,
+    server_name: &str,
+    server_icon: &str,
+    was_interrupted: Option<bool>,
+    activity: Option<SessionActivitySnapshot>,
+    supports_pdf_panels: bool,
+    supports_turn_identity: bool,
+    history_base: Option<crate::protocol::HistoryBase>,
+) -> Result<()> {
+    let mut timing = Timing::new("persisted_history", Some(id), session_id);
+    let loaded = super::run_blocking_io(|| {
+        crate::session::Session::load_for_remote_startup(session_id)
+            .or_else(|_| crate::session::Session::load_startup_stub(session_id))
+    });
+    let session = match loaded {
+        Ok(session) => session,
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                && sessions.contains(session_id).await =>
+        {
+            // Fresh sessions intentionally have no transcript on disk until
+            // their first visible message. Metadata prefetch (or another
+            // history request) can still briefly own their agent mutex. An
+            // empty persisted view is valid here and must not disconnect the
+            // client or wait behind a turn. Provider metadata is filled below.
+            // Do not save this synthetic snapshot or mask other I/O errors.
+            Session::create_with_id(session_id.to_string(), None, None)
+        }
+        Err(error) => {
+            timing.result(&Err::<(), _>(()));
+            return Err(error);
+        }
+    };
+    timing.stage("render");
+    let token_usage_totals = session.token_usage_totals();
+    let context_occupancy = session.context_occupancy_tokens();
+    let (rendered_messages, images) = crate::session::render_messages_and_images(&session);
+    // Extract the small metadata fields we need, then drop the full Session
+    // (including its message transcript) before building and serializing the
+    // large History event, so we do not hold Session + rendered payload +
+    // serialized wire bytes simultaneously.
+    let identity = session_identity(
+        Some(&session),
+        SessionControlHandle::provider_for_session(session_id).as_deref(),
+        provider.as_ref(),
+    );
+    let provider_model = session
+        .model()
+        .map(str::to_owned)
+        .or_else(|| Some(provider.model()));
+    let subagent_model = session.subagent_model().map(str::to_owned);
+    let pinned_skill = session.pinned_skill().map(str::to_owned);
+    let pinned_skills = Some(session.pinned_skill_names().to_vec());
+    let autoreview_enabled = session.autoreview_enabled();
+    let autojudge_enabled = session.autojudge_enabled();
+    let is_canary = session.is_canary();
+    let reasoning_effort = session
+        .reasoning_effort()
+        .map(str::to_owned)
+        .or_else(|| provider.reasoning_effort());
+    let agent_model_overrides = session.agent_model_overrides();
+    drop(session);
+
+    let messages: Vec<HistoryMessage> = rendered_messages
+        .into_iter()
+        .map(HistoryMessage::from)
+        .collect();
+    let (messages, messages_base_count) = apply_history_base(messages, history_base);
+    let (messages, images) =
+        apply_recent_history_base(messages, images, history_base, messages_base_count);
+    let (images, images_unchanged) = apply_history_images_base(
+        images,
+        history_base.filter(|_| messages_base_count.is_some()),
+    );
+    let side_panel = super::client_writer::side_panel_for_client(
+        crate::side_panel::snapshot_for_session(session_id).unwrap_or_default(),
+        supports_pdf_panels,
+    );
+
+    let (all_sessions, current_client_count) = {
+        let sessions_guard = sessions.snapshot().await;
+        let mut all: Vec<String> = sessions_guard.keys().cloned().collect();
+        all.sort();
+        let count = *client_count.read().await;
+        (all, count)
+    };
+
+    let history_event = ServerEvent::History {
+        id,
+        session_id: session_id.to_string(),
+        messages,
+        messages_base_count,
+        images_unchanged,
+        images,
+        provider_name: identity.provider_name.clone(),
+        provider_model,
+        subagent_model,
+        pinned_skill,
+        pinned_skills,
+        agent_model_overrides,
+        autoreview_enabled,
+        autojudge_enabled,
+        available_models: Vec::new(),
+        available_model_routes: Vec::new(),
+        available_service_tiers: Some(
+            provider
+                .available_service_tiers()
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+        ),
+        speed_mode: provider.speed_mode(),
+        speed_options: provider.speed_options(&provider.model()),
+        mcp_servers: Vec::new(),
+        skills: Vec::new(),
+        total_tokens: optional_total_tokens(token_usage_totals),
+        token_usage_totals: optional_token_usage_totals(token_usage_totals),
+        all_sessions,
+        client_count: Some(current_client_count),
+        is_canary: Some(is_canary),
+        server_version: Some(jcode_build_meta::version().to_string()),
+        server_name: Some(server_name.to_string()),
+        server_icon: Some(server_icon.to_string()),
+        server_has_update: Some(server_has_newer_binary()),
+        was_interrupted,
+        reload_recovery: history_reload_recovery_snapshot(session_id),
+        connection_type: None,
+        status_detail: None,
+        upstream_provider: None,
+        resolved_credential: identity.credential,
+        provider_oauth_email: identity.oauth_email,
+        provider_oauth_account_label: identity.oauth_account_label,
+        provider_account_label: identity.account_label,
+        reasoning_effort,
+        // The transcript is persisted, but the tier is live provider state and
+        // can be read without waiting for the busy agent's mutex.
+        service_tier: provider.service_tier(),
+        compaction_mode: crate::config::config().compaction.effective_mode(None),
+        activity,
+        side_panel,
+        applets: crate::applets::snapshot_for_session(session_id).unwrap_or_default(),
+    };
+
+    timing.stage("encode");
+    let json = encode_event(&history_event);
+    let occupancy_json =
+        context_occupancy_event(session_id, context_occupancy).map(|event| encode_event(&event));
+    let keepalive_json = crate::cache_keepalive::load_usage(session_id).map(|usage| {
+        encode_event(&ServerEvent::CacheKeepalive {
+            session_id: session_id.into(),
+            usage,
+        })
+    });
+    timing.stage("writer_lock");
+    let mut writer_guard = writer.lock().await;
+    timing.stage("write");
+    if supports_turn_identity && let Some(state) = history_turn_state(sessions, session_id) {
+        let sent = writer_guard
+            .write_all(encode_event(&state).as_bytes())
+            .await;
+        if sent.is_err() {
+            timing.result(&sent);
+        }
+        sent?;
+    }
+    let mut result = writer_guard.write_all(json.as_bytes()).await;
+    if result.is_ok()
+        && let Some(occupancy_json) = occupancy_json.as_ref()
+    {
+        result = writer_guard.write_all(occupancy_json.as_bytes()).await;
+    }
+    if result.is_ok()
+        && let Some(keepalive_json) = keepalive_json.as_ref()
+    {
+        result = writer_guard.write_all(keepalive_json.as_bytes()).await;
+    }
+    timing.result(&result);
+    result.map_err(Into::into)
+}
+
+/// Persisted occupancy notice for a freshly attached client.
+///
+/// It is a distinct event, not a `tokens` event: the figure belongs to a
+/// completed request from before this attachment, so it must not enter the
+/// current turn's stats, cost, or KV-cache accounting.
+pub(super) fn context_occupancy_event(
+    session_id: &str,
+    prompt_tokens: Option<u64>,
+) -> Option<ServerEvent> {
+    prompt_tokens.map(|prompt_tokens| ServerEvent::ContextOccupancy {
+        session_id: session_id.to_owned(),
+        prompt_tokens,
+    })
+}
+
+/// How long the bootstrap History payload may wait on the model-name catalog.
+///
+/// The catalog is a memo hit most of the time (~5ms), but a cold or
+/// invalidated memo rebuilds every provider's routes, which measured p90 667ms
+/// and up to 7s on a busy shared server. History gates the client's first
+/// real frame (session name, transcript, model facts), while the catalog only
+/// feeds the model picker, and the client already requests the full catalog
+/// right after History. So History never waits long for it.
+const HISTORY_MODEL_CATALOG_BUDGET: Duration = Duration::from_millis(5);
+
+/// Model names for the History payload, bounded by
+/// [`HISTORY_MODEL_CATALOG_BUDGET`]. On timeout the build keeps running in the
+/// background (warming the shared routes memo for the follow-up
+/// `GetModelCatalog`) and History ships without names. Clients treat an empty
+/// list as "not loaded yet" and fill it from that follow-up.
+async fn available_models_for_history(provider: Arc<dyn Provider>) -> Vec<String> {
+    let build = tokio::task::spawn_blocking(move || {
+        crate::provider::model_subset::offered_model_names(provider.as_ref())
+    });
+    match tokio::time::timeout(HISTORY_MODEL_CATALOG_BUDGET, build).await {
+        Ok(Ok(models)) => models,
+        Ok(Err(_)) => Vec::new(),
+        Err(_) => {
+            crate::logging::info(&format!(
+                "History model catalog not ready within {}ms; deferring to GetModelCatalog",
+                HISTORY_MODEL_CATALOG_BUDGET.as_millis()
+            ));
+            Vec::new()
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "history payload assembly includes agent state, sessions, counts, writer, activity, payload mode, and server identity"
+)]
+async fn send_history_with_guard(
+    id: u64,
+    session_id: &str,
+    agent_guard: tokio::sync::MutexGuard<'_, Agent>,
+    sessions: &SessionAgents,
+    client_count: &Arc<RwLock<usize>>,
+    writer: &Arc<Mutex<WriteHalf>>,
+    server_name: &str,
+    server_icon: &str,
+    was_interrupted: Option<bool>,
+    activity: Option<SessionActivitySnapshot>,
+    payload_mode: HistoryPayloadMode,
+    include_model_catalog: bool,
+    supports_pdf_panels: bool,
+    supports_turn_identity: bool,
+    history_base: Option<crate::protocol::HistoryBase>,
+) -> Result<()> {
+    let mut timing = Timing::new("live_history", Some(id), session_id);
+    let history_start = Instant::now();
+    let speed_provider = agent_guard.provider_handle();
+    let catalog_provider = include_model_catalog.then(|| agent_guard.provider_handle());
+    let (
+        messages,
+        images,
+        is_canary,
+        provider_name,
+        provider_model,
+        subagent_model,
+        autoreview_enabled,
+        autojudge_enabled,
+        available_model_routes,
+        skills,
+        tool_names,
+        upstream_provider,
+        resolved_credential,
+        connection_type,
+        status_detail,
+        reasoning_effort,
+        service_tier,
+        compaction_mode,
+        token_usage_totals,
+        history_snapshot_ms,
+        image_render_ms,
+        tool_names_ms,
+        model_routes_ms,
+        skills_ms,
+        provider_meta_ms,
+        compaction_mode_ms,
+    ) = {
+        let provider = agent_guard.provider_handle();
+
+        let history_snapshot_start = Instant::now();
+        let (messages, images) = agent_guard.get_history_and_rendered_images();
+        let history_snapshot_ms = history_snapshot_start.elapsed().as_millis();
+        let image_render_ms = 0;
+
+        let tool_names_start = Instant::now();
+        // Only the `mcp__*` names are consumed below (the header's `mcp:`
+        // inventory); avoid materializing every tool definition.
+        let tool_names = agent_guard.visible_mcp_tool_names().await;
+        let tool_names_ms = tool_names_start.elapsed().as_millis();
+
+        // Model-route expansion can be relatively expensive (provider/account routing,
+        // endpoint cache reads, etc.). The TUI already supports later
+        // AvailableModelsUpdated events, so keep the initial History payload fast and
+        // let the background refresh populate detailed routes asynchronously.
+        let available_model_routes = Vec::new();
+        let model_routes_ms = 0;
+
+        let skills_start = Instant::now();
+        let skills = agent_guard.available_skill_names();
+        let skills_ms = skills_start.elapsed().as_millis();
+
+        let provider_meta_start = Instant::now();
+        let reasoning_effort = provider.reasoning_effort();
+        let service_tier = provider.service_tier();
+        let provider_meta_ms = provider_meta_start.elapsed().as_millis();
+
+        let compaction_mode_start = Instant::now();
+        let compaction_mode = agent_guard.compaction_mode().await;
+        let compaction_mode_ms = compaction_mode_start.elapsed().as_millis();
+
+        (
+            messages,
+            images,
+            agent_guard.is_canary(),
+            agent_guard.provider_name(),
+            agent_guard.provider_model(),
+            agent_guard.subagent_model(),
+            agent_guard.autoreview_enabled(),
+            agent_guard.autojudge_enabled(),
+            available_model_routes,
+            skills,
+            tool_names,
+            agent_guard.last_upstream_provider(),
+            agent_guard.active_resolved_credential(),
+            agent_guard.last_connection_type(),
+            agent_guard.last_status_detail(),
+            reasoning_effort,
+            service_tier,
+            compaction_mode,
+            agent_guard.token_usage_totals(),
+            history_snapshot_ms,
+            image_render_ms,
+            tool_names_ms,
+            model_routes_ms,
+            skills_ms,
+            provider_meta_ms,
+            compaction_mode_ms,
+        )
+    };
+
+    let available_service_tiers = Some(
+        agent_guard
+            .provider_handle()
+            .available_service_tiers()
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+    );
+    let (pinned_skill, pinned_skills, context_occupancy) =
+        Agent::read_session(&agent_guard, |session| {
+            (
+                session.pinned_skill().map(str::to_owned),
+                Some(session.pinned_skill_names().to_vec()),
+                // A client attaching after a restart has no live usage report
+                // yet; replay the persisted occupancy so its context meter is
+                // meaningful immediately.
+                session.context_occupancy_tokens(),
+            )
+        });
+    let session_provider = agent_guard.provider_handle();
+    let provider_oauth_email = provider_oauth_email(session_provider.as_ref());
+    let provider_oauth_account_label = session_provider.serving_oauth_account_label();
+    let provider_account_label = serving_account_label(
+        session_provider.as_ref(),
+        provider_oauth_account_label.as_deref(),
+    );
+
+    // Only snapshot preparation needs the agent. Never hold it across session
+    // metadata locks or socket backpressure.
+    drop(agent_guard);
+
+    // The model-name catalog is fetched after the agent is released: on a
+    // cold memo it can take far longer than the rest of the snapshot, and it
+    // must neither block a racing turn nor (beyond a short budget) the client's
+    // first real frame.
+    let (available_models, available_models_ms) = match catalog_provider {
+        Some(provider) => {
+            let start = Instant::now();
+            let models = available_models_for_history(provider).await;
+            (models, start.elapsed().as_millis())
+        }
+        None => (Vec::new(), 0),
+    };
+
+    let side_panel_start = Instant::now();
+    let side_panel = super::client_writer::side_panel_for_client(
+        crate::side_panel::snapshot_for_session(session_id).unwrap_or_default(),
+        supports_pdf_panels,
+    );
+    let side_panel_ms = side_panel_start.elapsed().as_millis();
+
+    let mut mcp_map: BTreeMap<String, usize> = BTreeMap::new();
+    for name in &tool_names {
+        if let Some(rest) = name.strip_prefix("mcp__")
+            && let Some((server, _tool)) = rest.split_once("__")
+        {
+            *mcp_map.entry(server.to_string()).or_default() += 1;
+        }
+    }
+    let mcp_servers: Vec<String> = mcp_map
+        .into_iter()
+        .map(|(name, count)| format!("{name}:{count}"))
+        .collect();
+
+    let (all_sessions, current_client_count) = {
+        let sessions_snapshot_start = Instant::now();
+        let sessions_guard = sessions.snapshot().await;
+        let all: Vec<String> = sessions_guard.keys().cloned().collect();
+        let count = *client_count.read().await;
+        let sessions_snapshot_ms = sessions_snapshot_start.elapsed().as_millis();
+        crate::logging::info(&format!(
+            "[TIMING] send_history prep: session={}, mode={:?}, messages={}, images={}, mcp_servers={}, history={}ms, images={}ms, tool_names={}ms, models={}ms, routes={}ms, skills={}ms, provider_meta={}ms, compaction={}ms, side_panel={}ms, sessions={}ms, total={}ms",
+            session_id,
+            payload_mode,
+            messages.len(),
+            images.len(),
+            mcp_servers.len(),
+            history_snapshot_ms,
+            image_render_ms,
+            tool_names_ms,
+            available_models_ms,
+            model_routes_ms,
+            skills_ms,
+            provider_meta_ms,
+            compaction_mode_ms,
+            side_panel_ms,
+            sessions_snapshot_ms,
+            history_start.elapsed().as_millis(),
+        ));
+        (all, count)
+    };
+
+    let build_start = Instant::now();
+    let (agent_model_overrides, server_has_update, reload_recovery, applets, build_parts) =
+        super::run_blocking_io(|| {
+            let t = Instant::now();
+            let overrides = crate::session::Session::read_agent_model_overrides(session_id);
+            let overrides_ms = t.elapsed().as_millis();
+            let t = Instant::now();
+            let has_update = server_has_newer_binary();
+            let update_ms = t.elapsed().as_millis();
+            let t = Instant::now();
+            let recovery = history_reload_recovery_snapshot(session_id);
+            let recovery_ms = t.elapsed().as_millis();
+            let t = Instant::now();
+            let applets = crate::applets::snapshot_for_session(session_id).unwrap_or_default();
+            let applets_ms = t.elapsed().as_millis();
+            (
+                overrides,
+                has_update,
+                recovery,
+                applets,
+                format!(
+                    "overrides={overrides_ms}ms, update_check={update_ms}ms, recovery={recovery_ms}ms, applets={applets_ms}ms"
+                ),
+            )
+        });
+    let (messages, messages_base_count) = apply_history_base(messages, history_base);
+    let (messages, images) =
+        apply_recent_history_base(messages, images, history_base, messages_base_count);
+    let (images, images_unchanged) = apply_history_images_base(
+        images,
+        history_base.filter(|_| messages_base_count.is_some()),
+    );
+    let history_event = ServerEvent::History {
+        id,
+        session_id: session_id.to_string(),
+        messages,
+        messages_base_count,
+        images_unchanged,
+        images,
+        provider_name: Some(provider_name),
+        provider_model: Some(provider_model),
+        subagent_model,
+        pinned_skill,
+        pinned_skills,
+        agent_model_overrides,
+        autoreview_enabled,
+        autojudge_enabled,
+        available_models,
+        available_model_routes,
+        available_service_tiers,
+        mcp_servers,
+        speed_mode: speed_provider.speed_mode(),
+        speed_options: speed_provider.speed_options(&speed_provider.model()),
+        skills,
+        total_tokens: optional_total_tokens(token_usage_totals),
+        token_usage_totals: optional_token_usage_totals(token_usage_totals),
+        all_sessions,
+        client_count: Some(current_client_count),
+        is_canary: Some(is_canary),
+        server_version: Some(jcode_build_meta::version().to_string()),
+        server_name: Some(server_name.to_string()),
+        server_icon: Some(server_icon.to_string()),
+        server_has_update: Some(server_has_update),
+        was_interrupted,
+        reload_recovery,
+        connection_type,
+        status_detail,
+        upstream_provider,
+        resolved_credential,
+        provider_oauth_email,
+        provider_oauth_account_label,
+        provider_account_label,
+        reasoning_effort,
+        service_tier,
+        compaction_mode,
+        activity,
+        side_panel,
+        applets,
+    };
+    let build_ms = build_start.elapsed().as_millis();
+    timing.stage("encode");
+    let encode_start = Instant::now();
+    let json = encode_event(&history_event);
+    // Free the structured event as soon as the wire bytes exist so only ~1x
+    // the payload stays resident across the awaited socket write.
+    drop(history_event);
+    let json_len = json.len();
+    let occupancy_json =
+        context_occupancy_event(session_id, context_occupancy).map(|event| encode_event(&event));
+    let encode_ms = encode_start.elapsed().as_millis();
+    timing.stage("writer_lock");
+    let writer_lock_start = Instant::now();
+    let mut writer_guard = writer.lock().await;
+    let writer_lock_ms = writer_lock_start.elapsed().as_millis();
+    timing.stage("write");
+    let write_start = Instant::now();
+    if supports_turn_identity && let Some(state) = history_turn_state(sessions, session_id) {
+        let sent = writer_guard
+            .write_all(encode_event(&state).as_bytes())
+            .await;
+        if sent.is_err() {
+            timing.result(&sent);
+        }
+        sent?;
+    }
+    let mut result = writer_guard.write_all(json.as_bytes()).await;
+    if result.is_ok()
+        && let Some(occupancy_json) = occupancy_json.as_ref()
+    {
+        result = writer_guard.write_all(occupancy_json.as_bytes()).await;
+    }
+    timing.result(&result);
+    drop(writer_guard);
+    // Release the serialized payload before any further work (logging below
+    // only needs the captured length).
+    drop(json);
+    let write_ms = write_start.elapsed().as_millis();
+
+    crate::logging::info(&format!(
+        "[TIMING] send_history write: session={}, bytes={}, build={}ms ({}), encode={}ms, writer_lock={}ms, write={}ms, total={}ms",
+        session_id,
+        json_len,
+        build_ms,
+        build_parts,
+        encode_ms,
+        writer_lock_ms,
+        write_ms,
+        history_start.elapsed().as_millis(),
+    ));
+
+    result.map_err(Into::into)
+}
+
+pub(super) async fn session_activity_snapshot(
+    client_connections: &Arc<RwLock<HashMap<String, ClientConnectionInfo>>>,
+    session_id: &str,
+    fallback_processing: bool,
+) -> Option<SessionActivitySnapshot> {
+    let snapshot = {
+        let connections = client_connections.read().await;
+        let mut processing_without_tool = false;
+        let mut tool_name = None;
+        for info in connections.values() {
+            if info.session_id != session_id || !info.is_processing {
+                continue;
+            }
+            if let Some(current_tool_name) = info.current_tool_name.clone() {
+                tool_name = Some(current_tool_name);
+                break;
+            }
+            processing_without_tool = true;
+        }
+
+        tool_name
+            .map(|current_tool_name| SessionActivitySnapshot {
+                is_processing: true,
+                current_tool_name: Some(current_tool_name),
+            })
+            .or_else(|| {
+                processing_without_tool.then_some(SessionActivitySnapshot {
+                    is_processing: true,
+                    current_tool_name: None,
+                })
+            })
+    };
+
+    snapshot.or_else(|| {
+        (fallback_processing || crate::turn_cancel_registry::has_active_turn(session_id)).then_some(
+            SessionActivitySnapshot {
+                is_processing: true,
+                current_tool_name: None,
+            },
+        )
+    })
+}
+
+fn history_turn_state(sessions: &SessionAgents, session_id: &str) -> Option<ServerEvent> {
+    let observer = sessions.turn_observer(session_id)?;
+    let (latest_turn_id, active) = observer.snapshot();
+    Some(ServerEvent::TurnState {
+        session_id: session_id.to_string(),
+        runtime_generation: observer.runtime_generation().to_string(),
+        turn_id: active.map(|identity| identity.turn_id),
+        latest_turn_id,
+    })
+}
+
+async fn write_event(writer: &Arc<Mutex<WriteHalf>>, event: &ServerEvent) -> Result<()> {
+    // Serialize straight to bytes with the same framing as encode_event
+    // (JSON body, "{}" on serialize failure, trailing newline) and drop the
+    // buffer as soon as the bytes are written so the serialized copy does not
+    // outlive the socket write.
+    let mut buf = serde_json::to_vec(event).unwrap_or_else(|_| b"{}".to_vec());
+    buf.push(b'\n');
+    let mut writer = writer.lock().await;
+    writer.write_all(&buf).await?;
+    drop(buf);
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "history_provider_tests.rs"]
+mod tests;
+
+pub(super) fn spawn_model_prefetch_update(provider: Arc<dyn Provider>, agent: Arc<Mutex<Agent>>) {
+    super::model_refresh::ensure_periodic_refresh(&provider);
+    tokio::spawn(async move {
+        let (provider_name, initial_models) = {
+            let agent_guard = agent.lock().await;
+            (
+                agent_guard.provider_name(),
+                agent_guard.available_models_display(),
+            )
+        };
+
+        let needs_capability_refresh = provider.model_capabilities_need_refresh();
+        // Nonempty names may be built-in fallbacks, not a discovered catalog.
+        // Let each provider apply its own freshness policy rather than making
+        // static defaults permanently suppress discovery for the whole picker.
+
+        if should_debounce_attach_model_prefetch(&provider_name) {
+            crate::logging::info(&format!(
+                "Skipping attach-time model prefetch for {} because a recent refresh already ran",
+                provider_name
+            ));
+            return;
+        }
+
+        if let Err(error) = provider.prefetch_models().await {
+            crate::logging::debug(&format!(
+                "Attach-time model prefetch failed for {provider_name}: {error}"
+            ));
+            // A unified provider can fail after other runtimes refreshed.
+            // Publish those successful discoveries rather than hiding them.
+        }
+
+        let refreshed = {
+            let agent_guard = agent.lock().await;
+            (
+                agent_guard.available_models_display(),
+                agent_guard.model_routes(),
+            )
+        };
+
+        if !needs_capability_refresh && refreshed.0 == initial_models && refreshed.1.is_empty() {
+            return;
+        }
+
+        Bus::global().publish_models_updated();
+    });
+}
+
+#[cfg(test)]
+#[path = "client_state_tests.rs"]
+mod client_state_tests;

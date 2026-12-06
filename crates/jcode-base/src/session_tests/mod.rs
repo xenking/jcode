@@ -1,6 +1,11 @@
 use super::*;
 use std::ffi::OsString;
 
+mod home_isolation;
+mod journal_recovery;
+mod memory_render_tests;
+mod torn_journal_recovery;
+
 fn lock_env() -> std::sync::MutexGuard<'static, ()> {
     crate::storage::lock_test_env()
 }
@@ -36,8 +41,10 @@ impl Drop for EnvVarGuard {
 
 #[path = "cases.rs"]
 mod cases;
+mod spawn_grant;
 
 #[path = "tool_image_decay.rs"]
 mod tool_image_decay;
 
 mod compaction_elision;
+mod export_sharing;

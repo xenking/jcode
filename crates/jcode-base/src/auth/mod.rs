@@ -1,34 +1,85 @@
+#[path = "accounts/account_identity.rs"]
+pub mod account_identity;
+#[path = "accounts/account_names.rs"]
+pub mod account_names;
+#[path = "accounts/account_pool.rs"]
 pub mod account_pool;
+#[path = "accounts/account_store.rs"]
 pub mod account_store;
+#[path = "accounts/api_key_accounts.rs"]
+mod api_key_accounts;
+pub use api_key_accounts::*;
+#[path = "accounts/profile_credentials.rs"]
+mod profile_credentials;
+pub use profile_credentials::*;
+#[path = "status/active_method.rs"]
 pub mod active_method;
+#[path = "providers/anthropic.rs"]
+pub mod anthropic;
+#[path = "providers/antigravity.rs"]
 pub mod antigravity;
+#[path = "status/api_key_login.rs"]
+pub mod api_key_login;
+#[path = "providers/azure.rs"]
 pub mod azure;
+#[path = "providers/claude.rs"]
 pub mod claude;
+#[path = "providers/codex.rs"]
 pub mod codex;
+#[path = "status/commands.rs"]
 mod commands;
+#[path = "providers/copilot.rs"]
 pub mod copilot;
+#[path = "providers/cursor/mod.rs"]
 pub mod cursor;
+#[path = "status/doctor.rs"]
 pub mod doctor;
+#[path = "status/env_facts.rs"]
 pub mod env_facts;
+#[path = "flow/external.rs"]
 pub mod external;
+#[path = "flow/external_trust.rs"]
+pub(crate) mod external_trust;
+#[path = "providers/gemini.rs"]
 pub mod gemini;
+#[path = "providers/google.rs"]
 pub mod google;
+#[path = "providers/google_oauth.rs"]
 pub(crate) mod google_oauth;
+#[path = "providers/grok_build.rs"]
 pub mod grok_build;
+#[path = "status/integration.rs"]
 pub mod integration;
+#[path = "lifecycle/lifecycle.rs"]
 pub mod lifecycle;
+#[path = "status/login_diagnostics.rs"]
 pub mod login_diagnostics;
+#[path = "status/login_ui.rs"]
 pub mod login_ui;
+#[path = "providers/muse.rs"]
 pub mod muse;
+#[path = "flow/oauth.rs"]
 pub mod oauth;
+#[path = "providers/openrouter.rs"]
+pub mod openrouter;
+#[path = "status/pricing_inputs.rs"]
+pub(crate) mod pricing_inputs;
+#[path = "flow/refresh_coordinator.rs"]
 pub(crate) mod refresh_coordinator;
+#[path = "flow/refresh_state.rs"]
 pub mod refresh_state;
+#[path = "accounts/router_transfer.rs"]
 pub mod router_transfer;
+#[path = "status/status_detail.rs"]
 mod status_detail;
+#[path = "status/status_types.rs"]
 mod status_types;
 #[cfg(any(test, feature = "test-support"))]
+#[path = "status/test_sandbox.rs"]
 pub mod test_sandbox;
+#[path = "accounts/transfer.rs"]
 pub mod transfer;
+#[path = "status/validation.rs"]
 pub mod validation;
 
 pub(crate) use commands::command_exists;
@@ -139,44 +190,7 @@ fn browser_unusable_here() -> bool {
     )
 }
 
-/// True when the current process is a Rust test binary (`cargo test` /
-/// `cargo nextest`). Cargo places hashed test executables in `deps/` beneath
-/// its build directory, which can be relocated with `CARGO_TARGET_DIR`.
-///
-/// Used to keep tests from opening real browser windows (OAuth login pages,
-/// files) on the developer's desktop: many login/onboarding flows are
-/// exercised by TUI tests, and without this guard each test run could pop
-/// multiple browser tabs. Set `JCODE_ALLOW_BROWSER_IN_TESTS=1` to opt out
-/// (e.g. for an intentionally interactive live test).
-pub fn running_in_test_harness() -> bool {
-    static IN_TEST_HARNESS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *IN_TEST_HARNESS.get_or_init(|| {
-        if env_truthy("JCODE_ALLOW_BROWSER_IN_TESTS") {
-            return false;
-        }
-        // Hosted runners can relocate test binaries outside Cargo's deps directory.
-        if cfg!(test) {
-            return true;
-        }
-        std::env::current_exe()
-            .ok()
-            .map(|exe| is_test_harness_path(&exe.to_string_lossy()))
-            .unwrap_or(false)
-    })
-}
-
-mod test_harness;
-use test_harness::is_test_harness_path;
-
-fn env_truthy(key: &str) -> bool {
-    std::env::var(key)
-        .ok()
-        .map(|value| {
-            let trimmed = value.trim();
-            !trimmed.is_empty() && trimmed != "0" && !trimmed.eq_ignore_ascii_case("false")
-        })
-        .unwrap_or(false)
-}
+use crate::harness_detect::{env_truthy, running_in_test_harness};
 
 fn auth_timing_logging_enabled() -> bool {
     env_truthy("JCODE_AUTH_TIMING")
@@ -485,6 +499,7 @@ impl AuthStatus {
     pub fn has_any_untrusted_external_auth() -> bool {
         crate::auth::codex::has_unconsented_legacy_credentials()
             || crate::auth::claude::has_unconsented_external_auth().is_some()
+            || crate::auth::claude::has_unconsented_native_auth()
             || crate::auth::external::has_any_unconsented_external_auth()
             || crate::auth::gemini::has_unconsented_cli_auth()
             || crate::auth::copilot::has_unconsented_external_auth().is_some()
@@ -515,303 +530,6 @@ impl AuthStatus {
         }
     }
 
-    pub fn state_for_provider(&self, provider: LoginProviderDescriptor) -> AuthState {
-        match provider.target {
-            crate::provider_catalog::LoginProviderTarget::AutoImport => {
-                if Self::has_any_untrusted_external_auth() {
-                    AuthState::Available
-                } else {
-                    AuthState::NotConfigured
-                }
-            }
-            crate::provider_catalog::LoginProviderTarget::Jcode => {
-                if crate::subscription_catalog::has_credentials() {
-                    AuthState::Available
-                } else {
-                    AuthState::NotConfigured
-                }
-            }
-            crate::provider_catalog::LoginProviderTarget::OpenRouter => {
-                if api_key_available("OPENROUTER_API_KEY", "openrouter.env") {
-                    AuthState::Available
-                } else {
-                    AuthState::NotConfigured
-                }
-            }
-            crate::provider_catalog::LoginProviderTarget::OpenAiApiKey => {
-                if api_key_available("OPENAI_API_KEY", "openai.env") {
-                    AuthState::Available
-                } else {
-                    AuthState::NotConfigured
-                }
-            }
-            // The `anthropic-api` login provider is the *API-key* path. It must
-            // report on the presence of an Anthropic API key alone, never borrow
-            // the OAuth/subscription credential's availability (that is the
-            // separate `claude` provider). Sharing `auth_state_key::Anthropic`
-            // previously made this provider claim "available / OAuth + API key"
-            // even with zero API key configured, which then failed at request
-            // time because API-key mode never falls back to OAuth.
-            crate::provider_catalog::LoginProviderTarget::ClaudeApiKey => {
-                if api_key_available("ANTHROPIC_API_KEY", "anthropic.env") {
-                    AuthState::Available
-                } else {
-                    AuthState::NotConfigured
-                }
-            }
-            // The `claude` login provider is the *OAuth/subscription* path: the
-            // mirror image of the `anthropic-api` rule above. It must report on
-            // the OAuth credential alone, never borrow the API key's
-            // availability, so the two rows never blur into one ambiguous
-            // "OAuth + API key" answer.
-            crate::provider_catalog::LoginProviderTarget::Claude => self.anthropic.oauth_state,
-            // Same split for OpenAI: `openai` is the ChatGPT/Codex OAuth login,
-            // `openai-api` (handled above) is the API-key login.
-            crate::provider_catalog::LoginProviderTarget::OpenAi => self.openai_oauth_state,
-            crate::provider_catalog::LoginProviderTarget::Bedrock => {
-                if crate::provider::bedrock::BedrockProvider::has_credentials() {
-                    AuthState::Available
-                } else {
-                    AuthState::NotConfigured
-                }
-            }
-            crate::provider_catalog::LoginProviderTarget::GrokBuild => self.grok_build,
-            crate::provider_catalog::LoginProviderTarget::OpenAiCompatible(profile) => {
-                if crate::provider_catalog::openai_compatible_profile_is_configured(profile) {
-                    AuthState::Available
-                } else {
-                    AuthState::NotConfigured
-                }
-            }
-            _ => self.state_for_key(provider.auth_state_key),
-        }
-    }
-
-    pub fn assessment_for_provider(
-        &self,
-        provider: LoginProviderDescriptor,
-    ) -> ProviderAuthAssessment {
-        let state = self.state_for_provider(provider);
-        let method_detail = self.method_detail_for_provider(provider);
-        let last_validation = crate::auth::validation::get(provider.id);
-        let last_refresh = crate::auth::refresh_state::get(provider.id);
-
-        let (
-            credential_source,
-            credential_source_detail,
-            expiry_confidence,
-            refresh_support,
-            validation_method,
-        ) = match provider.target {
-            crate::provider_catalog::LoginProviderTarget::AutoImport => (
-                if Self::has_any_untrusted_external_auth() {
-                    AuthCredentialSource::TrustedExternalFile
-                } else {
-                    AuthCredentialSource::None
-                },
-                if Self::has_any_untrusted_external_auth() {
-                    "untrusted external auth sources detected".to_string()
-                } else {
-                    "none detected".to_string()
-                },
-                AuthExpiryConfidence::Unknown,
-                AuthRefreshSupport::ExternalManaged,
-                AuthValidationMethod::TrustedImportScan,
-            ),
-            crate::provider_catalog::LoginProviderTarget::Jcode => {
-                let (source, detail) = summarize_sources(vec![
-                    env_source(crate::subscription_catalog::JCODE_API_KEY_ENV),
-                    config_source(
-                        crate::subscription_catalog::JCODE_API_KEY_ENV,
-                        crate::subscription_catalog::JCODE_ENV_FILE,
-                        "~/.config/jcode/jcode-subscription.env",
-                    ),
-                ]);
-                (
-                    source,
-                    detail,
-                    AuthExpiryConfidence::NotApplicable,
-                    AuthRefreshSupport::NotApplicable,
-                    AuthValidationMethod::PresenceCheck,
-                )
-            }
-            crate::provider_catalog::LoginProviderTarget::OpenRouter => {
-                let (source, detail) = summarize_sources(vec![
-                    env_source("OPENROUTER_API_KEY"),
-                    config_source(
-                        "OPENROUTER_API_KEY",
-                        "openrouter.env",
-                        "~/.config/jcode/openrouter.env",
-                    ),
-                    external_api_key_source("OPENROUTER_API_KEY"),
-                ]);
-                (
-                    source,
-                    detail,
-                    AuthExpiryConfidence::NotApplicable,
-                    AuthRefreshSupport::NotApplicable,
-                    AuthValidationMethod::PresenceCheck,
-                )
-            }
-            crate::provider_catalog::LoginProviderTarget::OpenAiApiKey => {
-                let (source, detail) = summarize_sources(vec![
-                    env_source("OPENAI_API_KEY"),
-                    config_source("OPENAI_API_KEY", "openai.env", "~/.config/jcode/openai.env"),
-                    external_api_key_source("OPENAI_API_KEY"),
-                ]);
-                (
-                    source,
-                    detail,
-                    AuthExpiryConfidence::NotApplicable,
-                    AuthRefreshSupport::NotApplicable,
-                    AuthValidationMethod::PresenceCheck,
-                )
-            }
-            crate::provider_catalog::LoginProviderTarget::ClaudeApiKey => {
-                // The Anthropic API key is most commonly stored in the app
-                // config file (`~/.config/jcode/anthropic.env`), *not* an env
-                // var and *not* `~/.jcode/auth.json` (which holds the separate
-                // OAuth accounts). List every place it can live so the real
-                // source is always discoverable instead of looking "absent".
-                let (source, detail) = summarize_sources(vec![
-                    env_source("ANTHROPIC_API_KEY"),
-                    config_source(
-                        "ANTHROPIC_API_KEY",
-                        "anthropic.env",
-                        "~/.config/jcode/anthropic.env",
-                    ),
-                    external_api_key_source("ANTHROPIC_API_KEY"),
-                ]);
-                (
-                    source,
-                    detail,
-                    AuthExpiryConfidence::NotApplicable,
-                    AuthRefreshSupport::NotApplicable,
-                    AuthValidationMethod::PresenceCheck,
-                )
-            }
-            crate::provider_catalog::LoginProviderTarget::Azure => {
-                let (source, detail) = summarize_sources(vec![
-                    azure_entra_source(),
-                    env_source(crate::auth::azure::API_KEY_ENV),
-                    config_source(
-                        crate::auth::azure::API_KEY_ENV,
-                        crate::auth::azure::ENV_FILE,
-                        "~/.config/jcode/azure-openai.env",
-                    ),
-                ]);
-                (
-                    source,
-                    detail,
-                    AuthExpiryConfidence::ConfigurationOnly,
-                    if crate::auth::azure::uses_entra_id() {
-                        AuthRefreshSupport::Automatic
-                    } else {
-                        AuthRefreshSupport::NotApplicable
-                    },
-                    AuthValidationMethod::ConfigurationCheck,
-                )
-            }
-            crate::provider_catalog::LoginProviderTarget::Bedrock => {
-                let (source, detail) = summarize_sources(vec![
-                    env_source(crate::provider::bedrock::API_KEY_ENV),
-                    config_source(
-                        crate::provider::bedrock::API_KEY_ENV,
-                        crate::provider::bedrock::ENV_FILE,
-                        "~/.config/jcode/bedrock.env",
-                    ),
-                    env_source("AWS_PROFILE"),
-                    env_source("JCODE_BEDROCK_PROFILE"),
-                    env_source("AWS_ACCESS_KEY_ID"),
-                ]);
-                (
-                    source,
-                    detail,
-                    AuthExpiryConfidence::Unknown,
-                    AuthRefreshSupport::ExternalManaged,
-                    AuthValidationMethod::PresenceCheck,
-                )
-            }
-            crate::provider_catalog::LoginProviderTarget::GrokBuild => (
-                if state == AuthState::Available {
-                    AuthCredentialSource::LocalCliSession
-                } else {
-                    AuthCredentialSource::None
-                },
-                if state == AuthState::Available {
-                    "Grok CLI OIDC session in $GROK_HOME/auth.json".to_string()
-                } else {
-                    "Grok Build subscription login not configured".to_string()
-                },
-                AuthExpiryConfidence::Unknown,
-                AuthRefreshSupport::Automatic,
-                AuthValidationMethod::PresenceCheck,
-            ),
-            crate::provider_catalog::LoginProviderTarget::OpenAiCompatible(profile)
-                if profile.id == "muse-subscription" =>
-            {
-                (
-                    if state == AuthState::Available {
-                        AuthCredentialSource::JcodeManagedFile
-                    } else {
-                        AuthCredentialSource::None
-                    },
-                    "Jcode-managed Muse device login, separate from Muse CLI and pay-as-you-go keys".to_string(),
-                    AuthExpiryConfidence::Unknown,
-                    AuthRefreshSupport::Conditional,
-                    AuthValidationMethod::PresenceCheck,
-                )
-            }
-            crate::provider_catalog::LoginProviderTarget::OpenAiCompatible(profile) => {
-                // Prefer the active named config profile's credential location
-                // (set via `--provider-profile`) over the built-in profile env
-                // so the reported source matches what runtime actually uses (#402).
-                let (source, detail) = if let Some((key_env, env_file)) =
-                    crate::provider_catalog::active_named_provider_profile_credential_source()
-                {
-                    summarize_sources(vec![
-                        env_source(&key_env),
-                        config_source(&key_env, &env_file, format!("~/.config/jcode/{}", env_file)),
-                        external_api_key_source(&key_env),
-                    ])
-                } else {
-                    let resolved =
-                        crate::provider_catalog::resolve_openai_compatible_profile(profile);
-                    summarize_sources(vec![
-                        env_source(&resolved.api_key_env),
-                        config_source(
-                            &resolved.api_key_env,
-                            &resolved.env_file,
-                            format!("~/.config/jcode/{}", resolved.env_file),
-                        ),
-                        external_api_key_source(&resolved.api_key_env),
-                    ])
-                };
-                (
-                    source,
-                    detail,
-                    AuthExpiryConfidence::NotApplicable,
-                    AuthRefreshSupport::NotApplicable,
-                    AuthValidationMethod::PresenceCheck,
-                )
-            }
-            _ => assessment_for_key(self, provider.auth_state_key, state),
-        };
-
-        ProviderAuthAssessment {
-            state,
-            readiness: auth_readiness_for_provider(provider, state, last_validation.as_ref()),
-            method_detail,
-            credential_source,
-            credential_source_detail,
-            expiry_confidence,
-            refresh_support,
-            validation_method,
-            last_validation,
-            last_refresh,
-        }
-    }
-
     /// Clear only the cached auth snapshots.
     ///
     /// Use this when changing an in-memory credential selection on an already
@@ -832,8 +550,8 @@ impl AuthStatus {
     pub fn invalidate_cache() {
         Self::invalidate_cached_status();
         crate::auth::copilot::invalidate_github_token_cache();
-        crate::provider::pricing::invalidate_auth_pricing_memos();
-        crate::memory_rerank::clear_failure_backoff();
+        pricing_inputs::invalidate_auth_pricing_memos();
+        crate::memory_rerank_backoff::clear_failure_backoff();
         crate::logging::auth_event("auth_status_cache_invalidated", "all", &[]);
     }
 
@@ -885,11 +603,19 @@ fn build_auth_status_uncached(mode: AuthProbeMode) -> (AuthStatus, Vec<(&'static
         probe_copilot_status(&mut status)
     });
     record_auth_probe_step(&mut timings, "antigravity", || {
-        status.antigravity = refreshable_token_state(
-            "antigravity",
-            antigravity::load_tokens()
-                .map(|tokens| (tokens.is_expired(), tokens.refresh_token.clone())),
-        )
+        status.antigravity = if antigravity::uses_official_cli() {
+            if antigravity::official_cli_available() {
+                AuthState::Available
+            } else {
+                AuthState::NotConfigured
+            }
+        } else {
+            refreshable_token_state(
+                "antigravity",
+                antigravity::load_tokens()
+                    .map(|tokens| (tokens.is_expired(), tokens.refresh_token.clone())),
+            )
+        };
     });
     record_auth_probe_step(&mut timings, "gemini", || {
         // An official Gemini Developer API key is a static credential with no
@@ -919,7 +645,7 @@ fn build_auth_status_uncached(mode: AuthProbeMode) -> (AuthStatus, Vec<(&'static
         let configured = crate::provider_catalog::openai_compatible_profiles()
             .iter()
             .copied()
-            .any(crate::provider_catalog::openai_compatible_profile_is_configured);
+            .any(crate::auth::openai_compatible_profile_is_configured);
         status.openai_compatible_any = if configured {
             AuthState::Available
         } else {
@@ -1006,7 +732,7 @@ fn probe_anthropic_status(status: &mut AuthStatus) {
     }
 
     // API key overrides expired OAuth.
-    if crate::provider::anthropic::has_anthropic_api_key() {
+    if crate::auth::anthropic::has_anthropic_api_key() {
         anthropic.has_api_key = true;
         anthropic.state = AuthState::Available;
     }
@@ -1015,7 +741,7 @@ fn probe_anthropic_status(status: &mut AuthStatus) {
 }
 
 fn probe_openrouter_status(status: &mut AuthStatus) {
-    if crate::provider::openrouter::has_openrouter_credentials() {
+    if openrouter::has_openrouter_credentials() {
         status.openrouter = AuthState::Available;
     }
 }
@@ -1029,7 +755,7 @@ fn probe_azure_status(status: &mut AuthStatus) {
 }
 
 fn probe_bedrock_status(status: &mut AuthStatus) {
-    if crate::provider::bedrock::BedrockProvider::has_credentials() {
+    if jcode_provider_bedrock::BedrockProvider::has_credentials() {
         status.bedrock = AuthState::Available;
     }
 }
@@ -1077,7 +803,7 @@ fn probe_copilot_status(status: &mut AuthStatus) {
 fn probe_cursor_status(status: &mut AuthStatus, mode: AuthProbeMode) {
     match mode {
         AuthProbeMode::Full => {
-            let cursor_has_api_key = cursor::has_cursor_api_key();
+            let cursor_has_api_key = cursor::load_api_key().is_ok();
             let cursor_has_native_auth = cursor::has_cursor_native_auth();
             status.cursor = if cursor_has_native_auth {
                 AuthState::Available
@@ -1089,7 +815,7 @@ fn probe_cursor_status(status: &mut AuthStatus, mode: AuthProbeMode) {
         }
         AuthProbeMode::Fast => {
             // Avoid the vscdb probe in fast UI paths.
-            let cursor_has_api_key = cursor::has_cursor_api_key();
+            let cursor_has_api_key = cursor::load_api_key().is_ok();
             let cursor_has_file_or_env_auth = cursor::load_access_token_from_env_or_file().is_ok();
             status.cursor = if cursor_has_file_or_env_auth || cursor_has_api_key {
                 AuthState::Available
@@ -1196,13 +922,9 @@ fn assessment_for_key(
             (
                 source,
                 detail,
-                if state == AuthState::NotConfigured {
-                    AuthExpiryConfidence::Unknown
-                } else {
-                    AuthExpiryConfidence::Exact
-                },
-                AuthRefreshSupport::Automatic,
-                AuthValidationMethod::TimestampCheck,
+                AuthExpiryConfidence::PresenceOnly,
+                AuthRefreshSupport::ManualRelogin,
+                AuthValidationMethod::CompositeProbe,
             )
         }
         LoginProviderAuthStateKey::Gemini => {
@@ -1361,7 +1083,7 @@ fn anthropic_oauth_source(status: &AuthStatus) -> Option<(AuthCredentialSource, 
     }
     if let Some(source) = crate::auth::claude::preferred_external_auth_source()
         && let Ok(path) = source.path()
-        && crate::config::Config::external_auth_source_allowed_for_path(source.source_id(), &path)
+        && crate::auth::external_trust::source_allowed_for_path(source.source_id(), &path)
     {
         return Some((
             AuthCredentialSource::TrustedExternalFile,
@@ -1417,7 +1139,7 @@ fn gemini_source() -> Option<(AuthCredentialSource, String)> {
     }
     if let Ok(path) = crate::auth::gemini::gemini_cli_oauth_path()
         && path.exists()
-        && crate::config::Config::external_auth_source_allowed_for_path(
+        && crate::auth::external_trust::source_allowed_for_path(
             crate::auth::gemini::GEMINI_CLI_AUTH_SOURCE_ID,
             &path,
         )
@@ -1436,18 +1158,29 @@ fn gemini_source() -> Option<(AuthCredentialSource, String)> {
 }
 
 fn antigravity_source() -> Option<(AuthCredentialSource, String)> {
-    if let Ok(path) = crate::auth::antigravity::tokens_path()
-        && path.exists()
-    {
-        return Some((
-            AuthCredentialSource::JcodeManagedFile,
-            format!("{}", path.display()),
-        ));
+    if !antigravity::uses_official_cli() {
+        if let Ok(path) = crate::auth::antigravity::tokens_path()
+            && path.exists()
+        {
+            return Some((
+                AuthCredentialSource::JcodeManagedFile,
+                format!("{}", path.display()),
+            ));
+        }
+        return crate::auth::external::load_antigravity_oauth_tokens().map(|_| {
+            (
+                AuthCredentialSource::TrustedExternalFile,
+                "trusted external auth import".to_string(),
+            )
+        });
     }
-    crate::auth::external::load_antigravity_oauth_tokens().map(|_| {
+    antigravity::official_cli_path().map(|path| {
         (
-            AuthCredentialSource::TrustedExternalFile,
-            "trusted external auth import".to_string(),
+            AuthCredentialSource::LocalCliSession,
+            format!(
+                "Official Antigravity CLI: {} (login managed by agy)",
+                path.display()
+            ),
         )
     })
 }
@@ -1474,9 +1207,17 @@ fn cursor_source() -> Option<(AuthCredentialSource, String)> {
             "CURSOR_ACCESS_TOKEN / CURSOR_API_KEY environment variable".to_string(),
         ));
     }
+    if let Ok(path) = crate::auth::cursor::login::login_path()
+        && crate::auth::cursor::login::load_login().is_some()
+    {
+        return Some((
+            AuthCredentialSource::JcodeManagedFile,
+            path.display().to_string(),
+        ));
+    }
     if let Ok(file_path) = crate::auth::cursor::cursor_auth_file_path()
         && file_path.exists()
-        && crate::config::Config::external_auth_source_allowed_for_path(
+        && crate::auth::external_trust::source_allowed_for_path(
             crate::auth::cursor::CURSOR_AUTH_FILE_SOURCE_ID,
             &file_path,
         )
@@ -1522,10 +1263,7 @@ fn copilot_source() -> Option<(AuthCredentialSource, String)> {
     ] {
         let path = source.path();
         if path.exists()
-            && crate::config::Config::external_auth_source_allowed_for_path(
-                source.source_id(),
-                &path,
-            )
+            && crate::auth::external_trust::source_allowed_for_path(source.source_id(), &path)
         {
             return Some((
                 AuthCredentialSource::TrustedExternalFile,

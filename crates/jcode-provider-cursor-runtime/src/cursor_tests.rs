@@ -1138,3 +1138,133 @@ fn allowlist_prechecks_decode_and_reply_on_matching_field() {
         .unwrap();
     assert_eq!(allowed.varint, 1);
 }
+
+fn grouped_provider() -> CursorCliProvider {
+    let provider = CursorCliProvider::new();
+    *provider.fetched_models.write().unwrap() = [
+        "deepseek-v4.1-flash-1017-none",
+        "deepseek-v4.1-flash-1017-low",
+        "deepseek-v4.1-flash-1017-medium",
+        "deepseek-v4.1-flash-1017-high",
+        "deepseek-v4.1-flash-1017-max",
+        "cursor-grok-4.6-low-fast",
+        "cursor-grok-4.6-high-fast",
+        "cursor-grok-4.6-high",
+        "claude-opus-5-thinking-high",
+    ]
+    .map(String::from)
+    .into();
+    provider
+}
+
+/// A catalog that lists one model once per reasoning level is one row per
+/// model: the levels are the row's effort choices, not separate models.
+#[test]
+fn model_routes_collapse_reasoning_variants_into_one_row_per_model() {
+    let provider = grouped_provider();
+    let routes = provider.model_routes();
+    let deepseek: Vec<_> = routes
+        .iter()
+        .filter(|route| route.model.starts_with("deepseek"))
+        .collect();
+    assert_eq!(deepseek.len(), 1, "{deepseek:?}");
+    assert_eq!(deepseek[0].model, "deepseek-v4.1-flash-1017");
+    assert_eq!(
+        deepseek[0].reasoning_efforts.as_deref(),
+        Some(&["none", "low", "medium", "high", "max"].map(String::from)[..])
+    );
+    // `-fast` stays its own row, and a lone level is not a choice.
+    let grok: Vec<_> = routes
+        .iter()
+        .map(|route| route.model.as_str())
+        .filter(|model| model.starts_with("cursor-grok"))
+        .collect();
+    assert_eq!(grok, ["cursor-grok-4.6-fast", "cursor-grok-4.6-high"]);
+    assert!(
+        routes
+            .iter()
+            .any(|route| route.model == "claude-opus-5-thinking-high")
+    );
+}
+
+/// Picking a level routes to the matching concrete catalog id, and a concrete
+/// id restored from an old session reads back as its row plus its level.
+#[test]
+fn the_chosen_level_routes_to_the_matching_concrete_id() {
+    let provider = grouped_provider();
+    provider.set_model("deepseek-v4.1-flash-1017").unwrap();
+    assert_eq!(provider.available_efforts().first(), Some(&"none"));
+    // Unset reads as the default level.
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("high"));
+    assert_eq!(provider.concrete_model(), "deepseek-v4.1-flash-1017-high");
+
+    provider.set_reasoning_effort("low").unwrap();
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("low"));
+    assert_eq!(provider.concrete_model(), "deepseek-v4.1-flash-1017-low");
+    assert!(provider.set_reasoning_effort("xhigh").is_err());
+    assert_eq!(provider.fork().reasoning_effort().as_deref(), Some("low"));
+
+    provider.set_model("deepseek-v4.1-flash-1017-max").unwrap();
+    assert_eq!(provider.model(), "deepseek-v4.1-flash-1017");
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("max"));
+
+    provider.set_model("cursor-grok-4.6-low-fast").unwrap();
+    assert_eq!(provider.model(), "cursor-grok-4.6-fast");
+    assert_eq!(provider.concrete_model(), "cursor-grok-4.6-low-fast");
+
+    provider.set_model("claude-opus-5-thinking-high").unwrap();
+    assert_eq!(provider.model(), "claude-opus-5-thinking-high");
+    assert!(provider.available_efforts().is_empty());
+    assert_eq!(provider.reasoning_effort(), None);
+}
+
+/// Restoring a saved session sets the stem, then the saved level. A stem set
+/// again (a model re-pick, a reload) keeps the level, a model that does not
+/// offer it falls back to its default, `default` clears the choice, and a model
+/// outside any group reports no effort at all.
+#[test]
+fn the_chosen_level_survives_a_re_pick_and_clears_on_default_or_another_model() {
+    let provider = grouped_provider();
+    *provider.fetched_models.write().unwrap() = [
+        "grok-4.7",
+        "grok-4.7-low",
+        "grok-4.7-high",
+        "m-low",
+        "m-medium",
+        "m-max",
+    ]
+    .map(String::from)
+    .into();
+    provider.set_model("grok-4.7").unwrap();
+    provider.set_reasoning_effort("low").unwrap();
+    provider.set_model("grok-4.7").unwrap();
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("low"));
+    assert_eq!(provider.concrete_model(), "grok-4.7-low");
+
+    // Another grouped model that offers `low` keeps the level.
+    provider.set_model("m").unwrap();
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("low"));
+    provider.set_reasoning_effort("max").unwrap();
+    provider.set_model("grok-4.7").unwrap();
+    // `max` is not offered by grok-4.7: fall back to its default.
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("high"));
+
+    provider.set_reasoning_effort("low").unwrap();
+    provider.set_reasoning_effort("default").unwrap();
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("high"));
+    assert_eq!(provider.concrete_model(), "grok-4.7-high");
+
+    // A bare id beside its levels is one row, not two.
+    let routes = provider.model_routes();
+    assert_eq!(
+        routes
+            .iter()
+            .filter(|route| route.model == "grok-4.7")
+            .count(),
+        1
+    );
+
+    provider.set_model("composer-2.5").unwrap();
+    assert_eq!(provider.reasoning_effort(), None);
+    assert!(provider.set_reasoning_effort("low").is_err());
+}

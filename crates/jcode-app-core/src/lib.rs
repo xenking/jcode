@@ -22,15 +22,45 @@
 // Foundational layer: re-export every `jcode-base` module so `crate::<module>`
 // paths resolve here exactly as they did before the split.
 pub use jcode_base::*;
+pub use jcode_serverless as serverless;
+pub mod serverless_client;
+pub mod serverless_runtime;
 
 // Upper layer (server / tool / agent and supporting leaves).
+pub mod advisor;
 pub mod agent;
 pub mod ambient;
+mod ambient_directives;
+mod ambient_paths;
 pub mod ambient_runner;
 pub mod ambient_scheduler;
+pub mod ambient_session;
+pub mod ambient_tools;
+pub(crate) mod attachment;
+pub(crate) mod await_members_state;
 pub mod build;
+mod cache_keepalive;
 pub mod catchup;
 pub mod channel;
+mod comm_format;
+mod cpu_time;
+mod durable_state;
+mod egress_wait;
+mod human_duration;
+pub mod incoming_message;
+mod provider_identity;
+pub(crate) mod recovery_gate;
+pub mod reload_state;
+mod reload_target;
+mod reload_trace;
+mod reminder_queue;
+pub(crate) mod rollout_journal;
+pub(crate) mod serde_coerce;
+pub mod server_client;
+pub mod server_endpoint;
+#[cfg(test)]
+mod test_tokens;
+mod wake_store;
 pub use jcode_base::external_auth;
 pub mod agents_status;
 pub mod mission;
@@ -42,6 +72,7 @@ pub mod perf;
 pub mod replay;
 pub mod restart_snapshot;
 pub mod running_tool_registry;
+pub mod screen_context;
 pub mod server;
 pub mod server_spawn;
 pub mod session_effort;
@@ -54,6 +85,7 @@ pub mod ssh_remote;
 pub mod startup_profile;
 pub(crate) mod stream_batching;
 pub mod tool;
+pub mod turn_activity;
 pub mod turn_cancel_registry;
 pub mod update;
 pub mod wait_registry;

@@ -1,27 +1,4 @@
 #[test]
-fn test_provider_for_model_claude() {
-    assert_eq!(provider_for_model("claude-opus-4-6"), Some("claude"));
-    assert_eq!(provider_for_model("claude-opus-4-6[1m]"), Some("claude"));
-    assert_eq!(provider_for_model("claude-sonnet-4-6"), Some("claude"));
-}
-
-#[test]
-fn test_provider_for_model_openai() {
-    assert_eq!(provider_for_model("gpt-5.2-codex"), Some("openai"));
-    assert_eq!(provider_for_model("gpt-5.5"), Some("openai"));
-    assert_eq!(provider_for_model("gpt-5.4"), Some("openai"));
-    assert_eq!(provider_for_model("gpt-5.4[1m]"), Some("openai"));
-    assert_eq!(provider_for_model("gpt-5.4-pro"), Some("openai"));
-}
-
-#[test]
-fn test_provider_for_model_gemini() {
-    assert_eq!(provider_for_model("gemini-2.5-pro"), Some("gemini"));
-    assert_eq!(provider_for_model("gemini-2.5-flash"), Some("gemini"));
-    assert_eq!(provider_for_model("gemini-3-pro-preview"), Some("gemini"));
-}
-
-#[test]
 fn test_provider_for_model_bedrock() {
     assert_eq!(provider_for_model("amazon.nova-pro-v1:0"), Some("bedrock"));
     assert_eq!(
@@ -1570,13 +1547,13 @@ fn test_multi_provider_fork_switch_request_preserves_route_identity_state_space(
             post_auth_refreshes_pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         };
 
-        let generation_before = crate::provider::pricing::auth_pricing_generation();
+        let generation_before = crate::auth::pricing_inputs::auth_pricing_generation();
         provider
             .set_model("openai-api:gpt-5.5")
             .expect("API-key route should be selectable");
         let api_route_memo_key = provider.routes_memo_key();
         assert_eq!(
-            crate::provider::pricing::auth_pricing_generation(),
+            crate::auth::pricing_inputs::auth_pricing_generation(),
             generation_before,
             "restoring an in-memory credential route must not invalidate global catalogs"
         );
@@ -1586,7 +1563,7 @@ fn test_multi_provider_fork_switch_request_preserves_route_identity_state_space(
         );
         let _fork = provider.fork();
         assert_eq!(
-            crate::provider::pricing::auth_pricing_generation(),
+            crate::auth::pricing_inputs::auth_pricing_generation(),
             generation_before,
             "forking a provider must not invalidate global catalogs"
         );
@@ -1599,7 +1576,7 @@ fn test_multi_provider_fork_switch_request_preserves_route_identity_state_space(
             "OAuth and API-key catalogs need distinct shared memo keys"
         );
         assert_eq!(
-            crate::provider::pricing::auth_pricing_generation(),
+            crate::auth::pricing_inputs::auth_pricing_generation(),
             generation_before
         );
         assert_eq!(
@@ -1758,14 +1735,7 @@ fn test_deepseek_direct_profile_supports_reasoning_effort_via_multi_provider() {
 
             assert_eq!(
                 provider.available_efforts(),
-                vec![
-                    "none",
-                    "low",
-                    "medium",
-                    "high",
-                    "max",
-                    "swarm"
-                ]
+                vec!["none", "low", "medium", "high", "max", "swarm"]
             );
             provider
                 .set_reasoning_effort("max")
@@ -2000,7 +1970,8 @@ model_catalog = false
         content: vec![crate::message::ContentBlock::Text {
             text: "hello".to_string(),
             cache_control: None,
-        }],
+        }]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     }];
@@ -2101,7 +2072,8 @@ default_model = "opaque/model@id"
         content: vec![crate::message::ContentBlock::Text {
             text: "hello".to_string(),
             cache_control: None,
-        }],
+        }]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     }];
@@ -2246,3 +2218,6 @@ fn bare_openai_compatible_model_ids_route_to_their_profile_not_the_active_provid
         );
     });
 }
+
+#[path = "model_resolution_additional_tests.rs"]
+mod additional_test_provider_for_model_claude;

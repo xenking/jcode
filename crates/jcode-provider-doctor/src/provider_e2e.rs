@@ -28,15 +28,14 @@ use crate::live_provider_probes::{
     run_live_native_provider_tool_smoke, run_live_openai_compatible_smoke,
     run_live_openai_compatible_stream_smoke, run_live_openai_compatible_tool_smoke,
 };
-use jcode_base::auth::lifecycle::{
-    AuthActivationRequest, activate_auth_change, validate_catalog_invariants,
-};
+use jcode_base::auth::lifecycle::{AuthActivationRequest, validate_catalog_invariants};
 use jcode_base::live_tests::{
     self, LiveVerificationAuth, LiveVerificationEvent, LiveVerificationResult,
     LiveVerificationStage, LiveVerificationStageStatus, checkpoints,
 };
 use jcode_base::protocol::{AuthChanged, CatalogNamespace, RuntimeProviderKey};
 use jcode_base::provider::ModelRoute;
+use jcode_base::provider::activation::activate_auth_change;
 use jcode_base::provider_catalog::OpenAiCompatibleProfile;
 
 /// How much of the strict pipeline to exercise.
@@ -619,7 +618,7 @@ pub async fn run_claude_native_e2e(
     use jcode_base::provider::Provider;
     use jcode_provider_anthropic_runtime::AnthropicProvider;
 
-    let normalized = jcode_base::auth::lifecycle::normalized_auth_provider_id(Some(provider_id))
+    let normalized = jcode_base::provider_catalog::normalized_auth_provider_id(Some(provider_id))
         .unwrap_or("claude");
     let provider_label = jcode_base::auth::lifecycle::provider_display_label(Some(normalized))
         .unwrap_or_else(|| "Anthropic/Claude".to_string());
@@ -1021,7 +1020,7 @@ pub async fn run_antigravity_native_e2e(
 
     // The antigravity login provider has a single fixed id; accept any alias the
     // caller passed (e.g. "antigravity") and normalize to the canonical id.
-    let _ = jcode_base::auth::lifecycle::normalized_auth_provider_id(Some(provider_id));
+    let _ = jcode_base::provider_catalog::normalized_auth_provider_id(Some(provider_id));
     let provider_label = jcode_base::auth::lifecycle::provider_display_label(Some("antigravity"))
         .unwrap_or_else(|| "Antigravity".to_string());
     let provider_id = "antigravity".to_string();
@@ -1966,7 +1965,7 @@ struct WiringContract {
 }
 
 fn wiring_contract(profile: OpenAiCompatibleProfile) -> WiringContract {
-    match jcode_base::auth::lifecycle::normalized_auth_provider_id(Some(profile.id)) {
+    match jcode_base::provider_catalog::normalized_auth_provider_id(Some(profile.id)) {
         Some("claude-api") => WiringContract {
             api_method: "claude-api".to_string(),
             route_provider: "Anthropic".to_string(),
@@ -2021,6 +2020,8 @@ fn run_wiring_checks_for_contract(
     let catalog_routes: Vec<ModelRoute> = catalog_models
         .iter()
         .map(|model| ModelRoute {
+            speed_options: Vec::new(),
+            reasoning_efforts: None,
             model: model.clone(),
             provider: contract.route_provider.clone(),
             api_method: api_method.clone(),
@@ -2028,6 +2029,8 @@ fn run_wiring_checks_for_contract(
             detail: "live-catalog route".to_string(),
             usage: None,
             cheapness: None,
+            account: None,
+            icon: None,
         })
         .collect();
 

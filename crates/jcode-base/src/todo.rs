@@ -19,10 +19,10 @@ fn todo_state_path(session_id: &str, file: TodoFile) -> Result<PathBuf> {
 
 pub fn load_todos(session_id: &str) -> Result<Vec<TodoItem>> {
     let path = todo_path(session_id)?;
-    if !path.exists() {
+    if !path.try_exists()? {
         return Ok(Vec::new());
     }
-    storage::read_json(&path).or_else(|_| Ok(Vec::new()))
+    storage::read_json(&path)
 }
 
 pub fn todos_exist(session_id: &str) -> Result<bool> {
@@ -114,10 +114,42 @@ pub fn take_long_session_review_if_due(session_id: &str) -> Result<bool> {
 /// existing consumer.
 pub fn load_goals(session_id: &str) -> Result<Vec<TodoGoal>> {
     let path = goals_path(session_id)?;
-    if !path.exists() {
+    if !path.try_exists()? {
         return Ok(Vec::new());
     }
-    storage::read_json(&path).or_else(|_| Ok(Vec::new()))
+    storage::read_json(&path)
+}
+
+/// Summary of a session's persisted todo state for picker display and search.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SessionTodoSummary {
+    pub title: Option<String>,
+    pub user_intention: Option<String>,
+    pub todo_statuses: Vec<String>,
+}
+
+/// Load todo state for a session once and derive its title hint, user intention,
+/// and non-cancelled todo statuses.
+pub fn load_session_todo_summary(session_id: &str) -> SessionTodoSummary {
+    let todos = load_todos(session_id).unwrap_or_default();
+    let plan = load_plan(session_id).unwrap_or_default();
+    let title = derive_session_title(&todos, &plan);
+    let user_intention = plan
+        .user_intention
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned);
+    let todo_statuses = todos
+        .into_iter()
+        .filter(|todo| !todo_status_is_cancelled(&todo.status))
+        .map(|todo| todo.status)
+        .collect();
+    SessionTodoSummary {
+        title,
+        user_intention,
+        todo_statuses,
+    }
 }
 
 /// Load todo state for a session and derive its best title hint.
@@ -150,10 +182,10 @@ fn goals_path(session_id: &str) -> Result<PathBuf> {
 /// and per-group goals, so each format stays independently readable.
 pub fn load_plan(session_id: &str) -> Result<TodoPlan> {
     let path = plan_path(session_id)?;
-    if !path.exists() {
+    if !path.try_exists()? {
         return Ok(TodoPlan::default());
     }
-    storage::read_json(&path).or_else(|_| Ok(TodoPlan::default()))
+    storage::read_json(&path)
 }
 
 pub fn save_plan(session_id: &str, plan: &TodoPlan) -> Result<()> {
@@ -179,10 +211,10 @@ fn plan_path(session_id: &str) -> Result<PathBuf> {
 /// cleared once the digest has been delivered.
 pub fn load_gate_observations(session_id: &str) -> Result<Vec<GateObservation>> {
     let path = gate_observations_path(session_id)?;
-    if !path.exists() {
+    if !path.try_exists()? {
         return Ok(Vec::new());
     }
-    storage::read_json(&path).or_else(|_| Ok(Vec::new()))
+    storage::read_json(&path)
 }
 
 pub fn save_gate_observations(session_id: &str, observations: &[GateObservation]) -> Result<()> {
@@ -225,6 +257,35 @@ fn gate_observations_path(session_id: &str) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corrupt_todo_state_is_an_error_not_an_empty_plan() {
+        let _lock = crate::storage::lock_test_env();
+        let dir = tempfile::tempdir().unwrap();
+        struct RestoreHome(Option<std::ffi::OsString>);
+        impl Drop for RestoreHome {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(home) => crate::env::set_var("JCODE_HOME", home),
+                    None => crate::env::remove_var("JCODE_HOME"),
+                }
+            }
+        }
+        let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+        crate::env::set_var("JCODE_HOME", dir.path());
+        let session = "corrupt-todo-state";
+        assert!(load_todos(session).unwrap().is_empty());
+        assert!(load_goals(session).unwrap().is_empty());
+        assert_eq!(load_plan(session).unwrap(), TodoPlan::default());
+        for file in [TodoFile::Todos, TodoFile::Goals, TodoFile::Plan] {
+            let path = todo_state_path(session, file).unwrap();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "{broken").unwrap();
+        }
+        assert!(load_todos(session).is_err());
+        assert!(load_goals(session).is_err());
+        assert!(load_plan(session).is_err());
+    }
 
     fn intent_observation(state: Option<IntentUnderstanding>) -> GateObservation {
         GateObservation {
@@ -319,6 +380,8 @@ mod tests {
             group: group.map(str::to_string),
             lane_after: None,
             lane_owner: None,
+            lane_speed: None,
+            lane_profile: None,
             confidence: None,
             completion_confidence: None,
             confidence_history: Vec::new(),
@@ -441,6 +504,18 @@ fn save_lane_links(session_id: &str, links: &[stages::LaneLink]) -> Result<()> {
 /// worker's todos with the lane and record the link on both sides. Returns the
 /// seeded todos (empty when the lane no longer exists).
 pub fn link_worker_lane(coordinator: &str, worker: &str, lane: &str) -> Result<Vec<TodoItem>> {
+    let independent_plan = load_lane_links(worker)
+        .iter()
+        .any(|link| link.worker == worker && link.independent_plan);
+    link_worker_assignment(coordinator, worker, lane, independent_plan)
+}
+
+pub fn link_worker_assignment(
+    coordinator: &str,
+    worker: &str,
+    lane: &str,
+    independent_plan: bool,
+) -> Result<Vec<TodoItem>> {
     let seeded = stages::lane_todos_for_worker(&load_todos(coordinator)?, lane);
     if seeded.is_empty() {
         return Ok(seeded);
@@ -449,17 +524,33 @@ pub fn link_worker_lane(coordinator: &str, worker: &str, lane: &str) -> Result<V
         coordinator: coordinator.to_string(),
         worker: worker.to_string(),
         lane: lane.to_string(),
+        independent_plan,
+    };
+    let current = if independent_plan {
+        let previous = load_lane_links(worker)
+            .into_iter()
+            .find(|link| link.worker == worker);
+        load_todos(worker)?
+            .into_iter()
+            .filter(|todo| {
+                previous
+                    .as_ref()
+                    .is_none_or(|previous| previous.lane == lane || !previous.mirrors(todo))
+            })
+            .collect()
+    } else {
+        Vec::new()
     };
     for session in [coordinator, worker] {
         let mut links = load_lane_links(session);
         links.retain(|existing| {
-            !(existing.lane == link.lane && existing.coordinator == link.coordinator)
-                && !(session == worker && existing.worker == worker)
+            !(existing.lane == link.lane && existing.coordinator == link.coordinator
+                || session == worker && existing.worker == worker)
         });
         links.push(link.clone());
         save_lane_links(session, &links)?;
     }
-    write_todos(worker, &seeded)?;
+    write_todos(worker, &link.refresh_worker_todos(&current, seeded.clone()))?;
     Ok(seeded)
 }
 
@@ -490,12 +581,22 @@ fn sync_lanes_after_save(session_id: &str, todos: &[TodoItem]) {
                         .map(|old| (old.waiting_on.clone(), old.waiting_reason.clone()))
                         .unwrap_or_default();
                 }
-                if lane.is_empty() || current == lane {
+                // A stale link must never clear a worker that has moved to another lane.
+                if !link.independent_plan
+                    && lane.is_empty()
+                    && current
+                        .iter()
+                        .any(|item| stages::lane_id(item) != link.lane)
+                {
                     return Ok(());
                 }
-                write_todos(&link.worker, &lane)?;
-                let summary = lane_change_summary(&current, &lane);
-                publish_todos(&link.worker, lane);
+                let refreshed = link.refresh_worker_todos(&current, lane);
+                if current == refreshed {
+                    return Ok(());
+                }
+                write_todos(&link.worker, &refreshed)?;
+                let summary = lane_change_summary(&current, &refreshed);
+                publish_todos(&link.worker, refreshed);
                 crate::bus::Bus::global().publish(crate::bus::BusEvent::LaneEdited(
                     crate::bus::LaneEdited {
                         coordinator: link.coordinator.clone(),
@@ -681,7 +782,51 @@ mod lane_sync_tests {
             "changed: add lexer + parser tests"
         );
 
+        // Withdrawing the entire lane must clear the worker's active plan too.
+        let remaining: Vec<_> = edited.into_iter().filter(|todo| todo.id == "u1").collect();
+        save_todos(boss, &remaining).unwrap();
+        assert!(load_todos(fox).unwrap().is_empty());
+        assert_eq!(load_todos(boss).unwrap(), remaining);
+
         match previous_home {
+            Some(value) => crate::env::set_var("JCODE_HOME", value),
+            None => crate::env::remove_var("JCODE_HOME"),
+        }
+    }
+
+    #[test]
+    fn orchestrator_manages_local_lanes_without_copying_them_upstream() {
+        let _guard = crate::storage::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let saved = std::env::var_os("JCODE_HOME");
+        crate::env::set_var("JCODE_HOME", home.path());
+
+        let assigned = laned("integrate", 1, "orchestrator");
+        let delegated = laned("run tests", 2, "test worker");
+        let root = "session_plan_root";
+        let lead = "session_plan_lead";
+        let leaf = "session_plan_leaf";
+        save_todos(root, std::slice::from_ref(&assigned)).unwrap();
+        let mut lead_plan =
+            link_worker_assignment(root, lead, &stages::lane_id(&assigned), true).unwrap();
+        lead_plan.push(delegated.clone());
+        save_todos(lead, &lead_plan).unwrap();
+        let mut leaf_plan = link_worker_lane(lead, leaf, &stages::lane_id(&delegated)).unwrap();
+        leaf_plan[0].status = "completed".into();
+        save_todos(leaf, &leaf_plan).unwrap();
+        assert_eq!(load_todos(lead).unwrap()[1].status, "completed");
+        assert_eq!(load_todos(root).unwrap().len(), 1);
+        let mut root_plan = load_todos(root).unwrap();
+        root_plan[0].details = Some("also report runtime evidence".into());
+        save_todos(root, &root_plan).unwrap();
+        let mut lead_plan = load_todos(lead).unwrap();
+        assert_eq!(lead_plan[0].details, root_plan[0].details);
+        assert_eq!(lead_plan[1].status, "completed");
+        lead_plan[0].status = "completed".into();
+        save_todos(lead, &lead_plan).unwrap();
+        assert_eq!(load_todos(root).unwrap()[0].status, "completed");
+
+        match saved {
             Some(value) => crate::env::set_var("JCODE_HOME", value),
             None => crate::env::remove_var("JCODE_HOME"),
         }

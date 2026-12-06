@@ -2,10 +2,10 @@
 name = "jcode"
 version = "0.0.1"
 edition = "2021"
-description = "Jcode coding agent. This crate reserves the name; install the real binary from https://jcode.sh"
+description = "Jcode coding agent. This crate reserves the name; install the real binary from the repository release assets"
 license = "MIT"
 repository = "https://github.com/1jehuang/jcode"
-homepage = "https://jcode.sh"
+homepage = "https://github.com/xenking/jcode"
 readme = "README.md"
 keywords = ["ai", "agent", "coding", "tui", "cli"]
 categories = ["command-line-utilities", "development-tools"]

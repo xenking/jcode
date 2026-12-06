@@ -18,6 +18,8 @@ pub enum TodoFile {
     Plan,
     GateObservations,
     ReviewState,
+    /// The plan as the model last saw it in a todo result.
+    ModelView,
     /// Swarm lane links: which coordinator lane this worker session owns, or
     /// which workers own this coordinator's lanes.
     LaneLinks,
@@ -31,6 +33,7 @@ impl TodoFile {
             Self::Plan => "-plan",
             Self::GateObservations => "-gate-observations",
             Self::ReviewState => "-review-state",
+            Self::ModelView => "-model-view",
             Self::LaneLinks => "-lane-links",
         }
     }
@@ -49,6 +52,10 @@ pub fn todo_file_path(home: &Path, session_id: &str, file: TodoFile) -> PathBuf 
     home.join("todos")
         .join(format!("{session_id}{}.json", file.suffix()))
 }
+
+/// Cancellation history is stored separately from the active plan.
+mod cancellation;
+pub use cancellation::{TodoCancellation, append_cancellations, load_cancellations};
 
 /// Persisted long-session review clock.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,6 +139,9 @@ pub fn validate_session_lane_dependencies(
     if let Some(link) = links.iter().find(|link| link.worker == session_id)
         && is_safe_session_id(&link.coordinator)
     {
+        if link.independent_plan {
+            crate::stages::validate_lane_dependencies(todos)?;
+        }
         let coordinator: Vec<crate::TodoItem> =
             read_or_default(&todo_file_path(home, &link.coordinator, TodoFile::Todos));
         // Worker snapshots omit prerequisite lanes. Validate their canonicalized
@@ -181,6 +191,9 @@ fn load_snapshot_with_background_dir(
         gate_observations: read_or_default(&path(TodoFile::GateObservations)),
         long_session_review_due: review.is_some_and(|state| state.is_due(chrono::Utc::now())),
         running_background_tasks,
+        pending_swarm_await: None,
+        session_id: session_id.to_string(),
+        running_swarm_members: Vec::new(),
     }
 }
 
@@ -306,6 +319,7 @@ mod tests {
             coordinator: "root".into(),
             worker: "worker".into(),
             lane: crate::stages::lane_id(&assigned),
+            independent_plan: false,
         };
         write(
             "root",
@@ -516,7 +530,13 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(load_snapshot(&dir, "missing"), TodoSnapshot::default());
+        assert_eq!(
+            load_snapshot(&dir, "missing"),
+            TodoSnapshot {
+                session_id: "missing".into(),
+                ..TodoSnapshot::default()
+            }
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

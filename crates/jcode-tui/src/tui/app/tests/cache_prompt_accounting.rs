@@ -46,7 +46,7 @@ fn cache_accounting_cancelled_request_without_usage_keeps_previous_cache_state()
         if remote_mode {
             app.current_message_id = Some(42);
             app.is_processing = true;
-            app.streaming.streaming_text = "partial response without a usage report".to_string();
+            app.streaming.streaming_text = "partial response without a usage report".to_string().into();
             let mut remote = crate::tui::backend::RemoteConnection::dummy();
             app.handle_server_event(crate::protocol::ServerEvent::Done { id: 42 }, &mut remote);
         } else {
@@ -109,6 +109,7 @@ fn cache_accounting_remote_late_claude_usage_keeps_reusable_boundary() {
     app.remote_provider_model = Some("claude-opus-5-5".to_string());
     for write in [1_000, 1_375] {
         app.handle_server_event(crate::protocol::ServerEvent::TokenUsage {
+            output_tps_milli: None,
             effective_budget: None,
             input: 2_482, output: 100,
             cache_read_input: Some(615_629), cache_creation_input: Some(write),
@@ -118,8 +119,10 @@ fn cache_accounting_remote_late_claude_usage_keeps_reusable_boundary() {
     assert_eq!(app.token_accounting.cache_next_optimal_input_tokens, Some(617_004));
     assert_eq!(app.last_turn_input_tokens, Some(619_486));
     // A late correction after compaction must not resurrect an old expectation.
-    app.handle_compaction_event(crate::compaction::CompactionEvent {
+    app.handle_compaction_event(
+        crate::compaction::CompactionEvent {
         trigger: "semantic".to_string(),
+        method: Some("snapcompact".to_string()),
         pre_tokens: Some(619_486),
         post_tokens: Some(20_000),
         tokens_saved: None,
@@ -128,8 +131,11 @@ fn cache_accounting_remote_late_claude_usage_keeps_reusable_boundary() {
         messages_compacted: Some(10),
         summary_chars: Some(100),
         active_messages: Some(3),
-    });
+        },
+        None,
+    );
     app.handle_server_event(crate::protocol::ServerEvent::TokenUsage {
+        output_tps_milli: None,
         effective_budget: None,
         input: 2_482, output: 101,
         cache_read_input: Some(615_629), cache_creation_input: Some(1_375),
@@ -220,6 +226,7 @@ fn cache_accounting_remote_snapshots_count_openai_prompt_once() {
     ] {
         app.handle_server_event(
             crate::protocol::ServerEvent::TokenUsage {
+                output_tps_milli: None,
                 effective_budget: None,
                 input,
                 output: 100,

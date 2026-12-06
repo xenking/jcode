@@ -127,6 +127,53 @@ impl BridgeState {
         Ok((content, size, truncated))
     }
 
+    pub(super) fn list_session_directory(
+        session_id: &str,
+        relative: &str,
+    ) -> Result<(Vec<DirectoryEntry>, bool), (ErrorCode, String)> {
+        let relative = if relative.is_empty() { "." } else { relative };
+        let directory = Self::safe_session_path(session_id, relative)?;
+        let mut entries = Vec::new();
+        let mut truncated = false;
+        for (scanned, entry) in std::fs::read_dir(directory)
+            .map_err(|error| (ErrorCode::InvalidRequest, error.to_string()))?
+            .enumerate()
+        {
+            if scanned >= MAX_WALK_ENTRIES {
+                truncated = true;
+                break;
+            }
+            let entry = entry.map_err(|error| (ErrorCode::Internal, error.to_string()))?;
+            let kind = entry
+                .file_type()
+                .map_err(|error| (ErrorCode::Internal, error.to_string()))?;
+            if kind.is_symlink() || (!kind.is_dir() && !kind.is_file()) {
+                continue;
+            }
+            let path = if relative == "." {
+                std::path::PathBuf::from(entry.file_name())
+            } else {
+                std::path::Path::new(relative).join(entry.file_name())
+            };
+            let Some(path) = path.to_str() else { continue };
+            #[cfg(windows)]
+            let path = path.replace('\\', "/");
+            #[cfg(not(windows))]
+            let path = path.to_owned();
+            entries.push(DirectoryEntry {
+                path,
+                is_dir: kind.is_dir(),
+            });
+            if entries.len() > MAX_FIND_LIMIT {
+                truncated = true;
+                break;
+            }
+        }
+        entries.truncate(MAX_FIND_LIMIT);
+        entries.sort_unstable_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.path.cmp(&b.path)));
+        Ok((entries, truncated))
+    }
+
     pub(super) fn walk_files(root: &std::path::Path, limit: usize) -> Vec<std::path::PathBuf> {
         let mut files = Vec::new();
         let mut pending = vec![root.to_path_buf()];

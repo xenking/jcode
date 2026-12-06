@@ -12,6 +12,15 @@ fn compact_tool_input_for_display(name: &str, input: &serde_json::Value) -> serd
     };
 
     match crate::tui::ui::tools_ui::canonical_tool_name(name) {
+        // The question labels and options are the decision card's source.
+        // Dropping them here breaks both live and restored transcript rows.
+        "ask" => obj(vec![(
+            "questions",
+            input
+                .get("questions")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null),
+        )]),
         // Unlike an optional technical summary, the source is the codemode
         // card's body. Keep it on insertion and subsequent snapshot compaction
         // so completed calls and restored history render the same preview.
@@ -515,7 +524,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn codemode_preview_survives_transcript_compaction_and_restore() {
+    fn codemode_source_survives_compaction_without_reappearing_inline() {
         let _guard = crate::tui::ui::render_state_test_lock();
         let code = "const value = 1\n  return value";
         let mut message = tool_message(
@@ -536,8 +545,10 @@ mod tests {
             .map(|line| line.to_string())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(text.contains("const value = 1"), "{text}");
-        assert!(text.contains("  return value"), "{text}");
+        assert!(text.contains("codemode"), "{text}");
+        assert!(text.contains("Inspect project"), "{text}");
+        assert!(!text.contains("const value = 1"), "{text}");
+        assert!(!text.contains("return value"), "{text}");
     }
 
     fn tool_message(name: &str, input: serde_json::Value) -> DisplayMessage {
@@ -554,6 +565,8 @@ mod tests {
                 intent: crate::message::ToolCall::intent_from_input(&input),
                 thought_signature: None,
             }),
+            codemode: None,
+            ask: None,
         }
     }
 

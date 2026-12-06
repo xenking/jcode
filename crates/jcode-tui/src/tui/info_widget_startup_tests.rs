@@ -1,5 +1,5 @@
 use super::*;
-use crate::tui::info_widget_overview::compute_page_layout;
+use crate::tui::info_widget::overview::compute_page_layout;
 use ratatui::layout::Rect;
 use unicode_width::UnicodeWidthStr;
 
@@ -33,7 +33,9 @@ fn startup_slots_keep_changes_at_same_row_as_runtime_then_usage_arrive() {
     let mut runtime = initial.clone();
     runtime.startup_runtime_pending = false;
     runtime.service_tier = Some("priority".into());
-    runtime.session_name = Some("otter".into());
+    // The first snapshot fills both reserved runtime slots with detail facts.
+    // Session names and connection types no longer occupy runtime rows.
+    runtime.tokens_per_second = Some(42.0);
     let mut ready = runtime.clone();
     ready.startup_usage_pending = false;
     ready.usage_info = Some(UsageInfo {
@@ -85,7 +87,7 @@ fn startup_slots_keep_changes_at_same_row_as_runtime_then_usage_arrive() {
             ..Default::default()
         };
         for data in [&initial, &runtime, &ready] {
-            let placed = crate::tui::info_widget_layout::calculate_placements_anchored(
+            let placed = crate::tui::info_widget::layout::calculate_placements_anchored(
                 inner, &margins, data, true, &anchors,
             );
             overview_rects.push(
@@ -118,16 +120,23 @@ fn startup_runtime_slots_preserve_partial_and_extra_metadata() {
         ..Default::default()
     };
     assert_eq!(model_info_height(&data), 2);
-    data.session_name = Some("otter".into());
+    data.tokens_per_second = Some(42.0);
     assert_eq!(model_info_height(&data), 2);
     data.connection_type = Some("websocket".into());
+    assert_eq!(model_info_height(&data), 2);
     data.upstream_provider = Some("upstream".into());
+    data.tokens_per_second = Some(42.0);
+    assert_eq!(model_info_height(&data), 2);
+    data.provider_name = Some("openai".into());
+    data.service_tier = Some("priority".into());
     assert_eq!(model_info_height(&data), 3);
     data.startup_runtime_pending = false;
     assert_eq!(model_info_height(&data), 3);
-    data.session_name = None;
-    data.connection_type = None;
+    data.tokens_per_second = None;
+    data.service_tier = None;
     data.upstream_provider = None;
+    data.tokens_per_second = None;
+    data.service_tier = None;
     assert_eq!(model_info_height(&data), 0);
 }
 
@@ -142,9 +151,7 @@ fn startup_usage_slots_are_only_for_pending_openai_oauth() {
             auth_method: auth,
             ..pending()
         };
-        assert!(!crate::tui::info_widget_overview::startup_usage_pending(
-            &data
-        ));
+        assert!(!data.usage_pending_at_startup());
         assert!(!data.has_data_for(WidgetKind::UsageLimits));
     }
     let data = InfoWidgetData {
@@ -191,10 +198,8 @@ fn known_usage_and_limit_warning_override_startup_reservation() {
             }),
             ..pending()
         };
-        assert!(!crate::tui::info_widget_overview::startup_usage_pending(
-            &data
-        ));
-        let rows = crate::tui::info_widget_overview::render_overview_usage(&data, 40);
+        assert!(!data.usage_pending_at_startup());
+        let rows = crate::tui::info_widget::overview::render_overview_usage(&data, 40);
         assert_eq!(rows.len(), if limit_reached { 1 } else { 3 });
         assert!(!rows.iter().any(|line| line_text(line).contains("Loading")));
         let all = render_sections(&data, Rect::new(0, 0, 40, 30), None);

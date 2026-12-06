@@ -1,23 +1,21 @@
 //! Turn-end follow-up policy: auto-poke and the todo quality gates.
 //!
-//! This is the client-side state machine that decides, after a turn ends, what
-//! (if anything) to send next: the incomplete-todo poke, the one-shot
-//! long-session review, the ownership gate, the completion-confidence and
-//! confidence-spike checks, and the final-response
-//! handoff. It is a faithful port of the TUI's `schedule_auto_poke_followup`
-//! so every client (TUI, Desktop, SDK users) runs the same policy.
+//! This state machine decides, after a model turn ends, what (if anything)
+//! should run next: incomplete-todo pokes, the one-shot long-session review,
+//! ownership, completion-confidence and confidence-spike checks, and the final
+//! response handoff. The daemon owns it for connected sessions, so clients must
+//! not independently dispatch these follow-ups. Standalone embeddings may use
+//! the same pure policy when they own their agent runtime.
 //!
-//! It is pure: callers fetch a [`TodoSnapshot`] (the SDK's `todo_state`),
-//! call [`FollowUpPolicy::decide`], send the returned message, and apply the
-//! returned [`TodoEffects`] (the SDK's `ack_todo_follow_up`).
+//! Callers load a [`TodoSnapshot`], call [`FollowUpPolicy::decide`], run the
+//! returned message, and apply [`TodoEffects`] before deciding again.
 
 use crate::{
     ConfidenceState, GateObservation, TODO_FINAL_RESPONSE_CONTINUATION_MESSAGE,
     TODO_LONG_SESSION_REVIEW_MESSAGE, TodoGoal, TodoItem, TodoPlan, build_actionable_poke_message,
-    build_todo_completion_continuation_message, build_todo_confidence_spike_continuation_message,
-    build_todo_ownership_continuation_message, completed_groups_have_sufficient_delivery,
-    completion_confidence_passes, spike_completed_todos, todo_status_is_cancelled,
-    todo_status_is_completed,
+    build_todo_confidence_spike_continuation_message, build_todo_ownership_continuation_message,
+    completed_groups_have_sufficient_delivery, completion_confidence_passes, spike_completed_todos,
+    todo_status_is_cancelled, todo_status_is_completed,
 };
 use serde::{Deserialize, Serialize};
 
@@ -26,13 +24,16 @@ use serde::{Deserialize, Serialize};
 pub const MAX_GATE_ATTEMPTS: u8 = 5;
 
 /// Automatic incomplete-todo follow-ups allowed for one unchanged open state.
-pub const INCOMPLETE_TODO_MAX_ATTEMPTS: u8 = 3;
+pub const INCOMPLETE_TODO_MAX_ATTEMPTS: u8 = 1;
 
 /// Shared retry budget for clients that handle their own turn-end loop.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IncompleteTodoBudget {
     fingerprint: Option<Vec<TodoItem>>,
     attempts: u8,
+    /// A follow-up was granted and the turn it started has not been reported.
+    #[serde(default)]
+    awaiting_outcome: bool,
 }
 
 impl IncompleteTodoBudget {
@@ -48,7 +49,8 @@ impl IncompleteTodoBudget {
             return true;
         }
         // Compare the actual policy inputs instead of fallible JSON serialization.
-        let fingerprint: Vec<TodoItem> = incomplete.into_iter().cloned().collect();
+        let mut fingerprint: Vec<TodoItem> = incomplete.into_iter().cloned().collect();
+        fingerprint.sort_by(|a, b| a.id.cmp(&b.id));
         if self.fingerprint.as_ref() != Some(&fingerprint) {
             self.fingerprint = Some(fingerprint);
             self.attempts = 0;
@@ -57,8 +59,28 @@ impl IncompleteTodoBudget {
             return false;
         }
         self.attempts += 1;
+        self.awaiting_outcome = true;
         true
     }
+
+    /// Report the turn the last granted follow-up started. One that made no
+    /// tool calls changed nothing, so asking again for the same open state only
+    /// loops on "nothing to do" replies. Spend the rest of the budget: a
+    /// different todo set (or a wait, which clears the budget) pokes again.
+    pub fn record_turn(&mut self, had_tool_calls: bool) {
+        if std::mem::take(&mut self.awaiting_outcome) && !had_tool_calls {
+            self.attempts = INCOMPLETE_TODO_MAX_ATTEMPTS;
+        }
+    }
+}
+
+/// A swarm member that will still report back: its completion wakes the
+/// session that spawned it, so that session has nothing to poke about.
+pub fn swarm_member_is_working(status: &str) -> bool {
+    matches!(
+        status,
+        "queued" | "running" | "running_stale" | "streaming" | "thinking"
+    )
 }
 
 /// Everything the policy reads about a session's todo state at turn end.
@@ -80,6 +102,48 @@ pub struct TodoSnapshot {
     /// or terminal task IDs must not suppress actionable work.
     #[serde(default)]
     pub running_background_tasks: Vec<String>,
+    /// Whether the runtime has a live, wake-enabled swarm await for this session.
+    /// Unknown when read from disk alone or from an older harness bridge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_swarm_await: Option<bool>,
+    /// The session these todos belong to. A todo assigned to any other session
+    /// is that session's work and is never actionable here.
+    #[serde(default)]
+    pub session_id: String,
+    /// Swarm members spawned by this session that are still working. Their
+    /// completion wakes the session, so poking meanwhile only burns turns.
+    #[serde(default)]
+    pub running_swarm_members: Vec<String>,
+}
+
+/// A todo handed to another session (a swarm worker). The owner works it and
+/// reports back, so it is not this session's to continue. `@self`, an empty
+/// owner and this session's own id are this session's work.
+impl TodoSnapshot {
+    pub fn has_actionable_todos(&self) -> bool {
+        self.todos
+            .iter()
+            .any(|todo| is_incomplete_todo(todo) && self.todo_is_actionable(todo))
+    }
+
+    fn todo_is_actionable(&self, todo: &TodoItem) -> bool {
+        !todo_requires_user_auth(todo)
+            && !todo_assigned_elsewhere(todo, &self.session_id)
+            && !todo_goal_cannot_complete(todo, &self.goals)
+            && !todo_waits_on_running_task(todo, |id| {
+                self.running_background_tasks
+                    .iter()
+                    .chain(self.running_swarm_members.iter())
+                    .any(|running| running == id)
+            })
+    }
+}
+
+pub fn todo_assigned_elsewhere(todo: &TodoItem, session_id: &str) -> bool {
+    todo.assigned_to
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|owner| !owner.is_empty() && owner != "@self" && owner != session_id)
 }
 
 /// A dependency blocks a todo only while the referenced task is running.
@@ -189,6 +253,8 @@ impl Decision {
     }
 }
 
+type CanonicalTodoWork = Vec<(String, String, Option<String>, String)>;
+
 /// Per-session follow-up state. Keep one per session and reuse it across turns.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FollowUpPolicy {
@@ -199,6 +265,8 @@ pub struct FollowUpPolicy {
     gate_attempts: u8,
     spike_challenged: bool,
     last_ownership_fingerprint: Option<String>,
+    #[serde(default)]
+    last_ownership_work: Option<CanonicalTodoWork>,
     incomplete_budget: IncompleteTodoBudget,
     gate_digest_enabled: bool,
     gate_digest_delivered: bool,
@@ -206,6 +274,22 @@ pub struct FollowUpPolicy {
 
 pub fn is_incomplete_todo(todo: &TodoItem) -> bool {
     !todo_status_is_completed(&todo.status) && !todo_status_is_cancelled(&todo.status)
+}
+
+fn canonical_todo_work(todos: &[TodoItem]) -> CanonicalTodoWork {
+    let mut items: Vec<_> = todos
+        .iter()
+        .map(|todo| {
+            (
+                todo.id.clone(),
+                todo.content.clone(),
+                crate::normalized_group(todo.group.as_deref()),
+                todo.status.clone(),
+            )
+        })
+        .collect();
+    items.sort();
+    items
 }
 
 impl FollowUpPolicy {
@@ -255,6 +339,14 @@ impl FollowUpPolicy {
         self.gate_digest_enabled = gate_digest_enabled;
     }
 
+    /// Report how the turn after the last decision went. A poke that produced
+    /// no tool calls achieved nothing, so asking again for the same open state
+    /// would only loop ("nothing to do" replies). Callers that can observe tool
+    /// calls should call this before the next [`Self::decide`].
+    pub fn record_turn(&mut self, had_tool_calls: bool) {
+        self.incomplete_budget.record_turn(had_tool_calls);
+    }
+
     /// Decide the next follow-up after a turn ended. The caller must already
     /// have checked that no user prompt or other follow-up is pending.
     pub fn decide(&mut self, snapshot: &TodoSnapshot) -> Decision {
@@ -293,27 +385,29 @@ impl FollowUpPolicy {
             self.spike_challenged = false;
             self.gate_digest_delivered = false;
             self.last_ownership_fingerprint = None;
+            self.last_ownership_work = None;
         }
 
         let incomplete: Vec<&TodoItem> = todos.iter().filter(|t| is_incomplete_todo(t)).collect();
         let actionable: Vec<&TodoItem> = incomplete
             .iter()
             .copied()
-            .filter(|todo| {
-                !todo_requires_user_auth(todo)
-                    && !todo_goal_cannot_complete(todo, goals)
-                    && !todo_waits_on_running_task(todo, |id| {
-                        snapshot
-                            .running_background_tasks
-                            .iter()
-                            .any(|running| running == id)
-                    })
-            })
+            .filter(|todo| snapshot.todo_is_actionable(todo))
             .collect();
-        if !incomplete.is_empty() && actionable.is_empty() {
-            // Waiting is not resistance or completion. A completion wake will
-            // re-enter the policy with fresh runtime facts and a fresh budget.
-            self.incomplete_budget = IncompleteTodoBudget::default();
+        let delivery_message = if actionable.is_empty() {
+            crate::undelivered_goal_message(todos, goals)
+        } else {
+            None
+        };
+        if !incomplete.is_empty()
+            && (snapshot.pending_swarm_await == Some(true)
+                || (delivery_message.is_none()
+                    && (actionable.is_empty()
+                        || (snapshot.pending_swarm_await.is_none()
+                            && !snapshot.running_swarm_members.is_empty()))))
+        {
+            // Waiting is not a new todo set. The completion wake is enough,
+            // and must not reset the fingerprint of an earlier poke.
             return Decision::default();
         }
 
@@ -329,17 +423,21 @@ impl FollowUpPolicy {
             });
         }
 
-        if !incomplete.is_empty() {
+        if !actionable.is_empty() {
             return self.poke_incomplete(&actionable);
         }
 
         // Completing or removing the list ends the prior poke cycle.
-        self.incomplete_budget = IncompleteTodoBudget::default();
-        if todos.is_empty() {
+        if incomplete.is_empty() {
+            self.incomplete_budget = IncompleteTodoBudget::default();
+        }
+        if todos.is_empty() && delivery_message.is_none() {
             // Stay armed: a todo-free turn must not disable poking for later
             // turns that do leave work open.
             self.final_response_requested = false;
+            self.gate_attempts = 0;
             self.last_ownership_fingerprint = None;
+            self.last_ownership_work = None;
             self.gate_digest_delivered = false;
             return Decision::default();
         }
@@ -364,10 +462,23 @@ impl FollowUpPolicy {
             .with_effects(effects);
         }
 
-        let ownership_needs_followup =
-            self.gate_digest_enabled && !completed_groups_have_sufficient_delivery(todos, goals);
+        let ownership_needs_followup = delivery_message.is_some()
+            || (self.gate_digest_enabled
+                && !completed_groups_have_sufficient_delivery(todos, goals));
+        let ownership_work = canonical_todo_work(todos);
+        let todo_work_progressed = self
+            .last_ownership_work
+            .as_ref()
+            .is_some_and(|previous| previous != &ownership_work);
+        if ownership_needs_followup && todo_work_progressed {
+            // New todo work was completed since the last ownership poke; treat
+            // this as forward progress rather than a stall on the same gap.
+            self.last_ownership_fingerprint = None;
+            self.gate_attempts = 0;
+        }
         let gate_budget_left = self.gate_attempts < MAX_GATE_ATTEMPTS;
-        let ownership_message = build_todo_ownership_continuation_message(todos, goals);
+        let ownership_message = delivery_message
+            .unwrap_or_else(|| build_todo_ownership_continuation_message(todos, goals));
         let ownership_fingerprint = Some(ownership_message.clone());
         if ownership_needs_followup && self.last_ownership_fingerprint == ownership_fingerprint {
             // Already asked about this exact gap: keep the honest assessment
@@ -376,6 +487,7 @@ impl FollowUpPolicy {
         }
         if ownership_needs_followup && gate_budget_left {
             self.last_ownership_fingerprint = ownership_fingerprint;
+            self.last_ownership_work = Some(ownership_work);
             self.gate_attempts = self.gate_attempts.saturating_add(1);
             return Decision::send(
                 FollowUpKind::Ownership,
@@ -388,13 +500,16 @@ impl FollowUpPolicy {
         let summary = ConfidenceSummary::of(todos);
         let needs_spike_challenge =
             self.gate_digest_enabled && summary.spike_detected && !self.spike_challenged;
-        let needs_validation = self.gate_digest_enabled && summary.needs_validation;
+        // Goals that document why validation stopped exempt their todos:
+        // asking again cannot change an exhausted constraint.
+        let validation_targets = crate::todos_needing_validation(todos, goals);
+        let needs_validation = self.gate_digest_enabled && !validation_targets.is_empty();
         if (needs_validation || needs_spike_challenge) && gate_budget_left {
             self.gate_attempts = self.gate_attempts.saturating_add(1);
-            let decision = if summary.needs_validation {
+            let decision = if needs_validation {
                 Decision::send(
                     FollowUpKind::CompletionValidation,
-                    build_todo_completion_continuation_message(todos),
+                    crate::build_todo_validation_continuation_message(&validation_targets),
                     "🔍 Double-checking confidence for you...",
                 )
             } else {
@@ -447,23 +562,27 @@ impl FollowUpPolicy {
         Decision::default().with_effects(effects)
     }
 
-    fn poke_incomplete(&mut self, incomplete: &[&TodoItem]) -> Decision {
+    fn poke_incomplete(&mut self, actionable: &[&TodoItem]) -> Decision {
         self.final_response_requested = false;
         // Open work begins a new completion cycle.
         self.gate_digest_delivered = false;
         self.spike_challenged = false;
         self.last_ownership_fingerprint = None;
-        let todos: Vec<_> = incomplete.iter().map(|todo| (*todo).clone()).collect();
+        self.last_ownership_work = None;
+        let todos: Vec<_> = actionable.iter().map(|todo| (*todo).clone()).collect();
         let message = build_actionable_poke_message(&todos);
+        // The budget covers the work this reminder names. A dependency that
+        // finishes makes its todo actionable, which is new work to remind
+        // about once, though the todo list itself did not change.
         if !self.incomplete_budget.allow_follow_up(&todos) {
-            // Stop after three automatic retries without progress. Keep the
+            // Stop after one automatic reminder. Keep the
             // configured enablement so changed work can start a fresh budget.
             return Decision::default();
         }
         // Open todos mean the model is iterating; gate exhaustion only trips
         // when the gate itself stops moving.
         self.gate_attempts = 0;
-        let count = incomplete.len();
+        let count = actionable.len();
         Decision::send(
             FollowUpKind::IncompleteTodos,
             message,
@@ -478,8 +597,8 @@ impl FollowUpPolicy {
 /// Completion-confidence summary over the completed todos.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ConfidenceSummary {
-    /// Priority-weighted average of recorded completion confidence (0-100).
-    pub average: Option<u8>,
+    /// Priority-weighted average of recorded completion confidence.
+    pub average: Option<ConfidenceState>,
     pub needs_validation: bool,
     pub spike_detected: bool,
 }
@@ -502,11 +621,12 @@ impl ConfidenceSummary {
         for todo in &completed {
             if let Some(state) = todo.completion_confidence {
                 let w = priority_weight(&todo.priority);
-                sum += u32::from(state.legacy_score()) * w;
+                sum += u32::from(state.level()) * w;
                 weight += w;
             }
         }
-        let average = (weight > 0).then(|| ((sum + weight / 2) / weight) as u8);
+        let average =
+            (weight > 0).then(|| ConfidenceState::from_level(((sum + weight / 2) / weight) as u8));
         let needs_validation = !completed.is_empty()
             && completed.iter().any(|todo| {
                 todo.completion_confidence.is_none()
@@ -521,7 +641,6 @@ impl ConfidenceSummary {
 
     pub fn label(&self) -> String {
         self.average
-            .map(ConfidenceState::from_legacy_score)
             .map(|state| state.as_str().to_string())
             .unwrap_or_else(|| "unknown".to_string())
     }

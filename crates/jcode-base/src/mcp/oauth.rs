@@ -189,6 +189,7 @@ fn secure_file(file: &File, _path: &Path) -> Result<()> {
 }
 
 fn secret_options() -> OpenOptions {
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut options = OpenOptions::new();
     #[cfg(unix)]
     {
@@ -350,6 +351,25 @@ pub fn status(url: &str) -> Result<OAuthStatus> {
     })
 }
 
+/// How long `logout` waits for a lock that is held only by a process that was
+/// forked while another holder had it. `flock` follows the open file
+/// description, so a `pre_exec` child (a bash tool call, a detached client)
+/// keeps a just-released lock alive until it execs, which is milliseconds but
+/// made an uncontended second logout fail as "busy".
+const LOGOUT_LOCK_WAIT: Duration = Duration::from_millis(500);
+
+fn lock_briefly(file: &File) -> std::result::Result<(), TryLockError> {
+    let deadline = std::time::Instant::now() + LOGOUT_LOCK_WAIT;
+    loop {
+        match file.try_lock() {
+            Err(TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            other => return other,
+        }
+    }
+}
+
 /// Forget stored credentials. Local deletion does not revoke provider tokens.
 /// A concurrent refresh/login causes a retryable error, never credential
 /// resurrection or blocking a single-threaded async runtime on its own refresh.
@@ -357,7 +377,7 @@ pub fn logout(url: &str) -> Result<bool> {
     validate_mcp_url(url)?;
     let path = store_path()?;
     let file = open_store_lock(&path)?;
-    file.try_lock()
+    lock_briefly(&file)
         .map_err(|_| anyhow::anyhow!("OAuth credential store is busy; retry logout"))?;
     let mut store = load_store_at(&path)?;
     let key = canonical_resource(url);
@@ -504,10 +524,14 @@ async fn post_token(
             .clone()
             .unwrap_or_else(|| canonical_resource(resource)),
     ));
-    let response = http_for(&endpoint)?
+    let request = http_for(&endpoint)?
         .post(endpoint)
         .header(reqwest::header::ACCEPT, "application/json")
-        .form(&form)
+        .form(&form);
+    // The builder owns the encoded body. Do not retain a second copy of the
+    // token form (including secrets) while waiting for the endpoint.
+    drop(form);
+    let response = request
         .send()
         .await
         .map_err(|_| anyhow::anyhow!("OAuth token request failed"))?;
@@ -597,7 +621,7 @@ fn http_for(endpoint: &url::Url) -> Result<reqwest::Client> {
     if let Some(client) = REMOTE_HTTP.get() {
         return Ok(client.clone());
     }
-    let client = reqwest::Client::builder()
+    let client = jcode_provider_core::reqwest_builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(DISCOVERY_TIMEOUT)
         .build()
@@ -610,7 +634,7 @@ fn http() -> Result<reqwest::Client> {
     if let Some(client) = HTTP.get() {
         return Ok(client.clone());
     }
-    let client = reqwest::Client::builder()
+    let client = jcode_provider_core::reqwest_builder()
         .redirect(reqwest::redirect::Policy::none())
         // Never proxy plaintext loopback credentials via environment proxies.
         .no_proxy()
@@ -890,23 +914,37 @@ struct RegistrationResponse {
     token_endpoint_auth_method: Option<String>,
 }
 
+// Field order matches the legacy JSON map. Arrays and redirect URI are borrowed
+// or stack-owned, avoiding an additional owned JSON metadata tree.
+fn registration_request(redirect_uri: &str) -> impl Serialize + '_ {
+    #[derive(Serialize)]
+    struct Request<'a> {
+        client_name: &'static str,
+        client_uri: &'static str,
+        grant_types: [&'static str; 2],
+        redirect_uris: [&'a str; 1],
+        response_types: [&'static str; 1],
+        token_endpoint_auth_method: &'static str,
+    }
+    Request {
+        client_name: "jcode",
+        client_uri: "https://github.com/1jehuang/jcode",
+        grant_types: ["authorization_code", "refresh_token"],
+        redirect_uris: [redirect_uri],
+        response_types: ["code"],
+        token_endpoint_auth_method: "none",
+    }
+}
+
 async fn register_client(
     endpoint: &str,
     redirect_uri: &str,
     local: bool,
 ) -> Result<RegistrationResponse> {
     let endpoint = checked_url(endpoint, local)?;
-    let body = serde_json::json!({
-        "client_name": "jcode",
-        "client_uri": "https://github.com/1jehuang/jcode",
-        "redirect_uris": [redirect_uri],
-        "grant_types": ["authorization_code", "refresh_token"],
-        "response_types": ["code"],
-        "token_endpoint_auth_method": "none",
-    });
     let response = http_for(&endpoint)?
         .post(endpoint)
-        .json(&body)
+        .json(&registration_request(redirect_uri))
         .send()
         .await
         .map_err(|_| anyhow::anyhow!("OAuth client registration request failed"))?;
@@ -1163,5 +1201,5 @@ pub async fn login(mcp_url: &str, browser: BrowserMode, on_url: impl FnOnce(&str
 }
 
 #[cfg(test)]
-#[path = "oauth_tests.rs"]
+#[path = "tests/oauth.rs"]
 mod tests;

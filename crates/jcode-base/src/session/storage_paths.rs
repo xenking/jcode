@@ -1,25 +1,29 @@
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 
-use super::PersistVectorMode;
 use crate::storage;
 
 pub(crate) fn session_path_in_dir(base: &std::path::Path, session_id: &str) -> PathBuf {
     base.join("sessions").join(format!("{}.json", session_id))
 }
 
+pub fn tool_result_dir(session_id: &str) -> Result<PathBuf> {
+    anyhow::ensure!(
+        !session_id.is_empty()
+            && session_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')),
+        "invalid tool result session id"
+    );
+    Ok(storage::jcode_dir()?
+        .join("session-tool-results")
+        .join(session_id))
+}
+
 pub(super) use crate::process_memory::estimate_json_bytes;
 
 pub(super) fn file_len_or_zero(path: &Path) -> u64 {
     std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0)
-}
-
-pub(super) fn persist_vector_mode_label(mode: PersistVectorMode) -> &'static str {
-    match mode {
-        PersistVectorMode::Clean => "clean",
-        PersistVectorMode::Append => "append",
-        PersistVectorMode::Full => "full",
-    }
 }
 
 pub fn session_path(session_id: &str) -> Result<PathBuf> {

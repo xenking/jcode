@@ -1,10 +1,7 @@
-- Spawn workers when work can be parallelized.
-- Avoid reviewers, auditors, critics, verifiers, and research-only scouts.
+Delegate parallel work. By default, skip standalone review, audit, critique, verification, and research-only scouting.
 
-The named todo lane is the source of truth: tasks are prepopulated into the worker
-and updates sync only to that lane. `prompt` adds context, not tasks.
-Missing lanes are created from `prompt` or `label`.
+Assign work in todo lanes. A missing lane is seeded from `prompt` or `label`.
 
-Only the root session may spawn agents. Workers report back. The root owns the
-outcome: integrate reports, reassign idle workers, keep working yourself, and
-`await_members` before yielding while workers run. Stop unused workers when done.
+Workers need a `spawn` grant to delegate. Grants only narrow downstream. Drain children with `await_members` before reporting to your parent.
+
+Track progress with `list` or `plan_status`. `summary` reads tool calls without waking workers.

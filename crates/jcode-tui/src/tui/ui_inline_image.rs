@@ -144,7 +144,7 @@ pub(crate) fn payload_for_copy(id: u64) -> Option<(String, String)> {
     PAYLOAD_REGISTRY
         .lock()
         .ok()
-        .and_then(|registry| registry.map.get(&id).cloned())
+        .and_then(|registry| registry.get(id))
 }
 
 const PAYLOAD_REGISTRY_MAX: usize = 512;
@@ -215,10 +215,13 @@ impl PayloadRegistry {
         }
     }
 
-    fn clear(&mut self) {
+    /// Drop every payload. Returns whether anything was staged.
+    fn clear(&mut self) -> bool {
+        let had_payloads = !self.map.is_empty();
         self.map.clear();
         self.order.clear();
         self.total_bytes = 0;
+        had_payloads
     }
 }
 
@@ -263,8 +266,7 @@ fn release_payload(id: u64) {
 pub(super) fn clear_staged_payloads() {
     let mut cleared = false;
     if let Ok(mut reg) = PAYLOAD_REGISTRY.lock() {
-        cleared |= !reg.map.is_empty();
-        reg.clear();
+        cleared |= reg.clear();
     }
     // `pin_images == false` returns before computing a replacement cache key.
     // Without invalidating this cache, re-enabling images can hit an old
@@ -702,6 +704,25 @@ fn resolve_item(
     })
 }
 
+/// Memoized by callers until the image set changes. Hash the full payload and
+/// every placement field so a same-length replacement cannot reuse old pixels.
+pub(crate) fn hash_rendered_image_signature_fields(
+    image: &crate::session::RenderedImage,
+    hasher: &mut impl std::hash::Hasher,
+) {
+    use std::hash::Hash;
+    image.media_type.hash(hasher);
+    image.data.hash(hasher);
+    image.label.hash(hasher);
+    image
+        .session_image
+        .as_ref()
+        .map(|image| &image.image_id)
+        .hash(hasher);
+    image.history_message_index.hash(hasher);
+    image.anchor.hash(hasher);
+}
+
 /// Inline images split by their transcript anchor so the body renderer can
 /// place each one at the message that produced it.
 #[derive(Default)]
@@ -710,6 +731,7 @@ pub(crate) struct AnchoredInlineImages {
     pub by_tool: HashMap<String, Vec<InlineImageItem>>,
     /// Images anchored to the nth (0-based) rendered user prompt.
     pub by_prompt: HashMap<usize, Vec<InlineImageItem>>,
+    by_swarm_image: HashMap<String, InlineImageItem>,
     /// Images with no usable anchor; rendered at the end of the transcript.
     pub unanchored: Vec<InlineImageItem>,
 }
@@ -717,7 +739,19 @@ pub(crate) struct AnchoredInlineImages {
 impl AnchoredInlineImages {
     #[cfg(test)]
     pub(crate) fn has_anchored(&self) -> bool {
-        !self.by_tool.is_empty() || !self.by_prompt.is_empty()
+        !self.by_tool.is_empty() || !self.by_prompt.is_empty() || !self.by_swarm_image.is_empty()
+    }
+
+    pub(crate) fn swarm_images<'a>(
+        &'a self,
+        content: &'a str,
+    ) -> impl Iterator<Item = &'a InlineImageItem> {
+        swarm_image_ids(if self.by_swarm_image.is_empty() {
+            ""
+        } else {
+            content
+        })
+        .filter_map(|id| self.by_swarm_image.get(id))
     }
 
     /// Items that will NOT be placed inside the transcript body: unanchored
@@ -730,12 +764,13 @@ impl AnchoredInlineImages {
         messages: &[jcode_tui_messages::DisplayMessage],
     ) -> Vec<InlineImageItem> {
         let mut items: Vec<InlineImageItem> = self.unanchored.clone();
-        if self.by_tool.is_empty() && self.by_prompt.is_empty() {
+        if self.by_tool.is_empty() && self.by_prompt.is_empty() && self.by_swarm_image.is_empty() {
             return items;
         }
 
         let mut tool_ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
         let mut prompt_count = 0usize;
+        let mut swarm_ids = std::collections::HashSet::new();
         for msg in messages {
             use crate::tui::DisplayMessageRoleExt as _;
             match msg.effective_role() {
@@ -748,6 +783,9 @@ impl AnchoredInlineImages {
                     if !crate::session::is_attached_image_label_text(&msg.content) {
                         prompt_count += 1;
                     }
+                }
+                "swarm" if !self.by_swarm_image.is_empty() => {
+                    swarm_ids.extend(swarm_image_ids(&msg.content));
                 }
                 _ => {}
             }
@@ -763,8 +801,23 @@ impl AnchoredInlineImages {
                 items.extend(bucket.iter().cloned());
             }
         }
+        items.extend(
+            self.by_swarm_image
+                .iter()
+                .filter(|(id, _)| !swarm_ids.contains(id.as_str()))
+                .map(|(_, item)| item.clone()),
+        );
         items
     }
+}
+
+fn swarm_image_ids(content: &str) -> impl Iterator<Item = &str> {
+    let body = jcode_tui_messages::parse_collapsible_swarm_content(content)
+        .map_or(content, |collapsed| collapsed.body);
+    body.split("[#").skip(1).filter_map(|marker| {
+        let (id, _) = marker.split_once(']')?;
+        crate::session::image_catalog::is_image_id(id).then_some(id)
+    })
 }
 
 /// Resolve rendered images into anchored buckets (tool call / user prompt /
@@ -792,7 +845,17 @@ fn resolve_anchored_items_inner(
             Some(crate::session::RenderedImageAnchor::UserPrompt { ordinal }) => {
                 result.by_prompt.entry(*ordinal).or_default().push(item);
             }
-            None => result.unanchored.push(item),
+            None => {
+                if let Some(reference) = &image.session_image
+                    && image.history_message_index.is_some()
+                {
+                    result
+                        .by_swarm_image
+                        .insert(reference.image_id.clone(), item);
+                } else {
+                    result.unanchored.push(item);
+                }
+            }
         }
     }
     result
@@ -941,7 +1004,9 @@ pub(crate) fn image_label_line(
         );
     }
     let mut suffix = vec![Span::raw("  ")];
-    suffix.extend(super::viewport::shortcut_badge_spans('I', dim, dim, dim));
+    suffix.extend(super::shortcut_badge::shortcut_badge_spans(
+        'I', dim, dim, dim,
+    ));
     suffix.push(Span::raw(" "));
     if images_visible {
         suffix.push(Span::styled("hide", dim));

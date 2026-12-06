@@ -1,12 +1,13 @@
 //! Built-in voice input for the terminal UI, matching Jcode Desktop.
 //!
 //! Press the voice key (Ctrl+Space by default) or run `/voice`, speak, then
-//! press again to send. On terminals that report key releases (Kitty keyboard
-//! protocol), holding the key and letting go also sends, like Desktop's
-//! hold-to-talk. Esc cancels. Audio streams to Nari while recording, the live
-//! transcript and a level meter show in the status line, and the final text is
-//! sent to the agent wrapped in `<transcription>` tags. Whatever is already
-//! typed in the composer stays there, untouched.
+//! press again to stop. On terminals that report key releases (Kitty keyboard
+//! protocol), holding the key and letting go also stops, like Desktop's
+//! hold-to-talk. Esc cancels. Audio streams to the configured provider
+//! (`[dictation] backend`: Nari or Soniox) while recording, the live partial
+//! transcript and a level meter show in the composer, and the final text is
+//! applied per `[dictation] mode`. The default `insert` puts it at the caret in
+//! the composer for editing and never sends; the typed draft stays where it is.
 use super::*;
 use crossterm::event::KeyEvent;
 use jcode_voice::{self as voice, NariEvent, NariRecording, VoiceError};
@@ -20,11 +21,11 @@ const HOLD_TO_TALK: Duration = Duration::from_millis(400);
 /// Presses closer together than this are one continuous hold, not a toggle.
 const REPEAT_DEBOUNCE: Duration = Duration::from_millis(300);
 /// Meter and live transcript refresh cadence while voice input is active.
-const METER_TICK: Duration = Duration::from_millis(80);
+const METER_TICK: Duration = Duration::from_millis(50);
 const METER_BARS: usize = 10;
-/// Level history kept for the composer waveform, which is wider than the
-/// status-line meter.
-const LEVEL_HISTORY: usize = 64;
+/// Level history kept for the composer waveform (2 samples per Braille cell,
+/// up to 48 cells wide).
+const LEVEL_HISTORY: usize = 96;
 const LIVE_TAIL_CHARS: usize = 56;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +42,10 @@ pub(crate) struct VoiceInput {
     pressed_at: Instant,
     live: String,
     levels: VecDeque<f32>,
+    /// Provider and model that were started, for messages.
+    label: String,
+    /// Why the provider stream ended early. The text so far is still delivered.
+    interrupted: Option<VoiceError>,
 }
 
 impl Drop for VoiceInput {
@@ -129,6 +134,10 @@ impl App {
     }
 
     pub(crate) fn toggle_voice_input(&mut self) {
+        if crate::tui::jarvis::always_on() {
+            self.toggle_always_listening();
+            return;
+        }
         match self.voice_input.as_ref().map(|voice| voice.phase) {
             None => self.start_voice_input(),
             Some(VoicePhase::Recording) => self.stop_voice_input(),
@@ -139,15 +148,10 @@ impl App {
     }
 
     fn start_voice_input(&mut self) {
-        let Some(key) = voice::nari_api_key() else {
-            self.push_display_message(DisplayMessage::error(
-                "Voice input needs a Nari API key. Set `NARI_API_KEY`, or add \
-                 `NARI_API_KEY=...` to `~/.config/jcode/nari.env`."
-                    .to_string(),
-            ));
-            self.set_status_notice("Voice input not configured");
-            return;
-        };
+        self.cancel_jarvis_speech();
+        // `[dictation] backend` picks the provider: auto uses a Nari key when
+        // present, else a Soniox one. Missing keys fail as a provider-specific
+        // error from `start_configured`, so the message names the right key.
         let recorder = crate::config::config().dictation.recorder.clone();
         if !voice::NATIVE_CAPTURE
             && recorder.trim().is_empty()
@@ -165,15 +169,21 @@ impl App {
         }
         voice::timing::begin();
         let cancel = Arc::new(AtomicBool::new(false));
-        // Nonblocking: the microphone opens and the Nari handshake runs in the
-        // background while audio buffers, so the first words are kept.
-        let recording = match NariRecording::start_auto(cancel, &key, &recorder) {
-            Ok(recording) => recording,
+        // Nonblocking: the microphone opens and the provider handshake runs in
+        // the background while audio buffers, so the first words are kept.
+        let (recording, plan) = match NariRecording::start_configured_plan(cancel) {
+            Ok(started) => started,
             Err(error) => {
-                self.report_voice_error(&error);
+                self.report_voice_error(&voice::configured_label(), &error);
                 return;
             }
         };
+        let label = if plan.auto {
+            format!("auto: {}", plan.label())
+        } else {
+            plan.label()
+        };
+        self.set_status_notice(format!("Listening: {label}"));
         let waker_done = Arc::new(AtomicBool::new(false));
         spawn_voice_waker(recording.event_notify(), waker_done.clone());
         let now = Instant::now();
@@ -186,6 +196,8 @@ impl App {
             pressed_at: now,
             live: String::new(),
             levels: VecDeque::with_capacity(LEVEL_HISTORY),
+            label,
+            interrupted: None,
         });
     }
 
@@ -207,15 +219,19 @@ impl App {
         }
     }
 
-    fn report_voice_error(&mut self, error: &VoiceError) {
+    fn report_voice_error(&mut self, label: &str, error: &VoiceError) {
         let hint = match error {
             VoiceError::MicrophoneUnavailable if !voice::NATIVE_CAPTURE => {
                 " Check that a microphone is connected, or set `[dictation] recorder`."
             }
+            VoiceError::NariNotConfigured | VoiceError::SonioxNotConfigured => {
+                " Set `[dictation] backend` and its key in `~/.jcode/config.toml` \
+                 (soniox.env or nari.env in the jcode config dir)."
+            }
             _ => "",
         };
         self.push_display_message(DisplayMessage::error(format!(
-            "Voice input failed: {error}.{hint}"
+            "Voice input failed ({label}): {error}.{hint}"
         )));
         self.set_status_notice("Voice input failed");
     }
@@ -247,16 +263,28 @@ impl App {
                 VoicePoll::Idle
             };
         };
-        self.voice_input = None;
+        let (label, interrupted) = self
+            .voice_input
+            .take()
+            .map(|voice| (voice.label.clone(), voice.interrupted.clone()))
+            .unwrap_or_default();
         match result {
-            Ok(text) if !text.trim().is_empty() => VoicePoll::Transcript(text),
+            Ok(text) if !text.trim().is_empty() => {
+                if let Some(error) = interrupted {
+                    // The words are kept. Say why the stream stopped early.
+                    self.push_display_message(DisplayMessage::system(format!(
+                        "Voice input ({label}) stopped early: {error}. The words captured before that were kept."
+                    )));
+                }
+                VoicePoll::Transcript(text)
+            }
             Ok(_) => {
                 self.set_status_notice("No speech detected");
                 VoicePoll::Changed
             }
             Err(VoiceError::Cancelled) => VoicePoll::Changed,
             Err(error) => {
-                self.report_voice_error(&error);
+                self.report_voice_error(&label, &error);
                 VoicePoll::Changed
             }
         }
@@ -268,7 +296,10 @@ impl App {
             VoicePoll::Idle => false,
             VoicePoll::Changed => true,
             VoicePoll::Transcript(text) => {
-                super::remote::submit_voice_transcript(self, &text);
+                // `[dictation] mode` decides: the default `insert` drops the
+                // words at the caret for editing, `send` submits immediately.
+                let mode = super::remote::voice_transcript_mode();
+                super::remote::apply_voice_transcript(self, &text, mode);
                 true
             }
         }
@@ -279,6 +310,9 @@ impl App {
         &mut self,
         activity: crate::protocol::VoiceActivity,
     ) {
+        if matches!(activity, crate::protocol::VoiceActivity::Recording { .. }) {
+            self.cancel_jarvis_speech();
+        }
         self.external_voice = match activity {
             crate::protocol::VoiceActivity::Idle => None,
             activity => Some((activity, Instant::now())),
@@ -297,10 +331,12 @@ impl App {
     /// Status-line text while voice input is active: `(recording, text)`.
     /// Empty when the composer shows it instead.
     pub(crate) fn voice_input_status_line(&self) -> Option<(bool, String)> {
-        if crate::config::config().dictation.composer_preview {
-            return None;
+        if !crate::config::config().dictation.composer_preview
+            && let Some(status) = self.voice_status_line_text()
+        {
+            return Some(status);
         }
-        self.voice_status_line_text()
+        None
     }
 
     /// Live voice state for the composer, built-in recording first, then
@@ -340,13 +376,8 @@ impl App {
         Some(match voice.phase {
             VoicePhase::Recording => {
                 let secs = voice.started.elapsed().as_secs();
-                let start = voice.levels.len().saturating_sub(METER_BARS);
-                let meter: String = voice
-                    .levels
-                    .iter()
-                    .skip(start)
-                    .map(|level| meter_bar(*level))
-                    .collect();
+                let levels: Vec<f32> = voice.levels.iter().copied().collect();
+                let meter = braille_meter(&levels, METER_BARS);
                 let heard = if live.is_empty() {
                     "listening…".to_string()
                 } else {
@@ -423,8 +454,7 @@ fn external_voice_line(
                 return None;
             }
             let secs = elapsed_ms / 1000;
-            let start = levels.len().saturating_sub(METER_BARS);
-            let meter: String = levels[start..].iter().map(|l| meter_bar(*l)).collect();
+            let meter = braille_meter(levels, METER_BARS);
             let live = live_tail(live);
             let heard = if live.is_empty() {
                 "listening…".to_string()
@@ -468,6 +498,7 @@ fn drain_voice_events(
                 voice.live = text;
                 *changed = true;
             }
+            NariEvent::Interrupted(error) => voice.interrupted = Some(error),
             NariEvent::Finished(result) => return Some(result),
         }
     }
@@ -491,12 +522,40 @@ fn spawn_voice_waker(notify: Arc<tokio::sync::Notify>, done: Arc<AtomicBool>) {
     });
 }
 
-/// RMS level to a meter glyph. Speech RMS sits around 0.02 to 0.2, so the
-/// scale is compressed to keep normal speech visibly moving.
-fn meter_bar(level: f32) -> char {
-    const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-    let scaled = (level.max(0.0) * 4.0).sqrt().min(1.0);
-    BARS[(scaled * 7.0).round() as usize]
+/// Normalize an RMS level to 0..=1 relative to the visible window's peak.
+fn meter_height(level: f32, peak: f32) -> f32 {
+    const NOISE_FLOOR: f32 = 0.002;
+    const MIN_PEAK: f32 = 0.03;
+    if level <= NOISE_FLOOR {
+        return 0.0;
+    }
+    let span = (peak.max(MIN_PEAK) - NOISE_FLOOR).max(f32::EPSILON);
+    ((level - NOISE_FLOOR) / span).clamp(0.0, 1.0).powf(0.55)
+}
+
+/// Pack up to `cells * 2` recent RMS levels into 2-column Braille dot bars,
+/// newest on the right.
+fn braille_meter(levels: &[f32], cells: usize) -> String {
+    const LEFT_COL: [u32; 4] = [0x40, 0x44, 0x46, 0x47];
+    const RIGHT_COL: [u32; 4] = [0x80, 0xA0, 0xB0, 0xB8];
+    let max_samples = cells * 2;
+    let start = levels.len().saturating_sub(max_samples);
+    let visible = &levels[start..];
+    let peak = visible.iter().copied().fold(0.03f32, f32::max);
+    let mut out = String::with_capacity(visible.len().div_ceil(2) * 3);
+    let mut i = 0;
+    if visible.len() % 2 == 1 {
+        let r = RIGHT_COL[(meter_height(visible[0], peak) * 3.0).round() as usize];
+        out.push(char::from_u32(0x2800 | r).unwrap_or('⣀'));
+        i = 1;
+    }
+    while i + 1 < visible.len() {
+        let l = LEFT_COL[(meter_height(visible[i], peak) * 3.0).round() as usize];
+        let r = RIGHT_COL[(meter_height(visible[i + 1], peak) * 3.0).round() as usize];
+        out.push(char::from_u32(0x2800 | l | r).unwrap_or('⣀'));
+        i += 2;
+    }
+    out
 }
 
 fn live_tail(text: &str) -> String {
@@ -515,12 +574,12 @@ mod tests {
 
     #[test]
     fn meter_is_flat_for_silence_and_full_for_loud_speech() {
-        assert_eq!(meter_bar(0.0), '▁');
-        assert_eq!(meter_bar(-1.0), '▁');
-        assert_eq!(meter_bar(0.25), '█');
-        assert_eq!(meter_bar(1.0), '█');
-        let speech = meter_bar(0.05);
-        assert!(speech != '▁' && speech != '█', "{speech}");
+        assert_eq!(braille_meter(&[0.0, 0.0], 4), "⣀");
+        assert_eq!(braille_meter(&[-1.0, -1.0], 4), "⣀");
+        assert_eq!(braille_meter(&[0.25, 0.25], 4), "⣿");
+        assert_eq!(braille_meter(&[1.0, 1.0], 4), "⣿");
+        let speech = braille_meter(&[0.015, 0.015], 4);
+        assert!(speech != "⣀" && speech != "⣿", "{speech}");
     }
 
     #[test]
@@ -528,17 +587,19 @@ mod tests {
         use crate::protocol::VoiceActivity;
         let recording = VoiceActivity::Recording {
             elapsed_ms: 65_000,
-            levels: vec![0.0; 14].into_iter().chain([1.0]).collect(),
+            levels: vec![0.0; 19].into_iter().chain([1.0]).collect(),
             live: "hello there".into(),
         };
         let (rec, line) = external_voice_line(&recording, Duration::ZERO).unwrap();
         assert!(rec);
         assert!(line.starts_with("● 1:05 "), "{line}");
         assert_eq!(
-            line.chars().filter(|c| "▁▂▃▄▅▆▇█".contains(*c)).count(),
+            line.chars()
+                .filter(|c| ('\u{2800}'..='\u{28ff}').contains(c))
+                .count(),
             METER_BARS
         );
-        assert!(line.contains('█') && line.contains("hello there"));
+        assert!(line.contains('⣸') && line.contains("hello there"), "{line}");
         assert!(external_voice_line(&recording, Duration::from_secs(4)).is_none());
         let transcribing = VoiceActivity::Transcribing {
             live: String::new(),

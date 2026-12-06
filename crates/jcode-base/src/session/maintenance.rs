@@ -44,6 +44,7 @@ pub fn prune_old_session_backups() {
             return;
         }
         prune_old_session_backups_in(&sessions_dir, Local::now());
+        prune_orphan_tool_results(&base, std::time::SystemTime::now());
     }
 }
 
@@ -63,7 +64,7 @@ fn claim_prune_slot(base: &Path) -> bool {
         return false;
     }
     // Touch (create or refresh) the marker to claim the slot.
-    std::fs::write(&marker, b"").is_ok()
+    storage::touch_stamp(&marker).is_ok()
 }
 
 /// Core of [`prune_old_session_backups`], parameterized on the directory and
@@ -90,12 +91,71 @@ fn prune_old_session_backups_in(sessions_dir: &Path, now: DateTime<Local>) {
     }
 }
 
+fn prune_orphan_tool_results(base: &Path, now: std::time::SystemTime) {
+    let Ok(entries) = std::fs::read_dir(base.join("session-tool-results")) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(id) = name.to_str() else { continue };
+        let snapshot = super::storage_paths::session_path_in_dir(base, id);
+        let journal = super::storage_paths::session_journal_path_from_snapshot(&snapshot);
+        let backup = snapshot.with_extension("bak");
+        // A live session may not have checkpointed its first result yet. Wait
+        // for the directory to age and err on the side of keeping its data.
+        if [snapshot, journal, backup]
+            .iter()
+            .any(|path| !matches!(path.try_exists(), Ok(false)))
+        {
+            continue;
+        }
+        if entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .is_ok_and(|mtime| {
+                    now.duration_since(mtime)
+                        .is_ok_and(|age| age.as_secs() >= PRUNE_INTERVAL_SECS)
+                })
+            && let Err(error) = std::fs::remove_dir_all(entry.path())
+        {
+            crate::logging::warn(&format!(
+                "Cannot prune tool results at {}: {error}",
+                entry.path().display()
+            ));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs::{self, File};
     use std::io::Write;
     use std::time::{Duration as StdDuration, SystemTime};
+
+    #[test]
+    fn tool_results_survive_archive_and_are_pruned_after_transcript_removal() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("session-tool-results");
+        let retained = root.join("retained");
+        let removed = root.join("removed");
+        fs::create_dir_all(&retained).unwrap();
+        fs::create_dir_all(&removed).unwrap();
+        fs::write(removed.join("result"), "payload").unwrap();
+        let snapshot = super::super::storage_paths::session_path_in_dir(home.path(), "retained");
+        fs::create_dir_all(snapshot.parent().unwrap()).unwrap();
+        fs::write(&snapshot, "{}").unwrap();
+        prune_orphan_tool_results(home.path(), SystemTime::now());
+        assert!(removed.exists());
+        let old_enough = SystemTime::now() + StdDuration::from_secs(PRUNE_INTERVAL_SECS + 1);
+        prune_orphan_tool_results(home.path(), old_enough);
+        assert!(!removed.exists());
+        assert!(retained.exists());
+        fs::remove_file(snapshot).unwrap();
+        prune_orphan_tool_results(home.path(), old_enough);
+        assert!(!retained.exists());
+    }
 
     #[test]
     fn claim_prune_slot_rate_limits_within_interval_and_reclaims_after() {
@@ -131,6 +191,7 @@ mod tests {
             claim_prune_slot(&dir),
             "claim should succeed after the interval elapses"
         );
+        assert!(!claim_prune_slot(&dir), "refresh must close the slot again");
 
         fs::remove_dir_all(&dir).ok();
     }

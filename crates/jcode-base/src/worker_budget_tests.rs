@@ -1,0 +1,479 @@
+use super::pending::submit_in;
+use super::provider_requests::reserve_in;
+use super::*;
+
+fn db() -> Connection {
+    let db = Connection::open_in_memory().unwrap();
+    initialize(&db).unwrap();
+    db
+}
+
+fn delta(tool_calls: u64, runtime_secs: u64) -> BudgetDelta {
+    BudgetDelta {
+        tool_calls,
+        runtime_secs,
+        ..Default::default()
+    }
+}
+
+fn request(worker: &str, coordinator: &str, extra: BudgetDelta) -> BudgetRequest {
+    BudgetRequest {
+        id: format!("request-{worker}"),
+        worker: worker.into(),
+        coordinator: coordinator.into(),
+        extra,
+        reason: "One check remains".into(),
+        remaining_work: "Run it and report the result".into(),
+    }
+}
+
+fn calls(tool_calls: u64) -> SpawnLimits {
+    SpawnLimits {
+        tool_calls: Some(tool_calls),
+        ..Default::default()
+    }
+}
+
+fn requests(limit: u32) -> SpawnLimits {
+    SpawnLimits {
+        requests: Some(limit),
+        ..Default::default()
+    }
+}
+
+fn more_requests(requests: u32) -> BudgetDelta {
+    BudgetDelta {
+        requests,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn requests_resume_only_after_a_grant_and_stay_granted_across_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.sqlite3");
+    let mut db = Connection::open(&path).unwrap();
+    initialize(&db).unwrap();
+    register(&db, "worker", requests(1), 0).unwrap();
+    assert_eq!(
+        reserve_in(&mut db, "worker", 0).unwrap(),
+        ProviderRequest::Allowed
+    );
+    assert_eq!(
+        reserve_in(&mut db, "worker", 1).unwrap(),
+        ProviderRequest::Exhausted { used: 1, limit: 1 }
+    );
+    let extra = more_requests(1);
+    let extension = request("worker", "root", extra);
+    submit_in(&mut db, extension.clone(), 1).unwrap();
+    assert_eq!(
+        reserve_in(&mut db, "worker", 1).unwrap(),
+        ProviderRequest::Pending
+    );
+    decide_in(
+        &mut db,
+        "worker",
+        "root",
+        &extension.id,
+        &BudgetDecision::Grant { extra },
+        2,
+    )
+    .unwrap();
+    drop(db);
+    let mut db = Connection::open(&path).unwrap();
+    assert_eq!(
+        reserve_in(&mut db, "worker", 1).unwrap(),
+        ProviderRequest::Allowed
+    );
+    assert_eq!(
+        reserve_in(&mut db, "worker", 2).unwrap(),
+        ProviderRequest::Exhausted { used: 2, limit: 2 }
+    );
+}
+
+#[test]
+fn denied_requests_do_not_dispatch_or_request_again() {
+    let mut db = db();
+    register(&db, "worker", requests(1), 0).unwrap();
+    // A worker already at its limit before upgrading still needs a grant.
+    assert_eq!(
+        reserve_in(&mut db, "worker", 1).unwrap(),
+        ProviderRequest::Exhausted { used: 1, limit: 1 }
+    );
+    let extension = request("worker", "root", more_requests(1));
+    submit_in(&mut db, extension.clone(), 1).unwrap();
+    let reason = "No more provider calls".to_string();
+    decide_in(
+        &mut db,
+        "worker",
+        "root",
+        &extension.id,
+        &BudgetDecision::Deny {
+            reason: reason.clone(),
+        },
+        2,
+    )
+    .unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            reserve_in(&mut db, "worker", 1).unwrap(),
+            ProviderRequest::Denied(reason.clone())
+        );
+    }
+}
+
+#[test]
+fn a_coordinator_cannot_widen_its_request_ceiling_or_spend_delegated_requests() {
+    let mut db = db();
+    register(&db, "parent", requests(2), 0).unwrap();
+    assert_eq!(
+        reserve_in(&mut db, "parent", 0).unwrap(),
+        ProviderRequest::Allowed
+    );
+    let extra = more_requests(1);
+    let grant = BudgetDecision::Grant { extra };
+    for (child, cap) in [("at-ceiling", 2), ("first", 1), ("second", 1)] {
+        register(&db, child, requests(cap), 0).unwrap();
+        submit_in(&mut db, request(child, "parent", extra), 1).unwrap();
+    }
+    assert!(
+        decide_in(
+            &mut db,
+            "at-ceiling",
+            "parent",
+            "request-at-ceiling",
+            &grant,
+            2
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("exceed the coordinator's grant")
+    );
+    decide_in(&mut db, "first", "parent", "request-first", &grant, 2).unwrap();
+    assert!(
+        decide_in(&mut db, "second", "parent", "request-second", &grant, 2)
+            .unwrap_err()
+            .to_string()
+            .contains("remaining budget")
+    );
+    assert_eq!(
+        reserve_in(&mut db, "parent", 1).unwrap(),
+        ProviderRequest::Exhausted { used: 2, limit: 2 }
+    );
+}
+
+#[test]
+fn warn_once_at_eighty_percent_and_refuse_the_first_extra_call() {
+    let mut db = db();
+    register(&db, "worker", calls(5), 0).unwrap();
+    for _ in 0..3 {
+        assert!(admit(&mut db, "worker", false, 0).unwrap());
+    }
+    assert_eq!(warn(&mut db, "worker", 0).unwrap(), None);
+    admit(&mut db, "worker", false, 0).unwrap();
+    let warning = warn(&mut db, "worker", 0).unwrap().unwrap();
+    assert!(warning.contains("tool_calls: 4/5") && warning.contains("request_budget"));
+    assert_eq!(warn(&mut db, "worker", 0).unwrap(), None);
+    admit(&mut db, "worker", false, 0).unwrap();
+    let error = admit(&mut db, "worker", false, 0).unwrap_err();
+    assert!(error.is::<Exhausted>());
+    assert!(error.to_string().contains("5/5"));
+    assert!(admit(&mut db, "worker", true, 0).unwrap());
+
+    submit_in(&mut db, request("worker", "root", delta(5, 0)), 1).unwrap();
+    decide_in(
+        &mut db,
+        "worker",
+        "root",
+        "request-worker",
+        &BudgetDecision::Grant { extra: delta(5, 0) },
+        2,
+    )
+    .unwrap();
+    assert_eq!(warn(&mut db, "worker", 2).unwrap(), None);
+    for _ in 0..3 {
+        admit(&mut db, "worker", false, 2).unwrap();
+    }
+    assert!(
+        warn(&mut db, "worker", 2)
+            .unwrap()
+            .unwrap()
+            .contains("8/10")
+    );
+}
+
+#[test]
+fn denial_remains_blocked_and_one_approved_extension_reopens_immediately() {
+    let mut db = db();
+    register(&db, "worker", calls(1), 0).unwrap();
+    admit(&mut db, "worker", false, 0).unwrap();
+    let requested = request("worker", "root", delta(1, 0));
+    submit_in(&mut db, requested.clone(), 1).unwrap();
+    for actor in ["worker", "sibling"] {
+        assert!(
+            decide_in(
+                &mut db,
+                "worker",
+                actor,
+                &requested.id,
+                &BudgetDecision::Grant { extra: delta(1, 0) },
+                2
+            )
+            .is_err()
+        );
+    }
+    decide_in(
+        &mut db,
+        "worker",
+        "root",
+        &requested.id,
+        &BudgetDecision::Deny {
+            reason: "Time to report".into(),
+        },
+        3,
+    )
+    .unwrap();
+    assert!(
+        admit(&mut db, "worker", false, 4)
+            .unwrap_err()
+            .to_string()
+            .contains("Time to report")
+    );
+    submit_in(
+        &mut db,
+        BudgetRequest {
+            id: "second-request".into(),
+            ..requested
+        },
+        5,
+    )
+    .unwrap();
+    let grant = BudgetDecision::Grant { extra: delta(1, 0) };
+    assert!(decide_in(&mut db, "worker", "root", "request-worker", &grant, 6).is_err());
+    decide_in(&mut db, "worker", "root", "second-request", &grant, 6).unwrap();
+    assert!(decide_in(&mut db, "worker", "root", "second-request", &grant, 6).is_err());
+    assert!(admit(&mut db, "worker", false, 7).unwrap());
+    assert!(
+        admit(&mut db, "worker", false, 8)
+            .unwrap_err()
+            .to_string()
+            .contains("2/2")
+    );
+}
+
+#[test]
+fn nested_extensions_debit_the_parents_remaining_budget_across_children() {
+    let mut db = db();
+    register(&db, "parent", calls(3), 0).unwrap();
+    admit(&mut db, "parent", false, 0).unwrap();
+    for child in ["first", "second"] {
+        register(&db, child, calls(1), 0).unwrap();
+        submit_in(&mut db, request(child, "parent", delta(2, 0)), 1).unwrap();
+    }
+    let grant = BudgetDecision::Grant { extra: delta(2, 0) };
+    decide_in(&mut db, "first", "parent", "request-first", &grant, 1).unwrap();
+    assert!(
+        decide_in(&mut db, "second", "parent", "request-second", &grant, 1)
+            .unwrap_err()
+            .to_string()
+            .contains("remaining budget")
+    );
+    assert!(
+        admit(&mut db, "parent", false, 2)
+            .unwrap_err()
+            .is::<Exhausted>()
+    );
+}
+
+#[test]
+fn rerouting_pending_budget_revokes_the_old_coordinator_and_request() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let db = open(true).unwrap().unwrap();
+    register(&db, "worker", calls(1), Utc::now().timestamp()).unwrap();
+    drop(db);
+    admit_tool("worker", false).unwrap();
+
+    let pending = submit(request("worker", "parent", delta(1, 0)))
+        .unwrap()
+        .pending;
+    let route = || Some(("fallback-request".into(), "root".into()));
+    let fallback = advance_notice(&pending, BudgetPhase::Escalated, route())
+        .unwrap()
+        .unwrap()
+        .request;
+    assert!(
+        advance_notice(&pending, BudgetPhase::Escalated, route())
+            .unwrap()
+            .is_none()
+    );
+    let persisted = pending_requests().unwrap();
+    assert_eq!(persisted.len(), 1);
+    assert_eq!(persisted[0].request, fallback);
+    assert_eq!(persisted[0].phase(), BudgetPhase::Escalated);
+    assert_eq!(persisted[0].meter.usage.tool_calls, 1);
+    assert_eq!(persisted[0].meter.tool_call_limit, Some(1));
+    let decision = BudgetDecision::Grant { extra: delta(1, 0) };
+    assert!(decide("worker", "parent", &fallback.id, &decision).is_err());
+    assert!(decide("worker", "root", &pending.request.id, &decision).is_err());
+    decide("worker", "root", &fallback.id, &decision).unwrap();
+    assert!(pending_requests().unwrap().is_empty());
+    assert!(admit_tool("worker", false).unwrap());
+    assert!(admit_tool("worker", false).unwrap_err().is::<Exhausted>());
+}
+
+#[test]
+fn unchanged_request_does_not_notify_again_and_replacement_revokes_old_id() {
+    let mut db = db();
+    register(&db, "worker", calls(1), 0).unwrap();
+    let original = request("worker", "root", delta(1, 0));
+    assert!(submit_in(&mut db, original.clone(), 1).unwrap().notify);
+    let duplicate = submit_in(
+        &mut db,
+        BudgetRequest {
+            id: "duplicate".into(),
+            ..original.clone()
+        },
+        2,
+    )
+    .unwrap();
+    assert!(!duplicate.notify);
+    assert_eq!(duplicate.pending.request, original);
+    let replacement = BudgetRequest {
+        id: "replacement".into(),
+        extra: delta(2, 0),
+        reason: "Two checks now remain".into(),
+        ..original.clone()
+    };
+    let update = submit_in(&mut db, replacement.clone(), 3).unwrap();
+    assert!(update.notify);
+    assert_eq!(update.replaced, Some(original));
+    assert_eq!(update.pending.request, replacement);
+    let grant = BudgetDecision::Grant { extra: delta(2, 0) };
+    assert!(decide_in(&mut db, "worker", "root", "request-worker", &grant, 4).is_err());
+    decide_in(&mut db, "worker", "root", "replacement", &grant, 4).unwrap();
+}
+
+#[test]
+fn reload_preserves_runtime_usage_request_and_approved_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("budget.sqlite3");
+    let mut db = Connection::open(&path).unwrap();
+    initialize(&db).unwrap();
+    let limits = SpawnLimits {
+        runtime_secs: Some(10),
+        ..calls(2)
+    };
+    register(&db, "worker", limits, 0).unwrap();
+    admit(&mut db, "worker", false, 1).unwrap();
+    assert!(
+        warn(&mut db, "worker", 8)
+            .unwrap()
+            .unwrap()
+            .contains("runtime_secs: 8/10")
+    );
+    let requested = request("worker", "root", delta(0, 5));
+    submit_in(&mut db, requested.clone(), 10).unwrap();
+    drop(db);
+    let mut db = Connection::open(&path).unwrap();
+    assert!(
+        admit(&mut db, "worker", false, 10)
+            .unwrap_err()
+            .to_string()
+            .contains("runtime_secs 10/10")
+    );
+    let decided = decide_in(
+        &mut db,
+        "worker",
+        "root",
+        &requested.id,
+        &BudgetDecision::Grant { extra: delta(0, 5) },
+        11,
+    )
+    .unwrap();
+    assert_eq!(decided, requested);
+    drop(db);
+    let mut db = Connection::open(path).unwrap();
+    register(&db, "worker", limits, 0).unwrap();
+    assert_eq!(warn(&mut db, "worker", 12).unwrap(), None);
+    assert!(admit(&mut db, "worker", false, 12).unwrap());
+    assert!(
+        admit(&mut db, "worker", false, 12)
+            .unwrap_err()
+            .to_string()
+            .contains("tool_calls 2/2")
+    );
+}
+
+#[test]
+fn time_grant_adds_usable_time_even_after_an_overdue_request_and_wait() {
+    let mut db = db();
+    register(
+        &db,
+        "worker",
+        SpawnLimits {
+            runtime_secs: Some(20),
+            ..Default::default()
+        },
+        0,
+    )
+    .unwrap();
+    let request = request("worker", "root", delta(0, 5));
+    submit_in(&mut db, request, 23).unwrap();
+    assert!(
+        admit(&mut db, "worker", false, 36)
+            .unwrap_err()
+            .to_string()
+            .contains("23/20")
+    );
+    decide_in(
+        &mut db,
+        "worker",
+        "root",
+        "request-worker",
+        &BudgetDecision::Grant { extra: delta(0, 5) },
+        37,
+    )
+    .unwrap();
+    assert!(admit(&mut db, "worker", false, 41).unwrap());
+    assert!(
+        admit(&mut db, "worker", false, 42)
+            .unwrap_err()
+            .is::<Exhausted>()
+    );
+}
+
+#[test]
+fn zero_config_means_unlimited_but_unset_means_default() {
+    use jcode_session_types::budget::WorkerBudgetConfig;
+    let defaults: WorkerBudgetConfig = serde_json::from_value(serde_json::json!({})).unwrap();
+    assert_eq!(defaults.initial().tool_calls, Some(600));
+    assert_eq!(defaults.initial().runtime_secs, Some(28_800));
+    let unlimited: WorkerBudgetConfig = serde_json::from_value(
+        serde_json::json!({"worker_default_tool_calls": 0, "worker_default_runtime_secs": 0}),
+    )
+    .unwrap();
+    let mut db = db();
+    register(&db, "worker", unlimited.initial(), 0).unwrap();
+    for _ in 0..601 {
+        assert!(admit(&mut db, "worker", false, 28_801).unwrap());
+    }
+    assert_eq!(warn(&mut db, "worker", 28_801).unwrap(), None);
+}
+
+#[tokio::test]
+async fn native_budget_keeps_the_non_file_tool_guard_and_allows_reporting() {
+    use crate::hooks::{GateDecision, run_pre_tool_gate_with_budget};
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let input = serde_json::json!({
+        "command": concat!("cat worker-budgets", ".sqlite3")
+    })
+    .to_string();
+    let guarded = run_pre_tool_gate_with_budget("worker", None, "bash", &input, true).await;
+    assert!(matches!(guarded.decision, GateDecision::Block { .. }));
+    for tool in ["swarm", "todo"] {
+        let reporter = run_pre_tool_gate_with_budget("worker", None, tool, &input, true).await;
+        assert_eq!(reporter.decision, GateDecision::Allow);
+    }
+    let root = run_pre_tool_gate_with_budget("root", None, "bash", &input, false).await;
+    assert_eq!(root.decision, GateDecision::Allow);
+}
