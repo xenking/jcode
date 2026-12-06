@@ -146,6 +146,7 @@ fn replay_destructive_commands() {
             home_dir: Some("/home/replay".into()),
             scratch_dir: Some("/tmp/jcode-replay/scratch".into()),
             temp_dir: Some("/tmp/jcode-replay/temp".into()),
+            ..Default::default()
         };
         let assessment = assess(command, &ctx);
         let verdict = match gate(&assessment, &Justification::default()) {

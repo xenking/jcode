@@ -22,18 +22,6 @@ pub use provider_requests::{ProviderRequest, reserve_provider_request};
 
 pub const LEDGER_FILENAME: &str = concat!("worker-budgets", ".sqlite3");
 
-pub(crate) fn mentions_budget_store(tool: &str, input: &str) -> bool {
-    // File tools check resolved targets in the registry after hooks run.
-    if matches!(tool, "swarm" | "todo" | "edit" | "write" | "apply_patch") {
-        return false;
-    }
-    input.contains(LEDGER_FILENAME)
-        || input.match_indices("worker-budget").any(|(offset, stem)| {
-            let rest = &input[offset + stem.len()..];
-            rest.starts_with(".json") || rest.starts_with("-state.json")
-        })
-}
-
 #[derive(Debug, Serialize, Deserialize)]
 struct Budget {
     limits: SpawnLimits,

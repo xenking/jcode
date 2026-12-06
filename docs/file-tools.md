@@ -4,7 +4,7 @@ Local text `read` reports a range past EOF separately from an empty file. A comp
 
 ## Native read scheduling
 
-Both agent turn loops can start up to four consecutive local regular-file `read` calls together. Writes, unknown tools, SDK overrides, remote execution and configured tool hooks are barriers. Results are published in request order. Explicit `batch` and `codemode` keep their existing execution semantics. Verify with `verify-jcode drive --evidence "$E" read-overlap`: two registry start events must precede either completion, and both file contents must appear in the correct order in the next model request.
+Both agent turn loops can start up to four consecutive local regular-file `read` calls together. Writes, unknown tools, SDK overrides and remote execution are barriers. Configured tool hooks are not: each overlapped `read` still passes `pre_tool_transform` and `pre_tool`, and its effect is classified on the input those hooks let through, so a hook that rewrites a read into anything else fails that call instead of running it in parallel. Results are published in request order. Explicit `batch` and `codemode` keep their existing execution semantics. Verify with `verify-jcode drive --evidence "$E" read-overlap`: two registry start events must precede either completion, and both file contents must appear in the correct order in the next model request.
 
 ## Version-checked line anchors (experimental)
 

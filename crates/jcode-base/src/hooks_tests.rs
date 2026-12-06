@@ -210,6 +210,85 @@ async fn pre_tool_gate_allows_on_exit_zero_and_blocks_on_exit_two() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn a_tool_matcher_spawns_the_hook_only_for_the_tools_it_names() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let marker = temp.path().join("calls");
+    let hook = write_executable_script(
+        temp.path(),
+        "bash-only.sh",
+        &format!(
+            "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$JCODE_HOOK_TOOL_NAME\" >> {}\nexit 0\n",
+            crate::terminal_launch::sh_escape(&marker.to_string_lossy())
+        ),
+    );
+    let everywhere = write_executable_script(temp.path(), "all.sh", "#!/bin/sh\nexit 0\n");
+    let config = format!(
+        r#"[{{ command = "{}", tools = ["bash"] }}, "{}"]"#,
+        hook.display(),
+        everywhere.display()
+    );
+    let _env = gate_test_config(&config, 5000);
+
+    assert_eq!(
+        hook_commands("pre_tool", Some("read")),
+        [everywhere.display().to_string()]
+    );
+    assert_eq!(hook_commands("pre_tool", Some("bash")).len(), 2);
+    assert!(hook_configured("pre_tool", None));
+    run_pre_tool_gate("ses_matcher", None, "read", "{}").await;
+    run_pre_tool_gate("ses_matcher", None, "bash", "{}").await;
+    assert_eq!(
+        std::fs::read_to_string(&marker).unwrap_or_default(),
+        "bash\n"
+    );
+}
+
+#[test]
+fn hook_entries_accept_plain_strings_and_tool_tables() {
+    let config: jcode_config_types::HooksConfig = toml::from_str(
+        r#"
+pre_tool = "plain-gate"
+post_tool_feedback = ["lint-all", { command = "lint-prose", tools = ["write", "edit"] }]
+post_tool = { command = "log-bash", tools = ["bash"] }
+"#,
+    )
+    .expect("parse hooks");
+    fn commands<'a>(
+        slot: &'a Option<jcode_config_types::HookCommands>,
+        tool: Option<&'a str>,
+    ) -> Vec<&'a str> {
+        slot.as_ref()
+            .map(|commands| commands.for_tool(tool).collect())
+            .unwrap_or_default()
+    }
+    assert_eq!(commands(&config.pre_tool, Some("read")), ["plain-gate"]);
+    assert_eq!(
+        commands(&config.post_tool_feedback, Some("edit")),
+        ["lint-all", "lint-prose"]
+    );
+    assert_eq!(
+        commands(&config.post_tool_feedback, Some("read")),
+        ["lint-all"]
+    );
+    assert!(commands(&config.post_tool, Some("read")).is_empty());
+
+    let round_trip: jcode_config_types::HooksConfig =
+        toml::from_str(&toml::to_string(&config).expect("serialize hooks")).expect("reparse hooks");
+    assert_eq!(round_trip.pre_tool, config.pre_tool);
+    assert_eq!(round_trip.post_tool, config.post_tool);
+    assert_eq!(round_trip.post_tool_feedback, config.post_tool_feedback);
+    assert!(
+        toml::from_str::<jcode_config_types::HooksConfig>(
+            r#"pre_tool = { command = "x", tool = ["bash"] }"#
+        )
+        .is_err(),
+        "a misspelled matcher must not silently run the hook for every tool"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn pre_tool_gate_runs_every_configured_command_and_preserves_first_block() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("temp dir");

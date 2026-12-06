@@ -1377,7 +1377,7 @@ fn hook_env_override_applies_after_config_is_already_loaded() {
     let _allow_hooks = jcode_base::hooks::TestHooksGuard::allow();
     // Load config before the override exists, as any earlier test would.
     let _ = crate::config::config();
-    let baseline = jcode_base::hooks::hook_commands("post_tool_feedback");
+    let baseline = jcode_base::hooks::hook_commands("post_tool_feedback", None);
 
     let dir = tempfile::tempdir().expect("temp dir");
     let script = dir.path().join("hook.sh");
@@ -1387,14 +1387,14 @@ fn hook_env_override_applies_after_config_is_already_loaded() {
     {
         let _env = set_hook_env("JCODE_HOOK_POST_TOOL_FEEDBACK", &script);
         assert_eq!(
-            jcode_base::hooks::hook_commands("post_tool_feedback"),
+            jcode_base::hooks::hook_commands("post_tool_feedback", None),
             vec![expected],
             "an env override must take effect on an already-loaded config"
         );
     }
 
     assert_eq!(
-        jcode_base::hooks::hook_commands("post_tool_feedback"),
+        jcode_base::hooks::hook_commands("post_tool_feedback", None),
         baseline,
         "dropping the guard restores the previous hook list"
     );
