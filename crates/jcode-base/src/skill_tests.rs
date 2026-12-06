@@ -501,7 +501,7 @@ fn native_ui_mode_is_built_in_and_any_same_named_skill_file_replaces_it() {
         "the model must not self-enable it"
     );
     assert!(builtin.content.contains("applet"));
-    assert_eq!(registry.reload("native-ui").unwrap(), true);
+    assert!(registry.reload("native-ui").unwrap());
     assert!(
         registry.get("native-ui").is_some(),
         "reload dropped the built-in"
@@ -523,7 +523,7 @@ fn native_ui_mode_is_built_in_and_any_same_named_skill_file_replaces_it() {
         assert_eq!(loaded.get("native-ui").unwrap().content, "USER");
         assert_eq!(loaded.get("native-ui").unwrap().source(), SkillSource::User);
     }
-    assert_eq!(loaded.reload("native-ui").unwrap(), true);
+    assert!(loaded.reload("native-ui").unwrap());
     assert_eq!(loaded.get("native-ui").unwrap().content, "USER");
 
     // A project skill beats both.
