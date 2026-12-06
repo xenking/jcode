@@ -327,7 +327,7 @@ class Harness:
         return self.debug("client:" + command)
 
     def debug(self, command, private_exec=False):
-        require(command in {"server:info", "clients:map", "swarm:members", "client:state", "client:history",
+        require(command in {"server:info", "server:turn_activity", "clients:map", "swarm:members", "client:state", "client:history",
                             "client:frame", "client:side-panel:stats"}
                 or private_exec and command in {"reload:verify-exec", "reload:verify-boundary"},
                 "Not a read-only server command")
@@ -1131,7 +1131,7 @@ class Harness:
         return {"jobs": results, "daemon_pid": daemon_pid, "reload_id": reload_id,
                 "previous_server_id": old_server, "server_id": successor["id"], "session_id": sid}
 
-    def drive(self, feature, mode, text=None, keys=None, expect=None, point=None):
+    def drive(self, feature, mode, text=None, keys=None, expect=None, point=None, card="open"):
         self.doctor()
         self.state["drive_sequence"] = self.state.get("drive_sequence", 0) + 1
         number = self.state["drive_sequence"]
@@ -1265,7 +1265,8 @@ class Harness:
                 result.update(self.reload_background(token, start, label,
                     finish_before_attach=feature == "reload-bg-before-attach", wait_in_turn=feature == "reload-bg-wait"))
             elif feature == "reload-ask":
-                result.update(ask_exec.verify(self, point, token, label, wait_for, load_persisted, dump, require))
+                result.update(ask_exec.verify(self, point, token, label, wait_for, load_persisted, dump, require,
+                                              scenario=card))
             elif feature == "reload-selfdev":
                 result.update(self.reload_selfdev(token, label))
             elif feature in {"resume", "restart", "mode-set"}:
@@ -1595,6 +1596,8 @@ def launch_runtime(args, binary, binary_sha256, evidence, root, tmux, repo_head,
            "JCODE_NO_AUTO_UPDATE": "1", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
            "GIT_TERMINAL_PROMPT": "0", "OPENAI_COMPAT_API_KEY": "synthetic-verification-key",
            "JCODE_OPENAI_COMPAT_DEFAULT_MODEL": "fake-model"}
+    if getattr(args, "approval_fixture", False):
+        env["JCODE_MCP_APPROVAL_ATTACH_WAIT_SECS"] = str(ask_exec.ATTACH_WAIT_SECS)
     state = {"schema": 1, "owner": owner, "evidence": str(evidence), "runtime": str(root),
              "cols": args.cols, "rows": args.rows,
              "source_binary": str(binary), "binary_sha256": binary_sha256, "tmux": tmux,
@@ -1607,6 +1610,8 @@ def launch_runtime(args, binary, binary_sha256, evidence, root, tmux, repo_head,
         for name in ("home", "data", "workspace", "control"):
             (root / name).mkdir()
         shutil.copy2(binary, root / "jcode")
+        if getattr(args, "approval_fixture", False):
+            ask_exec.prepare_approval(root, REPO)
         if args.loopback_exec_worker:
             env["JCODE_EXEC_WORKER"] = shlex.join([str(root / "jcode"), "server", "exec-worker"])
         skill = root / "workspace/.jcode/skills/verify-probe"
@@ -1767,6 +1772,7 @@ def main():
     start.add_argument("--nested-swarm", action="store_true", help="Seed distinct disposable worktrees and a depth-two policy")
     start.add_argument("--cold-workers", action="store_true", help="Use a known context window and unload idle workers quickly")
     start.add_argument("--extra-config", help="TOML file appended to the isolated config.toml")
+    start.add_argument("--approval-fixture", action="store_true", help="Enable the isolated approval MCP fixture")
     start.add_argument("--loopback-exec-worker", action="store_true",
                        help="Route Bash through the staged executable's execution worker, with no SSH")
     group = sub.add_parser("cloud-group-return", help="Run the isolated Linux group migration round trip")
@@ -1788,6 +1794,8 @@ def main():
             command.add_argument("--expect", help="Required visible text for exploratory drives")
             command.add_argument("--point", choices=ask_exec.POINTS, default="after-save",
                                  help="When reload-ask submits its answer")
+            command.add_argument("--card", choices=ask_exec.SCENARIOS, default="open",
+                                 help="Which reload-ask card receives an answer")
         if name == "frame":
             command.add_argument("--label", default="manual")
     args = parser.parse_args()
@@ -1811,7 +1819,7 @@ def main():
             if args.command == "doctor":
                 result = harness.doctor()
             elif args.command == "drive":
-                result = harness.drive(args.feature, args.mode, args.text, args.keys, args.expect, args.point)
+                result = harness.drive(args.feature, args.mode, args.text, args.keys, args.expect, args.point, args.card)
             elif args.command == "frame":
                 harness.doctor()
                 harness.frame(args.label)

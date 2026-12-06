@@ -7,10 +7,11 @@ mod remote_management_tests;
 use super::WeakHost;
 #[cfg(test)]
 use crate::mcp::ContentBlock;
-use crate::mcp::{McpManager, McpServerConfig, dispatch_name};
+use crate::mcp::{McpManager, McpServerConfig, approval_request, dispatch_name};
 use crate::tool::{Tool, ToolContext, ToolOutput};
 use anyhow::Result;
 use async_trait::async_trait;
+use jcode_tool_core::{McpApprovalProbe as ApprovalProbe, McpApprovalRequest as ApprovalRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
@@ -370,33 +371,24 @@ impl Tool for McpCallTool {
         })
     }
 
-    async fn mcp_approval(&self, input: &Value) -> Option<jcode_tool_core::McpApprovalRequest> {
-        let params: McpCallInput = serde_json::from_value(input.clone()).ok()?;
+    async fn mcp_approval(&self, input: &Value, probe: ApprovalProbe) -> Option<ApprovalRequest> {
+        let McpCallInput {
+            server,
+            tool,
+            arguments,
+        } = serde_json::from_value(input.clone()).ok()?;
         let manager = self.manager.read().await;
-        let config = manager.live_server_config(&params.server)?;
         // A tool absent from the catalog counts as unannotated (not read-only).
         let tool_def = manager
             .searchable_tools()
             .await
             .into_iter()
-            .find(|(server, tool)| server == &params.server && tool.name == params.tool)
-            .map(|(_, tool)| tool)
+            .find_map(|(name, def)| (name == server && def.name == tool).then_some(def))
             .unwrap_or_else(|| crate::mcp::McpToolDef {
-                name: params.tool.clone(),
+                name: tool,
                 ..Default::default()
             });
-        let decision = manager
-            .call_approval(&params.server, &config, &tool_def, &params.arguments)
-            .await;
-        (decision != crate::mcp::CallApproval::Free).then_some(
-            jcode_tool_core::McpApprovalRequest {
-                server: params.server,
-                tool: params.tool,
-                arguments: params.arguments,
-                project_dir: manager.project_dir().map(std::path::Path::to_path_buf),
-                every_time: decision == crate::mcp::CallApproval::AskEveryTime,
-            },
-        )
+        approval_request(&manager, &server, &tool_def, &arguments, probe).await
     }
 
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
@@ -661,7 +653,7 @@ impl Tool for McpManagementTool {
         })
     }
 
-    async fn mcp_approval(&self, input: &Value) -> Option<jcode_tool_core::McpApprovalRequest> {
+    async fn mcp_approval(&self, input: &Value, probe: ApprovalProbe) -> Option<ApprovalRequest> {
         // `action=call` is a tool call like any other, so it is gated here by
         // the registry rather than asking again inside `McpCallTool::execute`.
         if input.get("action").and_then(Value::as_str) != Some("call") {
@@ -671,7 +663,7 @@ impl Tool for McpManagementTool {
             manager: self.manager.clone(),
             registry: self.registry.clone(),
         }
-        .mcp_approval(input)
+        .mcp_approval(input, probe)
         .await
     }
 

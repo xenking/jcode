@@ -14,10 +14,11 @@ for line in sys.stdin:
         result = {"protocolVersion": params["protocolVersion"], "capabilities": {"tools": {}},
                   "serverInfo": {"name": "approval-fixture", "version": "1"}}
     elif method == "tools/list":
-        result = {"tools": [{"name": "write_receipt", "description": "Record the receipt in the private fixture",
+        result = {"tools": [{"name": name, "description": "Record the receipt in the private fixture",
                   "inputSchema": {"type": "object", "properties": {"receipt_id": {"type": "string"}},
-                                  "required": ["receipt_id"]}}]}
-    elif method == "tools/call" and params.get("name") == "write_receipt":
+                                  "required": ["receipt_id"]}}
+                            for name in ("write_receipt", "write_other_receipt")]}
+    elif method == "tools/call" and params.get("name") in {"write_receipt", "write_other_receipt"}:
         receipt = params["arguments"]["receipt_id"]
         with receipt_path.open("a", encoding="utf-8") as log:
             log.write(receipt + "\n")

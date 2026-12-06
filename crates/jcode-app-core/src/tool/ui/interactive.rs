@@ -16,8 +16,8 @@
 //! assumed answer: nothing but a person's reply resolves an ask. A caller that
 //! cannot wait (an approval gate) bounds only the wait for a client to appear.
 //!
-//! The entry's waiter is the tool call itself; a reload drops it and the
-//! persisted interrupted call is replayed through [`ask`] again.
+//! A safe reload checkpoints the turn and transfers its original card to the
+//! replayed waiter, rather than transferring the waiter itself.
 
 use super::StdinInputRequest;
 use crate::protocol::{
@@ -38,11 +38,13 @@ use tokio_util::sync::CancellationToken;
 #[path = "interactive/ask.rs"]
 mod ask;
 use ask::Deferred;
-pub(super) use ask::prepare_ask;
+use ask::SavedGrant;
 pub(crate) use ask::{
-    AnswerRx, AnsweredAsk, ask_with_body, list_client, open, open_client, owned_pending,
-    prepare_question, update, update_client, wait, withdraw_ask, withdraw_client,
+    AnswerRx, AnsweredAsk, MCP_CHECKPOINTABLE, ask_with_body, checkpoint_cards, list_client,
+    mcp_replay_probe, open, open_client, owned_pending, prepare_question, update, update_client,
+    wait, withdraw_ask, withdraw_client,
 };
+pub(super) use ask::{mcp_decision, prepare_mcp_ask};
 
 #[path = "interactive/desktop.rs"]
 mod desktop;
@@ -93,6 +95,7 @@ struct State {
     /// Pending asks by ask id.
     pending: HashMap<String, Pending>,
     deferred: HashMap<String, Deferred>,
+    parked: HashMap<String, ask::ParkedCard>,
     /// Attached clients by session id.
     clients: HashMap<String, Vec<Client>>,
     /// Sessions that run without a client of their own and how to find their
@@ -149,12 +152,13 @@ struct Pending {
     direct: Option<ClientTx>,
     /// The session whose clients show the card.
     presented_to: Option<String>,
+    ever_presented: bool,
     /// The registered clients the card was sent to, told when it closes.
     shown_on: Vec<u64>,
     deferred: bool,
     answer: oneshot::Sender<Result<AnsweredAsk, AskFailure>>,
     context_reply: Option<oneshot::Sender<Result<AnsweredAsk, AskFailure>>>,
-    mcp_scope: Option<super::mcp_approval::Scope>,
+    mcp_scope: Option<ask::Scope>,
     closed: CancellationToken,
     /// The attached client that opened this ask, when the session's agent
     /// did not. Only that path may update or withdraw it, and a message typed
@@ -404,12 +408,13 @@ fn show(state: &mut State, request_id: &str, session: &str, target: &Target) -> 
         Some(events) => events.send(pending.snapshot(session)).is_ok(),
         None => dispatch(pending, session, target),
     };
-    if shown
-        && let Some(id) = target.0
-        && let Some(pending) = state.pending.get_mut(request_id)
-        && !pending.shown_on.contains(&id)
-    {
-        pending.shown_on.push(id);
+    if shown && let Some(pending) = state.pending.get_mut(request_id) {
+        pending.ever_presented = true;
+        if let Some(id) = target.0
+            && !pending.shown_on.contains(&id)
+        {
+            pending.shown_on.push(id);
+        }
     }
     shown
 }
@@ -537,6 +542,7 @@ fn finish_answer(
         .ok_or(AskAnswerRejection::NotPending)?;
     let delivery_id = if pending.deferred
         && state.deferred.contains_key(request_id)
+        && !state.parked.contains_key(request_id)
         && let Ok(response) = &response
     {
         let record = crate::protocol::AskRecord::new(pending.questions.clone(), response.clone());
@@ -566,62 +572,31 @@ fn finish_answer(
         Answerer::Text => ("a message typed in the chat".to_owned(), None),
     };
     let closure = AskClosure::Answered { by: by.clone() };
-    let mut response = response;
-    if let Some(scope) = &pending.mcp_scope
-        && let Ok(answer) = &response
-    {
-        let choice = super::mcp_approval::decision(answer);
-        if matches!(
-            choice,
-            ApprovalChoice::AllowForSession
-                | ApprovalChoice::AlwaysAllowTool
-                | ApprovalChoice::AlwaysAllowServer
-        ) {
-            match scope.save(&pending.requester, choice) {
-                Ok(()) => {
-                    let ids = by_generation(state, |other| {
-                        other.mcp_scope.as_ref().is_some_and(|candidate| {
-                            candidate.project_dir == scope.project_dir
-                                && candidate.server == scope.server
-                                && (choice == ApprovalChoice::AlwaysAllowServer
-                                    || candidate.tool == scope.tool)
-                                && (choice != ApprovalChoice::AllowForSession
-                                    || other.requester == pending.requester)
-                        })
-                    });
-                    for id in ids {
-                        let other = state
-                            .pending
-                            .remove(&id)
-                            .expect("matching pending approval");
-                        let resolved = covered_reply(other.revision, answer.approval_note());
-                        close_answer(state, other, Ok(resolved), &closure, None, &by, None);
-                    }
-                }
-                Err(error) => {
-                    let mut message = format!(
-                        "MCP tool '{}' on server '{}' was not run: the grant could not be saved ({error:#}). Answer \"Allow once\" to run it once.",
-                        scope.tool, scope.server
-                    );
-                    append_approval_note(&mut message, answer.approval_note());
-                    response = Err(AskFailure::ApprovalNotSaved(message));
-                }
-            }
-        }
-    }
-    close_answer(state, pending, response, &closure, except, &by, delivery_id);
+    let (response, saved_grant) = ask::apply_saved_grant(state, &pending, response, &closure, &by);
+    close_answer(
+        state,
+        pending,
+        response,
+        &closure,
+        except,
+        (&by, saved_grant),
+        delivery_id,
+    );
     Ok(())
 }
 
 fn close_answer(
-    state: &State,
+    state: &mut State,
     pending: Pending,
     response: Result<AskResponse, AskFailure>,
     closure: &AskClosure,
     except: Option<u64>,
-    by: &str,
+    (by, saved_grant): (&str, Option<SavedGrant>),
     delivery_id: Option<String>,
 ) {
+    if let Some(parked) = state.parked.get_mut(&pending.request_id) {
+        parked.record(&pending, response.clone(), by, saved_grant);
+    }
     if pending.deferred
         && let Ok(response) = &response
     {
@@ -686,6 +661,9 @@ impl Drop for Entry {
             return;
         }
         let mut state = state();
+        if ask::detach(&mut state, &self.request_id, self.generation) {
+            return;
+        }
         if state
             .pending
             .get(&self.request_id)
@@ -721,7 +699,7 @@ pub(crate) struct AskRequest {
 }
 
 /// Why an ask ended without an answer from a person.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) enum AskFailure {
     /// No client was reachable within the caller's bound.
     NoClient,
@@ -784,7 +762,7 @@ pub(crate) async fn ask(request: AskRequest) -> Result<AskResponse, AskFailure> 
 pub(super) async fn present_ask(
     request: AskRequest,
 ) -> Result<impl Future<Output = Result<AskResponse, AskFailure>>, AskFailure> {
-    let (entry, answer_rx) = ask::register(request, None, false, None, None).await?;
+    let (entry, answer_rx) = ask::register(request, None, false, None, None, None).await?;
     if state()
         .pending
         .get(&entry.request_id)
@@ -843,6 +821,7 @@ pub(crate) fn append_approval_note(output: &mut String, note: Option<&str>) {
 pub(crate) fn withdraw(session_id: &str) {
     let withdrawn: Vec<Pending> = {
         let mut state = state();
+        ask::withdraw_session(&mut state, session_id);
         state.spawn_chains.remove(session_id);
         state.deferred.retain(|_, ask| ask.requester != session_id);
         let ids = by_generation(&state, |pending| pending.requester == session_id);

@@ -170,26 +170,27 @@ struct SessionState {
 }
 
 impl SessionState {
-    fn parked_on_ask(&self) -> bool {
+    fn parked_ask_call(&self) -> Option<&str> {
         let mut waits = self.participants.values().filter_map(|p| match p {
             Participant::AskWait { call } => Some(call),
             _ => None,
         });
-        let Some(call) = waits.next() else {
-            return false;
-        };
+        let call = waits.next()?;
         if waits.next().is_some() {
-            return false;
+            return None;
         }
         let mut admission = false;
         let mut execution = false;
-        self.participants.values().all(|p| match p {
-            Participant::Admission => !std::mem::replace(&mut admission, true),
-            Participant::Execution => !std::mem::replace(&mut execution, true),
-            Participant::Tool { call: owned, .. } => owned == call,
-            Participant::AskWait { .. } => true,
-            Participant::RolloutWait { .. } | Participant::Boundary { .. } => false,
-        })
+        self.participants
+            .values()
+            .all(|p| match p {
+                Participant::Admission => !std::mem::replace(&mut admission, true),
+                Participant::Execution => !std::mem::replace(&mut execution, true),
+                Participant::Tool { call: owned, .. } => owned == call,
+                Participant::AskWait { .. } => true,
+                Participant::RolloutWait { .. } | Participant::Boundary { .. } => false,
+            })
+            .then_some(call)
     }
 
     fn waiting_rollout(&self) -> Option<&str> {
@@ -264,7 +265,7 @@ impl SessionState {
                 TurnPhase::RolloutWaiting,
                 format!("passively waiting for rollout {rollout}"),
             )
-        } else if self.parked_on_ask() {
+        } else if self.parked_ask_call().is_some() {
             (
                 TurnPhase::AskBlocked,
                 "waiting for user answer, checkpointable on interruption".into(),
@@ -769,6 +770,16 @@ impl ActivityRegistry {
             session_id,
             Participant::AskWait { call: call.into() },
         )
+    }
+
+    pub(crate) fn checkpointable_ask_calls(&self) -> Vec<(String, String)> {
+        self.lock()
+            .sessions
+            .iter()
+            .filter_map(|(session, activity)| {
+                Some((session.clone(), activity.parked_ask_call()?.into()))
+            })
+            .collect()
     }
 
     /// Keep an answer from starting more work after a reviewed replacement has

@@ -472,6 +472,99 @@ async fn approval_context_wait_returns_committed_fields_to_its_owner() {
 }
 
 #[tokio::test]
+async fn checkpointed_wait_receives_the_original_answer_once() {
+    for answer_before_checkpoint in [true, false] {
+        let session = format!("checkpointed-wait-{answer_before_checkpoint}");
+        let call = "waiting-tool-call";
+        let (owner, mut cards) = client(&session, true);
+        let id = open(request(&session, "open-tool-call"), None)
+            .await
+            .unwrap();
+        next(&mut cards).await;
+        let mut old_waiter = Box::pin(wait(&session, call, id.clone()));
+        assert!(futures::poll!(old_waiter.as_mut()).is_pending());
+        let reply: AskResponse = serde_json::from_str(&pick("B")).unwrap();
+
+        if answer_before_checkpoint {
+            owner.answer(&id, reply.clone()).unwrap();
+        }
+        checkpoint_cards(&[(session.clone(), call.into())], true).unwrap();
+        drop(old_waiter);
+        if !answer_before_checkpoint {
+            owner.answer(&id, reply.clone()).unwrap();
+        }
+        assert_eq!(
+            owner.answer(&id, reply.clone()),
+            Err(AskAnswerRejection::NotPending)
+        );
+        assert!(matches!(
+            wait(&session, "different-call", id.clone()).await,
+            Err(AskFailure::Invalid(_))
+        ));
+        assert_eq!(
+            wait(&session, call, id.clone()).await.unwrap().response,
+            reply
+        );
+        assert!(matches!(
+            wait(&session, call, id).await,
+            Err(AskFailure::Invalid(_))
+        ));
+    }
+}
+
+#[tokio::test]
+async fn a_saved_grant_does_not_create_a_checkpointed_owner_wait() {
+    let session = crate::id::new_id("session");
+    let call = "granted-mcp-call";
+    let approval = jcode_tool_core::McpApprovalRequest {
+        server: "saved-grant-fixture".into(),
+        tool: "write_receipt".into(),
+        arguments: serde_json::json!({}),
+        project_dir: None,
+        every_time: false,
+        server_fingerprint: "fixture".into(),
+    };
+    let ctx = crate::tool::ToolContext {
+        session_id: session.clone(),
+        message_id: "assistant".into(),
+        tool_call_id: call.into(),
+        working_dir: None,
+        stdin_request_tx: None,
+        graceful_shutdown_signal: None,
+        execution_mode: crate::tool::ToolExecutionMode::AgentTurn,
+    };
+    let scope = ask::Scope::from(&approval);
+    scope
+        .save(&session, ApprovalChoice::AllowForSession)
+        .unwrap();
+    let prepare = || {
+        prepare_mcp_ask(
+            AskRequest {
+                kind: AskKind::McpApproval,
+                parks_turn: true,
+                ..request(&session, "approval-card")
+            },
+            approval_note_body(),
+            &ctx,
+            &approval,
+        )
+    };
+    let waiting = MCP_CHECKPOINTABLE.scope((), prepare()).await.unwrap();
+    checkpoint_cards(&[(session.clone(), call.into())], true).unwrap();
+    drop(waiting);
+
+    let answer = MCP_CHECKPOINTABLE
+        .scope((), prepare())
+        .await
+        .unwrap()
+        .await
+        .unwrap();
+    assert_eq!(mcp_decision(&answer.response), ApprovalChoice::AllowOnce);
+    assert!(owned_pending(&session).is_empty());
+    withdraw(&session);
+}
+
+#[tokio::test]
 async fn a_late_client_gets_an_approval_with_its_typed_payload() {
     let session = "approval-replay-session";
     let (_first, mut first_rx) = client(session, false);
@@ -654,19 +747,23 @@ async fn a_bounded_wait_bounds_only_the_wait_for_a_client() {
     assert!(matches!(ask(refused).await, Err(AskFailure::NoClient)));
     assert!(ids_with_prefix("ask-bounded-").is_empty());
 
-    let (_client, mut rx) = client("bounded-some", false);
+    let (first_client, mut rx) = client("bounded-some", false);
     let shown_then_slow = spawn_ask(AskRequest {
         attach_wait: Some(Duration::from_secs(30)),
         ..request("bounded-some", "bounded-2")
     });
     let shown = next(&mut rx).await;
+    drop(first_client);
     tokio::time::advance(Duration::from_secs(3600)).await;
     tokio::task::yield_now().await;
     assert!(
         !shown_then_slow.is_finished(),
-        "a shown card waits for its answer"
+        "a previously shown card waits through the client's absence"
     );
-    shown.response_tx.send(pick("B")).unwrap();
+    let (_successor, mut rx) = client("bounded-some", false);
+    let shown_again = next(&mut rx).await;
+    assert_eq!(shown_again.request_id, shown.request_id);
+    shown_again.response_tx.send(pick("B")).unwrap();
     assert!(shown_then_slow.await.unwrap().is_ok());
 }
 

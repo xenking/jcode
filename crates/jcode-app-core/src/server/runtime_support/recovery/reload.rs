@@ -336,18 +336,17 @@ pub(super) async fn await_reload_signal(
         // be replayed safely. Leave admission open while existing opaque work
         // drains. Do not disturb detached commands.
         let activity = crate::turn_activity::global();
+        let mut blocking_card_handoff = false;
         let boundary =
             if let Some(rollout) = signal.rollout.as_ref().filter(|rollout| !rollout.force) {
                 let supports_boundary = rollout
                     .until(rollout.deadline, async {
-                        Ok(
-                            super::boundary_handoff::target_supports_boundary(&target.binary_path)
-                                .await,
-                        )
+                        Ok(super::boundary_handoff::target_capabilities(&target.binary_path).await)
                     })
                     .await;
                 match supports_boundary {
-                    Ok(true) => {
+                    Ok(capabilities) if capabilities.boundary_reload_v1 => {
+                        blocking_card_handoff = capabilities.blocking_card_handoff_v1;
                         match activity.begin_boundary_drain(signal.triggering_session.as_deref()) {
                             Ok(drain) => Some(drain),
                             Err(error) => {
@@ -356,7 +355,7 @@ pub(super) async fn await_reload_signal(
                             }
                         }
                     }
-                    Ok(false) => None,
+                    Ok(_) => None,
                     Err(error) => {
                         reload_deferred(&signal, error);
                         continue;
@@ -411,6 +410,17 @@ pub(super) async fn await_reload_signal(
         };
         let prepare = async {
             let mut snapshot = activity.snapshot();
+            if signal
+                .rollout
+                .as_ref()
+                .is_some_and(|rollout| !rollout.force)
+            {
+                let mut ask_calls = activity.checkpointable_ask_calls();
+                ask_calls.retain(|(session, _)| {
+                    Some(session.as_str()) != signal.triggering_session.as_deref()
+                });
+                crate::tool::interactive::checkpoint_cards(&ask_calls, blocking_card_handoff)?;
+            }
             if boundary.is_some() {
                 snapshot.sessions.retain(|session| {
                     session.phase != crate::turn_activity::TurnPhase::BoundaryParked
@@ -598,23 +608,26 @@ pub(super) async fn await_reload_signal(
                 // wait on a timer that will never fire.
                 super::lifecycle::flush_deferred_persistence().await;
                 verify_card_exec_gate("after-save").await;
-                let err =
-                    match crate::tool::interactive::exec_with_open_cards(&signal.request_id, || {
+                let err = match crate::tool::interactive::exec_with_open_cards(
+                    &signal.request_id,
+                    blocking_card_handoff,
+                    || {
                         if signal.rollout.is_some() {
                             mark_reload_starting(&signal);
                         }
                         prepare_server_exec(&mut cmd, &socket);
                         crate::platform::replace_process(&mut cmd)
-                    }) {
-                        Ok(error) => error,
-                        Err(error) => {
-                            reload_deferred(
-                                &signal,
-                                format!("cannot stage open decision cards: {error:#}"),
-                            );
-                            continue;
-                        }
-                    };
+                    },
+                ) {
+                    Ok(error) => error,
+                    Err(error) => {
+                        reload_deferred(
+                            &signal,
+                            format!("cannot stage open decision cards: {error:#}"),
+                        );
+                        continue;
+                    }
+                };
                 drop(handoff);
                 crate::server::write_reload_state(
                     &signal.request_id,

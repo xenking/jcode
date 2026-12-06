@@ -30,6 +30,11 @@ Preconditions: Launch and doctor passed. The provider uses the existing file-gat
 
 Run `drive reload-ask --point {before-freeze,during-drain,after-save,successor}` on a fresh private run for each point. The fixture opens `ask(action=open)` through a real socket client. For the first three points, the old bus cannot dispatch the answer before exec. The proof requires a successful answer ACK, one provider request and one transcript entry, then rejection of a duplicate submission. The successor case answers the original card ID after reconnecting.
 
+Use `--card wait` to keep the turn blocked in `ask(action=wait)` on the same card. For a blocking MCP approval, launch with `--approval-fixture` and drive `--card approval` or `--card approval-deny`. The driver submits the original card ID and revision. `Allow once` must create exactly one MCP receipt. `Deny` must create none.
+
+Use `--card approval-always-tool` or `--card approval-always-server` to check that a newly persisted grant still runs the original call exactly once after exec.
+Use `--card approval-shared-tool` or `--card approval-shared-server` to check that the same grant also runs a second, automatically approved call in another session exactly once.
+
 ## Gotchas
 
 - Cancellation holds a provider request before response headers. It does not test cancellation during tool execution, queued follow-ups, or partial token streaming.
