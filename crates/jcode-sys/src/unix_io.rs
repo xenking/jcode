@@ -9,9 +9,14 @@ use std::time::Duration;
 /// Returns `Ok(false)` on timeout. `EINTR` is returned as an
 /// [`io::ErrorKind::Interrupted`] error so callers choose whether to retry.
 pub fn poll_readable(fd: impl AsFd, timeout_ms: i32) -> io::Result<bool> {
+    poll_events(fd, libc::POLLIN, timeout_ms)
+}
+
+/// Wait for any of the requested poll events, including hangup or error.
+pub fn poll_events(fd: impl AsFd, events: libc::c_short, timeout_ms: i32) -> io::Result<bool> {
     let mut pfd = libc::pollfd {
         fd: fd.as_fd().as_raw_fd(),
-        events: libc::POLLIN,
+        events,
         revents: 0,
     };
     // SAFETY: `pfd` is one valid, writable pollfd for the duration of the call.
