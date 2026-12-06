@@ -1,15 +1,8 @@
 use super::{LiveTurnInput, LiveTurnSwarmContext, idle_live_agent, spawn_live_turn};
 use crate::server::{ServerHandles, SessionAgents};
-use crate::wake_store::{directory, remove};
+use crate::wake_store::{DeferredWake, directory, remove, wake_path};
 use anyhow::Result;
-use serde::{Deserialize, Serialize};
 use std::{fs, io::ErrorKind, path::PathBuf, sync::Arc, time::Duration};
-
-#[derive(Serialize, Deserialize)]
-struct DeferredWake {
-    session_id: String,
-    input: LiveTurnInput,
-}
 
 pub(super) async fn run_or_defer_wake(
     session_id: &str,
@@ -61,24 +54,13 @@ pub(super) fn defer_wake(
     delivery_id: Option<String>,
 ) -> Result<()> {
     let id = delivery_id.unwrap_or_else(|| crate::id::new_id("wake"));
-    let (path, wake) = store(session_id, input, &id)?;
-    schedule(path, wake, Arc::clone(sessions), swarm);
-    Ok(())
-}
-
-pub(super) fn persist(session_id: &str, input: LiveTurnInput, id: &str) -> Result<()> {
-    store(session_id, input, id).map(|_| ())
-}
-
-fn store(session_id: &str, input: LiveTurnInput, id: &str) -> Result<(PathBuf, DeferredWake)> {
-    let _delivery = crate::turn_activity::global().admit_queue_delivery(session_id)?;
     let wake = DeferredWake {
         session_id: session_id.to_owned(),
         input,
     };
-    let path = wake_path(id)?;
-    crate::storage::write_json_secret_sidecar(&path, &wake)?;
-    Ok((path, wake))
+    let path = wake.persist(&id)?;
+    schedule(path, wake, Arc::clone(sessions), swarm);
+    Ok(())
 }
 
 pub(in crate::server) fn resume_wake(
@@ -91,15 +73,6 @@ pub(in crate::server) fn resume_wake(
         schedule(path, wake, Arc::clone(sessions), swarm);
     }
     Ok(())
-}
-
-fn wake_path(id: &str) -> Result<PathBuf> {
-    anyhow::ensure!(
-        id.bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')),
-        "invalid wake identifier"
-    );
-    Ok(directory()?.join(format!("{id}.json")))
 }
 
 /// A stopped session must not be woken later by work accepted before the stop.

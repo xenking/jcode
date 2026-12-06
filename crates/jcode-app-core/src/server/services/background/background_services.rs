@@ -1012,7 +1012,7 @@ impl Server {
                 }
                 BusEvent::AskAnswered(event) => {
                     crate::server::reload::verify_card_exec_gate("answer-bus").await;
-                    if let Err(error) = live_turn::resume_wake(
+                    if let Err(error) = live_turn::deferred_wake::resume_wake(
                         &event.delivery_id,
                         &sessions,
                         live_turn::LiveTurnSwarmContext::new(

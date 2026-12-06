@@ -520,7 +520,9 @@ fn resolve(request_id: &str, generation: u64, raw: String, answerer: Answerer) {
         }
         Err(_) => return,
     };
-    let _ = finish_answer(&mut state, request_id, response, answerer);
+    if let Err(reason) = finish_answer(&mut state, request_id, response, answerer) {
+        crate::logging::warn(&format!("Decision reply was not accepted: {reason:?}"));
+    }
 }
 
 fn finish_answer(
@@ -539,18 +541,15 @@ fn finish_answer(
     {
         let record = crate::protocol::AskRecord::new(pending.questions.clone(), response.clone());
         Some(
-            crate::server::live_turn::persist_decision_wake(
-                &pending.requester,
-                request_id,
-                &record,
-            )
-            .map_err(|error| {
-                crate::logging::warn(&format!("Could not save decision answer: {error:#}"));
-                AskAnswerRejection::FieldInvalid {
-                    field_id: "answer".into(),
-                    message: "Could not save this answer. Please try again.".into(),
-                }
-            })?,
+            crate::wake_store::persist_decision(&pending.requester, request_id, &record).map_err(
+                |error| {
+                    crate::logging::warn(&format!("Could not save decision answer: {error:#}"));
+                    AskAnswerRejection::FieldInvalid {
+                        field_id: "answer".into(),
+                        message: "Could not save this answer. Please try again.".into(),
+                    }
+                },
+            )?,
         )
     } else {
         None

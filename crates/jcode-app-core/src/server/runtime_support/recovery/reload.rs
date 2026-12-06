@@ -57,13 +57,20 @@ pub(super) async fn verify_card_exec_gate(name: &str) {
     if !control.join(format!("{name}.arm")).is_file() {
         return;
     }
-    let _ = std::fs::write(control.join(format!("{name}.reached")), "");
-    let _ = tokio::time::timeout(Duration::from_secs(12), async {
+    if let Err(error) = std::fs::write(control.join(format!("{name}.reached")), "") {
+        crate::logging::warn(&format!("Cannot mark private reload gate {name}: {error}"));
+        return;
+    }
+    if tokio::time::timeout(Duration::from_secs(12), async {
         while !control.join(format!("{name}.release")).is_file() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
-    .await;
+    .await
+    .is_err()
+    {
+        crate::logging::warn(&format!("Private reload gate {name} timed out"));
+    }
 }
 
 /// How this server treats a reload marker written by another process.
