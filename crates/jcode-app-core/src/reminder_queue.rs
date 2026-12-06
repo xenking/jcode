@@ -58,13 +58,10 @@ impl Snapshot {
         }
     }
 
-    fn text(&self) -> String {
+    fn details(&self) -> Option<&str> {
         match self {
-            Self::Await(_) => format!(
-                "Awaited members: {}. The awaits are still active. Review new progress or stalls. Leave healthy work running.",
-                self.summary()
-            ),
-            Self::Todo { text, .. } | Self::Background { text, .. } => text.clone(),
+            Self::Await(_) => None,
+            Self::Todo { text, .. } | Self::Background { text, .. } => Some(text),
         }
     }
 }
@@ -367,26 +364,37 @@ pub(crate) fn scan_queues() -> Vec<(String, Queue)> {
 
 fn digest(snapshots: &BTreeMap<String, Snapshot>) -> (WakeKinds, String) {
     let mut kinds = WakeKinds::default();
-    let mut groups = BTreeMap::<WakeKind, Vec<&Snapshot>>::new();
-    for snapshot in snapshots.values() {
-        groups.entry(snapshot.kind()).or_default().push(snapshot);
+    let mut groups = BTreeMap::<WakeKind, Vec<(&str, &Snapshot)>>::new();
+    for (subject, snapshot) in snapshots {
+        groups
+            .entry(snapshot.kind())
+            .or_default()
+            .push((subject, snapshot));
     }
     let mut summaries = Vec::new();
     let mut details = Vec::new();
     for (kind, group) in groups {
         kinds.insert(kind);
-        let summary = group
-            .iter()
-            .map(|snapshot| snapshot.summary())
-            .collect::<Vec<_>>()
-            .join(", ");
-        summaries.push(format!("{} · {summary}", kind.label()));
-        details.extend(group.into_iter().map(Snapshot::text));
+        let mut subjects = Vec::with_capacity(group.len());
+        for (subject, snapshot) in group {
+            let mut summary = snapshot.summary();
+            if kind == WakeKind::BackgroundElapsed
+                && let Some(task_id) = subject.strip_prefix("bg-elapsed:")
+            {
+                summary.push_str(&format!(" (`bg action=\"output\" task_id={task_id:?}`)"));
+            } else if let Some(text) = snapshot.details() {
+                details.push(text);
+            }
+            subjects.push(summary);
+        }
+        summaries.push(format!("{} · {}", kind.label(), subjects.join(", ")));
     }
-    (
-        kinds,
-        format!("{}\n\n{}", summaries.join(" · "), details.join("\n\n")),
-    )
+    let mut text = summaries.join(" · ");
+    if !details.is_empty() {
+        text.push_str("\n\n");
+        text.push_str(&details.join("\n\n"));
+    }
+    (kinds, text)
 }
 
 fn load(session: &str) -> Result<Queue> {

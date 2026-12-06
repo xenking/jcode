@@ -83,6 +83,28 @@ def checkpoint(home, session_id):
         journal.write_text("")
 
 
+DIGEST_MEMBER = "reminder-wire-await-member"
+DIGEST_TASK = "reminder-wire-task"
+DIGEST_TAIL = "REMINDER_WIRE_STALE_BACKGROUND_TAIL"
+
+
+def seed_reminder_digest(home, session_id):
+    directory = home / "deferred-wakes" / "reminders"
+    directory.mkdir(parents=True, exist_ok=True)
+    snapshots = {
+        "await-wire": {"Await": [{"id": DIGEST_MEMBER, "name": DIGEST_MEMBER,
+                                 "status": "running", "activity_ms": 0, "stalled": False}]},
+        f"bg-elapsed:{DIGEST_TASK}": {"Background": {"kind": "background_elapsed",
+                                                    "summary": "Wire build · 900s",
+                                                    "text": f"Wire build\n\n```\n{DIGEST_TAIL}\n```"}},
+    }
+    (directory / f"{session_id}.json").write_text(json.dumps({
+        "deadline_ms": 0, "delivered": {}, "last_await_ms": None,
+        "items": {name: {"first_seen_ms": 0, "snapshot": snapshot}
+                  for name, snapshot in snapshots.items()},
+    }))
+
+
 def run(binary, output, expect_old, saved):
     provider = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
     provider.requests = []
@@ -187,9 +209,19 @@ def run(binary, output, expect_old, saved):
             client = None
             stop()
             checkpoint(jhome, coordinator)
+            if not expect_old:
+                seed_reminder_digest(jhome, coordinator)
             start()
             client, resumed = attach(coordinator)
             assert resumed == coordinator, "reattach selected a different coordinator"
+            if not expect_old:
+                client.until(lambda event: event.get("type") == "soft_interrupt_injected"
+                             and event.get("display_role") == "wake:5")
+                client.until(lambda event: event.get("type") == "done")
+                digest = next(message["content"] for request in provider.requests for message in request
+                              if isinstance(message.get("content"), str) and DIGEST_MEMBER in message["content"])
+                assert digest.count(f"{DIGEST_MEMBER} running") == 1, digest
+                assert DIGEST_TASK in digest and DIGEST_TAIL not in digest, digest
             for skill in SKILLS:
                 command(client, "runtime_command", "runtime_command_result", command="mode", args=["toggle", skill])
             workers = []

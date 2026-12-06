@@ -66,7 +66,7 @@ async fn overlapping_reminders_admit_one_provider_turn_and_replay_in_order() {
         store::Snapshot::Background {
             kind: WakeKind::BackgroundElapsed,
             summary: "Build · 300s".into(),
-            text: "Build is running".into(),
+            text: "Build is running\n\n```\nstale build output\n```".into(),
         },
     );
     let due = reminders::deadline(&session).unwrap();
@@ -102,14 +102,14 @@ async fn overlapping_reminders_admit_one_provider_turn_and_replay_in_order() {
         assert_eq!(
             digest
                 .content
-                .lines()
-                .next()
-                .unwrap()
                 .matches(&format!("worker-{number} running"))
                 .count(),
             1
         );
     }
+    assert!(digest.content.contains("Build · 300s"));
+    assert!(digest.content.contains("task_id=\"build\""));
+    assert!(!digest.content.contains("stale build output"));
     for offset in 1..=3 {
         assert!(reminders::flush_at(&session, &sessions, &swarm, due + offset * 900_000).await);
     }
