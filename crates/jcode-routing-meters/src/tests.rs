@@ -419,7 +419,7 @@ impl Meters for Funded {
     }
     fn balances(&self, account: &AccountId, _now: i64) -> Vec<jcode_routing_policy::Balance> {
         (account.as_str() == "claude:team")
-            .then(|| jcode_routing_policy::Balance {
+            .then_some(jcode_routing_policy::Balance {
                 unit: Unit::Credits,
                 remaining: 12.5,
                 resets_at: None,
