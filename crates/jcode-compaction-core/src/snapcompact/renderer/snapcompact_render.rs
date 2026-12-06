@@ -1497,7 +1497,7 @@ mod tests {
     #[ignore = "requires JCODE_SNAPCOMPACT_FIXTURE copied session"]
     fn copied_archive_parallel_png_pixels_match_serial() {
         use crate::snapcompact::*;
-        let path = std::env::var("JCODE_SNAPCOMPACT_FIXTURE").unwrap();
+        let path = jcode_env::var("JCODE_SNAPCOMPACT_FIXTURE").unwrap();
         let fixture: serde_json::Value =
             serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         let source = fixture["compaction"]["snapcompact"]["source"]

@@ -27,7 +27,10 @@ pub fn isolated_test_runtime_dir() -> &'static Path {
 
 fn isolated_test_dir(prefix: &str) -> std::path::PathBuf {
     let pid = std::process::id();
-    let real = dirs::home_dir().map(|home| home.join(".jcode"));
+    #[cfg(unix)]
+    let real = jcode_sys::passwd_home_dir(jcode_sys::getuid()).map(|home| home.join(".jcode"));
+    #[cfg(not(unix))]
+    let real = jcode_env::home_dir().map(|home| home.join(".jcode"));
     // `TMPDIR` is often redirected into the developer's home (jcode's own
     // runs point it at `~/.jcode/scratch`), which would put the "isolated"
     // home right back inside the real one. Only accept a base that is not.

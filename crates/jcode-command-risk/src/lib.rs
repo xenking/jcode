@@ -190,7 +190,7 @@ impl RiskContext {
 }
 
 fn env_path(name: &str) -> Option<std::path::PathBuf> {
-    std::env::var_os(name)
+    jcode_env::var_os(name)
         .filter(|value| !value.is_empty())
         .map(std::path::PathBuf::from)
 }

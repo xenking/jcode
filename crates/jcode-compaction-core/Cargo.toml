@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[dev-dependencies]
+jcode-env = { path = "../jcode-env" }
+
 [dependencies]
 base64 = "0.22"
 jcode-message-types = { path = "../jcode-message-types" }

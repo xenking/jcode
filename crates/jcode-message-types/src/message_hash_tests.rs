@@ -1,6 +1,4 @@
 use super::*;
-use std::hint::black_box;
-use std::time::Instant;
 
 #[global_allocator]
 static ALLOCATOR: jcode_alloc_counter::CountingAllocator = jcode_alloc_counter::CountingAllocator;

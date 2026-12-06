@@ -4059,6 +4059,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "fontdue",
+ "jcode-env",
  "jcode-message-types",
  "png 0.17.16",
  "serde_json",
@@ -4110,6 +4111,7 @@ dependencies = [
 name = "jcode-config-types"
 version = "0.1.0"
 dependencies = [
+ "jcode-env",
  "jcode-message-types",
  "serde",
  "serde_json",
@@ -4461,7 +4463,6 @@ dependencies = [
  "anyhow",
  "async-trait",
  "chrono",
- "dirs",
  "futures",
  "jcode-base",
  "jcode-env",
@@ -4657,7 +4658,6 @@ dependencies = [
  "anyhow",
  "async-trait",
  "chrono",
- "dirs",
  "futures",
  "jcode-alloc-counter",
  "jcode-base",
@@ -4682,7 +4682,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
- "dirs",
  "futures",
  "jcode-core",
  "jcode-env",
@@ -4753,7 +4752,6 @@ dependencies = [
 name = "jcode-schema-dialect"
 version = "0.1.0"
 dependencies = [
- "dirs",
  "jcode-env",
  "jcode-schema-dialect",
  "serde",
@@ -4890,12 +4888,10 @@ name = "jcode-storage"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "dirs",
  "jcode-core",
  "jcode-env",
  "jcode-harness-api",
  "jcode-sys",
- "libc",
  "rand 0.9.3",
  "serde",
  "serde_json",
@@ -4935,7 +4931,6 @@ name = "jcode-telemetry-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "jcode-env",
  "jcode-provider-core",
  "serde_json",
  "tempfile",
@@ -4955,7 +4950,6 @@ name = "jcode-terminal-launch"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "dirs",
  "jcode-env",
 ]
 
@@ -5109,7 +5103,6 @@ dependencies = [
 name = "jcode-tui-markdown"
 version = "0.1.0"
 dependencies = [
- "dirs",
  "image",
  "jcode-env",
  "jcode-render-core",
@@ -5133,7 +5126,6 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "crossterm 0.29.0",
- "dirs",
  "image",
  "jcode-env",
  "jcode-plan",
@@ -5230,7 +5222,6 @@ dependencies = [
 name = "jcode-tui-visual-debug"
 version = "0.1.0"
 dependencies = [
- "dirs",
  "jcode-env",
  "jcode-logging",
  "ratatui 0.30.0",
