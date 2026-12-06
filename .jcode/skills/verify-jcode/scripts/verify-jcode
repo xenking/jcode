@@ -799,10 +799,10 @@ class Harness:
         require(sum(aggregate in text for text in delivered) == 1 and not any(
             f"NESTED_LEAF_{role}_{token}" in text for text in delivered for role in roles[1:]),
             "Root did not receive exactly one integrated result")
-        integrated = next(r for r in requests("lead", post) if any(
-            "Swarm await finished" in json.dumps(m.get("content")) for m in r["messages"]))
-        require(all(f"NESTED_LEAF_{role}_{token}" in json.dumps(integrated["messages"]) for role in roles[1:]),
-                "Orchestrator did not see both results in its drain")
+        integrated = next((r for r in requests("lead", post) if all(
+            any(f"NESTED_LEAF_{role}_{token}" in json.dumps(m.get("content"))
+                for m in r["messages"] if m.get("role") == "user") for role in roles[1:])), None)
+        require(integrated, "Orchestrator did not see both results after reload")
         after = roster()
         keys = ("session_id", "report_back_to_session_id", "spawn_grant", "isolation", "working_dir")
         require(set(after) == set(before) and all(after[r][k] == before[r][k] for r in roles for k in keys),

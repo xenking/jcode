@@ -75,7 +75,8 @@ def nested_response(messages, text_of, hold):
             return call("list", "swarm", action="list")
         if "call_nested_wait" not in replies:
             return call("wait", "swarm", action="await_members", mode="all", wake=True, notify=True)
-        if not any("Swarm await finished" in text_of(m) for m in messages if m.get("role") == "user"):
+        incoming = "\n".join(text_of(m) for m in messages if m.get("role") == "user")
+        if not all(f"NESTED_LEAF_{leaf}_{token}" in incoming for leaf in ("a", "b")):
             return "Waiting for both workers.", None
         if "call_nested_done_lead" not in replies:
             return done("lead")
