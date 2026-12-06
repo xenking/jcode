@@ -1,7 +1,7 @@
 {
-  "total": 4293,
+  "total": 4290,
   "totals_by_pattern": {
-    "dot_ok": 1759,
+    "dot_ok": 1756,
     "let_underscore": 1477,
     "unwrap_or_default": 1057
   },
@@ -3292,7 +3292,7 @@
       "unwrap_or_default": 0
     },
     "crates/jcode-tui/src/tui/app/input/paste.rs": {
-      "dot_ok": 5,
+      "dot_ok": 2,
       "let_underscore": 0,
       "unwrap_or_default": 0
     },

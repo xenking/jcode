@@ -86,12 +86,8 @@ impl App {
         let automatic = crate::provider::parse_failover_prompt_message(error).is_none()
             && !self.routing_owns_failover
             && (options.credential_failure || failover_decision.should_failover())
-            // A source whose credential is broken cannot serve the turn at all,
-            // so leaving it needs no opt-in. Otherwise an automatic switch into
-            // a non-pooled route (e.g. Cursor with an expired login) stalled on
-            // a manual Ctrl+Y offer instead of continuing to the next route.
-            // Quota exhaustion is not a broken credential: an excluded source
-            // still gets the manual offer. Targets must still be pool-approved below.
+            // A broken credential cannot serve the turn, so leaving it needs no
+            // pool opt-in. Quota exhaustion is not one. Targets are still checked.
             && (source_is_pooled || crate::provider::error_looks_like_credential_failure(error))
             && !crate::tui::is_ssh_remote()
             && crate::config::Config::load()
