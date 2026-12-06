@@ -218,9 +218,18 @@ pub struct McpApprovalRequest {
     /// Directory the server's project-local config was resolved against; where
     /// an "always allow" answer finds the file to record itself in.
     pub project_dir: Option<std::path::PathBuf>,
+    /// Fingerprint of the server transport and launch definition, not its grants.
+    pub server_fingerprint: String,
     /// The server decided this call needs a yes (`approval = "server"`): ask
     /// on every call and offer no "always allow" answer.
     pub every_time: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum McpApprovalProbe {
+    Current,
+    SavedToolGrant,
+    SavedServerGrant,
 }
 
 /// A tool that can be executed by the agent.
@@ -238,7 +247,11 @@ pub trait Tool: Send + Sync {
     /// the user before dispatching it and refuses it when nobody can answer.
     /// Enforced in the registry, so every caller (direct, `batch`, `codemode`)
     /// goes through the same gate.
-    async fn mcp_approval(&self, _input: &Value) -> Option<McpApprovalRequest> {
+    async fn mcp_approval(
+        &self,
+        _input: &Value,
+        _probe: McpApprovalProbe,
+    ) -> Option<McpApprovalRequest> {
         None
     }
 

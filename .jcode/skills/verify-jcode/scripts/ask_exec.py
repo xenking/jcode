@@ -9,7 +9,7 @@ from contextlib import contextmanager
 
 
 POINTS = ("before-freeze", "during-drain", "after-save", "successor")
-SCENARIOS = ("open", "wait", "approval", "approval-deny")
+SCENARIOS = ("open", "wait", "approval", "approval-deny", "approval-always-tool", "approval-always-server")
 
 
 def prepare_approval(root, repo):
@@ -56,7 +56,12 @@ def verify(harness, point, token, label, wait_for, load_persisted, dump, require
     gates = []
     approval = scenario.startswith("approval")
     deny = scenario == "approval-deny"
-    choice = "Deny" if deny else "Allow once" if approval else "SQLite"
+    choice = {
+        "approval": "Allow once",
+        "approval-deny": "Deny",
+        "approval-always-tool": "Always allow this tool",
+        "approval-always-server": "Always allow every tool on this server",
+    }.get(scenario, "SQLite")
     prompt = {
         "open": "Open a decision card for acceptance.",
         "wait": "[e2e:reload-ask-wait]",
@@ -133,8 +138,8 @@ def verify(harness, point, token, label, wait_for, load_persisted, dump, require
 
         def observations():
             marker = {"open": f"[Open decision card {card['request_id']} answered]",
-                      "wait": "SQLite", "approval": f"receipt {token}-0",
-                      "approval-deny": "was denied by the user"}[scenario]
+                      "wait": "SQLite", "approval-deny": "was denied by the user"}.get(
+                          scenario, f"receipt {token}-0")
             provider_count = sum(
                 marker in str(message.get("content")) and (
                     choice in str(message.get("content")) if scenario == "open" else message.get("role") == "tool"

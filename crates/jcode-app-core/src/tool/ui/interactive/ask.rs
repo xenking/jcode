@@ -2,8 +2,11 @@
 //! and withdrawal. The client registry and card presentation stay in the
 //! parent module.
 
-use super::reload::{ParkedCard, Waiter};
 use super::*;
+use crate::mcp::approvals::{self, Grant};
+use jcode_tool_core::McpApprovalRequest;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 pub(crate) async fn prepare_question(
     request: AskRequest,
@@ -16,7 +19,7 @@ pub(crate) async fn prepare_question(
 pub(in crate::tool) async fn prepare_ask(
     request: AskRequest,
     body: Option<Box<View>>,
-    mcp_scope: Option<crate::tool::mcp_approval::Scope>,
+    mcp_scope: Option<Scope>,
 ) -> Result<impl Future<Output = Result<AnsweredAsk, AskFailure>> + use<>, AskFailure> {
     let call = request.call.clone();
     prepare(request, body, mcp_scope, call, None).await
@@ -25,11 +28,11 @@ pub(in crate::tool) async fn prepare_ask(
 pub(in crate::tool) async fn prepare_mcp_ask(
     request: AskRequest,
     body: Box<View>,
-    scope: Option<crate::tool::mcp_approval::Scope>,
     ctx: &crate::tool::ToolContext,
     approval: &jcode_tool_core::McpApprovalRequest,
 ) -> Result<impl Future<Output = Result<AnsweredAsk, AskFailure>> + use<>, AskFailure> {
-    let replayable = ctx.execution_mode == crate::tool::ToolExecutionMode::AgentTurn
+    let replayable = MCP_CHECKPOINTABLE.try_with(|_| ()).is_ok()
+        && ctx.execution_mode == crate::tool::ToolExecutionMode::AgentTurn
         && ctx.root_invocation_id() == ctx.tool_call_id;
     let call = if replayable {
         ctx.tool_call_id.clone()
@@ -41,16 +44,18 @@ pub(in crate::tool) async fn prepare_mcp_ask(
         message_id: ctx.message_id.clone(),
         request: serde_json::json!({
             "server": approval.server, "tool": approval.tool, "arguments": approval.arguments,
-            "project_dir": approval.project_dir, "every_time": approval.every_time,
+                "project_dir": approval.project_dir, "every_time": approval.every_time,
+                "server_fingerprint": approval.server_fingerprint,
         }),
     });
+    let scope = (!approval.every_time).then(|| Scope::from(approval));
     prepare(request, Some(body), scope, call, waiter).await
 }
 
 async fn prepare(
     request: AskRequest,
     body: Option<Box<View>>,
-    mcp_scope: Option<crate::tool::mcp_approval::Scope>,
+    mcp_scope: Option<Scope>,
     call: String,
     waiter: Option<Waiter>,
 ) -> Result<impl Future<Output = Result<AnsweredAsk, AskFailure>> + use<>, AskFailure> {
@@ -60,7 +65,7 @@ async fn prepare(
         request.parks_turn,
     );
     let restored = if let Some(waiter) = &waiter {
-        reload::reattach(&mut state(), &requester, waiter, None)?
+        reattach(&mut state(), &requester, waiter, None)?
     } else {
         None
     };
@@ -218,7 +223,7 @@ pub(super) async fn register(
     request: AskRequest,
     body: Option<Box<View>>,
     deferred: bool,
-    mcp_scope: Option<crate::tool::mcp_approval::Scope>,
+    mcp_scope: Option<Scope>,
     opener: Option<AskOpener>,
     waiter: Option<Waiter>,
 ) -> Result<(Entry, Option<AnswerRx>), AskFailure> {
@@ -365,7 +370,7 @@ pub(super) async fn wait_for_answer(
     } else {
         wait.await
     };
-    reload::complete(&mut state(), &entry.request_id, entry.generation);
+    complete(&mut state(), &entry.request_id, entry.generation);
     result
 }
 
@@ -378,7 +383,7 @@ pub(crate) async fn wait(
         let mut state = state();
         let waiter = Waiter::Ask { call: call.into() };
         if let Some((entry, receiver)) =
-            reload::reattach(&mut state, requester, &waiter, Some(&request_id))?
+            reattach(&mut state, requester, &waiter, Some(&request_id))?
         {
             (entry, receiver, true)
         } else {
@@ -570,5 +575,293 @@ fn withdraw_owned(
     pending.closed.cancel();
     pending.complete(Err(AskFailure::WithdrawnWithReason(reason)), "");
     state.deferred.remove(request_id);
+    Ok(())
+}
+
+tokio::task_local! { pub(crate) static MCP_CHECKPOINTABLE: (); }
+
+/// What the user chose. Only the exact option labels the card offers count;
+/// anything else, including a free-text answer, is a denial.
+pub(in crate::tool) fn mcp_decision(response: &AskResponse) -> ApprovalChoice {
+    let Some(answers) = &response.answers else {
+        return ApprovalChoice::Deny;
+    };
+    match answers.as_slice() {
+        [answer] if answer.other.is_none() => match answer.selected.as_slice() {
+            [choice] => ApprovalChoice::from_label(choice).unwrap_or(ApprovalChoice::Deny),
+            _ => ApprovalChoice::Deny,
+        },
+        _ => ApprovalChoice::Deny,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct Scope {
+    pub project_dir: Option<PathBuf>,
+    pub server: String,
+    pub tool: String,
+}
+
+impl From<&McpApprovalRequest> for Scope {
+    fn from(request: &McpApprovalRequest) -> Self {
+        Self {
+            project_dir: request.project_dir.clone(),
+            server: request.server.clone(),
+            tool: request.tool.clone(),
+        }
+    }
+}
+
+impl Scope {
+    fn session_path(session: &str) -> Result<PathBuf> {
+        anyhow::ensure!(
+            !session.is_empty()
+                && session
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')),
+            "invalid session ID for approval grant"
+        );
+        Ok(crate::session::session_path(session)?.with_extension("mcp-session-grants"))
+    }
+
+    fn session_grants(path: &std::path::Path) -> Result<Vec<Self>> {
+        match std::fs::read(path) {
+            Ok(raw) => Ok(serde_json::from_slice(&raw)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub fn already_granted(&self, session: &str) -> bool {
+        Self::session_path(session)
+            .and_then(|path| Self::session_grants(&path))
+            .is_ok_and(|grants| grants.contains(self))
+            || approvals::locate(self.project_dir.as_deref(), &self.server).is_some_and(|located| {
+                use crate::mcp::McpApproval;
+                located.config.approval == McpApproval::Annotations
+                    && located
+                        .config
+                        .approve_free
+                        .iter()
+                        .any(|tool| tool == &self.tool || tool == approvals::ALL_TOOLS)
+            })
+    }
+
+    pub fn save(&self, session: &str, choice: ApprovalChoice) -> Result<()> {
+        match choice {
+            ApprovalChoice::AllowForSession => {
+                let path = Self::session_path(session)?;
+                let mut grants = Self::session_grants(&path)?;
+                if !grants.contains(self) {
+                    grants.push(self.clone());
+                    crate::storage::write_bytes(&path, &serde_json::to_vec(&grants)?)?;
+                }
+            }
+            ApprovalChoice::AlwaysAllowTool | ApprovalChoice::AlwaysAllowServer => {
+                let grant = if choice == ApprovalChoice::AlwaysAllowTool {
+                    Grant::Tool(&self.tool)
+                } else {
+                    Grant::Server
+                };
+                approvals::grant(self.project_dir.as_deref(), &self.server, grant)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub(super) enum Waiter {
+    Ask {
+        call: String,
+    },
+    Mcp {
+        call: String,
+        message_id: String,
+        request: serde_json::Value,
+    },
+}
+
+impl Waiter {
+    fn call(&self) -> &str {
+        match self {
+            Self::Ask { call } | Self::Mcp { call, .. } => call,
+        }
+    }
+}
+
+type Reply = Result<AnsweredAsk, AskFailure>;
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Decision {
+    requester: String,
+    waiter: Waiter,
+    reply: Option<Reply>,
+}
+
+pub(super) struct ParkedCard {
+    generation: u64,
+    decision: Decision,
+    // A checkpoint detaches the current waiter without withdrawing the card.
+    checkpointed: bool,
+    attached: bool,
+}
+
+impl ParkedCard {
+    pub(super) fn bind(generation: u64, requester: String, waiter: Waiter) -> Self {
+        Self {
+            generation,
+            decision: Decision {
+                requester,
+                waiter,
+                reply: None,
+            },
+            checkpointed: false,
+            attached: true,
+        }
+    }
+
+    pub(super) fn restored(generation: u64, decision: Decision) -> Self {
+        Self {
+            generation,
+            decision,
+            checkpointed: true,
+            attached: false,
+        }
+    }
+
+    pub(super) fn handoff(&self) -> Option<(u64, &Decision)> {
+        self.checkpointed
+            .then_some((self.generation, &self.decision))
+    }
+
+    pub(super) fn record(
+        &mut self,
+        pending: &Pending,
+        response: Result<AskResponse, AskFailure>,
+        by: &str,
+    ) {
+        self.decision.reply = Some(response.map(|response| AnsweredAsk {
+            questions: pending.questions.clone(),
+            response,
+            by: by.into(),
+        }));
+    }
+}
+
+pub(super) fn detach(state: &mut State, request_id: &str, generation: u64) -> bool {
+    let Some(parked) = state
+        .parked
+        .get_mut(request_id)
+        .filter(|p| p.generation == generation)
+    else {
+        return false;
+    };
+    if parked.checkpointed {
+        parked.attached = false;
+        true
+    } else {
+        state.parked.remove(request_id);
+        false
+    }
+}
+
+pub(super) fn withdraw_session(state: &mut State, session_id: &str) {
+    state
+        .parked
+        .retain(|_, card| card.decision.requester != session_id);
+}
+
+pub(super) fn complete(state: &mut State, request_id: &str, generation: u64) {
+    if state
+        .parked
+        .get(request_id)
+        .is_some_and(|p| p.generation == generation)
+    {
+        state.parked.remove(request_id);
+    }
+}
+
+pub(super) fn reattach(
+    state: &mut State,
+    requester: &str,
+    waiter: &Waiter,
+    request_id: Option<&str>,
+) -> Result<Option<(Entry, super::AnswerRx)>, AskFailure> {
+    let found = state.parked.iter_mut().find(|(id, parked)| {
+        request_id.is_none_or(|requested| requested == *id)
+            && parked.checkpointed
+            && parked.decision.requester == requester
+            && parked.decision.waiter.call() == waiter.call()
+    });
+    let Some((id, parked)) = found else {
+        return Ok(None);
+    };
+    if parked.attached || parked.decision.waiter != *waiter {
+        return Err(AskFailure::Invalid(
+            "the restored decision does not match this waiter".into(),
+        ));
+    }
+    let (answer, receiver) = oneshot::channel();
+    if let Some(reply) = &parked.decision.reply {
+        answer
+            .send(reply.clone())
+            .map_err(|_| AskFailure::Withdrawn)?;
+    } else if let Some(pending) = state.pending.get_mut(id) {
+        pending.answer = answer;
+    } else {
+        return Err(AskFailure::Withdrawn);
+    }
+    parked.attached = true;
+    parked.checkpointed = false;
+    Ok(Some((
+        Entry {
+            request_id: id.clone(),
+            generation: parked.generation,
+            withdraw_on_drop: true,
+        },
+        receiver,
+    )))
+}
+
+pub(crate) fn mcp_replay_probe(
+    session: &str,
+    message: &str,
+    tool_call: &str,
+) -> Option<jcode_tool_core::McpApprovalProbe> {
+    use jcode_tool_core::McpApprovalProbe;
+    let state = state();
+    let parked = state.parked.values().find(|parked| {
+        parked.checkpointed
+            && parked.decision.requester == session
+            && matches!(&parked.decision.waiter, Waiter::Mcp { call, message_id, .. }
+                if call == tool_call && message_id == message)
+    })?;
+    Some(match &parked.decision.reply {
+        Some(Ok(reply)) => match mcp_decision(&reply.response) {
+            super::ApprovalChoice::AlwaysAllowTool => McpApprovalProbe::SavedToolGrant,
+            super::ApprovalChoice::AlwaysAllowServer => McpApprovalProbe::SavedServerGrant,
+            _ => McpApprovalProbe::Current,
+        },
+        _ => McpApprovalProbe::Current,
+    })
+}
+
+pub(crate) fn checkpoint_cards(parked_calls: &[(String, String)], supported: bool) -> Result<()> {
+    let mut state = state();
+    let selected = state.parked.values_mut().filter(|p| {
+        p.checkpointed
+            || parked_calls.iter().any(|(session, call)| {
+                p.decision.requester == *session && p.decision.waiter.call() == call
+            })
+    });
+    for parked in selected {
+        ensure!(
+            supported,
+            "replacement does not support handoff of a blocking owner decision"
+        );
+        parked.checkpointed = true;
+    }
     Ok(())
 }

@@ -381,6 +381,10 @@ impl Agent {
                                 crate::tool::applet::RECOVERABLE_WAIT
                                     .scope((), execution)
                                     .await
+                            } else if tool_count == 1 {
+                                crate::tool::interactive::MCP_CHECKPOINTABLE
+                                    .scope((), execution)
+                                    .await
                             } else {
                                 execution.await
                             }

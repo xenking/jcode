@@ -4,7 +4,7 @@ use super::manager::McpManager;
 use super::protocol::{ContentBlock, McpToolDef, ToolCallResult};
 use anyhow::Result;
 use async_trait::async_trait;
-use jcode_tool_core::{McpApprovalRequest, Tool, ToolContext};
+use jcode_tool_core::{McpApprovalProbe, McpApprovalRequest, Tool, ToolContext};
 use jcode_tool_types::ToolOutput;
 use serde_json::Value;
 use std::sync::Arc;
@@ -51,19 +51,13 @@ impl Tool for McpTool {
         Some((&self.server_name, &self.tool_def.name))
     }
 
-    async fn mcp_approval(&self, input: &Value) -> Option<McpApprovalRequest> {
+    async fn mcp_approval(
+        &self,
+        input: &Value,
+        probe: McpApprovalProbe,
+    ) -> Option<McpApprovalRequest> {
         let manager = self.manager.read().await;
-        let config = manager.live_server_config(&self.server_name)?;
-        let decision = manager
-            .call_approval(&self.server_name, &config, &self.tool_def, input)
-            .await;
-        (decision != super::protocol::CallApproval::Free).then(|| McpApprovalRequest {
-            server: self.server_name.clone(),
-            tool: self.tool_def.name.clone(),
-            arguments: input.clone(),
-            project_dir: manager.project_dir().map(std::path::Path::to_path_buf),
-            every_time: decision == super::protocol::CallApproval::AskEveryTime,
-        })
+        approval_request(&manager, &self.server_name, &self.tool_def, input, probe).await
     }
 
     fn description(&self) -> &str {
@@ -105,6 +99,39 @@ impl Tool for McpTool {
             self.tool_def.output_schema.is_some(),
         ))
     }
+}
+
+pub async fn approval_request(
+    manager: &McpManager,
+    server: &str,
+    tool: &McpToolDef,
+    input: &Value,
+    probe: McpApprovalProbe,
+) -> Option<McpApprovalRequest> {
+    use super::protocol::{ALL_TOOLS, CallApproval, McpApproval};
+    let mut config = manager.live_server_config(server)?;
+    let saved = match probe {
+        McpApprovalProbe::Current => None,
+        McpApprovalProbe::SavedToolGrant => Some(tool.name.as_str()),
+        McpApprovalProbe::SavedServerGrant => Some(ALL_TOOLS),
+    };
+    if let Some(saved) = saved {
+        if config.approval != McpApproval::Annotations
+            || !config.approve_free.iter().any(|name| name == saved)
+        {
+            return None;
+        }
+        config.approve_free.retain(|name| name != saved);
+    }
+    let decision = manager.call_approval(server, &config, tool, input).await;
+    (decision != CallApproval::Free).then(|| McpApprovalRequest {
+        server: server.into(),
+        tool: tool.name.clone(),
+        arguments: input.clone(),
+        project_dir: manager.project_dir().map(std::path::Path::to_path_buf),
+        server_fingerprint: super::fingerprint_config(&config),
+        every_time: decision == CallApproval::AskEveryTime,
+    })
 }
 
 pub fn render_tool_result(

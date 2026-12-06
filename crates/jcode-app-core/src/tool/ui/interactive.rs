@@ -38,11 +38,12 @@ use tokio_util::sync::CancellationToken;
 #[path = "interactive/ask.rs"]
 mod ask;
 use ask::Deferred;
-pub(super) use ask::prepare_mcp_ask;
 pub(crate) use ask::{
-    AnswerRx, AnsweredAsk, ask_with_body, list_client, open, open_client, owned_pending,
-    prepare_question, update, update_client, wait, withdraw_ask, withdraw_client,
+    AnswerRx, AnsweredAsk, MCP_CHECKPOINTABLE, ask_with_body, checkpoint_cards, list_client,
+    mcp_replay_probe, open, open_client, owned_pending, prepare_question, update, update_client,
+    wait, withdraw_ask, withdraw_client,
 };
+pub(super) use ask::{mcp_decision, prepare_mcp_ask};
 
 #[path = "interactive/desktop.rs"]
 mod desktop;
@@ -50,9 +51,7 @@ pub(crate) use desktop::{applet_homes, require_user_response};
 
 #[path = "interactive/reload.rs"]
 mod reload;
-pub(crate) use reload::{
-    checkpoint_cards, exec_with_open_cards, has_mcp_replay, restore_open_cards,
-};
+pub(crate) use reload::{exec_with_open_cards, restore_open_cards};
 
 type ClientTx = UnboundedSender<StdinInputRequest>;
 
@@ -95,7 +94,7 @@ struct State {
     /// Pending asks by ask id.
     pending: HashMap<String, Pending>,
     deferred: HashMap<String, Deferred>,
-    parked: HashMap<String, reload::ParkedCard>,
+    parked: HashMap<String, ask::ParkedCard>,
     /// Attached clients by session id.
     clients: HashMap<String, Vec<Client>>,
     /// Sessions that run without a client of their own and how to find their
@@ -157,7 +156,7 @@ struct Pending {
     deferred: bool,
     answer: oneshot::Sender<Result<AnsweredAsk, AskFailure>>,
     context_reply: Option<oneshot::Sender<Result<AnsweredAsk, AskFailure>>>,
-    mcp_scope: Option<super::mcp_approval::Scope>,
+    mcp_scope: Option<ask::Scope>,
     closed: CancellationToken,
     /// The attached client that opened this ask, when the session's agent
     /// did not. Only that path may update or withdraw it, and a message typed
@@ -574,7 +573,7 @@ fn finish_answer(
     if let Some(scope) = &pending.mcp_scope
         && let Ok(answer) = &response
     {
-        let choice = super::mcp_approval::decision(answer);
+        let choice = mcp_decision(answer);
         if matches!(
             choice,
             ApprovalChoice::AllowForSession
@@ -693,7 +692,7 @@ impl Drop for Entry {
             return;
         }
         let mut state = state();
-        if reload::detach(&mut state, &self.request_id, self.generation) {
+        if ask::detach(&mut state, &self.request_id, self.generation) {
             return;
         }
         if state
@@ -853,7 +852,7 @@ pub(crate) fn append_approval_note(output: &mut String, note: Option<&str>) {
 pub(crate) fn withdraw(session_id: &str) {
     let withdrawn: Vec<Pending> = {
         let mut state = state();
-        reload::withdraw_session(&mut state, session_id);
+        ask::withdraw_session(&mut state, session_id);
         state.spawn_chains.remove(session_id);
         state.deferred.retain(|_, ask| ask.requester != session_id);
         let ids = by_generation(&state, |pending| pending.requester == session_id);

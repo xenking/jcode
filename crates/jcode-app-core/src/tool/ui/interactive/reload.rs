@@ -1,4 +1,5 @@
-use super::{AnsweredAsk, AskFailure, AskResponse, Deferred, Entry, NEXT, Pending, State, state};
+use super::ask::{Decision, ParkedCard, Scope};
+use super::{Deferred, NEXT, Pending, state};
 use crate::protocol::{AskKind, AskQuestion};
 use anyhow::{Result, ensure};
 use jcode_applet_types::View;
@@ -6,173 +7,6 @@ use serde::{Deserialize, Serialize};
 use std::{io, path::PathBuf, sync::atomic::Ordering};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
-
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-pub(super) enum Waiter {
-    Ask {
-        call: String,
-    },
-    Mcp {
-        call: String,
-        message_id: String,
-        request: serde_json::Value,
-    },
-}
-
-impl Waiter {
-    fn call(&self) -> &str {
-        match self {
-            Self::Ask { call } | Self::Mcp { call, .. } => call,
-        }
-    }
-}
-
-type Reply = Result<AnsweredAsk, AskFailure>;
-
-#[derive(Clone, Serialize, Deserialize)]
-struct Decision {
-    requester: String,
-    waiter: Waiter,
-    reply: Option<Reply>,
-}
-
-pub(super) struct ParkedCard {
-    generation: u64,
-    decision: Decision,
-    // A checkpoint detaches the current waiter without withdrawing the card.
-    checkpointed: bool,
-    attached: bool,
-}
-
-impl ParkedCard {
-    pub(super) fn bind(generation: u64, requester: String, waiter: Waiter) -> Self {
-        Self {
-            generation,
-            decision: Decision {
-                requester,
-                waiter,
-                reply: None,
-            },
-            checkpointed: false,
-            attached: true,
-        }
-    }
-
-    pub(super) fn record(
-        &mut self,
-        pending: &Pending,
-        response: Result<AskResponse, AskFailure>,
-        by: &str,
-    ) {
-        self.decision.reply = Some(response.map(|response| AnsweredAsk {
-            questions: pending.questions.clone(),
-            response,
-            by: by.into(),
-        }));
-    }
-}
-
-pub(super) fn detach(state: &mut State, request_id: &str, generation: u64) -> bool {
-    let Some(parked) = state
-        .parked
-        .get_mut(request_id)
-        .filter(|p| p.generation == generation)
-    else {
-        return false;
-    };
-    if parked.checkpointed {
-        parked.attached = false;
-        true
-    } else {
-        state.parked.remove(request_id);
-        false
-    }
-}
-
-pub(super) fn withdraw_session(state: &mut State, session_id: &str) {
-    state
-        .parked
-        .retain(|_, card| card.decision.requester != session_id);
-}
-
-pub(super) fn complete(state: &mut State, request_id: &str, generation: u64) {
-    if state
-        .parked
-        .get(request_id)
-        .is_some_and(|p| p.generation == generation)
-    {
-        state.parked.remove(request_id);
-    }
-}
-
-pub(super) fn reattach(
-    state: &mut State,
-    requester: &str,
-    waiter: &Waiter,
-    request_id: Option<&str>,
-) -> Result<Option<(Entry, super::AnswerRx)>, AskFailure> {
-    let found = state.parked.iter_mut().find(|(id, parked)| {
-        request_id.is_none_or(|requested| requested == *id)
-            && parked.checkpointed
-            && parked.decision.requester == requester
-            && parked.decision.waiter.call() == waiter.call()
-    });
-    let Some((id, parked)) = found else {
-        return Ok(None);
-    };
-    if parked.attached || parked.decision.waiter != *waiter {
-        return Err(AskFailure::Invalid(
-            "the restored decision does not match this waiter".into(),
-        ));
-    }
-    let (answer, receiver) = oneshot::channel();
-    if let Some(reply) = &parked.decision.reply {
-        answer
-            .send(reply.clone())
-            .map_err(|_| AskFailure::Withdrawn)?;
-    } else if let Some(pending) = state.pending.get_mut(id) {
-        pending.answer = answer;
-    } else {
-        return Err(AskFailure::Withdrawn);
-    }
-    parked.attached = true;
-    parked.checkpointed = false;
-    Ok(Some((
-        Entry {
-            request_id: id.clone(),
-            generation: parked.generation,
-            withdraw_on_drop: true,
-        },
-        receiver,
-    )))
-}
-
-pub(crate) fn has_mcp_replay(session: &str, message: &str, tool_call: &str) -> bool {
-    state().parked.values().any(|parked| {
-        parked.checkpointed
-            && parked.decision.requester == session
-            && matches!(&parked.decision.waiter, Waiter::Mcp { call, message_id, .. }
-                if call == tool_call && message_id == message)
-    })
-}
-
-pub(crate) fn checkpoint_cards(parked_calls: &[(String, String)], supported: bool) -> Result<()> {
-    let mut state = state();
-    let selected = state.parked.values_mut().filter(|p| {
-        p.checkpointed
-            || parked_calls.iter().any(|(session, call)| {
-                p.decision.requester == *session && p.decision.waiter.call() == call
-            })
-    });
-    for parked in selected {
-        ensure!(
-            supported,
-            "replacement does not support handoff of a blocking owner decision"
-        );
-        parked.checkpointed = true;
-    }
-    Ok(())
-}
 
 #[derive(Serialize, Deserialize)]
 struct OpenCard {
@@ -187,7 +21,7 @@ struct OpenCard {
     #[serde(default)]
     kind: AskKind,
     #[serde(default)]
-    mcp_scope: Option<crate::tool::mcp_approval::Scope>,
+    mcp_scope: Option<Scope>,
 }
 
 impl From<&Pending> for OpenCard {
@@ -248,16 +82,19 @@ pub(crate) fn exec_with_open_cards(
     let mut parked: Vec<_> = state
         .parked
         .iter()
-        .filter(|(_, p)| p.checkpointed)
+        .filter_map(|(id, card)| {
+            card.handoff()
+                .map(|(generation, decision)| (generation, id, decision))
+        })
         .collect();
     ensure!(
         supports_blocking || parked.is_empty(),
         "replacement does not support handoff of a blocking owner decision"
     );
-    parked.sort_unstable_by_key(|(_, p)| p.generation);
-    cards.extend(parked.into_iter().map(|(id, p)| Card::Blocking {
+    parked.sort_unstable_by_key(|(generation, _, _)| *generation);
+    cards.extend(parked.into_iter().map(|(_, id, decision)| Card::Blocking {
         id: id.clone(),
-        decision: p.decision.clone(),
+        decision: decision.clone(),
         pending: state.pending.get(id).map(Into::into),
     }));
     let staged = if cards.is_empty() {
@@ -294,15 +131,9 @@ pub(crate) fn restore_open_cards(reload_id: &str) -> Result<()> {
                 decision,
                 pending,
             } => {
-                state.parked.insert(
-                    id,
-                    ParkedCard {
-                        generation,
-                        decision,
-                        checkpointed: true,
-                        attached: false,
-                    },
-                );
+                state
+                    .parked
+                    .insert(id, ParkedCard::restored(generation, decision));
                 (pending, true)
             }
         };

@@ -33,7 +33,8 @@ fn interrupted_ask(session: &Session) -> Option<InterruptedAsk> {
         else {
             continue;
         };
-        let mcp = crate::tool::interactive::has_mcp_replay(session.id(), &assistant.id, id);
+        let mcp =
+            crate::tool::interactive::mcp_replay_probe(session.id(), &assistant.id, id).is_some();
         if !mcp && !crate::tool::applet::awaits_owner_input(name, input) {
             continue;
         }
@@ -124,7 +125,8 @@ impl Agent {
                     (crate::tool::ToolOutput::new(format!("[Tool '{}' cancelled by the user]", ask.name)), true, true)
                 }
                 result = crate::tool::applet::RECOVERABLE_WAIT
-                    .scope((), self.registry.execute(&ask.name, ask.input.clone(), ctx)) => {
+                    .scope((), crate::tool::interactive::MCP_CHECKPOINTABLE
+                        .scope((), self.registry.execute(&ask.name, ask.input.clone(), ctx))) => {
                     // No attached user or another transient failure is not an answer.
                     // Leave the durable marker intact for the next recovery attempt.
                     match result {
