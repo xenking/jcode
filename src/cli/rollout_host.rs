@@ -496,6 +496,10 @@ impl Host for MacHost {
             .ok()
     }
 
+    fn release_preparation(&mut self) {
+        self.preparation = None;
+    }
+
     fn deployed(&self) -> Deployed {
         // Missing/broken installed artifacts remain unknown in the report.
         // The durable executor separately preflights every required artifact.

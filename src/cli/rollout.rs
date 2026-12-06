@@ -146,6 +146,7 @@ pub trait Host {
     fn admit(&mut self, _pair: &Pair, _opts: &RolloutOptions) -> Result<Option<String>> {
         Ok(None)
     }
+    fn release_preparation(&mut self) {}
     fn commits_between(&self, repo: Repo, from: &str, to: &str) -> Option<usize>;
     fn deployed(&self) -> Deployed;
     fn busy_sessions(&self) -> Result<Vec<String>>;
@@ -206,6 +207,10 @@ fn opt(value: &Option<String>) -> &str {
     value.as_deref().unwrap_or("?")
 }
 
+fn low_disk_reason(free: u64) -> String {
+    format!("refusing: {free}G free, need {MIN_FREE_GB}G for a release build")
+}
+
 fn running_workers<H: Host + ?Sized>(host: &H) -> Result<Vec<String>> {
     let mut ids: Vec<String> = host
         .workers()?
@@ -228,6 +233,33 @@ impl<H: Host, W: Write> Run<'_, H, W> {
         self.out.flush()?;
         Ok(())
     }
+
+    fn check_acceptance(&mut self, layout: &Layout, pair: &Pair) -> Result<()> {
+        if !self.opts.desktop {
+            return Ok(());
+        }
+        if !self.opts.skip_acceptance_smoke {
+            let receipt = acceptance::require(layout, pair)?;
+            return self.say(
+                "plan",
+                "ok",
+                format!("acceptance smoke: {}", receipt.display()),
+            );
+        }
+        let action = if self.opts.dry_run {
+            "(dry run)"
+        } else {
+            "override"
+        };
+        let warning = format!(
+            "--skip-acceptance-smoke {action} CLI {} Desktop {}",
+            pair.cli, pair.desktop
+        );
+        if !self.opts.dry_run {
+            crate::logging::warn(&warning);
+        }
+        self.say("plan", "WARN", warning)
+    }
 }
 
 /// Run the rollout. Every mutating call goes through `host`; with
@@ -246,65 +278,46 @@ pub fn run<H: Host, W: Write>(host: &mut H, opts: &RolloutOptions, out: &mut W) 
         )?;
         bail!("rollout refused: unsupported arch {arch}");
     }
-    let free = run.host.free_gb()?;
+    let mut free = run.host.free_gb()?;
     // Low disk still permits a read-only resolution and join, not a fetch or
     // any build. A successor must check again after waiting for its turn.
-    let fetch = !opts.dry_run && free >= MIN_FREE_GB;
-    let pair = Pair {
-        cli: run.host.resolve(Repo::Jcode, &opts.jcode_ref, fetch)?,
-        desktop: run.host.resolve(Repo::Desktop, &opts.desktop_ref, fetch)?,
-    };
-    if opts.desktop {
-        if opts.skip_acceptance_smoke {
-            let warning = format!(
-                "--skip-acceptance-smoke {} CLI {} Desktop {}",
-                if opts.dry_run {
-                    "(dry run)"
-                } else {
-                    "override"
-                },
-                pair.cli,
-                pair.desktop
-            );
-            if !opts.dry_run {
-                crate::logging::warn(&warning);
-            }
-            run.say("plan", "WARN", warning)?;
-        } else {
-            let receipt = acceptance::require(&layout, &pair)?;
-            run.say(
-                "plan",
-                "ok",
-                format!("acceptance smoke: {}", receipt.display()),
-            )?;
+    let mut fetch = !opts.dry_run && free >= MIN_FREE_GB;
+    let mut attempted_reclaim = false;
+    let pair = loop {
+        let pair = Pair {
+            cli: run.host.resolve(Repo::Jcode, &opts.jcode_ref, fetch)?,
+            desktop: run.host.resolve(Repo::Desktop, &opts.desktop_ref, fetch)?,
+        };
+        run.check_acceptance(&layout, &pair)?;
+        if opts.dry_run {
+            break pair;
         }
-    }
-    if !opts.dry_run
-        && let Some(id) = run.host.admit(&pair, opts)?
-    {
-        run.say("stage", "join", &id)?;
-        return Ok(Outcome::Joined(id));
-    }
-    let mut free = if opts.dry_run {
-        free
-    } else {
-        run.host.free_gb()?
-    };
-    if free < MIN_FREE_GB && !opts.dry_run {
-        run.say("plan", "reclaim", format!("{free} GiB free"))?;
-        if let Err(error) = run.host.reclaim_disk(MIN_FREE_GB) {
-            run.say("plan", "WARN", format!("disk reclaim failed: {error:#}"))?;
+        if let Some(id) = run.host.admit(&pair, opts)? {
+            run.say("stage", "join", &id)?;
+            return Ok(Outcome::Joined(id));
         }
         free = run.host.free_gb()?;
-    }
-    let low_disk = (free < MIN_FREE_GB)
-        .then(|| format!("refusing: {free}G free, need {MIN_FREE_GB}G for a release build"));
-    if let Some(reason) = &low_disk
-        && !opts.dry_run
-    {
-        run.say("plan", "FAIL", reason)?;
-        bail!("rollout refused: {free}G free disk, need {MIN_FREE_GB}G");
-    }
+        if free < MIN_FREE_GB && !attempted_reclaim {
+            attempted_reclaim = true;
+            run.say("plan", "reclaim", format!("{free} GiB free"))?;
+            if let Err(error) = run.host.reclaim_disk(MIN_FREE_GB) {
+                run.say("plan", "WARN", format!("disk reclaim failed: {error:#}"))?;
+            }
+            free = run.host.free_gb()?;
+        }
+        if free < MIN_FREE_GB {
+            run.say("plan", "FAIL", low_disk_reason(free))?;
+            bail!("rollout refused: {free}G free disk, need {MIN_FREE_GB}G");
+        }
+        if fetch {
+            break pair;
+        }
+        // The cached pair was good enough to join, not to start a new rollout.
+        // Drop its reservation so the fetched pair can be checked and admitted.
+        run.host.release_preparation();
+        fetch = true;
+    };
+    let low_disk = (free < MIN_FREE_GB).then(|| low_disk_reason(free));
     let deployed = run.host.deployed();
     let cli_delta = deployed
         .cli_current

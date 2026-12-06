@@ -17,6 +17,9 @@ struct Fake {
     arch: String,
     free: u64,
     reclaim_to: Option<u64>,
+    refreshed_pair: Option<Pair>,
+    admitted_pairs: Vec<Pair>,
+    preparations_released: usize,
     built: bool,
     packaged: bool,
     mutations: RefCell<Vec<String>>,
@@ -44,6 +47,9 @@ impl Fake {
             arch: "arm64".into(),
             free: 100,
             reclaim_to: None,
+            refreshed_pair: None,
+            admitted_pairs: Vec::new(),
+            preparations_released: 0,
             built: false,
             packaged: false,
             mutations: RefCell::new(Vec::new()),
@@ -74,12 +80,27 @@ impl Host for Fake {
     fn resolve(&mut self, repo: Repo, _reference: &str, fetch: bool) -> Result<String> {
         if fetch {
             self.mutations.borrow_mut().push("fetch".into());
+            if let Some(pair) = &self.refreshed_pair {
+                return Ok(match repo {
+                    Repo::Jcode => pair.cli.clone(),
+                    Repo::Desktop => pair.desktop.clone(),
+                });
+            }
         }
         Ok(match repo {
             Repo::Jcode => CLI_SHA,
             Repo::Desktop => DESKTOP_SHA,
         }
         .into())
+    }
+
+    fn admit(&mut self, pair: &Pair, _opts: &RolloutOptions) -> Result<Option<String>> {
+        self.admitted_pairs.push(pair.clone());
+        Ok(None)
+    }
+
+    fn release_preparation(&mut self) {
+        self.preparations_released += 1;
     }
     fn commits_between(&self, _repo: Repo, _from: &str, _to: &str) -> Option<usize> {
         Some(2)
@@ -327,6 +348,36 @@ fn low_disk_preview_is_read_only_and_real_rollout_can_proceed_after_reclaim() {
     run(&mut host, &RolloutOptions::default(), &mut Vec::new()).unwrap();
     assert_eq!(host.mutations.borrow().first().unwrap(), "reclaim");
     assert!(host.submitted.is_some());
+}
+
+#[test]
+fn recovered_rollout_requires_acceptance_and_admission_for_fetched_pair() {
+    let fresh = Pair {
+        cli: "1".repeat(40),
+        desktop: "2".repeat(40),
+    };
+    for accepted in [false, true] {
+        let mut host = Fake::new();
+        host.free = MIN_FREE_GB - 1;
+        host.reclaim_to = Some(MIN_FREE_GB);
+        host.refreshed_pair = Some(fresh.clone());
+        if accepted {
+            acceptance::write_fixture(&host.layout.acceptance_dir, &fresh, None);
+        }
+        let result = run(&mut host, &RolloutOptions::default(), &mut Vec::new());
+        assert_eq!(host.preparations_released, 1);
+        assert_eq!(host.admitted_pairs[0], pair());
+        assert_eq!(&host.mutations.borrow()[..3], ["reclaim", "fetch", "fetch"]);
+        if accepted {
+            result.unwrap();
+            assert_eq!(host.admitted_pairs, [pair(), fresh.clone()]);
+            assert_eq!(host.submitted.unwrap().0, fresh);
+        } else {
+            assert!(result.unwrap_err().to_string().contains("acceptance"));
+            assert_eq!(host.admitted_pairs, [pair()]);
+            assert!(host.submitted.is_none());
+        }
+    }
 }
 
 #[test]
