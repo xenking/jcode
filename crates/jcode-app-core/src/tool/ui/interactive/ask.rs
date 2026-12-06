@@ -2,6 +2,7 @@
 //! and withdrawal. The client registry and card presentation stay in the
 //! parent module.
 
+use super::reload::{ParkedCard, Waiter};
 use super::*;
 
 pub(crate) async fn prepare_question(
@@ -17,24 +18,67 @@ pub(in crate::tool) async fn prepare_ask(
     body: Option<Box<View>>,
     mcp_scope: Option<crate::tool::mcp_approval::Scope>,
 ) -> Result<impl Future<Output = Result<AnsweredAsk, AskFailure>> + use<>, AskFailure> {
-    let (requester, call, attach_wait, parks_turn) = (
+    let call = request.call.clone();
+    prepare(request, body, mcp_scope, call, None).await
+}
+
+pub(in crate::tool) async fn prepare_mcp_ask(
+    request: AskRequest,
+    body: Box<View>,
+    scope: Option<crate::tool::mcp_approval::Scope>,
+    ctx: &crate::tool::ToolContext,
+    approval: &jcode_tool_core::McpApprovalRequest,
+) -> Result<impl Future<Output = Result<AnsweredAsk, AskFailure>> + use<>, AskFailure> {
+    let replayable = ctx.execution_mode == crate::tool::ToolExecutionMode::AgentTurn
+        && ctx.root_invocation_id() == ctx.tool_call_id;
+    let call = if replayable {
+        ctx.tool_call_id.clone()
+    } else {
+        request.call.clone()
+    };
+    let waiter = replayable.then(|| Waiter::Mcp {
+        call: call.clone(),
+        message_id: ctx.message_id.clone(),
+        request: serde_json::json!({
+            "server": approval.server, "tool": approval.tool, "arguments": approval.arguments,
+            "project_dir": approval.project_dir, "every_time": approval.every_time,
+        }),
+    });
+    prepare(request, Some(body), scope, call, waiter).await
+}
+
+async fn prepare(
+    request: AskRequest,
+    body: Option<Box<View>>,
+    mcp_scope: Option<crate::tool::mcp_approval::Scope>,
+    call: String,
+    waiter: Option<Waiter>,
+) -> Result<impl Future<Output = Result<AnsweredAsk, AskFailure>> + use<>, AskFailure> {
+    let (requester, attach_wait, parks_turn) = (
         request.requester.clone(),
-        request.call.clone(),
         request.attach_wait,
         request.parks_turn,
     );
-    let (entry, answer_rx) = register(request, body, false, mcp_scope, None).await?;
-    let Some(answer_rx) = answer_rx else {
-        return Err(AskFailure::Invalid(
-            "a blocking ask must register an answer receiver".into(),
-        ));
+    let restored = if let Some(waiter) = &waiter {
+        reload::reattach(&mut state(), &requester, waiter, None)?
+    } else {
+        None
+    };
+    let (entry, answer_rx) = if let Some(restored) = restored {
+        restored
+    } else {
+        let (entry, receiver) = register(request, body, false, mcp_scope, None, waiter).await?;
+        let receiver = receiver.ok_or_else(|| {
+            AskFailure::Invalid("a blocking ask must register an answer receiver".into())
+        })?;
+        (entry, receiver)
     };
     Ok(async move {
         wait_for_answer(entry, answer_rx, &requester, &call, attach_wait, parks_turn).await
     })
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct AnsweredAsk {
     pub questions: Vec<AskQuestion>,
     pub response: AskResponse,
@@ -82,7 +126,7 @@ pub(crate) async fn open(
     request: AskRequest,
     body: Option<Box<View>>,
 ) -> Result<String, AskFailure> {
-    Ok(register(request, body, true, None, None)
+    Ok(register(request, body, true, None, None, None)
         .await?
         .0
         .request_id
@@ -139,7 +183,7 @@ pub(crate) async fn open_client(
         attach_wait: None,
         parks_turn: false,
     };
-    let (entry, answer) = register(request, body, false, None, Some(opener)).await?;
+    let (entry, answer) = register(request, body, false, None, Some(opener), None).await?;
     let revision = state()
         .pending
         .get(&entry.request_id)
@@ -176,6 +220,7 @@ pub(super) async fn register(
     deferred: bool,
     mcp_scope: Option<crate::tool::mcp_approval::Scope>,
     opener: Option<AskOpener>,
+    waiter: Option<Waiter>,
 ) -> Result<(Entry, Option<AnswerRx>), AskFailure> {
     let AskRequest {
         requester,
@@ -255,6 +300,12 @@ pub(super) async fn register(
                 opener: opener.clone(),
             },
         );
+        if let Some(waiter) = waiter {
+            state.parked.insert(
+                request_id.clone(),
+                ParkedCard::bind(generation, requester.clone(), waiter),
+            );
+        }
         if let Some(previous) = previous {
             previous.closed.cancel();
         }
@@ -307,13 +358,15 @@ pub(super) async fn wait_for_answer(
         }
         answer_rx.await.map_err(|_| AskFailure::Withdrawn)?
     };
-    if parks_turn {
+    let result = if parks_turn {
         crate::turn_activity::global()
             .wait_for_ask(requester, call, wait)
             .await
     } else {
         wait.await
-    }
+    };
+    reload::complete(&mut state(), &entry.request_id, entry.generation);
+    result
 }
 
 pub(crate) async fn wait(
@@ -321,36 +374,44 @@ pub(crate) async fn wait(
     call: &str,
     request_id: String,
 ) -> Result<AnsweredAsk, AskFailure> {
-    let deferred = {
+    let (entry, receiver, parks_turn) = {
         let mut state = state();
-        if state
-            .deferred
-            .get(&request_id)
-            .is_none_or(|ask| ask.requester != requester)
+        let waiter = Waiter::Ask { call: call.into() };
+        if let Some((entry, receiver)) =
+            reload::reattach(&mut state, requester, &waiter, Some(&request_id))?
         {
-            return Err(AskFailure::Invalid(
-                "no open ask with that ID in this session".into(),
-            ));
+            (entry, receiver, true)
+        } else {
+            if state
+                .deferred
+                .get(&request_id)
+                .is_none_or(|ask| ask.requester != requester)
+            {
+                return Err(AskFailure::Invalid(
+                    "no open ask with that ID in this session".into(),
+                ));
+            }
+            let deferred = state.deferred.remove(&request_id).ok_or_else(|| {
+                AskFailure::Invalid("no open ask with that ID in this session".into())
+            })?;
+            if !deferred.observes_approval && state.pending.contains_key(&request_id) {
+                state.parked.insert(
+                    request_id.clone(),
+                    ParkedCard::bind(deferred.generation, requester.into(), waiter),
+                );
+            }
+            (
+                Entry {
+                    request_id,
+                    generation: deferred.generation,
+                    withdraw_on_drop: !deferred.observes_approval,
+                },
+                deferred.answer,
+                !deferred.observes_approval,
+            )
         }
-        state
-            .deferred
-            .remove(&request_id)
-            .ok_or_else(|| AskFailure::Invalid("no open ask with that ID in this session".into()))?
     };
-    let entry = Entry {
-        request_id,
-        generation: deferred.generation,
-        withdraw_on_drop: !deferred.observes_approval,
-    };
-    wait_for_answer(
-        entry,
-        deferred.answer,
-        requester,
-        call,
-        None,
-        !deferred.observes_approval,
-    )
-    .await
+    wait_for_answer(entry, receiver, requester, call, None, parks_turn).await
 }
 
 pub(crate) fn owned_pending(requester: &str) -> Vec<(String, AskKind, u64)> {

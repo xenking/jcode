@@ -4,6 +4,7 @@ use serde::Serialize;
 #[derive(Debug, Serialize)]
 pub(in crate::cli::commands) struct VersionReport {
     pub(in crate::cli::commands) boundary_reload_v1: bool,
+    pub(in crate::cli::commands) blocking_card_handoff_v1: bool,
     pub(in crate::cli::commands) version: String,
     pub(in crate::cli::commands) semver: String,
     pub(in crate::cli::commands) base_semver: String,
@@ -18,6 +19,7 @@ pub(in crate::cli::commands) struct VersionReport {
 pub(in crate::cli::commands) fn run_version_command(emit_json: bool) -> Result<()> {
     let report = VersionReport {
         boundary_reload_v1: true,
+        blocking_card_handoff_v1: true,
         version: jcode_build_meta::version().to_string(),
         semver: jcode_build_meta::semver().to_string(),
         base_semver: jcode_build_meta::base_semver().to_string(),

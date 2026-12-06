@@ -240,7 +240,7 @@ async fn prepare(
     // The wait sits inside the parked ask, like the question itself, so a
     // reload does not wait for a person who is not there.
     let scope = (!*every_time).then(|| Scope::from(&request));
-    let answer = interactive::prepare_ask(
+    let answer = interactive::prepare_mcp_ask(
         AskRequest {
             requester: ctx.session_id.clone(),
             call,
@@ -251,8 +251,10 @@ async fn prepare(
             attach_wait: Some(wait),
             parks_turn: true,
         },
-        Some(interactive::approval_note_body()),
+        interactive::approval_note_body(),
         scope,
+        &ctx,
+        &request,
     )
     .await?;
     Ok(async move {
@@ -278,6 +280,14 @@ pub(super) async fn authorize(
     }
     match request {
         Some(request) => require(ctx, &request).await,
+        None if interactive::has_mcp_replay(
+            &ctx.session_id,
+            &ctx.message_id,
+            &ctx.tool_call_id,
+        ) =>
+        {
+            anyhow::bail!("MCP policy changed while waiting for approval. Reissue the tool call.")
+        }
         None => Ok(None),
     }
 }

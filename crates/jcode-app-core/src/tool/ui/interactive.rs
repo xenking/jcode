@@ -16,8 +16,8 @@
 //! assumed answer: nothing but a person's reply resolves an ask. A caller that
 //! cannot wait (an approval gate) bounds only the wait for a client to appear.
 //!
-//! The entry's waiter is the tool call itself; a reload drops it and the
-//! persisted interrupted call is replayed through [`ask`] again.
+//! A safe reload checkpoints the turn and transfers its original card to the
+//! replayed waiter, rather than transferring the waiter itself.
 
 use super::StdinInputRequest;
 use crate::protocol::{
@@ -38,7 +38,7 @@ use tokio_util::sync::CancellationToken;
 #[path = "interactive/ask.rs"]
 mod ask;
 use ask::Deferred;
-pub(super) use ask::prepare_ask;
+pub(super) use ask::prepare_mcp_ask;
 pub(crate) use ask::{
     AnswerRx, AnsweredAsk, ask_with_body, list_client, open, open_client, owned_pending,
     prepare_question, update, update_client, wait, withdraw_ask, withdraw_client,
@@ -50,7 +50,9 @@ pub(crate) use desktop::{applet_homes, require_user_response};
 
 #[path = "interactive/reload.rs"]
 mod reload;
-pub(crate) use reload::{exec_with_open_cards, restore_open_cards};
+pub(crate) use reload::{
+    checkpoint_cards, exec_with_open_cards, has_mcp_replay, restore_open_cards,
+};
 
 type ClientTx = UnboundedSender<StdinInputRequest>;
 
@@ -93,6 +95,7 @@ struct State {
     /// Pending asks by ask id.
     pending: HashMap<String, Pending>,
     deferred: HashMap<String, Deferred>,
+    parked: HashMap<String, reload::ParkedCard>,
     /// Attached clients by session id.
     clients: HashMap<String, Vec<Client>>,
     /// Sessions that run without a client of their own and how to find their
@@ -537,6 +540,7 @@ fn finish_answer(
         .ok_or(AskAnswerRejection::NotPending)?;
     let delivery_id = if pending.deferred
         && state.deferred.contains_key(request_id)
+        && !state.parked.contains_key(request_id)
         && let Ok(response) = &response
     {
         let record = crate::protocol::AskRecord::new(pending.questions.clone(), response.clone());
@@ -614,7 +618,7 @@ fn finish_answer(
 }
 
 fn close_answer(
-    state: &State,
+    state: &mut State,
     pending: Pending,
     response: Result<AskResponse, AskFailure>,
     closure: &AskClosure,
@@ -622,6 +626,9 @@ fn close_answer(
     by: &str,
     delivery_id: Option<String>,
 ) {
+    if let Some(parked) = state.parked.get_mut(&pending.request_id) {
+        parked.record(&pending, response.clone(), by);
+    }
     if pending.deferred
         && let Ok(response) = &response
     {
@@ -686,6 +693,9 @@ impl Drop for Entry {
             return;
         }
         let mut state = state();
+        if reload::detach(&mut state, &self.request_id, self.generation) {
+            return;
+        }
         if state
             .pending
             .get(&self.request_id)
@@ -721,7 +731,7 @@ pub(crate) struct AskRequest {
 }
 
 /// Why an ask ended without an answer from a person.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) enum AskFailure {
     /// No client was reachable within the caller's bound.
     NoClient,
@@ -784,7 +794,7 @@ pub(crate) async fn ask(request: AskRequest) -> Result<AskResponse, AskFailure> 
 pub(super) async fn present_ask(
     request: AskRequest,
 ) -> Result<impl Future<Output = Result<AskResponse, AskFailure>>, AskFailure> {
-    let (entry, answer_rx) = ask::register(request, None, false, None, None).await?;
+    let (entry, answer_rx) = ask::register(request, None, false, None, None, None).await?;
     if state()
         .pending
         .get(&entry.request_id)
@@ -843,6 +853,7 @@ pub(crate) fn append_approval_note(output: &mut String, note: Option<&str>) {
 pub(crate) fn withdraw(session_id: &str) {
     let withdrawn: Vec<Pending> = {
         let mut state = state();
+        reload::withdraw_session(&mut state, session_id);
         state.spawn_chains.remove(session_id);
         state.deferred.retain(|_, ask| ask.requester != session_id);
         let ids = by_generation(&state, |pending| pending.requester == session_id);

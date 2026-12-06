@@ -634,8 +634,8 @@ fn has_receipt(session: &crate::session::Session, record: &ReloadRecoveryRecord)
             .and_then(|ids| serde_json::from_str::<Vec<String>>(ids).ok())
             .is_some_and(|ids| ids.contains(&record.input_id()))
             || record.ask_tool_id.as_ref().is_some_and(|ask_id| message.content.iter().any(|block| {
-                matches!(block, crate::message::ContentBlock::ToolResult { tool_use_id, is_error, .. }
-                    if tool_use_id == ask_id && !is_error.unwrap_or(false))
+                matches!(block, crate::message::ContentBlock::ToolResult { tool_use_id, content, is_error }
+                    if tool_use_id == ask_id && (!is_error.unwrap_or(false) || !content.starts_with("[Tool '")))
             }))
     })
 }

@@ -5,6 +5,8 @@ use anyhow::Context;
 struct InterruptedAsk {
     id: String,
     name: String,
+    message_id: String,
+    mcp: bool,
     input: serde_json::Value,
     result_index: Option<usize>,
 }
@@ -23,14 +25,16 @@ fn interrupted_ask(session: &Session) -> Option<InterruptedAsk> {
     }) {
         return None;
     }
-    for block in &session.message_at(assistant_index)?.content {
+    let assistant = session.message_at(assistant_index)?;
+    for block in &assistant.content {
         let ContentBlock::ToolUse {
             id, name, input, ..
         } = block
         else {
             continue;
         };
-        if !crate::tool::applet::awaits_owner_input(name, input) {
+        let mcp = crate::tool::interactive::has_mcp_replay(session.id(), &assistant.id, id);
+        if !mcp && !crate::tool::applet::awaits_owner_input(name, input) {
             continue;
         }
         let interruption = format!("[Tool '{name}' interrupted by server reload after ");
@@ -61,6 +65,8 @@ fn interrupted_ask(session: &Session) -> Option<InterruptedAsk> {
         return Some(InterruptedAsk {
             id: id.clone(),
             name: name.clone(),
+            message_id: assistant.id.clone(),
+            mcp,
             input: input.clone(),
             result_index,
         });
@@ -102,29 +108,36 @@ impl Agent {
             };
             let ctx = ToolContext {
                 session_id: self.session.id().to_owned(),
-                message_id: self.session.id().to_owned(),
+                message_id: ask.message_id.clone(),
                 tool_call_id: ask.id.clone(),
                 working_dir: self.working_dir().map(PathBuf::from),
                 stdin_request_tx: self.stdin_request_tx.clone(),
                 graceful_shutdown_signal: Some(self.graceful_shutdown.clone()),
                 execution_mode: ToolExecutionMode::AgentTurn,
             };
-            let (output, is_error) = tokio::select! {
+            let (output, is_error, stop) = tokio::select! {
                 biased;
                 _ = self.graceful_shutdown.notified() => {
                     if turn.interruption_reason() == Some(crate::turn_cancel_registry::TurnInterruptionReason::Reload) {
                         return Ok(false);
                     }
-                    (crate::tool::ToolOutput::new(format!("[Tool '{}' cancelled by the user]", ask.name)), true)
+                    (crate::tool::ToolOutput::new(format!("[Tool '{}' cancelled by the user]", ask.name)), true, true)
                 }
                 result = crate::tool::applet::RECOVERABLE_WAIT
                     .scope((), self.registry.execute(&ask.name, ask.input.clone(), ctx)) => {
                     // No attached user or another transient failure is not an answer.
                     // Leave the durable marker intact for the next recovery attempt.
-                    let output = result?;
+                    match result {
+                        Err(error) if ask.mcp => {
+                            (crate::tool::ToolOutput::new(crate::util::format_error_chain(&error)), true, false)
+                        }
+                        result => {
+                            let output = result?;
                     let declined = crate::tool::ask_output_record(&ask.name, &output)
                         .is_some_and(|record| record.declined());
-                    (output, declined)
+                            (output, declined, declined)
+                        }
+                    }
                 }
             };
             let mut side_pane_images =
@@ -164,7 +177,7 @@ impl Agent {
                 &ask.name,
                 &ask.input,
             );
-            if is_error {
+            if stop {
                 crate::recovery_gate::cancel(self.session.id())?;
             } else if let Some(identity) = self.server_turn_observer().snapshot().1
                 && !crate::recovery_gate::admit_ask_answer(&self.session, &identity, &ask.id)?
@@ -221,7 +234,7 @@ impl Agent {
                     "Recovered ask images persisted after its event receiver disconnected",
                 );
             }
-            if is_error {
+            if stop {
                 return Ok(false);
             }
         }
@@ -317,6 +330,8 @@ mod tests {
             Some(InterruptedAsk {
                 id: "ask-1".into(),
                 name: "ask".into(),
+                message_id: restored.message_at(0).unwrap().id.clone(),
+                mcp: false,
                 input,
                 result_index: Some(1)
             })

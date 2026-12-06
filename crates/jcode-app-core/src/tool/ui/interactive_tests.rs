@@ -472,6 +472,48 @@ async fn approval_context_wait_returns_committed_fields_to_its_owner() {
 }
 
 #[tokio::test]
+async fn checkpointed_wait_receives_the_original_answer_once() {
+    let _isolation = crate::storage::lock_test_env();
+    for answer_before_checkpoint in [true, false] {
+        let session = format!("checkpointed-wait-{answer_before_checkpoint}");
+        let call = "waiting-tool-call";
+        let (owner, mut cards) = client(&session, true);
+        let id = open(request(&session, "open-tool-call"), None)
+            .await
+            .unwrap();
+        next(&mut cards).await;
+        let mut old_waiter = Box::pin(wait(&session, call, id.clone()));
+        assert!(futures::poll!(old_waiter.as_mut()).is_pending());
+        let reply: AskResponse = serde_json::from_str(&pick("B")).unwrap();
+
+        if answer_before_checkpoint {
+            owner.answer(&id, reply.clone()).unwrap();
+        }
+        checkpoint_cards(&[(session.clone(), call.into())], true).unwrap();
+        drop(old_waiter);
+        if !answer_before_checkpoint {
+            owner.answer(&id, reply.clone()).unwrap();
+        }
+        assert_eq!(
+            owner.answer(&id, reply.clone()),
+            Err(AskAnswerRejection::NotPending)
+        );
+        assert!(matches!(
+            wait(&session, "different-call", id.clone()).await,
+            Err(AskFailure::Invalid(_))
+        ));
+        assert_eq!(
+            wait(&session, call, id.clone()).await.unwrap().response,
+            reply
+        );
+        assert!(matches!(
+            wait(&session, call, id).await,
+            Err(AskFailure::Invalid(_))
+        ));
+    }
+}
+
+#[tokio::test]
 async fn a_late_client_gets_an_approval_with_its_typed_payload() {
     let session = "approval-replay-session";
     let (_first, mut first_rx) = client(session, false);
