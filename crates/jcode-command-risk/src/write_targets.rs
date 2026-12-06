@@ -19,7 +19,7 @@ const MAX_NESTING: usize = 4;
 
 /// Programs that only read their operands. Anything absent is assumed to
 /// write to every operand it is given.
-const READ_ONLY_PROGRAMS: &[&str] = &["less", "more", "diff", "cmp", "realpath", "git"];
+const READ_ONLY_PROGRAMS: &[&str] = &["less", "more", "diff", "cmp", "realpath"];
 
 /// Every path `command` may write: redirect destinations (`>`, `>>`) and the
 /// operands of programs that are not known to be read-only, resolved against
@@ -81,6 +81,10 @@ fn collect(command: &str, mut ctx: RiskContext, targets: &mut Vec<PathBuf>, dept
             }
             continue;
         }
+        if name == "git" {
+            targets.extend(git_outputs(args).map(|path| paths::expand(path, &ctx)));
+            continue;
+        }
         if READ_ONLY_PROGRAMS.contains(&name.as_str()) || super::read_only_find_payload(words) {
             continue;
         }
@@ -94,6 +98,33 @@ fn collect(command: &str, mut ctx: RiskContext, targets: &mut Vec<PathBuf>, dept
             targets.push(paths::expand(value, &ctx));
         }
     }
+}
+
+/// The files a `git` invocation writes outside the work tree: the value of
+/// `--output`, `-o` (`format-patch`, `archive`) and `--file`, and the bundle
+/// `git bundle create` names. Every other git word only reads or edits the
+/// repository it runs in.
+fn git_outputs<'a>(args: &'a [super::Token]) -> impl Iterator<Item = &'a str> {
+    let words: Vec<&str> = args.iter().map(|arg| arg.text.as_str()).collect();
+    let mut found = Vec::new();
+    for (index, word) in words.iter().enumerate() {
+        if let Some((key, value)) = word.split_once('=')
+            && matches!(key, "--output" | "--file")
+        {
+            found.push(value);
+        } else if matches!(*word, "--output" | "--file" | "-o")
+            && let Some(value) = words.get(index + 1)
+        {
+            found.push(*value);
+        } else if *word == "create"
+            && index > 0
+            && words[index - 1] == "bundle"
+            && let Some(value) = words.get(index + 1)
+        {
+            found.push(*value);
+        }
+    }
+    found.into_iter()
 }
 
 #[cfg(test)]
@@ -128,6 +159,11 @@ mod tests {
             ("dd if=/dev/zero of=~/.cfg", "/home/u/.cfg"),
             ("bash -c 'echo > ~/.cfg'", "/home/u/.cfg"),
             ("X=1 rm notes", "/repo/notes"),
+            ("git diff --output=\"$HOME/.cfg\"", "/home/u/.cfg"),
+            ("git -C /srv log --output ~/.cfg", "/home/u/.cfg"),
+            ("git format-patch -1 -o ~/.cfg", "/home/u/.cfg"),
+            ("git config --file ~/.cfg a.b c", "/home/u/.cfg"),
+            ("git bundle create ~/.cfg HEAD", "/home/u/.cfg"),
         ] {
             assert!(names(command, path), "{command}: {:?}", targets(command));
         }

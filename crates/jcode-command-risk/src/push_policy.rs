@@ -135,11 +135,12 @@ impl Push {
                     let dir = words.next()?;
                     repo = change_dir(repo, dir, ctx);
                 }
-                "-c" | "--git-dir" | "--work-tree" | "--namespace" => {
+                "-c" | "--config-env" | "--git-dir" | "--work-tree" | "--namespace" => {
                     globals.push(word.to_owned());
                     globals.push(words.next()?.to_owned());
                 }
-                _ if word.starts_with("--git-dir=")
+                _ if word.starts_with("--config-env=")
+                    || word.starts_with("--git-dir=")
                     || word.starts_with("--work-tree=")
                     || word.starts_with("--namespace=") =>
                 {

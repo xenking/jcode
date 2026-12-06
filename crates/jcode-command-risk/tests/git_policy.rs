@@ -322,3 +322,15 @@ fn a_push_spelled_through_a_variable_is_still_checked() {
     );
     assert!(level.runs_immediately(), "{why}");
 }
+
+#[test]
+fn configuration_given_on_the_command_line_reaches_the_resolution() {
+    let fixture = Fixture::new();
+    for command in [
+        "cd ~/owned && D=https://github.com/someone-else/project.git git --config-env=remote.origin.pushurl=D push origin HEAD",
+        "git -C ~/owned -c remote.origin.pushurl=https://github.com/someone-else/project.git push origin HEAD",
+    ] {
+        let (level, why) = fixture.assess(command, owner_policy());
+        assert_eq!(level, RiskLevel::Catastrophic, "{command}\n{why}");
+    }
+}
