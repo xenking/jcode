@@ -22,6 +22,8 @@ mod depth_approval;
 mod granted_tools;
 #[path = "comm_session/grants.rs"]
 mod grants;
+#[path = "comm_session/owner_grant.rs"]
+pub(in crate::server) mod owner_grant;
 #[path = "comm_session/spawn_response.rs"]
 mod spawn_response;
 #[path = "comm_session/spawn_workspace.rs"]

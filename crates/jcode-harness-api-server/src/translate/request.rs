@@ -53,6 +53,7 @@ const REQUIRES_ATTACH: &[&str] = &[
     "withdraw_client_ask",
     "list_client_asks",
     "set_session_env",
+    "set_spawn_grant",
     "set_session_saved",
     "get_runtime_info",
     "fork_session",
@@ -1138,6 +1139,29 @@ impl BridgeState {
                     }
                 }
                 vec![Outbound::Legacy(out)]
+            }
+            "set_spawn_grant" => {
+                let Some(target) = request["target_session_id"].as_str() else {
+                    return Self::error_reply(
+                        api_id,
+                        ErrorCode::InvalidRequest,
+                        "missing target session",
+                    );
+                };
+                let Ok(grant) = serde_json::from_value::<jcode_session_types::SpawnGrantEdit>(
+                    request["grant"].clone(),
+                ) else {
+                    return Self::error_reply(
+                        api_id,
+                        ErrorCode::InvalidRequest,
+                        "invalid spawn grant",
+                    );
+                };
+                let id = self.legacy_id();
+                self.pending_simple.push((id, api_id, SimpleKind::OkOnDone));
+                vec![Outbound::Legacy(json!({
+                    "type": "set_spawn_grant", "id": id, "target_session_id": target, "grant": grant,
+                }))]
             }
             "set_session_env" => {
                 let valid = request

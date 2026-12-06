@@ -321,6 +321,68 @@ fn retryable(message: &str) -> bool {
 }
 
 #[tokio::test]
+async fn live_owner_edit_controls_the_next_admission() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let members = std::sync::Arc::new(RwLock::new(HashMap::from([
+        ("root".into(), member("root")),
+        ("peer".into(), member("peer")),
+    ])));
+    let swarms = std::sync::Arc::new(RwLock::new(HashMap::new()));
+    let provider: Arc<dyn Provider> = Arc::new(CountingProvider::default());
+    let inputs = Inputs {
+        config: String::new(),
+        request: serde_json::json!({}),
+        parent: None,
+    };
+    let mut edit: jcode_session_types::SpawnGrantEdit = serde_json::from_value(serde_json::json!({
+        "rights": {"depth": 0, "max_agents": 1},
+        "tool_calls": 12,
+        "runtime_secs": 90
+    }))
+    .unwrap();
+    assert!(
+        super::super::owner_grant::set("root", "peer", edit.clone(), &members, &swarms)
+            .await
+            .is_err()
+    );
+    super::super::owner_grant::set("root", "root", edit.clone(), &members, &swarms)
+        .await
+        .unwrap();
+    assert_eq!(
+        admit_cell(&inputs, provider.clone())
+            .await
+            .unwrap_err()
+            .downcast::<GrantError>()
+            .unwrap(),
+        GrantError::NoSpawnRight
+    );
+
+    edit.rights.depth = 1;
+    edit.rights.models = vec!["test:m".into()];
+    super::super::owner_grant::set("root", "root", edit.clone(), &members, &swarms)
+        .await
+        .unwrap();
+    let child = admit_cell(&inputs, provider.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(child.limits.tool_calls, Some(12));
+    assert_eq!(child.limits.runtime_secs, Some(90));
+
+    edit.rights.models = vec!["test:other".into()];
+    super::super::owner_grant::set("root", "root", edit, &members, &swarms)
+        .await
+        .unwrap();
+    assert!(matches!(
+        admit_cell(&inputs, provider)
+            .await
+            .unwrap_err()
+            .downcast::<GrantError>(),
+        Ok(GrantError::Model(_))
+    ));
+}
+
+#[tokio::test]
 async fn every_limit_keeps_omitted_zero_and_positive_apart_through_admission() {
     let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let mut wrong = Vec::new();

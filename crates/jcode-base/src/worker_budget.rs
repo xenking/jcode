@@ -5,12 +5,14 @@ use chrono::Utc;
 use jcode_session_types::budget::{
     BudgetDecision, BudgetDelta, BudgetMeter, BudgetRequest, BudgetUsage,
 };
-use jcode_session_types::{SpawnGrant, SpawnLimits};
+use jcode_session_types::{SpawnGrant, SpawnGrantEdit, SpawnLimits};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
+mod owner_grant;
 mod pending;
 mod provider_requests;
+pub use owner_grant::{set_spawn_grant, spawn_grant_state};
 use pending::Notice;
 pub use pending::{
     BudgetPhase, BudgetStatus, PendingBudget, advance_notice, is_pending, pending_requests,
@@ -241,10 +243,8 @@ fn admit(db: &mut Connection, worker: &str, reporting: bool, now: i64) -> Result
             .into());
         }
     }
-    if budget.limits.tool_calls.is_some() {
-        budget.usage.tool_calls += 1;
-        store(&tx, worker, &budget)?;
-    }
+    budget.usage.tool_calls = budget.usage.tool_calls.saturating_add(1);
+    store(&tx, worker, &budget)?;
     tx.commit()?;
     Ok(true)
 }

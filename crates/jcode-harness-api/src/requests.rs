@@ -755,6 +755,13 @@ pub enum ApiRequest {
         title: Option<String>,
     },
 
+    /// Edit the attached session's own grant or that of one of its live descendants.
+    SetSpawnGrant {
+        session_id: String,
+        target_session_id: String,
+        grant: jcode_session_types::SpawnGrantEdit,
+    },
+
     /// Replace the session's process-local environment overlay. Empty clears it.
     SetSessionEnv {
         session_id: String,

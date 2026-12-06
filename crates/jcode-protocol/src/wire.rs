@@ -778,6 +778,11 @@ pub enum Request {
 
     /// Replace the active session's process-local environment overlay.
     #[serde(rename = "set_session_env")]
+    SetSpawnGrant {
+        id: u64,
+        target_session_id: String,
+        grant: jcode_session_types::SpawnGrantEdit,
+    },
     SetSessionEnv {
         id: u64,
         env: std::collections::HashMap<String, String>,

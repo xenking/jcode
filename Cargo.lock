@@ -4716,6 +4716,7 @@ dependencies = [
  "jcode-harness-api",
  "jcode-logging",
  "jcode-provider-metadata",
+ "jcode-session-types",
  "jcode-todo-policy",
  "jcode-transport",
  "jsonschema",

@@ -22,12 +22,16 @@ pub(super) fn requested_profile(
 }
 
 pub(super) fn holds_spawn_right(member: &SwarmMember) -> bool {
-    member
-        .runtime
-        .spawn_grant
-        .as_ref()
-        .and_then(|grant| grant.spawn.as_ref())
-        .is_some_and(|rights| rights.depth > 0)
+    match jcode_base::worker_budget::spawn_grant_state(&member.session_id) {
+        Ok((Some(edit), _)) => edit.rights.depth > 0 && edit.rights.max_agents > 0,
+        Ok((None, _)) => member
+            .runtime
+            .spawn_grant
+            .as_ref()
+            .and_then(|grant| grant.spawn.as_ref())
+            .is_some_and(|rights| rights.depth > 0),
+        Err(_) => false,
+    }
 }
 
 /// A worker does not become a root merely because its report-back edge was lost.
@@ -71,8 +75,9 @@ pub(super) async fn admit(
         )
     };
     let root = parent.is_none() && ancestry_depth == 0 && !was_spawned(session_id);
+    let (owner, worker_limits) = jcode_base::worker_budget::spawn_grant_state(session_id)?;
     let defaults = crate::config::config().worker_budget().initial();
-    if root && request.is_none() && config.nesting.is_none() {
+    if root && owner.is_none() && request.is_none() && config.nesting.is_none() {
         return Ok(Some(SpawnGrant {
             limits: defaults,
             budget_only: true,
@@ -80,7 +85,7 @@ pub(super) async fn admit(
         }));
     }
     let parent_depth = u8::try_from(ancestry_depth).unwrap_or(u8::MAX);
-    let approval = if root {
+    let approval = if root && owner.is_none() {
         let requested = request
             .as_ref()
             .and_then(|grant| grant.spawn.as_ref())
@@ -99,7 +104,9 @@ pub(super) async fn admit(
         profiles: vec![],
         models: config.spawn_allowed_models.clone(),
     };
-    let rights = if root {
+    let rights = if let Some(edit) = &owner {
+        Some(&edit.rights)
+    } else if root {
         Some(&root_rights)
     } else {
         parent.as_ref().and_then(|grant| grant.spawn.as_ref())
@@ -144,10 +151,18 @@ pub(super) async fn admit(
             return Err(GrantError::Profile(name.into()).into());
         }
     }
-    let inherited = if let Some(parent) = parent.as_ref() {
-        jcode_base::worker_budget::effective_limits(session_id)?.unwrap_or(parent.limits)
+    let inherited = if root {
+        owner
+            .as_ref()
+            .map_or_else(SpawnLimits::default, |edit| SpawnLimits {
+                tool_calls: edit.tool_calls,
+                runtime_secs: edit.runtime_secs,
+                ..Default::default()
+            })
     } else {
-        SpawnLimits::default()
+        worker_limits
+            .or_else(|| parent.as_ref().map(|grant| grant.limits))
+            .unwrap_or_default()
     };
     let limits = level_limits(&level, inherited)?;
     request.limits.tool_calls = request
@@ -160,9 +175,20 @@ pub(super) async fn admit(
         .or(lower(limits.runtime_secs, defaults.runtime_secs));
     let mut effective = SpawnAuthority {
         rights,
-        remaining_depth: MAX_SWARM_DEPTH.saturating_sub(parent_depth),
+        remaining_depth: if owner.is_some() {
+            config
+                .nesting
+                .as_ref()
+                .map_or(1, |policy| policy.max_depth)
+                .min(MAX_SWARM_DEPTH)
+        } else {
+            MAX_SWARM_DEPTH
+        }
+        .saturating_sub(parent_depth),
         remaining_slots: rights.map_or(0, |rights| {
-            usize::from(rights.max_agents).saturating_sub(committed)
+            usize::from(rights.max_agents)
+                .min(global_slots(config))
+                .saturating_sub(committed)
         }),
         limits,
     }
@@ -174,11 +200,20 @@ pub(super) async fn admit(
         .provider_key
         .as_deref()
         .unwrap_or_else(|| prepared.provider.name());
+    let mut model_policy = parent.as_ref().map(|grant| grant.model_policy.clone());
+    if owner.is_some()
+        && let Some(policy) = &mut model_policy
+    {
+        policy.route_allowlists.clear();
+    }
     effective.model_policy = spawn_model_policy::narrow(
-        parent.as_ref().map(|grant| &grant.model_policy),
+        model_policy.as_ref(),
         [
             rights.map_or(&[][..], |rights| rights.models.as_slice()),
             level.models.as_deref().unwrap_or(&[]),
+            owner
+                .as_ref()
+                .map_or(&[], |_| config.spawn_allowed_models.as_slice()),
         ],
         level.effort_cap.as_deref(),
     )?;
@@ -193,7 +228,7 @@ pub(super) async fn admit(
     Ok(Some(effective))
 }
 
-fn global_slots(config: &AgentsConfig) -> usize {
+pub(super) fn global_slots(config: &AgentsConfig) -> usize {
     match config.swarm_max_concurrent_agents {
         0 => MAX_SWARM_MEMBERS - 1,
         limit => limit.min(MAX_SWARM_MEMBERS - 1),
@@ -212,11 +247,19 @@ fn committed_slots(members: &HashMap<String, SwarmMember>, parent: &str, depth: 
         .map(|child| {
             let descendants = committed_slots(members, &child.session_id, depth - 1);
             if member_consumes_swarm_capacity(child) {
-                let reserved = child
+                let original = child
                     .runtime
                     .spawn_grant
                     .as_ref()
-                    .and_then(|grant| grant.spawn.as_ref())
+                    .and_then(|grant| grant.spawn.as_ref());
+                let edited = jcode_base::worker_budget::spawn_grant_state(&child.session_id)
+                    .ok()
+                    .and_then(|(edit, _)| edit)
+                    .map(|edit| edit.rights);
+                let reserved = edited
+                    .as_ref()
+                    .or(original)
+                    .filter(|rights| rights.depth > 0)
                     .map_or(0, |rights| usize::from(rights.max_agents));
                 1 + descendants.max(reserved)
             } else {

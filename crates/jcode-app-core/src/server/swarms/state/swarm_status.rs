@@ -114,7 +114,7 @@ pub(super) async fn broadcast_swarm_status_now(
                         todo_progress: m.todo_progress,
                         todo_items: m.todo_items.clone(),
                         runtime: crate::protocol::SwarmMemberRuntime {
-                            spawn_grant: m.runtime.spawn_grant.clone(),
+                            spawn_grant: crate::server::comm_session::owner_grant::snapshot(m),
                             isolation: m.runtime.isolation,
                             working_dir: m
                                 .working_dir

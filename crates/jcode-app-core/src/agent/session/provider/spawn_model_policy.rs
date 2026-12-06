@@ -72,9 +72,9 @@ impl Agent {
     }
 }
 
-pub(crate) fn narrow(
+pub(crate) fn narrow<const N: usize>(
     inherited: Option<&SpawnModelPolicy>,
-    allowlists: [&[String]; 2],
+    allowlists: [&[String]; N],
     effort_cap: Option<&str>,
 ) -> Result<SpawnModelPolicy> {
     let mut policy = inherited.map_or_else(SpawnModelPolicy::default, Clone::clone);
