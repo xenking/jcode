@@ -28,6 +28,7 @@ use transport::{send_request, send_request_with_timeout};
 
 #[path = "communicate/budget.rs"]
 mod budget;
+pub(crate) use budget::request_provider_budget;
 #[path = "communicate/command.rs"]
 mod command;
 #[path = "communicate/schema.rs"]

@@ -1,5 +1,5 @@
 use super::response_recovery::MalformedToolCallInfo;
-use super::spawn_budget::{WorkerBudget, reserve_request};
+use super::spawn_budget::WorkerBudget;
 use super::streaming::{AttemptEnd, AttemptRecorder, NetworkRecoveryAction, StreamUsageRecorder};
 use super::turn_loop_policy::{FINISH_TOOL_REFUSAL, FinishPhase, FinishRequest};
 use super::*;
@@ -254,7 +254,16 @@ impl Agent {
                 &tools,
                 &split_prompt,
             );
-            reserve_request(&mut self.session, usage_recorder.estimated_prompt_tokens())?;
+            if !worker_budget
+                .reserve_request(
+                    &mut self.session,
+                    usage_recorder.estimated_prompt_tokens(),
+                    &_turn_cancel_guard,
+                )
+                .await?
+            {
+                break;
+            }
             self.last_status_detail = None;
             self.provider.set_session_id(self.session.id());
             let cache_capture = cache_turn
@@ -766,7 +775,12 @@ impl Agent {
                     StreamEvent::RetryRollback { attempt, max } => {
                         // Preserve reported usage from the failed attempt, but
                         // never let its model or counters bleed into the retry.
-                        self.rollback_attempt(&mut usage_recorder, &mut worker_budget)?;
+                        self.rollback_attempt(
+                            &mut usage_recorder,
+                            &mut worker_budget,
+                            &_turn_cancel_guard,
+                        )
+                        .await?;
                         usage_input = None;
                         usage_output = None;
                         usage_cache_read = None;

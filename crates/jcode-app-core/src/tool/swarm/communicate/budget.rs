@@ -1,7 +1,24 @@
 use super::{REQUEST_ID, Request, ServerEvent, ToolOutput, ensure_success, send_request};
 use anyhow::Result;
 use jcode_base::worker_budget;
-use jcode_session_types::budget::BudgetAction;
+use jcode_session_types::budget::{BudgetAction, BudgetDelta};
+
+pub(crate) async fn request_provider_budget(worker: &str, used: u32, limit: u32) -> Result<()> {
+    let requests = used.saturating_sub(limit).saturating_add(1);
+    execute(
+        worker.to_owned(),
+        BudgetAction::Request {
+            extra: BudgetDelta {
+                requests,
+                ..Default::default()
+            },
+            reason: format!("Provider request limit reached ({used}/{limit})."),
+            remaining_work: "Resume the pending provider round in the same worker session.".into(),
+        },
+    )
+    .await?;
+    Ok(())
+}
 
 pub(super) async fn execute(session_id: String, operation: BudgetAction) -> Result<ToolOutput> {
     let response = send_request(Request::CommBudget {
@@ -38,13 +55,17 @@ pub(super) fn with_status<'a>(
                     meter.usage.runtime_secs,
                     cap(meter.runtime_secs_limit)
                 ));
+                if let Some(limit) = meter.request_limit {
+                    text.push_str(&format!(", requests {}/{limit}", meter.usage.requests));
+                }
                 if let Some(request) = status.request {
                     text.push_str(&format!(
-                        "; pending {} with {} (+{} calls, +{} seconds)",
+                        "; pending {} with {} (+{} calls, +{} seconds, +{} provider requests)",
                         request.id,
                         request.coordinator,
                         request.extra.tool_calls,
-                        request.extra.runtime_secs
+                        request.extra.runtime_secs,
+                        request.extra.requests
                     ));
                 }
             }

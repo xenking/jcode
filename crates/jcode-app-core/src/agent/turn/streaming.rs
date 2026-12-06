@@ -605,10 +605,11 @@ impl Agent {
     /// The provider is about to replay a request whose attempt failed
     /// mid-stream. Book the failed attempt, then admit the replay like a new
     /// round. The provider sends it only if this succeeds.
-    pub(in crate::agent) fn rollback_attempt(
+    pub(in crate::agent) async fn rollback_attempt(
         &mut self,
         recorder: &mut StreamUsageRecorder,
         budget: &mut super::spawn_budget::WorkerBudget,
+        cancel: &crate::turn_cancel_registry::ActiveTurnGuard,
     ) -> anyhow::Result<()> {
         recorder.book_spawn_attempt(
             &mut self.session,
@@ -616,7 +617,13 @@ impl Agent {
         );
         let unknown = recorder.end_for_retry(self.provider.as_ref());
         self.book_unknown_spend(unknown);
-        budget.admit_replay(&mut self.session, recorder.estimated_prompt_tokens())
+        budget
+            .admit_replay(
+                &mut self.session,
+                recorder.estimated_prompt_tokens(),
+                cancel,
+            )
+            .await
     }
 
     fn book_unknown_spend(&mut self, unknown: Option<UnknownSpend>) {

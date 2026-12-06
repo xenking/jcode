@@ -1,5 +1,5 @@
 use super::response_recovery::MalformedToolCallInfo;
-use super::spawn_budget::{WorkerBudget, reserve_request};
+use super::spawn_budget::WorkerBudget;
 use super::streaming::{AttemptEnd, AttemptRecorder, NetworkRecoveryAction, StreamUsageRecorder};
 use super::turn_loop_policy::{FINISH_TOOL_REFUSAL, FinishPhase, FinishRequest};
 use super::*;
@@ -210,7 +210,16 @@ impl Agent {
                 &tools,
                 &split_prompt,
             );
-            reserve_request(&mut self.session, usage_recorder.estimated_prompt_tokens())?;
+            if !worker_budget
+                .reserve_request(
+                    &mut self.session,
+                    usage_recorder.estimated_prompt_tokens(),
+                    &turn_cancel_guard,
+                )
+                .await?
+            {
+                break;
+            }
             let provider = Arc::clone(&self.provider);
             // Capture the model id the request was issued with. A provider may
             // transparently switch models mid-request (e.g. Anthropic's retired
@@ -1078,7 +1087,12 @@ impl Agent {
                         openai_ws_delta = false;
                         // Preserve reported usage from the failed attempt, but
                         // never let its model or counters bleed into the retry.
-                        self.rollback_attempt(&mut usage_recorder, &mut worker_budget)?;
+                        self.rollback_attempt(
+                            &mut usage_recorder,
+                            &mut worker_budget,
+                            &turn_cancel_guard,
+                        )
+                        .await?;
                         usage_input = None;
                         usage_output = None;
                         usage_cache_read = None;
