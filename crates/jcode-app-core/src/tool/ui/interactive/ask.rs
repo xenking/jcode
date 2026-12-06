@@ -694,11 +694,89 @@ impl Waiter {
 
 type Reply = Result<AnsweredAsk, AskFailure>;
 
+pub(super) fn apply_saved_grant(
+    state: &mut State,
+    pending: &Pending,
+    response: Result<AskResponse, AskFailure>,
+    closure: &AskClosure,
+    by: &str,
+) -> (Result<AskResponse, AskFailure>, Option<SavedGrant>) {
+    let (Some(scope), Ok(answer)) = (&pending.mcp_scope, &response) else {
+        return (response, None);
+    };
+    let Some(grant) = SavedGrant::from_choice(mcp_decision(answer)) else {
+        return (response, None);
+    };
+    let choice = grant.choice();
+    if let Err(error) = scope.save(&pending.requester, choice) {
+        let mut message = format!(
+            "MCP tool '{}' on server '{}' was not run: the grant could not be saved ({error:#}). Answer \"Allow once\" to run it once.",
+            scope.tool, scope.server
+        );
+        append_approval_note(&mut message, answer.approval_note());
+        return (Err(AskFailure::ApprovalNotSaved(message)), None);
+    }
+    let ids = by_generation(state, |other| {
+        other.mcp_scope.as_ref().is_some_and(|candidate| {
+            candidate.project_dir == scope.project_dir
+                && candidate.server == scope.server
+                && (choice == ApprovalChoice::AlwaysAllowServer || candidate.tool == scope.tool)
+                && (choice != ApprovalChoice::AllowForSession
+                    || other.requester == pending.requester)
+        })
+    });
+    for id in ids {
+        let other = state
+            .pending
+            .remove(&id)
+            .expect("matching pending approval");
+        let resolved = covered_reply(other.revision, answer.approval_note());
+        close_answer(
+            state,
+            other,
+            Ok(resolved),
+            closure,
+            None,
+            (by, Some(grant)),
+            None,
+        );
+    }
+    (response, Some(grant))
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub(super) enum SavedGrant {
+    Session,
+    Tool,
+    Server,
+}
+
+impl SavedGrant {
+    pub(super) fn from_choice(choice: ApprovalChoice) -> Option<Self> {
+        match choice {
+            ApprovalChoice::AllowForSession => Some(Self::Session),
+            ApprovalChoice::AlwaysAllowTool => Some(Self::Tool),
+            ApprovalChoice::AlwaysAllowServer => Some(Self::Server),
+            _ => None,
+        }
+    }
+
+    pub(super) fn choice(self) -> ApprovalChoice {
+        match self {
+            Self::Session => ApprovalChoice::AllowForSession,
+            Self::Tool => ApprovalChoice::AlwaysAllowTool,
+            Self::Server => ApprovalChoice::AlwaysAllowServer,
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Decision {
     requester: String,
     waiter: Waiter,
     reply: Option<Reply>,
+    #[serde(default)]
+    saved_grant: Option<SavedGrant>,
 }
 
 pub(super) struct ParkedCard {
@@ -717,6 +795,7 @@ impl ParkedCard {
                 requester,
                 waiter,
                 reply: None,
+                saved_grant: None,
             },
             checkpointed: false,
             attached: true,
@@ -742,7 +821,9 @@ impl ParkedCard {
         pending: &Pending,
         response: Result<AskResponse, AskFailure>,
         by: &str,
+        saved_grant: Option<SavedGrant>,
     ) {
+        self.decision.saved_grant = saved_grant;
         self.decision.reply = Some(response.map(|response| AnsweredAsk {
             questions: pending.questions.clone(),
             response,
@@ -839,13 +920,10 @@ pub(crate) fn mcp_replay_probe(
             && matches!(&parked.decision.waiter, Waiter::Mcp { call, message_id, .. }
                 if call == tool_call && message_id == message)
     })?;
-    Some(match &parked.decision.reply {
-        Some(Ok(reply)) => match mcp_decision(&reply.response) {
-            super::ApprovalChoice::AlwaysAllowTool => McpApprovalProbe::SavedToolGrant,
-            super::ApprovalChoice::AlwaysAllowServer => McpApprovalProbe::SavedServerGrant,
-            _ => McpApprovalProbe::Current,
-        },
-        _ => McpApprovalProbe::Current,
+    Some(match parked.decision.saved_grant {
+        Some(SavedGrant::Tool) => McpApprovalProbe::SavedToolGrant,
+        Some(SavedGrant::Server) => McpApprovalProbe::SavedServerGrant,
+        Some(SavedGrant::Session) | None => McpApprovalProbe::Current,
     })
 }
 

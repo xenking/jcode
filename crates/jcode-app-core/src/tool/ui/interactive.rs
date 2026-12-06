@@ -38,6 +38,7 @@ use tokio_util::sync::CancellationToken;
 #[path = "interactive/ask.rs"]
 mod ask;
 use ask::Deferred;
+use ask::SavedGrant;
 pub(crate) use ask::{
     AnswerRx, AnsweredAsk, MCP_CHECKPOINTABLE, ask_with_body, checkpoint_cards, list_client,
     mcp_replay_probe, open, open_client, owned_pending, prepare_question, update, update_client,
@@ -569,50 +570,16 @@ fn finish_answer(
         Answerer::Text => ("a message typed in the chat".to_owned(), None),
     };
     let closure = AskClosure::Answered { by: by.clone() };
-    let mut response = response;
-    if let Some(scope) = &pending.mcp_scope
-        && let Ok(answer) = &response
-    {
-        let choice = mcp_decision(answer);
-        if matches!(
-            choice,
-            ApprovalChoice::AllowForSession
-                | ApprovalChoice::AlwaysAllowTool
-                | ApprovalChoice::AlwaysAllowServer
-        ) {
-            match scope.save(&pending.requester, choice) {
-                Ok(()) => {
-                    let ids = by_generation(state, |other| {
-                        other.mcp_scope.as_ref().is_some_and(|candidate| {
-                            candidate.project_dir == scope.project_dir
-                                && candidate.server == scope.server
-                                && (choice == ApprovalChoice::AlwaysAllowServer
-                                    || candidate.tool == scope.tool)
-                                && (choice != ApprovalChoice::AllowForSession
-                                    || other.requester == pending.requester)
-                        })
-                    });
-                    for id in ids {
-                        let other = state
-                            .pending
-                            .remove(&id)
-                            .expect("matching pending approval");
-                        let resolved = covered_reply(other.revision, answer.approval_note());
-                        close_answer(state, other, Ok(resolved), &closure, None, &by, None);
-                    }
-                }
-                Err(error) => {
-                    let mut message = format!(
-                        "MCP tool '{}' on server '{}' was not run: the grant could not be saved ({error:#}). Answer \"Allow once\" to run it once.",
-                        scope.tool, scope.server
-                    );
-                    append_approval_note(&mut message, answer.approval_note());
-                    response = Err(AskFailure::ApprovalNotSaved(message));
-                }
-            }
-        }
-    }
-    close_answer(state, pending, response, &closure, except, &by, delivery_id);
+    let (response, saved_grant) = ask::apply_saved_grant(state, &pending, response, &closure, &by);
+    close_answer(
+        state,
+        pending,
+        response,
+        &closure,
+        except,
+        (&by, saved_grant),
+        delivery_id,
+    );
     Ok(())
 }
 
@@ -622,11 +589,11 @@ fn close_answer(
     response: Result<AskResponse, AskFailure>,
     closure: &AskClosure,
     except: Option<u64>,
-    by: &str,
+    (by, saved_grant): (&str, Option<SavedGrant>),
     delivery_id: Option<String>,
 ) {
     if let Some(parked) = state.parked.get_mut(&pending.request_id) {
-        parked.record(&pending, response.clone(), by);
+        parked.record(&pending, response.clone(), by, saved_grant);
     }
     if pending.deferred
         && let Ok(response) = &response

@@ -33,6 +33,7 @@ Run `drive reload-ask --point {before-freeze,during-drain,after-save,successor}`
 Use `--card wait` to keep the turn blocked in `ask(action=wait)` on the same card. For a blocking MCP approval, launch with `--approval-fixture` and drive `--card approval` or `--card approval-deny`. The driver submits the original card ID and revision. `Allow once` must create exactly one MCP receipt. `Deny` must create none.
 
 Use `--card approval-always-tool` or `--card approval-always-server` to check that a newly persisted grant still runs the original call exactly once after exec.
+Use `--card approval-shared-tool` or `--card approval-shared-server` to check that the same grant also runs a second, automatically approved call in another session exactly once.
 
 ## Gotchas
 

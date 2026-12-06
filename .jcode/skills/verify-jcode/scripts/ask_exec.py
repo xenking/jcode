@@ -5,11 +5,12 @@ import shutil
 import socket
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 
 
 POINTS = ("before-freeze", "during-drain", "after-save", "successor")
-SCENARIOS = ("open", "wait", "approval", "approval-deny", "approval-always-tool", "approval-always-server")
+SCENARIOS = ("open", "wait", "approval", "approval-deny", "approval-always-tool",
+             "approval-always-server", "approval-shared-tool", "approval-shared-server")
 
 
 def prepare_approval(root, repo):
@@ -56,12 +57,13 @@ def verify(harness, point, token, label, wait_for, load_persisted, dump, require
     gates = []
     approval = scenario.startswith("approval")
     deny = scenario == "approval-deny"
+    shared = scenario.startswith("approval-shared-")
     choice = {
         "approval": "Allow once",
         "approval-deny": "Deny",
         "approval-always-tool": "Always allow this tool",
         "approval-always-server": "Always allow every tool on this server",
-    }.get(scenario, "SQLite")
+    }.get(scenario.replace("approval-shared-", "approval-always-"), "SQLite")
     prompt = {
         "open": "Open a decision card for acceptance.",
         "wait": "[e2e:reload-ask-wait]",
@@ -88,9 +90,10 @@ def verify(harness, point, token, label, wait_for, load_persisted, dump, require
         except (OSError, ValueError, RuntimeError):
             return None
 
-    def answer(send, receive, id=3):
-        send(type="ask_user_response", id=id, request_id=card["request_id"],
-             response={"answers": [{"selected": [choice]}], "revision": card["revision"]})
+    def answer(send, receive, id=3, target=None):
+        target = card if target is None else target
+        send(type="ask_user_response", id=id, request_id=target["request_id"],
+             response={"answers": [{"selected": [choice]}], "revision": target["revision"]})
         return receive("done", "ask_answer_rejected", id=id)
 
     def exec_reload():
@@ -103,7 +106,8 @@ def verify(harness, point, token, label, wait_for, load_persisted, dump, require
                          {"ask_blocked", "in_tool"} if approval else {"ask_blocked"})), None)
 
     try:
-        with client(harness) as (sid, send, receive):
+        with ExitStack() as clients:
+            sid, send, receive = clients.enter_context(client(harness))
             send(type="message", id=2, content=f"{token} {prompt}")
             card = receive("ask_user_request")
             if scenario == "open":
@@ -111,6 +115,12 @@ def verify(harness, point, token, label, wait_for, load_persisted, dump, require
             else:
                 harness.event(action="card-turn-active", activity=wait_for(
                     lambda: active_wait(sid), "turn waiting on the owner's decision", 10))
+            if shared:
+                peer, peer_send, peer_receive = clients.enter_context(client(harness))
+                peer_send(type="message", id=2, content=f"[e2e:approval:{token}_peer:1]")
+                peer_card = peer_receive("ask_user_request")
+                harness.event(action="card-turn-active", activity=wait_for(
+                    lambda: active_wait(peer), "peer waiting on a matching approval", 10))
             reply = None
             if point != "successor" and scenario == "open":
                 arm("answer-bus")
@@ -136,16 +146,16 @@ def verify(harness, point, token, label, wait_for, load_persisted, dump, require
                 and any(e["phase"] == "socket_ready" and e["pid"] == daemon_pid for e in phases),
                 "The replacement did not exec under the original PID")
 
-        def observations():
+        def observations(session_id, receipt_token):
             marker = {"open": f"[Open decision card {card['request_id']} answered]",
                       "wait": "SQLite", "approval-deny": "was denied by the user"}.get(
-                          scenario, f"receipt {token}-0")
+                          scenario, f"receipt {receipt_token}-0")
             provider_count = sum(
                 marker in str(message.get("content")) and (
                     choice in str(message.get("content")) if scenario == "open" else message.get("role") == "tool"
                 ) for request in harness.records()[start:] for message in request["messages"]
             )
-            saved = load_persisted(harness.root / "data/sessions" / f"{sid}.json")
+            saved = load_persisted(harness.root / "data/sessions" / f"{session_id}.json")
             if scenario == "open":
                 transcript_count = sum(marker in json.dumps(message) for message in saved["messages"])
             else:
@@ -153,20 +163,31 @@ def verify(harness, point, token, label, wait_for, load_persisted, dump, require
                                        for message in saved["messages"] for block in message["content"])
             return provider_count, transcript_count
 
-        with client(harness, sid) as (_, send, receive):
+        with ExitStack() as clients:
+            _, send, receive = clients.enter_context(client(harness, sid))
+            if shared:
+                _, peer_send, peer_receive = clients.enter_context(client(harness, peer))
             if point == "successor":
                 reply = answer(send, receive)
             duplicate = answer(send, receive, id=4)
+            peer_duplicate = answer(peer_send, peer_receive, id=4, target=peer_card) if shared else None
+
+            def counts():
+                result = [observations(sid, token)]
+                if shared:
+                    result.append(observations(peer, token + "_peer"))
+                return result
 
             until = time.monotonic() + 7
-            provider_count, transcript_count = observations()
-            while not (provider_count and transcript_count) and time.monotonic() < until:
+            deliveries = counts()
+            while not all(all(pair) for pair in deliveries) and time.monotonic() < until:
                 time.sleep(0.05)
-                provider_count, transcript_count = observations()
+                deliveries = counts()
             # Allow another replay tick before asserting no duplicate.
-            if provider_count:
+            if all(all(pair) for pair in deliveries):
                 time.sleep(1.2)
-                provider_count, transcript_count = observations()
+                deliveries = counts()
+        provider_count, transcript_count = deliveries[0]
         detail = {"point": point, "scenario": scenario, "ack": reply, "duplicate": duplicate, "card": card,
                   "provider_requests": provider_count, "transcript_count": transcript_count,
                   "daemon_pid": daemon_pid, "previous_server_id": old_id, "server_id": successor,
@@ -174,10 +195,16 @@ def verify(harness, point, token, label, wait_for, load_persisted, dump, require
         if approval:
             receipts = harness.root / "approval-receipts"
             detail["effects"] = receipts.read_text().splitlines() if receipts.exists() else []
+        expected_effects = [] if deny else [f"{token}-0"]
+        if shared:
+            detail.update(peer_session_id=peer, peer_card=peer_card, peer_duplicate=peer_duplicate,
+                          peer_delivery=deliveries[1])
+            expected_effects.append(f"{token}_peer-0")
         dump(harness.evidence / f"{label}-delivery.json", detail)
         require(reply["type"] == "done" and duplicate.get("reason") == "not_pending"
-                and provider_count == transcript_count == 1
-                and (not approval or detail["effects"] == ([] if deny else [f"{token}-0"])),
+                and all(pair == (1, 1) for pair in deliveries)
+                and (not shared or peer_duplicate.get("reason") == "not_pending")
+                and (not approval or sorted(detail["effects"]) == sorted(expected_effects)),
                 f"Decision delivery failed: {detail}")
         return detail
     finally:
