@@ -548,6 +548,41 @@ fn observer_dispatch_reaps_completed_hook() {
 
 #[cfg(unix)]
 #[test]
+fn observer_does_not_leave_a_background_child_after_the_hook_exits() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().unwrap();
+    let record = temp.path().join("child");
+    let script = write_executable_script(
+        temp.path(),
+        "background.sh",
+        "#!/bin/sh\n/bin/sleep 30 &\nchild=$!\nprintf '%s\n' \"$child\" > \"${0%/*}/child\"\n",
+    );
+    let previous = std::env::var_os("JCODE_HOOK_TURN_END");
+    crate::env::set_var("JCODE_HOOK_TURN_END", &script);
+    dispatch_observer(HookEvent::new("turn_end"));
+    match previous {
+        Some(value) => crate::env::set_var("JCODE_HOOK_TURN_END", value),
+        None => crate::env::remove_var("JCODE_HOOK_TURN_END"),
+    }
+    let pid: u32 = (0..100)
+        .find_map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            std::fs::read_to_string(&record).ok()?.trim().parse().ok()
+        })
+        .expect("hook records its sleeping child's PID");
+    for _ in 0..100 {
+        if !crate::platform::is_process_running(pid) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    // SAFETY: the fixture owns this known long-lived sleep process.
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    panic!("observer left sleeping child {pid} alive after its parent exited");
+}
+
+#[cfg(unix)]
+#[test]
 fn observer_dispatch_runs_each_configured_command() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("temp dir");

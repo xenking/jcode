@@ -485,6 +485,7 @@ pub struct Agent {
     /// it never begins or ends one (that was a phantom zero-turn session plus
     /// sync file I/O on every reconnect's accept path).
     telemetry_session_deferred: bool,
+    session_hook_state: SessionHookState,
     attached_for_view: bool,
     /// Whether reasoning effort was explicitly chosen by the user or restored from a saved session.
     reasoning_effort_user_override: bool,
@@ -497,6 +498,12 @@ pub struct Agent {
     /// One logical runtime session, independent of the process-global legacy
     /// telemetry slot and of any TUI clients viewing this agent.
     concurrency_session: Option<crate::telemetry::ConcurrencySession>,
+}
+
+enum SessionHookState {
+    Inactive,
+    PendingCreate,
+    Started,
 }
 
 impl Agent {
@@ -620,6 +627,7 @@ impl Agent {
             restored_from_idle_unload: false,
             transcript_telemetry_sent: false,
             telemetry_session_deferred: false,
+            session_hook_state: SessionHookState::Inactive,
             attached_for_view: false,
             reasoning_effort_user_override: false,
             setting_log: setting_log::SettingLog::default(),
@@ -1684,12 +1692,26 @@ impl Agent {
                 end_reason,
             );
         }
-        self.fire_session_lifecycle_hook("session_end", "close");
+        self.end_session_hooks();
     }
 
-    /// Fire a session lifecycle observer hook (`session_start`/`session_end`).
-    /// No-op when the hook is not configured.
-    pub(crate) fn fire_session_lifecycle_hook(&self, event_name: &'static str, source: &str) {
+    fn start_session_hooks(&mut self, source: &str) {
+        if !matches!(self.session_hook_state, SessionHookState::Started) {
+            self.session_hook_state = SessionHookState::Started;
+            self.fire_session_lifecycle_hook("session_start", source);
+        }
+    }
+
+    fn end_session_hooks(&mut self) {
+        if matches!(
+            std::mem::replace(&mut self.session_hook_state, SessionHookState::Inactive),
+            SessionHookState::Started
+        ) {
+            self.fire_session_lifecycle_hook("session_end", "close");
+        }
+    }
+
+    fn fire_session_lifecycle_hook(&self, event_name: &'static str, source: &str) {
         if !crate::hooks::hook_configured(event_name) {
             return;
         }
@@ -1749,6 +1771,9 @@ impl Agent {
             self.session.id(),
             self.session.parent_id(),
         ));
+        if matches!(self.session_hook_state, SessionHookState::PendingCreate) {
+            self.start_session_hooks("create");
+        }
     }
 
     pub(crate) fn finish_concurrency_tracking(&mut self) {

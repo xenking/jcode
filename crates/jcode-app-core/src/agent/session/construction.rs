@@ -1,4 +1,4 @@
-use super::{Agent, HashSet, Instant, Provider, Registry, Session, logging};
+use super::{Agent, HashSet, Instant, Provider, Registry, Session, SessionHookState, logging};
 use std::sync::Arc;
 
 impl Agent {
@@ -120,7 +120,7 @@ impl Agent {
         mark("compaction", &mut lap);
         agent.log_env_snapshot("create");
         mark("env_snapshot", &mut lap);
-        agent.fire_session_lifecycle_hook("session_start", "create");
+        agent.session_hook_state = SessionHookState::PendingCreate;
         if track_concurrency {
             agent.activate_concurrency_tracking();
         }
@@ -199,7 +199,7 @@ impl Agent {
         agent.sync_memory_dedup_state_from_session();
         agent.seed_compaction_from_session();
         agent.log_env_snapshot("attach");
-        agent.fire_session_lifecycle_hook("session_start", "attach");
+        agent.start_session_hooks("attach");
         agent.begin_concurrency_tracking();
         crate::telemetry::begin_session_with_parent(
             agent.provider.name(),
