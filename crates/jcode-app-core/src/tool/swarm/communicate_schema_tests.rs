@@ -44,6 +44,12 @@ fn model_facing_swarm_definition_stays_compact() {
         .expect("working directory override must explain inheritance");
     assert!(working_dir.contains("override"));
     assert!(working_dir.contains("inherit the requesting session"));
+    let isolation = &schema["properties"]["isolation"];
+    assert_eq!(
+        isolation["enum"],
+        json!(["shared", "worktree", "read-only"])
+    );
+    assert_eq!(isolation["description"], "Required for spawn.");
     for field in ["action", "session_ids", "delivery"] {
         assert!(
             schema["properties"][field].get("description").is_none(),

@@ -632,7 +632,7 @@ impl CommunicateTool {
     }
 }
 
-const SWARM_DESCRIPTION: &str = "Coordinate agents: spawn todo-lane workers and exchange messages. Use set_model (to_session, model, optional effort) or compact (to_session) on an owned running or idle worker. Both keep its session, worktree, and conversation. If busy, the change is scheduled at the next provider request, after the current stream and its tools finish. When a worker only needs more budget, approve a bounded grant_budget in its existing session instead of replacing it.";
+const SWARM_DESCRIPTION: &str = "Coordinate todo-lane workers. set_model and compact preserve an owned running or idle worker's session, worktree, and conversation. For busy workers, they take effect at the next provider request, after the stream and its tools finish. Workers ask their coordinator for extensions via request_budget. Use a bounded grant_budget instead of replacing a worker that only needs more budget.";
 const SWARM_PROMPT_SEPARATOR: &str = "\n\nSwarm prompt:\n";
 
 pub(crate) fn swarm_instruction_tokens(
@@ -1110,7 +1110,7 @@ impl Tool for CommunicateTool {
                             working_dir.as_deref(),
                         );
                         let mut message = format!(
-                            "Spawned new agent: {new_session_id}{speed}\n{checkout}\nLane {lane_id}: {seeded_count} todo item(s) prepopulated before startup and synced to your lane. The worker received its lane tasks automatically."
+                            "Spawned new agent: {new_session_id}{speed}\n{checkout}\nLane {lane_id}: seeded {seeded_count} synced todo item(s) before startup."
                         );
                         append_notes(&mut message, &approval_notes);
                         Ok(ToolOutput::new(message)

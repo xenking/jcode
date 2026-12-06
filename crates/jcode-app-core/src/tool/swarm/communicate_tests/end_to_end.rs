@@ -514,7 +514,7 @@ async fn communicate_spawn_with_seeded_lane_and_summary_work_end_to_end() {
     assert!(
         spawn_output
             .output
-            .contains("prepopulated before startup and synced")
+            .contains(&format!("seeded {} synced todo", seeded.len()))
     );
 
     wait_for_member_presence(&mut watcher, &watcher_session, &spawned_session)
