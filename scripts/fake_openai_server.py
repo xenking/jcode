@@ -58,9 +58,10 @@ def nested_response(messages, text_of, hold):
         return call(f"done_{lane}", "todo", update=[{"name": f"nested-{lane}",
                     "status": "completed", "completion_confidence": "verified"}])
 
+    readonly_tools = ["agentgrep", "apply_patch", "bash", "edit", "read", "swarm", "todo", "write"]
     if role == "root":
         if "call_nested_lead" not in replies:
-            return spawn("lead", modes=["poteto-mode", "swarm"], tools=["swarm", "todo", "read", "write"],
+            return spawn("lead", modes=["poteto-mode", "swarm"], tools=readonly_tools,
                          spawn={"depth": 1, "max_agents": 2})
         return "Nested orchestrator dispatched.", None
 
@@ -70,7 +71,7 @@ def nested_response(messages, text_of, hold):
         if "call_nested_a" not in replies:
             return spawn("a", tools=["todo", "read", "write"], limits={"requests": 16})
         if "call_nested_b" not in replies:
-            return spawn("b", tools=["swarm", "todo", "read", "write"], limits={"requests": 16})
+            return spawn("b", tools=readonly_tools, limits={"requests": 28})
         if "call_nested_list" not in replies:
             return call("list", "swarm", action="list")
         if "call_nested_wait" not in replies:
@@ -91,6 +92,19 @@ def nested_response(messages, text_of, hold):
         return write("write")
     if "call_nested_read" not in replies:
         return call("read", "read", file_path="nested-fixture.txt")
+    if role == "b":
+        for step, tool, args in (
+            ("grep", "agentgrep", {"query": "NESTED_REAL_READ", "glob": "nested-fixture.txt"}),
+            ("bash_read", "bash", {"command": "cat nested-fixture.txt"}),
+            ("bash_write", "bash", {"command": f"cat nested-fixture.txt > {token}-bash.txt"}),
+            ("edit", "edit", {"file_path": "nested-fixture.txt", "edits": [
+                {"old_string": "NESTED_REAL_READ", "new_string": "CHANGED"}]}),
+            ("patch", "apply_patch", {"patch_text": f"*** Begin Patch\n*** Add File: {token}-patch.txt\n+changed\n*** End Patch\n"}),
+            ("worker_list", "swarm", {"action": "list"}),
+            ("worker_status", "swarm", {"action": "status"}),
+        ):
+            if f"call_nested_{step}" not in replies:
+                return call(step, tool, **args)
     if not hold(f"{token}_{role}"):
         return False
     if role == "b" and "call_nested_write_after_reload" not in replies:
@@ -98,6 +112,8 @@ def nested_response(messages, text_of, hold):
     if role == "b" and "call_nested_add" not in replies:
         return call("add", "todo", add=[{"name": "outside-assignment", "priority": "low",
                     "status": "pending", "confidence": "verified"}])
+    if role == "b" and "call_nested_message" not in replies:
+        return call("message", "swarm", action="message", message=f"NESTED_PROGRESS_{token}")
     if f"call_nested_done_{role}" not in replies:
         return done(role)
     result = f"NESTED_LEAF_{role}_{token}"
