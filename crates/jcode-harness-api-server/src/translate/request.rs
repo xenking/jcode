@@ -994,7 +994,10 @@ impl BridgeState {
             "set_compaction_threshold" => {
                 let threshold = &request["threshold_tokens"];
                 if !threshold.is_null()
-                    && threshold.as_u64().and_then(|n| usize::try_from(n).ok()).is_none()
+                    && threshold
+                        .as_u64()
+                        .and_then(|n| usize::try_from(n).ok())
+                        .is_none()
                 {
                     return Self::error_reply(
                         api_id,

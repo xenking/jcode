@@ -1769,7 +1769,10 @@ fn compaction_threshold_override_replaces_config_and_clamps_to_budget() {
     assert_eq!(manager.compaction_threshold_override(), Some(40_000));
     assert_eq!(manager.resolved_compaction_threshold_tokens(), Some(40_000));
     manager.set_compaction_threshold_override(Some(500_000));
-    assert_eq!(manager.resolved_compaction_threshold_tokens(), Some(manager.token_budget()));
+    assert_eq!(
+        manager.resolved_compaction_threshold_tokens(),
+        Some(manager.token_budget())
+    );
     manager.set_compaction_threshold_override(Some(0));
     assert_eq!(manager.compaction_threshold_override(), None);
     assert_eq!(manager.resolved_compaction_threshold_tokens(), configured);

@@ -1190,11 +1190,7 @@ impl BridgeState {
             "compaction_threshold_changed" => {
                 let id = event["id"].as_u64().unwrap_or(0);
                 let reply_to = self.take_simple(id, SimpleKind::CompactionThreshold);
-                let opt = |key: &str| {
-                    event[key]
-                        .as_u64()
-                        .and_then(|n| usize::try_from(n).ok())
-                };
+                let opt = |key: &str| event[key].as_u64().and_then(|n| usize::try_from(n).ok());
                 let changed = ApiEvent::CompactionThresholdChanged {
                     session_id: event["session_id"]
                         .as_str()
