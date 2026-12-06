@@ -71,18 +71,19 @@ pub(crate) fn finding(tokens: &[Token], ctx: &RiskContext) -> Option<RiskFinding
     }
     let patterns = policy.allowed_remotes.join(", ");
     match push.resolve() {
-        Ok(target) if policy.allows(&target.url) => None,
-        Ok(target) => Some(refusal(
-            format!(
-                "`git push` targets remote `{}` ({}) in {}, outside the allowed remotes \
-                 (`[safety] git_push_allowed_remotes` = {patterns}); never push to someone \
-                 else's repository, fork it to an allowed owner and push there",
-                target.remote,
-                target.url,
-                target.repo.display()
-            ),
-            Some(target.url),
-        )),
+        Ok(target) => {
+            let foreign = target.urls.iter().find(|url| !policy.allows(url))?;
+            Some(refusal(
+                format!(
+                    "`git push` targets remote `{}` ({foreign}) in {}, outside the allowed \
+                     remotes (`[safety] git_push_allowed_remotes` = {patterns}); never push to \
+                     someone else's repository, fork it to an allowed owner and push there",
+                    target.remote,
+                    target.repo.display()
+                ),
+                Some(foreign.clone()),
+            ))
+        }
         Err(why) => Some(refusal(
             format!(
                 "the `git push` target could not be resolved ({why}), so the allowed remotes \
@@ -112,10 +113,11 @@ struct Push {
     remote: Option<String>,
 }
 
+/// Where a push goes. Git pushes to every push URL of a remote.
 struct Target {
     repo: PathBuf,
     remote: String,
-    url: String,
+    urls: Vec<String>,
 }
 
 impl Push {
@@ -182,13 +184,16 @@ impl Push {
             Some(remote) => remote,
             None => default_push_remote(&git),
         };
-        let url = if remote.contains([':', '/']) {
-            remote.clone()
+        let urls = if remote.contains([':', '/']) {
+            vec![rewrite_push_url(&remote, &git)]
         } else {
-            git(&["remote", "get-url", "--push", &remote])
+            git(&["remote", "get-url", "--push", "--all", &remote])
                 .ok_or_else(|| format!("git has no remote `{remote}` in {}", repo.display()))?
+                .lines()
+                .map(str::to_owned)
+                .collect()
         };
-        Ok(Target { repo, remote, url })
+        Ok(Target { repo, remote, urls })
     }
 }
 
@@ -204,7 +209,49 @@ fn change_dir(base: Option<PathBuf>, dir: &str, ctx: &RiskContext) -> Option<Pat
     path.is_absolute().then_some(path)
 }
 
-/// The remote a bare `git push` uses, in git's own order of precedence.
+/// The URL git pushes to when the command spells one out. A remote name gets
+/// this from `git remote get-url --push`, but a spelled URL is rewritten by
+/// the `url.<base>.pushInsteadOf` rules, or else `insteadOf`, with the longest
+/// matching prefix winning, so the literal text is not where the push goes.
+fn rewrite_push_url(url: &str, git: &dyn Fn(&[&str]) -> Option<String>) -> String {
+    let Some(config) = git(&[
+        "config",
+        "-z",
+        "--get-regexp",
+        r"^url\..*\.(insteadof|pushinsteadof)$",
+    ]) else {
+        return url.to_owned();
+    };
+    let (mut push, mut plain): (Vec<_>, Vec<_>) = (Vec::new(), Vec::new());
+    for entry in config.split('\0') {
+        let Some((key, prefix)) = entry.split_once('\n') else {
+            continue;
+        };
+        let Some((base, variable)) = key.strip_prefix("url.").and_then(|k| k.rsplit_once('.'))
+        else {
+            continue;
+        };
+        let rules = if variable == "pushinsteadof" {
+            &mut push
+        } else {
+            &mut plain
+        };
+        rules.push((prefix, base));
+    }
+    let longest = |rules: &[(&str, &str)]| {
+        rules
+            .iter()
+            .filter(|(prefix, _)| !prefix.is_empty() && url.starts_with(prefix))
+            .max_by_key(|(prefix, _)| prefix.len())
+            .map(|(prefix, base)| format!("{base}{}", &url[prefix.len()..]))
+    };
+    longest(&push)
+        .or_else(|| longest(&plain))
+        .unwrap_or_else(|| url.to_owned())
+}
+
+/// The remote a bare `git push` uses, in git's own order of precedence. A
+/// repository whose only remote is not called `origin` pushes to that one.
 fn default_push_remote(git: &dyn Fn(&[&str]) -> Option<String>) -> String {
     let branch = git(&["symbolic-ref", "--short", "-q", "HEAD"]);
     let branch_key = |key: &str| {
@@ -215,6 +262,7 @@ fn default_push_remote(git: &dyn Fn(&[&str]) -> Option<String>) -> String {
     branch_key("pushRemote")
         .or_else(|| git(&["config", "remote.pushDefault"]))
         .or_else(|| branch_key("remote"))
+        .or_else(|| git(&["remote"]).filter(|remotes| remotes.lines().count() == 1))
         .unwrap_or_else(|| "origin".into())
 }
 

@@ -210,3 +210,115 @@ fn commands_that_only_mention_a_push_are_not_checked() {
         assert!(level.runs_immediately(), "{command}");
     }
 }
+
+fn solo_checkout(fixture: &Fixture, name: &str, remote: &str, url: &str) {
+    let path = fixture.home.join(name);
+    std::fs::create_dir_all(&path).unwrap();
+    git(&path, &["init", "-q"]);
+    git(&path, &["remote", "add", remote, url]);
+}
+
+#[test]
+fn every_push_url_of_a_remote_must_be_allowed() {
+    let fixture = Fixture::new();
+    let owned = fixture.home.join("owned");
+    git(&owned, &["config", "remote.origin.pushurl", OWNED]);
+    git(
+        &owned,
+        &["config", "--add", "remote.origin.pushurl", FOREIGN],
+    );
+    for command in [
+        "cd ~/owned && git push origin master",
+        "cd ~/owned && git push",
+    ] {
+        let (level, why) = fixture.assess(command, owner_policy());
+        assert_eq!(level, RiskLevel::Catastrophic, "{command}\n{why}");
+        assert!(why.contains("someone-else/project"), "{command}\n{why}");
+    }
+    git(
+        &owned,
+        &["config", "--replace-all", "remote.origin.pushurl", OWNED],
+    );
+    git(
+        &owned,
+        &[
+            "config",
+            "--add",
+            "remote.origin.pushurl",
+            "git@github.com:owner/mirror.git",
+        ],
+    );
+    let (level, why) = fixture.assess("cd ~/owned && git push origin master", owner_policy());
+    assert!(level.runs_immediately(), "{why}");
+}
+
+#[test]
+fn an_explicit_url_follows_git_url_rewrites() {
+    let fixture = Fixture::new();
+    let owned = fixture.home.join("owned");
+    git(
+        &owned,
+        &[
+            "config",
+            "url.https://github.com/someone-else/.pushInsteadOf",
+            "https://github.com/owner/",
+        ],
+    );
+    let (level, why) = fixture.assess(
+        "cd ~/owned && git push https://github.com/owner/project.git HEAD",
+        owner_policy(),
+    );
+    assert_eq!(level, RiskLevel::Catastrophic, "{why}");
+    assert!(why.contains("someone-else/project"), "{why}");
+
+    let foreign = fixture.home.join("foreign");
+    git(
+        &foreign,
+        &[
+            "config",
+            "url.https://github.com/owner/.insteadOf",
+            "https://github.com/someone-else/",
+        ],
+    );
+    let (level, why) = fixture.assess(
+        "cd ~/foreign && git push https://github.com/someone-else/project.git HEAD",
+        owner_policy(),
+    );
+    assert!(level.runs_immediately(), "{why}");
+}
+
+#[test]
+fn a_sole_remote_is_the_default_push_remote() {
+    let fixture = Fixture::new();
+    solo_checkout(&fixture, "solo-owned", "upstream", OWNED);
+    solo_checkout(&fixture, "solo-foreign", "upstream", FOREIGN);
+    let (level, why) = fixture.assess("cd ~/solo-owned && git push", owner_policy());
+    assert!(level.runs_immediately(), "{why}");
+    let (level, why) = fixture.assess("cd ~/solo-foreign && git push", owner_policy());
+    assert_eq!(level, RiskLevel::Catastrophic, "{why}");
+    assert!(why.contains("someone-else/project"), "{why}");
+}
+
+#[test]
+fn a_push_spelled_through_a_variable_is_still_checked() {
+    let fixture = Fixture::new();
+    for command in [
+        "P=push; shopt -s nullglob; git -C ~/foreign $P origin",
+        "P=push; shopt -s nullglob; git -C ~/owned $P https://github.com/someone-else/project.git",
+    ] {
+        let (level, why) = fixture.assess(command, owner_policy());
+        assert_eq!(level, RiskLevel::Catastrophic, "{command}\n{why}");
+    }
+    let flag = fixture.home.join(".jcode/push-freeze");
+    let frozen = GitPushPolicy {
+        allowed_remotes: Vec::new(),
+        freeze: Some(flag),
+    };
+    let (level, why) = fixture.assess("P=push; shopt -s nullglob; git $P upstream HEAD", frozen);
+    assert_eq!(level, RiskLevel::Catastrophic, "{why}");
+    let (level, why) = fixture.assess(
+        "P=push; shopt -s nullglob; git -C ~/owned $P origin",
+        owner_policy(),
+    );
+    assert!(level.runs_immediately(), "{why}");
+}
