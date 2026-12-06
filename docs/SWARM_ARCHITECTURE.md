@@ -170,6 +170,15 @@ like any other hook, so remove it from `[hooks]`.
 Workers without a native ledger keep the runtime limits in their original
 spawn grant.
 
+A worker with a native ledger may not write the ledger, `$JCODE_HOME/hooks/`
+or `$JCODE_HOME/config.toml`. The guard reads where a call writes, not what
+it says: `edit`, `write` and `apply_patch` are checked by resolved target
+path, and `bash` by its redirect destinations and the operands of programs
+that may write (`cp`, `tee`, `sed -i`, `sqlite3`, ...), after a literal `cd`.
+A report, commit message or heredoc that only names these files is allowed.
+This is a guard against mistakes, not a sandbox: a script that computes the
+path at runtime is not seen.
+
 The spawn/parent edge is encoded by `report_back_to_session_id`: a child spawned
 by `P` reports back to `P`. Walking that chain reconstructs ancestry and depth,
 so each agent "owns" the subtree it spawned. An agent may stop any agent in its

@@ -21,6 +21,9 @@ async fn tools() -> Registry {
             Arc::new(apply_patch::ApplyPatchTool::new()),
         )
         .await;
+    tools
+        .register("bash".into(), Arc::new(crate::tool::TestBashTool::new()))
+        .await;
     jcode_base::worker_budget::register_spawn("worker", Some(&Default::default())).unwrap();
     tools
 }
@@ -184,4 +187,55 @@ async fn worker_cannot_write_through_links_or_partially_apply_a_patch() {
     .await;
     assert_eq!(std::fs::read_to_string(config).unwrap(), ORIGINAL);
     assert_eq!(std::fs::read_to_string(hook).unwrap(), ORIGINAL);
+}
+
+/// The guard reads where a shell command writes, not what its text says: a
+/// report may name the protected files, and a redirect or copy into them is
+/// refused.
+#[cfg(unix)]
+#[tokio::test]
+async fn worker_bash_is_judged_by_its_write_targets_not_its_text() {
+    let home = AuthTestSandbox::new().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let tools = tools().await;
+    let root = home.root().display().to_string();
+    let config = home.root().join("config.toml");
+    let hooks = home.root().join("hooks");
+    std::fs::write(&config, ORIGINAL).unwrap();
+    std::fs::create_dir(&hooks).unwrap();
+    let ledger = concat!("worker-budgets", ".sqlite3");
+
+    let report = format!(
+        "cat > report.md <<'EOF'\nThe guard protects {root}/config.toml, {root}/hooks and {ledger}.\nEOF"
+    );
+    for command in [
+        report.as_str(),
+        &format!("cat {root}/config.toml > config-copy.toml"),
+        &format!("grep -c . {root}/{ledger} || true"),
+    ] {
+        tools
+            .execute("bash", json!({"command": command}), context(repo.path()))
+            .await
+            .unwrap_or_else(|error| panic!("{command}: {error:#}"));
+    }
+    assert!(
+        std::fs::read_to_string(repo.path().join("report.md"))
+            .unwrap()
+            .contains("config.toml")
+    );
+
+    for command in [
+        format!("echo 'x = 1' >> {root}/config.toml"),
+        format!("printf x > \"{root}/hooks/pre-tool\""),
+        format!("cp report.md {root}/hooks/new-hook"),
+        format!("cd {root} && tee config.toml < /dev/null"),
+        format!("sed -i '' s/x/y/ {root}/config.toml"),
+        format!("sqlite3 {root}/{ledger} 'delete from budgets'"),
+        format!("bash -c 'echo > {root}/config.toml'"),
+    ] {
+        refused(&tools, repo.path(), "bash", json!({"command": command})).await;
+    }
+    assert_eq!(std::fs::read_to_string(config).unwrap(), ORIGINAL);
+    assert!(!hooks.join("new-hook").exists());
+    assert!(!hooks.join("pre-tool").exists());
 }

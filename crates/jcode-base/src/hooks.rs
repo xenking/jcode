@@ -581,22 +581,11 @@ pub fn dispatch_observer(event: HookEvent) {
 ///   (see [`parse_gate_stdout`]) that can deny, rewrite input, or add context
 /// - exit 2: block it; stderr becomes the error shown to the model
 /// - anything else (other exits, timeout, spawn failure): fail open
-#[cfg(test)]
 pub async fn run_pre_tool_gate(
     session_id: &str,
     working_dir: Option<&str>,
     tool_name: &str,
     tool_input_json: &str,
-) -> GateOutcome {
-    run_pre_tool_gate_with_budget(session_id, working_dir, tool_name, tool_input_json, false).await
-}
-
-pub async fn run_pre_tool_gate_with_budget(
-    session_id: &str,
-    working_dir: Option<&str>,
-    tool_name: &str,
-    tool_input_json: &str,
-    native_budget: bool,
 ) -> GateOutcome {
     let mut outcome = GateOutcome::allow();
     let mut current_input = tool_input_json.to_string();
@@ -643,14 +632,6 @@ pub async fn run_pre_tool_gate_with_budget(
         if let Some(context) = verdict.context {
             outcome.additional_context.push(context);
         }
-    }
-    if native_budget
-        && !matches!(outcome.decision, GateDecision::Block { .. })
-        && crate::worker_budget::mentions_budget_store(tool_name, &current_input)
-    {
-        outcome.decision = GateDecision::Block {
-            reason: "Workers may not change their budget, hooks or Jcode config".into(),
-        };
     }
     if matches!(outcome.decision, GateDecision::Block { .. }) {
         outcome.updated_input = None;

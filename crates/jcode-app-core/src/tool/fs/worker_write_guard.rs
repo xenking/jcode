@@ -17,20 +17,18 @@ pub(super) async fn gate(
         .working_dir
         .as_ref()
         .map(|dir| dir.display().to_string());
-    let mut outcome = crate::hooks::run_pre_tool_gate_with_budget(
-        &ctx.session_id,
-        cwd.as_deref(),
-        tool,
-        &input.to_string(),
-        native_budget,
-    )
-    .await;
+    let mut outcome =
+        crate::hooks::run_pre_tool_gate(&ctx.session_id, cwd.as_deref(), tool, &input.to_string())
+            .await;
     if native_budget && !matches!(outcome.decision, GateDecision::Block { .. }) {
         block_protected_write(tool, input, ctx, &mut outcome)?;
     }
     Ok(Some(outcome))
 }
 
+/// Refuse a worker call whose write destination is the daemon's budget
+/// ledger, a hook, or the Jcode config. Only the destination counts: a report
+/// or source file that merely names these paths is allowed.
 fn block_protected_write(
     tool: &str,
     input: &Value,
@@ -49,6 +47,16 @@ fn block_protected_write(
                 return Ok(());
             };
             apply_patch::target_paths(text)?
+        }
+        "bash" => {
+            let Some(command) = input["command"].as_str() else {
+                return Ok(());
+            };
+            let risk = jcode_command_risk::RiskContext::from_env(ctx.working_dir.clone());
+            jcode_command_risk::write_targets(command, &risk)
+                .into_iter()
+                .map(|path| path.display().to_string())
+                .collect()
         }
         _ => return Ok(()),
     };

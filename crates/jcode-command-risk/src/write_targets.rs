@@ -1,0 +1,153 @@
+//! The paths a shell command names as places it may write.
+//!
+//! The assessor asks whether a command destroys data. Some callers instead
+//! need to know whether a command writes to one specific file, such as a
+//! configuration file an agent must not change. Matching the command text
+//! for the file name refuses every command that merely mentions it, a report
+//! or a commit message included. This reads the command's structure instead:
+//! redirect destinations, and the operands of every program not known to
+//! only read them.
+
+use std::path::PathBuf;
+
+use super::{
+    RiskContext, SHELL_COMMANDS, WRAPPER_COMMANDS, assign, command_words, paths, tokenize,
+};
+
+/// How deep `sh -c '...'` scripts are followed.
+const MAX_NESTING: usize = 4;
+
+/// Programs that only read their operands. Anything absent is assumed to
+/// write to every operand it is given.
+const READ_ONLY_PROGRAMS: &[&str] = &["less", "more", "diff", "cmp", "realpath", "git"];
+
+/// Every path `command` may write: redirect destinations (`>`, `>>`) and the
+/// operands of programs that are not known to be read-only, resolved against
+/// the context's directory and any literal `cd` earlier in the command.
+/// Operands with an unknown variable stay unexpanded.
+pub fn write_targets(command: &str, ctx: &RiskContext) -> Vec<PathBuf> {
+    let mut targets = Vec::new();
+    collect(command, ctx.clone(), &mut targets, 0);
+    targets
+}
+
+fn collect(command: &str, mut ctx: RiskContext, targets: &mut Vec<PathBuf>, depth: usize) {
+    for segment in tokenize::split_segments(command) {
+        targets.extend(
+            segment
+                .iter()
+                .filter(|t| t.is_redirect_target && (t.is_truncating_redirect_target || t.appends))
+                .map(|t| paths::expand(&t.text, &ctx)),
+        );
+        let words = command_words(&segment);
+        let mut words = words.as_ref();
+        while words.first().is_some_and(|word| {
+            matches!(
+                word.text.as_str(),
+                "{" | "!" | "then" | "do" | "else" | "if" | "while"
+            )
+        }) || (words.len() > 1 && assign::starts_with_assignment(words))
+        {
+            words = &words[1..];
+        }
+        // `sudo tee FILE`: the wrapped program writes, so skip the wrapper and
+        // its options. A wrapper's own option values only widen the set.
+        while words
+            .first()
+            .is_some_and(|word| WRAPPER_COMMANDS.contains(&word.basename().as_str()))
+        {
+            words = &words[1..];
+            while words.first().is_some_and(|word| word.is_flag()) {
+                words = &words[1..];
+            }
+        }
+        let Some((program, args)) = words.split_first() else {
+            continue;
+        };
+        let name = program.basename();
+        if name == "cd" {
+            if let [dir] = args
+                && !dir.text.contains(['$', '`'])
+            {
+                ctx.working_dir = Some(paths::expand(&dir.text, &ctx));
+            }
+            continue;
+        }
+        if SHELL_COMMANDS.contains(&name.as_str()) {
+            if depth < MAX_NESTING {
+                for script in args.iter().filter(|arg| !arg.is_flag()) {
+                    collect(&script.text, ctx.clone(), targets, depth + 1);
+                }
+            }
+            continue;
+        }
+        if READ_ONLY_PROGRAMS.contains(&name.as_str()) || super::read_only_find_payload(words) {
+            continue;
+        }
+        for arg in args.iter().filter(|arg| !arg.is_operator) {
+            let text = arg.text.as_str();
+            // `--output=FILE` and `dd of=FILE` hide the path behind a key.
+            let value = text.split_once('=').map_or(text, |(_, value)| value);
+            if value.is_empty() || (value == text && arg.is_flag()) {
+                continue;
+            }
+            targets.push(paths::expand(value, &ctx));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn targets(command: &str) -> Vec<PathBuf> {
+        let ctx = RiskContext {
+            working_dir: Some("/repo".into()),
+            home_dir: Some("/home/u".into()),
+            ..Default::default()
+        };
+        write_targets(command, &ctx)
+    }
+
+    fn names(command: &str, path: &str) -> bool {
+        targets(command)
+            .iter()
+            .any(|target| target == Path::new(path))
+    }
+
+    #[test]
+    fn redirects_copies_and_in_place_edits_are_targets() {
+        for (command, path) in [
+            ("echo x >> ~/.cfg", "/home/u/.cfg"),
+            ("printf x > \"$HOME/.cfg\"", "/home/u/.cfg"),
+            ("cp a ~/.cfg", "/home/u/.cfg"),
+            ("sudo -n tee ~/.cfg < /dev/null", "/home/u/.cfg"),
+            ("sed -i '' s/a/b/ ~/.cfg", "/home/u/.cfg"),
+            ("cd ~ && tee .cfg", "/home/u/.cfg"),
+            ("dd if=/dev/zero of=~/.cfg", "/home/u/.cfg"),
+            ("bash -c 'echo > ~/.cfg'", "/home/u/.cfg"),
+            ("X=1 rm notes", "/repo/notes"),
+        ] {
+            assert!(names(command, path), "{command}: {:?}", targets(command));
+        }
+    }
+
+    #[test]
+    fn text_that_only_mentions_a_path_is_not_a_target() {
+        for command in [
+            "cat > report.md <<'EOF'\nsee ~/.cfg\nEOF",
+            "echo 'see ~/.cfg' > report.md",
+            "cat ~/.cfg > copy",
+            "grep -c x ~/.cfg",
+            "git commit -m ~/.cfg",
+            "diff ~/.cfg other",
+        ] {
+            assert!(
+                !names(command, "/home/u/.cfg"),
+                "{command}: {:?}",
+                targets(command)
+            );
+        }
+    }
+}

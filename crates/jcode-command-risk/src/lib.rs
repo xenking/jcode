@@ -69,12 +69,14 @@ mod tokenize;
 mod unchecked_mktemp;
 mod vars;
 mod word_ops;
+mod write_targets;
 
 pub use gate::{GateOutcome, Justification, gate};
 pub use grammar::in_closed_grammar;
 pub use paths::{ProtectedPaths, is_catastrophic_target};
 pub use push_policy::GitPushPolicy;
 pub use tokenize::{Token, tokenize};
+pub use write_targets::write_targets;
 
 /// How dangerous a command looks, and therefore how much scrutiny it earns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
