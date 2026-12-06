@@ -26,7 +26,10 @@ pub(crate) const SERVERLESS_FREE_HOURS_PER_MONTH: u32 = 50;
 pub(crate) enum ServerlessAsync {
     /// The sign-in email was sent.
     CodeSent(crate::account_login::EmailLogin),
-    /// The account is created/signed in and its key is saved.
+    /// The account approved this sign-in. Saved only if the flow that asked
+    /// for it is still on screen when the tick drains it.
+    Approved(crate::account_login::ApprovedLogin),
+    /// Rehearsal sign-in. Nothing to save.
     SignedIn { email: String },
     /// The typed code was wrong.
     BadCode { attempts_remaining: Option<u32> },
@@ -36,11 +39,16 @@ pub(crate) enum ServerlessAsync {
     Failed(String),
 }
 
-/// Result slot a background task fills and the tick drains.
+/// Result slot a background task fills and the tick drains. Each request
+/// gets a fresh slot, so leaving a flow orphans its slot: the late result is
+/// never drained and the task stops once it sees nobody else holds the slot.
 #[derive(Clone, Default)]
 pub(crate) struct AsyncSlot(Arc<Mutex<Option<ServerlessAsync>>>);
 
 impl AsyncSlot {
+    fn abandoned(&self) -> bool {
+        Arc::strong_count(&self.0) == 1
+    }
     fn put(&self, value: ServerlessAsync) {
         if let Ok(mut slot) = self.0.lock() {
             *slot = Some(value);
@@ -358,7 +366,14 @@ impl App {
         page.busy = true;
         let slot = page.slot.clone();
         handle.spawn(async move {
-            slot.put(fut.await);
+            tokio::select! {
+                result = fut => slot.put(result),
+                () = async {
+                    while !slot.abandoned() {
+                        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    }
+                } => {}
+            }
         });
     }
 
@@ -405,12 +420,7 @@ impl App {
             if let Ok(Some(approved)) =
                 crate::account_login::sign_in_with_local_identity(&client, &email).await
             {
-                return match crate::account_login::save(&approved) {
-                    Ok(()) => ServerlessAsync::SignedIn {
-                        email: approved.email,
-                    },
-                    Err(err) => ServerlessAsync::Failed(err.to_string()),
-                };
+                return ServerlessAsync::Approved(approved);
             }
             match crate::account_login::start_email(&client, &email).await {
                 Ok(login) => ServerlessAsync::CodeSent(login),
@@ -445,14 +455,7 @@ impl App {
             use crate::account_login::EmailCodeResult;
             let client = crate::provider::shared_http_client();
             match crate::account_login::verify_email(&client, &login, &code).await {
-                Ok(EmailCodeResult::Approved(approved)) => {
-                    match crate::account_login::save(&approved) {
-                        Ok(()) => ServerlessAsync::SignedIn {
-                            email: approved.email,
-                        },
-                        Err(err) => ServerlessAsync::Failed(err.to_string()),
-                    }
-                }
+                Ok(EmailCodeResult::Approved(approved)) => ServerlessAsync::Approved(approved),
                 Ok(EmailCodeResult::Incorrect { attempts_remaining }) => {
                     ServerlessAsync::BadCode { attempts_remaining }
                 }
@@ -486,12 +489,7 @@ impl App {
                 tokio::time::sleep(flow.interval()).await;
                 match crate::account_login::poll(&client, &flow).await {
                     Ok(crate::account_login::LoginPoll::Approved(approved)) => {
-                        return match crate::account_login::save(&approved) {
-                            Ok(()) => ServerlessAsync::SignedIn {
-                                email: approved.email,
-                            },
-                            Err(err) => ServerlessAsync::Failed(err.to_string()),
-                        };
+                        return ServerlessAsync::Approved(approved);
                     }
                     Ok(crate::account_login::LoginPoll::Pending) => {}
                     Ok(crate::account_login::LoginPoll::SlowDown { retry_after }) => {
@@ -528,6 +526,14 @@ impl App {
                 }
                 page.login = Some(LoginHandle(login));
                 page.error = None;
+            }
+            ServerlessAsync::Approved(approved) => {
+                // Draining from the page's current slot is the proof that this
+                // flow is still the one on screen.
+                match crate::account_login::save(&approved) {
+                    Ok(()) => self.onboarding_finish_serverless(true, Some(approved.email)),
+                    Err(err) => page.error = Some(err.to_string()),
+                }
             }
             ServerlessAsync::SignedIn { email } => {
                 self.onboarding_finish_serverless(true, Some(email));

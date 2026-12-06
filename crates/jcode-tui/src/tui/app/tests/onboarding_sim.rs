@@ -175,3 +175,124 @@ fn altgr_5_does_not_start_onboarding_rehearsal() {
     .unwrap();
     assert!(!app.onboarding_sim_active());
 }
+
+/// Loopback account API for the serverless sign-in page. Email verification
+/// answers after `approve_after`, so a test can leave the flow while the
+/// approval is still in flight.
+struct FakeAccountApi {
+    base: String,
+    _thread: std::thread::JoinHandle<()>,
+}
+
+impl FakeAccountApi {
+    fn spawn(approve_after: std::time::Duration) -> Self {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let thread = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request_line = String::new();
+                if reader.read_line(&mut request_line).is_err() {
+                    continue;
+                }
+                let mut content_length = 0usize;
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).is_err() || header.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+                        content_length = value.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0; content_length];
+                let _ = reader.read_exact(&mut body);
+                let response = if request_line.contains("/auth/email/start") {
+                    r#"{"login_token":"login-token","expires_in":600,"code_length":6}"#
+                } else if request_line.contains("/auth/email/verify") {
+                    std::thread::sleep(approve_after);
+                    r#"{"api_key":"jk_late_approval","account_id":"acct","email":"late@example.com","tier":"free","status":"active"}"#
+                } else {
+                    r#"{"error":{"code":"not_found"}}"#
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+                    response.len()
+                );
+            }
+        });
+        Self {
+            base,
+            _thread: thread,
+        }
+    }
+}
+
+/// Type `email` on the serverless page, wait for the emailed code, and type it.
+/// Leaves the code verification in flight.
+fn serverless_submit_email_code(app: &mut App, email: &str) {
+    app.begin_onboarding_flow();
+    app.onboarding_open_serverless();
+    // No detected emails in a fresh home, so the first option is "another email".
+    app.handle_onboarding_serverless_key(KeyCode::Enter);
+    for c in email.chars() {
+        app.handle_onboarding_serverless_key(KeyCode::Char(c));
+    }
+    app.handle_onboarding_serverless_key(KeyCode::Enter);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !app.onboarding_tick_serverless() {
+        assert!(std::time::Instant::now() < deadline, "the code was never sent");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    for c in "123456".chars() {
+        app.handle_onboarding_serverless_key(KeyCode::Char(c));
+    }
+}
+
+#[test]
+fn serverless_sign_in_saves_approval_only_while_its_flow_is_current() {
+    with_temp_jcode_home(|| {
+        let api = FakeAccountApi::spawn(std::time::Duration::from_millis(300));
+        let _env = EnvRestoreGuard::capture(["JCODE_API_BASE"]);
+        crate::env::set_var("JCODE_API_BASE", &api.base);
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let _runtime = runtime.enter();
+
+        // Leave while the code is being verified: the late approval must not
+        // become the saved Jcode account.
+        let mut abandoned = create_test_app();
+        serverless_submit_email_code(&mut abandoned, "late@example.com");
+        abandoned.handle_onboarding_serverless_key(KeyCode::Esc);
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        abandoned.onboarding_tick_serverless();
+        assert!(
+            !crate::account_login::has_credentials(),
+            "an abandoned sign-in saved its approval"
+        );
+        assert!(matches!(
+            abandoned.onboarding_phase(),
+            Some(OnboardingPhase::Serverless { .. })
+        ));
+
+        // The same flow, left to finish, saves the account and moves on.
+        let mut current = create_test_app();
+        serverless_submit_email_code(&mut current, "late@example.com");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !current.onboarding_tick_serverless() {
+            assert!(std::time::Instant::now() < deadline, "the approval never arrived");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(crate::account_login::has_credentials());
+        assert!(!matches!(
+            current.onboarding_phase(),
+            Some(OnboardingPhase::Serverless { .. })
+        ));
+    });
+}
