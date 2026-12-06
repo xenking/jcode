@@ -87,6 +87,41 @@ int main(int argc, char **argv) {
 '''
 
 
+# A development Desktop built from another checkout that, like the one on
+# 2026-12-06, runs the installed bundle's bridge and holds a live API stream.
+DEV_DESKTOP_C = r'''
+#include <glob.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+int main(void) {
+    char bridge[4096]; snprintf(bridge, sizeof(bridge), "%s/Contents/MacOS/jcode", getenv("JCODE_ROLLOUT_APP"));
+    if (fork() == 0) { execl(bridge, bridge, "--no-update", "api-bridge", NULL); _exit(3); }
+    char pattern[4096]; snprintf(pattern, sizeof(pattern), "%s/jcode-api*.sock", getenv("JCODE_RUNTIME_DIR"));
+    for (int attempt = 0; attempt < 3000; ++attempt, usleep(20000)) {
+        glob_t found;
+        if (glob(pattern, 0, NULL, &found) != 0) continue;
+        int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        struct sockaddr_un addr = {0}; addr.sun_family = AF_UNIX;
+        snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", found.gl_pathv[0]);
+        globfree(&found);
+        if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) { close(fd); continue; }
+        const char *hello = "{\"v\":1,\"id\":1,\"req\":\"hello\",\"client\":\"dev-desktop\",\"min_version\":1,\"max_version\":1}\n";
+        char reply[4096];
+        if (write(fd, hello, strlen(hello)) < 0 || read(fd, reply, sizeof(reply)) <= 0) { close(fd); continue; }
+        FILE *ready = fopen(getenv("DEV_DESKTOP_READY"), "w");
+        if (!ready) return 2;
+        fprintf(ready, "%d", getpid()); fclose(ready);
+        for (;;) pause();
+    }
+    return 4;
+}
+'''
+
+
 class Host:
     def __init__(self, root, old, new, pause_backup=False):
         self.root = root
@@ -306,6 +341,40 @@ def verification_failure(root, old, new):
         host.stop()
 
 
+def foreign_desktop_refusal(root, old, new):
+    """A Desktop the rollout does not own blocks submission, before anything changes."""
+    host = Host(root, old, new)
+    try:
+        host.start()
+        source = root / "dev-desktop.c"
+        source.write_text(DEV_DESKTOP_C)
+        # Not under target/debug: live supervisors watch that path on this host.
+        dev = root / "checkout/dev-build/jcode-desktop"
+        dev.parent.mkdir(parents=True)
+        subprocess.run(["cc", str(source), "-o", str(dev)], check=True)
+        ready = root / "dev-desktop-ready"
+        desktop = subprocess.Popen([str(dev)], env=dict(host.env, DEV_DESKTOP_READY=str(ready)),
+                                   stdin=subprocess.DEVNULL, start_new_session=True)
+        host.children.append(desktop)
+        wait_for("development Desktop holding the installed bridge", lambda: ready.exists() and ready.read_text())
+        before = {name: (host.jcode_home / "builds" / name / "jcode").resolve() for name in ("current", "shared-server")}
+        event = request(host.debug, dict(type="debug_command", id=7,
+                                         command="server:rollout_submit:" + json.dumps(host.intent())))
+        assert event.get("ok") is False, event
+        error = event["output"]
+        assert f"Desktop {desktop.pid} ({dev.resolve()})" in error or f"Desktop {desktop.pid} ({dev})" in error, error
+        assert "is connected to bridge" in error and "Contents/MacOS/jcode" in error, error
+        assert not host.journal.exists(), "a refused rollout must not be journaled"
+        assert (host.app / "old-bundle").exists() and desktop.poll() is None
+        assert not any((root / "Applications").glob(".Jcode.*")), "a refused rollout must not stage bundles"
+        after = {name: (host.jcode_home / "builds" / name / "jcode").resolve() for name in ("current", "shared-server")}
+        assert before == after, (before, after)
+        assert request(host.socket, {"type": "ping", "id": 1})["daemon_identity"]["git_hash"].startswith(host.old_label)
+        return {"foreign_desktop_refused_before_mutation": "passed", "error": error}
+    finally:
+        host.stop()
+
+
 class ObservedChild:
     def __init__(self, pid):
         self.pid = pid
@@ -354,13 +423,17 @@ def main():
     parser.add_argument("--new", type=Path, required=True)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--legacy", type=Path, help="optional actual pre-rollout daemon, e.g. 483d7848f")
+    parser.add_argument("--only", action="append", help="run only this named check (repeatable)")
     args = parser.parse_args()
     scratch = Path(os.environ.get("JCODE_SCRATCH_DIR", Path.home() / ".jcode/scratch"))
     scratch.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="rollout-accept-", dir=scratch))
     results = {"root": str(root), "old": str(args.old), "new": str(args.new), "checks": []}
     print(json.dumps({"sandbox_root": str(root)}), flush=True)
-    for name, check in (("caller-exec", caller_death_and_exec), ("backup-crash", backup_crash), ("dead-generation", dead_generation), ("verify-rollback", verification_failure)):
+    checks = (("caller-exec", caller_death_and_exec), ("backup-crash", backup_crash), ("dead-generation", dead_generation),
+              ("verify-rollback", verification_failure), ("foreign-desktop", foreign_desktop_refusal))
+    selected = [check for check in checks if not args.only or check[0] in args.only]
+    for name, check in selected:
         directory = root / name
         directory.mkdir()
         result = check(directory, args.old.resolve(), args.new.resolve())
