@@ -20,6 +20,153 @@ fn patch(input: Value, stored: &Value) -> Value {
     apply_todo_patch(input, || stored["todos"].clone()).unwrap()
 }
 
+fn stored_duplicate_names() -> Value {
+    json!({"todos": [
+        {"id": "a", "content": "Check", "group": "frontend", "stage": 1, "status": "pending", "priority": "high"},
+        {"id": "b", "content": "Check", "group": "backend", "stage": 1, "status": "pending", "priority": "high"},
+        {"id": "c", "content": "Ship", "group": "backend", "stage": 1, "status": "pending", "priority": "high"}
+    ]})
+}
+
+#[test]
+fn stored_duplicate_names_do_not_block_unrelated_update() {
+    let todos = parsed(patch(
+        json!({"update": [{"name": "Ship", "status": "completed"}]}),
+        &stored_duplicate_names(),
+    ));
+    assert_eq!(todos[2].status, "completed");
+    assert_eq!(todos[0].content, "Check");
+    assert_eq!(todos[1].content, "Check");
+}
+
+#[test]
+fn stored_duplicate_names_can_be_renamed_by_lane() {
+    let todos = parsed(patch(
+        json!({"update": [{"name": "Check", "lane": "backend", "rename_to": "Check API"}]}),
+        &stored_duplicate_names(),
+    ));
+    assert_eq!(todos[0].content, "Check");
+    assert_eq!(todos[1].id, "b");
+    assert_eq!(todos[1].content, "Check API");
+}
+
+#[test]
+fn stored_duplicate_names_can_be_cancelled_by_lane() {
+    let todos = parsed(patch(
+        json!({"cancel": [{"name": "Check", "lane": "frontend", "reason": "No longer needed"}]}),
+        &stored_duplicate_names(),
+    ));
+    assert_eq!(
+        todos
+            .iter()
+            .map(|todo| todo.id.as_str())
+            .collect::<Vec<_>>(),
+        ["b", "c"]
+    );
+}
+
+#[test]
+fn stored_duplicate_names_can_be_updated_without_moving_either_item() {
+    let stored = stored_duplicate_names();
+    let error = apply_todo_patch(
+        json!({"update": [{"name": "Check", "status": "completed"}]}),
+        || stored["todos"].clone(),
+    )
+    .unwrap_err()
+    .to_string();
+    for hint in ["ambiguous", "frontend", "backend", "lane"] {
+        assert!(error.contains(hint), "{error}");
+    }
+    let todos = parsed(patch(
+        json!({"update": [{"name": "Check", "lane": "backend", "status": "completed"}]}),
+        &stored,
+    ));
+    assert_eq!(todos[0].status, "pending");
+    assert_eq!(todos[0].group.as_deref(), Some("frontend"));
+    assert_eq!(todos[1].status, "completed");
+    assert_eq!(todos[1].group.as_deref(), Some("backend"));
+}
+
+#[test]
+fn new_duplicate_reports_both_lanes_and_the_fix() {
+    let stored = stored_duplicate_names();
+    for input in [
+        json!({"add": [{"name": "Check", "lane": "release", "status": "pending", "priority": "high"}]}),
+        json!({"update": [{"name": "Ship", "lane": "release", "rename_to": "Check"}]}),
+    ] {
+        let error = apply_todo_patch(input, || stored["todos"].clone())
+            .unwrap_err()
+            .to_string();
+        for hint in [
+            "duplicate todo name",
+            "Check",
+            "backend",
+            "release",
+            "unique name",
+        ] {
+            assert!(error.contains(hint), "{error}");
+        }
+    }
+    let stored = create(hierarchy(vec![named("Check")]));
+    let error = apply_todo_patch(
+        json!({"phases": [{"phase": 1, "lanes": [
+            {"lane": "frontend", "items": [named("Check")]},
+            {"lane": "backend", "items": [named("Check")]}
+        ]}]}),
+        || stored["todos"].clone(),
+    )
+    .unwrap_err()
+    .to_string();
+    for hint in ["duplicate todo name", "frontend", "backend", "unique name"] {
+        assert!(error.contains(hint), "{error}");
+    }
+}
+
+#[test]
+fn duplicate_lane_labels_in_different_phases_can_be_selected_by_phase() {
+    let mut stored = stored_duplicate_names();
+    stored["todos"][1]["group"] = json!("frontend");
+    stored["todos"][1]["stage"] = json!(2);
+    let todos = parsed(patch(
+        json!({
+            "update": [{"name": "Check", "lane": "frontend", "phase": 2, "rename_to": "Check API"}],
+            "cancel": [{"name": "Check", "lane": "frontend", "phase": 1, "reason": "Obsolete"}],
+        }),
+        &stored,
+    ));
+    assert_eq!(todos.len(), 2);
+    assert_eq!(todos[0].id, "b");
+    assert_eq!(todos[0].content, "Check API");
+    assert_eq!(todos[0].stage, Some(2));
+}
+
+#[test]
+fn replacement_preserves_existing_duplicates_but_cannot_introduce_another() {
+    let stored = stored_duplicate_names();
+    let mut replacement = json!({"phases": [{"phase": 1, "lanes": [
+        {"lane": "frontend", "items": [named("Check")]},
+        {"lane": "backend", "items": [named("Check"), named("Ship")]}
+    ]}]});
+    let todos = parsed(patch(replacement.clone(), &stored));
+    assert_eq!(
+        todos
+            .iter()
+            .map(|todo| todo.id.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "b", "c"]
+    );
+    replacement["phases"][0]["lanes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"lane": "release", "items": [named("Check")]}));
+    let error = apply_todo_patch(replacement, || stored["todos"].clone())
+        .unwrap_err()
+        .to_string();
+    for hint in ["duplicate todo name", "backend", "release", "unique name"] {
+        assert!(error.contains(hint), "{error}");
+    }
+}
+
 #[test]
 fn names_create_internal_ids_and_map_descriptions_to_storage() {
     let result = create(hierarchy(vec![named("Implement"), named("Test")]));

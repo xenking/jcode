@@ -63,33 +63,91 @@ pub(super) fn normalize_containers(input: &mut Value) {
     }
 }
 
-pub(super) fn uses_names(value: &Value) -> bool {
-    match value {
-        Value::Object(fields) => fields.contains_key("name") || fields.values().any(uses_names),
-        Value::Array(items) => items.iter().any(uses_names),
-        _ => false,
-    }
-}
-
 fn task_name(todo: &Value) -> Option<&str> {
     todo.get("content").and_then(Value::as_str)
 }
 
-pub(super) fn resolve_name(todos: &[Value], name: &str) -> Result<String> {
-    let mut matches = todos.iter().filter(|todo| task_name(todo) == Some(name));
-    let todo = matches
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("unknown todo name {name:?}"))?;
-    if matches.next().is_some() {
-        bail!("ambiguous todo name {name:?}; task names must be unique within the plan");
-    }
-    todo.get("id")
+fn task_lane(todo: &Value) -> Option<&str> {
+    todo.get("group")
+        .or_else(|| todo.get("lane"))
         .and_then(Value::as_str)
-        .map(str::to_string)
-        .ok_or_else(|| anyhow::anyhow!("stored todo {name:?} has no internal ID"))
 }
 
-fn normalize_item(item: &mut Value, previous: &[Value]) -> Result<bool> {
+fn task_phase(todo: &Value) -> Option<u64> {
+    todo.get("stage")
+        .or_else(|| todo.get("phase"))
+        .or_else(|| todo.get("wave"))
+        .and_then(Value::as_u64)
+}
+
+fn lane_label(todo: &Value) -> String {
+    let lane = task_lane(todo).unwrap_or("(no lane)");
+    match task_phase(todo) {
+        Some(phase) => format!("lane {lane:?} (phase {phase})"),
+        None => format!("lane {lane:?}"),
+    }
+}
+
+fn matching_name<'a>(todos: &'a [Value], name: &'a str) -> impl Iterator<Item = &'a Value> {
+    todos
+        .iter()
+        .filter(move |todo| task_name(todo) == Some(name))
+}
+
+fn find_target<'a>(
+    todos: &'a [Value],
+    name: &str,
+    lane: Option<&str>,
+    phase: Option<u64>,
+) -> Result<Option<&'a Value>> {
+    let mut matches = todos.iter().filter(|todo| {
+        task_name(todo) == Some(name)
+            && lane.is_none_or(|lane| task_lane(todo) == Some(lane))
+            && phase.is_none_or(|phase| task_phase(todo) == Some(phase))
+    });
+    let first = matches.next();
+    if let (Some(todo), Some(other)) = (first, matches.next()) {
+        bail!(
+            "ambiguous todo name {name:?} in {} and {}; select by lane (and phase if needed) with update/rename_to or cancel",
+            lane_label(todo),
+            lane_label(other),
+        );
+    }
+    Ok(first)
+}
+
+pub(super) fn resolve_target<'a>(
+    todos: &'a [Value],
+    name: &str,
+    lane: Option<&str>,
+    phase: Option<u64>,
+) -> Result<&'a Value> {
+    find_target(todos, name, lane, phase)?.ok_or_else(|| match (lane, phase) {
+        (Some(lane), Some(phase)) => {
+            anyhow::anyhow!("unknown todo name {name:?} in lane {lane:?} (phase {phase})")
+        }
+        (Some(lane), None) => anyhow::anyhow!("unknown todo name {name:?} in lane {lane:?}"),
+        (None, Some(phase)) => anyhow::anyhow!("unknown todo name {name:?} in phase {phase}"),
+        (None, None) => anyhow::anyhow!("unknown todo name {name:?}"),
+    })
+}
+
+pub(super) fn task_id(todo: &Value) -> Result<&str> {
+    todo.get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("stored todo {:?} has no internal ID", task_name(todo)))
+}
+
+fn resolve_name<'a>(todos: &'a [Value], name: &str) -> Result<&'a str> {
+    task_id(resolve_target(todos, name, None, None)?)
+}
+
+fn normalize_item(
+    item: &mut Value,
+    previous: &[Value],
+    lane: Option<&str>,
+    phase: Option<u64>,
+) -> Result<bool> {
     let Some(fields) = item.as_object_mut() else {
         return Ok(false);
     };
@@ -105,11 +163,15 @@ fn normalize_item(item: &mut Value, previous: &[Value]) -> Result<bool> {
     {
         bail!("use name/description without id/content/details for named todos");
     }
-    let id = if previous.iter().any(|todo| task_name(todo) == Some(name)) {
-        resolve_name(previous, name)?
-    } else {
-        format!("todo_{}", uuid::Uuid::new_v4().simple())
-    };
+    let mut matches = matching_name(previous, name);
+    let mut existing = matches.next();
+    if matches.next().is_some() {
+        existing = find_target(previous, name, lane, phase)?;
+    }
+    let id = existing.map(task_id).transpose()?.map_or_else(
+        || format!("todo_{}", uuid::Uuid::new_v4().simple()),
+        str::to_owned,
+    );
     fields.insert("id".into(), json!(id));
     fields.insert("content".into(), json!(name));
     if let Some(description) = fields.remove("description") {
@@ -173,11 +235,17 @@ pub(super) fn normalize_public_input(input: &mut Value, previous: &[Value]) -> R
     let mut replacement = Vec::new();
     if let Some(phases) = input.get_mut("phases").and_then(Value::as_array_mut) {
         for phase in phases {
+            let number = phase.get("phase").and_then(Value::as_u64);
             if let Some(lanes) = phase.get_mut("lanes").and_then(Value::as_array_mut) {
                 for lane in lanes {
+                    let name = lane
+                        .get("lane")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .map(str::to_owned);
                     if let Some(items) = lane.get_mut("items").and_then(Value::as_array_mut) {
                         for item in items {
-                            named |= normalize_item(item, previous)?;
+                            named |= normalize_item(item, previous, name.as_deref(), number)?;
                             replacement.push(item.clone());
                         }
                     }
@@ -187,13 +255,15 @@ pub(super) fn normalize_public_input(input: &mut Value, previous: &[Value]) -> R
         catalog = replacement;
     } else if let Some(items) = input.get_mut("todos").and_then(Value::as_array_mut) {
         for item in items.iter_mut() {
-            named |= normalize_item(item, previous)?;
+            let lane = task_lane(item).map(str::to_owned);
+            let phase = task_phase(item);
+            named |= normalize_item(item, previous, lane.as_deref(), phase)?;
         }
         catalog = items.clone();
     }
     if let Some(adds) = input.get_mut("add").and_then(Value::as_array_mut) {
         for item in adds {
-            named |= normalize_item(item, &[])?;
+            named |= normalize_item(item, &[], None, None)?;
             catalog.push(item.clone());
         }
     }
@@ -212,7 +282,6 @@ pub(super) fn normalize_public_input(input: &mut Value, previous: &[Value]) -> R
     if !named {
         return Ok(());
     }
-    validate_unique_names(&catalog)?;
     if let Some(phases) = input.get_mut("phases").and_then(Value::as_array_mut) {
         for phase in phases {
             if let Some(lanes) = phase.get_mut("lanes").and_then(Value::as_array_mut) {
@@ -245,7 +314,6 @@ pub(super) fn normalize_public_input(input: &mut Value, previous: &[Value]) -> R
     }
     // All references use names at the beginning of the call, plus additions.
     // Renaming a prerequisite never changes its stored dependency identity.
-    let reference_catalog = catalog.clone();
     if let Some(updates) = input.get_mut("update").and_then(Value::as_array_mut) {
         for update in updates {
             let Some(fields) = update.as_object_mut() else {
@@ -261,7 +329,17 @@ pub(super) fn normalize_public_input(input: &mut Value, previous: &[Value]) -> R
                 let name = name
                     .as_str()
                     .ok_or_else(|| anyhow::anyhow!("update name must be a string"))?;
-                let id = resolve_name(previous, name)?;
+                let id = if matching_name(previous, name).nth(1).is_some() {
+                    validate_membership(fields)?;
+                    let lane = fields.get("lane").and_then(Value::as_str);
+                    let phase = fields.get("phase").and_then(Value::as_u64);
+                    let id = task_id(resolve_target(previous, name, lane, phase)?)?;
+                    fields.remove("lane");
+                    fields.remove("phase");
+                    id
+                } else {
+                    resolve_name(previous, name)?
+                };
                 fields.insert("id".into(), json!(id));
                 if let Some(description) = fields.remove("description") {
                     fields.insert("details".into(), description);
@@ -272,19 +350,10 @@ pub(super) fn normalize_public_input(input: &mut Value, previous: &[Value]) -> R
                         .map(str::trim)
                         .filter(|name| !name.is_empty())
                         .ok_or_else(|| anyhow::anyhow!("rename_to must be a nonempty name"))?;
-                    let target = catalog
-                        .iter_mut()
-                        .find(|todo| todo.get("id").and_then(Value::as_str) == Some(&id))
-                        .ok_or_else(|| {
-                            anyhow::anyhow!(
-                                "send a replacement plan or incremental edits, not both"
-                            )
-                        })?;
-                    target["content"] = json!(rename);
                     fields.insert("content".into(), json!(rename));
                 }
                 if let Some(after) = fields.get_mut("lane_after") {
-                    resolve_dependencies(after, &reference_catalog)?;
+                    resolve_dependencies(after, &catalog)?;
                 }
             }
         }
@@ -298,18 +367,34 @@ pub(super) fn normalize_public_input(input: &mut Value, previous: &[Value]) -> R
             )?);
         }
     }
-    validate_unique_names(&catalog)?;
     Ok(())
 }
 
-fn validate_unique_names(todos: &[Value]) -> Result<()> {
-    let mut names = std::collections::HashSet::new();
-    for todo in todos {
-        let name = task_name(todo)
-            .filter(|name| !name.trim().is_empty())
-            .ok_or_else(|| anyhow::anyhow!("todo name must be nonempty"))?;
-        if !names.insert(name) {
-            bail!("duplicate todo name {name:?}; names must be unique within the plan")
+pub(super) fn reject_new_duplicates(previous: &[Value], next: &[Value]) -> Result<()> {
+    fn name_at_address(todo: &Value) -> (Option<&str>, Option<&str>, Option<u64>) {
+        (task_name(todo), task_lane(todo), task_phase(todo))
+    }
+    let original: HashMap<_, _> = previous
+        .iter()
+        .filter_map(|todo| todo["id"].as_str().map(|id| (id, name_at_address(todo))))
+        .collect();
+    let mut names = HashMap::new();
+    for todo in next {
+        let Some(name) = task_name(todo) else {
+            continue;
+        };
+        let id = todo["id"].as_str();
+        let remained = id
+            .and_then(|id| original.get(id))
+            .is_some_and(|entry| *entry == name_at_address(todo));
+        if let Some((first, first_remained)) = names.insert(name, (todo, remained))
+            && !(first_remained && remained && first["id"].as_str() != id)
+        {
+            bail!(
+                "duplicate todo name {name:?} in {} and {}; use a unique name or resolve the conflict with lane and update/rename_to or cancel",
+                lane_label(first),
+                lane_label(todo),
+            );
         }
     }
     Ok(())

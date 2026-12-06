@@ -110,8 +110,7 @@ fn hierarchy_flattens_and_clears() {
             .unwrap()
             .is_empty()
     );
-    let flattened =
-        apply_todo_patch(input, || panic!("replacement must not load stored list")).unwrap();
+    let flattened = apply_todo_patch(input, || json!([])).unwrap();
     assert!(flattened.get("phases").is_none());
     assert_eq!(flattened["todos"][0]["stage"], 2);
 }

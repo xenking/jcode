@@ -295,18 +295,16 @@ fn prepare_todo_patch(
     let patching = ["update", "add", "remove", "cancel"]
         .iter()
         .any(|key| input.get(*key).is_some_and(|value| !value.is_null()));
-    let named_replacement = ["phases", "todos"]
+    let replacing = ["phases", "todos"]
         .iter()
-        .any(|key| input.get(*key).is_some_and(names::uses_names));
-    let stored = if patching || named_replacement {
+        .any(|key| input.get(*key).is_some_and(|value| !value.is_null()));
+    let stored = if patching || replacing {
         stored()
     } else {
         json!([])
     };
-    names::normalize_public_input(
-        &mut input,
-        stored.as_array().map(Vec::as_slice).unwrap_or(&[]),
-    )?;
+    let previous = stored.as_array().map(Vec::as_slice).unwrap_or(&[]);
+    names::normalize_public_input(&mut input, previous)?;
     flatten_phases(&mut input)?;
     normalize_item_pauses(&mut input)?;
     let Some(obj) = input.as_object_mut() else {
@@ -316,6 +314,9 @@ fn prepare_todo_patch(
         .iter()
         .any(|key| obj.get(*key).is_some_and(|value| !value.is_null()));
     if !patching {
+        if let Some(todos) = obj.get("todos").and_then(Value::as_array) {
+            names::reject_new_duplicates(previous, todos)?;
+        }
         return Ok(input);
     }
     if obj.get("todos").is_some_and(|value| !value.is_null()) {
@@ -346,7 +347,7 @@ fn prepare_todo_patch(
         })
         .collect::<Result<_>>()?;
 
-    let Value::Array(mut todos) = stored else {
+    let Some(mut todos) = stored.as_array().cloned() else {
         bail!("stored todos are not a list");
     };
     let id_of = |todo: &Value| todo.get("id").and_then(Value::as_str).map(str::to_string);
@@ -358,23 +359,27 @@ fn prepare_todo_patch(
         struct Cancel {
             name: String,
             reason: String,
+            lane: Option<String>,
+            phase: Option<u32>,
         }
-        let Cancel { name, reason } = serde_json::from_value(cancel)?;
+        let Cancel {
+            name,
+            reason,
+            lane,
+            phase,
+        } = serde_json::from_value(cancel)?;
         let reason = reason.trim();
         if reason.is_empty() {
             bail!("cancel requires a nonempty reason");
         }
-        let id = names::resolve_name(&todos, &name)?;
-        if !cancelled_ids.insert(id.clone())
-            || removes.contains(&id)
-            || updates.iter().any(|u| u["id"].as_str() == Some(&id))
+        let original = names::resolve_target(&todos, &name, lane.as_deref(), phase.map(u64::from))?;
+        let id = names::task_id(original)?;
+        if !cancelled_ids.insert(id.to_owned())
+            || removes.iter().any(|removed| removed == id)
+            || updates.iter().any(|u| u["id"].as_str() == Some(id))
         {
             bail!("conflicting edits for cancelled todo {name:?}");
         }
-        let original = todos
-            .iter()
-            .find(|t| t["id"].as_str() == Some(&id))
-            .ok_or_else(|| anyhow::anyhow!("resolved todo {name:?} no longer exists"))?;
         cancellations.push(crate::todo::store::TodoCancellation::new(
             serde_json::from_value(original.clone())?,
             reason.to_owned(),
@@ -545,6 +550,7 @@ fn prepare_todo_patch(
             }
         }
     }
+    names::reject_new_duplicates(previous, &todos)?;
     obj.insert("todos".to_string(), Value::Array(todos));
     Ok(input)
 }
@@ -642,7 +648,6 @@ fn flatten_phases(input: &mut Value) -> Result<()> {
         .as_array()
         .ok_or_else(|| anyhow::anyhow!("phases must be an array"))?;
     let mut phase_ids = std::collections::HashSet::new();
-    let mut item_ids = std::collections::HashSet::new();
     let mut todos = Vec::new();
     for phase in phases {
         let phase = phase
@@ -728,9 +733,6 @@ fn flatten_phases(input: &mut Value) -> Result<()> {
                     .ok_or_else(|| anyhow::anyhow!("item needs id"))?;
                 if id.trim().is_empty() {
                     bail!("item needs a nonempty id");
-                }
-                if !item_ids.insert(id.to_string()) {
-                    bail!("duplicate todo id {id:?}");
                 }
                 item.insert("stage".into(), json!(number));
                 item.insert("group".into(), json!(name));
@@ -1094,7 +1096,7 @@ impl Tool for TodoTool {
                 "intent": super::intent_schema_property(),
                 "update": {
                     "type": "array",
-                    "description": "Patch by name with fields as in add; omitted fields stay unchanged.",
+                    "description": "Fields as in add. On duplicates, lane/phase select rather than move.",
                     "items": {
                         "type": "object",
                         "required": ["name"],
@@ -1112,7 +1114,10 @@ impl Tool for TodoTool {
                 },
                 "cancel": {
                     "type": "array", "description": "Withdraw and archive why.",
-                    "items": {"type": "object", "additionalProperties": false, "required": ["name", "reason"], "properties": {"name": {"type": "string", "minLength": 1}, "reason": {"type": "string", "minLength": 1}}}
+                    "items": {"type": "object", "additionalProperties": false, "required": ["name", "reason"], "properties": {
+                        "name": {"type": "string", "minLength": 1}, "reason": {"type": "string", "minLength": 1},
+                        "lane": {"type": "string"}, "phase": {"type": "integer"}
+                    }}
                 },
                 "todos": {
                     "type": "array",
@@ -1123,7 +1128,7 @@ impl Tool for TodoTool {
                             "name": {
                                 "type": "string",
                                 "minLength": 1,
-                                "description": "Unique task name, ideally under 40 characters."
+                                "description": "Unique name, ideally <40 chars."
                             },
                             "description": {
                                 "type": "string"
@@ -1283,7 +1288,7 @@ impl Tool for TodoTool {
         let mut add_properties = schema["properties"]["todos"]["items"]["properties"].clone();
         add_properties["after"] = json!({
             "type": "string",
-            "description": "Insert after this task name."
+            "description": "Preceding task name."
         });
         // update repeats no item fields: it takes the same ones as add, and
         // listing them a third time cost ~230 tokens on every request. The
@@ -1313,11 +1318,11 @@ impl Tool for TodoTool {
         }
         schema["properties"]["phases"] = json!({
             "type": "array",
-            "description": "Replace plan ([] clears). Then update/add/cancel. Sequential phases, parallel lanes, ordered items.",
+            "description": "Replace plan ([] clears). Sequential phases, parallel lanes, ordered items.",
             "items": {"type": "object", "required": ["phase", "lanes"], "additionalProperties": false,
                 "properties": {"phase": {"type": "integer", "minimum": 1}, "lanes": {
                     "type": "array", "minItems": 1, "items": {"type": "object", "required": ["lane", "items"], "additionalProperties": false,
-                        "properties": {"lane": {"type": "string", "minLength": 1, "description": "Specific workstream name, e.g. parser."}, "dependencies": {
+                        "properties": {"lane": {"type": "string", "minLength": 1, "description": "Workstream name."}, "dependencies": {
                             "type": ["array", "null"], "minItems": 1, "uniqueItems": true,
                             "items": {"type": "string", "minLength": 1},
                             "description": "Earlier-phase task names. Omit/null for phase barrier."
@@ -1338,7 +1343,7 @@ impl Tool for TodoTool {
         // and point the other two routes at it.
         let phase_items = &mut schema["properties"]["phases"]["items"]["properties"]["lanes"]["items"]
             ["properties"]["items"];
-        phase_items["description"] = json!("Fields as in add except after and phase/lane fields.");
+        phase_items["description"] = json!("As in add except after/phase/lane.");
         schema
     }
 
