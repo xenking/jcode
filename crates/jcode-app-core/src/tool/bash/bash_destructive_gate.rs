@@ -51,10 +51,10 @@ pub(super) fn destructive_command_refusal(
 /// The owner's push rules: `[safety] git_push_allowed_remotes`, and a freeze
 /// while `$JCODE_HOME/push-freeze` exists.
 fn git_push_policy() -> jcode_command_risk::GitPushPolicy {
-    let freeze = crate::storage::jcode_dir()
-        .ok()
-        .map(|home| home.join(PUSH_FREEZE_FILE))
-        .filter(|flag| flag.exists());
+    let freeze = match crate::storage::jcode_dir() {
+        Ok(home) => Some(home.join(PUSH_FREEZE_FILE)).filter(|flag| flag.exists()),
+        Err(_) => None,
+    };
     jcode_command_risk::GitPushPolicy {
         allowed_remotes: crate::config::config()
             .safety

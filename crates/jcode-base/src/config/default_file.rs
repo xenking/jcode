@@ -1109,12 +1109,6 @@ desktop_notifications = true
 # jade_relay_reply_enabled = false   # Deliver cloud prompts to one configured live session.
 # jade_relay_launch_enabled = false  # Allow cloud device commands to open headed local sessions.
 # jade_relay_launch_working_dir = "" # Optional default cwd for launched sessions.
-
-# Git push policy for agent `bash` calls. Patterns match the remote as
-# host/path (scheme, user, port and .git ignored); `*` matches anything.
-# Empty allows every remote. A push elsewhere is refused outright.
-# git_push_allowed_remotes = ["github.com/your-name/*"]
-# Every push is also refused while the file $JCODE_HOME/push-freeze exists.
 	"##;
 
         // Substitute platform-specific defaults from the keybinding registry.

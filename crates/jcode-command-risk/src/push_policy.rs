@@ -219,7 +219,7 @@ fn default_push_remote(git: &dyn Fn(&[&str]) -> Option<String>) -> String {
 }
 
 fn git_output(repo: &Path, globals: &[String], args: &[&str]) -> Option<String> {
-    let output = Command::new("git")
+    let Ok(output) = Command::new("git")
         .current_dir(repo)
         .args(globals)
         .args(args)
@@ -227,8 +227,10 @@ fn git_output(repo: &Path, globals: &[String], args: &[&str]) -> Option<String> 
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
-        .ok()?;
-    let text = String::from_utf8(output.stdout).ok()?;
+    else {
+        return None;
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
     let text = text.trim();
     (output.status.success() && !text.is_empty()).then(|| text.to_owned())
 }
@@ -259,14 +261,15 @@ fn normalize_remote(raw: &str) -> String {
 
 /// `*` matches any run of characters, every other character itself.
 fn glob_matches(pattern: &str, text: &str) -> bool {
-    let mut parts = pattern.split('*');
-    let first = parts.next().unwrap_or_default();
+    let Some((first, tail)) = pattern.split_once('*') else {
+        return pattern == text;
+    };
     let Some(mut rest) = text.strip_prefix(first) else {
         return false;
     };
-    let parts: Vec<&str> = parts.collect();
+    let parts: Vec<&str> = tail.split('*').collect();
     let Some((last, middle)) = parts.split_last() else {
-        return rest.is_empty();
+        return true;
     };
     for part in middle {
         match rest.find(part) {
