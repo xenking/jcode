@@ -2,8 +2,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AuthorizedWorkerModel, EnvSnapshot, SessionImproveMode, SessionStatus, StoredCompactionState,
-    StoredMemoryInjection, StoredMessage, StoredReplayEvent,
+    AuthorizedWorkerModel, EnvSnapshot, Session, SessionImproveMode, SessionStatus,
+    StoredCompactionState, StoredMemoryInjection, StoredMessage, StoredReplayEvent,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -57,6 +57,8 @@ pub(super) struct SessionJournalMeta {
     pub(super) agent_profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) spawn_grant: Option<jcode_session_types::SpawnGrant>,
+    #[serde(default)]
+    pub(super) worker_isolation: jcode_session_types::WorkerIsolation,
     #[serde(
         default,
         skip_serializing_if = "jcode_session_types::SpawnUsage::is_empty"
@@ -146,6 +148,139 @@ pub(super) struct SessionPersistState {
     pub(super) transcript_stripped: bool,
 }
 
+impl Session {
+    pub(super) fn journal_meta(&self) -> SessionJournalMeta {
+        SessionJournalMeta {
+            parent_id: self.parent_id.clone(),
+            title: self.title.clone(),
+            custom_title: self.custom_title.clone(),
+            system_prompt: self.system_prompt.clone(),
+            pinned_skill: self.pinned_skill.clone(),
+            pinned_skills: self.pinned_skills.clone(),
+            pinned_skill_arguments: self.pinned_skill_arguments.clone(),
+            updated_at: self.updated_at,
+            compaction: self.compaction.clone(),
+            compaction_unchanged: false,
+            provider_session_id: self.provider_session_id.clone(),
+            model_usage_turn_id: self.model_usage_turn_id.clone(),
+            unknown_spend: self.unknown_spend,
+            provider_key: self.provider_key.clone(),
+            route_api_method: self.route_api_method.clone(),
+            route_api_method_present: true,
+            model: self.model.clone(),
+            reasoning_effort: self.reasoning_effort.clone(),
+            speed_selection: self.speed_selection.clone(),
+            worker_speed: self.worker_speed.clone(),
+            is_swarm_worker: self.is_swarm_worker,
+            worker_model_approval: self.worker_model_approval.clone(),
+            context_cap: self.context_cap,
+            subagent_model: self.subagent_model.clone(),
+            routed_key_account: self.routed_key_account.clone(),
+            agent_model_overrides: self.agent_model_overrides.clone(),
+            agent_profile: self.agent_profile.clone(),
+            spawn_grant: self.spawn_grant.clone(),
+            worker_isolation: self.worker_isolation,
+            spawn_usage: self.spawn_usage,
+            improve_mode: self.improve_mode,
+            autoreview_enabled: self.autoreview_enabled,
+            autojudge_enabled: self.autojudge_enabled,
+            is_canary: self.is_canary,
+            testing_build: self.testing_build.clone(),
+            working_dir: self.working_dir.clone(),
+            original_working_dir: self.original_working_dir.clone(),
+            short_name: self.short_name.clone(),
+            status: self.status.clone(),
+            last_pid: self.last_pid,
+            last_active_at: self.last_active_at,
+            last_provider_request_at: self.last_provider_request_at,
+            last_provider_cache_domain: self.last_provider_cache_domain.clone(),
+            last_cache_expiry_compaction_for: self.last_cache_expiry_compaction_for,
+            is_debug: self.is_debug,
+            hidden: self.hidden,
+            saved: self.saved,
+            save_label: self.save_label.clone(),
+        }
+    }
+
+    pub(super) fn reset_persist_state(&mut self, snapshot_exists: bool) {
+        self.persist_state = SessionPersistState {
+            snapshot_exists,
+            messages_len: self.messages.len(),
+            env_snapshots_len: self.env_snapshots.len(),
+            memory_injections_len: self.memory_injections.len(),
+            replay_events_len: self.replay_events.len(),
+            messages_mode: PersistVectorMode::Clean,
+            env_snapshots_mode: PersistVectorMode::Clean,
+            memory_injections_mode: PersistVectorMode::Clean,
+            replay_events_mode: PersistVectorMode::Clean,
+            last_meta: Some(self.journal_meta()),
+            transcript_stripped: self.persist_state.transcript_stripped,
+        };
+    }
+
+    pub(super) fn apply_journal_meta(&mut self, meta: SessionJournalMeta) {
+        self.parent_id = meta.parent_id;
+        self.title = meta.title;
+        self.custom_title = meta.custom_title;
+        self.system_prompt = meta.system_prompt;
+        self.pinned_skill = meta.pinned_skill;
+        self.pinned_skills = meta.pinned_skills;
+        self.pinned_skill_arguments = meta.pinned_skill_arguments;
+        self.updated_at = meta.updated_at;
+        if !meta.compaction_unchanged {
+            self.compaction = meta.compaction;
+        }
+        self.provider_session_id = meta.provider_session_id;
+        self.model_usage_turn_id = meta.model_usage_turn_id;
+        self.unknown_spend = meta.unknown_spend;
+        self.provider_key = meta.provider_key;
+        if meta.route_api_method_present {
+            self.route_api_method = meta.route_api_method;
+        }
+        self.model = meta.model;
+        self.normalize_placeholder_model();
+        self.reasoning_effort = meta.reasoning_effort;
+        self.speed_selection = meta.speed_selection;
+        self.worker_speed = meta.worker_speed;
+        self.is_swarm_worker = meta.is_swarm_worker;
+        self.worker_model_approval = meta.worker_model_approval;
+        self.context_cap = meta.context_cap;
+        self.subagent_model = meta.subagent_model;
+        self.routed_key_account = meta.routed_key_account;
+        self.agent_model_overrides = meta.agent_model_overrides;
+        self.agent_profile = meta.agent_profile;
+        self.spawn_grant = meta.spawn_grant;
+        self.worker_isolation = meta.worker_isolation;
+        self.spawn_usage = meta.spawn_usage;
+        self.improve_mode = meta.improve_mode;
+        self.autoreview_enabled = meta.autoreview_enabled;
+        self.autojudge_enabled = meta.autojudge_enabled;
+        self.is_canary = meta.is_canary;
+        self.testing_build = meta.testing_build;
+        self.working_dir = meta.working_dir;
+        self.original_working_dir = meta.original_working_dir;
+        self.short_name = meta.short_name;
+        self.status = meta.status;
+        self.last_pid = meta.last_pid;
+        self.last_active_at = meta.last_active_at;
+        // Pre-cache-expiry journals did not record these timestamps.
+        self.last_provider_request_at = meta
+            .last_provider_request_at
+            .or(self.last_provider_request_at);
+        if let Some(domain) = meta.last_provider_cache_domain {
+            self.last_provider_cache_domain = Some(domain);
+        }
+        self.last_cache_expiry_compaction_for = meta
+            .last_cache_expiry_compaction_for
+            .or(self.last_cache_expiry_compaction_for);
+        self.is_debug = meta.is_debug;
+        self.hidden = meta.hidden;
+        self.saved = meta.saved;
+        self.save_label = meta.save_label;
+        self.mark_memory_profile_dirty();
+    }
+}
+
 pub(super) fn metadata_requires_snapshot(
     prev: &SessionJournalMeta,
     current: &SessionJournalMeta,
@@ -165,6 +300,7 @@ pub(super) fn metadata_requires_snapshot(
         || prev.is_swarm_worker != current.is_swarm_worker
         || prev.agent_profile != current.agent_profile
         || prev.spawn_grant != current.spawn_grant
+        || prev.worker_isolation != current.worker_isolation
         || prev.worker_model_approval != current.worker_model_approval
         || prev.context_cap != current.context_cap
         || prev.subagent_model != current.subagent_model

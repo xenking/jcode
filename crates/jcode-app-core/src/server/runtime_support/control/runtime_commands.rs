@@ -157,7 +157,7 @@ pub(super) async fn execute(
                 .registry()
                 .execute(
                     "swarm",
-                    json!({"action": "spawn", "label": label, "prompt": prompt, "model": model}),
+                    json!({"action": "spawn", "isolation": "shared", "label": label, "prompt": prompt, "model": model}),
                     crate::tool::ToolContext {
                         session_id: agent.session_id().into(),
                         message_id: crate::id::new_id("msg"),

@@ -12,9 +12,17 @@ fn parse(input: Value) -> anyhow::Result<Command> {
 }
 
 #[test]
+fn explicit_spawn_requires_an_isolation_choice() {
+    let error = parse(json!({"action": "spawn", "label": "worker"}))
+        .err()
+        .expect("cannot spawn without isolation");
+    assert!(error.to_string().contains("'isolation' is required"));
+}
+
+#[test]
 fn spawn_grant_is_parsed_from_the_swarm_tool_arguments() {
     let Command::Spawn(spawn) = parse(json!({
-        "action": "spawn", "label": "lead", "profile": "orchestrator",
+        "action": "spawn", "isolation": "worktree", "label": "lead", "profile": "orchestrator",
         "modes": ["poteto-mode", "swarm"], "tools": [],
         "spawn": {"depth": 1, "max_agents": 2},
         "limits": {"requests": 20}
@@ -23,6 +31,10 @@ fn spawn_grant_is_parsed_from_the_swarm_tool_arguments() {
         panic!("expected swarm spawn");
     };
     let grant = spawn.grant.unwrap();
+    assert_eq!(
+        spawn.isolation,
+        jcode_session_types::WorkerIsolation::Worktree
+    );
     assert_eq!(spawn.profile.as_deref(), Some("orchestrator"));
     assert_eq!(grant.modes, ["poteto-mode", "swarm"]);
     assert_eq!(grant.tools, Some(vec![]));

@@ -14,6 +14,7 @@ use crate::plan::PlanItem;
 use crate::protocol::{CommDeliveryMode, SwarmWorkerControl};
 use anyhow::Result;
 use jcode_message_types::SpeedMode;
+use jcode_session_types::WorkerIsolation;
 use jcode_swarm_core::validate_swarm_tldr;
 use serde::Deserialize;
 
@@ -48,6 +49,7 @@ pub(super) struct CommunicateInput {
     pub(super) role: Option<String>,
     #[serde(default)]
     pub(super) working_dir: Option<String>,
+    isolation: Option<WorkerIsolation>,
     #[serde(default)]
     pub(super) initial_message: Option<String>,
     #[serde(default)]
@@ -138,6 +140,7 @@ pub(super) struct WorkerSpawn {
 
 /// The lane-owning `spawn` action.
 pub(super) struct SpawnLane {
+    pub(super) isolation: WorkerIsolation,
     pub(super) label: String,
     pub(super) prompt: Option<String>,
     pub(super) phase: Option<u32>,
@@ -559,6 +562,11 @@ impl CommunicateInput {
             },
             "spawn" => {
                 let label = self.required_spawn_label()?;
+                let isolation = self.isolation.ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "'isolation' is required for spawn: shared, worktree, or read-only"
+                    )
+                })?;
                 let grant = jcode_session_types::SpawnGrant {
                     modes: std::mem::take(&mut self.modes),
                     tools: self.tools.take(),
@@ -567,6 +575,7 @@ impl CommunicateInput {
                     ..Default::default()
                 };
                 Command::Spawn(SpawnLane {
+                    isolation,
                     prompt: self.spawn_initial_message(),
                     label,
                     phase: self.phase,

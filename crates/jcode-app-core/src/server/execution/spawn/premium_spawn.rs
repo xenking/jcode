@@ -57,6 +57,7 @@ pub(super) struct PreparedSwarmWorker {
     /// Agent profile the worker session is created with.
     pub profile: Option<String>,
     pub grant: Option<jcode_session_types::SpawnGrant>,
+    pub isolation: jcode_session_types::WorkerIsolation,
 }
 
 impl PreparedSwarmWorker {
@@ -165,6 +166,7 @@ impl PreparedSwarmWorker {
             approval: None,
             profile: None,
             grant: None,
+            isolation: Default::default(),
         })
     }
 

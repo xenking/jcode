@@ -253,6 +253,7 @@ async fn spawn_lane_worker(
         Some(lane.to_string()),
         None,
         None,
+        None,
         // A fresh nonce per attempt: a lane that was reopened after its
         // worker ended must get a new worker, not a replayed old response.
         // Duplicate dispatch is prevented by `in_flight` and `assigned_to`.

@@ -123,6 +123,16 @@ pub fn comm_display_friendly_name(
     }
 }
 
+pub(crate) fn format_worker_checkout(
+    isolation: jcode_session_types::WorkerIsolation,
+    working_dir: Option<&str>,
+) -> String {
+    match working_dir {
+        Some(path) => format!("Checkout: {isolation} at {path}"),
+        None => format!("Checkout: {isolation}"),
+    }
+}
+
 pub fn format_comm_members(current_session_id: &str, members: &[AgentInfo]) -> String {
     if members.is_empty() {
         "No other agents in this codebase.".to_string()
@@ -257,6 +267,16 @@ pub fn format_comm_members(current_session_id: &str, members: &[AgentInfo]) -> S
                 .as_ref()
                 .map(|speed| format!("\n    {speed}"))
                 .unwrap_or_default();
+            let checkout_suffix = member.isolation.map_or_else(String::new, |isolation| {
+                let path = member
+                    .working_dir
+                    .as_deref()
+                    .map(std::path::Path::to_string_lossy);
+                format!(
+                    "\n    {}",
+                    format_worker_checkout(isolation, path.as_deref())
+                )
+            });
             let mut extra_meta = Vec::new();
             if member.is_headless == Some(true) {
                 extra_meta.push("headless".to_string());
@@ -298,7 +318,7 @@ pub fn format_comm_members(current_session_id: &str, members: &[AgentInfo]) -> S
                 activity_suffix,
                 progress_suffix,
                 work_suffix,
-                format_args!("{model_suffix}{speed_suffix}"),
+                format_args!("{model_suffix}{speed_suffix}{checkout_suffix}"),
                 if files.is_empty() {
                     String::new()
                 } else {

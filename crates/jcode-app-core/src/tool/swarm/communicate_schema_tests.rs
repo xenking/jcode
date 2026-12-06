@@ -274,7 +274,7 @@ fn spawn_label_validation_rejects_missing_or_blank_labels() {
     );
 
     let blank: CommunicateInput = serde_json::from_value(json!({
-        "action": "spawn",
+        "action": "spawn", "isolation": "shared",
         "label": "  \n\t "
     }))
     .expect("spawn input");
@@ -290,7 +290,7 @@ fn spawn_label_validation_rejects_missing_or_blank_labels() {
 #[test]
 fn spawn_label_validation_trims_valid_labels() {
     let params: CommunicateInput = serde_json::from_value(json!({
-        "action": "spawn",
+        "action": "spawn", "isolation": "shared",
         "label": "  api reviewer  "
     }))
     .expect("spawn input");

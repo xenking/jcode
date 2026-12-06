@@ -41,7 +41,6 @@ pub(super) async fn admit(
     config: &AgentsConfig,
     request: Option<SpawnGrant>,
     profile: Option<String>,
-    cwd: Option<&std::path::Path>,
     prepared: &crate::server::premium_spawn::PreparedSwarmWorker,
 ) -> Result<Option<SpawnGrant>> {
     let (parent, ancestry_depth, committed, agents_at_level, is_headless) = {
@@ -130,7 +129,6 @@ pub(super) async fn admit(
     }
     let mut request = request.unwrap_or_default();
     request.profile = profile;
-    request.modes = crate::session::resolve_spawn_modes(&request.modes, cwd)?;
     if let Some(tools) = request.tools.as_mut() {
         granted_tools::normalize_selectors(tools);
     }

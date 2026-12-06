@@ -1,6 +1,8 @@
 use super::*;
 use anyhow::Result;
-use jcode_session_types::{SpawnGrant, SpawnLimits, SpawnModelPolicy, SpawnRights};
+use jcode_session_types::{
+    SpawnGrant, SpawnLimits, SpawnModelPolicy, SpawnRights, WorkerIsolation,
+};
 
 #[test]
 fn spawn_grant_survives_snapshot_journal_and_startup_restore() -> Result<()> {
@@ -32,6 +34,7 @@ fn spawn_grant_survives_snapshot_journal_and_startup_restore() -> Result<()> {
         },
     };
     session.spawn_grant = Some(grant.clone());
+    session.worker_isolation = WorkerIsolation::ReadOnly;
     session.add_message(
         Role::User,
         vec![ContentBlock::Text {
@@ -49,6 +52,7 @@ fn spawn_grant_survives_snapshot_journal_and_startup_restore() -> Result<()> {
         ] {
             assert!(restored.is_swarm_worker());
             assert_eq!(restored.spawn_grant(), Some(expected));
+            assert_eq!(restored.worker_isolation(), WorkerIsolation::ReadOnly);
         }
         Ok(())
     };

@@ -11,14 +11,30 @@ pub(super) fn spawn_response<E: std::fmt::Display>(
     approval_notes: Vec<String>,
 ) -> PersistedSwarmMutationResponse {
     match result {
-        Ok(new_session_id) => PersistedSwarmMutationResponse::Spawn {
-            worker_speed: match Session::load_startup_stub(&new_session_id) {
-                Ok(session) => session.speed_state().worker,
-                Err(_) => None,
-            },
-            new_session_id,
-            approval_notes,
-        },
+        Ok(new_session_id) => {
+            let session = match Session::load_startup_stub(&new_session_id) {
+                Ok(session) => Some(session),
+                Err(error) => {
+                    crate::logging::warn(&format!(
+                        "spawn metadata unavailable for {new_session_id}: {error}"
+                    ));
+                    None
+                }
+            };
+            PersistedSwarmMutationResponse::Spawn {
+                worker_speed: session
+                    .as_ref()
+                    .and_then(|session| session.speed_state().worker),
+                isolation: session
+                    .as_ref()
+                    .map_or_else(Default::default, Session::worker_isolation),
+                working_dir: session
+                    .as_ref()
+                    .and_then(|session| session.working_dir().map(str::to_owned)),
+                new_session_id,
+                approval_notes,
+            }
+        }
         Err(error) => {
             let mut message = format!("Failed to spawn agent: {error}");
             for note in &approval_notes {

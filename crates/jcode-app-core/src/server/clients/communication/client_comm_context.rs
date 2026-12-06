@@ -239,6 +239,8 @@ pub(super) async fn handle_comm_list(
         // individual agents and read the connection map).
         struct MemberStatic {
             session_id: String,
+            isolation: Option<jcode_session_types::WorkerIsolation>,
+            working_dir: Option<std::path::PathBuf>,
             friendly_name: Option<String>,
             files: Vec<String>,
             status: String,
@@ -274,6 +276,11 @@ pub(super) async fn handle_comm_list(
                         files.sort();
                         MemberStatic {
                             session_id: sid.clone(),
+                            isolation: member
+                                .report_back_to_session_id
+                                .as_ref()
+                                .map(|_| member.runtime.isolation),
+                            working_dir: member.working_dir.clone(),
                             friendly_name: member.friendly_name.clone(),
                             files,
                             status: member.status.clone(),
@@ -317,6 +324,8 @@ pub(super) async fn handle_comm_list(
             member_list.push(AgentInfo {
                 usage: usage.remove(&m.session_id),
                 session_id: m.session_id,
+                isolation: m.isolation,
+                working_dir: m.working_dir,
                 friendly_name: m.friendly_name,
                 files_touched: m.files,
                 status: Some(m.status),

@@ -14,7 +14,7 @@ use crate::config::SwarmSpawnMode;
 use crate::protocol::{NotificationType, ServerEvent};
 use crate::provider::Provider;
 use crate::session::Session;
-use jcode_session_types::SpawnGrant;
+use jcode_session_types::{SpawnGrant, WorkerIsolation};
 
 #[path = "comm_session/depth_approval.rs"]
 mod depth_approval;
@@ -96,6 +96,7 @@ fn create_visible_spawn_session(
             speed: worker.speed.clone(),
             speed_selection: worker.speed_selection.clone(),
             profile: worker.profile.clone(),
+            isolation: worker.isolation,
             grant: jcode_base::worker_budget::register_spawn(session.id(), worker.grant.as_ref())?,
         });
     }
@@ -140,48 +141,6 @@ fn create_visible_spawn_session(
     session.save_prepared()?;
 
     Ok((session.id().to_owned(), cwd))
-}
-
-async fn resolve_spawn_working_dir(
-    requested_working_dir: Option<String>,
-    req_session_id: &str,
-    sessions: &SessionAgents,
-    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
-) -> anyhow::Result<Option<String>> {
-    if requested_working_dir
-        .as_deref()
-        .is_some_and(|dir| !dir.trim().is_empty())
-    {
-        return Ok(requested_working_dir);
-    }
-
-    if let Some(agent_dir) = {
-        let agent_sessions = sessions.snapshot().await;
-        agent_sessions.get(req_session_id).and_then(|agent| {
-            agent
-                .try_lock()
-                .ok()
-                .and_then(|agent_guard| agent_guard.working_dir().map(str::to_string))
-        })
-    } && !agent_dir.trim().is_empty()
-    {
-        return Ok(Some(agent_dir));
-    }
-
-    let member_dir = swarm_members
-        .read()
-        .await
-        .get(req_session_id)
-        .and_then(|member| member.working_dir.as_ref())
-        .map(|dir| dir.display().to_string())
-        .filter(|dir| !dir.trim().is_empty());
-    if member_dir.is_some() {
-        return Ok(member_dir);
-    }
-    Ok(Session::load_startup_stub(req_session_id)?
-        .working_dir()
-        .filter(|dir| !dir.trim().is_empty())
-        .map(str::to_owned))
 }
 
 /// Launch a headed window for `session_id`, exporting the given spawn context
@@ -366,6 +325,7 @@ async fn register_visible_spawned_member(
     has_startup_message: bool,
     report_back_to_session_id: Option<&str>,
     spawn_grant: Option<SpawnGrant>,
+    isolation: WorkerIsolation,
     swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
     swarms_by_id: &Arc<RwLock<HashMap<String, HashSet<String>>>>,
     event_history: &Arc<RwLock<std::collections::VecDeque<SwarmEvent>>>,
@@ -409,6 +369,7 @@ async fn register_visible_spawned_member(
                 todo_items: Vec::new(),
                 runtime: crate::protocol::SwarmMemberRuntime {
                     spawn_grant,
+                    isolation,
                     ..Default::default()
                 },
             },
@@ -443,18 +404,30 @@ pub(super) use spawn_policy::{resolve_swarm_spawn_effort, resolve_swarm_spawn_mo
 
 async fn existing_spawn_worker(
     worker: String,
+    requested_isolation: Option<WorkerIsolation>,
     swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
 ) -> anyhow::Result<String> {
+    let member = swarm_members
+        .read()
+        .await
+        .get(&worker)
+        .map(|member| (member.status == "stopped", member.runtime.isolation));
     anyhow::ensure!(
         !crate::turn_activity::session_is_stopped(&worker)
-            && swarm_members
-                .read()
-                .await
-                .get(&worker)
-                .is_none_or(|member| member.status != "stopped"),
+            && member.is_none_or(|(stopped, _)| !stopped),
         "{}",
         stopped_spawn_detail(&worker),
     );
+    if let Some(requested) = requested_isolation {
+        let actual = match member {
+            Some((_, isolation)) => isolation,
+            None => Session::load_startup_stub(&worker)?.worker_isolation(),
+        };
+        anyhow::ensure!(
+            actual == requested,
+            "Worker {worker} already owns this spawn as {actual}, not {requested}. Use a different lane to change isolation."
+        );
+    }
     Ok(worker)
 }
 
@@ -467,6 +440,7 @@ pub(super) async fn spawn_swarm_agent(
     swarm_id: &str,
     lane_id: Option<String>,
     working_dir: Option<String>,
+    isolation: Option<WorkerIsolation>,
     initial_message: Option<String>,
     spawn_mode: Option<SwarmSpawnMode>,
     requested_model: Option<String>,
@@ -500,13 +474,13 @@ pub(super) async fn spawn_swarm_agent(
     // another worker, even if the configured default changed after the first run.
     let (replay, existing_worker) = super::premium_spawn::SpawnReplay::load(spawn_key)?;
     if let Some(worker) = existing_worker {
-        return existing_spawn_worker(worker, swarm_members).await;
+        return existing_spawn_worker(worker, isolation, swarm_members).await;
     }
     if let Some(lane_id) = lane_id.as_deref()
         && let Some(worker) =
             super::swarm_todo_link::open_spawn_lane_owner(req_session_id, lane_id)?
     {
-        return existing_spawn_worker(worker, swarm_members).await;
+        return existing_spawn_worker(worker, isolation, swarm_members).await;
     }
     let agents_config = &crate::config::config().agents;
     let failover = agents_config.failover_policy();
@@ -539,7 +513,7 @@ pub(super) async fn spawn_swarm_agent(
         .validate_spawn_allowed_model(requested_model.as_deref())
         .map_err(anyhow::Error::msg)?;
     let resolved_working_dir =
-        resolve_spawn_working_dir(working_dir, req_session_id, sessions, swarm_members).await?;
+        spawn_workspace::resolve(working_dir, req_session_id, sessions, swarm_members).await?;
     let coordinator = resolve_coordinator_spawn_identity(req_session_id, sessions).await;
     let coordinator_is_canary = coordinator.is_canary;
     // Capture the requesting client's terminal env so spawn hooks place the new
@@ -630,7 +604,6 @@ pub(super) async fn spawn_swarm_agent(
         agents_config,
         grant,
         profile_name.clone(),
-        resolved_working_dir.as_deref().map(std::path::Path::new),
         &prepared,
     )
     .await?;
@@ -662,18 +635,38 @@ pub(super) async fn spawn_swarm_agent(
         && let Some(worker) =
             super::swarm_todo_link::open_spawn_lane_owner(req_session_id, lane_id)?
     {
-        return existing_spawn_worker(worker, swarm_members).await;
+        return existing_spawn_worker(worker, isolation, swarm_members).await;
     }
-    spawn_workspace::check(
-        resolved_working_dir.as_deref(),
-        req_session_id,
-        swarm_id,
-        prepared.grant.as_ref(),
-        swarm_members,
-    )
-    .await?;
-    let replay = if prepared.approval.is_some() {
+    if isolation.is_none() {
+        spawn_workspace::check(
+            resolved_working_dir.as_deref(),
+            req_session_id,
+            swarm_id,
+            prepared.grant.as_ref(),
+            swarm_members,
+        )
+        .await?;
+    }
+    let isolation = isolation.unwrap_or_default();
+    prepared.isolation = isolation;
+    if prepared.approval.is_some() {
         prepared.recheck_approved_route()?;
+    }
+    let resolved_working_dir = if isolation == WorkerIsolation::Worktree {
+        Some(
+            spawn_workspace::create_worktree(resolved_working_dir.as_deref(), label.as_deref())
+                .await?,
+        )
+    } else {
+        resolved_working_dir
+    };
+    if let Some(grant) = prepared.grant.as_mut() {
+        grant.modes = crate::session::resolve_spawn_modes(
+            &grant.modes,
+            resolved_working_dir.as_deref().map(std::path::Path::new),
+        )?;
+    }
+    let replay = if prepared.approval.is_some() {
         replay.start()?;
         Some(replay)
     } else {
@@ -806,6 +799,7 @@ pub(super) async fn spawn_swarm_agent(
             startup_message.is_some(),
             Some(req_session_id),
             visible_grant,
+            isolation,
             swarm_members,
             swarms_by_id,
             event_history,
@@ -947,6 +941,7 @@ pub(super) async fn handle_comm_spawn(
     req_session_id: String,
     lane_id: Option<String>,
     working_dir: Option<String>,
+    isolation: Option<WorkerIsolation>,
     initial_message: Option<String>,
     request_nonce: Option<String>,
     spawn_mode: Option<SwarmSpawnMode>,
@@ -1025,10 +1020,13 @@ pub(super) async fn handle_comm_spawn(
     if let Some(grant) = &grant {
         key_fields.push(format!("grant:{grant:?}"));
     }
+    if let Some(isolation) = isolation {
+        key_fields.push(format!("isolation:{isolation}"));
+    }
     let mutation_key = request_key(&req_session_id, "spawn", &key_fields);
     if let Some(PersistedSwarmMutationResponse::Spawn { new_session_id, .. }) =
         load_state(&mutation_key).and_then(|state| state.final_response)
-        && let Err(error) = existing_spawn_worker(new_session_id, swarm_members).await
+        && let Err(error) = existing_spawn_worker(new_session_id, isolation, swarm_members).await
     {
         let _ = client_event_tx.send(ServerEvent::Error {
             id,
@@ -1056,6 +1054,7 @@ pub(super) async fn handle_comm_spawn(
             &swarm_id,
             lane_id,
             working_dir,
+            isolation,
             initial_message,
             spawn_mode,
             model,

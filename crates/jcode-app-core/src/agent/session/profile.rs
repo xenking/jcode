@@ -17,6 +17,7 @@ pub(super) fn register_session_selection(
         allowed.clone(),
         disabled.clone(),
         session.spawn_grant().is_some(),
+        session.worker_isolation(),
     );
     ((allowed, disabled), registration)
 }
@@ -111,6 +112,7 @@ impl Agent {
             self.allowed_tools.clone(),
             self.disabled_tools.clone(),
             self.session.spawn_grant().is_some(),
+            self.session.worker_isolation(),
         );
         if changed {
             // The cached tool surface was computed for the old policy. The

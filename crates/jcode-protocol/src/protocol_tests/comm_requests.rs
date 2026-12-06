@@ -478,6 +478,7 @@ fn test_comm_spawn_grant_roundtrip_with_optional_nonce() -> Result<()> {
         "limits": {"requests": 20, "runtime_secs": 30, "cost_usd_milli": 40, "context_tokens": 50}
     });
     let req = Request::CommSpawn {
+        isolation: None,
         grant: Some(serde_json::from_value(wire_grant.clone())?),
         id: 59,
         session_id: "sess_coord".to_string(),

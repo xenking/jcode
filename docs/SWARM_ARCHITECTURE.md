@@ -40,6 +40,24 @@ calls. `tools: []` allows no tools. `mcp`, `mcp__server`, and
 MCP management authority. The daemon saves the effective grant, including
 inherited exclusions, with the worker and publishes it in swarm status.
 
+### Worker checkout isolation
+
+Every explicit `swarm spawn` selects `isolation`:
+
+- `shared` uses the spawner's directory, or an explicit `working_dir` override.
+- `worktree` creates `wt/<name>` under `$JCODE_HOME/wt/<name>-<repo>` (normally
+  `~/.jcode/wt`). The base is the local tracking ref for `origin`'s default
+  branch, not the spawner's branch or uncommitted files. `working_dir` selects
+  the source repository. A non-Git directory is refused. The daemon never
+  deletes a worker's worktree or branch, including after stop or reload.
+- `read-only` shares the selected directory but refuses tools whose effects
+  are not known to be read-only. This includes shell, unknown MCP tools, and
+  tool paths with configured hooks. It is a tool policy, not an OS sandbox.
+
+The spawn response and `swarm list` show the mode and working directory.
+Older wire clients and automatic lane dispatch can omit `isolation`. They
+retain the previous behavior, including the old nested checkout check.
+
 To enable nesting, configure `[agents.nesting]`. `default_depth` defaults to 1.
 `max_depth` limits what a root can request, up to the hard ceiling of 3. A root
 request above `default_depth` requires approval from that root's attached owner.
@@ -176,8 +194,7 @@ messages, and stop. Only the assigned lane mirrors to the parent's todo list.
 Lanes created for descendants stay in the orchestrator's own plan.
 `plan_status` shows the subtree with each
 session's todos, and `list` and `plan_status` show own and subtree usage. A deep
-worker's ask is shown on the root client with the worker's path. Granted workers
-use distinct Git checkouts, except a read-only scout may share its spawner's.
+worker's ask is shown on the root client with the worker's path.
 Plan/task operations on the shared plan
 (`assign_task`, `assign_next`, `task_control`, `approve_plan`, `reject_plan`)
 deliberately stay gated to the root coordinator because there is exactly one

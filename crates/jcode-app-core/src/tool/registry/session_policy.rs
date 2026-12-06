@@ -4,7 +4,20 @@
 use super::*;
 use std::sync::{LazyLock, RwLock as StdRwLock};
 
-pub(super) fn tool_hooks_configured() -> bool {
+pub(super) fn dispatched_effect(
+    tool: &dyn Tool,
+    name: &str,
+    input: &Value,
+    ctx: &ToolContext,
+) -> ToolEffect {
+    if remote_exec::routes(name, &ctx.session_id) || tool_hooks_configured() {
+        ToolEffect::Unknown
+    } else {
+        tool.effect(input, ctx)
+    }
+}
+
+fn tool_hooks_configured() -> bool {
     crate::config::config()
         .hooks
         .pre_tool_transform
@@ -60,7 +73,27 @@ pub(super) struct SessionToolPolicy {
     pub(super) allowed_tools: Option<HashSet<String>>,
     pub(super) disabled_tools: HashSet<String>,
     pub(super) grant_locked: bool,
+    pub(super) isolation: jcode_session_types::WorkerIsolation,
     owner: Option<u64>,
+}
+
+impl SessionToolPolicy {
+    pub(super) fn ensure_effect_allowed(
+        &self,
+        tool: &dyn Tool,
+        name: &str,
+        input: &Value,
+        ctx: &ToolContext,
+    ) -> Result<()> {
+        if self.isolation == jcode_session_types::WorkerIsolation::ReadOnly {
+            let effect = dispatched_effect(tool, name, input, ctx);
+            anyhow::ensure!(
+                effect.parallel_safe(),
+                "Tool '{name}' refused: this is a read-only worker ({effect:?})"
+            );
+        }
+        Ok(())
+    }
 }
 
 pub(super) static SESSION_TOOL_POLICIES: LazyLock<StdRwLock<HashMap<String, SessionToolPolicy>>> =
@@ -98,7 +131,13 @@ pub(crate) fn register_session_tool_policy(
     allowed_tools: Option<HashSet<String>>,
     disabled_tools: HashSet<String>,
 ) -> SessionToolPolicyRegistration {
-    register_granted_tool_policy(session_id, allowed_tools, disabled_tools, false)
+    register_granted_tool_policy(
+        session_id,
+        allowed_tools,
+        disabled_tools,
+        false,
+        Default::default(),
+    )
 }
 
 pub(crate) fn register_granted_tool_policy(
@@ -106,6 +145,7 @@ pub(crate) fn register_granted_tool_policy(
     allowed_tools: Option<HashSet<String>>,
     disabled_tools: HashSet<String>,
     grant_locked: bool,
+    isolation: jcode_session_types::WorkerIsolation,
 ) -> SessionToolPolicyRegistration {
     let owner = NEXT_SESSION_TOOL_POLICY_OWNER.fetch_add(1, Ordering::Relaxed);
     let mut policies = SESSION_TOOL_POLICIES
@@ -117,6 +157,7 @@ pub(crate) fn register_granted_tool_policy(
             allowed_tools,
             disabled_tools,
             grant_locked,
+            isolation,
             owner: Some(owner),
         },
     );
@@ -141,6 +182,7 @@ pub(crate) fn set_session_tool_policy(
             allowed_tools,
             disabled_tools,
             grant_locked: false,
+            isolation: Default::default(),
             owner: None,
         },
     );

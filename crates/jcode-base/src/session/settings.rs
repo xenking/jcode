@@ -100,6 +100,7 @@ pub struct WorkerRouting {
 /// What a session needs to run as an approved swarm worker.
 #[derive(Debug, Clone)]
 pub struct SwarmWorkerSetup {
+    pub isolation: jcode_session_types::WorkerIsolation,
     pub approval: Option<WorkerModelApproval>,
     pub speed: WorkerSpeedStatus,
     pub speed_selection: Option<StoredSpeedSelection>,
@@ -267,6 +268,7 @@ impl Session {
         self.is_swarm_worker = true;
         self.agent_profile = setup.profile;
         self.spawn_grant = setup.grant;
+        self.worker_isolation = setup.isolation;
     }
 
     /// Adopt `profile` (a trimmed, non-empty name) and say whether it differs

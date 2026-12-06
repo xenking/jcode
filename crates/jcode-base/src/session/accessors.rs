@@ -149,6 +149,10 @@ impl Session {
         self.agent_profile.as_deref()
     }
 
+    pub fn worker_isolation(&self) -> jcode_session_types::WorkerIsolation {
+        self.worker_isolation
+    }
+
     pub fn spawn_grant(&self) -> Option<&jcode_session_types::SpawnGrant> {
         self.spawn_grant.as_ref()
     }

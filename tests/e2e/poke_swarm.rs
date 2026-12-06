@@ -268,6 +268,7 @@ async fn run_scenario(assign_todo_to_worker: bool, await_worker: bool) -> Result
 
         client
             .send(serde_json::to_value(Request::CommSpawn {
+                isolation: None,
                 grant: None,
                 speed: None,
                 profile: None,
