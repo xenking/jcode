@@ -201,7 +201,8 @@ fn main() {
                         "CARGO_BUILD_TARGET_DIR", "JCODE_BUILD_TMPDIR", "SPARKLE_ROOT",
                         "SPARKLE_ENV", "SPARKLE_PRIVATE_KEY", "SPARKLE_PUBLIC_KEY",
                         "APPLE_NOTARY_PROFILE", "APPLE_SIGNING_IDENTITY", "BASH_ENV",
-                        "CARGO_TARGET_DIR", "JCODE_BUILD_LEASE_FD"):
+                        "CARGO_TARGET_DIR", "JCODE_BUILD_LEASE_FD", "BASH_FUNC_cargo%%",
+                        "JCODE_DEV_CARGO_SCRIPT", "JUSTRUST_BUILD_ADMISSION"):
                 env.pop(key, None)
             dev_target, pkg_target, out = (temp / x for x in ("dev-target", "pkg-target", "out"))
             dev = [str(ROOT / "scripts/dev_cargo.sh"), "check", "--offline",
