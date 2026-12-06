@@ -16,7 +16,6 @@ import threading
 import time
 
 from audit_reminders import compile_estimator, estimate, reminder_kind
-from replay_tool_context import load_journal
 
 
 fixture = runpy.run_path(str(Path(__file__).with_name("accept-ask-reload.py")))
@@ -67,7 +66,15 @@ def checkpoint(home, session_id):
     path = home / "sessions" / f"{session_id}.json"
     data = json.loads(path.read_bytes())
     journal = path.with_suffix(".journal.jsonl")
-    load_journal(data, journal)
+    if journal.is_file():
+        seen = {message["id"] for message in data["messages"]}
+        for line in journal.read_bytes().splitlines():
+            row = json.loads(line)
+            for message in row.get("append_messages", []):
+                if message["id"] not in seen:
+                    seen.add(message["id"])
+                    data["messages"].append(message)
+            data.setdefault("replay_events", []).extend(row.get("append_replay_events", []))
     n = len(data["messages"])
     data["compaction"] = {"summary_text": "Isolated reminder acceptance checkpoint.", "plan_context": "",
                           "covers_up_to_turn": n, "original_turn_count": n, "compacted_count": n}
