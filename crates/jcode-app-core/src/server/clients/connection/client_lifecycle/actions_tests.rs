@@ -282,6 +282,7 @@ fn fork_session_copies_runtime_settings_and_plan() {
     parent.apply_limits(crate::session::Limits {
         reasoning_effort: Some("high".into()),
         context_cap: Some(123_456),
+        ..Default::default()
     });
     parent.apply_worker_routing(crate::session::WorkerRouting {
         subagent_model: Some("subagent-model".into()),

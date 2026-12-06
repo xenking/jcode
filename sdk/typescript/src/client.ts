@@ -1301,6 +1301,15 @@ export class JcodeClient extends EventEmitter {
     return frame.effective_budget;
   }
 
+  /** Override the reactive compaction threshold in tokens. Null or zero restores the configured one. Returns the effective threshold, or null outside reactive mode. */
+  async setCompactionThreshold(sessionId: string, thresholdTokens: number | null): Promise<number | null> {
+    if (thresholdTokens !== null && (!Number.isSafeInteger(thresholdTokens) || thresholdTokens < 0)) {
+      throw new RangeError("thresholdTokens must be a non-negative safe integer or null");
+    }
+    const frame = await this.expectReply({ req: "set_compaction_threshold", session_id: sessionId, threshold_tokens: thresholdTokens }, "compaction_threshold_changed");
+    return frame.effective_threshold;
+  }
+
   private requireRouting(): void {
     if (!this.supports(ROUTING_CAPABILITY)) {
       throw new HarnessError("unsupported", "This runtime does not support account routing.");

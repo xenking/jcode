@@ -638,6 +638,48 @@ pub(super) async fn handle_set_context_cap(
     });
 }
 
+/// Apply at a turn boundary, without blocking the connection's request reader.
+pub(super) async fn handle_set_compaction_threshold(
+    id: u64,
+    session_id: String,
+    threshold_tokens: Option<usize>,
+    agent: &Arc<Mutex<Agent>>,
+    client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
+) {
+    let agent = Arc::clone(agent);
+    let client_event_tx = client_event_tx.clone();
+    crate::runtime_activity::spawn(async move {
+        let mut agent = agent.lock().await;
+        if agent.session_id() != session_id {
+            let _ = client_event_tx.send(ServerEvent::Error {
+                id,
+                message: format!(
+                    "target session changed before compaction threshold could be applied: {session_id}"
+                ),
+                retry_after_secs: None,
+            });
+            return;
+        }
+        match agent.set_compaction_threshold(threshold_tokens).await {
+            Ok(effective_threshold) => {
+                let _ = client_event_tx.send(ServerEvent::CompactionThresholdChanged {
+                    id,
+                    session_id: agent.session_id().to_string(),
+                    threshold_tokens: threshold_tokens.filter(|t| *t > 0),
+                    effective_threshold,
+                });
+            }
+            Err(error) => {
+                let _ = client_event_tx.send(ServerEvent::Error {
+                    id,
+                    message: crate::util::format_error_chain(&error),
+                    retry_after_secs: None,
+                });
+            }
+        }
+    });
+}
+
 pub(super) async fn handle_set_reasoning_effort(
     id: u64,
     effort: String,

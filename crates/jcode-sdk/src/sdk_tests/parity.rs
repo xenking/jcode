@@ -107,6 +107,7 @@ const CAPABILITIES: &[Capability] = &[
     cap("cancel_pending_model", "cancelPendingModel"),
     cap("set_model_switch", "setModelSwitch"),
     cap("set_context_cap", "setContextCap"),
+    cap("set_compaction_threshold", "setCompactionThreshold"),
     cap("answer_routing_gate", "answerRoutingGate"),
     cap("routing_intent", "routingIntent"),
     cap("routing_view", "routingView"),

@@ -71,6 +71,7 @@ impl Agent {
     ) {
         manager.reset();
         manager.set_context_cap_override(self.session.context_cap());
+        manager.set_compaction_threshold_override(self.session.compaction_threshold());
         manager.set_active_model(Some(self.provider.name()), Some(&self.provider.model()));
         manager.set_budget(self.provider.context_window());
         // The cold-cache clock must survive the reload that created this
@@ -787,6 +788,7 @@ impl Agent {
             let provider_messages = self.session.messages_for_provider();
             manager.reset();
             manager.set_context_cap_override(self.session.context_cap());
+            manager.set_compaction_threshold_override(self.session.compaction_threshold());
             manager.set_budget_for_model(
                 self.provider.context_window(),
                 self.provider.name(),

@@ -124,6 +124,7 @@ impl Agent {
             Some(self.provider.name()),
             Some(&self.provider_model()),
             self.session.context_cap(),
+            self.session.compaction_threshold(),
             Some(self.provider_context_window()),
             mode,
         );
@@ -360,7 +361,7 @@ pub(crate) async fn inspect_draft(
         state: State::Draft,
         ..Default::default()
     };
-    configure_meter(&mut meter, provider, Some(model), None, window, None);
+    configure_meter(&mut meter, provider, Some(model), None, None, window, None);
     counts.finish(None, Some(model.to_owned()), meter)
 }
 
@@ -413,6 +414,7 @@ fn configure_meter(
     provider: Option<&str>,
     model: Option<&str>,
     cap: Option<usize>,
+    threshold_override: Option<usize>,
     window: Option<usize>,
     mode: Option<crate::config::CompactionMode>,
 ) {
@@ -423,6 +425,7 @@ fn configure_meter(
     let mut compaction = CompactionManager::new().with_budget(window);
     compaction.set_active_model(provider, model);
     compaction.set_context_cap_override(cap);
+    compaction.set_compaction_threshold_override(threshold_override);
     if let Some(mode) = mode {
         compaction.set_mode(mode);
     }

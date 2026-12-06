@@ -35,6 +35,8 @@ pub(super) enum SimpleKind {
     /// model switch.
     ModelSwitchCancel,
     ContextCap,
+    /// Awaiting `compaction_threshold_changed`.
+    CompactionThreshold,
     /// Awaiting `routing_status`, the text answer to a routing intent.
     Routing,
     /// Awaiting `reasoning_effort_changed`.

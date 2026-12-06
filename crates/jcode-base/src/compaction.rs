@@ -336,6 +336,10 @@ pub struct CompactionManager {
     /// Per-session ceiling, replacing the global cap when set.
     context_cap_override: Option<usize>,
 
+    /// Per-session reactive trigger in tokens, replacing the configured ratio
+    /// and token alternative when set.
+    compaction_threshold_override: Option<usize>,
+
     /// Provider-reported input token usage from the latest request.
     /// Used to trigger compaction with real token counts instead of only heuristics.
     observed_input_tokens: Option<u64>,
@@ -592,6 +596,7 @@ impl CompactionManager {
             token_budget: Self::capped_budget(&cfg, DEFAULT_TOKEN_BUDGET),
             model_token_budget: DEFAULT_TOKEN_BUDGET,
             context_cap_override: None,
+            compaction_threshold_override: None,
             observed_input_tokens: None,
             observed_estimate_tokens: None,
             last_compaction: None,
@@ -644,6 +649,17 @@ impl CompactionManager {
     /// Return the session override, not the effective model-limited budget.
     pub fn context_cap_override(&self) -> Option<usize> {
         self.context_cap_override
+    }
+
+    /// Set the per-session reactive trigger. `None` or zero restores the
+    /// configured `reactive_threshold` / `reactive_threshold_tokens` pair.
+    pub fn set_compaction_threshold_override(&mut self, threshold: Option<usize>) {
+        self.compaction_threshold_override = threshold.filter(|t| *t > 0);
+    }
+
+    /// Return the raw session override, before clamping to the budget.
+    pub fn compaction_threshold_override(&self) -> Option<usize> {
+        self.compaction_threshold_override
     }
 
     /// Bind overrides from `[compaction.providers.*]` / `[compaction.models.*]`
@@ -1805,7 +1821,13 @@ impl CompactionManager {
 
     /// Resolved reactive trigger in tokens for the active model, regardless of
     /// the configured compaction mode.
+    ///
+    /// A per-session override replaces both the ratio and the token alternative:
+    /// the result equals the override, clamped to `1..=token_budget`.
     pub fn resolved_compaction_threshold_tokens(&self) -> Option<usize> {
+        if let Some(threshold) = self.compaction_threshold_override {
+            return (self.token_budget > 0).then(|| threshold.clamp(1, self.token_budget));
+        }
         threshold_tokens_for_budget(
             self.compaction_config.reactive_threshold,
             self.token_budget,

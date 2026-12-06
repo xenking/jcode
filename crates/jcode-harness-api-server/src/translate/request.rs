@@ -44,6 +44,7 @@ const REQUIRES_ATTACH: &[&str] = &[
     "set_model",
     "cancel_pending_model",
     "set_context_cap",
+    "set_compaction_threshold",
     "routing_gate_answer",
     "routing_intent",
     "set_reasoning_effort",
@@ -988,6 +989,26 @@ impl BridgeState {
                     "type": "set_context_cap", "id": id,
                     "session_id": request["session_id"],
                     "max_context_tokens": cap,
+                }))]
+            }
+            "set_compaction_threshold" => {
+                let threshold = &request["threshold_tokens"];
+                if !threshold.is_null()
+                    && threshold.as_u64().and_then(|n| usize::try_from(n).ok()).is_none()
+                {
+                    return Self::error_reply(
+                        api_id,
+                        ErrorCode::InvalidRequest,
+                        "threshold_tokens must be a non-negative integer or null",
+                    );
+                }
+                let id = self.legacy_id();
+                self.pending_simple
+                    .push((id, api_id, SimpleKind::CompactionThreshold));
+                vec![Outbound::Legacy(json!({
+                    "type": "set_compaction_threshold", "id": id,
+                    "session_id": request["session_id"],
+                    "threshold_tokens": threshold,
                 }))]
             }
             "set_model" => {

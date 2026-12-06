@@ -1187,6 +1187,28 @@ impl BridgeState {
                 }
                 frames
             }
+            "compaction_threshold_changed" => {
+                let id = event["id"].as_u64().unwrap_or(0);
+                let reply_to = self.take_simple(id, SimpleKind::CompactionThreshold);
+                let opt = |key: &str| {
+                    event[key]
+                        .as_u64()
+                        .and_then(|n| usize::try_from(n).ok())
+                };
+                let changed = ApiEvent::CompactionThresholdChanged {
+                    session_id: event["session_id"]
+                        .as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| session(self)),
+                    threshold_tokens: opt("threshold_tokens").filter(|n| *n != 0),
+                    effective_threshold: opt("effective_threshold"),
+                };
+                let mut frames = vec![ServerFrame::event(changed.clone())];
+                if let Some(api_id) = reply_to {
+                    frames.push(ServerFrame::reply(api_id, changed));
+                }
+                frames
+            }
             "model_change_pending" => {
                 let id = event["id"].as_u64().unwrap_or(0);
                 // The switch is accepted, so the request is answered now

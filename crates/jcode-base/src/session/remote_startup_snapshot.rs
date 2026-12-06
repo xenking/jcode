@@ -50,6 +50,8 @@ pub(super) struct RemoteStartupSessionSnapshot {
     #[serde(default)]
     pub(super) context_cap: Option<usize>,
     #[serde(default)]
+    pub(super) compaction_threshold: Option<usize>,
+    #[serde(default)]
     pub(super) subagent_model: Option<String>,
     pub(super) routed_key_account: Option<String>,
     #[serde(default)]

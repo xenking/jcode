@@ -114,6 +114,7 @@ impl Session {
         }
         if axes.contains(Inherit::CONTEXT_CAP) {
             self.context_cap = parent.context_cap;
+            self.compaction_threshold = parent.compaction_threshold;
         }
         if axes.contains(Inherit::SUBAGENT_MODEL) {
             self.subagent_model = parent.subagent_model.clone();

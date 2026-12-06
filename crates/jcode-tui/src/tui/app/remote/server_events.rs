@@ -1257,6 +1257,13 @@ fn handle_server_event_inner(
             }
             false
         }
+        ServerEvent::CompactionThresholdChanged { session_id, .. } => {
+            if app.remote_session_id.as_ref() == Some(&session_id) {
+                app.remote_compaction_threshold = None;
+                app.remote_context_meter_request = remote.request_context_meter(&session_id);
+            }
+            false
+        }
         ServerEvent::ContextBreakdown { id, breakdown } => {
             if remote.finish_context_meter(id)
                 && app.remote_context_meter_request == Some(id)

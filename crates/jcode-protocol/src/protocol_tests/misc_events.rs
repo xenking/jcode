@@ -791,6 +791,34 @@ fn context_cap_wire_roundtrip() -> Result<()> {
             }
         ));
     }
+    for threshold in [None, Some(0), Some(150_000)] {
+        let request = Request::SetCompactionThreshold {
+            id: 1972,
+            session_id: "s1".into(),
+            threshold_tokens: threshold,
+        };
+        let decoded = parse_request_json(&serde_json::to_string(&request)?)?;
+        assert_eq!(decoded.id(), 1972);
+        assert!(
+            matches!(decoded, Request::SetCompactionThreshold { threshold_tokens, .. } if threshold_tokens == threshold)
+        );
+        let event = ServerEvent::CompactionThresholdChanged {
+            id: 1972,
+            session_id: "s1".into(),
+            threshold_tokens: threshold.filter(|n| *n != 0),
+            effective_threshold: Some(90_000),
+        };
+        let wire = serde_json::to_value(event)?;
+        assert_eq!(wire["type"], "compaction_threshold_changed");
+        let decoded: ServerEvent = serde_json::from_value(wire)?;
+        assert!(matches!(
+            decoded,
+            ServerEvent::CompactionThresholdChanged {
+                effective_threshold: Some(90_000),
+                ..
+            }
+        ));
+    }
     Ok(())
 }
 
