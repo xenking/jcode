@@ -10,7 +10,7 @@ pub(super) async fn gate(
     ctx: &ToolContext,
     native_budget: bool,
 ) -> Result<Option<GateOutcome>> {
-    if !native_budget && !crate::hooks::hook_configured("pre_tool") {
+    if !native_budget && !crate::hooks::hook_configured("pre_tool", Some(tool)) {
         return Ok(None);
     }
     let cwd = ctx

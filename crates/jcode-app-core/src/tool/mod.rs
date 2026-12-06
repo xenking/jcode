@@ -559,13 +559,13 @@ impl Registry {
         input: &Value,
         ctx: ToolContext,
     ) -> Option<mcp_approval::PreparedApproval> {
+        let resolved = Self::resolve_tool_name_for_session(&ctx.session_id, name);
         // Hooks can depend on previous tools and rewrite the actual arguments.
-        if crate::hooks::hook_configured("pre_tool")
-            || crate::config::config().hooks.pre_tool_transform.is_some()
+        if crate::hooks::hook_configured("pre_tool", Some(resolved))
+            || crate::hooks::hook_configured("pre_tool_transform", Some(resolved))
         {
             return None;
         }
-        let resolved = Self::resolve_tool_name_for_session(&ctx.session_id, name);
         if let Some(policy) = session_tool_policy(&ctx.session_id)
             && (policy
                 .allowed_tools

@@ -512,7 +512,7 @@ fn hooks_config_defaults_and_parses_from_toml() {
             .turn_end
             .as_ref()
             .expect("turn_end commands")
-            .iter()
+            .for_tool(None)
             .collect::<Vec<_>>(),
         vec!["notify-one --direct", "notify-two 'quoted arg'"]
     );
@@ -521,7 +521,7 @@ fn hooks_config_defaults_and_parses_from_toml() {
             .pre_tool
             .as_ref()
             .expect("pre_tool commands")
-            .iter()
+            .for_tool(None)
             .collect::<Vec<_>>(),
         vec!["policy-a", "policy-b"]
     );
@@ -562,7 +562,11 @@ fn test_env_override_lifecycle_hooks() {
     let mut cfg = Config::default();
     cfg.apply_env_overrides();
     assert_eq!(
-        cfg.hooks.turn_end.unwrap().iter().collect::<Vec<_>>(),
+        cfg.hooks
+            .turn_end
+            .unwrap()
+            .for_tool(None)
+            .collect::<Vec<_>>(),
         vec!["notify-one --direct", "notify-two 'quoted arg'"]
     );
 

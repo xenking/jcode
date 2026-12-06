@@ -32,6 +32,26 @@ turn_end = ["~/bin/jcode-turn-notify", "~/bin/jcode-event-log"]
 pre_tool = ["~/bin/jcode-tool-policy", "~/bin/jcode-audit-policy"]
 ```
 
+For the tool events (`pre_tool_transform`, `pre_tool`, `post_tool`,
+`post_tool_feedback`) an entry may be a table that names the tools it runs
+for. jcode then spawns that hook only for those tools, by registry name
+(`bash`, `read`, `edit`, `write`, `apply_patch`, ...). A plain string still
+runs for every tool, and both forms mix in one list:
+
+```toml
+[hooks]
+pre_tool = { command = "~/bin/jcode-shell-policy", tools = ["bash"] }
+post_tool_feedback = [
+  "~/bin/jcode-audit",
+  { command = "~/bin/jcode-vale", tools = ["write", "edit", "apply_patch"] },
+]
+```
+
+An unknown key in a table (such as `tool` for `tools`) is a config error, so
+a typo never widens a hook to every tool. Other events ignore `tools`.
+Filtering here instead of inside the script saves a process spawn on every
+unrelated tool call.
+
 Empty or whitespace-only commands are skipped. Observer commands are spawned
 in declaration order but run independently, so completion order is unspecified.
 Gate commands run sequentially in declaration order, even after a block, and
@@ -43,8 +63,9 @@ Env overrides (always win; empty value disables a config hook):
 `JCODE_HOOK_PRE_TOOL`, `JCODE_HOOK_POST_TOOL`, `JCODE_HOOK_PRE_TOOL_TIMEOUT_MS`,
 `JCODE_HOOK_POST_TOOL_FEEDBACK`, `JCODE_HOOK_POST_TOOL_FEEDBACK_TIMEOUT_MS`,
 `JCODE_HOOK_PRE_TOOL_TRANSFORM`, `JCODE_HOOK_PRE_TOOL_TRANSFORM_TIMEOUT_MS`.
-Command overrides accept a command string or a TOML array of strings, for
-example `JCODE_HOOK_TURN_END='["notify-one", "notify-two"]'`.
+Command overrides accept a command string, a TOML array, or a single TOML
+table, for example `JCODE_HOOK_TURN_END='["notify-one", "notify-two"]'` or
+`JCODE_HOOK_PRE_TOOL='{ command = "policy", tools = ["bash"] }'`.
 
 ## Common contract
 
@@ -136,7 +157,8 @@ and can add text to the result the model sees. It gets the same env fields as
   add nothing and are logged.
 - Multiple hooks run in declaration order and their outputs are concatenated.
 
-Keep it fast and filter early: it runs on every tool call, including reads.
+Keep it fast. It runs on every successful tool call unless the entry names
+its `tools`, so limit a prose linter to the file tools as shown above.
 
 ```bash
 #!/usr/bin/env bash
