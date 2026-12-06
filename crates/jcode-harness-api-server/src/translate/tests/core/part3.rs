@@ -833,7 +833,7 @@ fn list_and_attach_expose_swarm_ownership_without_nesting_forks() {
     let home = ScopedJcodeHome::new("swarm-sidebar");
     // Keep the runtime override isolated as well, including under test runners
     // that already set JCODE_RUNTIME_DIR.
-    let previous_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+    let previous_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     struct RuntimeGuard(Option<OsString>);
     impl Drop for RuntimeGuard {
         fn drop(&mut self) {
@@ -1725,7 +1725,7 @@ fn todo_state_is_served_from_the_session_home_and_acked() {
         r#"[{"kind":"closed_feedback_loop"}]"#,
     )
     .unwrap();
-    let previous = std::env::var_os("JCODE_HOME");
+    let previous = jcode_env::var_os("JCODE_HOME");
     unsafe { std::env::set_var("JCODE_HOME", &home) };
 
     let mut state = state_with_session();
@@ -1740,7 +1740,7 @@ fn todo_state_is_served_from_the_session_home_and_acked() {
     };
     assert_eq!(snapshot.todos.len(), 1);
     assert_eq!(snapshot.gate_observations.len(), 1);
-    let previous_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+    let previous_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     let runtime = home.join("runtime");
     let awaits = runtime.join("jcode-await-members");
     std::fs::create_dir_all(&awaits).unwrap();

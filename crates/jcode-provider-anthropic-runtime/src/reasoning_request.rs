@@ -58,7 +58,8 @@ impl RetrySettings {
             worker_request_is_pinned: jcode_provider_core::worker_request_is_pinned(),
             fail_fast_limits: jcode_provider_core::account_limit_fail_fast(),
             effort: provider.stored_reasoning_effort(),
-            show_thinking: jcode_base::config::config().display.show_thinking,
+            show_thinking: provider.tenant.is_none()
+                && jcode_base::config::config().display.show_thinking,
             max_tokens_override: provider.max_tokens_override,
             service_tier: provider
                 .service_tier

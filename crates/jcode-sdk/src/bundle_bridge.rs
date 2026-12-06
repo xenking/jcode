@@ -158,12 +158,6 @@ impl ProbeStream {
         events: libc::c_short,
         mut operation: impl FnMut(&mut jcode_transport::SyncStream) -> io::Result<T>,
     ) -> io::Result<T> {
-        use std::os::fd::AsRawFd;
-        let mut fd = libc::pollfd {
-            fd: self.socket.as_raw_fd(),
-            events,
-            revents: 0,
-        };
         loop {
             time_left(self.deadline)?;
             match operation(&mut self.socket) {
@@ -175,9 +169,7 @@ impl ProbeStream {
                 .as_millis()
                 .saturating_add(1)
                 .min(i32::MAX as u128) as i32;
-            // SAFETY: poll receives a pointer to one initialized pollfd.
-            if unsafe { libc::poll(&mut fd, 1, timeout) } < 0 {
-                let error = io::Error::last_os_error();
+            if let Err(error) = jcode_sys::poll_events(&self.socket, events, timeout) {
                 if error.kind() != io::ErrorKind::Interrupted {
                     return Err(error);
                 }

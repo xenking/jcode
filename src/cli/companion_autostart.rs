@@ -20,7 +20,7 @@ fn should_autostart(
 /// refuses to start when another one already answers on the socket.
 pub fn spawn_if_needed(native_ssh: bool) {
     let enabled = crate::config::config().companion.autostart;
-    let env_off = std::env::var("JCODE_COMPANION_AUTOSTART").as_deref() == Ok("0");
+    let env_off = jcode_env::var("JCODE_COMPANION_AUTOSTART").as_deref() == Ok("0");
     if !should_autostart(
         enabled,
         native_ssh,
@@ -28,7 +28,7 @@ pub fn spawn_if_needed(native_ssh: bool) {
             || crate::storage::running_with_sandboxed_home()
             || std::env::var("JCODE_TEST_SESSION").as_deref() == Ok("1"),
         env_off,
-        std::env::var_os("JCODE_COMPANION").is_some(),
+        jcode_env::var_os("JCODE_COMPANION").is_some(),
     ) {
         return;
     }
@@ -54,9 +54,9 @@ pub fn spawn_if_needed(native_ssh: bool) {
 }
 
 fn spawn_detached() -> anyhow::Result<()> {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let exe = std::env::current_exe()?;
-    let mut command = Command::new(exe);
+    let mut command = jcode_env::command(exe);
     command
         .arg("companion")
         .stdin(Stdio::null())

@@ -34,7 +34,7 @@ fn member(session_id: &str, status: &str) -> SwarmMember {
 fn isolated(future: impl std::future::Future<Output = ()>) {
     let _guard = crate::storage::lock_test_env();
     let root = tempfile::tempdir().unwrap();
-    let previous = std::env::var_os("JCODE_HOME");
+    let previous = jcode_env::var_os("JCODE_HOME");
     struct Restore(Option<std::ffi::OsString>);
     impl Drop for Restore {
         fn drop(&mut self) {

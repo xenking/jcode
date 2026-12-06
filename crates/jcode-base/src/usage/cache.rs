@@ -159,6 +159,53 @@ pub fn account_known_exhausted(provider: super::MultiAccountProviderKind, label:
     }
 }
 
+/// Absolute expiry for an imported account exhaustion observation.
+pub fn account_exhaustion_deadline(
+    provider: super::MultiAccountProviderKind,
+    label: &str,
+) -> Option<u64> {
+    if !account_known_exhausted(provider, label) {
+        return None;
+    }
+    let now = chrono::Utc::now().timestamp_millis() as u64;
+    let to_deadline = |reset: Option<&str>| {
+        reset
+            .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+            .and_then(|value| u64::try_from(value.timestamp_millis()).ok())
+            .filter(|deadline| *deadline > now)
+    };
+    let key = format!("label:{}", label.trim());
+    let reset = match provider {
+        super::MultiAccountProviderKind::Anthropic => ANTHROPIC_USAGE_CACHE
+            .get()
+            .and_then(|cache| cache.try_lock().ok())
+            .and_then(|data| {
+                let data = data.get(&key)?;
+                [
+                    (data.five_hour, data.five_hour_resets_at.as_deref()),
+                    (data.seven_day, data.seven_day_resets_at.as_deref()),
+                ]
+                .into_iter()
+                .filter(|(ratio, _)| *ratio >= 0.99)
+                .filter_map(|(_, reset)| to_deadline(reset))
+                .max()
+            }),
+        super::MultiAccountProviderKind::OpenAI => OPENAI_ACCOUNT_USAGE_CACHE
+            .get()
+            .and_then(|cache| cache.try_lock().ok())
+            .and_then(|data| {
+                let data = data.get(&key)?;
+                [data.five_hour.as_ref(), data.seven_day.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .filter(|window| window.usage_ratio >= 0.99)
+                    .filter_map(|window| to_deadline(window.resets_at.as_deref()))
+                    .max()
+            }),
+    };
+    Some(reset.unwrap_or_else(|| now + super::CACHE_DURATION.as_millis() as u64))
+}
+
 fn reset_in_future(reset: Option<&str>) -> bool {
     reset
         .and_then(|reset| chrono::DateTime::parse_from_rfc3339(reset).ok())
@@ -216,7 +263,7 @@ mod account_snapshot_tests {
                 }
             }
         }
-        let _restore = Restore(std::env::var_os("JCODE_HOME"));
+        let _restore = Restore(jcode_env::var_os("JCODE_HOME"));
         crate::env::set_var("JCODE_HOME", dir.path());
         for (label, reset) in [
             ("hydrate-future", "2999-01-01T00:00:00Z"),

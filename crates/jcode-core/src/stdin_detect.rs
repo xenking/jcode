@@ -258,42 +258,6 @@ pub mod linux {
 #[cfg(target_os = "macos")]
 mod macos {
     use super::*;
-    use libc::{
-        PROC_PIDLISTFDS, PROX_FDTYPE_PIPE, PROX_FDTYPE_VNODE, proc_fdinfo, proc_pidfdinfo,
-        proc_pidinfo,
-    };
-    use std::mem;
-
-    const PROC_PIDFDVNODEPATHINFO: i32 = 2;
-
-    #[repr(C)]
-    struct VnodeFdInfoWithPath {
-        open_flags: u32,
-        status: u32,
-        offset: libc::off_t,
-        file_type: i32,
-        guard_flags: u32,
-        vnode: libc::vnode_info_path,
-    }
-
-    // Thread info
-    const PROC_PIDTHREADINFO: i32 = 5;
-    const PROC_PIDLISTTHREADS: i32 = 6;
-
-    #[repr(C)]
-    struct proc_threadinfo {
-        pth_user_time: u64,
-        pth_system_time: u64,
-        pth_cpu_usage: i32,
-        pth_policy: i32,
-        pth_run_state: i32,
-        pth_flags: i32,
-        pth_sleep_time: i32,
-        pth_curpri: i32,
-        pth_priority: i32,
-        pth_maxpriority: i32,
-        pth_name: [u8; 64],
-    }
 
     // Take this from `libc` rather than hand-rolling it. It was previously
     // defined locally as 2, which is `TH_STATE_STOPPED`, so a thread blocked on
@@ -319,98 +283,26 @@ mod macos {
     }
 
     fn stdin_is_interactive(pid: i32) -> bool {
-        let mut fds = [const { mem::MaybeUninit::<proc_fdinfo>::uninit() }; 256];
-        let fd_size = mem::size_of::<proc_fdinfo>();
-
-        let ret = unsafe {
-            proc_pidinfo(
-                pid,
-                PROC_PIDLISTFDS,
-                0,
-                fds.as_mut_ptr().cast(),
-                mem::size_of_val(&fds) as i32,
-            )
-        };
-
-        if ret <= 0 {
-            return false;
-        }
-
-        for fd in fds.iter().take(ret as usize / fd_size) {
-            // proc_pidinfo initialized the complete records counted in ret.
-            let fd = unsafe { fd.assume_init_ref() };
-            if fd.proc_fd == 0 {
-                return match fd.proc_fdtype as i32 {
-                    PROX_FDTYPE_PIPE => true,
-                    PROX_FDTYPE_VNODE => stdin_vnode_is_terminal(pid),
-                    _ => false,
-                };
-            }
-        }
-
-        false
-    }
-
-    fn stdin_vnode_is_terminal(pid: i32) -> bool {
-        let mut info = mem::MaybeUninit::<VnodeFdInfoWithPath>::uninit();
-        let size = mem::size_of::<VnodeFdInfoWithPath>() as i32;
-        let ret = unsafe {
-            proc_pidfdinfo(
-                pid,
-                0,
-                PROC_PIDFDVNODEPATHINFO,
-                info.as_mut_ptr().cast(),
-                size,
-            )
-        };
-        if ret != size {
-            return false;
-        }
-        // A vnode can also be a file or /dev/null. Only terminal nodes can
-        // make the coarse thread-wait heuristic relevant to stdin forwarding.
-        let info = unsafe { info.assume_init() };
-        let path = info.vnode.vip_path.as_flattened();
-        path.iter().take(8).map(|byte| *byte as u8).eq(*b"/dev/tty")
+        jcode_sys::proc_list_fds(pid, 256)
+            .into_iter()
+            .find(|(fd, _)| *fd == 0)
+            .is_some_and(|(_, kind)| match kind as i32 {
+                libc::PROX_FDTYPE_PIPE => true,
+                libc::PROX_FDTYPE_VNODE => {
+                    jcode_sys::proc_vnode_fd_path(pid, 0).is_some_and(|path| {
+                        path.as_os_str().as_encoded_bytes().starts_with(b"/dev/tty")
+                    })
+                }
+                _ => false,
+            })
     }
 
     fn is_thread_waiting(pid: i32) -> bool {
-        // Get thread list
-        let mut thread_ids = vec![0u64; 64];
-        let ret = unsafe {
-            proc_pidinfo(
-                pid,
-                PROC_PIDLISTTHREADS,
-                0,
-                thread_ids.as_mut_ptr() as *mut libc::c_void,
-                (thread_ids.len() * mem::size_of::<u64>()) as i32,
-            )
-        };
-
-        if ret <= 0 {
-            return false;
-        }
-
-        let num_threads = ret as usize / mem::size_of::<u64>();
-
-        // Check each thread's state
-        for &thread_id in thread_ids.iter().take(num_threads) {
-            let mut tinfo: proc_threadinfo = unsafe { mem::zeroed() };
-            let ret = unsafe {
-                proc_pidinfo(
-                    pid,
-                    PROC_PIDTHREADINFO,
-                    thread_id,
-                    &mut tinfo as *mut _ as *mut libc::c_void,
-                    mem::size_of::<proc_threadinfo>() as i32,
-                )
-            };
-
-            if ret > 0 && tinfo.pth_run_state == TH_STATE_WAITING {
-                return true;
-            }
-        }
-
-        false
+        jcode_sys::proc_list_threads(pid, 64)
+            .into_iter()
+            .any(|thread_id| {
+                jcode_sys::proc_thread_run_state(pid, thread_id) == Some(TH_STATE_WAITING)
+            })
     }
 }
 

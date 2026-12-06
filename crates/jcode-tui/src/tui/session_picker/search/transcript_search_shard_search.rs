@@ -108,20 +108,15 @@ fn search_shard(
             &mut scores,
         ) {
             Some(Some(evidence)) => {
+                let found = SearchRank {
+                    literal: true,
+                    source_weight: source::weighted_source_weight(&evidence.sources, idf),
+                    ..rank
+                };
                 if short && rank.opening_prompt == 0 {
                     phrase_jobs.push((candidate.id.clone(), candidate.paths().to_vec(), rank));
                 }
-                if sender
-                    .send((
-                        candidate.id.clone(),
-                        SearchRank {
-                            literal: true,
-                            source_weight: source::weighted_source_weight(&evidence.sources, idf),
-                            ..rank
-                        },
-                    ))
-                    .is_err()
-                {
+                if sender.send((candidate.id.clone(), found)).is_err() {
                     return;
                 }
             }
@@ -159,6 +154,10 @@ fn search_shard(
             None => cold_transcripts.push((candidate, missing, rank)),
         }
     }
+    // Disk reads are slow. Read recent sessions first: they are the ones
+    // people usually look for, and their rows should not wait behind a week
+    // of older transcripts that merely fuzzy-match the metadata.
+    cold_transcripts.sort_by_key(|(candidate, _, _)| std::cmp::Reverse(candidate.recency));
     let mut fuzzy_transcripts = Vec::new();
     for (candidate, fuzzy_missing, rank) in cold_transcripts {
         if cancel.load(Ordering::Relaxed) {
@@ -172,20 +171,15 @@ fn search_shard(
             ScanMode::Literal,
             &mut scores,
         ) {
+            let found = SearchRank {
+                literal: true,
+                source_weight: source::weighted_source_weight(&evidence.sources, idf),
+                ..rank
+            };
             if short && rank.opening_prompt == 0 {
                 phrase_jobs.push((candidate.id.clone(), candidate.paths().to_vec(), rank));
             }
-            if sender
-                .send((
-                    candidate.id.clone(),
-                    SearchRank {
-                        literal: true,
-                        source_weight: source::weighted_source_weight(&evidence.sources, idf),
-                        ..rank
-                    },
-                ))
-                .is_err()
-            {
+            if sender.send((candidate.id.clone(), found)).is_err() {
                 return;
             }
         } else if !fuzzy_missing.is_empty() {

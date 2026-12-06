@@ -55,7 +55,7 @@ fn status_from_report(
 /// The cache file to read, from the environment or the config. `None` means
 /// the import is not configured.
 fn import_database() -> Option<PathBuf> {
-    std::env::var_os("JCODE_BANKED_RESET_IMPORT_DB")
+    jcode_env::var_os("JCODE_BANKED_RESET_IMPORT_DB")
         .map(PathBuf::from)
         .or_else(|| {
             crate::config::config()
@@ -146,7 +146,7 @@ pub(super) async fn import_for_account(token: &str, key: &str, account_label: Op
     // Unit tests use isolated JCODE_HOME but inherit the developer's HOME.
     // Never inspect a real cache file or contact Anthropic from such tests.
     #[cfg(test)]
-    if std::env::var_os("JCODE_USAGE_ALLOW_IMPORT_TEST").is_none() {
+    if jcode_env::var_os("JCODE_USAGE_ALLOW_IMPORT_TEST").is_none() {
         return;
     }
     let Some(path) = import_database().filter(|p| p.is_file()) else {

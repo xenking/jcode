@@ -16,6 +16,8 @@ name = "jcode_base"
 path = "src/lib.rs"
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
+jcode-sys = { path = "../jcode-sys" }
 # Async runtime
 tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 futures = "0.3"
@@ -169,6 +171,7 @@ global-hotkey = "0.7"
 # base's own tests resolve storage-level homes (active_pids, sessions) the same
 # way as downstream tests: never the developer's ~/.jcode.
 jcode-storage = { path = "../jcode-storage", features = ["test-support"] }
+jcode-alloc-counter = { path = "../jcode-alloc-counter" }
 # The browserless login integration test installs the real terminal presenter.
 jcode-terminal-prompt = { path = "../jcode-terminal-prompt" }
 # Dev-only cycle (cargo permits dev-dependencies on dependents): base's
@@ -177,3 +180,7 @@ jcode-terminal-prompt = { path = "../jcode-terminal-prompt" }
 jcode-provider-openrouter-runtime = { path = "../jcode-provider-openrouter-runtime" }
 # Paused-time (auto-advancing virtual clock) tests for the background stall watchdog.
 tokio = { version = "1", features = ["test-util"] }
+
+
+[lints]
+workspace = true

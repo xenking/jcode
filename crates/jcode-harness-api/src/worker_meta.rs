@@ -20,11 +20,11 @@ use std::time::SystemTime;
 
 /// Jcode home for this process: `$JCODE_HOME`, else `$HOME/.jcode`.
 pub(crate) fn local_home() -> Option<PathBuf> {
-    std::env::var_os("JCODE_HOME")
+    jcode_env::var_os("JCODE_HOME")
         .map(PathBuf::from)
         .or_else(|| {
-            std::env::var_os("HOME")
-                .or_else(|| std::env::var_os("USERPROFILE"))
+            jcode_env::var_os("HOME")
+                .or_else(|| jcode_env::var_os("USERPROFILE"))
                 .map(|home| PathBuf::from(home).join(".jcode"))
         })
 }

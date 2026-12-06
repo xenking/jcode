@@ -247,12 +247,25 @@ impl Agent {
     /// or this in-memory copy is older than the transcript on disk.
     pub(crate) fn ensure_session_lease(&self) -> Result<()> {
         self.enforce_worker_request()?;
+        if self.provider.name() == "serverless" {
+            let gateway_model = self.provider_model();
+            anyhow::ensure!(
+                self.session
+                    .model()
+                    .is_none_or(|model| model == gateway_model),
+                "Serverless gateway could not restore this session's saved model. The saved model and account pins were kept unchanged. Select the model again with /model before retrying. No inference request was sent."
+            );
+        }
         let account_route = self
             .session
             .route_api_method()
             .or(self.session.provider_key());
         if let Some(expected) = account_route.and_then(jcode_provider_core::oauth_account_label)
-            && self.provider.oauth_account_label().as_deref() != Some(expected)
+            && crate::session_policy::saved_account_mismatch(
+                Some(expected),
+                self.provider.oauth_account_label().as_deref(),
+                self.provider.name() == "serverless-byok",
+            )
         {
             anyhow::bail!(
                 "Saved account '{}' could not be restored for this session. Select an available account using /model or /login before sending a request.",
@@ -278,6 +291,10 @@ impl Agent {
         self.session.migration_lease_block().is_some()
     }
 }
+
+#[cfg(test)]
+#[path = "turn_ownership_gateway_tests.rs"]
+mod gateway_tests;
 
 #[cfg(test)]
 mod tests {

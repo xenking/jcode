@@ -121,7 +121,6 @@ pub(crate) async fn lock_refresh(
 
 #[cfg(unix)]
 fn open_store_lock_file(home: &Path, path: &Path) -> Result<std::fs::File> {
-    use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let directory = std::fs::OpenOptions::new()
@@ -130,27 +129,21 @@ fn open_store_lock_file(home: &Path, path: &Path) -> Result<std::fs::File> {
         .open(home)?;
     let metadata = directory.metadata()?;
     anyhow::ensure!(
-        metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o022 == 0,
+        metadata.uid() == jcode_sys::geteuid() && metadata.mode() & 0o022 == 0,
         "Unsafe account store directory ownership or permissions"
     );
     let name = std::ffi::CString::new(path.file_name().unwrap().as_bytes())?;
     // Open relative to a pinned directory and never follow the sidecar symlink.
-    let fd = unsafe {
-        libc::openat(
-            directory.as_raw_fd(),
-            name.as_ptr(),
-            libc::O_CREAT | libc::O_RDWR | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
-            0o600,
-        )
-    };
-    if fd < 0 {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    let file = unsafe { std::fs::File::from_raw_fd(fd) };
+    let file = jcode_sys::openat(
+        &directory,
+        &name,
+        libc::O_CREAT | libc::O_RDWR | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+        0o600,
+    )?;
     let metadata = file.metadata()?;
     anyhow::ensure!(
         metadata.is_file()
-            && metadata.uid() == unsafe { libc::geteuid() }
+            && metadata.uid() == jcode_sys::geteuid()
             && metadata.nlink() == 1
             && metadata.mode() & 0o777 == 0o600,
         "Unsafe account store lock ownership, type, links or permissions"
@@ -487,7 +480,7 @@ mod tests {
 
     #[test]
     fn store_lock_subprocess_worker() {
-        if let Some(home) = std::env::var_os("JCODE_ACCOUNT_LOCK_TEST_HOME") {
+        if let Some(home) = jcode_env::var_os("JCODE_ACCOUNT_LOCK_TEST_HOME") {
             increment_store(Path::new(&home));
         }
     }
@@ -513,7 +506,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let mut children = (0..4)
             .map(|_| {
-                std::process::Command::new(std::env::current_exe().unwrap())
+                jcode_env::command(std::env::current_exe().unwrap())
                     .args([
                         "--exact",
                         "auth::account_store::tests::store_lock_subprocess_worker",

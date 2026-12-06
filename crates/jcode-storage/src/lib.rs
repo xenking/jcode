@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use anyhow::Result;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -116,7 +117,7 @@ pub(crate) fn test_jcode_home_lock() -> std::sync::MutexGuard<'static, ()> {
 /// Can be overridden with `$JCODE_RUNTIME_DIR`. A test build with no override
 /// gets [`isolated_test_runtime_dir`], never the machine's real one.
 pub fn runtime_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("JCODE_RUNTIME_DIR") {
+    if let Ok(dir) = jcode_env::var("JCODE_RUNTIME_DIR") {
         return PathBuf::from(dir);
     }
     user_runtime_dir()
@@ -125,7 +126,7 @@ pub fn runtime_dir() -> PathBuf {
 /// Where the shared jcode daemon listens: `$JCODE_SOCKET`, else `jcode.sock`
 /// in the runtime dir.
 pub fn socket_path() -> PathBuf {
-    if let Ok(custom) = std::env::var("JCODE_SOCKET") {
+    if let Ok(custom) = jcode_env::var("JCODE_SOCKET") {
         return PathBuf::from(custom);
     }
     default_socket_path()
@@ -142,7 +143,7 @@ pub fn user_runtime_dir() -> PathBuf {
     if let Some(dir) = test_runtime_dir() {
         return dir;
     }
-    if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
+    if let Ok(dir) = jcode_env::var("XDG_RUNTIME_DIR") {
         return PathBuf::from(dir);
     }
     #[cfg(target_os = "macos")]
@@ -150,7 +151,7 @@ pub fn user_runtime_dir() -> PathBuf {
         if let Some(dir) = darwin_user_temp_dir() {
             return dir;
         }
-        if let Ok(dir) = std::env::var("TMPDIR") {
+        if let Ok(dir) = jcode_env::var("TMPDIR") {
             return PathBuf::from(dir);
         }
     }
@@ -180,22 +181,8 @@ fn darwin_user_temp_dir() -> Option<PathBuf> {
         return Some(dir.clone());
     }
     // A missing dir is not cached: it may be created later.
-    let dir = resolve_darwin_user_temp_dir()?;
+    let dir = jcode_sys::user_temp_dir().filter(|path| path.is_dir())?;
     Some(RESOLVED.get_or_init(|| dir).clone())
-}
-
-#[cfg(target_os = "macos")]
-fn resolve_darwin_user_temp_dir() -> Option<PathBuf> {
-    use std::ffi::CStr;
-    use std::os::unix::ffi::OsStrExt;
-    let mut buf = vec![0 as libc::c_char; libc::PATH_MAX as usize];
-    let len = unsafe { libc::confstr(libc::_CS_DARWIN_USER_TEMP_DIR, buf.as_mut_ptr(), buf.len()) };
-    if len == 0 || len > buf.len() {
-        return None;
-    }
-    let path = unsafe { CStr::from_ptr(buf.as_ptr()) };
-    let path = PathBuf::from(std::ffi::OsStr::from_bytes(path.to_bytes()));
-    path.is_dir().then_some(path)
 }
 
 fn fallback_runtime_dir() -> PathBuf {
@@ -204,13 +191,13 @@ fn fallback_runtime_dir() -> PathBuf {
 
 #[cfg(unix)]
 fn runtime_user_discriminator() -> String {
-    unsafe { libc::geteuid() }.to_string()
+    jcode_sys::geteuid().to_string()
 }
 
 #[cfg(not(unix))]
 fn runtime_user_discriminator() -> String {
-    let raw = std::env::var("USERNAME")
-        .or_else(|_| std::env::var("USER"))
+    let raw = jcode_env::var("USERNAME")
+        .or_else(|_| jcode_env::var("USER"))
         .unwrap_or_else(|_| "user".to_string());
     let sanitized: String = raw
         .chars()
@@ -237,11 +224,11 @@ fn ensure_private_runtime_dir(path: &Path) {
 /// the `jcode-base` wrapper (active_pids, sessions, ...) shares this rule, so a
 /// test guard that restores `JCODE_HOME` to unset cannot send them home.
 pub fn jcode_dir() -> Result<PathBuf> {
-    if let Ok(path) = std::env::var("JCODE_HOME") {
+    if let Ok(path) = jcode_env::var("JCODE_HOME") {
         return Ok(PathBuf::from(path));
     }
     #[cfg(any(test, feature = "test-support"))]
-    if let Some(pinned) = std::env::var_os("JCODE_TEST_ISOLATED_HOME") {
+    if let Some(pinned) = jcode_env::var_os("JCODE_TEST_ISOLATED_HOME") {
         // A child-process test that needs a specific home pins it here.
         return Ok(PathBuf::from(pinned));
     }
@@ -249,7 +236,7 @@ pub fn jcode_dir() -> Result<PathBuf> {
     return Ok(isolated_test_home().to_path_buf());
     #[cfg(not(any(test, feature = "test-support")))]
     {
-        let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("No home directory"))?;
+        let home = jcode_env::home_dir().ok_or_else(|| anyhow::anyhow!("No home directory"))?;
         Ok(home.join(".jcode"))
     }
 }
@@ -260,10 +247,10 @@ pub fn jcode_dir() -> Result<PathBuf> {
 /// Sandboxed runs must not consult machine-global resources, such as the macOS
 /// Keychain, that cannot be redirected beneath `JCODE_HOME`.
 pub fn running_with_sandboxed_home() -> bool {
-    let Some(configured) = std::env::var_os("JCODE_HOME").map(PathBuf::from) else {
+    let Some(configured) = jcode_env::var_os("JCODE_HOME").map(PathBuf::from) else {
         return false;
     };
-    let Some(default) = dirs::home_dir().map(|home| home.join(".jcode")) else {
+    let Some(default) = jcode_env::home_dir().map(|home| home.join(".jcode")) else {
         return true;
     };
 
@@ -288,7 +275,7 @@ pub fn logs_dir() -> Result<PathBuf> {
 /// When `JCODE_RUNTIME_DIR` is set (tests and sandboxed temp servers), it
 /// takes precedence so isolated runs never touch the real jcode home.
 pub fn durable_state_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("JCODE_RUNTIME_DIR") {
+    if let Ok(dir) = jcode_env::var("JCODE_RUNTIME_DIR") {
         return PathBuf::from(dir).join("durable-state");
     }
     match jcode_dir() {
@@ -304,12 +291,12 @@ pub fn durable_state_dir() -> PathBuf {
 /// `$JCODE_HOME/config/jcode` so self-dev/tests do not leak into the user's
 /// real config directory.
 pub fn app_config_dir() -> Result<PathBuf> {
-    if let Ok(path) = std::env::var("JCODE_HOME") {
+    if let Ok(path) = jcode_env::var("JCODE_HOME") {
         return Ok(PathBuf::from(path).join("config").join("jcode"));
     }
 
     let config_dir =
-        dirs::config_dir().ok_or_else(|| anyhow::anyhow!("No config directory found"))?;
+        jcode_env::config_dir().ok_or_else(|| anyhow::anyhow!("No config directory found"))?;
     Ok(config_dir.join("jcode"))
 }
 
@@ -327,11 +314,11 @@ pub fn user_home_path(relative: impl AsRef<Path>) -> Result<PathBuf> {
         );
     }
 
-    if let Ok(path) = std::env::var("JCODE_HOME") {
+    if let Ok(path) = jcode_env::var("JCODE_HOME") {
         return Ok(PathBuf::from(path).join("external").join(relative));
     }
 
-    let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("No home directory"))?;
+    let home = jcode_env::home_dir().ok_or_else(|| anyhow::anyhow!("No home directory"))?;
     Ok(home.join(relative))
 }
 
@@ -342,7 +329,7 @@ pub fn user_home_path(relative: impl AsRef<Path>) -> Result<PathBuf> {
 pub fn harden_user_config_permissions() {
     #[cfg(windows)]
     {
-        if let Some(config_dir) = dirs::config_dir() {
+        if let Some(config_dir) = jcode_env::config_dir() {
             let jcode_config_dir = config_dir.join("jcode");
             if jcode_config_dir.exists() {
                 schedule_windows_path_hardening(&jcode_config_dir, true);
@@ -359,7 +346,7 @@ pub fn harden_user_config_permissions() {
 
     #[cfg(not(windows))]
     {
-        if let Some(config_dir) = dirs::config_dir() {
+        if let Some(config_dir) = jcode_env::config_dir() {
             let jcode_config_dir = config_dir.join("jcode");
             if jcode_config_dir.exists() {
                 let _ = jcode_core::fs::set_directory_permissions_owner_only(&jcode_config_dir);

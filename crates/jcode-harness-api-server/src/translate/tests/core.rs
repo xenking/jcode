@@ -21,7 +21,7 @@ pub(crate) struct ScopedJcodeHome {
 impl ScopedJcodeHome {
     pub(crate) fn new(label: &str) -> Self {
         let guard = jcode_home_test_lock();
-        let previous = std::env::var_os("JCODE_HOME");
+        let previous = jcode_env::var_os("JCODE_HOME");
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()

@@ -3,11 +3,11 @@ use super::*;
 #[cfg(target_os = "linux")]
 #[test]
 fn is_process_running_excludes_unreaped_zombies() {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::time::{Duration, Instant};
 
     assert!(is_process_running(std::process::id()));
-    let mut child = Command::new("sh")
+    let mut child = jcode_env::command("sh")
         .args(["-c", "exit 0"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -21,7 +21,7 @@ fn is_process_running_excludes_unreaped_zombies() {
         std::thread::sleep(Duration::from_millis(5));
     }
     let reported_running = is_process_running(pid);
-    let pid_still_exists = unsafe { libc::kill(pid as i32, 0) == 0 };
+    let pid_still_exists = jcode_sys::kill(pid as i32, 0).is_ok();
     let status = child.wait().expect("reap test child");
     assert!(status.success());
     assert!(
@@ -41,12 +41,12 @@ fn desired_nofile_soft_limit_only_raises_when_possible() {
 #[cfg(unix)]
 #[test]
 fn spawn_detached_creates_new_session() {
-    let parent_sid = unsafe { libc::getsid(0) };
+    let parent_sid = jcode_sys::getsid_self();
 
     // Stay alive long enough for the parent to query the session id. Asking
     // `ps` inside the child was not portable: macOS has no `sid` keyword, and
     // its `sess` is a kernel pointer (0) rather than the session id.
-    let mut cmd = std::process::Command::new("sleep");
+    let mut cmd = jcode_env::command("sleep");
     cmd.arg("0.5")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -82,7 +82,7 @@ fn is_process_running_reports_exited_children_as_stopped() {
     use std::process::{Command, Stdio};
     use std::time::Duration;
 
-    let mut cmd = Command::new("cmd.exe");
+    let mut cmd = jcode_env::command("cmd.exe");
     cmd.args(["/C", "ping -n 3 127.0.0.1 >NUL"])
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -128,7 +128,7 @@ fn signal_detached_process_group_terminates_descendant_tree() {
     );
     std::fs::write(&child_script_path, child_script).expect("write child command script");
     std::fs::write(&parent_script_path, parent_script).expect("write parent command script");
-    let mut cmd = Command::new("cmd.exe");
+    let mut cmd = jcode_env::command("cmd.exe");
     cmd.args(["/D", "/C"])
         .arg(&parent_script_path)
         .stdout(Stdio::null())
@@ -164,7 +164,7 @@ fn spawn_replacement_process_returns_without_waiting_for_child_exit() {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
-    let mut cmd = Command::new("cmd.exe");
+    let mut cmd = jcode_env::command("cmd.exe");
     cmd.args(["/C", "ping -n 4 127.0.0.1 >NUL"])
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -207,5 +207,26 @@ fn a_failed_exec_leaves_sigpipe_ignored_so_a_closed_pipe_is_an_error_not_a_signa
         disposition(),
         libc::SIG_IGN,
         "std resets SIGPIPE to default before execve; a failed exec must undo that"
+    );
+}
+
+#[test]
+fn replace_process_env_overlay_reaches_child_but_explicit_wins() {
+    jcode_env::set_var("JCODE_TEST_OVERLAY_EXEC", "1");
+    jcode_env::set_var("JCODE_TEST_OVERLAY_EXPLICIT", "overlay");
+    let mut cmd = std::process::Command::new("true");
+    cmd.env("JCODE_TEST_OVERLAY_EXPLICIT", "explicit");
+    super::apply_env_overlay_preserving_explicit(&mut cmd);
+    let envs: std::collections::HashMap<_, _> = cmd
+        .get_envs()
+        .map(|(k, v)| (k.to_os_string(), v.map(|v| v.to_os_string())))
+        .collect();
+    assert_eq!(
+        envs.get(std::ffi::OsStr::new("JCODE_TEST_OVERLAY_EXEC")),
+        Some(&Some("1".into()))
+    );
+    assert_eq!(
+        envs.get(std::ffi::OsStr::new("JCODE_TEST_OVERLAY_EXPLICIT")),
+        Some(&Some("explicit".into()))
     );
 }

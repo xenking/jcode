@@ -147,9 +147,7 @@ pub fn condition_met(condition: &WaitCondition, state: &serde_json::Value) -> bo
 pub fn socket_dir() -> std::path::PathBuf {
     std::env::var_os("JCODE_DESKTOP_CONTROL_DIR")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            std::path::PathBuf::from(format!("/tmp/jdc-{}", unsafe { libc::geteuid() }))
-        })
+        .unwrap_or_else(|| std::path::PathBuf::from(format!("/tmp/jdc-{}", jcode_sys::geteuid())))
 }
 
 /// Discover private endpoints. Reject an unsafe directory rather than trusting
@@ -163,7 +161,7 @@ pub fn endpoints() -> io::Result<Vec<std::path::PathBuf>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
-    if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
+    if !meta.is_dir() || meta.uid() != jcode_sys::geteuid() || meta.mode() & 0o077 != 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "unsafe Desktop control directory",
@@ -174,7 +172,7 @@ pub fn endpoints() -> io::Result<Vec<std::path::PathBuf>> {
         let entry = entry?;
         let meta = std::fs::symlink_metadata(entry.path())?;
         if meta.file_type().is_socket()
-            && meta.uid() == unsafe { libc::geteuid() }
+            && meta.uid() == jcode_sys::geteuid()
             && meta.mode() & 0o077 == 0
         {
             paths.push(entry.path());

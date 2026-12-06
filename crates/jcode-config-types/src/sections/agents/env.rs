@@ -46,7 +46,7 @@ impl AgentsConfig {
         reason = "Environment override parsing is intentionally explicit and grouped by config area"
     )]
     fn apply_swarm_env(&mut self) {
-        if let Ok(v) = std::env::var("JCODE_SWARM_MODEL") {
+        if let Ok(v) = jcode_env::var("JCODE_SWARM_MODEL") {
             let trimmed = v.trim();
             self.swarm_model = if trimmed.is_empty() {
                 None
@@ -54,7 +54,7 @@ impl AgentsConfig {
                 Some(trimmed.to_string())
             };
         }
-        if let Ok(v) = std::env::var("JCODE_SWARM_EFFORT") {
+        if let Ok(v) = jcode_env::var("JCODE_SWARM_EFFORT") {
             let trimmed = v.trim();
             self.swarm_effort = if trimmed.is_empty() {
                 None
@@ -62,26 +62,26 @@ impl AgentsConfig {
                 Some(trimmed.to_string())
             };
         }
-        if let Ok(value) = std::env::var("JCODE_SWARM_ROOT_EFFORT") {
+        if let Ok(value) = jcode_env::var("JCODE_SWARM_ROOT_EFFORT") {
             let value = value.trim();
             self.swarm_root_effort = (!value.is_empty()).then(|| value.to_string());
         }
-        if let Ok(v) = std::env::var("JCODE_SWARM_SPAWN_MODE") {
+        if let Ok(v) = jcode_env::var("JCODE_SWARM_SPAWN_MODE") {
             if let Some(parsed) = SwarmSpawnMode::parse(&v) {
                 self.swarm_spawn_mode = parsed;
             }
         }
-        if let Ok(v) = std::env::var("JCODE_SWARM_MAX_CONCURRENT_AGENTS") {
+        if let Ok(v) = jcode_env::var("JCODE_SWARM_MAX_CONCURRENT_AGENTS") {
             if let Ok(parsed) = v.trim().parse::<usize>() {
                 self.swarm_max_concurrent_agents = parsed;
             }
         }
-        if let Ok(v) = std::env::var("JCODE_SWARM_STALL_AFTER_SECS") {
+        if let Ok(v) = jcode_env::var("JCODE_SWARM_STALL_AFTER_SECS") {
             if let Ok(parsed) = v.trim().parse::<u64>() {
                 self.swarm_stall_after_secs = parsed;
             }
         }
-        if let Ok(v) = std::env::var("JCODE_SWARM_STALL_NUDGE") {
+        if let Ok(v) = jcode_env::var("JCODE_SWARM_STALL_NUDGE") {
             match v.trim().to_ascii_lowercase().as_str() {
                 "1" | "true" | "yes" | "on" => self.swarm_stall_nudge = true,
                 "0" | "false" | "no" | "off" => self.swarm_stall_nudge = false,
@@ -95,10 +95,10 @@ impl AgentsConfig {
         reason = "Environment override parsing is intentionally explicit and grouped by config area"
     )]
     fn apply_memory_env(&mut self) {
-        if let Ok(v) = std::env::var("JCODE_MEMORY_JEV_PROVIDER") {
+        if let Ok(v) = jcode_env::var("JCODE_MEMORY_JEV_PROVIDER") {
             self.memory_jev_provider = v.trim().to_ascii_lowercase();
         }
-        if let Ok(v) = std::env::var("JCODE_MEMORY_AUTO_RECALL") {
+        if let Ok(v) = jcode_env::var("JCODE_MEMORY_AUTO_RECALL") {
             if let Ok(enabled) = v.trim().parse::<bool>() {
                 self.memory_auto_recall = enabled;
             }
@@ -108,12 +108,12 @@ impl AgentsConfig {
             ("JCODE_BROWSER_JEV_MODEL", &mut self.browser_jev_model),
             ("JCODE_VOICE_JEV_MODEL", &mut self.voice_jev_model),
         ] {
-            if let Ok(value) = std::env::var(key) {
+            if let Ok(value) = jcode_env::var(key) {
                 let value = value.trim();
                 *target = (!value.is_empty()).then(|| value.to_string());
             }
         }
-        if let Ok(v) = std::env::var("JCODE_MEMORY_MODEL") {
+        if let Ok(v) = jcode_env::var("JCODE_MEMORY_MODEL") {
             let trimmed = v.trim();
             self.memory_model = if trimmed.is_empty() {
                 None
@@ -121,7 +121,7 @@ impl AgentsConfig {
                 Some(trimmed.to_string())
             };
         }
-        if let Ok(v) = std::env::var("JCODE_TITLE_MODEL") {
+        if let Ok(v) = jcode_env::var("JCODE_TITLE_MODEL") {
             let trimmed = v.trim();
             self.title_model = if trimmed.is_empty() {
                 None
@@ -129,7 +129,7 @@ impl AgentsConfig {
                 Some(trimmed.to_string())
             };
         }
-        if let Ok(v) = std::env::var("JCODE_MEMORY_SIDECAR_ENABLED") {
+        if let Ok(v) = jcode_env::var("JCODE_MEMORY_SIDECAR_ENABLED") {
             if let Some(parsed) = parse_env_bool(&v) {
                 self.memory_sidecar_enabled = parsed;
             }
@@ -141,13 +141,13 @@ impl AgentsConfig {
         reason = "Environment override parsing is intentionally explicit and grouped by config area"
     )]
     fn apply_embedding_env(&mut self) {
-        if let Ok(v) = std::env::var("JCODE_MEMORY_EMBEDDING_BACKEND") {
+        if let Ok(v) = jcode_env::var("JCODE_MEMORY_EMBEDDING_BACKEND") {
             let trimmed = v.trim();
             if !trimmed.is_empty() {
                 self.memory_embedding_backend = trimmed.to_string();
             }
         }
-        if let Ok(v) = std::env::var("JCODE_MEMORY_EMBEDDING_MODEL") {
+        if let Ok(v) = jcode_env::var("JCODE_MEMORY_EMBEDDING_MODEL") {
             let trimmed = v.trim();
             self.memory_embedding_model = if trimmed.is_empty() {
                 None
@@ -155,7 +155,7 @@ impl AgentsConfig {
                 Some(trimmed.to_string())
             };
         }
-        if let Ok(v) = std::env::var("JCODE_MEMORY_EMBEDDING_BASE_URL") {
+        if let Ok(v) = jcode_env::var("JCODE_MEMORY_EMBEDDING_BASE_URL") {
             let trimmed = v.trim();
             self.memory_embedding_base_url = if trimmed.is_empty() {
                 None
@@ -163,7 +163,7 @@ impl AgentsConfig {
                 Some(trimmed.to_string())
             };
         }
-        if let Ok(v) = std::env::var("JCODE_MEMORY_EMBEDDING_DIM") {
+        if let Ok(v) = jcode_env::var("JCODE_MEMORY_EMBEDDING_DIM") {
             if let Ok(parsed) = v.trim().parse::<usize>() {
                 self.memory_embedding_dim = Some(parsed);
             }

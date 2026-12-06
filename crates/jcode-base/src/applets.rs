@@ -614,7 +614,7 @@ mod tests {
     fn forwarded_cards_route_actions_to_their_worker() {
         let _env = crate::storage::lock_test_env();
         let dir = tempfile::tempdir().unwrap();
-        let prev = std::env::var_os("JCODE_HOME");
+        let prev = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", dir.path());
         struct Restore(Option<std::ffi::OsString>);
         impl Drop for Restore {
