@@ -141,6 +141,7 @@ pub trait Host {
     fn layout(&self) -> &Layout;
     fn arch(&self) -> String;
     fn free_gb(&self) -> Result<u64>;
+    fn reclaim_disk(&mut self, minimum_gib: u64) -> Result<()>;
     fn resolve(&mut self, repo: Repo, refname: &str, fetch: bool) -> Result<String>;
     fn admit(&mut self, _pair: &Pair, _opts: &RolloutOptions) -> Result<Option<String>> {
         Ok(None)
@@ -284,7 +285,18 @@ pub fn run<H: Host, W: Write>(host: &mut H, opts: &RolloutOptions, out: &mut W) 
         run.say("stage", "join", &id)?;
         return Ok(Outcome::Joined(id));
     }
-    let free = if fetch { run.host.free_gb()? } else { free };
+    let mut free = if opts.dry_run {
+        free
+    } else {
+        run.host.free_gb()?
+    };
+    if free < MIN_FREE_GB && !opts.dry_run {
+        run.say("plan", "reclaim", format!("{free} GiB free"))?;
+        if let Err(error) = run.host.reclaim_disk(MIN_FREE_GB) {
+            run.say("plan", "WARN", format!("disk reclaim failed: {error:#}"))?;
+        }
+        free = run.host.free_gb()?;
+    }
     let low_disk = (free < MIN_FREE_GB)
         .then(|| format!("refusing: {free}G free, need {MIN_FREE_GB}G for a release build"));
     if let Some(reason) = &low_disk

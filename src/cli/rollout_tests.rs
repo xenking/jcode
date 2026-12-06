@@ -16,6 +16,7 @@ struct Fake {
     layout: Layout,
     arch: String,
     free: u64,
+    reclaim_to: Option<u64>,
     built: bool,
     packaged: bool,
     mutations: RefCell<Vec<String>>,
@@ -42,6 +43,7 @@ impl Fake {
             _receipts: receipts,
             arch: "arm64".into(),
             free: 100,
+            reclaim_to: None,
             built: false,
             packaged: false,
             mutations: RefCell::new(Vec::new()),
@@ -59,6 +61,15 @@ impl Host for Fake {
     }
     fn free_gb(&self) -> Result<u64> {
         Ok(self.free)
+    }
+
+    fn reclaim_disk(&mut self, minimum_gib: u64) -> Result<()> {
+        assert_eq!(minimum_gib, MIN_FREE_GB);
+        self.mutations.borrow_mut().push("reclaim".into());
+        if let Some(free) = self.reclaim_to {
+            self.free = free;
+        }
+        Ok(())
     }
     fn resolve(&mut self, repo: Repo, _reference: &str, fetch: bool) -> Result<String> {
         if fetch {
@@ -280,15 +291,42 @@ fn no_desktop_submits_no_bundle_and_reuses_existing_binary() {
 }
 
 #[test]
-fn refuses_low_disk_and_wrong_arch_before_any_mutation() {
+fn refuses_low_disk_after_one_reclaim_and_wrong_arch_before_any_mutation() {
     let mut host = Fake::new();
     host.free = 29;
     assert!(run(&mut host, &RolloutOptions::default(), &mut Vec::new()).is_err());
-    assert!(host.mutations.borrow().is_empty());
+    assert_eq!(*host.mutations.borrow(), ["reclaim"]);
+    host.mutations.borrow_mut().clear();
     host.free = 100;
     host.arch = "x86_64".into();
     assert!(run(&mut host, &RolloutOptions::default(), &mut Vec::new()).is_err());
     assert!(host.mutations.borrow().is_empty());
+}
+
+#[test]
+fn low_disk_preview_is_read_only_and_real_rollout_can_proceed_after_reclaim() {
+    let mut host = Fake::new();
+    host.free = MIN_FREE_GB - 1;
+    host.reclaim_to = Some(MIN_FREE_GB);
+    let mut preview = Vec::new();
+    run(
+        &mut host,
+        &RolloutOptions {
+            dry_run: true,
+            ..RolloutOptions::default()
+        },
+        &mut preview,
+    )
+    .unwrap();
+    assert!(
+        String::from_utf8(preview)
+            .unwrap()
+            .contains("would stop at plan")
+    );
+    assert!(host.mutations.borrow().is_empty());
+    run(&mut host, &RolloutOptions::default(), &mut Vec::new()).unwrap();
+    assert_eq!(host.mutations.borrow().first().unwrap(), "reclaim");
+    assert!(host.submitted.is_some());
 }
 
 #[test]
