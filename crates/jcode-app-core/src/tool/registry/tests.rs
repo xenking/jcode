@@ -1269,8 +1269,7 @@ fn the_dialect_sweep_catches_the_issue_754_schema() {
 /// name disappearing means a tool became strict-eligible and the list is stale.
 #[tokio::test]
 async fn only_the_known_open_world_tools_are_ineligible_for_openai_strict_mode() {
-    // Applet views, state, and patch payloads accept open objects.
-    // ask.body.view accepts the same open View shape without actions.
+    // Applet views (including ask forms), applet state, and patches accept open objects.
     // todo's update items are open on purpose: repeating every item field a
     // third time cost ~230 tokens per request. apply_todo_patch rejects
     // unknown fields instead.
