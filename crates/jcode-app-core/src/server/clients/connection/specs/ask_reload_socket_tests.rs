@@ -738,7 +738,9 @@ async fn socket_reload_ask_workflow(mode: &str) {
         !journal.contains("interrupted by server reload"),
         "{journal}"
     );
-    writer.write_all(format!("{}\n", json!({"type":"message","id":50,"content":"look [#image 1]","images":[["image/png","bmV3LWltYWdl"]]})).as_bytes()).await.unwrap();
+    let existing = restored.session_images().remove(0).image_id;
+    let prompt = format!("Compare [#image 1] with [#{existing}]");
+    writer.write_all(format!("{}\n", json!({"type":"message","id":50,"content":prompt,"images":[["image/png","bmV3LWltYWdl"]]})).as_bytes()).await.unwrap();
     let event = until(&mut reader, |event| {
         matches!(event, ServerEvent::UserImageIds { .. })
     })
@@ -752,10 +754,14 @@ async fn socket_reload_ask_workflow(mode: &str) {
     else {
         unreachable!()
     };
-    assert_eq!(original_content, "look [#image 1]");
+    assert_eq!(original_content, prompt);
     assert_eq!(image_ids.len(), 1);
     assert_eq!(image_ordinals, vec![4]);
-    assert_eq!(content, format!("look [#{}]", image_ids[0]));
+    assert_ne!(image_ids[0], existing);
+    assert_eq!(
+        content,
+        format!("Compare [#{}] with [#{existing}]", image_ids[0])
+    );
     writer.write_all(format!("{}\n", json!({"type":"get_session_image","id":92,"session_id":session_id,"image_id":image_ids[0]})).as_bytes()).await.unwrap();
     let image = until(&mut reader, |event| {
         matches!(event, ServerEvent::SessionImage { id: 92, .. })

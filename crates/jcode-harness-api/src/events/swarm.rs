@@ -16,6 +16,9 @@ pub struct SwarmMemberInfo {
     /// The live route, when the daemon supplied a model in this snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Requested route that has not yet replaced the live model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

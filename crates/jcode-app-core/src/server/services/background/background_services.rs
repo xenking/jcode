@@ -1072,6 +1072,20 @@ impl Server {
                     )
                     .await;
                 }
+                BusEvent::WorkerControlFailed {
+                    requester,
+                    worker,
+                    message,
+                } => {
+                    super::comm_worker_control::report_scheduled_failure(
+                        &sessions,
+                        &swarm_members,
+                        &requester,
+                        &worker,
+                        &message,
+                    )
+                    .await;
+                }
                 BusEvent::BatchProgress(progress) => {
                     dispatch_swarm_batch_progress(&progress, &swarm_members, &swarms_by_id).await;
                 }

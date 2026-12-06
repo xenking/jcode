@@ -807,6 +807,7 @@ pub struct OpenAIProvider {
     /// True when this runtime was created without API credentials. It can still
     /// serve browser-backed models and upgrades in place after a successful login.
     browser_only: Arc<AtomicBool>,
+    continuation_reset_pending: AtomicBool,
 }
 
 impl OpenAIProvider {
@@ -965,6 +966,7 @@ impl OpenAIProvider {
             prewarm: Arc::new(openai_websocket_prewarm::PrewarmSlot::default()),
             chatgpt_web: Arc::new(chatgpt_web::ChatGptWebState::new()),
             browser_only: Arc::new(AtomicBool::new(browser_only)),
+            continuation_reset_pending: AtomicBool::new(false),
         };
         provider.revalidate_reasoning_effort();
         provider.warn_unsupported_service_tier();
@@ -1118,19 +1120,6 @@ impl OpenAIProvider {
             .try_read()
             .map(|mode| *mode)
             .unwrap_or(OpenAICredentialMode::Auto)
-    }
-
-    fn clear_persistent_ws_try(&self, reason: &str) {
-        self.prewarm.clear();
-        if let Ok(mut persistent_ws) = self.persistent_ws.try_lock() {
-            if persistent_ws.is_some() {
-                jcode_base::logging::info(&format!(
-                    "Clearing persistent OpenAI WS state: {}",
-                    reason
-                ));
-            }
-            *persistent_ws = None;
-        }
     }
 
     async fn clear_persistent_ws(&self, reason: &str) {

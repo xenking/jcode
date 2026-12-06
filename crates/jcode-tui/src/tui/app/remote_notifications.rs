@@ -586,7 +586,10 @@ pub(super) fn normalize_swarm_delivery_messages(messages: &mut [crate::tui::Disp
             }
             continue;
         }
-        if !matches!(message.role.as_str(), "user" | "system") {
+        if !matches!(message.role.as_str(), "user" | "system")
+            || (message.role == "user"
+                && crate::session::image_catalog::contains_markers(&message.content))
+        {
             continue;
         }
         if message.role == "system"

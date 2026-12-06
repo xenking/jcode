@@ -178,6 +178,28 @@ fn compacted_synthetic_user_envelopes_do_not_count_as_prompts() {
 }
 
 #[test]
+fn swarm_image_dm_does_not_inflate_compacted_prompt_count() {
+    let mut session = compacted_tool_session(10);
+    session.add_message_with_display_role(
+        Role::User,
+        vec![
+            text("DM from peer: see screenshot"),
+            ContentBlock::Image {
+                media_type: "image/png".into(),
+                data: "aW1hZ2U=".into(),
+            },
+        ],
+        Some(StoredDisplayRole::Swarm),
+    );
+    let dm = session.messages.pop().unwrap();
+    session.messages.insert(1, dm);
+    std::sync::Arc::make_mut(session.compaction.as_mut().unwrap()).compacted_count += 1;
+
+    let (_, _, info) = render_messages_and_images_with_compacted_history(&session, 0);
+    assert_eq!(info.unwrap().hidden_user_prompts, 10);
+}
+
+#[test]
 fn compacted_background_wakes_match_effective_display_role() {
     let mut session = compacted_tool_session(10);
     for content in [

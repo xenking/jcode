@@ -155,42 +155,7 @@ pub use terminal_modes::*;
 #[path = "mod_parts/terminal_mode_tests.rs"]
 mod terminal_mode_tests;
 
-/// Hash a rendered image's transcript anchor into `hasher`. Shared by the
-/// default and `App` implementations of `side_pane_images_signature` so both
-/// stay in lockstep.
-pub(crate) fn hash_rendered_image_anchor(
-    anchor: Option<&crate::session::RenderedImageAnchor>,
-    hasher: &mut impl std::hash::Hasher,
-) {
-    use std::hash::Hash;
-    match anchor {
-        None => 0u8.hash(hasher),
-        Some(crate::session::RenderedImageAnchor::ToolCall { id }) => {
-            1u8.hash(hasher);
-            id.hash(hasher);
-        }
-        Some(crate::session::RenderedImageAnchor::UserPrompt { ordinal }) => {
-            2u8.hash(hasher);
-            ordinal.hash(hasher);
-        }
-    }
-}
-
-/// Hash every field that affects inline image rendering. The production App
-/// memoizes this signature until its image set changes, so exact payload hashing
-/// happens on image updates rather than during scrolling. Correctness matters
-/// here: sampling can miss a same-length change and reuse a stale prepared frame.
-pub(crate) fn hash_rendered_image_signature_fields(
-    image: &crate::session::RenderedImage,
-    hasher: &mut impl std::hash::Hasher,
-) {
-    use std::hash::Hash;
-
-    image.media_type.hash(hasher);
-    image.data.hash(hasher);
-    image.label.hash(hasher);
-    hash_rendered_image_anchor(image.anchor.as_ref(), hasher);
-}
+pub(crate) use ui::inline_image_ui::hash_rendered_image_signature_fields;
 
 #[derive(Debug, Clone)]
 pub struct JarvisCaption {

@@ -2,6 +2,10 @@
 use super::*;
 
 impl Agent {
+    pub(super) fn repair_missing_tool_outputs(&mut self) -> usize {
+        self.repair_missing_tool_outputs_with(TOOL_OUTPUT_MISSING_TEXT, true)
+    }
+
     /// Recover the live server context without clearing history, changing the
     /// session ID, or moving work into a new laptop-owned session.
     pub(crate) fn recover_runtime_context(&mut self) -> Result<serde_json::Value> {

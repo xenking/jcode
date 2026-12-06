@@ -131,11 +131,11 @@ pub type EventStream = Pin<Box<dyn Stream<Item = Result<StreamEvent>> + Send>>;
 /// Provider trait for LLM backends.
 #[async_trait]
 pub trait Provider: Send + Sync {
-    /// Bind requests to a stable application session for provider-side affinity.
-    /// This is distinct from a provider response id used to resume a stream.
-    /// Backends without session-affinity support can retain the default no-op.
+    /// Bind requests to application session affinity, not a provider response ID.
     fn set_session_id(&self, _session_id: &str) {}
 
+    /// Discard provider-owned continuation when entering a different route.
+    fn reset_request_continuation(&self) {}
     /// Signal the logical user turn before the first request or prewarm.
     async fn begin_turn(&self, _turn_id: &str) {}
 
