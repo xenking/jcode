@@ -26,6 +26,10 @@ pub(crate) enum PersistedSwarmMutationResponse {
     },
     Spawn {
         new_session_id: String,
+        #[serde(default)]
+        isolation: jcode_session_types::WorkerIsolation,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        working_dir: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         worker_speed: Option<jcode_message_types::WorkerSpeedStatus>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -55,6 +59,8 @@ impl PersistedSwarmMutationResponse {
             },
             Self::Spawn {
                 new_session_id,
+                isolation,
+                working_dir,
                 worker_speed,
                 approval_notes,
             } => match super::spawn_policy::stopped_spawn_message(&new_session_id) {
@@ -67,6 +73,8 @@ impl PersistedSwarmMutationResponse {
                     id,
                     session_id: session_id.to_string(),
                     new_session_id,
+                    isolation,
+                    working_dir,
                     worker_speed,
                     approval_notes,
                 },

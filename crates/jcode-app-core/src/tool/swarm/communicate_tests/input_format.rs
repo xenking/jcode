@@ -1,7 +1,7 @@
 #[test]
 fn spawn_initial_message_accepts_prompt_alias_and_prefers_explicit_initial_message() {
     let from_prompt: CommunicateInput = serde_json::from_value(serde_json::json!({
-        "action": "spawn",
+        "action": "spawn", "isolation": "shared",
         "prompt": "review the diff"
     }))
     .expect("prompt alias should deserialize");
@@ -11,7 +11,7 @@ fn spawn_initial_message_accepts_prompt_alias_and_prefers_explicit_initial_messa
     );
 
     let preferred: CommunicateInput = serde_json::from_value(serde_json::json!({
-        "action": "spawn",
+        "action": "spawn", "isolation": "shared",
         "initial_message": "preferred",
         "prompt": "fallback"
     }))
@@ -23,7 +23,7 @@ fn spawn_initial_message_accepts_prompt_alias_and_prefers_explicit_initial_messa
 
     for blank_initial_message in ["", " \t\n"] {
         let from_prompt: CommunicateInput = serde_json::from_value(serde_json::json!({
-            "action": "spawn",
+            "action": "spawn", "isolation": "shared",
             "initial_message": blank_initial_message,
             "prompt": "fallback"
         }))
@@ -35,7 +35,7 @@ fn spawn_initial_message_accepts_prompt_alias_and_prefers_explicit_initial_messa
     }
 
     let blank_messages: CommunicateInput = serde_json::from_value(serde_json::json!({
-        "action": "spawn",
+        "action": "spawn", "isolation": "shared",
         "initial_message": "",
         "prompt": "  "
     }))
@@ -277,6 +277,8 @@ fn format_members_renders_activity_progress_churn_and_turns() {
             files_touched: vec![],
             status: Some("running".to_string()),
             detail: Some("implementing".to_string()),
+            isolation: Some(jcode_session_types::WorkerIsolation::Worktree),
+            working_dir: Some("/tmp/review-worktree".into()),
             task_label: None,
             role: Some("agent".to_string()),
             is_headless: Some(false),
@@ -321,6 +323,7 @@ fn format_members_renders_activity_progress_churn_and_turns() {
 
     let text = output.output;
     assert!(text.contains("Activity: working (edit)"), "got: {text}");
+    assert!(text.contains("Checkout: worktree at /tmp/review-worktree"));
     assert!(text.contains("Progress: 3/7 todos"), "got: {text}");
     assert!(text.contains("12.3k tok/10s"), "got: {text}");
     assert!(text.contains("7 turns"), "got: {text}");

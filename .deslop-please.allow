@@ -306,7 +306,6 @@ long-file crates/jcode-base/src/compaction.rs
 long-file crates/jcode-base/src/compaction_tests.rs
 long-file crates/jcode-base/src/live_tests.rs
 long-file crates/jcode-base/src/provider/mod.rs
-long-file crates/jcode-base/src/session.rs
 long-file crates/jcode-base/src/session_tests/cases.rs
 long-file crates/jcode-compaction-core/src/snapcompact/renderer/snapcompact_render.rs
 long-file crates/jcode-provider-anthropic-runtime/src/lib.rs

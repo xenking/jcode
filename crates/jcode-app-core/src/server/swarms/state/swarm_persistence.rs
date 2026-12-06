@@ -134,6 +134,8 @@ pub struct PersistedSwarmMember {
     pub record: SwarmMemberRecord,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawn_grant: Option<jcode_session_types::SpawnGrant>,
+    #[serde(default)]
+    pub isolation: jcode_session_types::WorkerIsolation,
     /// Wall-clock time when the member entered its current terminal status.
     /// Legacy snapshots omit this; their snapshot timestamp becomes the
     /// conservative migration fallback so reports are not discarded eagerly.
@@ -332,6 +334,7 @@ fn to_persisted_member(member: &SwarmMember, snapshot_unix_ms: u64) -> Persisted
     PersistedSwarmMember {
         record: member.durable_record(),
         spawn_grant: member.runtime.spawn_grant.clone(),
+        isolation: member.runtime.isolation,
         terminal_since_unix_ms,
         stalled_secs: (member.status == "running")
             .then(|| super::swarm_watchdog::stalled_for_secs(&member.session_id))
@@ -516,6 +519,7 @@ fn decode_member(
             .unwrap_or_else(Instant::now);
     }
     recovered.runtime.spawn_grant = member.spawn_grant;
+    recovered.runtime.isolation = member.isolation;
     if recovered.report_back_to_session_id.is_some() && recovered.status != "stopped" {
         recovered.runtime.pending_model =
             crate::agent::worker_control::pending_model(&recovered.session_id);

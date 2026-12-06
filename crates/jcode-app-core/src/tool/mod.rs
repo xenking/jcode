@@ -341,27 +341,14 @@ impl Registry {
         let tool = self.tools.read().await.get(resolved).cloned();
         tool.map_or(ToolEffect::Unknown, |tool| {
             if self
-                .check_registered_input(tool.as_ref(), resolved, input)
+                .validators
+                .check_builtin(tool.as_ref(), resolved, input)
                 .is_err()
             {
                 return ToolEffect::Unknown;
             }
             dispatched_effect(tool.as_ref(), resolved, input, ctx)
         })
-    }
-
-    fn check_registered_input(
-        &self,
-        tool: &dyn Tool,
-        route: &str,
-        input: &Value,
-    ) -> Result<(), validation::Rejection> {
-        self.validators.check(
-            route,
-            validation::builtin_definition(tool, route),
-            validation::Contract::Builtin,
-            input,
-        )
     }
 
     /// A view for a *tool* sub-call (`batch`, `codemode`): same tool map, same
@@ -555,7 +542,8 @@ impl Registry {
         match tool {
             Some(tool)
                 if self
-                    .check_registered_input(tool.as_ref(), resolved, input)
+                    .validators
+                    .check_builtin(tool.as_ref(), resolved, input)
                     .is_ok() =>
             {
                 tool.mcp_approval(input).await
@@ -621,7 +609,8 @@ impl Registry {
         }
         let tool = self.tools.read().await.get(resolved).cloned();
         if tool.is_some_and(|tool| {
-            self.check_registered_input(tool.as_ref(), resolved, input)
+            self.validators
+                .check_builtin(tool.as_ref(), resolved, input)
                 .is_err()
         }) {
             return false;
@@ -804,7 +793,8 @@ impl Registry {
                 anyhow::bail!("Tool 'desktop_selfdev' requires a Jcode Desktop source checkout.");
             }
         }
-        if let Some(policy) = session_tool_policy(&ctx.session_id)
+        let policy = session_tool_policy(&ctx.session_id);
+        if let Some(policy) = policy.as_ref()
             && (!is_custom || policy.grant_locked)
         {
             if let Some(allowed) = policy.allowed_tools.as_ref()
@@ -866,6 +856,14 @@ impl Registry {
                 ledger.finished(seq, 0, &input, &rejected);
             }
             return rejected;
+        }
+
+        if policy.is_some_and(|policy| policy.is_read_only()) {
+            let effect = dispatched_effect(tool.as_ref(), resolved_name, &input, &ctx);
+            anyhow::ensure!(
+                effect.allowed_for_read_only_worker(),
+                "Tool '{resolved_name}' refused: this is a read-only worker ({effect:?})"
+            );
         }
 
         let mut read_guard = None;

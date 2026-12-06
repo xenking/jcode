@@ -300,6 +300,7 @@ async fn spawn_assignment_session(ctx: &ToolContext, worker: &WorkerSpawn) -> Re
         id: REQUEST_ID,
         session_id: ctx.session_id.clone(),
         working_dir: worker.working_dir.clone(),
+        isolation: None,
         initial_message: None,
         request_nonce: Some(ctx.tool_call_id.clone()),
         spawn_mode: worker.spawn_mode.clone(),
@@ -672,6 +673,7 @@ impl Tool for CommunicateTool {
                 "await_members" | "list" | "status" | "summary" | "plan_status" | "list_models"
                 | "list_swarms" | "sessions",
             ) => ToolEffect::HostRead,
+            Some("report") => ToolEffect::WorkerBookkeeping,
             _ => ToolEffect::Unknown,
         }
     }
@@ -1076,6 +1078,7 @@ impl Tool for CommunicateTool {
                     id: REQUEST_ID,
                     session_id: ctx.session_id.clone(),
                     working_dir: spawn.working_dir,
+                    isolation: Some(spawn.isolation),
                     initial_message: spawn.prompt,
                     request_nonce: Some(ctx.tool_call_id.clone()),
                     spawn_mode: spawn.spawn_mode,
@@ -1092,6 +1095,8 @@ impl Tool for CommunicateTool {
                 match send_request(request).await {
                     Ok(ServerEvent::CommSpawnResponse {
                         new_session_id,
+                        isolation,
+                        working_dir,
                         worker_speed,
                         approval_notes,
                         ..
@@ -1100,13 +1105,17 @@ impl Tool for CommunicateTool {
                             .as_ref()
                             .map(|speed| format!("\n{speed}"))
                             .unwrap_or_default();
+                        let checkout = crate::comm_format::format_worker_checkout(
+                            isolation,
+                            working_dir.as_deref(),
+                        );
                         let mut message = format!(
-                            "Spawned new agent: {new_session_id}{speed}\nLane {lane_id}: {seeded_count} todo item(s) prepopulated before startup and synced to your lane. The worker received its lane tasks automatically."
+                            "Spawned new agent: {new_session_id}{speed}\n{checkout}\nLane {lane_id}: {seeded_count} todo item(s) prepopulated before startup and synced to your lane. The worker received its lane tasks automatically."
                         );
                         append_notes(&mut message, &approval_notes);
                         Ok(ToolOutput::new(message)
                         .with_metadata(
-                            serde_json::json!({"session_id": new_session_id, "lane": lane_id, "seeded_todo_count": seeded_count, "lane_synced": true, "worker_speed": worker_speed}),
+                            serde_json::json!({"session_id": new_session_id, "lane": lane_id, "seeded_todo_count": seeded_count, "lane_synced": true, "worker_speed": worker_speed, "isolation": isolation, "working_dir": working_dir}),
                         ))
                     }
                     Ok(response) => {

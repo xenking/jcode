@@ -99,6 +99,9 @@ pub(super) async fn create_headless_session(
         report_back_to_session_id.clone(),
     );
     let mut spawn_grant = None;
+    let isolation = prepared
+        .as_ref()
+        .map_or_else(Default::default, |worker| worker.isolation);
     if let Some(worker) = prepared {
         spawn_grant = jcode_base::worker_budget::register_spawn(
             new_agent.session_id(),
@@ -113,6 +116,7 @@ pub(super) async fn create_headless_session(
                 speed_selection: worker.speed_selection,
                 profile: worker.profile,
                 grant: spawn_grant.clone(),
+                isolation,
             },
         )?;
     } else if report_back_to_session_id.is_some() {
@@ -260,6 +264,7 @@ pub(super) async fn create_headless_session(
                 todo_items: Vec::new(),
                 runtime: crate::protocol::SwarmMemberRuntime {
                     spawn_grant,
+                    isolation,
                     model: Some(provider_model),
                     provider: Some(provider_name),
                     auth_method,

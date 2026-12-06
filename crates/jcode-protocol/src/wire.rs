@@ -4,9 +4,7 @@ mod mcp;
 mod request_debug;
 pub use mcp::{SessionMcpServer, SessionMcpSetting, SessionMcpTransport};
 
-/// Serde default for boolean fields that should default to `true` when absent,
-/// so older clients that omit the field keep their previous (unconditional)
-/// behavior.
+/// Preserve unconditional behavior for older clients that omit a boolean.
 fn default_true() -> bool {
     true
 }
@@ -1185,6 +1183,8 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         working_dir: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        isolation: Option<jcode_session_types::WorkerIsolation>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         initial_message: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_nonce: Option<String>,
@@ -1202,8 +1202,7 @@ pub enum Request {
         /// Swarm UI label. Defaults to the first line of `initial_message`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
-        /// Optional agent profile for the worker (see `agents.profiles`).
-        /// Unset uses the lane's `lane_profile`, then no profile.
+        /// Defaults to the lane's profile, if any.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         profile: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

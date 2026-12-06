@@ -59,11 +59,21 @@ def prepare_nested_swarm(root, env):
             f"---\nname: {name}\ndescription: Isolated verification fixture\n---\n"
             f"NESTED_MODE_{name.upper()}\n")
     (workspace / "nested-fixture.txt").write_text("NESTED_REAL_READ\n")
-    run(["git", "init", "-q", workspace], env=env)
+    run(["git", "init", "-q", "-b", "trunk", workspace], env=env)
     run(["git", "add", "."], cwd=workspace, env=env)
     run(["git", "-c", "user.name=Verification Fixture", "-c", "user.email=verify@example.invalid",
          "commit", "-qm", "Seed isolated fixtures"], cwd=workspace, env=env)
-    for role in ("lead", "a", "b"):
+    origin = root / "nested-origin.git"
+    run(["git", "clone", "-q", "--bare", workspace, origin], env=env)
+    run(["git", "remote", "add", "origin", origin], cwd=workspace, env=env)
+    run(["git", "fetch", "-q", "origin"], cwd=workspace, env=env)
+    run(["git", "switch", "-qc", "coordinator-only"], cwd=workspace, env=env)
+    (workspace / "coordinator-only.txt").write_text("NOT_IN_ORIGIN\n")
+    run(["git", "add", "coordinator-only.txt"], cwd=workspace, env=env)
+    run(["git", "-c", "user.name=Verification Fixture", "-c", "user.email=verify@example.invalid",
+         "commit", "-qm", "Seed coordinator-only change"], cwd=workspace, env=env)
+    # The ready-worker recipe still exercises the existing working_dir override.
+    for role in ("lead", "a"):
         run(["git", "worktree", "add", "-qd", root / f"nested-{role}", "HEAD"], cwd=workspace, env=env)
     (root / "data/config.toml").write_text(
         '[agents.nesting]\ndefault_depth = 2\n'
@@ -699,6 +709,9 @@ class Harness:
             for role in ("root", "lead", "a", "b"):
                 for request in requests(role):
                     for step, result in replies(request).items():
+                        if (role, step) == ("b", "call_nested_write"):
+                            require("read-only worker" in result, f"Wrong write refusal: {result}")
+                            continue
                         require(not result.startswith('"[Error]'), f"{role}: {step} failed: {result}")
             return all(gate.is_file() for gate in gates)
 
@@ -721,6 +734,34 @@ class Harness:
             wait_for(lambda: any("call_nested_wait" in replies(r) for r in requests("lead")),
                      "orchestrator registered background await")
             self.persisted(lead, f"[e2e:nested:lead:{token}]", "Waiting for both workers.")
+            workspace = (self.root / "workspace").resolve()
+            modes = {"lead": "shared", "a": "worktree", "b": "read-only"}
+            paths = {role: Path(before[role]["working_dir"]).resolve() for role in roles}
+            lead_replies = replies(requests("lead")[-1])
+            root_replies = replies(requests("root")[-1])
+            for role, mode in modes.items():
+                require(before[role]["isolation"] == mode, f"Wrong worker isolation: {role}")
+                checkout = f"Checkout: {mode} at {before[role]['working_dir']}"
+                spawn_reply = (root_replies if role == "lead" else lead_replies)[f"call_nested_{role}"]
+                require(checkout in spawn_reply, f"Spawn did not report checkout: {spawn_reply}")
+                if role != "lead":
+                    require(checkout in lead_replies["call_nested_list"], f"List omitted {checkout}")
+            require(paths["lead"] == paths["b"] == workspace, "Shared or read-only worker changed checkout")
+            worktree = paths["a"]
+            require(worktree.parent == (self.root / "data/wt").resolve() and (worktree / ".git").is_file(),
+                    f"Daemon did not create a linked worktree: {worktree}")
+            branch = run(["git", "branch", "--show-current"], cwd=worktree, env=self.env).stdout.strip()
+            require(branch.startswith("wt/nested-a-") and worktree.name == f"{branch[3:]}-workspace",
+                    f"Unexpected worktree path and branch: {worktree}, {branch}")
+            base = run(["git", "rev-parse", "origin/trunk"], cwd=workspace, env=self.env).stdout
+            head = run(["git", "rev-parse", "HEAD"], cwd=worktree, env=self.env).stdout
+            require(head == base and not (worktree / "coordinator-only.txt").exists(),
+                    "Worktree was not branched from origin's default")
+            require((workspace / f"{token}-lead-write.txt").read_text() == "lead wrote\n",
+                    "Shared worker did not write to the parent checkout")
+            require((worktree / f"{token}-a-write.txt").read_text() == "a wrote\n" and
+                    not (workspace / f"{token}-a-write.txt").exists(), "Worktree write escaped into the parent")
+            require(not (workspace / f"{token}-b-write.txt").exists(), "Read-only worker wrote a file")
             held = {role: replies(requests(role)[-1]) for role in roles[1:]}
             for role, results in held.items():
                 require("NESTED_REAL_READ" in results.get("call_nested_read", ""),
@@ -744,8 +785,9 @@ class Harness:
                 resumed = wait_for(lambda: requests(role, post), f"leaf {role} resumed automatically")[0]
                 require(replies(resumed) == held[role],
                         f"Leaf {role} did not recover the completed read")
-                require("swarm" not in {t["function"]["name"] for t in resumed["tools"]},
-                        f"Leaf {role} gained swarm after reload")
+                tools = {t["function"]["name"] for t in resumed["tools"]}
+                require(("swarm" in tools) == (role == "b"),
+                        f"Leaf {role} changed its swarm tool grant after reload")
                 dump(self.evidence / f"{label}-leaf-{role}-resumed.json", resumed)
             trace = self.root / "data/reload-traces" / (reload_id + ".jsonl")
             shutil.copy2(trace, self.evidence / f"{label}-exec.jsonl")
@@ -760,14 +802,28 @@ class Harness:
         require(sum(aggregate in text for text in delivered) == 1 and not any(
             f"NESTED_LEAF_{role}_{token}" in text for text in delivered for role in roles[1:]),
             "Root did not receive exactly one integrated result")
-        integrated = next(r for r in requests("lead", post) if any(
-            "All 2 members are done:" in json.dumps(m.get("content")) for m in r["messages"]))
-        require(all(f"NESTED_LEAF_{role}_{token}" in json.dumps(integrated["messages"]) for role in roles[1:]),
-                "Orchestrator did not see both results in its drain")
+        integrated = next((r for r in requests("lead", post) if all(
+            any(f"NESTED_LEAF_{role}_{token}" in json.dumps(m.get("content"))
+                for m in r["messages"] if m.get("role") == "user") for role in roles[1:])), None)
+        require(integrated, "Orchestrator did not see both results after reload")
         after = roster()
-        keys = ("session_id", "report_back_to_session_id", "spawn_grant")
+        keys = ("session_id", "report_back_to_session_id", "spawn_grant", "isolation", "working_dir")
         require(set(after) == set(before) and all(after[r][k] == before[r][k] for r in roles for k in keys),
-                "Reload changed the tree, parent edges, or grants")
+                "Reload changed the worker tree, grants, or checkout isolation")
+        readonly = replies(requests("b", post)[-1])
+        require("read-only worker" in readonly.get("call_nested_write_after_reload", "") and
+                not (workspace / f"{token}-b-write_after_reload.txt").exists(),
+                "Read-only worker could write after reload")
+        require("read-only worker" in readonly.get("call_nested_add", ""),
+                "Read-only worker could add a task instead of updating its assignment")
+        require('"status":"completed"' in json.loads(readonly["call_nested_done_b"]) and
+                "Report recorded with status `completed`" in readonly["call_nested_finish_b"],
+                "Read-only worker could not complete its assigned lane and report")
+        require((worktree / f"{token}-a-write.txt").read_text() == "a wrote\n",
+                "Reload removed uncommitted work")
+        dump(self.evidence / f"{label}-isolation.json", {"branch": branch, "base": base.strip(),
+             "paths": {role: str(path) for role, path in paths.items()}, "modes": modes,
+             "denial_after_reload": readonly["call_nested_write_after_reload"]})
         dump(self.evidence / f"{label}-after-restart.json", after)
         dump(self.evidence / f"{label}-lead-first-request.json", first)
         dump(self.evidence / f"{label}-lead-drained.json", integrated)

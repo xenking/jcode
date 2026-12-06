@@ -92,7 +92,9 @@ pub use jcode_session_types::{
     StoredCompactionState, StoredDisplayRole, StoredMemoryInjection, StoredMessage,
     StoredTokenUsage, strip_reload_interruption_marker,
 };
-use journal::{PersistVectorMode, SessionJournalMeta, SessionPersistState};
+#[cfg(test)]
+use journal::SessionJournalMeta;
+use journal::{PersistVectorMode, SessionPersistState};
 pub use maintenance::prune_old_session_backups;
 pub use memory_profile::SessionMemoryProfileSnapshot;
 use memory_profile::{
@@ -151,6 +153,8 @@ pub struct Session {
     /// Kept in the header for bounded session metadata reads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     spawn_grant: Option<jcode_session_types::SpawnGrant>,
+    #[serde(default)]
+    worker_isolation: jcode_session_types::WorkerIsolation,
     #[serde(deserialize_with = "parallel_messages::deserialize")]
     messages: Vec<StoredMessage>,
     /// Full assembled system prompt replacement, including an intentionally empty prompt.
@@ -374,6 +378,8 @@ struct SessionStartupStub {
     #[serde(default)]
     spawn_grant: Option<jcode_session_types::SpawnGrant>,
     #[serde(default)]
+    worker_isolation: jcode_session_types::WorkerIsolation,
+    #[serde(default)]
     spawn_usage: jcode_session_types::SpawnUsage,
     #[serde(default)]
     improve_mode: Option<SessionImproveMode>,
@@ -512,6 +518,7 @@ impl Session {
         session.agent_model_overrides = stub.agent_model_overrides;
         session.agent_profile = stub.agent_profile;
         session.spawn_grant = stub.spawn_grant;
+        session.worker_isolation = stub.worker_isolation;
         session.spawn_usage = stub.spawn_usage;
         session.improve_mode = stub.improve_mode;
         session.autoreview_enabled = stub.autoreview_enabled;
@@ -568,6 +575,7 @@ impl Session {
         session.agent_model_overrides = snapshot.agent_model_overrides;
         session.agent_profile = snapshot.agent_profile;
         session.spawn_grant = snapshot.spawn_grant;
+        session.worker_isolation = snapshot.worker_isolation;
         session.spawn_usage = snapshot.spawn_usage;
         session.improve_mode = snapshot.improve_mode;
         session.autoreview_enabled = snapshot.autoreview_enabled;
@@ -794,74 +802,6 @@ impl Session {
         }
     }
 
-    fn journal_meta(&self) -> SessionJournalMeta {
-        SessionJournalMeta {
-            parent_id: self.parent_id.clone(),
-            title: self.title.clone(),
-            custom_title: self.custom_title.clone(),
-            system_prompt: self.system_prompt.clone(),
-            pinned_skill: self.pinned_skill.clone(),
-            pinned_skills: self.pinned_skills.clone(),
-            pinned_skill_arguments: self.pinned_skill_arguments.clone(),
-            updated_at: self.updated_at,
-            compaction: self.compaction.clone(),
-            compaction_unchanged: false,
-            provider_session_id: self.provider_session_id.clone(),
-            model_usage_turn_id: self.model_usage_turn_id.clone(),
-            unknown_spend: self.unknown_spend,
-            provider_key: self.provider_key.clone(),
-            route_api_method: self.route_api_method.clone(),
-            route_api_method_present: true,
-            model: self.model.clone(),
-            reasoning_effort: self.reasoning_effort.clone(),
-            speed_selection: self.speed_selection.clone(),
-            worker_speed: self.worker_speed.clone(),
-            is_swarm_worker: self.is_swarm_worker,
-            worker_model_approval: self.worker_model_approval.clone(),
-            context_cap: self.context_cap,
-            subagent_model: self.subagent_model.clone(),
-            routed_key_account: self.routed_key_account.clone(),
-            agent_model_overrides: self.agent_model_overrides.clone(),
-            agent_profile: self.agent_profile.clone(),
-            spawn_grant: self.spawn_grant.clone(),
-            spawn_usage: self.spawn_usage,
-            improve_mode: self.improve_mode,
-            autoreview_enabled: self.autoreview_enabled,
-            autojudge_enabled: self.autojudge_enabled,
-            is_canary: self.is_canary,
-            testing_build: self.testing_build.clone(),
-            working_dir: self.working_dir.clone(),
-            original_working_dir: self.original_working_dir.clone(),
-            short_name: self.short_name.clone(),
-            status: self.status.clone(),
-            last_pid: self.last_pid,
-            last_active_at: self.last_active_at,
-            last_provider_request_at: self.last_provider_request_at,
-            last_provider_cache_domain: self.last_provider_cache_domain.clone(),
-            last_cache_expiry_compaction_for: self.last_cache_expiry_compaction_for,
-            is_debug: self.is_debug,
-            hidden: self.hidden,
-            saved: self.saved,
-            save_label: self.save_label.clone(),
-        }
-    }
-
-    fn reset_persist_state(&mut self, snapshot_exists: bool) {
-        self.persist_state = SessionPersistState {
-            snapshot_exists,
-            messages_len: self.messages.len(),
-            env_snapshots_len: self.env_snapshots.len(),
-            memory_injections_len: self.memory_injections.len(),
-            replay_events_len: self.replay_events.len(),
-            messages_mode: PersistVectorMode::Clean,
-            env_snapshots_mode: PersistVectorMode::Clean,
-            memory_injections_mode: PersistVectorMode::Clean,
-            replay_events_mode: PersistVectorMode::Clean,
-            last_meta: Some(self.journal_meta()),
-            transcript_stripped: self.persist_state.transcript_stripped,
-        };
-    }
-
     fn reset_provider_messages_cache(&mut self) {
         self.provider_messages_cache.clear();
         self.provider_message_prefix_hashes_cache.clear();
@@ -1017,67 +957,6 @@ impl Session {
         }
     }
 
-    fn apply_journal_meta(&mut self, meta: SessionJournalMeta) {
-        self.parent_id = meta.parent_id;
-        self.title = meta.title;
-        self.custom_title = meta.custom_title;
-        self.system_prompt = meta.system_prompt;
-        self.pinned_skill = meta.pinned_skill;
-        self.pinned_skills = meta.pinned_skills;
-        self.pinned_skill_arguments = meta.pinned_skill_arguments;
-        self.updated_at = meta.updated_at;
-        if !meta.compaction_unchanged {
-            self.compaction = meta.compaction;
-        }
-        self.provider_session_id = meta.provider_session_id;
-        self.model_usage_turn_id = meta.model_usage_turn_id;
-        self.unknown_spend = meta.unknown_spend;
-        self.provider_key = meta.provider_key;
-        if meta.route_api_method_present {
-            self.route_api_method = meta.route_api_method;
-        }
-        self.model = meta.model;
-        self.normalize_placeholder_model();
-        self.reasoning_effort = meta.reasoning_effort;
-        self.speed_selection = meta.speed_selection;
-        self.worker_speed = meta.worker_speed;
-        self.is_swarm_worker = meta.is_swarm_worker;
-        self.worker_model_approval = meta.worker_model_approval;
-        self.context_cap = meta.context_cap;
-        self.subagent_model = meta.subagent_model;
-        self.routed_key_account = meta.routed_key_account;
-        self.agent_model_overrides = meta.agent_model_overrides;
-        self.agent_profile = meta.agent_profile;
-        self.spawn_grant = meta.spawn_grant;
-        self.spawn_usage = meta.spawn_usage;
-        self.improve_mode = meta.improve_mode;
-        self.autoreview_enabled = meta.autoreview_enabled;
-        self.autojudge_enabled = meta.autojudge_enabled;
-        self.is_canary = meta.is_canary;
-        self.testing_build = meta.testing_build;
-        self.working_dir = meta.working_dir;
-        self.original_working_dir = meta.original_working_dir;
-        self.short_name = meta.short_name;
-        self.status = meta.status;
-        self.last_pid = meta.last_pid;
-        self.last_active_at = meta.last_active_at;
-        // Pre-cache-expiry journals did not record these timestamps.
-        self.last_provider_request_at = meta
-            .last_provider_request_at
-            .or(self.last_provider_request_at);
-        if let Some(domain) = meta.last_provider_cache_domain {
-            self.last_provider_cache_domain = Some(domain);
-        }
-        self.last_cache_expiry_compaction_for = meta
-            .last_cache_expiry_compaction_for
-            .or(self.last_cache_expiry_compaction_for);
-        self.is_debug = meta.is_debug;
-        self.hidden = meta.hidden;
-        self.saved = meta.saved;
-        self.save_label = meta.save_label;
-        self.mark_memory_profile_dirty();
-    }
-
     pub fn create_with_id(
         session_id: String,
         parent_id: Option<String>,
@@ -1118,6 +997,7 @@ impl Session {
             agent_model_overrides: AgentModelOverrides::new(),
             agent_profile: None,
             spawn_grant: None,
+            worker_isolation: Default::default(),
             spawn_usage: Default::default(),
             improve_mode: None,
             autoreview_enabled: None,
@@ -1156,7 +1036,6 @@ impl Session {
     }
 
     pub fn create(parent_id: Option<String>, title: Option<String>) -> Self {
-        let now = Utc::now();
         // Keep memorable identities distinct across all currently active
         // sessions. This naturally covers swarm members and survives a server
         // reload because active PID markers retain their encoded short names.
@@ -1165,72 +1044,8 @@ impl Session {
             .filter_map(|session_id| extract_session_name(&session_id).map(str::to_string))
             .collect::<HashSet<_>>();
         let (id, short_name) = new_memorable_session_id_avoiding(&used_names);
-        let is_debug = default_is_test_session();
-        let mut session = Self {
-            id,
-            parent_id,
-            title,
-            custom_title: None,
-            created_at: now,
-            updated_at: now,
-            messages: Vec::new(),
-            system_prompt: None,
-            pinned_skill: None,
-            pinned_skills: Vec::new(),
-            pinned_skill_arguments: Default::default(),
-            model_usage_turn_id: None,
-            unknown_spend: Default::default(),
-            compaction: None,
-            provider_session_id: None,
-            provider_key: None,
-            model: None,
-            route_api_method: None,
-            reasoning_effort: None,
-            speed_selection: None,
-            worker_speed: None,
-            is_swarm_worker: false,
-            agent_started: false,
-            worker_model_approval: None,
-            context_cap: None,
-            subagent_model: None,
-            routed_key_account: None,
-            agent_model_overrides: AgentModelOverrides::new(),
-            agent_profile: None,
-            spawn_grant: None,
-            spawn_usage: Default::default(),
-            improve_mode: None,
-            autoreview_enabled: None,
-            autojudge_enabled: None,
-            is_canary: false,
-            testing_build: None,
-            working_dir: current_working_dir_string(),
-            original_working_dir: None,
-            short_name: Some(short_name),
-            status: SessionStatus::Active,
-            last_pid: Some(std::process::id()),
-            last_active_at: Some(now),
-            last_provider_request_at: None,
-            last_provider_cache_domain: None,
-            last_cache_expiry_compaction_for: None,
-            is_debug,
-            hidden: false,
-            side_question_message_start: None,
-            saved: false,
-            save_label: None,
-            env_snapshots: Vec::new(),
-            memory_injections: Vec::new(),
-            replay_events: Vec::new(),
-            migration_epoch: 0,
-            ephemeral: false,
-            persist_state: SessionPersistState::default(),
-            provider_messages_cache: Vec::new(),
-            provider_message_prefix_hashes_cache: Vec::new(),
-            provider_messages_cache_len: 0,
-            provider_messages_cache_mode: PersistVectorMode::Full,
-            memory_profile_cache: SessionMemoryProfileCache::default(),
-            memory_profile_dirty: false,
-        };
-        session.reset_persist_state(false);
+        let mut session = Self::create_with_id(id, parent_id, title);
+        session.short_name = Some(short_name);
         session
     }
 

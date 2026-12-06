@@ -181,7 +181,7 @@ async fn communicate_assign_next_assigns_next_runnable_task() {
     let spawn_output = tool
         .execute(
             json!({
-                "action": "spawn",
+                "action": "spawn", "isolation": "shared",
                 "label": "next-task worker"
             }),
             ctx.clone(),
@@ -314,7 +314,7 @@ async fn communicate_assign_next_can_prefer_fresh_spawn_server_side() {
 
     let existing_output = tool
         .execute(
-            json!({"action": "spawn", "label": "existing worker"}),
+            json!({"action": "spawn", "isolation": "shared", "label": "existing worker"}),
             ctx.clone(),
         )
         .await
@@ -518,7 +518,7 @@ async fn communicate_assign_task_can_prefer_fresh_spawn_over_reuse() {
     let existing_output = tool
         .execute(
             json!({
-                "action": "spawn",
+                "action": "spawn", "isolation": "shared",
                 "label": "reusable worker"
             }),
             ctx.clone(),

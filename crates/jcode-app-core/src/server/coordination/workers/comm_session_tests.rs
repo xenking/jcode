@@ -1,10 +1,11 @@
 #![cfg_attr(test, allow(clippy::await_holding_lock))]
 
+use super::spawn_workspace::resolve as resolve_spawn_working_dir;
 use super::{
     CoordinatorSpawnIdentity, ensure_spawn_coordinator_swarm, owns_worker,
     prepare_visible_spawn_session, register_visible_spawned_member,
-    resolve_coordinator_spawn_identity, resolve_spawn_working_dir, resolve_stop_target_session,
-    resolve_swarm_spawn_selection, spawn_admission_lock,
+    resolve_coordinator_spawn_identity, resolve_stop_target_session, resolve_swarm_spawn_selection,
+    spawn_admission_lock,
 };
 use crate::agent::Agent;
 use crate::message::{Message, ToolDefinition};
@@ -424,6 +425,7 @@ async fn assert_premium_worker_approval(model: &str, auto_lane: bool, speed: Opt
             "swarm",
             lane,
             Some(home.path().to_string_lossy().into_owned()),
+            None,
             Some("Execute isolated fake turn".into()),
             Some(crate::config::SwarmSpawnMode::Headless),
             None,

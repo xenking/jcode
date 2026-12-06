@@ -3,11 +3,165 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, ensure};
 use jcode_session_types::SpawnGrant;
 
-use super::{HashMap, RwLock, SwarmMember};
+use super::{HashMap, RwLock, Session, SessionAgents, SwarmMember};
 
-/// A spawned agent that delegates must give each of its workers a checkout
-/// nobody else holds. A root's own workers keep today's rule: they may share
-/// the root's directory, which automatic lane dispatch relies on.
+pub(super) async fn resolve(
+    requested_working_dir: Option<String>,
+    req_session_id: &str,
+    sessions: &SessionAgents,
+    swarm_members: &RwLock<HashMap<String, SwarmMember>>,
+) -> anyhow::Result<Option<String>> {
+    if requested_working_dir
+        .as_deref()
+        .is_some_and(|dir| !dir.trim().is_empty())
+    {
+        return Ok(requested_working_dir);
+    }
+
+    if let Some(agent_dir) = {
+        let agent_sessions = sessions.snapshot().await;
+        agent_sessions.get(req_session_id).and_then(|agent| {
+            // A tool-issued spawn may hold the agent lock. Use membership or
+            // the saved session when the live agent is busy.
+            match agent.try_lock() {
+                Ok(agent) => agent.working_dir().map(str::to_owned),
+                Err(_) => None,
+            }
+        })
+    } && !agent_dir.trim().is_empty()
+    {
+        return Ok(Some(agent_dir));
+    }
+
+    let member_dir = swarm_members
+        .read()
+        .await
+        .get(req_session_id)
+        .and_then(|member| member.working_dir.as_ref())
+        .map(|dir| dir.display().to_string())
+        .filter(|dir| !dir.trim().is_empty());
+    if member_dir.is_some() {
+        return Ok(member_dir);
+    }
+    Ok(Session::load_startup_stub(req_session_id)?
+        .working_dir()
+        .filter(|dir| !dir.trim().is_empty())
+        .map(str::to_owned))
+}
+
+pub(super) async fn create_worktree(path: Option<&str>, label: Option<&str>) -> Result<String> {
+    let source = path.map_or_else(std::env::current_dir, |path| Ok(PathBuf::from(path)))?;
+    let common_dir = git(
+        &source,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .await
+    .with_context(|| {
+        format!(
+            "worktree isolation requires a Git repository: {}",
+            source.display()
+        )
+    })?;
+    let common_dir = Path::new(&common_dir);
+    let repo = if common_dir.file_name().is_some_and(|name| name == ".git") {
+        common_dir.parent().and_then(Path::file_name)
+    } else {
+        common_dir.file_stem()
+    };
+    let repo = repo.map(std::ffi::OsStr::to_string_lossy);
+    let repo = worktree_name(repo.as_deref(), "repo");
+    let label = worktree_name(label, "worker");
+    let name = format!("{label}-{}", uuid::Uuid::new_v4().simple());
+    let branch = format!("wt/{name}");
+    let base = default_remote_branch(&source).await?;
+    let worktrees = crate::storage::jcode_dir()?.join("wt");
+    let target = worktrees.join(format!("{name}-{repo}"));
+    let target_str = target.to_str().context("worktree path is not UTF-8")?;
+    tokio::fs::create_dir_all(&worktrees).await?;
+    git(
+        &source,
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "worktree",
+            "add",
+            "--no-track",
+            "-b",
+            &branch,
+            target_str,
+            &base,
+        ],
+    )
+    .await
+    .with_context(|| format!("could not create worktree {} from {base}", target.display()))?;
+    Ok(target_str.to_owned())
+}
+
+fn worktree_name(value: Option<&str>, fallback: &str) -> String {
+    let name: String = value
+        .unwrap_or(fallback)
+        .chars()
+        .take(40)
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let name = name.trim_matches('-');
+    if name.is_empty() {
+        fallback.into()
+    } else {
+        name.into()
+    }
+}
+
+async fn default_remote_branch(source: &Path) -> Result<String> {
+    if let Ok(reference) = git(
+        source,
+        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+    )
+    .await
+    {
+        return Ok(reference);
+    }
+    let advertised = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        git(source, &["ls-remote", "--symref", "origin", "HEAD"]),
+    )
+    .await
+    .context("timed out resolving the default branch of origin")?
+    .context("cannot resolve the default branch of origin")?;
+    let branch = advertised
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("ref: refs/heads/")?
+                .strip_suffix("\tHEAD")
+        })
+        .context("origin does not advertise a default branch")?;
+    Ok(format!("refs/remotes/origin/{branch}"))
+}
+
+async fn git(source: &Path, args: &[&str]) -> Result<String> {
+    let output = tokio::process::Command::new("git")
+        .current_dir(source)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .kill_on_drop(true)
+        .args(args)
+        .output()
+        .await
+        .context("could not run git")?;
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+}
+
+/// Preserve the old nested checkout rule for clients that omit isolation.
 pub(super) async fn check(
     path: Option<&str>,
     requester: &str,
@@ -79,6 +233,20 @@ fn read_only(grant: &SpawnGrant) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn worktree_isolation_refuses_a_non_git_directory() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let error = create_worktree(dir.path().to_str(), None)
+            .await
+            .expect_err("non-Git directories cannot host a worktree");
+        assert!(
+            error
+                .to_string()
+                .contains("worktree isolation requires a Git repository")
+        );
+        Ok(())
+    }
 
     fn member(id: &str, dir: &Path, parent: Option<&str>) -> SwarmMember {
         let now = std::time::Instant::now();

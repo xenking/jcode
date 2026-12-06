@@ -1,5 +1,30 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WorkerIsolation {
+    #[default]
+    Shared,
+    Worktree,
+    ReadOnly,
+}
+
+impl WorkerIsolation {
+    pub fn is_shared(&self) -> bool {
+        *self == Self::Shared
+    }
+}
+
+impl std::fmt::Display for WorkerIsolation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Shared => "shared",
+            Self::Worktree => "worktree",
+            Self::ReadOnly => "read-only",
+        })
+    }
+}
+
 /// Authority requested for a spawned session. The daemon persists only the
 /// effective grant, after checking it against the spawner and server policy.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

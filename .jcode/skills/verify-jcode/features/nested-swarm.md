@@ -11,9 +11,9 @@ E=/absolute/path/to/new-evidence-dir
 "$V" cleanup --evidence "$E"
 ```
 
-The fixture gives the private root a depth of two and creates three disposable Git worktrees. The root uses the real `swarm spawn` tool to give its orchestrator depth one, two descendant slots, a tool allowlist, and the `poteto-mode` and `swarm` skill fixtures. Check both skill bodies in the orchestrator's first inference. The orchestrator spawns two leaves with narrower tool access and starts a real background `await_members`.
+The fixture gives the private root a depth of two and a local bare Git origin whose default branch differs from the coordinator's branch. The root uses `swarm spawn` to give a `shared` orchestrator depth one, two descendant slots, a tool allowlist, and both skill fixtures. The orchestrator writes to the root checkout, spawns a `worktree` writer and a `read-only` reader, lists both workspaces, and starts a real background `await_members`.
 
-Both leaves complete a read before the loopback model holds their responses. The drive exec-restarts only the private daemon. Each leaf must resume with its read result intact and without `swarm` in its tool catalog. Then the model releases both leaves, the recovered await delivers their results to the orchestrator, and the root receives one combined report. Compare the saved before and after rosters for identical session IDs, parent edges, and grants. The drive retains the provider requests, reload trace, rosters, frames, and cleanup result.
+The drive checks the spawn and list responses, the worktree's branch and base, and where the files actually land. Both leaves read successfully and the read-only leaf's write is refused. The drive exec-restarts only the private daemon. Both leaves resume with their reads intact, the read-only leaf is still refused a new write, and the worktree keeps its uncommitted file. The orchestrator receives both results through the normal completion routes and the root receives one report. The drive retains the provider requests, checkout evidence, reload trace, rosters, frames, and cleanup result.
 
 ## Ready workers
 

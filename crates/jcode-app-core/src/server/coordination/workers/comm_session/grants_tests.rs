@@ -218,6 +218,7 @@ async fn admit_cell(inputs: &Inputs, provider: Arc<dyn Provider>) -> Result<Opti
         }
     };
     let prepared = crate::server::premium_spawn::PreparedSwarmWorker {
+        isolation: Default::default(),
         provider,
         model: "m".into(),
         provider_key: Some("test".into()),
@@ -234,16 +235,7 @@ async fn admit_cell(inputs: &Inputs, provider: Arc<dyn Provider>) -> Result<Opti
         grant: None,
     };
     let members = RwLock::new(members);
-    admit(
-        requester,
-        &members,
-        &config,
-        Some(request),
-        None,
-        None,
-        &prepared,
-    )
-    .await
+    admit(requester, &members, &config, Some(request), None, &prepared).await
 }
 
 struct FirstTurn {
@@ -265,6 +257,7 @@ async fn first_turn(grant: SpawnGrant, probe_tool: bool) -> FirstTurn {
             None,
             None,
             crate::session::SwarmWorkerSetup {
+                isolation: Default::default(),
                 approval: None,
                 speed: jcode_message_types::WorkerSpeedStatus {
                     requested: Default::default(),

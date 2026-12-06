@@ -95,6 +95,7 @@ async fn prepare_granted_worker(fx: &mut Fixture, grant: jcode_session_types::Sp
             None,
             None,
             crate::session::SwarmWorkerSetup {
+                isolation: Default::default(),
                 approval: None,
                 speed: jcode_message_types::WorkerSpeedStatus {
                     requested: Default::default(),

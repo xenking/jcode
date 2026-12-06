@@ -59,6 +59,8 @@ pub(super) struct RemoteStartupSessionSnapshot {
     #[serde(default)]
     pub(super) spawn_grant: Option<jcode_session_types::SpawnGrant>,
     #[serde(default)]
+    pub(super) worker_isolation: jcode_session_types::WorkerIsolation,
+    #[serde(default)]
     pub(super) spawn_usage: jcode_session_types::SpawnUsage,
     #[serde(default)]
     pub(super) improve_mode: Option<SessionImproveMode>,

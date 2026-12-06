@@ -30,7 +30,7 @@ pub mod routing_acct;
 pub mod routing_gate;
 mod spawn_grant;
 pub use rewind::{RewindAnchor, RewindMessageKey};
-pub use spawn_grant::{SpawnGrant, SpawnLimits, SpawnModelPolicy, SpawnRights};
+pub use spawn_grant::{SpawnGrant, SpawnLimits, SpawnModelPolicy, SpawnRights, WorkerIsolation};
 mod spawn_usage;
 pub use spawn_usage::{SpawnLimitKind, SpawnUsage, SwarmUsage};
 mod title;

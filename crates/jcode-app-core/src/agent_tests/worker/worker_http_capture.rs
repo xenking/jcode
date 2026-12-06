@@ -229,6 +229,7 @@ async fn faulty_worker_turn(
             None,
             None,
             crate::session::SwarmWorkerSetup {
+                isolation: Default::default(),
                 approval: None,
                 speed: jcode_message_types::WorkerSpeedStatus {
                     requested: Default::default(),

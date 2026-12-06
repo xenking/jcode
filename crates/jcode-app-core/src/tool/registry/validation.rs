@@ -25,6 +25,22 @@ struct Prepared {
 #[derive(Default)]
 pub(super) struct Validators(Mutex<HashMap<Definition, Arc<Compiled>>>);
 
+impl Validators {
+    pub(super) fn check_builtin(
+        &self,
+        tool: &dyn Tool,
+        name: &str,
+        input: &Value,
+    ) -> Result<(), Rejection> {
+        self.check(
+            name,
+            builtin_definition(tool, name),
+            Contract::Builtin,
+            input,
+        )
+    }
+}
+
 #[derive(Hash, Eq, PartialEq)]
 struct Definition {
     name: String,

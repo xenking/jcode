@@ -119,9 +119,14 @@ pub(super) fn parameters() -> Value {
                 "minimum": 1,
                 "description": "Spawn lane phase (default active)."
             },
+            "isolation": {
+                "type": "string",
+                "enum": ["shared", "worktree", "read-only"],
+                "description": "Required for spawn."
+            },
             "working_dir": {
                 "type": "string",
-                "description": "Spawn directory override. Omit to inherit the requesting session's directory."
+                "description": "Spawn override. Omit to inherit the requesting session's directory."
             },
             "prompt": {
                 "type": "string",

@@ -365,7 +365,7 @@ async fn communicate_spawn_reports_completion_and_refuses_stopped_worker_replay(
     let ctx = test_ctx(&watcher_session, &repo_dir);
 
     let spawn = json!({
-        "action": "spawn",
+        "action": "spawn", "isolation": "shared",
         "label": "report-back worker",
         "prompt": "Reply with exactly AUTH_TEST_OK and nothing else."
     });
@@ -429,7 +429,7 @@ async fn communicate_spawn_reports_completion_and_refuses_stopped_worker_replay(
         stopped.contains(&spawned_session) && stopped.contains("is stopped"),
         "{stopped}"
     );
-    let renamed_prompt = json!({"action": "spawn", "label": spawn["label"], "prompt": "Attempt with different request identity"});
+    let renamed_prompt = json!({"action": "spawn", "isolation": "shared", "label": spawn["label"], "prompt": "Attempt with different request identity"});
     let stopped = tool
         .execute(renamed_prompt, ctx)
         .await
@@ -484,7 +484,7 @@ async fn communicate_spawn_with_seeded_lane_and_summary_work_end_to_end() {
     let spawn_output = tool
         .execute(
             json!({
-                "action": "spawn",
+                "action": "spawn", "isolation": "shared",
                 "label": "summary worker"
             }),
             ctx.clone(),

@@ -29,7 +29,7 @@ def text_of(message):
     return "\n".join(part.get("text", "") for part in content if isinstance(part, dict))
 
 
-def nested_response(messages, text_of, control, hold):
+def nested_response(messages, text_of, hold):
     # Look at the original brief too: the await notification is a new turn.
     marker = next((match for message in messages if message.get("role") == "user"
                    if (match := re.search(r"\[e2e:nested:(root|lead|a|b):([a-z0-9_]+)\]",
@@ -45,10 +45,14 @@ def nested_response(messages, text_of, control, hold):
             "name": tool, "arguments": json.dumps(dict(args, intent=f"Nested swarm fixture: {step}")),
         }}]
 
-    def spawn(child, step=None, **grant):
-        return call(step or child, "swarm", action="spawn", label=f"nested-{child}",
+    def spawn(child, **grant):
+        return call(child, "swarm", action="spawn", label=f"nested-{child}",
                     prompt=f"[e2e:nested:{child}:{token}]", spawn_mode="headless",
-                    working_dir=str(control.parent / f"nested-{child}"), **grant)
+                    isolation={"lead": "shared", "a": "worktree", "b": "read-only"}[child],
+                    **grant)
+
+    def write(step):
+        return call(step, "write", file_path=f"{token}-{role}-{step}.txt", content=f"{role} wrote\n")
 
     def done(lane):
         return call(f"done_{lane}", "todo", update=[{"name": f"nested-{lane}",
@@ -56,32 +60,50 @@ def nested_response(messages, text_of, control, hold):
 
     if role == "root":
         if "call_nested_lead" not in replies:
-            return spawn("lead", modes=["poteto-mode", "swarm"], tools=["swarm", "todo", "read"],
+            return spawn("lead", modes=["poteto-mode", "swarm"], tools=["swarm", "todo", "read", "write"],
                          spawn={"depth": 1, "max_agents": 2})
         return "Nested orchestrator dispatched.", None
 
     if role == "lead":
+        if "call_nested_write" not in replies:
+            return write("write")
         if "call_nested_a" not in replies:
-            return spawn("a", tools=["todo", "read"], limits={"requests": 16})
+            return spawn("a", tools=["todo", "read", "write"], limits={"requests": 16})
         if "call_nested_b" not in replies:
-            return spawn("b", tools=["todo", "read"], limits={"requests": 16})
+            return spawn("b", tools=["swarm", "todo", "read", "write"], limits={"requests": 16})
+        if "call_nested_list" not in replies:
+            return call("list", "swarm", action="list")
         if "call_nested_wait" not in replies:
             return call("wait", "swarm", action="await_members", mode="all", wake=True, notify=True)
-        if not any("All 2 members are done:" in text_of(m) for m in messages if m.get("role") == "user"):
+        incoming = "\n".join(text_of(m) for m in messages if m.get("role") == "user")
+        if not all(f"NESTED_LEAF_{leaf}_{token}" in incoming for leaf in ("a", "b")):
             return "Waiting for both workers.", None
         if "call_nested_done_lead" not in replies:
             return done("lead")
-        if any(m.get("role") == "assistant" and text_of(m) == f"NESTED_AGGREGATE_{token}" for m in messages):
-            return "Nested work was already integrated.", None
-        return f"NESTED_AGGREGATE_{token}", None
+        if "call_nested_report" not in replies:
+            root = re.search(r"owned_by=(session_\w+)", replies["call_nested_list"])
+            if root:
+                return call("report", "swarm", action="message", to_session=root[1], wake=True,
+                            message=f"NESTED_AGGREGATE_{token}")
+        return "Nested work integrated.", None
 
+    if "call_nested_write" not in replies:
+        return write("write")
     if "call_nested_read" not in replies:
         return call("read", "read", file_path="nested-fixture.txt")
     if not hold(f"{token}_{role}"):
         return False
+    if role == "b" and "call_nested_write_after_reload" not in replies:
+        return write("write_after_reload")
+    if role == "b" and "call_nested_add" not in replies:
+        return call("add", "todo", add=[{"name": "outside-assignment", "priority": "low",
+                    "status": "pending", "confidence": "verified"}])
     if f"call_nested_done_{role}" not in replies:
         return done(role)
-    return f"NESTED_LEAF_{role}_{token}", None
+    result = f"NESTED_LEAF_{role}_{token}"
+    if role == "b" and "call_nested_finish_b" not in replies:
+        return call("finish_b", "swarm", action="report", status="completed", message=result)
+    return result, None
 
 
 def image_sharing_response(prompt, messages, control):
@@ -95,7 +117,7 @@ def image_sharing_response(prompt, messages, control):
     if "[e2e:image-share-root]" in prompt and "call_image_share_spawn" not in replies:
         ids = list(dict.fromkeys(re.findall(r"img_[0-9a-f]{32}", prompt)))
         if len(ids) == 2:
-            return call("spawn", "swarm", action="spawn", label="image-worker", spawn_mode="headless",
+            return call("spawn", "swarm", action="spawn", isolation="shared", label="image-worker", spawn_mode="headless",
                         working_dir=str(control.parent / "work" / "worker"),
                         prompt=f"[e2e:image-share-worker] first [#{ids[0]}] second [#{ids[1]}]",
                         spawn={"depth": 1, "max_agents": 1})
@@ -106,7 +128,7 @@ def image_sharing_response(prompt, messages, control):
                         "description": f"Nested lane screenshot [#{ids[-2]}]", "priority": "high",
                         "status": "pending", "confidence": "verified"}])
         if "call_image_share_nested_lane" in replies and "call_image_share_nested" not in replies:
-            return call("nested", "swarm", action="spawn", label="image-leaf", spawn_mode="headless",
+            return call("nested", "swarm", action="spawn", isolation="shared", label="image-leaf", spawn_mode="headless",
                         working_dir=str(control.parent / "work" / "nested"),
                         prompt="[e2e:image-share-grandchild]")
     if worker and (dm := re.search(r"\[e2e:image-share-dm:(img_[0-9a-f]{32})\]", prompt)) and "call_image_share_dm" not in replies:
@@ -147,7 +169,7 @@ def budget_response(messages, hold):
 
     if role == "root":
         if "call_budget_spawn" not in replies:
-            return call("spawn", "swarm", action="spawn", label="budget-worker",
+            return call("spawn", "swarm", action="spawn", isolation="shared", label="budget-worker",
                         spawn_mode="headless", prompt=f"[e2e:budget:worker:{token}]")
         if "call_budget_grant" in replies:
             return f"BUDGET_COORDINATED_{token}", None
@@ -233,7 +255,7 @@ class H(BaseHTTPRequestHandler):
         tool_calls = None
         if CONTROL and (next_turn := re.search(r"\[e2e:stream-next:([a-z0-9_]+)\]", prompt)):
             text = "STAGEC_" + next_turn.group(1)
-        nested = nested_response(msgs, text_of, CONTROL, self.hold) if CONTROL and req.get("tools") else None
+        nested = nested_response(msgs, text_of, self.hold) if CONTROL and req.get("tools") else None
         if nested is False:
             return
         if nested:
@@ -322,7 +344,7 @@ class H(BaseHTTPRequestHandler):
             else:
                 tool_calls = [{"id": "call_worker_spawn", "type": "function", "function": {
                     "name": "swarm", "arguments": json.dumps({
-                        "intent": "Spawn a worker that shows a card", "action": "spawn",
+                        "intent": "Spawn a worker that shows a card", "action": "spawn", "isolation": "shared",
                         "label": "card-worker", "prompt": "[e2e:worker-applet-card]",
                         "spawn_mode": "headless"})}}]
         elif CONTROL and "[e2e:express-applet]" in prompt:
@@ -554,7 +576,7 @@ class H(BaseHTTPRequestHandler):
             token = match.group(1)
             tool_calls = [{"id": "call_premium_" + token, "type": "function", "function": {
                 "name": "swarm", "arguments": json.dumps({
-                    "action": "spawn", "intent": "Exercise owner approval on the isolated fake provider",
+                    "action": "spawn", "isolation": "shared", "intent": "Exercise owner approval on the isolated fake provider",
                     "label": "premium-" + token, "prompt": "premium-child-" + token,
                     "spawn_mode": "headless",
                 })}}]
@@ -564,12 +586,12 @@ class H(BaseHTTPRequestHandler):
             action, token, target = match.groups()
             args = {"intent": "Exercise swarm delivery to a ready worker"}
             if action == "lead":
-                args.update(action="spawn", label="lead-" + token,
+                args.update(action="spawn", isolation="shared", label="lead-" + token,
                             prompt=f"[e2e:ready-worker:spawn:{token}_leaf]", spawn_mode="headless",
                             spawn={"depth": 1, "max_agents": 1}, tools=["swarm"],
                             working_dir=str(CONTROL.parent / "nested-lead"))
             elif action == "spawn":
-                args.update(action="spawn", label="ready-" + token, prompt="worker_seed_" + token,
+                args.update(action="spawn", isolation="shared", label="ready-" + token, prompt="worker_seed_" + token,
                             spawn_mode="headless")
                 if token.endswith("_leaf"):
                     args["working_dir"] = str(CONTROL.parent / "nested-a")
@@ -587,7 +609,7 @@ class H(BaseHTTPRequestHandler):
         elif CONTROL and (match := re.search(r"\[e2e:worker-spawn:([a-z0-9_]+)\]", prompt)) and not has_tool_result:
             tool_calls = [{"id": "call_worker_reload_spawn", "type": "function", "function": {
                 "name": "swarm", "arguments": json.dumps({
-                    "action": "spawn", "intent": "Spawn the isolated restart verification worker",
+                    "action": "spawn", "isolation": "shared", "intent": "Spawn the isolated restart verification worker",
                     "label": "verify-reload-child",
                     "prompt": match.group(1) + " Acknowledge. [e2e:worker-finish]",
                     "spawn_mode": "headless",
@@ -640,7 +662,7 @@ class H(BaseHTTPRequestHandler):
             # requests land in the same FAKE_LOG.
             tool_calls = [{"id": "call_verification_spawn", "type": "function", "function": {
                 "name": "swarm", "arguments": json.dumps({
-                    "action": "spawn", "intent": "Prove spawned workers inherit the session mode",
+                    "action": "spawn", "isolation": "shared", "intent": "Prove spawned workers inherit the session mode",
                     "label": "verify-child", "prompt": "[e2e:child] Acknowledge.",
                     "spawn_mode": "headless",
                 })}}]
