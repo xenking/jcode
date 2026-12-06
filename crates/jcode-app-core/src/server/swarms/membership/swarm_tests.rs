@@ -676,14 +676,14 @@ fn idle_worker_reap_window_env_zero_disables() {
     // env var is read on every call (not cached), and no other test touches
     // it.
     jcode_env::set_var("JCODE_SWARM_IDLE_WORKER_REAP_SECS", "0");
-    assert_eq!(super::swarm_idle_worker_reap_after(), None);
+    assert_eq!(swarm_idle_worker_reap_after(), None);
     jcode_env::set_var("JCODE_SWARM_IDLE_WORKER_REAP_SECS", "90");
     assert_eq!(
         swarm_idle_worker_reap_after(),
         Some(Duration::from_secs(90))
     );
     jcode_env::remove_var("JCODE_SWARM_IDLE_WORKER_REAP_SECS");
-    assert!(super::swarm_idle_worker_reap_after().is_some());
+    assert!(swarm_idle_worker_reap_after().is_some());
 }
 
 #[test]

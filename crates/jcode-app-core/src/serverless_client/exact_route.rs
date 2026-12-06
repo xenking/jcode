@@ -143,9 +143,12 @@ mod tests {
         let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
         let provider = std::sync::Arc::new(gateway());
         let mut session = crate::session::Session::create(None, None);
-        session.model = Some("claude-opus-5-5".into());
-        session.provider_key = Some("claude-oauth".into());
-        session.route_api_method = Some("claude-oauth@claude-otter".into());
+        session.apply_route(crate::session::Route {
+            model: Some("claude-opus-5-5".into()),
+            provider_key: Some("claude-oauth".into()),
+            route_api_method: Some("claude-oauth@claude-otter".into()),
+            ..session.route()
+        });
         let agent = crate::agent::Agent::new_with_session(
             provider.clone(),
             crate::tool::Registry::empty(),

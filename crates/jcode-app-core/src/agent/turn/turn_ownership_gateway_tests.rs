@@ -79,7 +79,7 @@ async fn serverless_attach_and_headless_resume_preserve_pins_and_block_inference
     agent.restore_session(headless.id()).unwrap();
     assert_pins_unchanged(&agent);
     assert!(agent.ensure_session_lease().is_err());
-    let saved = Session::load(&headless.id).unwrap();
+    let saved = Session::load(headless.id()).unwrap();
     assert_eq!(saved.model(), headless.model());
     assert_eq!(saved.provider_key(), headless.provider_key());
     assert_eq!(saved.route_api_method(), headless.route_api_method());

@@ -8,10 +8,7 @@ fn applying_failover_rechecks_source_membership_before_switching() {
         ..Default::default()
     };
     pool.save().unwrap();
-    let provider = TwoAccountProvider {
-        on_openai: Arc::new(StdMutex::new(false)),
-        calls: Arc::new(StdMutex::new(Vec::new())),
-    };
+    let provider = TwoAccountProvider::default();
     let mut agent = Agent::new_with_session(
         Arc::new(provider.clone()),
         crate::tool::Registry::empty(),
@@ -36,10 +33,7 @@ fn applying_failover_rechecks_source_membership_before_switching() {
 fn prepared_switch_rechecks_source_membership_before_mutation() {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     crate::config::Config::invalidate_cache();
-    let provider = TwoAccountProvider {
-        on_openai: Arc::new(StdMutex::new(false)),
-        calls: Arc::new(StdMutex::new(Vec::new())),
-    };
+    let provider = TwoAccountProvider::default();
     let mut agent = Agent::new(Arc::new(provider.clone()), crate::tool::Registry::empty());
     // This could have been prepared while both accounts were enrolled.
     let target = FailoverTarget {
