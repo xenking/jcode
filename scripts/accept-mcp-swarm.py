@@ -56,7 +56,7 @@ def role_provider(self):
         if "WORKER-TASK" in last_user:
             name, args = "codemode", {"intent": "gated writes", "code": WORKER_SCRIPT}
         else:
-            name, args = "swarm", {"action": "spawn", "label": "gated-writer", "spawn_mode": "headless",
+            name, args = "swarm", {"action": "spawn", "isolation": "shared", "label": "gated-writer", "spawn_mode": "headless",
                                    "prompt": "WORKER-TASK: make the gated writes."}
         call = {"index": 0, "id": "call-" + name, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
         delta, finish = {"role": "assistant", "tool_calls": [call]}, "tool_calls"

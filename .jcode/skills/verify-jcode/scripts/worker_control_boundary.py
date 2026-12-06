@@ -70,7 +70,7 @@ def provider():
                 brief = '[boundary:worker]'
                 if (fixture.CONTROL / 'compact').exists():
                     brief += '\n' + 'Earlier project evidence to summarize, without repeating it. ' * 1600
-                args = dict(action='spawn', label='boundary-probe', prompt=brief, spawn_mode='headless',
+                args = dict(action='spawn', isolation='shared', label='boundary-probe', prompt=brief, spawn_mode='headless',
                             model='anthropic-api:' + OLD)
             elif marker.startswith('switch') or marker == 'no-op':
                 target = re.search(rf'\[boundary:{marker}\] (session_[\w-]+)', prompt).group(1)
