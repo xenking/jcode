@@ -1753,33 +1753,6 @@ impl JcodeClient {
         .map(drop)
     }
 
-    pub fn set_spawn_grant(
-        &self,
-        session_id: &str,
-        target_session_id: &str,
-        grant: jcode_session_types::SpawnGrantEdit,
-    ) -> Result<()> {
-        self.request_ok(ApiRequest::SetSpawnGrant {
-            session_id: session_id.into(),
-            target_session_id: target_session_id.into(),
-            grant,
-        })
-        .map(drop)
-    }
-
-    /// Replace the session's process-local environment overlay. Empty clears it.
-    pub fn set_session_env(
-        &self,
-        session_id: &str,
-        env: std::collections::HashMap<String, String>,
-    ) -> Result<()> {
-        self.request_ok(ApiRequest::SetSessionEnv {
-            session_id: session_id.to_string(),
-            env,
-        })
-        .map(drop)
-    }
-
     /// Bookmark or unbookmark a session. A label also becomes its title.
     pub fn set_session_saved(
         &self,
@@ -2044,6 +2017,7 @@ impl TextCollector {
 mod global_session_workers;
 mod queued_prompts;
 mod routing;
+mod session_policy;
 mod side_questions;
 use global_session_workers::discover_global_sessions;
 

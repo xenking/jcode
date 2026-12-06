@@ -52,6 +52,7 @@ import {
   type SideQuestionTopic,
   type SessionSearchHit,
   type SessionToolDefinition,
+  type SpawnGrantEdit,
   type SpeedMode,
   type SpeedOption,
   type TextMatch,
@@ -1370,6 +1371,11 @@ export class JcodeClient extends EventEmitter {
   /** Replace the session's process-local environment overlay. Empty clears it. */
   async setSessionEnv(sessionId: string, env: Record<string, string>): Promise<void> {
     await this.requestOk({ req: "set_session_env", session_id: sessionId, env });
+  }
+
+  /** Change spawn rights for the attached session or a live descendant. */
+  async setSpawnGrant(sessionId: string, targetSessionId: string, grant: SpawnGrantEdit): Promise<void> {
+    await this.requestOk({ req: "set_spawn_grant", session_id: sessionId, target_session_id: targetSessionId, grant });
   }
 
   /** Bookmark or unbookmark a session. A label also becomes its title. */

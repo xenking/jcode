@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn owner_spawn_grant_edit_requires_attachment_and_targets_worker() {
+    let request = json!({
+        "id": 7, "req": "set_spawn_grant", "target_session_id": "worker",
+        "grant": {"rights": {"depth": 1, "max_agents": 2}, "tool_calls": 40}
+    });
+    let output = state_with_session().api_request_to_legacy(&request);
+    let [Outbound::Legacy(legacy)] = &output[..] else {
+        panic!("expected attached grant editor request, got {output:?}");
+    };
+    assert_eq!(legacy["type"], "set_spawn_grant");
+    assert_eq!(legacy["target_session_id"], "worker");
+    assert_eq!(legacy["grant"], request["grant"]);
+    let detached = BridgeState::default().api_request_to_legacy(&request);
+    assert!(
+        detached
+            .iter()
+            .all(|item| !matches!(item, Outbound::Legacy(_)))
+    );
+}
+
+#[test]
 fn swarm_status_preserves_isolation_and_directory_without_guessing_legacy_mode() {
     let mut state = state_with_session();
     let members = [

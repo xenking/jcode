@@ -927,27 +927,6 @@ fn background_compaction_error_is_forwarded_as_finished_progress() {
             if summary.contains("provider unavailable"))));
 }
 
-#[test]
-fn owner_spawn_grant_edit_requires_attachment_and_targets_worker() {
-    let request = json!({
-        "id": 7, "req": "set_spawn_grant", "target_session_id": "worker",
-        "grant": {"rights": {"depth": 1, "max_agents": 2}, "tool_calls": 40}
-    });
-    let output = state_with_session().api_request_to_legacy(&request);
-    let [Outbound::Legacy(legacy)] = &output[..] else {
-        panic!("expected attached grant editor request, got {output:?}");
-    };
-    assert_eq!(legacy["type"], "set_spawn_grant");
-    assert_eq!(legacy["target_session_id"], "worker");
-    assert_eq!(legacy["grant"], request["grant"]);
-    let detached = BridgeState::default().api_request_to_legacy(&request);
-    assert!(
-        detached
-            .iter()
-            .all(|item| !matches!(item, Outbound::Legacy(_)))
-    );
-}
-
 /// Saving forwards the flag and label so the daemon can title the session.
 #[test]
 fn set_session_saved_forwards_flag_and_label() {

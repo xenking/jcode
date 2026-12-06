@@ -67,7 +67,7 @@ pub(super) async fn admit(
                 .get(session_id)
                 .and_then(|m| m.runtime.spawn_grant.clone()),
             depth,
-            committed_slots(&members, session_id, MAX_SWARM_DEPTH),
+            committed_slots(&members, session_id, MAX_SWARM_DEPTH)?,
             level_population,
             members
                 .get(session_id)
@@ -162,7 +162,7 @@ pub(super) async fn admit(
     } else {
         worker_limits
             .or_else(|| parent.as_ref().map(|grant| grant.limits))
-            .unwrap_or_default()
+            .map_or_else(SpawnLimits::default, std::convert::identity)
     };
     let limits = level_limits(&level, inherited)?;
     request.limits.tool_calls = request
@@ -247,33 +247,35 @@ pub(super) fn global_slots(config: &AgentsConfig) -> usize {
 
 /// Reserve each live direct child's full delegation, without double-counting
 /// its descendants. A terminal member still accounts for its live descendants.
-fn committed_slots(members: &HashMap<String, SwarmMember>, parent: &str, depth: u8) -> usize {
+fn committed_slots(
+    members: &HashMap<String, SwarmMember>,
+    parent: &str,
+    depth: u8,
+) -> Result<usize> {
     if depth == 0 {
-        return 0;
+        return Ok(0);
     }
     members
         .values()
         .filter(|child| child.report_back_to_session_id.as_deref() == Some(parent))
         .map(|child| {
-            let descendants = committed_slots(members, &child.session_id, depth - 1);
+            let descendants = committed_slots(members, &child.session_id, depth - 1)?;
             if member_consumes_swarm_capacity(child) {
                 let original = child
                     .runtime
                     .spawn_grant
                     .as_ref()
                     .and_then(|grant| grant.spawn.as_ref());
-                let edited = jcode_base::worker_budget::spawn_grant_state(&child.session_id)
-                    .ok()
-                    .and_then(|(edit, _)| edit)
-                    .map(|edit| edit.rights);
+                let (edit, _) = jcode_base::worker_budget::spawn_grant_state(&child.session_id)?;
+                let edited = edit.map(|edit| edit.rights);
                 let reserved = edited
                     .as_ref()
                     .or(original)
                     .filter(|rights| rights.depth > 0)
                     .map_or(0, |rights| usize::from(rights.max_agents));
-                1 + descendants.max(reserved)
+                Ok(1 + descendants.max(reserved))
             } else {
-                descendants
+                Ok(descendants)
             }
         })
         .sum()

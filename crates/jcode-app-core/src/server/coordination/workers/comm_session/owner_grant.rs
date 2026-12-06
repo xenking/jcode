@@ -2,7 +2,7 @@ use super::{Arc, HashMap, HashSet, RwLock, Session, SwarmMember, broadcast_swarm
 use anyhow::{Context, Result, ensure};
 use jcode_base::worker_budget;
 use jcode_config_types::AgentsConfig;
-use jcode_session_types::{SpawnGrant, SpawnGrantEdit, SpawnRights};
+use jcode_session_types::{SpawnGrant, SpawnGrantEdit, SpawnLimits, SpawnRights};
 use jcode_swarm_core::MAX_SWARM_DEPTH;
 
 use crate::server::{member_consumes_swarm_capacity, swarm_ancestry::swarm_ancestors};
@@ -44,7 +44,9 @@ pub(in crate::server) async fn set(
         {
             let session = Session::load_startup_stub(target)?;
             Some((
-                session.spawn_limits().unwrap_or_default(),
+                session
+                    .spawn_limits()
+                    .map_or_else(SpawnLimits::default, std::convert::identity),
                 session.created_at().timestamp(),
             ))
         } else {
@@ -87,7 +89,10 @@ fn validate_rights(rights: &mut SpawnRights, ancestry: usize, config: &AgentsCon
 pub(in crate::server) fn snapshot(member: &SwarmMember) -> Option<SpawnGrant> {
     let clean_root =
         member.report_back_to_session_id.is_none() && member.runtime.spawn_grant.is_none();
-    let mut grant = member.runtime.spawn_grant.clone().unwrap_or_default();
+    let mut grant = match &member.runtime.spawn_grant {
+        Some(grant) => grant.clone(),
+        None => SpawnGrant::default(),
+    };
     let (owner, limits) = match worker_budget::spawn_grant_state(&member.session_id) {
         Ok(state) => state,
         Err(error) => {
