@@ -4,6 +4,8 @@
 import os
 from pathlib import Path
 import platform
+import json
+import runpy
 import shlex
 import shutil
 import signal
@@ -12,8 +14,80 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
+ADMISSION = ROOT / "scripts/build-admission.py"
+
+
+class HostAdmission(unittest.TestCase):
+    def test_host_pressure_waits_then_admits_or_blocks_without_reclaiming(self):
+        functions = runpy.run_path(str(ADMISSION))["main"].__globals__
+        policy = {"max_load_1m": 20, "min_available_memory": 4 * 1024**3,
+                  "max_heavy_jobs": 2}
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            for sample, message in (((21.5, 8 * 1024**3), "load average"),
+                                    ((2., 3 * 1024**3), "available memory")):
+                with self.subTest(message=message), patch.dict(os.environ, JCODE_BUILD_WAIT_SECONDS="1"):
+                    def reserve_once():
+                        return functions["reserve"](state, {}, "test", dry_run=True, policy=policy)
+
+                    def no_reclaim(_):
+                        self.fail("host pressure must not trigger disk reclamation")
+
+                    with patch.dict(functions, host_resources=lambda: sample):
+                        with self.assertRaisesRegex(functions["Blocked"], message):
+                            functions["admit"]("test", True, reserve_once, no_reclaim)
+                        with self.assertRaisesRegex(functions["Blocked"], f"wait timed out.*{message}"):
+                            functions["admit"]("test", False, reserve_once, no_reclaim)
+                    samples = iter((sample, (2., 8 * 1024**3)))
+                    with patch.dict(functions, host_resources=lambda: next(samples)):
+                        functions["admit"]("test", False, reserve_once, no_reclaim)
+
+    def test_heavy_job_cap_survives_distinct_targets_and_releases_on_exit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            state = root / ".local/state/jcode/build-admission"
+            state.mkdir(mode=0o700, parents=True)
+            (state / "policy.json").write_text(json.dumps({
+                "floor": 0, "dev": 0, "aux_floor": 0, "aux": 0,
+                "max_load_1m": 0, "min_available_memory": 0, "max_heavy_jobs": 2,
+            }))
+            env = dict(os.environ, HOME=directory, JCODE_BUILD_WAIT_SECONDS="1")
+            for key in ("JCODE_BUILD_LEASE_FD", "JCODE_BUILD_MIN_FREE_GIB"):
+                env.pop(key, None)
+
+            def command(owner, *args):
+                return [sys.executable, str(ADMISSION), "--owner", owner,
+                        "--path", str(root / owner), "--", *args]
+
+            def hold(owner):
+                return subprocess.Popen(command(owner, sys.executable, "-u", "-c",
+                                                "import time; print('ready'); time.sleep(60)"),
+                                        env=env, stdout=subprocess.PIPE, text=True)
+
+            holders = [hold("one"), hold("two")]
+            try:
+                for holder in holders:
+                    self.assertEqual(holder.stdout.readline().strip(), "ready")
+                run = command("three", sys.executable, "-c", "print('admitted')")
+                blocked = subprocess.run(run, env=env, capture_output=True, text=True, timeout=10)
+                self.assertEqual(blocked.returncode, 75, blocked.stderr)
+                self.assertIn("2 of 2 heavy build jobs", blocked.stderr)
+                self.assertIn("wait timed out", blocked.stderr)
+                self.assertNotIn("admitted", blocked.stdout)
+                holders[0].terminate()
+                holders[0].wait(timeout=5)
+                admitted = subprocess.run(run, env=env, capture_output=True, text=True, timeout=10)
+                self.assertEqual(admitted.returncode, 0, admitted.stderr)
+                self.assertIn("admitted", admitted.stdout)
+            finally:
+                for holder in holders:
+                    if holder.poll() is None:
+                        holder.terminate()
+                    holder.wait(timeout=5)
+                    holder.stdout.close()
 
 
 def desktop_package_path():

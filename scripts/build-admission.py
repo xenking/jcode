@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reserve shared filesystem headroom before a managed local build writes."""
+"""Reserve shared filesystem headroom and host capacity for managed local builds."""
 
 import argparse
 from collections import namedtuple
@@ -39,6 +39,9 @@ DEFAULT_POLICY = {
     "selfdev_cold": 11 * GIB,
     "build_warm": 4 * GIB,
     "build_cold": 16 * GIB,
+    "max_load_1m": 20,
+    "min_available_memory": 4 * GIB,
+    "max_heavy_jobs": 2,
 }
 BUILD_ACTIONS = {"build", "b", "check", "c", "clippy", "test", "t", "bench", "run", "r",
                  "doc", "rustc", "rustdoc", "fix", "zigbuild"}
@@ -58,6 +61,10 @@ class Blocked(Exception):
     pass
 
 
+class HostBusy(Blocked):
+    """Transient host pressure that disk reclamation cannot address."""
+
+
 class Short(Blocked):
     """Free space is below the request. Reclaiming build litter may fix it."""
 
@@ -75,6 +82,26 @@ def gib(size):
 
 def available(paths):
     return min(info.f_bavail * info.f_frsize for info in map(os.statvfs, set(paths)))
+
+
+def host_resources():
+    load = os.getloadavg()[0]
+    if not math.isfinite(load) or load < 0:
+        raise Blocked("could not measure host load average")
+    if sys.platform == "darwin":
+        stats = bounded_output(["/usr/bin/vm_stat"])
+        page_size, = re.findall(rb"page size of (\d+) bytes", stats)
+        free, = re.findall(rb"^Pages free:\s+(\d+)\.", stats, re.M)
+        # vm_stat reports speculative pages separately from free pages.
+        speculative, = re.findall(rb"^Pages speculative:\s+(\d+)\.", stats, re.M)
+        memory = (int(free) + int(speculative)) * int(page_size)
+    elif sys.platform == "linux":
+        stats = Path("/proc/meminfo").read_bytes()
+        available_kib, = re.findall(rb"^MemAvailable:\s+(\d+) kB$", stats, re.M)
+        memory = int(available_kib) * 1024
+    else:
+        raise Blocked(f"could not measure available memory on {sys.platform}")
+    return load, memory
 
 
 def directories(path):
@@ -1139,8 +1166,10 @@ def read_policy(state):
         key not in DEFAULT_POLICY or type(value) is not int or not 0 <= value < 2**63
         for key, value in overrides.items()
     ):
-        raise Blocked(f"invalid byte thresholds in {state / 'policy.json'}")
+        raise Blocked(f"invalid thresholds in {state / 'policy.json'}")
     policy = {**DEFAULT_POLICY, **overrides}
+    if policy["max_heavy_jobs"] < 1:
+        raise Blocked("max_heavy_jobs must be positive")
     if value := os.environ.get("JCODE_BUILD_MIN_FREE_GIB"):
         minimum = int(value) * GIB
         if not 0 <= minimum < 2**63:
@@ -1225,7 +1254,8 @@ def prepare_state(state):
         raise Blocked(f"admission directory must be owned by this user and private: {state}")
 
 
-def reserve(state, requested, owner, free_space=available, dry_run=False, targets=()):
+def reserve(state, requested, owner, free_space=available, dry_run=False, targets=(), *,
+            policy=DEFAULT_POLICY, heavy=True):
     gate = state / "lock"
     with os.fdopen(file_fd(gate, os.O_RDWR | os.O_CREAT), "rb") as lock:
         deadline = time.monotonic() + 2
@@ -1263,6 +1293,21 @@ def reserve(state, requested, owner, free_space=available, dry_run=False, target
                 contention = contention or short
         if contention:
             raise contention
+        if heavy:
+            limit = policy["max_heavy_jobs"]
+            jobs = [lease for lease in active if lease.get("heavy", True)]
+            if len(jobs) >= limit:
+                owners = ", ".join(f"{lease['owner']} (pid {lease['pid']})" for lease in jobs)
+                raise HostBusy(f"{len(jobs)} of {limit} heavy build jobs active: {owners}")
+            max_load, min_memory = policy["max_load_1m"], policy["min_available_memory"]
+            if max_load or min_memory:
+                load, memory = host_resources()
+                if max_load and load > max_load:
+                    raise HostBusy(f"1-minute load average {load:.2f} exceeds {max_load}")
+                if min_memory and memory < min_memory:
+                    raise HostBusy(f"{gib(memory)} available memory, {gib(min_memory)} required")
+                budgets.append(f"host: {len(jobs)} of {limit} heavy jobs, load {load:.2f}, "
+                               f"{gib(memory)} available memory")
         if dry_run:
             return budgets
         lease_id = str(uuid.uuid4())
@@ -1273,7 +1318,7 @@ def reserve(state, requested, owner, free_space=available, dry_run=False, target
                 raise Blocked(f"cannot lock new lease {path}")
             claims = {pool: {key: demand[key] for key in ("amount", "floor")}
                       for pool, demand in requested.items()}
-            data = json.dumps({"id": lease_id, "owner": owner, "pid": os.getpid(),
+            data = json.dumps({"id": lease_id, "owner": owner, "pid": os.getpid(), "heavy": heavy,
                                "claims": claims, "targets": [str(Path(p).resolve()) for p in targets]}).encode()
             if os.write(fd, data) != len(data):
                 raise Blocked(f"incomplete lease {path}")
@@ -1302,22 +1347,28 @@ def admit(owner, dry_run, reserve_once, reclaim_once):
     while True:
         try:
             return reserve_once()
-        except Short as short:
-            if short.waitable:
+        except (Short, HostBusy) as error:
+            host_busy = isinstance(error, HostBusy)
+            if host_busy or error.waitable:
                 if not dry_run and timeout and deadline is None:
                     deadline = time.monotonic() + timeout
-                    print(f"build admission: {owner} waiting up to {timeout}s for disk reservations. {short}",
+                    resource = "host capacity" if host_busy else "disk reservations"
+                    print(f"build admission: {owner} waiting up to {timeout}s for {resource}. {error}",
                           file=sys.stderr)
                 if deadline is not None:
                     remaining = deadline - time.monotonic()
                     if remaining > 0:
                         time.sleep(min(.25, remaining))
                         continue
-                    short.wait_timeout = timeout
+                    if host_busy:
+                        raise HostBusy(f"host capacity wait timed out after {timeout}s: {error}") from error
+                    error.wait_timeout = timeout
+            if host_busy:
+                raise
             if reclaimed:
                 raise
             reclaimed = True
-            reclaim_once(short)
+            reclaim_once(error)
             if dry_run:
                 raise
 
@@ -1348,7 +1399,7 @@ def main(argv=None, free_space=available, now=time.time, roots=None):
     parser.add_argument("--agent", action="store_true", help="use local agent budgets")
     parser.add_argument("--agent-arg", action="append", default=[], help="Cargo argument from a native caller")
     parser.add_argument("--check-inherited", action="store_true")
-    parser.add_argument("--dry-run", action="store_true", help="show the disk budget and eligible slots, then stop")
+    parser.add_argument("--dry-run", action="store_true", help="show disk and host budgets, then stop")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
@@ -1437,8 +1488,9 @@ def main(argv=None, free_space=available, now=time.time, roots=None):
                 if not args.dry_run:
                     requested = load_request()
 
-            budgets = admit(args.owner, args.dry_run,
-                            lambda: reserve(state, requested, args.owner, free_space, args.dry_run, args.path), recover)
+            budgets = admit(args.owner, args.dry_run, lambda: reserve(
+                state, requested, args.owner, free_space, args.dry_run, args.path,
+                policy=policy, heavy=args.kind != "checkout"), recover)
             for note in reclaimed:
                 if note.startswith("removed "):
                     print(f"build admission: {note}", file=sys.stderr)
