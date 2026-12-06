@@ -184,6 +184,14 @@ impl Budget {
         ]
     }
 
+    fn resume(&mut self, now: i64) {
+        if let Some(since) = self.paused_since.take() {
+            self.started_at = self
+                .started_at
+                .saturating_add(now.saturating_sub(since).max(0));
+        }
+    }
+
     fn remaining(&self, now: i64) -> BudgetDelta {
         let [(_, used_calls, calls), (_, used_secs, secs)] = self.measurements(now);
         BudgetDelta {
@@ -326,11 +334,7 @@ fn decide_in(
         "only the coordinator receiving this request can decide it"
     );
     ensure!(pending.id == request_id, "budget request has changed");
-    if let Some(since) = budget.paused_since.take() {
-        budget.started_at = budget
-            .started_at
-            .saturating_add(now.saturating_sub(since).max(0));
-    }
+    budget.resume(now);
     match decision {
         BudgetDecision::Grant { extra } => {
             ensure!(

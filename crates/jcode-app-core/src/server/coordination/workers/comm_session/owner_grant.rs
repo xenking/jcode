@@ -2,6 +2,7 @@ use super::{Arc, HashMap, HashSet, RwLock, Session, SwarmMember, broadcast_swarm
 use anyhow::{Context, Result, ensure};
 use jcode_base::worker_budget;
 use jcode_config_types::AgentsConfig;
+use jcode_session_types::budget::BudgetRequest;
 use jcode_session_types::{SpawnGrant, SpawnGrantEdit, SpawnLimits, SpawnRights};
 use jcode_swarm_core::MAX_SWARM_DEPTH;
 
@@ -13,7 +14,7 @@ pub(in crate::server) async fn set(
     mut edit: SpawnGrantEdit,
     members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
     swarms: &Arc<RwLock<HashMap<String, HashSet<String>>>>,
-) -> Result<()> {
+) -> Result<Option<BudgetRequest>> {
     let swarm_id = members
         .read()
         .await
@@ -24,7 +25,7 @@ pub(in crate::server) async fn set(
     let _guard = admission
         .try_lock()
         .context("A worker is being admitted. Try again after it starts.")?;
-    {
+    let resolved = {
         let members = members.read().await;
         let target_member = members
             .get(target)
@@ -52,10 +53,10 @@ pub(in crate::server) async fn set(
         } else {
             None
         };
-        worker_budget::set_spawn_grant(target, edit, worker)?;
-    }
+        worker_budget::set_spawn_grant(target, edit, worker)?
+    };
     broadcast_swarm_status(&swarm_id, members, swarms).await;
-    Ok(())
+    Ok(resolved)
 }
 
 fn validate_rights(rights: &mut SpawnRights, ancestry: usize, config: &AgentsConfig) -> Result<()> {
