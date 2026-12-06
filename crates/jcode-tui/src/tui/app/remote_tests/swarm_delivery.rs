@@ -53,6 +53,37 @@ fn file_activity_delivery_uses_metadata_not_a_text_prefix() {
 }
 
 #[test]
+fn legacy_todo_delivery_does_not_create_an_owner_prompt() {
+    let reminder = "You have 7 incomplete todos. Continue working, or update the todo tool.";
+    let actionable = format!("{reminder}\nActionable todos:\n- \"finish the test fixture\"");
+    let actual_prompt = format!("{reminder}\n\nPlease also fix the tests.");
+    let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    for (content, declared_role, expected_role) in [
+        (actionable.as_str(), None, "system"),
+        (reminder, None, "system"),
+        (actionable.as_str(), Some("user"), "user"),
+        (actual_prompt.as_str(), None, "user"),
+    ] {
+        handle_server_event(
+            &mut app,
+            soft_interrupt_injected(content, declared_role),
+            &mut remote,
+        );
+        let message = app.display_messages().last().unwrap();
+        assert_eq!(message.role, expected_role, "{content}");
+        if expected_role == "system" {
+            assert!(message.content.starts_with("todo reminder"));
+            assert!(!message.content.contains("Actionable todos:"));
+        } else {
+            assert_eq!(message.content, content);
+        }
+    }
+}
+
+#[test]
 fn every_system_and_background_delivery_adds_an_entry() {
     let mut app = create_test_app();
     let rt = tokio::runtime::Runtime::new().unwrap();

@@ -39,6 +39,7 @@ impl App {
             self.push_turn_footer(duration);
         }
         let injected_images = self.mark_soft_interrupt_injected(&content);
+        let legacy_todo = display_role.is_none() && crate::todo::is_auto_poke_message(&content);
         let role = display_role.unwrap_or_else(|| "user".to_string());
         let wake = jcode_session_types::WakeKinds::from_display_role(&role);
         if role == "background_task"
@@ -66,6 +67,12 @@ impl App {
             self.push_display_message(DisplayMessage::background_task(content.clone()));
         } else if let Some(kinds) = wake {
             self.push_display_message(wake_display_message(kinds, content.clone()));
+        } else if legacy_todo {
+            let summary = crate::todo::auto_poke_display_summary(&content)
+                .or_else(|| content.trim().lines().next())
+                .unwrap_or_default();
+            let label = jcode_session_types::WakeKind::TodoReminder.label();
+            self.push_display_message(DisplayMessage::system(format!("{label} · {summary}")));
         } else if role == "file_activity"
             || (role == "system" && content.starts_with("⚠ File activity: "))
         {
