@@ -78,8 +78,9 @@ use api_keys::enqueue_api_key_usage_tasks;
 pub(crate) use cache::hydrate_persisted_account_usage;
 use cache::*;
 pub use cache::{
-    account_known_exhausted, cached_account_usage_snapshot, cached_account_usage_status_snapshot,
-    cached_account_usage_windows, cached_anthropic_usage_for_label,
+    account_exhaustion_deadline, account_known_exhausted, cached_account_usage_snapshot,
+    cached_account_usage_status_snapshot, cached_account_usage_windows,
+    cached_anthropic_usage_for_label,
 };
 pub use credits::credits_line;
 pub use disk_cache::{

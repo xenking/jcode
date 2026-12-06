@@ -144,11 +144,7 @@ impl ExactRoute {
             "ambiguous exact route account"
         );
         anyhow::ensure!(
-            !check_health
-                || (!route.known_exhausted
-                    && route
-                        .unavailable_until_unix_ms
-                        .is_none_or(|until| until <= routing::now_unix_ms())),
+            !check_health || route.is_healthy(routing::now_unix_ms()),
             "exact route account unavailable"
         );
         Ok(route)
