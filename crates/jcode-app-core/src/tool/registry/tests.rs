@@ -738,23 +738,22 @@ async fn desktop_tool_keeps_its_steering() {
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
     let registry = Registry::new(provider).await;
     let definitions = registry.definitions(None).await;
-    let description = |name: &str| {
-        definitions
-            .iter()
-            .find(|def| def.name == name)
-            .map(|def| def.description.as_str())
-            .unwrap_or_else(|| panic!("{name} is not registered"))
-    };
-
-    let desktop = description("macos_computer_use");
-    assert!(
-        desktop.contains("act only on the requested task"),
-        "desktop control keeps the restraint: {desktop}"
-    );
-    assert!(
-        desktop.contains("background"),
-        "desktop control keeps the background-first rule: {desktop}"
-    );
+    let tool = definitions
+        .iter()
+        .find(|def| def.name == "macos_computer_use");
+    if cfg!(target_os = "macos") {
+        let desktop = &tool.expect("registered on macOS").description;
+        assert!(
+            desktop.contains("act only on the requested task"),
+            "{desktop}"
+        );
+        assert!(desktop.contains("background"), "{desktop}");
+    } else {
+        assert!(
+            tool.is_none(),
+            "macOS desktop control must not register elsewhere"
+        );
+    }
 }
 
 fn collect_param_descriptions(schema: &Value, path: &str, out: &mut Vec<(String, String)>) {
