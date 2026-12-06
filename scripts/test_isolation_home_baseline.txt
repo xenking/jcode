@@ -1,5 +1,4 @@
 crates/jcode-app-core/src/server/clients/connection/specs/client_lifecycle_tests.rs
-crates/jcode-app-core/src/server/deployment/rollout_desktop.rs
 crates/jcode-app-core/src/session_launch.rs
 crates/jcode-base/src/auth/lifecycle/lifecycle_tests/ranking.rs
 crates/jcode-base/src/provider/tests/catalog_memo.rs

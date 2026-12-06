@@ -787,6 +787,9 @@ enum BridgeFixture {
 }
 
 fn exercise_live_desktop_connection(role: BridgeFixture) {
+    // The fixture hands a private JCODE_HOME to its child, so it serializes
+    // with every test that reads or swaps the process home.
+    let _env = crate::storage::lock_test_env();
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path().join("Jcode.app");
     let macos = app.join("Contents/MacOS");
