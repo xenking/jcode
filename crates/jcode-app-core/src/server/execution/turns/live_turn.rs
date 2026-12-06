@@ -106,7 +106,16 @@ pub(super) async fn idle_live_agent(
     swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
 ) -> Option<OwnedMutexGuard<Agent>> {
     let agent = super::worker_revive::live_or_revived_agent(session_id, sessions).await?;
+    let agent = lock_idle_agent(session_id, agent).await?;
+    drivable_agent(session_id, agent, swarm_members).await
+}
 
+/// Keep `agent` only if this server may run a turn for it.
+async fn drivable_agent(
+    session_id: &str,
+    agent: OwnedMutexGuard<Agent>,
+    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+) -> Option<OwnedMutexGuard<Agent>> {
     // Headless workers never have a client attachment by design, and members
     // restored from disk after a server restart carry a closed placeholder
     // channel. Both are still server-drivable, so they must remain wakeable:
@@ -121,7 +130,6 @@ pub(super) async fn idle_live_agent(
             })
             .unwrap_or(false)
     };
-    let agent = lock_idle_agent(session_id, agent).await?;
     if !can_drive && !agent.restored_from_idle_unload {
         return None;
     }
@@ -140,6 +148,7 @@ pub(super) struct LiveTurnInput {
     pub message: String,
     pub images: Vec<(String, String)>,
     pub system_reminder: Option<String>,
+    #[serde(flatten, with = "jcode_session_types::stored_display_role_wire")]
     pub display_role: Option<crate::session::StoredDisplayRole>,
     pub status_detail: Option<String>,
 }
@@ -381,12 +390,20 @@ pub(super) async fn run_live_turn_if_idle(
     sessions: &SessionAgents,
     swarm: LiveTurnSwarmContext,
 ) -> bool {
-    accept_live_wake(session_id, message, system_reminder, sessions, swarm, None)
-        .await
-        .unwrap_or_else(|error| {
-            crate::logging::error(&format!("Cannot accept wake for {session_id}: {error:#}"));
-            false
-        })
+    accept_live_wake(
+        session_id,
+        message,
+        system_reminder,
+        sessions,
+        swarm,
+        None,
+        false,
+    )
+    .await
+    .unwrap_or_else(|error| {
+        crate::logging::error(&format!("Cannot accept wake for {session_id}: {error:#}"));
+        false
+    })
 }
 
 pub(super) async fn accept_live_wake(
@@ -396,15 +413,101 @@ pub(super) async fn accept_live_wake(
     sessions: &SessionAgents,
     swarm: LiveTurnSwarmContext,
     delivery_id: Option<String>,
+    forward_images: bool,
 ) -> anyhow::Result<bool> {
-    run_or_defer_wake(
-        session_id,
-        wake_input(message, system_reminder),
-        sessions,
-        swarm,
-        delivery_id,
-    )
-    .await
+    let mut input = wake_input(message, system_reminder);
+    if forward_images {
+        input.display_role = Some(crate::session::StoredDisplayRole::Swarm);
+    }
+    run_or_defer_wake(session_id, input, sessions, swarm, delivery_id).await
+}
+
+/// Queue an image DM for a worker that could not start a wake turn, usually
+/// because its turn is running. The next safe point of that turn injects it,
+/// as with every busy wake. A turn that is already closing has no safe point
+/// left, and the DM would wait for some unrelated later turn. So once the
+/// agent is released, a message that is still queued runs its own wake turn.
+/// Both paths hold the agent through the transcript commit and acknowledge
+/// the queue entry only after that commit.
+pub(super) async fn queue_image_wake(
+    session_id: &str,
+    message: &str,
+    system_reminder: Option<String>,
+    queues: &super::SessionInterruptQueues,
+    sessions: &SessionAgents,
+    swarm: LiveTurnSwarmContext,
+) -> bool {
+    let delivery_id = crate::id::new_id("wake");
+    let queued = super::session_control::steering_message(
+        message.to_owned(),
+        Vec::new(),
+        false,
+        jcode_agent_runtime::SoftInterruptSource::SwarmImages,
+        Some(delivery_id.clone()),
+    );
+    if !super::session_control::queue_message_for_session(session_id, queued, queues, sessions)
+        .await
+    {
+        return false;
+    }
+    let mut input = wake_input(message, system_reminder);
+    input.display_role = Some(crate::session::StoredDisplayRole::Swarm);
+    let session_id = session_id.to_owned();
+    let sessions = Arc::clone(sessions);
+    tokio::spawn(async move {
+        let activity = crate::turn_activity::global();
+        loop {
+            // The old turn's event publisher can hold its lease past the agent lock.
+            activity.wait_new_turns_open(&session_id).await;
+            activity.wait_until_idle(&session_id).await;
+            if crate::turn_activity::session_is_stopped(&session_id) {
+                return;
+            }
+            if activity.admissions_closed() {
+                if let Err(error) = deferred_wake::defer_wake(
+                    &session_id,
+                    input,
+                    &sessions,
+                    swarm,
+                    Some(delivery_id),
+                ) {
+                    crate::logging::error(&format!(
+                        "Cannot defer image wake for {session_id}: {error:#}"
+                    ));
+                }
+                return;
+            }
+            if let Some(agent) =
+                super::worker_revive::live_or_revived_agent(&session_id, &sessions).await
+            {
+                let Some(agent) =
+                    drivable_agent(&session_id, agent.lock_owned().await, &swarm.members).await
+                else {
+                    return;
+                };
+                if !agent.has_queued_soft_interrupt(&delivery_id) {
+                    agent.restore_persisted_soft_interrupts();
+                }
+                if !agent.has_queued_soft_interrupt(&delivery_id)
+                    || spawn_live_turn(
+                        &session_id,
+                        agent,
+                        input.clone(),
+                        swarm.clone(),
+                        Some(delivery_id.clone()),
+                    )
+                    .await
+                {
+                    return;
+                }
+            } else if !activity.admissions_closed() {
+                return;
+            }
+            // Another start or a replacement may have won after the idle check.
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    });
+    true
 }
 
 pub(super) async fn accept_automatic_wake(

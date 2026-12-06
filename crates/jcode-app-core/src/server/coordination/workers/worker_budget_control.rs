@@ -375,6 +375,7 @@ impl Delivery {
             &self.sessions,
             self.swarm.clone(),
             Some(id.to_owned()),
+            false,
         )
         .await?
         {

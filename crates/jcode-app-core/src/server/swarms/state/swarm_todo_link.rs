@@ -414,9 +414,38 @@ pub(crate) fn open_spawn_lane_owner(
         .and_then(|todo| todo.assigned_to))
 }
 
+pub(super) async fn validated_startup_message(
+    coordinator: &str,
+    lane_id: Option<&str>,
+    prompt: Option<&str>,
+) -> anyhow::Result<Option<String>> {
+    let message = match lane_id {
+        Some(lane_id) => {
+            let brief = assignment_brief(coordinator, lane_id, "")
+                .ok_or_else(|| anyhow::anyhow!("Todo lane {lane_id} has no open tasks"))?;
+            Some(spawn_lane_message(prompt, &brief))
+        }
+        None => prompt.map(str::to_owned),
+    };
+    if let Some(message) = &message {
+        crate::session::image_catalog::validate_forwarding(coordinator, message).await?;
+    }
+    Ok(message)
+}
+
 pub(crate) fn spawn_lane_message(initial_message: Option<&str>, brief: &str) -> String {
     match initial_message.filter(|message| !message.trim().is_empty()) {
-        Some(message) => format!("{message}\n\nAuthoritative assigned todo lane:\n{brief}"),
+        Some(message) => {
+            let brief = if crate::session::image_catalog::contains_markers(message) {
+                // A generated lane mirrors the entire prompt as task details.
+                // Keep those IDs searchable without injecting each image twice.
+                let description = crate::session::image_catalog::describe_markers(message);
+                brief.replacen(message, &description, 1)
+            } else {
+                brief.to_owned()
+            };
+            format!("{message}\n\nAuthoritative assigned todo lane:\n{brief}")
+        }
         None => format!("{}\n\n{brief}", jcode_session_types::AUTO_LANE_START),
     }
 }

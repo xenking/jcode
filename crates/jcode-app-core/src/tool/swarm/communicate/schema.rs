@@ -87,7 +87,7 @@ pub(super) fn parameters() -> Value {
             },
             "message": {
                 "type": "string",
-                "description": "Target session, channel, or coordinator by default."
+                "description": "DM coordinator by default. Images: [#img_…]."
             },
             "tldr": {
                 "type": "string",
@@ -125,7 +125,7 @@ pub(super) fn parameters() -> Value {
             },
             "prompt": {
                 "type": "string",
-                "description": "Extra spawn context, not lane tasks."
+                "description": "Extra spawn context (images: [#img_…]), not lane tasks."
             },
             "limit": {
                 "type": "integer",

@@ -183,6 +183,7 @@ pub struct RemoteConnection {
     #[cfg(test)]
     protocol_bytes_scanned: usize,
     has_loaded_history: bool,
+    forwarded_image_history_request: Option<u64>,
     /// The connected server accepts `Request::ClientFocus`. Learned from its
     /// Pong, so an older server is never sent a request it would reject.
     server_accepts_focus: bool,
@@ -249,6 +250,10 @@ pub(crate) trait RemoteEventState {
     }
     /// Replay has no outstanding control requests. Live connections track IDs.
     fn finish_runtime_command(&mut self, _id: u64) -> bool {
+        false
+    }
+    fn request_forwarded_image_history(&mut self, _refresh_transcript: bool) {}
+    fn finish_forwarded_image_history(&mut self, _id: u64) -> bool {
         false
     }
     fn request_context_meter(&mut self, _session_id: &str) -> Option<u64> {
@@ -376,6 +381,7 @@ impl RemoteConnection {
             #[cfg(test)]
             protocol_bytes_scanned: 0,
             has_loaded_history: false,
+            forwarded_image_history_request: None,
             server_accepts_focus: false,
             server_accepts_queued_prompts: false,
             server_accepts_queue_editing: false,
@@ -756,14 +762,7 @@ impl RemoteConnection {
         Ok(id)
     }
 
-    /// Re-request the session history payload from the server.
-    ///
-    /// Used by the client-side history-recovery watchdog: if the bootstrap
-    /// `History` event never arrives after a (re)connect (e.g. it was dropped
-    /// during a reload handoff, or the server was momentarily busy), the client
-    /// would otherwise be stuck forever on "loading session…" with every prompt
-    /// gated behind `has_loaded_history()`. Sending a fresh `GetHistory` lets the
-    /// server resend the payload so the session can recover without a `/restart`.
+    /// Retry a missing history payload after reconnect without restarting the TUI.
     pub async fn request_history(&mut self) -> Result<u64> {
         let id = self.next_request_id;
         self.next_request_id += 1;
@@ -1555,6 +1554,7 @@ impl RemoteConnection {
             #[cfg(test)]
             protocol_bytes_scanned: 0,
             has_loaded_history: false,
+            forwarded_image_history_request: None,
             server_accepts_focus: false,
             server_accepts_queued_prompts: false,
             server_accepts_queue_editing: false,
@@ -1593,13 +1593,9 @@ impl RemoteConnection {
             self.stop_screen_context();
             self.jarvis_tools_configured = false;
             self.local_tools_request = None;
+            self.forwarded_image_history_request = None;
         }
         self.session_id = Some(id);
-    }
-
-    /// Check if history has been loaded
-    pub fn has_loaded_history(&self) -> bool {
-        self.has_loaded_history
     }
 
     /// Whether the socket reader already holds part of an inbound protocol
@@ -1608,11 +1604,6 @@ impl RemoteConnection {
     /// full copy behind it.
     pub fn has_buffered_inbound_frame(&self) -> bool {
         !self.read_buffer.is_empty()
-    }
-
-    /// Mark history as loaded
-    pub fn mark_history_loaded(&mut self) {
-        self.has_loaded_history = true;
     }
 
     /// Per-API-call output token watermark (for TPS delta accumulation).

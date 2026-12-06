@@ -1,28 +1,5 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum StoredDisplayRole {
-    AutomaticWake(WakeKinds),
-    JarvisUser,
-    System,
-    BackgroundTask,
-    FileActivity,
-}
-
-impl StoredDisplayRole {
-    pub fn wire_name(self) -> String {
-        match self {
-            Self::AutomaticWake(kinds) => return kinds.display_role(),
-            Self::JarvisUser => "jarvis_user",
-            Self::System => "system",
-            Self::BackgroundTask => "background_task",
-            Self::FileActivity => "file_activity",
-        }
-        .into()
-    }
-}
-
 /// Why the harness started a model turn, independently of the provider role.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

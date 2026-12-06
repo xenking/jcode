@@ -134,7 +134,7 @@ pub enum RenderedImageSource {
 /// Where an image belongs in the transcript flow. Used by UIs to render the
 /// image inline at the message that produced it instead of appending it at the
 /// bottom of the transcript.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RenderedImageAnchor {
     /// The image came from the tool result for this tool call id.
@@ -339,7 +339,7 @@ pub struct StoredMessage {
     pub content: SharedContent,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachment_data: Option<MessageAttachments>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(flatten, with = "stored_display_role_wire")]
     pub display_role: Option<StoredDisplayRole>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timestamp: Option<DateTime<Utc>>,
@@ -354,24 +354,11 @@ pub struct StoredMessage {
     pub ask: Option<Box<AskRecord>>,
 }
 
+mod display_role;
+pub use display_role::StoredDisplayRole;
+pub use display_role::wire as stored_display_role_wire;
 mod wake;
-pub use wake::{StoredDisplayRole, WakeKind, WakeKinds};
-
-impl StoredMessage {
-    /// Explicit notification roles exclude a message from user-turn accounting.
-    /// Jarvis provenance affects presentation only, never the conversation role.
-    pub fn has_context_display_role(&self) -> bool {
-        matches!(
-            self.display_role,
-            Some(
-                StoredDisplayRole::System
-                    | StoredDisplayRole::BackgroundTask
-                    | StoredDisplayRole::FileActivity
-                    | StoredDisplayRole::AutomaticWake(_)
-            )
-        )
-    }
-}
+pub use wake::{WakeKind, WakeKinds};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

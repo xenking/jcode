@@ -640,18 +640,12 @@ pub(super) async fn spawn_swarm_agent(
         .as_ref()
         .is_some_and(|grant| grant.spawn.is_some());
 
-    // Validate the explicit lane before allocating or launching a worker.
-    let mut startup_message = if let Some(lane_id) = lane_id.as_deref() {
-        let brief = super::swarm_todo_link::assignment_brief(req_session_id, lane_id, "")
-            .ok_or_else(|| anyhow::anyhow!("Todo lane {lane_id} has no open tasks"))?;
-        Some(super::swarm_todo_link::spawn_lane_message(
-            initial_message.as_deref(),
-            &brief,
-        ))
-    } else {
-        initial_message.clone()
-    };
-
+    let mut startup_message = super::swarm_todo_link::validated_startup_message(
+        req_session_id,
+        lane_id.as_deref(),
+        initial_message.as_deref(),
+    )
+    .await?;
     prepared
         .authorize(
             req_session_id,

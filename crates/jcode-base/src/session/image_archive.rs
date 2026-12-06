@@ -1,6 +1,6 @@
 use super::{
     ContentBlock, Session,
-    images::{archive_marker, image_id, is_archive_marker, write_archived_image},
+    images::{archive_marker, consumes_image_ordinal, image_id, write_archived_image},
 };
 
 fn archive_image(
@@ -32,7 +32,7 @@ pub(super) fn archive_to_budget(session: &mut Session, target: usize) -> usize {
                     candidates.push((message_index, block_index, ordinal, data.len()));
                     ordinal += 1;
                 }
-                ContentBlock::Text { text, .. } if is_archive_marker(text) => ordinal += 1,
+                ContentBlock::Text { text, .. } if consumes_image_ordinal(text) => ordinal += 1,
                 _ => {}
             }
         }
@@ -90,7 +90,7 @@ pub(super) fn archive_and_decay(session: &mut Session) -> usize {
                     candidates.push((message_index, block_index, ordinal, data.len()));
                     ordinal += 1;
                 }
-                ContentBlock::Text { text, .. } if is_archive_marker(text) => ordinal += 1,
+                ContentBlock::Text { text, .. } if consumes_image_ordinal(text) => ordinal += 1,
                 _ => {}
             }
         }

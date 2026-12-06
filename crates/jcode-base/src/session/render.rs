@@ -610,6 +610,7 @@ fn render_messages_and_images_internal(
         }
         let msg_timestamp_ms = msg.timestamp.map(|at| at.timestamp_millis());
 
+        let swarm_delivery = msg.display_role == Some(StoredDisplayRole::Swarm);
         let wake_role;
         let role = match msg.display_role {
             Some(StoredDisplayRole::AutomaticWake(kinds)) => {
@@ -617,7 +618,7 @@ fn render_messages_and_images_internal(
                 &wake_role
             }
             Some(StoredDisplayRole::JarvisUser) => "jarvis_user",
-            Some(StoredDisplayRole::System) => "system",
+            Some(StoredDisplayRole::Swarm | StoredDisplayRole::System) => "system",
             Some(StoredDisplayRole::BackgroundTask) => "background_task",
             Some(StoredDisplayRole::FileActivity) => "file_activity",
             None if is_auto_poke_user_message(msg) => "system",
@@ -660,9 +661,12 @@ fn render_messages_and_images_internal(
         let mut pending_prompt_image_indices: Vec<usize> = Vec::new();
         let mut image_ordinal = 0usize;
 
-        for block in &msg.content {
+        for (block_index, block) in msg.content.iter().enumerate() {
             match block {
                 ContentBlock::Text { text: t, .. } => {
+                    if super::images::image_blobs::is_unavailable_placeholder(t) {
+                        image_ordinal += 1;
+                    }
                     if super::images::is_archive_marker(t) {
                         let id = super::images::image_id(&session.id, &msg.id, image_ordinal);
                         image_ordinal += 1;
@@ -686,7 +690,8 @@ fn render_messages_and_images_internal(
                             let is_pending_prompt_anchor = current_tool.is_none() && role == "user";
                             images.push(RenderedImage {
                                 session_image,
-                                history_message_index: current_tool.map(|_| rendered.len()),
+                                history_message_index: (swarm_delivery || current_tool.is_some())
+                                    .then_some(rendered.len()),
                                 media_type,
                                 data: format!("jcode-lazy:{id}"),
                                 label: current_tool.and_then(fallback_image_label_for_tool),
@@ -719,11 +724,34 @@ fn render_messages_and_images_internal(
                         }
                         continue;
                     }
+                    if (role == "user" || swarm_delivery)
+                        && super::images::is_image_annotation(t)
+                        && t.split_once(": ").is_some_and(|(_, markers)| {
+                            markers.split(", ").all(|marker| text.contains(marker))
+                        })
+                    {
+                        // The positioned references already name these images.
+                        // The provider annotation is not another transcript line.
+                        continue;
+                    }
                     let body = super::strip_reload_interruption_marker(t);
                     if role == "assistant" && !text.is_empty() && !body.is_empty() {
                         text_boundaries.push(text.len());
                     }
-                    text.push_str(body);
+                    let next_is_image = msg.content.get(block_index + 1).is_some_and(|next| {
+                        matches!(next, ContentBlock::Image { .. })
+                            || matches!(next, ContentBlock::Text { text, .. } if super::images::is_archive_marker(text))
+                    });
+                    if (role == "user" || swarm_delivery)
+                        && next_is_image
+                        && let Some(source) = super::image_catalog::trailing_marker(body)
+                    {
+                        let local = super::images::image_id(&session.id, &msg.id, image_ordinal);
+                        text.push_str(&body[..body.len() - source.len() - 3]);
+                        text.push_str(&format!("[#{local}]"));
+                    } else {
+                        text.push_str(body);
+                    }
                 }
                 ContentBlock::ToolUse {
                     id,
@@ -851,7 +879,8 @@ fn render_messages_and_images_internal(
                         current_tool.is_none() && matches!(role, "user" | "jarvis_user");
                     images.push(RenderedImage {
                         session_image,
-                        history_message_index: current_tool.map(|_| rendered.len()),
+                        history_message_index: (swarm_delivery || current_tool.is_some())
+                            .then_some(rendered.len()),
                         media_type: media_type.clone(),
                         data: data.clone(),
                         label: current_tool.and_then(fallback_image_label_for_tool),
@@ -1184,98 +1213,8 @@ fn summary_divider_still_shows_the_conversation_recap() {
 /// use: the label is what a collapsed divider shows, and the detail is what a
 /// click reveals. Keeping the composition here means the TUI and Desktop can
 /// never disagree about what a compaction says.
-fn insert_compaction_rows(
-    session: &Session,
-    rendered: &mut Vec<RenderedMessage>,
-    render_start_idx: usize,
-) {
-    let window_start = session
-        .messages
-        .get(render_start_idx)
-        .and_then(|msg| msg.timestamp);
-    let mut rows: Vec<(i64, RenderedMessage)> = session
-        .replay_events
-        .iter()
-        .filter_map(|event| match &event.kind {
-            super::StoredReplayEventKind::Compaction {
-                method,
-                trigger,
-                pre_tokens,
-                post_tokens,
-                duration_ms,
-                messages_compacted,
-                messages_dropped,
-                active_messages,
-                summary,
-                idle,
-            } => {
-                if window_start.is_some_and(|start| event.timestamp < start) {
-                    return None;
-                }
-                Some((
-                    event.timestamp.timestamp_millis(),
-                    compaction_divider_row(
-                        method.as_deref(),
-                        trigger.as_deref(),
-                        *pre_tokens,
-                        *post_tokens,
-                        *duration_ms,
-                        *messages_compacted,
-                        *messages_dropped,
-                        *active_messages,
-                        summary.as_deref(),
-                        *idle,
-                    ),
-                ))
-            }
-            _ => None,
-        })
-        .collect();
-    rows.sort_by_key(|(at, _)| *at);
-    for (at, mut row) in rows {
-        // Divider rows carry the compaction's own time so the meta line and the
-        // insertion point agree.
-        row.timestamp_ms = Some(at);
-        let index = rendered
-            .iter()
-            .position(|existing| existing.timestamp_ms.is_some_and(|other| other > at))
-            .unwrap_or(rendered.len());
-        rendered.insert(index, row);
-    }
-}
-
-/// One transcript divider row for a completed compaction.
-#[allow(clippy::too_many_arguments)]
-fn compaction_divider_row(
-    method: Option<&str>,
-    trigger: Option<&str>,
-    pre_tokens: Option<u64>,
-    post_tokens: Option<u64>,
-    duration_ms: Option<u64>,
-    messages_compacted: Option<usize>,
-    messages_dropped: Option<usize>,
-    active_messages: Option<usize>,
-    summary: Option<&str>,
-    idle: bool,
-) -> RenderedMessage {
-    RenderedMessage {
-        role: "compaction".to_string(),
-        content: compaction_divider_content(
-            method,
-            trigger,
-            pre_tokens,
-            post_tokens,
-            duration_ms,
-            messages_compacted,
-            messages_dropped,
-            active_messages,
-            summary,
-            idle,
-        ),
-        timestamp_ms: Some(0),
-        ..Default::default()
-    }
-}
+mod compaction_rows;
+use compaction_rows::insert_compaction_rows;
 
 /// `180k`-style token count for compact labels.
 fn compact_token_count(tokens: u64) -> String {

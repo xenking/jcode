@@ -1,4 +1,4 @@
-use super::live_turn::{LiveTurnSwarmContext, accept_live_wake};
+use super::live_turn::{LiveTurnSwarmContext, accept_live_wake, queue_image_wake};
 use super::{
     ClientConnectionInfo, SessionInterruptQueues, SwarmEvent, SwarmEventType, SwarmMember,
     fanout_session_event, queue_soft_interrupt_for_session, record_swarm_event, truncate_detail,
@@ -180,6 +180,26 @@ pub(super) async fn handle_comm_message(
     swarm_event_tx: &broadcast::Sender<SwarmEvent>,
     _client_connections: &Arc<RwLock<HashMap<String, ClientConnectionInfo>>>,
 ) {
+    let forward_images = crate::session::image_catalog::contains_markers(&message);
+    if let Err(error) =
+        crate::session::image_catalog::validate_forwarding(&from_session, &message).await
+    {
+        send_client_event_best_effort(
+            client_event_tx,
+            ServerEvent::Error {
+                id,
+                message: format!("{error:#}"),
+                retry_after_secs: None,
+            },
+            "client_comm_message: invalid image reference",
+        );
+        return;
+    }
+    let interrupt_source = if forward_images {
+        SoftInterruptSource::SwarmImages
+    } else {
+        SoftInterruptSource::System
+    };
     let started = std::time::Instant::now();
     crate::logging::event_info(
         "COMM_LIFECYCLE",
@@ -679,7 +699,7 @@ pub(super) async fn handle_comm_message(
                             session_id,
                             notification_msg.clone(),
                             false,
-                            SoftInterruptSource::System,
+                            interrupt_source,
                             soft_interrupt_queues,
                             sessions,
                         )
@@ -709,34 +729,48 @@ pub(super) async fn handle_comm_message(
                             delivered_targets += 1;
                             continue;
                         }
+                        let swarm = LiveTurnSwarmContext::new(
+                            swarm_members,
+                            swarms_by_id,
+                            event_history,
+                            event_counter,
+                            swarm_event_tx,
+                        );
                         let accepted = accept_live_wake(
                             session_id,
                             &notification_msg,
-                            reminder,
+                            reminder.clone(),
                             sessions,
-                            LiveTurnSwarmContext::new(
-                                swarm_members,
-                                swarms_by_id,
-                                event_history,
-                                event_counter,
-                                swarm_event_tx,
-                            ),
+                            swarm.clone(),
                             None,
+                            forward_images,
                         )
                         .await;
 
-                        let delivery_error = match accepted {
-                            Ok(true) => None,
-                            Ok(false) => (!queue_soft_interrupt_for_session(
+                        let queued = match accepted {
+                            Ok(false) if forward_images => Ok(queue_image_wake(
+                                session_id,
+                                &notification_msg,
+                                reminder,
+                                soft_interrupt_queues,
+                                sessions,
+                                swarm,
+                            )
+                            .await),
+                            Ok(false) => Ok(queue_soft_interrupt_for_session(
                                 session_id,
                                 notification_msg.clone(),
                                 false,
-                                SoftInterruptSource::System,
+                                interrupt_source,
                                 soft_interrupt_queues,
                                 sessions,
                             )
-                            .await)
-                                .then(|| format!("Could not deliver wake to {session_id}")),
+                            .await),
+                            accepted => accepted,
+                        };
+                        let delivery_error = match queued {
+                            Ok(true) => None,
+                            Ok(false) => Some(format!("Could not deliver wake to {session_id}")),
                             Err(error) => {
                                 Some(format!("Could not persist wake to {session_id}: {error:#}"))
                             }

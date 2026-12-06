@@ -1,11 +1,36 @@
 use super::*;
 
+impl RemoteConnection {
+    pub fn has_loaded_history(&self) -> bool {
+        self.has_loaded_history
+    }
+
+    pub fn mark_history_loaded(&mut self) {
+        self.has_loaded_history = true;
+    }
+}
+
 impl RemoteEventState for RemoteConnection {
     fn finish_local_tools_request(&mut self, id: u64, accepted: bool) -> bool {
         Self::finish_local_tools_request(self, id, accepted)
     }
     fn finish_runtime_command(&mut self, id: u64) -> bool {
         Self::finish_runtime_command(self, id)
+    }
+
+    fn request_forwarded_image_history(&mut self, refresh_transcript: bool) {
+        let id = self.next_request_id;
+        self.next_request_id += 1;
+        if refresh_transcript {
+            self.forwarded_image_history_request = Some(id);
+        }
+        self.send_request_detached(Request::GetHistory { id }, "forwarded image history");
+    }
+
+    fn finish_forwarded_image_history(&mut self, id: u64) -> bool {
+        self.forwarded_image_history_request
+            .take_if(|pending| *pending == id)
+            .is_some()
     }
 
     fn request_context_meter(&mut self, session_id: &str) -> Option<u64> {

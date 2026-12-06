@@ -6,6 +6,7 @@ pub(super) fn handle_history_event(
     remote: &mut impl RemoteEventState,
 ) -> bool {
     let ServerEvent::History {
+        id,
         mut messages,
         messages_base_count,
         images_unchanged,
@@ -546,7 +547,7 @@ pub(super) fn handle_history_event(
         }
     }
     history_laps.push(("pre_bootstrap_log", history_lap.elapsed().as_millis()));
-    if should_apply_history_payload {
+    if remote.finish_forwarded_image_history(id) || should_apply_history_payload {
         crate::logging::info(&format!(
             "[TIMING] remote bootstrap: history after {}ms (session={}, resumed={}, messages={}, mcp_servers={}, model={})",
             app.app_started.elapsed().as_millis(),
