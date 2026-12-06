@@ -46,7 +46,7 @@ impl From<&Pending> for OpenCard {
 enum Card {
     Blocking {
         id: String,
-        decision: Decision,
+        decision: Box<Decision>,
         pending: Option<OpenCard>,
     },
     Open(OpenCard),
@@ -94,7 +94,7 @@ pub(crate) fn exec_with_open_cards(
     parked.sort_unstable_by_key(|(generation, _, _)| *generation);
     cards.extend(parked.into_iter().map(|(_, id, decision)| Card::Blocking {
         id: id.clone(),
-        decision: decision.clone(),
+        decision: Box::new(decision.clone()),
         pending: state.pending.get(id).map(Into::into),
     }));
     let staged = if cards.is_empty() {
@@ -133,7 +133,7 @@ pub(crate) fn restore_open_cards(reload_id: &str) -> Result<()> {
             } => {
                 state
                     .parked
-                    .insert(id, ParkedCard::restored(generation, decision));
+                    .insert(id, ParkedCard::restored(generation, *decision));
                 (pending, true)
             }
         };
