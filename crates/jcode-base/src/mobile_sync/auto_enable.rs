@@ -20,7 +20,9 @@ pub async fn auto_enable_if_entitled(client: &reqwest::Client) -> bool {
     let Some(api_key) = crate::subscription_catalog::configured_api_key() else {
         return false;
     };
-    let api_base = crate::subscription_api::configured_api_base();
+    let Some(api_base) = crate::subscription_api::configured_api_base() else {
+        return false;
+    };
     let me = match crate::subscription_api::fetch_subscription_me_with(client, &api_base, &api_key)
         .await
     {
@@ -62,7 +64,7 @@ pub(super) async fn auto_enable_loop() {
     let client = daemon_http_client();
     loop {
         if auto_enable_if_entitled(&client).await {
-            PERSISTED.notify_one();
+            crate::session_persisted::wake_sync();
         }
         tokio::time::sleep(RETRY).await;
     }

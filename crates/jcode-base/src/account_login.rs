@@ -420,7 +420,8 @@ pub async fn sign_in_with_local_identity(
     client: &reqwest::Client,
     email: &str,
 ) -> Result<Option<ApprovedLogin>, AccountLoginError> {
-    let api_base = subscription_api::configured_api_base();
+    let api_base =
+        subscription_api::configured_api_base().ok_or(AccountLoginError::NotConfigured)?;
     let wanted = email.trim().to_lowercase();
     let try_token = |provider: &'static str, id_token: String| {
         let api_base = api_base.clone();

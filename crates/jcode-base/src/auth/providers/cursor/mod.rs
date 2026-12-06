@@ -10,6 +10,7 @@ const CURSOR_API_BASE: &str = "https://api2.cursor.sh";
 const CURSOR_OAUTH_CLIENT_ID: &str = "KbZUR41cY7W6zRSdpSUJ7I7mLYBKOCmB";
 pub(crate) const CURSOR_AUTH_FILE_SOURCE_ID: &str = "cursor_auth_json";
 const CURSOR_VSCDB_SOURCE_ID: &str = "cursor_vscdb";
+const CURSOR_DIRECT_CLIENT_VERSION_DEFAULT: &str = "3.8.24";
 
 pub mod login;
 use login::{CURSOR_LOGIN_SOURCE, load_login};

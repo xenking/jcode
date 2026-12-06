@@ -1,3 +1,5 @@
+pub use crate::routing_availability::is_transient_model_access_message;
+
 use crate::auth;
 use crate::provider_catalog::cursor;
 use crate::routing_availability::{

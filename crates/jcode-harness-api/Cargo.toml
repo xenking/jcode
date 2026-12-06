@@ -21,7 +21,7 @@ jcode-applet-types = { path = "../jcode-applet-types" }
 jcode-todo-policy = { path = "../jcode-todo-policy" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-libc = "0.2"
+jcode-sys = { path = "../jcode-sys" }
 
 [dev-dependencies]
 
