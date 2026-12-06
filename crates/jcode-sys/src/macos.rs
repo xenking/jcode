@@ -60,7 +60,7 @@ pub fn peer_pid(socket: impl AsFd) -> io::Result<i32> {
     Ok(pid)
 }
 
-/// Filesystem path of a vnode descriptor, when procfs exposes one.
+/// Filesystem path of a vnode descriptor, when libproc exposes one.
 pub fn proc_vnode_fd_path(pid: i32, fd: i32) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStringExt;
 
@@ -94,6 +94,31 @@ pub fn proc_vnode_fd_path(pid: i32, fd: i32) -> Option<PathBuf> {
 }
 
 const PROC_PIDLISTFDS: i32 = 1;
+
+/// Open a PTY with the system's default terminal settings.
+pub fn open_pty() -> io::Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let (mut master, mut slave) = (-1, -1);
+    // SAFETY: Both descriptor slots are writable. Optional inputs are null.
+    let result = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: Successful openpty returns two open descriptors to this caller.
+    let master = unsafe { OwnedFd::from_raw_fd(master) };
+    // SAFETY: The slave descriptor is independently owned by this caller.
+    let slave = unsafe { OwnedFd::from_raw_fd(slave) };
+    Ok((master, slave))
+}
+
 const PROC_PIDTHREADINFO: i32 = 5;
 const PROC_PIDLISTTHREADS: i32 = 6;
 

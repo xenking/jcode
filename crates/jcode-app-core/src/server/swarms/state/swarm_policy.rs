@@ -37,7 +37,7 @@ pub(super) fn swarm_status_debounce_member_threshold() -> usize {
     static CACHED: OnceLock<AtomicUsize> = OnceLock::new();
     CACHED
         .get_or_init(|| {
-            let configured = std::env::var("JCODE_SWARM_STATUS_DEBOUNCE_MEMBER_THRESHOLD")
+            let configured = jcode_env::var("JCODE_SWARM_STATUS_DEBOUNCE_MEMBER_THRESHOLD")
                 .ok()
                 .and_then(|value| value.trim().parse::<usize>().ok())
                 .filter(|value| *value > 0)
@@ -51,7 +51,7 @@ pub(super) fn swarm_status_debounce_ms() -> u64 {
     static CACHED: OnceLock<AtomicU64> = OnceLock::new();
     CACHED
         .get_or_init(|| {
-            let configured = std::env::var("JCODE_SWARM_STATUS_DEBOUNCE_MS")
+            let configured = jcode_env::var("JCODE_SWARM_STATUS_DEBOUNCE_MS")
                 .ok()
                 .and_then(|value| value.trim().parse::<u64>().ok())
                 .filter(|value| *value > 0)
@@ -62,7 +62,7 @@ pub(super) fn swarm_status_debounce_ms() -> u64 {
 }
 
 pub(super) fn configured_positive_u64(name: &str, default: u64) -> u64 {
-    std::env::var(name)
+    jcode_env::var(name)
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
         .filter(|value| *value > 0)
@@ -175,7 +175,7 @@ pub(super) fn member_status_is_dead(status: &str) -> bool {
 pub(super) const DEFAULT_SWARM_IDLE_WORKER_REAP_SECS: u64 = 30 * 60;
 
 pub(super) fn swarm_idle_worker_reap_after() -> Option<Duration> {
-    let secs = std::env::var("JCODE_SWARM_IDLE_WORKER_REAP_SECS")
+    let secs = jcode_env::var("JCODE_SWARM_IDLE_WORKER_REAP_SECS")
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
         .unwrap_or(DEFAULT_SWARM_IDLE_WORKER_REAP_SECS);

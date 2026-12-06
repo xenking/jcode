@@ -323,10 +323,6 @@ mod tests {
     }
 }
 
-fn last_focused_session_path() -> Result<std::path::PathBuf> {
-    Ok(crate::storage::jcode_dir()?.join("last_focused_client_session"))
-}
-
 #[cfg(test)]
 mod socket_tests {
     #[test]

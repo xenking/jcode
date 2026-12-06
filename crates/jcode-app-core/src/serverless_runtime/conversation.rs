@@ -151,7 +151,7 @@ pub(super) fn restore(
         current.role == Role::User,
         "current gateway message must have user role"
     );
-    session.system_prompt = history.system;
+    session.set_system_prompt(history.system);
     session.replace_messages(
         history
             .messages
@@ -159,7 +159,7 @@ pub(super) fn restore(
             .chain(std::iter::once(current))
             .enumerate()
             .map(|(index, message)| StoredMessage {
-                id: format!("gateway-{}-{index}", session.id),
+                id: format!("gateway-{}-{index}", session.id()),
                 role: message.role,
                 content: message.content,
                 timestamp: message.timestamp,
@@ -177,8 +177,7 @@ pub(super) async fn execute(agent: &mut Agent) -> Result<TurnResult> {
     // text-only user message and would duplicate/drop the native current input.
     let prior_message_ids: std::collections::HashSet<_> = agent
         .session_for_history()
-        .messages
-        .iter()
+        .iter_messages()
         .map(|message| message.id.clone())
         .collect();
     let lease = agent.claim_server_turn()?;
@@ -190,8 +189,7 @@ pub(super) async fn execute(agent: &mut Agent) -> Result<TurnResult> {
     let session = agent.session_for_history();
     let messages = session.messages_for_provider_uncached();
     let response = session
-        .messages
-        .iter()
+        .iter_messages()
         .rev()
         .find(|message| message.role == Role::Assistant && !prior_message_ids.contains(&message.id))
         .map(|message| {
@@ -211,12 +209,12 @@ pub(super) async fn execute(agent: &mut Agent) -> Result<TurnResult> {
         context: Some(TurnContext {
             route: None,
             allow_account_failover: false,
-            reasoning_effort: session.reasoning_effort.clone(),
+            reasoning_effort: session.reasoning_effort().map(str::to_owned),
             history: messages
                 .iter()
                 .map(serde_json::to_value)
                 .collect::<std::result::Result<_, _>>()?,
-            system: session.system_prompt.clone(),
+            system: session.system_prompt().map(str::to_owned),
             current_message: None,
         }),
     })
@@ -489,7 +487,7 @@ mod tests {
             context: None,
         };
         restore(&ctx, "shared", &req, &mut session).unwrap();
-        assert_eq!(session.messages.len(), 3);
+        assert_eq!(session.message_count(), 3);
         req.context = Some(TurnContext {
             route: None,
             allow_account_failover: false,
@@ -499,8 +497,8 @@ mod tests {
             current_message: None,
         });
         restore(&ctx, "shared", &req, &mut session).unwrap();
-        assert_eq!(session.messages.len(), 1);
-        assert!(session.system_prompt.is_none());
+        assert_eq!(session.message_count(), 1);
+        assert!(session.system_prompt().is_none());
         ctx.store
             .write_scoped("sessions/shared.json", b"corrupt")
             .unwrap();
@@ -538,11 +536,11 @@ mod tests {
         });
         restore(&ctx, "shared", &req, &mut session).unwrap();
         assert_eq!(
-            session.messages.len(),
+            session.message_count(),
             5,
             "matching relay baseline must retain native tools"
         );
-        assert_eq!(session.system_prompt.as_deref(), Some("current system"));
+        assert_eq!(session.system_prompt(), Some("current system"));
 
         // New relay-side reminders extend native history, not the lossy view.
         req.context
@@ -553,17 +551,17 @@ mod tests {
                 "role":"user", "content":[{"type":"text", "text":"new relay reminder"}]
             }));
         restore(&ctx, "shared", &req, &mut session).unwrap();
-        assert_eq!(session.messages.len(), 6);
+        assert_eq!(session.message_count(), 6);
 
         req.context.as_mut().unwrap().history[0]["content"][0]["text"] = "edited prefix".into();
         restore(&ctx, "shared", &req, &mut session).unwrap();
         assert_eq!(
-            session.messages.len(),
+            session.message_count(),
             4,
             "edited prefix starts a new history"
         );
         assert!(
-            !serde_json::to_string(&session.messages)
+            !serde_json::to_string(&session.cloned_messages())
                 .unwrap()
                 .contains("native-only")
         );
@@ -571,14 +569,14 @@ mod tests {
         req.context.as_mut().unwrap().history = baseline.as_array().unwrap()[..1].to_vec();
         restore(&ctx, "shared", &req, &mut session).unwrap();
         assert_eq!(
-            session.messages.len(),
+            session.message_count(),
             2,
             "truncated history must not reuse future native rounds"
         );
         req.context.as_mut().unwrap().history.clear();
         req.context.as_mut().unwrap().system = None;
         restore(&ctx, "shared", &req, &mut session).unwrap();
-        assert_eq!(session.messages.len(), 1);
-        assert!(session.system_prompt.is_none());
+        assert_eq!(session.message_count(), 1);
+        assert!(session.system_prompt().is_none());
     }
 }

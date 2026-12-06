@@ -1,6 +1,68 @@
 use super::*;
 
 #[test]
+fn applying_failover_rechecks_source_membership_before_switching() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let mut pool = crate::auth::account_pool::AccountPool {
+        members: vec!["anthropic-api".into(), "openai-api".into()],
+        ..Default::default()
+    };
+    pool.save().unwrap();
+    let provider = TwoAccountProvider {
+        on_openai: Arc::new(StdMutex::new(false)),
+        calls: Arc::new(StdMutex::new(Vec::new())),
+    };
+    let mut agent = Agent::new_with_session(
+        Arc::new(provider.clone()),
+        crate::tool::Registry::empty(),
+        crate::session::Session::create(None, None),
+        None,
+    );
+    let target = pick_failover_target(&agent, "HTTP 429 Too Many Requests")
+        .expect("both accounts are initially enrolled");
+    pool.excluded.push("anthropic-api".into());
+    pool.save().unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let error = apply_failover_target(&mut agent, &target, &tx).unwrap_err();
+    assert!(error.to_string().contains("source account"));
+    assert!(!*provider.on_openai.lock().unwrap());
+    assert!(
+        rx.try_recv().is_err(),
+        "a canceled switch emits no model change"
+    );
+}
+
+#[test]
+fn prepared_switch_rechecks_source_membership_before_mutation() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    crate::config::Config::invalidate_cache();
+    let provider = TwoAccountProvider {
+        on_openai: Arc::new(StdMutex::new(false)),
+        calls: Arc::new(StdMutex::new(Vec::new())),
+    };
+    let mut agent = Agent::new(Arc::new(provider.clone()), crate::tool::Registry::empty());
+    // This could have been prepared while both accounts were enrolled.
+    let target = FailoverTarget {
+        selection: None,
+        spec: "openai-api:gpt-6.1-sol".into(),
+        label: "backup".into(),
+    };
+    crate::auth::account_pool::AccountPool {
+        members: vec!["anthropic-api".into(), "openai-api".into()],
+        excluded: vec!["anthropic-api".into()],
+        ..Default::default()
+    }
+    .save()
+    .unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let error = apply_failover_target(&mut agent, &target, &tx).unwrap_err();
+    assert!(error.to_string().contains("source account"), "{error}");
+    assert!(!*provider.on_openai.lock().unwrap());
+    assert!(rx.try_recv().is_err(), "no model change may be published");
+    crate::config::Config::invalidate_cache();
+}
+
+#[test]
 fn usage_limits_and_router_prompts_want_failover() {
     assert!(error_wants_failover(
         "The usage limit has been reached (usage_limit_reached)"
@@ -75,7 +137,7 @@ fn server_router_rejects_excluded_prompt_and_ranked_route() {
         .unwrap()
         .block_on(async {
             let home = tempfile::tempdir().unwrap();
-            let prev = std::env::var_os("JCODE_HOME");
+            let prev = jcode_env::var_os("JCODE_HOME");
             crate::env::set_var("JCODE_HOME", home.path());
             crate::config::Config::invalidate_cache();
             crate::routing_availability::clear_all_provider_unavailability_for_account();
@@ -414,7 +476,7 @@ fn usage_limit_switches_pool_account_and_retries_same_turn() {
         .expect("test runtime")
         .block_on(async {
             let home = tempfile::tempdir().unwrap();
-            let prev_home = std::env::var_os("JCODE_HOME");
+            let prev_home = jcode_env::var_os("JCODE_HOME");
             crate::env::set_var("JCODE_HOME", home.path());
             crate::config::Config::invalidate_cache();
             let pool = crate::auth::account_pool::AccountPool {
@@ -527,7 +589,7 @@ fn server_initiated_turns_always_use_account_router() {
         .expect("test runtime")
         .block_on(async {
             let home = tempfile::tempdir().unwrap();
-            let prev_home = std::env::var_os("JCODE_HOME");
+            let prev_home = jcode_env::var_os("JCODE_HOME");
             crate::env::set_var("JCODE_HOME", home.path());
             crate::config::Config::invalidate_cache();
             let pool = crate::auth::account_pool::AccountPool {
@@ -589,7 +651,7 @@ fn server_wake_preserves_opus_after_oauth_refresh_rejection() {
         .expect("test runtime")
         .block_on(async {
             let home = tempfile::tempdir().unwrap();
-            let prev_home = std::env::var_os("JCODE_HOME");
+            let prev_home = jcode_env::var_os("JCODE_HOME");
             crate::env::set_var("JCODE_HOME", home.path());
             crate::config::Config::invalidate_cache();
             crate::auth::account_pool::AccountPool {
@@ -795,7 +857,7 @@ fn worker_failover_applies_target_model_effort_cap_before_completion() {
             crate::config::Config::invalidate_cache();
         }
     }
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     std::fs::write(
         home.path().join("config.toml"),
@@ -866,7 +928,7 @@ fn swarm_quota_model_fallback_reports_actual_route_and_reset() {
             crate::config::Config::invalidate_cache();
         }
     }
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     tokio::runtime::Builder::new_current_thread()
@@ -1349,7 +1411,7 @@ fn context_and_generic_errors_do_not_switch_accounts() {
 fn worker_allowlist_follows_the_worker_flag_not_the_current_model() {
     let _guard = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", home.path());
     std::fs::write(
         home.path().join("config.toml"),
@@ -1436,7 +1498,7 @@ fn swarm_worker_never_sends_a_request_outside_the_spawn_allowlist() {
             crate::config::Config::invalidate_cache();
         }
     }
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     std::fs::write(
         home.path().join("config.toml"),
@@ -1517,7 +1579,7 @@ fn worker_wake_turn_uses_configured_model_fallbacks() {
             crate::config::Config::invalidate_cache();
         }
     }
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     std::fs::write(
         home.path().join("config.toml"),

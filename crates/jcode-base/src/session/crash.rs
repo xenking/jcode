@@ -170,6 +170,7 @@ impl Session {
                 | Inherit::BOOKMARK,
         );
         copy.provider_session_id = None;
+        copy.runtime = self.runtime.clone();
         copy.status = SessionStatus::Closed;
 
         copy.add_message(

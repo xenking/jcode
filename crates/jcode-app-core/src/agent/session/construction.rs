@@ -100,10 +100,8 @@ impl Agent {
         mark("mark_active", &mut lap);
         agent.session.apply_route(crate::session::Route {
             model: Some(agent.provider_model()),
-            ..agent.session.route()
-        });
-        agent.session.apply_route(crate::session::Route {
             provider_key: agent.provider_key_for_new_session(),
+            route_api_method: agent.provider.active_route_api_method(),
             ..agent.session.route()
         });
         agent.reconcile_explicit_provider_pin_route();

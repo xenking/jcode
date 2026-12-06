@@ -767,7 +767,7 @@ async fn startup_recovery_preserves_headed_session_reload_context_for_later_reco
     reason = "test intentionally serializes process-wide JCODE_HOME/env state across async startup assertions"
 )]
 async fn startup_ready_signal_is_not_blocked_by_headless_recovery_delay() -> Result<()> {
-    use std::os::unix::io::FromRawFd;
+    use std::os::fd::IntoRawFd;
     use tokio::io::AsyncReadExt;
 
     let _storage_guard = crate::storage::lock_test_env();
@@ -800,15 +800,10 @@ async fn startup_ready_signal_is_not_blocked_by_headless_recovery_delay() -> Res
     ]);
     let server = Server::new(provider);
 
-    let mut ready_fds = [0; 2];
-    let pipe_rc = unsafe { libc::pipe(ready_fds.as_mut_ptr()) };
-    assert_eq!(pipe_rc, 0, "pipe() should succeed");
-    let read_fd = ready_fds[0];
-    let write_fd = ready_fds[1];
-    let _ready_fd_guard = ScopedEnvVar::set("JCODE_READY_FD", write_fd.to_string());
-
     let main_listener = crate::transport::Listener::bind(&server.socket_path)?;
     let debug_listener = crate::transport::Listener::bind(&server.debug_socket_path)?;
+    let (read_fd, write_fd) = jcode_sys::pipe()?;
+    let _ready_fd_guard = ScopedEnvVar::set("JCODE_READY_FD", write_fd.into_raw_fd().to_string());
 
     let startup = tokio::spawn(async move {
         server
@@ -816,7 +811,7 @@ async fn startup_ready_signal_is_not_blocked_by_headless_recovery_delay() -> Res
             .await
     });
 
-    let read_file = unsafe { std::fs::File::from_raw_fd(read_fd) };
+    let read_file = std::fs::File::from(read_fd);
     let mut async_read = tokio::fs::File::from_std(read_file);
     let mut ready = [0u8; 1];
     timeout(Duration::from_millis(200), async {

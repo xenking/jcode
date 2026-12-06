@@ -9,8 +9,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
-
 #[path = "sections/agents.rs"]
 mod agents;
 #[path = "sections/worker_policy.rs"]

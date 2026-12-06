@@ -35,19 +35,7 @@ fn test_waiting_process_with_null_stdin_is_not_reading() {
 #[cfg(target_os = "macos")]
 #[test]
 fn test_process_waiting_for_pty_stdin_is_reading() {
-    use std::os::fd::{FromRawFd, OwnedFd};
-    let (mut master, mut slave) = (-1, -1);
-    let result = unsafe {
-        libc::openpty(
-            &mut master,
-            &mut slave,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
-    };
-    assert_eq!(result, 0, "openpty: {}", std::io::Error::last_os_error());
-    let (_master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+    let (_master, slave) = jcode_sys::open_pty().expect("openpty");
     let mut child = jcode_env::command("/usr/bin/head")
         .arg("-n1")
         .stdin(Stdio::from(slave))

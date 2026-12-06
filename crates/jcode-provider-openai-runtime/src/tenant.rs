@@ -138,6 +138,7 @@ impl Provider for TenantOpenAIProvider {
                 &request,
                 "tenant native HTTPS".to_string(),
                 tx.clone(),
+                None,
                 Some(&endpoint),
             )
             .await;

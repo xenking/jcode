@@ -50,7 +50,7 @@ pub(super) async fn verify_card_exec_gate(name: &str) {
     if private_verify_exec_binary().is_none() {
         return;
     }
-    let Some(runtime) = std::env::var_os("JCODE_RUNTIME_DIR") else {
+    let Some(runtime) = jcode_env::var_os("JCODE_RUNTIME_DIR") else {
         return;
     };
     let control = std::path::PathBuf::from(runtime).join("control");
@@ -116,11 +116,11 @@ pub(super) fn private_verify_exec_binary() -> Option<std::path::PathBuf> {
             "JCODE_DEBUG_CONTROL",
             "JCODE_VERIFY_EXEC_RELOAD",
         ] {
-            if std::env::var(key).as_deref() != Ok("1") {
+            if jcode_env::var(key).as_deref() != Ok("1") {
                 return None;
             }
         }
-        let runtime = std::path::PathBuf::from(std::env::var_os("JCODE_RUNTIME_DIR")?)
+        let runtime = std::path::PathBuf::from(jcode_env::var_os("JCODE_RUNTIME_DIR")?)
             .canonicalize()
             .ok()?;
         let binary = std::env::current_exe().ok()?.canonicalize().ok()?;
@@ -297,7 +297,7 @@ pub(super) async fn await_reload_signal(
                 .is_some_and(|target| target.binary_path == binary)
         });
         if !verify_exec
-            && std::env::var("JCODE_TEST_SESSION")
+            && jcode_env::var("JCODE_TEST_SESSION")
                 .map(|value| {
                     let trimmed = value.trim();
                     !trimmed.is_empty() && trimmed != "0" && !trimmed.eq_ignore_ascii_case("false")
