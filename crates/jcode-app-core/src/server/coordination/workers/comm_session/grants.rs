@@ -201,9 +201,19 @@ pub(super) async fn admit(
         .as_deref()
         .unwrap_or_else(|| prepared.provider.name());
     let mut model_policy = parent.as_ref().map(|grant| grant.model_policy.clone());
-    if owner.is_some()
-        && let Some(policy) = &mut model_policy
-    {
+    let admitted_models = parent
+        .as_ref()
+        .and_then(|grant| grant.spawn.as_ref())
+        .map_or(&[][..], |rights| rights.models.as_slice());
+    let owner_changed_models = owner.as_ref().is_some_and(|edit| {
+        edit.rights.models.len() != admitted_models.len()
+            || edit
+                .rights
+                .models
+                .iter()
+                .any(|model| !admitted_models.contains(model))
+    });
+    if owner_changed_models && let Some(policy) = &mut model_policy {
         policy.route_allowlists.clear();
     }
     effective.model_policy = spawn_model_policy::narrow(
