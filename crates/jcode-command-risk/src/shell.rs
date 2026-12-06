@@ -57,7 +57,10 @@ pub(super) fn collect_findings(command: &str, ctx: &RiskContext, findings: &mut 
         );
         return;
     }
-    // Conservative pass: no value may clear a target.
+    // Conservative pass: no value may clear a target. It alone checks the
+    // push policy outside the grammar: an unmodelled `cd` leaves the
+    // directory unknown here, where the detection pass would wrongly keep the
+    // caller's own and check the wrong repository.
     let mut frozen = state.clone();
     frozen.env.freeze();
     frozen.directories = conservative_directories(command, ctx);
@@ -71,9 +74,13 @@ pub(super) fn collect_findings(command: &str, ctx: &RiskContext, findings: &mut 
     // Detection pass: the model may only ever add a finding. It sees a
     // destructive word spelled through a variable that the conservative pass
     // cannot resolve, and every finding it adds raises the verdict.
+    let unpoliced = RiskContext {
+        git_push: Default::default(),
+        ..ctx.clone()
+    };
     walk_source(
         command,
-        ctx,
+        &unpoliced,
         findings,
         state,
         &mut functions::Scope::default(),
