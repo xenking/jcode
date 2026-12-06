@@ -68,16 +68,15 @@ impl Agent {
                 break;
             }
             let budget_notice = worker_budget.before_round(&mut self.session)?;
+            if !self
+                .prepare_worker_request_boundary(None, &_turn_cancel_guard)
+                .await?
+            {
+                break;
+            }
             let finish_request = finish.start(&_turn_cancel_guard);
             let finish_mode = finish_request.as_ref().map(|(mode, _)| *mode);
             let tools_forbidden = finish_mode == Some(FinishRequest::NoTools);
-            let repaired = self.repair_missing_tool_outputs();
-            if repaired > 0 {
-                logging::warn(&format!(
-                    "Recovered {} missing tool output(s) before API call",
-                    repaired
-                ));
-            }
             self.apply_pending_reasoning_effort();
             self.log_unrecorded_setting_changes();
             self.ensure_session_speed()?;

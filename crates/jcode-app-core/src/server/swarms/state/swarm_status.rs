@@ -131,6 +131,7 @@ pub(super) async fn broadcast_swarm_status_now(
                             todo_blocked_reason: m.runtime.todo_blocked_reason.clone(),
                             todo_statuses: m.runtime.todo_statuses.clone(),
                             model: m.runtime.model.clone(),
+                            pending_model: m.runtime.pending_model.clone(),
                             provider: m.runtime.provider.clone(),
                             auth_method: m.runtime.auth_method.clone(),
                             effort: m.runtime.effort.clone(),
@@ -171,7 +172,10 @@ pub(super) async fn broadcast_provider_change(
     let swarm_id = {
         let mut members = swarm_members.write().await;
         members.get_mut(session_id).and_then(|member| {
-            if member.refresh_runtime_model() {
+            let pending = crate::agent::worker_control::pending_model(session_id);
+            let pending_changed = member.runtime.pending_model != pending;
+            member.runtime.pending_model = pending;
+            if member.refresh_runtime_model() || pending_changed {
                 member.swarm_id.clone()
             } else {
                 None

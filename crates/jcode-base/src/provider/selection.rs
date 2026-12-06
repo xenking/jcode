@@ -78,10 +78,19 @@ impl MultiProvider {
     }
 
     pub(super) fn set_active_provider(&self, provider: ActiveProvider) {
-        *self
-            .active
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = provider;
+        let previous = {
+            let mut active = self
+                .active
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            std::mem::replace(&mut *active, provider)
+        };
+        if previous != provider
+            && provider == ActiveProvider::OpenAI
+            && let Some(runtime) = self.openai_provider()
+        {
+            runtime.reset_request_continuation();
+        }
         self.invalidate_routes_memo();
     }
 

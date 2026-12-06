@@ -293,9 +293,7 @@ fn apply_set_model(
 }
 
 pub(super) fn switch_session_model(agent: &mut Agent, model: &str) -> anyhow::Result<()> {
-    agent.set_model(model)?;
-    agent.reset_provider_session();
-    Ok(())
+    agent.switch_session_model(model)
 }
 
 pub(super) fn automatic_failover_source_is_pool_member(agent: &Agent) -> bool {

@@ -293,6 +293,7 @@ fn format_members_renders_activity_progress_churn_and_turns() {
             provider_name: Some("anthropic".to_string()),
             provider_model: Some("claude-sonnet".to_string()),
             provider_effort: Some("medium".to_string()),
+            pending_model: Some("openai:gpt-6.2-sol".into()),
             worker_speed: Some(jcode_message_types::WorkerSpeedStatus {
                 requested: jcode_message_types::SpeedMode::Fast,
                 effective: jcode_message_types::SpeedMode::Standard,
@@ -326,7 +327,7 @@ fn format_members_renders_activity_progress_churn_and_turns() {
     assert!(text.contains("98.8k tok total"), "got: {text}");
     assert!(text.contains("own/subtree: 7/10 requests"), "got: {text}");
     assert!(
-        text.contains("Model: anthropic/claude-sonnet (medium)"),
+        text.contains("Model: anthropic/claude-sonnet (medium) → openai:gpt-6.2-sol pending"),
         "got: {text}"
     );
     assert!(

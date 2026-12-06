@@ -314,6 +314,11 @@ export interface SwarmMemberInfo {
   parent_session_id?: string;
   agent_label?: string;
   spawn_grant?: SpawnGrant;
+  model?: string;
+  provider?: string;
+  effort?: string;
+  /** A requested route awaiting the next safe provider request. */
+  pending_model?: string;
 }
 
 /** What a session's own record says: model, effort, spend and live phase. */

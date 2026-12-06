@@ -88,6 +88,8 @@ mod turn_loop_policy;
 mod turn_loops;
 #[path = "agent/turn/turn_ownership.rs"]
 mod turn_ownership;
+#[path = "agent/turn/turn_loops/worker_control.rs"]
+pub(crate) mod worker_control;
 pub(crate) use compaction::PreMoveCompaction;
 pub(crate) use reload_resume::{ResumeOutcome, ResumePlan, last_turn_message_for_recovery};
 pub(crate) use turn_ownership::{
@@ -1512,10 +1514,6 @@ impl Agent {
                 violation.reason, violation.turn, violation.message_count
             ));
         }
-    }
-
-    fn repair_missing_tool_outputs(&mut self) -> usize {
-        self.repair_missing_tool_outputs_with(TOOL_OUTPUT_MISSING_TEXT, true)
     }
 
     pub(crate) fn seal_ended_turn_tools(&mut self) {

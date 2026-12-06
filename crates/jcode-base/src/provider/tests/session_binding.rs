@@ -23,6 +23,10 @@ impl Provider for SessionRecordingProvider {
         *self.session.write().unwrap() = Some(session_id.to_owned());
     }
 
+    fn reset_request_continuation(&self) {
+        self.record("reset");
+    }
+
     async fn prewarm(&self, _tools: &[ToolDefinition], _system_static: &str) {
         self.record("prewarm");
     }
@@ -52,6 +56,22 @@ impl Provider for SessionRecordingProvider {
             observed: Arc::clone(&self.observed),
         })
     }
+}
+
+#[test]
+fn returning_to_openai_discards_previous_route_continuation_once() {
+    let router = test_multi_provider_with_cursor();
+    let recording = Arc::new(SessionRecordingProvider::default());
+    *router.openai.write().unwrap() = Some(recording.clone());
+    router.set_active_provider(ActiveProvider::OpenAI);
+    router.set_active_provider(ActiveProvider::OpenAI);
+    router.set_active_provider(ActiveProvider::Claude);
+    assert_eq!(*recording.observed.lock().unwrap(), vec![("reset", None)]);
+    router.set_active_provider(ActiveProvider::OpenAI);
+    assert_eq!(
+        *recording.observed.lock().unwrap(),
+        vec![("reset", None); 2]
+    );
 }
 
 #[test]
