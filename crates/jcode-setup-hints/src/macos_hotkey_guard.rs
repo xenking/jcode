@@ -66,7 +66,7 @@ pub(super) fn with_current_macos_hotkey_authorization<T>(
 
 #[cfg(target_os = "macos")]
 pub(super) fn mac_hotkey_launch_agent_path() -> Result<PathBuf> {
-    let home = dirs::home_dir().context("Could not find home directory")?;
+    let home = jcode_env::home_dir().context("Could not find home directory")?;
     Ok(home
         .join("Library")
         .join("LaunchAgents")

@@ -121,7 +121,6 @@ pub(crate) async fn lock_refresh(
 
 #[cfg(unix)]
 fn open_store_lock_file(home: &Path, path: &Path) -> Result<std::fs::File> {
-    use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let directory = std::fs::OpenOptions::new()

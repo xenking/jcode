@@ -240,7 +240,8 @@ pub fn record_permanent_rejection(
         .parent()
         .expect("status path has a parent")
         .canonicalize()?;
-    if let Some(real) = dirs::home_dir().and_then(|home| home.join(".jcode").canonicalize().ok()) {
+    if let Some(real) = crate::storage::real_jcode_home().and_then(|home| home.canonicalize().ok())
+    {
         anyhow::ensure!(home != real, "Tests cannot seed the user's refresh state");
     }
     record_failure_with_rejection(provider_id, error.as_ref(), Some(refresh_token))

@@ -43,7 +43,7 @@ pub fn official_cli_available() -> bool {
 /// Select ACP on new installations with the official CLI, without replacing
 /// an existing HTTPS OAuth account. An explicit CLI override is authoritative.
 pub fn uses_official_cli() -> bool {
-    std::env::var_os("JCODE_ANTIGRAVITY_CLI").is_some()
+    jcode_env::var_os("JCODE_ANTIGRAVITY_CLI").is_some()
         || (official_cli_available() && !has_cached_auth())
 }
 

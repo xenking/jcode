@@ -1324,7 +1324,7 @@ impl CompactionManager {
     /// Effective shake thresholds, or `None` when shake is disabled.
     /// `JCODE_COMPACTION_SHAKE=1|0` overrides `[compaction] shake`.
     pub fn shake_config(&self) -> Option<ShakeConfig> {
-        let enabled = match std::env::var("JCODE_COMPACTION_SHAKE") {
+        let enabled = match jcode_env::var("JCODE_COMPACTION_SHAKE") {
             Ok(v) => matches!(v.trim(), "1" | "true" | "on" | "yes"),
             Err(_) => self.compaction_config.shake,
         };

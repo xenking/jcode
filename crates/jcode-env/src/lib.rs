@@ -188,36 +188,6 @@ impl Drop for EnvVarGuard {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn overlay_set_remove_and_children() {
-        let key = "JCODE_ENV_OVERLAY_TEST_KEY";
-        assert!(var(key).is_err());
-        {
-            let _g = EnvVarGuard::set(key, "v1");
-            assert_eq!(var(key).unwrap(), "v1");
-            assert!(std::env::var_os(key).is_none(), "real env untouched");
-            assert!(vars().any(|(k, v)| k == key && v == "v1"));
-            #[cfg(unix)]
-            {
-                let out = command("sh")
-                    .args(["-c", "printf %s \"$JCODE_ENV_OVERLAY_TEST_KEY\""])
-                    .output()
-                    .unwrap();
-                assert_eq!(out.stdout, b"v1");
-            }
-        }
-        assert!(var(key).is_err());
-        // removal masks real env
-        let _g = EnvVarGuard::remove("PATH");
-        assert!(var_os("PATH").is_none());
-        assert!(!vars_os().any(|(k, _)| k == "PATH"));
-    }
-}
-
 fn overlay_path(key: &str) -> Option<Option<std::path::PathBuf>> {
     read()
         .get(&norm(OsStr::new(key)))
@@ -295,4 +265,34 @@ pub fn data_dir() -> Option<std::path::PathBuf> {
         "Library/Application Support",
         dirs::data_dir,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlay_set_remove_and_children() {
+        let key = "JCODE_ENV_OVERLAY_TEST_KEY";
+        assert!(var(key).is_err());
+        {
+            let _g = EnvVarGuard::set(key, "v1");
+            assert_eq!(var(key).unwrap(), "v1");
+            assert!(std::env::var_os(key).is_none(), "real env untouched");
+            assert!(vars().any(|(k, v)| k == key && v == "v1"));
+            #[cfg(unix)]
+            {
+                let out = command("sh")
+                    .args(["-c", "printf %s \"$JCODE_ENV_OVERLAY_TEST_KEY\""])
+                    .output()
+                    .unwrap();
+                assert_eq!(out.stdout, b"v1");
+            }
+        }
+        assert!(var(key).is_err());
+        // removal masks real env
+        let _g = EnvVarGuard::remove("PATH");
+        assert!(var_os("PATH").is_none());
+        assert!(!vars_os().any(|(k, _)| k == "PATH"));
+    }
 }

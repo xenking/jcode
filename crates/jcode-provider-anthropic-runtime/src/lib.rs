@@ -1312,23 +1312,6 @@ impl AnthropicProvider {
         jcode_provider_anthropic::format_messages_with_tools(messages, is_oauth, api_tools)
     }
 
-    /// Format messages, replaying stored server tool blocks verbatim when the
-    /// matching server tool is attached to this request (`native_replay`).
-    fn format_messages_native(
-        &self,
-        messages: &[Message],
-        is_oauth: bool,
-        api_tools: &[ApiTool],
-        native_replay: bool,
-    ) -> Vec<ApiMessage> {
-        jcode_provider_anthropic::format_messages_with_native(
-            messages,
-            is_oauth,
-            api_tools,
-            native_replay,
-        )
-    }
-
     fn server_tools_for_request(&self, first_party: bool, tools: &[ToolDefinition]) -> Vec<Value> {
         if self.tenant.is_some() {
             if !native_web_search::session_offers_websearch(tools) {

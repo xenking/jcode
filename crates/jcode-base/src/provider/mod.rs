@@ -413,7 +413,8 @@ impl MultiProvider {
         if !decision.is_redeem() {
             return Ok(false);
         }
-        if std::env::var_os("JCODE_AUTO_RESET_DRY_RUN").is_some_and(|v| !v.is_empty() && v != "0") {
+        if jcode_env::var_os("JCODE_AUTO_RESET_DRY_RUN").is_some_and(|v| !v.is_empty() && v != "0")
+        {
             crate::logging::info("Automatic earned reset: dry run, not redeeming");
             return Ok(false);
         }

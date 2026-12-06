@@ -187,7 +187,7 @@ pub fn socket_path() -> PathBuf {
     {
         return home.join("jcode-companion.sock");
     }
-    if std::env::var("JCODE_TEST_SESSION").as_deref() == Ok("1") {
+    if jcode_env::var("JCODE_TEST_SESSION").as_deref() == Ok("1") {
         return crate::storage::runtime_dir()
             .join(format!("jcode-test-companion-{}.sock", std::process::id()));
     }

@@ -108,7 +108,7 @@ fn search_shard(
             &mut scores,
         ) {
             Some(Some(evidence)) => {
-                let mut found = SearchRank {
+                let found = SearchRank {
                     literal: true,
                     source_weight: source::weighted_source_weight(&evidence.sources, idf),
                     ..rank
@@ -171,7 +171,7 @@ fn search_shard(
             ScanMode::Literal,
             &mut scores,
         ) {
-            let mut found = SearchRank {
+            let found = SearchRank {
                 literal: true,
                 source_weight: source::weighted_source_weight(&evidence.sources, idf),
                 ..rank
@@ -264,33 +264,6 @@ fn search_shard(
                 return;
             }
         }
-    }
-}
-
-fn user_typed(sources: &[Option<Source>]) -> bool {
-    !sources.is_empty() && sources.iter().all(|source| *source == Some(Source::User))
-}
-
-/// Same upgrade as the deferred phrase pass, applied immediately.
-fn phrase_upgrade(
-    paths: &[PathBuf],
-    phrase: &PhraseQuery,
-    rank: SearchRank,
-    tokens: &[String],
-    idf: &[u32],
-    cancel: &AtomicBool,
-) -> SearchRank {
-    let matched = user_prompt_phrase_rank(paths, phrase, cancel);
-    if matched <= rank.opening_prompt {
-        return rank;
-    }
-    SearchRank {
-        opening_prompt: matched,
-        source_weight: rank.source_weight.max(source::weighted_source_weight(
-            &vec![Some(Source::User); tokens.len()],
-            idf,
-        )),
-        ..rank
     }
 }
 
