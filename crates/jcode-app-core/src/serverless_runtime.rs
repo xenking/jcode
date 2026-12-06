@@ -890,16 +890,26 @@ pub async fn start_agent_gateway(
                 reasoning_effort: provider.reasoning_effort(),
                 ..session.limits()
             });
-            let request_route = req.context.as_ref()
+            let request_route = req
+                .context
+                .as_ref()
                 .and_then(|context| context.route.as_ref())
                 .and_then(|route| route.api_method.clone());
             let account_route = provider.oauth_account_label().map(|label| {
-                let provider = if req.provider == "anthropic" { "claude" } else { "openai" };
+                let provider = if req.provider == "anthropic" {
+                    "claude"
+                } else {
+                    "openai"
+                };
                 format!("{provider}-oauth@{label}")
             });
             session.apply_route(crate::session::Route {
                 model: Some(provider.model()),
-                provider_key: Some(request_route.clone().unwrap_or_else(|| req.provider.clone())),
+                provider_key: Some(
+                    request_route
+                        .clone()
+                        .unwrap_or_else(|| req.provider.clone()),
+                ),
                 route_api_method: request_route.or(account_route),
                 ..session.route()
             });

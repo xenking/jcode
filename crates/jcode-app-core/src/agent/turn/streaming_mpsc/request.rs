@@ -43,7 +43,10 @@ impl Agent {
     pub(in crate::agent) fn native_agent_messages(&self) -> Vec<Message> {
         if self.provider.name() == "serverless" {
             let messages = self.session.messages_for_provider_uncached();
-            return if messages.last().is_some_and(|message| message.role == Role::User) {
+            return if messages
+                .last()
+                .is_some_and(|message| message.role == Role::User)
+            {
                 messages
             } else {
                 Vec::new()

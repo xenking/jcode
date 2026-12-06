@@ -288,8 +288,11 @@ mod macos {
             .find(|(fd, _)| *fd == 0)
             .is_some_and(|(_, kind)| match kind as i32 {
                 libc::PROX_FDTYPE_PIPE => true,
-                libc::PROX_FDTYPE_VNODE => jcode_sys::proc_vnode_fd_path(pid, 0)
-                    .is_some_and(|path| path.as_os_str().as_encoded_bytes().starts_with(b"/dev/tty")),
+                libc::PROX_FDTYPE_VNODE => {
+                    jcode_sys::proc_vnode_fd_path(pid, 0).is_some_and(|path| {
+                        path.as_os_str().as_encoded_bytes().starts_with(b"/dev/tty")
+                    })
+                }
                 _ => false,
             })
     }

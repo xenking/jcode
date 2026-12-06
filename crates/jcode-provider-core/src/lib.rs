@@ -46,11 +46,12 @@ pub fn worker_request_is_pinned() -> bool {
     PIN_WORKER_REQUEST.try_with(|_| ()).is_ok()
 }
 
-pub use request_scope::{
-    RequestScope, account_limit_fail_fast, roll_back_for_replay, with_account_limit_fail_fast,
 pub use account_routing::{
     VAULT_ROUTING_MANIFEST_VERSION, VaultAccountRoute, VaultRoutingManifest, account_routing_rank,
     order_account_candidates, rotate_account_candidates,
+};
+pub use request_scope::{
+    RequestScope, account_limit_fail_fast, roll_back_for_replay, with_account_limit_fail_fast,
 };
 
 pub use jcode_usage_types::{ModelUsage, compare_model_usage};
@@ -69,10 +70,9 @@ pub use auth_mode::{
 };
 pub use catalog_refresh::{ModelCatalogRefreshSummary, summarize_model_catalog_refresh};
 pub use failover::{
-    FailoverDecision, ProviderFailoverPrompt, classify_failover_error_message,
-    is_definitive_usage_exhaustion, is_exhausted_account_limit, parse_failover_prompt_message,
     AutomaticFailoverEligibility, FailoverDecision, ProviderFailoverPrompt,
-    classify_failover_error_message, is_definitive_usage_exhaustion, parse_failover_prompt_message,
+    classify_failover_error_message, is_definitive_usage_exhaustion, is_exhausted_account_limit,
+    parse_failover_prompt_message,
 };
 pub use fallback_pick::{
     FallbackPickOptions, error_looks_like_credential_failure, model_generation_rank,

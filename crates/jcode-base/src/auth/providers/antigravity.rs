@@ -1105,6 +1105,7 @@ mod catalog_request_tests {
             assert_eq!(request.body().unwrap().as_bytes().unwrap(), expected);
         }
     }
+}
 
 /// A fresh Google id token for the stored Antigravity login, for proving its
 /// email to the Jcode account service.

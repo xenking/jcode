@@ -214,11 +214,19 @@ pub(super) fn apply_failover_target(
     event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) -> anyhow::Result<()> {
     if let Some(reason) = (jcode_provider_core::AutomaticFailoverEligibility {
-        automatic_consent: crate::config::Config::load().provider.cross_provider_failover
+        automatic_consent: crate::config::Config::load()
+            .provider
+            .cross_provider_failover
             == crate::config::CrossProviderFailoverMode::Countdown,
-        source_pool_member: super::provider_control::automatic_failover_source_is_pool_member(agent),
-        target_pool_approved: crate::provider::MultiProvider::is_failover_route_pool_approved(&target.spec),
-    }).denial_reason() {
+        source_pool_member: super::provider_control::automatic_failover_source_is_pool_member(
+            agent,
+        ),
+        target_pool_approved: crate::provider::MultiProvider::is_failover_route_pool_approved(
+            &target.spec,
+        ),
+    })
+    .denial_reason()
+    {
         anyhow::bail!("Auto-switch canceled: {reason}.");
     }
     match target.selection.as_ref() {

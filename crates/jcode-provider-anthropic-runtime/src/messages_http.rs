@@ -32,11 +32,16 @@ pub(super) async fn stream_response(
     use jcode_message_types::ConnectionPhase;
     let requested_model_base = strip_1m_suffix(&request.model).to_ascii_lowercase();
     let fast = (!direct_transport.tenant)
-        .then(|| request.speed.and_then(|_| fast_mode::capability(model_name, is_oauth)))
+        .then(|| {
+            request
+                .speed
+                .and_then(|_| fast_mode::capability(model_name, is_oauth))
+        })
         .flatten();
-    if !direct_transport.tenant && jcode_env::var("JCODE_ANTHROPIC_DEBUG")
-        .map(|v| v == "1")
-        .unwrap_or(false)
+    if !direct_transport.tenant
+        && jcode_env::var("JCODE_ANTHROPIC_DEBUG")
+            .map(|v| v == "1")
+            .unwrap_or(false)
         && let Ok(json) = serde_json::to_string_pretty(request)
     {
         jcode_base::logging::info(&format!("Anthropic request payload:\n{}", json));
@@ -141,11 +146,15 @@ pub(super) async fn stream_response(
         req = req.header("anthropic-beta", beta_header);
     }
 
-    let replay = (!direct_transport.tenant).then(|| cache_keepalive::prepare(
-        &req,
-        request,
-        is_oauth || direct_transport.api_url == API_URL,
-    )).flatten();
+    let replay = (!direct_transport.tenant)
+        .then(|| {
+            cache_keepalive::prepare(
+                &req,
+                request,
+                is_oauth || direct_transport.api_url == API_URL,
+            )
+        })
+        .flatten();
     let req = jcode_provider_core::request_compression::json_body(
         req.header(
             "accept",
@@ -173,7 +182,8 @@ pub(super) async fn stream_response(
         response.status()
     ));
 
-    if !direct_transport.tenant && is_oauth
+    if !direct_transport.tenant
+        && is_oauth
         && (response.status().is_success() || (response.status().as_u16() == 429 && fast.is_none()))
     {
         // Model responses already return real subscription limits, including
@@ -196,7 +206,8 @@ pub(super) async fn stream_response(
         let retry_after = jcode_provider_core::retry_after::retry_after(response.headers());
         let fast_headers = fast.map(|_| response.headers().clone());
         let error_text = jcode_base::util::http_error_body(response, "HTTP error").await;
-        let retry_after = retry_after.or_else(|| jcode_provider_core::retry_after::retry_after_body(&error_text));
+        let retry_after =
+            retry_after.or_else(|| jcode_provider_core::retry_after::retry_after_body(&error_text));
         let fast_block = fast_headers.as_ref().and_then(|headers| {
             fast_mode::FastBlock::classify(status, headers, &error_text, is_oauth)
         });

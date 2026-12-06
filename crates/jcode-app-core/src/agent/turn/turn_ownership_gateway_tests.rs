@@ -41,18 +41,9 @@ fn old_local_session() -> Session {
 }
 
 fn assert_pins_unchanged(agent: &Agent) {
-    assert_eq!(
-        agent.session.provider_key(),
-        Some("openai-oauth@work")
-    );
-    assert_eq!(
-        agent.session.route_api_method(),
-        Some("openai-oauth@work")
-    );
-    assert_eq!(
-        agent.session.model(),
-        Some("openai:gpt-local-model")
-    );
+    assert_eq!(agent.session.provider_key(), Some("openai-oauth@work"));
+    assert_eq!(agent.session.route_api_method(), Some("openai-oauth@work"));
+    assert_eq!(agent.session.model(), Some("openai:gpt-local-model"));
     assert_eq!(
         agent.session.provider_session_id(),
         Some("old-local-provider-token")

@@ -250,7 +250,9 @@ impl Agent {
         if self.provider.name() == "serverless" {
             let gateway_model = self.provider_model();
             anyhow::ensure!(
-                self.session.model().is_none_or(|model| model == gateway_model),
+                self.session
+                    .model()
+                    .is_none_or(|model| model == gateway_model),
                 "Serverless gateway could not restore this session's saved model. The saved model and account pins were kept unchanged. Select the model again with /model before retrying. No inference request was sent."
             );
         }

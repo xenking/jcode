@@ -1,9 +1,9 @@
 #![deny(unsafe_code)]
 
-pub mod runtime_generation;
 mod linux_prerelease;
 mod paths;
 mod platform_support;
+pub mod runtime_generation;
 mod source_state;
 mod storage_helpers;
 mod update_install;

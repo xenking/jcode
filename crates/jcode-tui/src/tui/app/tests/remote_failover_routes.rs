@@ -739,7 +739,7 @@ fn test_generic_auto_fallback_skips_opus_even_if_ranked_first() {
 }
 
 #[test]
-fn test_generic_auto_fallback_requires_pooled_target_and_healthy_source() {
+fn test_generic_auto_fallback_skips_excluded_preferred_and_checks_source_pool() {
     with_temp_jcode_home(|| {
         write_test_config(
             "[provider]\ncross_provider_failover = \"countdown\"\nexhausted_usage_immediate_failover = false\n",

@@ -54,11 +54,7 @@ where
     run_worker_inner(reader, writer, true).await
 }
 
-async fn run_worker_inner<R, W>(
-    reader: R,
-    writer: W,
-    set_global_worker_mode: bool,
-) -> Result<()>
+async fn run_worker_inner<R, W>(reader: R, writer: W, set_global_worker_mode: bool) -> Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
