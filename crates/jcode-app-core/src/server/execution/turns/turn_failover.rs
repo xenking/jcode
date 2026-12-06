@@ -1165,6 +1165,10 @@ pub(super) async fn retry_turn_with_server_failover(
 mod tests;
 
 #[cfg(test)]
+#[path = "turn_failover_membership_tests.rs"]
+mod membership_tests;
+
+#[cfg(test)]
 #[path = "turn_routing_failover_tests.rs"]
 mod routing_tests;
 
