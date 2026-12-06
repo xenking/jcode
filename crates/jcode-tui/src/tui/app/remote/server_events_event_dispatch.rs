@@ -57,6 +57,11 @@ pub(in crate::tui::app) fn handle_server_event(
         super::super::fail_pending_automatic_failover(app, message);
         return true;
     }
+    if let ServerEvent::Done { id } = &event
+        && app.settle_ask_answer(*id, None)
+    {
+        return true;
+    }
     let (event, identity) = match event {
         ServerEvent::TurnState {
             session_id,

@@ -803,6 +803,7 @@ pub(super) fn handle_disconnect(
     state: &mut RemoteRunState,
     reason: Option<RemoteDisconnectReason>,
 ) {
+    app.discard_submitted_ask_on_disconnect();
     app.uncertain_queue_prompts.extend(
         app.pending_queue_requests
             .drain(..)

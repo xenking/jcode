@@ -918,7 +918,6 @@ fn handle_server_event_inner(
         ServerEvent::TurnState { .. }
         | ServerEvent::TurnStarted { .. }
         | ServerEvent::TurnEvent { .. } => false,
-        ServerEvent::Done { id } if app.settle_ask_answer(id, None) => true,
         event @ ServerEvent::Done { .. } => {
             handle_done_event(app, event, remote, had_remote_resume_activity)
         }
