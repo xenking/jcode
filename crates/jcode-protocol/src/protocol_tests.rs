@@ -183,7 +183,10 @@ mod turn_identity;
 fn swarm_runtime_wait_metadata_is_optional_and_nonempty() {
     let empty: super::SwarmMemberRuntime = serde_json::from_str("{}").unwrap();
     assert!(empty.is_empty());
-    assert_eq!(serde_json::to_value(&empty).unwrap(), serde_json::json!({}));
+    assert_eq!(
+        serde_json::to_value(&empty).unwrap(),
+        serde_json::json!({"isolation": "shared"})
+    );
     let waiting = super::SwarmMemberRuntime {
         wait_reason: Some("Waiting for background task".into()),
         wait_age_secs: Some(0),
@@ -192,6 +195,8 @@ fn swarm_runtime_wait_metadata_is_optional_and_nonempty() {
     assert!(!waiting.is_empty());
     let encoded = serde_json::to_value(&waiting).unwrap();
     assert_eq!(encoded["wait_age_secs"], 0);
+    assert_eq!(encoded["isolation"], "shared");
+    assert!(encoded.get("working_dir").is_none());
     assert_eq!(
         serde_json::from_value::<super::SwarmMemberRuntime>(encoded).unwrap(),
         waiting

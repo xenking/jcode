@@ -11,6 +11,8 @@ fn scoped_sdk_stream_preserves_ready_then_running_within_100_ms() {
                         updated_at_unix_ms,
                         members: vec![jcode_sdk::SwarmMemberInfo {
                             spawn_grant: None,
+                            isolation: None,
+                            working_dir: None,
                             model: None,
                             pending_model: None,
                             provider: None,

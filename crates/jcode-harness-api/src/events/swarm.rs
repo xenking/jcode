@@ -13,6 +13,12 @@ pub struct SwarmMemberInfo {
     /// Effective authority of a spawned session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawn_grant: Option<jcode_session_types::SpawnGrant>,
+    /// Effective spawn isolation; absent on older daemons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolation: Option<jcode_session_types::WorkerIsolation>,
+    /// Effective working directory reported by the daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_dir: Option<String>,
     /// The live route, when the daemon supplied a model in this snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -25,14 +31,14 @@ pub struct SwarmMemberInfo {
     pub effort: Option<String>,
 }
 
-/// What a session's own record says about it: the model and effort it runs
-/// on, what it has spent, and what its newest message says it is doing.
-///
-/// A swarm worker is another session: its coordinator only ever sees a status
-/// string, so the model, the effort and the spend have to come from the
-/// worker's record. Absent fields are unknown, never zero.
+/// Worker row metadata from the session record and live swarm status.
+/// Absent fields are unknown, never zero.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct WorkerMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolation: Option<jcode_session_types::WorkerIsolation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_dir: Option<String>,
     /// Model id the session runs on, e.g. `deepseek-v4.1-flash`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,

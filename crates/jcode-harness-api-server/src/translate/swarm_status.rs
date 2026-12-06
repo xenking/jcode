@@ -42,6 +42,12 @@ impl BridgeState {
                             eprintln!("invalid swarm spawn grant: {error}");
                             None
                         }),
+                    isolation: serde_json::from_value(member["runtime"]["isolation"].clone())
+                        .unwrap_or_else(|error| {
+                            eprintln!("invalid swarm isolation: {error}");
+                            None
+                        }),
+                    working_dir: member["runtime"]["working_dir"].as_str().map(str::to_owned),
                     model: member["runtime"]["model"].as_str().map(str::to_owned),
                     pending_model: member["runtime"]["pending_model"]
                         .as_str()
