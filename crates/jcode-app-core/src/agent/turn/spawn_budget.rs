@@ -87,7 +87,7 @@ impl<'turn> WorkerBudget<'turn> {
     /// provider must ask before it replays a request that failed mid-stream.
     pub(super) fn request_scope(&mut self, session: &Session) -> WorkerRequest {
         let (gate, verdicts) = jcode_provider_core::request_scope::replay_gate();
-        let budgeted = session.spawn_limits().is_some();
+        let budgeted = session.is_swarm_worker() || session.spawn_limits().is_some();
         self.replay_verdicts = budgeted.then_some(verdicts);
         WorkerRequest {
             pinned: session.is_swarm_worker(),
@@ -113,6 +113,9 @@ impl<'turn> WorkerBudget<'turn> {
     }
 
     pub(super) fn before_round(&mut self, session: &mut Session) -> Result<Option<String>> {
+        if session.is_swarm_worker() || session.spawn_grant().is_some() {
+            session.settle_interrupted_spawn_attempts()?;
+        }
         let Some(mut limits) = session.spawn_limits() else {
             return if session.is_swarm_worker() {
                 jcode_base::worker_budget::take_warning(session.id())
@@ -123,7 +126,6 @@ impl<'turn> WorkerBudget<'turn> {
         if self.native_requests {
             limits.requests = None;
         }
-        session.settle_interrupted_spawn_attempts()?;
         let usage = session.spawn_usage();
         // An incomplete cost total fails closed, including in the closing window.
         if usage.has_unaccounted_cost() && limits.cost_usd_milli.is_some() {
@@ -194,6 +196,9 @@ impl<'turn> WorkerBudget<'turn> {
         estimated_prompt_tokens: u64,
     ) -> Result<bool> {
         let Some(limits) = session.spawn_limits() else {
+            if session.is_swarm_worker() {
+                session.reserve_spawn_request()?;
+            }
             return Ok(true);
         };
         if limits

@@ -11,9 +11,27 @@ impl Session {
         self.spawn_usage
     }
 
+    pub fn historical_spawn_usage(&self) -> SpawnUsage {
+        let usage = self.token_usage_totals();
+        // Legacy transcripts do not record the serving model, tier or credential
+        // per attempt. Count their tokens without inventing historical prices.
+        let unpriced_attempts = u64::try_from(usage.messages_with_token_usage).unwrap_or(u64::MAX);
+        SpawnUsage {
+            requests: unpriced_attempts.saturating_add(usage.unknown_attempts),
+            prompt_tokens: usage.cache_prompt_tokens.unwrap_or(usage.input_tokens),
+            output_tokens: usage.output_tokens,
+            unpriced_attempts,
+            unknown_cost_attempts: usage.unknown_attempts,
+            ..SpawnUsage::default()
+        }
+    }
+
     /// Saved before the request is dispatched: the request counts, and stays
     /// unsettled until its usage is booked.
     pub fn reserve_spawn_request(&mut self) -> Result<()> {
+        if self.is_swarm_worker() && self.spawn_grant().is_none() && self.spawn_usage.is_empty() {
+            self.spawn_usage = self.historical_spawn_usage();
+        }
         self.spawn_usage.requests = self.spawn_usage.requests.saturating_add(1);
         self.spawn_usage.unsettled_attempts = self.spawn_usage.unsettled_attempts.saturating_add(1);
         self.save()
@@ -146,5 +164,44 @@ mod tests {
             rendered.contains("1/1 attempts at unknown cost"),
             "{rendered}"
         );
+    }
+
+    #[test]
+    fn unbounded_swarm_worker_seeds_legacy_usage_once_before_pricing_new_attempts() {
+        use crate::message::{ContentBlock, Role};
+        let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let id = "session_spawn_budget_legacy";
+        let mut session = Session::create_with_id(id.into(), None, None);
+        session.mark_swarm_worker();
+        session.add_message_ext(
+            Role::Assistant,
+            vec![ContentBlock::Text {
+                text: "Old reply".into(),
+                cache_control: None,
+            }],
+            None,
+            Some(jcode_session_types::StoredTokenUsage {
+                prompt_tokens: Some(12),
+                input_tokens: 8,
+                output_tokens: 3,
+                cache_read_input_tokens: Some(4),
+                cache_creation_input_tokens: None,
+                request_elapsed_ms: None,
+                attempt_timings: vec![],
+            }),
+        );
+        for _ in 0..2 {
+            session.reserve_spawn_request().unwrap();
+            session
+                .book_spawn_attempt(10, 1, SpawnAttemptCost::ApiEquivalent(5))
+                .unwrap();
+        }
+        let usage = Session::load(id).unwrap().spawn_usage();
+        assert_eq!(
+            (usage.requests, usage.prompt_tokens, usage.output_tokens),
+            (3, 32, 5)
+        );
+        assert_eq!(usage.unpriced_attempts, 1);
+        assert_eq!(usage.api_equivalent_usd_micros, Some(10));
     }
 }

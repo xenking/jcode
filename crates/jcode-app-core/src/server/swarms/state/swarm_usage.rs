@@ -31,7 +31,9 @@ pub(crate) async fn load(chains: Vec<(String, Vec<String>)>) -> HashMap<String, 
 
 fn own_usage(id: &str) -> Option<SpawnUsage> {
     match Session::load_startup_stub(id) {
-        Ok(session) if session.spawn_grant().is_some() => Some(session.spawn_usage()),
+        Ok(session) if session.spawn_grant().is_some() || !session.spawn_usage().is_empty() => {
+            Some(session.spawn_usage())
+        }
         Ok(_) => legacy_usage(id),
         Err(error) if crate::session::session_exists(id) => {
             crate::logging::warn(&format!("cannot recover swarm usage for {id}: {error}"));
@@ -43,22 +45,7 @@ fn own_usage(id: &str) -> Option<SpawnUsage> {
 
 fn legacy_usage(id: &str) -> Option<SpawnUsage> {
     match Session::load(id) {
-        Ok(session) => {
-            let usage = session.token_usage_totals();
-            Some(SpawnUsage {
-                requests: u64::try_from(usage.messages_with_token_usage)
-                    .unwrap_or(u64::MAX)
-                    .saturating_add(usage.unknown_attempts),
-                prompt_tokens: usage.cache_prompt_tokens.unwrap_or(usage.input_tokens),
-                output_tokens: usage.output_tokens,
-                // Legacy transcript usage has counts but no per-attempt
-                // serving credential, resolved model, or tier.
-                unpriced_attempts: u64::try_from(usage.messages_with_token_usage)
-                    .unwrap_or(u64::MAX),
-                unknown_cost_attempts: usage.unknown_attempts,
-                ..Default::default()
-            })
-        }
+        Ok(session) => Some(session.historical_spawn_usage()),
         Err(error) => {
             crate::logging::warn(&format!(
                 "cannot read historical swarm usage for {id}: {error}"

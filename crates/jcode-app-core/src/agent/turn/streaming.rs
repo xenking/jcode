@@ -405,7 +405,7 @@ impl StreamUsageRecorder {
         let Some(attempt) = self
             .attempt
             .as_ref()
-            .filter(|_| session.spawn_grant().is_some())
+            .filter(|_| session.is_swarm_worker() || session.spawn_grant().is_some())
         else {
             return;
         };
