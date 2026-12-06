@@ -301,8 +301,8 @@ def live_user(scope):
     for path, pid, cmd in process_files():
         if within(path, scope):
             return f"{cmd} (pid {pid})"
-    # A build launched from a different directory can name the checkout or
-    # target explicitly or through Cargo's environment before opening files.
+    if sys.platform.startswith("linux"):
+        return linux_build_user(scope)
     matches = re.compile(re.escape(str(scope).replace("/private/tmp/", "/tmp/")) + r"(?:/|\s|['\"]|$)")
     ps = bounded_output(["ps", "-axww", "-o", "pid=,args="])
     builders = {}
@@ -327,6 +327,35 @@ def live_user(scope):
         for value in re.split(r"\s(?:CARGO_TARGET_DIR|CARGO_BUILD_TARGET_DIR|CARGO_BUILD_BUILD_DIR)=", words[1])[1:]:
             if matches.match(value.replace("/private/tmp/", "/tmp/")):
                 return f"{builders[words[0]]} (pid {words[0]})"
+    return None
+
+
+def linux_build_user(scope):
+    variables = {b"CARGO_TARGET_DIR", b"CARGO_BUILD_TARGET_DIR", b"CARGO_BUILD_BUILD_DIR"}
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdecimal():
+            continue
+        try:
+            if proc.stat().st_uid != os.getuid():
+                continue
+            argv = (proc / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+            name = Path(os.fsdecode(argv[0])).name
+            if not name.startswith(("cargo", "rustc", "justrust")):
+                continue
+            environment = (proc / "environ").read_bytes()
+            if not environment:
+                raise Blocked("could not verify build process environment")
+            cwd = (proc / "cwd").resolve(strict=True)
+            candidates = [value for item in environment.split(b"\0")
+                          for key, _, value in (item.partition(b"="),) if key in variables]
+            candidates.extend(arg.split(b"=", 1)[-1] for arg in argv[1:] if b"/" in arg)
+            for value in candidates:
+                if value and within((cwd / os.fsdecode(value)).resolve(), scope):
+                    return f"{name} (pid {proc.name})"
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        except PermissionError as error:
+            raise Blocked("could not verify build process environment") from error
     return None
 
 

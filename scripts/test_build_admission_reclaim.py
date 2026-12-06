@@ -207,10 +207,14 @@ class DiskHygiene(unittest.TestCase):
     def test_cargo_target_environment_protects_worktree_before_first_open(self):
         target = self.target("external-build", merged=True)
         cargo = self.root / "cargo-synthetic"
-        cargo.symlink_to(shutil.which("sleep"))
-        with subprocess.Popen([cargo, "60"], cwd=self.root, env={"CARGO_TARGET_DIR": str(target)}) as child:
+        cargo.symlink_to("/bin/sh")
+        command = [cargo, "-c", "echo ready; read _"]
+        with subprocess.Popen(command, cwd=self.root, env={"CARGO_TARGET_DIR": str(target)},
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
             try:
-                self.assertIn(f"pid {child.pid}", self.main.__globals__["live_user"](target.parent))
+                self.assertTrue(select.select([child.stdout], [], [], 5)[0], "no ready signal")
+                self.assertEqual(child.stdout.readline().strip(), "ready")
+                self.assertIn(f"pid {child.pid}", self.main.__globals__["live_user"](target.parent) or "")
                 self.assertEqual(self.reclaim(0, "--apply"), 0)
                 self.assertTrue(target.exists())
             finally:
