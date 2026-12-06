@@ -129,7 +129,8 @@ pub struct Layout {
     pub desktop_repo: PathBuf,
     pub jcode_worktree: PathBuf,
     pub desktop_worktree: PathBuf,
-    pub target_dir: PathBuf,
+    pub cli_target_dir: PathBuf,
+    pub desktop_target_dir: PathBuf,
     pub dist_dir: PathBuf,
     pub app: PathBuf,
     pub builds: PathBuf,
@@ -426,7 +427,7 @@ fn dry_run_plan<H: Host, W: Write>(
     busy: &[String],
 ) -> Result<Outcome> {
     let label = pair.label();
-    let target = layout.target_dir.display();
+    let target = layout.cli_target_dir.display();
     run.say(
         "build-cli",
         "plan",
@@ -440,10 +441,11 @@ fn dry_run_plan<H: Host, W: Write>(
             "package-desktop",
             "plan",
             format!(
-                "{} @ {}: scripts/package-macos.sh with JCODE_REPO={} PACKAGE_TARGETS=aarch64-apple-darwin -> {}{}",
+                "{} @ {}: scripts/package-macos.sh with JCODE_REPO={} PACKAGE_TARGETS=aarch64-apple-darwin CARGO_TARGET_DIR={} -> {}{}",
                 layout.desktop_worktree.display(),
                 pair.desktop_short(),
                 layout.jcode_worktree.display(),
+                layout.desktop_target_dir.display(),
                 layout.dist_dir.display(),
                 layout
                     .shaders

@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Build and smoke a Jcode + Desktop commit pair without touching the installation.
 
-Builds go to the shared Cargo target (see shared_target_dir); the receipt directory
+Builds go to checkout-specific Cargo targets; the receipt directory
 holds only receipts and per-run evidence (logs, json, screenshots), capped by
 MAX_EVIDENCE_BYTES per run.
 """
 
 import argparse
 import base64
+import hashlib
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 import importlib.util
@@ -28,7 +29,7 @@ from http.server import ThreadingHTTPServer
 
 
 RECEIPT_SCHEMA = 1
-# A run keeps receipts, logs and screenshots only; build output belongs in the shared target.
+# A run keeps receipts, logs and screenshots only.
 MAX_EVIDENCE_BYTES = 50 * 1024 * 1024
 CORE_FLOWS = (
     "send", "queue_while_busy", "btw", "ask_answer", "image_paste",
@@ -40,11 +41,21 @@ class Blocked(RuntimeError):
     """A prerequisite was unavailable, so the flow did not run."""
 
 
-def shared_target_dir(environ=os.environ):
-    """The Cargo target rollout builds use and the disk GC manages; never a per-receipt copy."""
+def checkout_target_dir(repo, environ=os.environ):
     explicit = environ.get("CARGO_TARGET_DIR")
+    if explicit:
+        return Path(explicit).expanduser().resolve()
     jcode_home = Path(environ.get("JCODE_HOME") or Path.home() / ".jcode")
-    return Path(explicit).expanduser().resolve() if explicit else jcode_home / "shared-build/target"
+    namespace = hashlib.sha256(os.fsencode(repo.resolve(strict=True))).hexdigest()
+    return jcode_home / "shared-build/checkouts" / namespace / "target"
+
+
+def disposable_target_dir(stack, repo, environ=os.environ):
+    """The checkout's target, deleted with the disposable checkout unless the caller chose it."""
+    target = checkout_target_dir(repo, environ)
+    if not environ.get("CARGO_TARGET_DIR"):
+        stack.callback(shutil.rmtree, target.parent, ignore_errors=True)
+    return target
 
 
 def evidence_oversize(directory, limit=MAX_EVIDENCE_BYTES):
@@ -55,8 +66,7 @@ def evidence_oversize(directory, limit=MAX_EVIDENCE_BYTES):
     )
     if total > limit:
         return (f"evidence {directory} holds {total / 2**20:.0f} MiB, over the {limit // 2**20} MiB limit; "
-                "receipts keep logs, json and screenshots only, so build into the shared target "
-                "(CARGO_TARGET_DIR, default $JCODE_HOME/shared-build/target)")
+                "receipts keep logs, json and screenshots only, so build outside the receipt directory")
 
 
 def output(*command, env=None):
@@ -404,10 +414,9 @@ def smoke(args, run, results):
         build_env["DEVELOPER_DIR"] = developer_dir()
         # Without Xcode's Metal compiler, Desktop compiles its shaders at start.
         desktop_features = () if has_metal(build_env["DEVELOPER_DIR"]) else (RUNTIME_SHADERS,)
-        target = shared_target_dir()
-        cli = build(cli_repo, target, "jcode", "selfdev" if args.dev_build else "release",
+        cli = build(cli_repo, disposable_target_dir(stack, cli_repo), "jcode", "selfdev" if args.dev_build else "release",
                     dict(build_env, JCODE_BUILD_GIT_HASH=args.jcode_sha), run / "cli-build.log")
-        desktop = build(desktop_repo, target, "jcode-desktop", "dev" if args.dev_build else "release",
+        desktop = build(desktop_repo, disposable_target_dir(stack, desktop_repo), "jcode-desktop", "dev" if args.dev_build else "release",
                         build_env, run / "desktop-build.log", desktop_features)
         with tempfile.TemporaryDirectory(prefix="j-smoke-version-", dir="/tmp") as directory:
             (Path(directory) / ".jcode-verify-disposable").write_text("jcode-verify-v1\n")

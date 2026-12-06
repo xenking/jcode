@@ -24,7 +24,7 @@ cat > "$HOME/.local/bin/jcode" <<'EOF'
 #!/bin/bash
 if [ "$1" = rollout ]; then
   if [ "${2:-}" = --status ]; then printf '{}\n'; exit 0; fi
-  printf 'rollout:%s\ntarget-apply:%s\n' "$*" "$CARGO_TARGET_DIR" >> "$BUMP_TRACE"; exit 95
+  printf 'rollout:%s\ntarget-apply:%s\n' "$*" "${CARGO_TARGET_DIR:-}" >> "$BUMP_TRACE"; exit 95
 fi
 [[ "$CARGO_TARGET_DIR" = "$BUMP_REGULAR_TARGET" ]] || exit 96
 printf 'jcode:%s:%s\n' "$*" "${JCODE_OPENAI_REASONING_EFFORT:-}" >> "$BUMP_TRACE"
@@ -90,7 +90,7 @@ grep -q 'Exit 124 means the tool cut the command, not the gate' "$fixture/dry-ru
 report="$XK_BUMP_STATE_DIR/last-report.md"
 grep -q '^\*\*PASS\*\*.*model did not run' "$report"
 grep -q '^notification:PASS. Neither fork changed$' "$BUMP_TRACE"
-! grep -q '^jcode:' "$BUMP_TRACE"
+if grep -q '^jcode:' "$BUMP_TRACE"; then exit 1; fi
 grep -q 'openai:gpt-6.2-sol.*medium' "$report"
 [ "$(grep -c '^## ' "$report")" = 4 ]
 
@@ -102,7 +102,7 @@ fi
 grep -q '^\*\*ISSUES\*\*.*model did not run' "$report"
 grep -q 'preflight failed' "$report"
 [ "$(grep -c 'up to date' "$report")" = 2 ]
-! grep -q '^jcode:' "$BUMP_TRACE"
+if grep -q '^jcode:' "$BUMP_TRACE"; then exit 1; fi
 
 # A killed holder leaves the lock inode behind but not the lock.
 python3 - "$XK_BUMP_STATE_DIR/run.lock" <<'PY' &
@@ -168,7 +168,7 @@ if BUMP_BUILD=held XK_BUMP_BUILD_WAIT=0 /bin/bash "$launcher" --foreground --no-
   echo 'busy launcher started the agent instead of returning at its deadline' >&2; exit 1
 fi
 grep -q 'checks skipped because another build was active' "$report"
-! grep -q '^jcode:' "$BUMP_TRACE"
+if grep -q '^jcode:' "$BUMP_TRACE"; then exit 1; fi
 if BUMP_BUILD=held XK_BUMP_BUILD_WAIT=0 PATH="$HOME/.local/bin:$PATH" /bin/bash "$launcher" --with-build-slot touch "$fixture/gate-started"; then
   echo 'busy wrapper ran the gate' >&2; exit 1
 else
@@ -179,7 +179,7 @@ BUMP_BUILD=clears XK_BUMP_BUILD_WAIT=1 PATH="$HOME/.local/bin:$PATH" /bin/bash "
 [ -e "$BUMP_TRACE.build-sampled" ] && [ -e "$fixture/gate-started" ]
 BUMP_BOT_SYNC=1 /bin/bash "$launcher" --foreground --no-ship
 grep -q '^openbot-sync$' "$BUMP_TRACE"
-! grep -Eq '^(rollout|openbot-ship)$' "$BUMP_TRACE"
+if grep -Eq '^(rollout|openbot-ship)$' "$BUMP_TRACE"; then exit 1; fi
 [ ! -e "$XK_BUMP_STATE_DIR/openbot-ship-attempt" ] && [ -f "$pair" ]
 [ "$(git -C "$bot" ls-remote origin refs/heads/main | cut -f1)" = "$(git -C "$bot" rev-parse HEAD)" ]
 grep -q 'disabled by --no-ship' "$report"
@@ -209,7 +209,7 @@ import os, subprocess, sys
 args = sys.argv[1:]
 with open(os.environ['BUMP_TRACE'], 'a') as trace:
     trace.write('smoke:' + ' '.join(args) + '\n')
-    trace.write('target-smoke:' + os.environ['CARGO_TARGET_DIR'] + '\n')
+    trace.write('target-smoke:' + os.environ.get('CARGO_TARGET_DIR', '') + '\n')
 assert args == ['--jcode-repo', os.environ['XK_FORKS_DIR'] + '/jcode',
                 '--desktop-repo', os.environ['XK_FORKS_DIR'] + '/jcode-desktop',
                 '--jcode-sha', os.environ['EXPECT_CLI'], '--desktop-sha', os.environ['EXPECT_DESKTOP']]
@@ -221,20 +221,21 @@ PY
 git -C "$cli_repo" add scripts/accept-smoke.py
 git -C "$cli_repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'publish smoke'
 git -C "$cli_repo" push -q origin HEAD:master
-export EXPECT_CLI=$(git -C "$cli_repo" rev-parse HEAD)
-export EXPECT_DESKTOP=$(git -C "$desktop_repo" rev-parse HEAD)
+EXPECT_CLI=$(git -C "$cli_repo" rev-parse HEAD)
+EXPECT_DESKTOP=$(git -C "$desktop_repo" rev-parse HEAD)
+export EXPECT_CLI EXPECT_DESKTOP
 printf 'raise SystemExit(99)\n' > "$cli_repo/scripts/accept-smoke.py"
 printf '%s\n' "$(git -C "$bot" rev-parse origin/main)" > "$XK_BUMP_STATE_DIR/openbot-shipped"
 printf '%s %s\n' "$EXPECT_CLI" "$EXPECT_DESKTOP" > "$pair"
 : > "$BUMP_TRACE"
 if BUMP_BUILD=held XK_BUMP_BUILD_WAIT=0 /bin/bash "$launcher" --foreground; then exit 1; fi
-! grep -Eq '^(smoke:|rollout:)' "$BUMP_TRACE"
+if grep -Eq '^(smoke:|rollout:)' "$BUMP_TRACE"; then exit 1; fi
 [ -f "$pair" ]
 if BUMP_SMOKE_FAIL=1 /bin/bash "$launcher" --foreground; then exit 1; fi
 grep -q '^smoke:' "$BUMP_TRACE"
-expected_target="$HOME/.jcode/shared-build/pairs/$EXPECT_CLI/$EXPECT_DESKTOP/target"
+expected_target="$BUMP_REGULAR_TARGET"
 grep -Fx "target-smoke:$expected_target" "$BUMP_TRACE"
-! grep -q '^rollout:' "$BUMP_TRACE"
+if grep -q '^rollout:' "$BUMP_TRACE"; then exit 1; fi
 [ -f "$pair" ]
 : > "$BUMP_TRACE"
 if /bin/bash "$launcher" --foreground; then exit 1; fi
@@ -251,39 +252,35 @@ if /bin/bash "$launcher" --foreground; then exit 1; fi
 [ "$(cat "$pair")" = "$EXPECT_CLI $EXPECT_DESKTOP" ]
 
 grep -q '^smoke:' "$BUMP_TRACE"
-unrelated=$(git -C "$cli_repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit-tree "$(git -C "$cli_repo" rev-parse HEAD^{tree})" -m unrelated)
+unrelated=$(git -C "$cli_repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit-tree "$(git -C "$cli_repo" rev-parse 'HEAD^{tree}')" -m unrelated)
 printf '%s %s\n' "$unrelated" "$EXPECT_DESKTOP" > "$pair"
 : > "$BUMP_TRACE"
 if /bin/bash "$launcher" --foreground; then exit 1; fi
 [ "$(cat "$pair")" = "$unrelated $EXPECT_DESKTOP" ]
-! grep -Eq '^(smoke:|rollout:)' "$BUMP_TRACE"
+if grep -Eq '^(smoke:|rollout:)' "$BUMP_TRACE"; then exit 1; fi
 
 # Origin movement during smoke invalidates the reviewed pair.
-next=$(git -C "$cli_repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit-tree "$(git -C "$cli_repo" rev-parse HEAD^{tree})" -p "$EXPECT_CLI" -m next)
+next=$(git -C "$cli_repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit-tree "$(git -C "$cli_repo" rev-parse 'HEAD^{tree}')" -p "$EXPECT_CLI" -m next)
 printf '%s %s\n' "$EXPECT_CLI" "$EXPECT_DESKTOP" > "$pair"
 : > "$BUMP_TRACE"
 if BUMP_SMOKE_MOVE="$next" /bin/bash "$launcher" --foreground; then exit 1; fi
 grep -q '^smoke:' "$BUMP_TRACE"
-! grep -q '^rollout:' "$BUMP_TRACE"
+if grep -q '^rollout:' "$BUMP_TRACE"; then exit 1; fi
 [ "$(cat "$pair")" = "$EXPECT_CLI $EXPECT_DESKTOP" ]
-# Retrying the advanced CLI and then an advanced Desktop uses distinct targets.
-export EXPECT_CLI=$next
+# Retrying an advanced pair does not inject a shared target.
+EXPECT_CLI=$next
 printf '%s %s\n' "$EXPECT_CLI" "$EXPECT_DESKTOP" > "$pair"
 : > "$BUMP_TRACE"
-if /bin/bash "$launcher" --foreground; then exit 1; fi
-cli_target="$HOME/.jcode/shared-build/pairs/$EXPECT_CLI/$EXPECT_DESKTOP/target"
-[ "$cli_target" != "$expected_target" ]
-grep -Fx "target-smoke:$cli_target" "$BUMP_TRACE"
-grep -Fx "target-apply:$cli_target" "$BUMP_TRACE"
+if env -u CARGO_TARGET_DIR /bin/bash "$launcher" --foreground; then exit 1; fi
+grep -Fx 'target-smoke:' "$BUMP_TRACE"
+grep -Fx 'target-apply:' "$BUMP_TRACE"
 [ "$(cat "$pair")" = "$EXPECT_CLI $EXPECT_DESKTOP" ]
 git -C "$desktop_repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm next
 git -C "$desktop_repo" push -q origin HEAD:main
-export EXPECT_DESKTOP=$(git -C "$desktop_repo" rev-parse HEAD)
+EXPECT_DESKTOP=$(git -C "$desktop_repo" rev-parse HEAD)
 : > "$BUMP_TRACE"
-if /bin/bash "$launcher" --foreground; then exit 1; fi
-desktop_target="$HOME/.jcode/shared-build/pairs/$EXPECT_CLI/$EXPECT_DESKTOP/target"
-[ "$desktop_target" != "$cli_target" ]
-grep -Fx "target-smoke:$desktop_target" "$BUMP_TRACE"
-grep -Fx "target-apply:$desktop_target" "$BUMP_TRACE"
+if env -u CARGO_TARGET_DIR /bin/bash "$launcher" --foreground; then exit 1; fi
+grep -Fx 'target-smoke:' "$BUMP_TRACE"
+grep -Fx 'target-apply:' "$BUMP_TRACE"
 [ "$(cat "$pair")" = "$EXPECT_CLI $EXPECT_DESKTOP" ]
 printf 'PASS: four-fork preflight, private per-run TMPDIR and cleanup, no-ship pushes without deployment, bounded build admission, lock recovery and wall-clock timeout\n'

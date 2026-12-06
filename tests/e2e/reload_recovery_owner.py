@@ -2,6 +2,7 @@
 """Real isolated daemon recovery acceptance, with a local fake inference provider.
 
 Usage: python3 tests/e2e/reload_recovery_owner.py /absolute/path/to/jcode [case]
+The desktop case needs JCODE_RECOVERY_DESKTOP_TEST_BIN.
 Never contacts the installed daemon or changes installed builds.
 """
 import hashlib
@@ -324,9 +325,9 @@ def run(binary, case):
             bridge = str(Path(fixture.binary).with_name('jcode-harness-api-bridge'))
             fixture.bridge = subprocess.Popen([bridge, str(api), str(fixture.path)], env=fixture.env, stdout=fixture.log, stderr=fixture.log)
             eventually('isolated bridge ready', lambda: api.exists())
-            target = Path.home() / '.jcode/shared-build/target'
-            candidates = [p for pattern in ('debug/deps/jcode_desktop_harness-*', 'justrust-slots/*/debug/deps/jcode_desktop_harness-*') for p in target.glob(pattern) if p.is_file() and os.access(p, os.X_OK)]
-            test_binary = os.environ.get('JCODE_RECOVERY_DESKTOP_TEST_BIN') or str(max(candidates, key=lambda p: p.stat().st_mtime))
+            # Another checkout's harness binary would test the wrong Desktop revision.
+            test_binary = os.environ.get('JCODE_RECOVERY_DESKTOP_TEST_BIN')
+            assert test_binary, 'set JCODE_RECOVERY_DESKTOP_TEST_BIN to the jcode_desktop_harness test binary built from the Desktop checkout under test'
             env = dict(fixture.env, JCODE_RECOVERY_ACCEPTANCE_API_SOCKET=str(api), JCODE_RECOVERY_ACCEPTANCE_SESSION=session)
             result = subprocess.run([test_binary, 'real_daemon_bridge_desktop_recovery_without_user_input', '--ignored', '--nocapture'], env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=45)
             assert result.returncode == 0 and 'DESKTOP_RECOVERY_RUNNING' in result.stdout, result.stdout

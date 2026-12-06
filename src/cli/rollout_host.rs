@@ -95,16 +95,23 @@ pub struct MacHost {
 impl MacHost {
     pub fn new() -> Result<Self> {
         let home = dirs::home_dir().context("no home directory")?;
-        let jcode_home = crate::storage::jcode_dir()?;
+        let jcode_home = std::path::absolute(crate::storage::jcode_dir()?)?;
         let projects = std::env::var_os("JCODE_ROLLOUT_PROJECTS")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join("Projects/github.com/xenking"));
         let worktrees = jcode_home.join("wt/rollout");
-        let target_dir = std::env::var_os("CARGO_TARGET_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| jcode_home.join("shared-build/target"));
-        let target_dir = std::path::absolute(target_dir)?;
+        let jcode_worktree = worktrees.join("jcode");
         let desktop_worktree = worktrees.join("jcode-desktop");
+        let (cli_target_dir, desktop_target_dir) = match std::env::var_os("CARGO_TARGET_DIR") {
+            Some(path) if !path.is_empty() => {
+                let path = std::path::absolute(path)?;
+                (path.clone(), path)
+            }
+            _ => (
+                disk::checkout_target_dir(&jcode_home, &jcode_worktree)?,
+                disk::checkout_target_dir(&jcode_home, &desktop_worktree)?,
+            ),
+        };
         let toolchain = toolchain::Toolchain::detect();
         let runtime_dir = rollout_runtime_dir()?;
         let daemon_socket = std::env::var_os("JCODE_SOCKET")
@@ -118,10 +125,11 @@ impl MacHost {
                 // Sibling directories: the Desktop workspace depends on
                 // `../jcode/crates/*`, so this pairing is what makes the
                 // package compile against the same jcode commit.
-                jcode_worktree: worktrees.join("jcode"),
+                jcode_worktree,
                 dist_dir: desktop_worktree.join("dist/macos"),
                 desktop_worktree,
-                target_dir,
+                cli_target_dir,
+                desktop_target_dir,
                 app: crate::server::rollout::app_path(),
                 builds: crate::build::builds_dir()?,
                 acceptance_dir: jcode_home.join("rollout-acceptance"),
@@ -157,7 +165,7 @@ impl MacHost {
 
     fn built_binary(&self) -> PathBuf {
         self.layout
-            .target_dir
+            .cli_target_dir
             .join(TARGET)
             .join("release")
             .join("jcode")
@@ -259,7 +267,7 @@ impl MacHost {
         command
             .args(["--cargo", "--", "cargo"])
             .current_dir(&self.layout.jcode_worktree)
-            .env("CARGO_TARGET_DIR", &self.layout.target_dir)
+            .env("CARGO_TARGET_DIR", &self.layout.cli_target_dir)
             .env("DEVELOPER_DIR", &self.developer_dir);
         // build-meta watches this input. Pinning it also refreshes git date,
         // tag and changelog when the detached checkout advances.
@@ -316,7 +324,7 @@ impl MacHost {
             .env("JCODE_REPO", &self.layout.jcode_worktree)
             .env("OUT_DIR", &self.layout.dist_dir)
             .env("PACKAGE_TARGETS", TARGET)
-            .env("CARGO_TARGET_DIR", &self.layout.target_dir)
+            .env("CARGO_TARGET_DIR", &self.layout.desktop_target_dir)
             .env("DEVELOPER_DIR", &self.developer_dir)
             // Same pin as the CLI build: without it build-meta reuses a cached build-script result that still
             // carries the previous commit's hash, and the packaged binary reports it (upstream 1jehuang/jcode#2343).
@@ -392,7 +400,7 @@ impl Host for MacHost {
     fn free_gb(&self) -> Result<u64> {
         let target = self
             .layout
-            .target_dir
+            .cli_target_dir
             .ancestors()
             .find(|path| path.exists());
         let home_free = disk::free_gib(&self.jcode_home)?;
@@ -403,7 +411,7 @@ impl Host for MacHost {
     }
 
     fn reclaim_disk(&mut self, minimum_gib: u64) -> Result<()> {
-        disk::reclaim(minimum_gib, &self.jcode_home, &self.layout.target_dir)
+        disk::reclaim(minimum_gib, &self.jcode_home, &self.layout.cli_target_dir)
     }
 
     fn resolve(&mut self, repo: Repo, refname: &str, fetch: bool) -> Result<String> {
@@ -999,7 +1007,8 @@ mod tests {
                 desktop_repo: repo,
                 jcode_worktree: worktree.clone(),
                 desktop_worktree: worktree,
-                target_dir: root.join("target"),
+                cli_target_dir: root.join("cli-target"),
+                desktop_target_dir: root.join("desktop-target"),
                 dist_dir: root.join("dist"),
                 app: root.join("app"),
                 builds: root.join("builds"),

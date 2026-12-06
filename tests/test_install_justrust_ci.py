@@ -28,7 +28,13 @@ class InstallerTests(unittest.TestCase):
                         FIXTURES=str(self.root), CURL_LOG=str(self.root / "curl_log"),
                         HOST_OS="Linux", HOST_ARCH="x86_64")
         self.stub("uname", '#!/bin/bash\ncase "$1" in -s) echo "$HOST_OS";; -m) echo "$HOST_ARCH";; esac\n')
-        self.stub("cygpath", "#!/bin/bash\n[ \"$1\" = -w ] || exit 99\nprintf '%s\\n' 'C:\\fixture\\bin'\n")
+        self.stub("cygpath", r'''#!/bin/bash
+case "$1" in
+    -w) printf '%s\n' 'C:\fixture\bin' ;;
+    -u) [[ "$2" == 'C:\runner temp' ]] || exit 99; printf '%s\n' "$FIXTURES/runner temp" ;;
+    *) exit 99 ;;
+esac
+''')
         self.stub("curl", '''#!/bin/bash
 printf '%s\\n' "$*" >> "$CURL_LOG"
 while [[ $# -gt 0 ]]; do
@@ -122,13 +128,50 @@ cp "$FIXTURES/${url##*/}" "$out"
         self.assertNotEqual(self.run_install().returncode, 0)
         self.assertFalse((self.root / "curl_log").exists())
 
-    def test_default_directory_without_github_path(self):
+    def test_no_local_default_even_with_runner_temp(self):
         self.fixture()
         self.env.pop("JUSTRUST_INSTALL_DIR")
-        self.env.pop("GITHUB_PATH")
+        self.env.pop("CI", None)
+        self.env["RUNNER_TEMP"] = str(self.root / "runner temp")
+        existing = self.root / ".local/bin/justrust"
+        existing.parent.mkdir(parents=True)
+        existing.write_text("owner's justrust")
+        result = self.run_install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("JUSTRUST_INSTALL_DIR", result.stderr)
+        self.assertEqual(existing.read_text(), "owner's justrust")
+        self.assertFalse((self.root / "curl_log").exists())
+        self.assertFalse(self.pathfile.exists())
+
+    def test_ci_default_installs_and_exports_runner_temp_bin(self):
+        self.fixture()
+        self.env.pop("JUSTRUST_INSTALL_DIR")
+        runner = self.root / "runner temp"
+        self.env.update(CI="true", RUNNER_TEMP=str(runner))
         result = self.run_install()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue((self.root / ".local/bin/justrust").exists())
+        install = runner / "justrust/bin"
+        self.assertTrue((install / "justrust").is_file())
+        self.assertEqual(self.pathfile.read_text().splitlines(), [str(install.resolve())])
+        self.assertFalse((self.root / ".local").exists())
+
+    def test_ci_without_runner_temp_fails_before_download(self):
+        self.env.pop("JUSTRUST_INSTALL_DIR")
+        self.env.pop("RUNNER_TEMP", None)
+        self.env["CI"] = "true"
+        result = self.run_install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("RUNNER_TEMP", result.stderr)
+        self.assertFalse((self.root / "curl_log").exists())
+
+    def test_windows_ci_default_converts_native_runner_temp(self):
+        self.fixture("x86_64-pc-windows-msvc")
+        self.env.pop("JUSTRUST_INSTALL_DIR")
+        self.env.update(CI="true", RUNNER_TEMP=r"C:\runner temp", HOST_OS="MINGW64_NT-10.0")
+        result = self.run_install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.root / "runner temp/justrust/bin/justrust.exe").is_file())
+        self.assertEqual(self.pathfile.read_text().splitlines(), [r"C:\fixture\bin"])
 
     def test_shasum_fallback(self):
         # Isolate PATH so sha256sum is genuinely unavailable.

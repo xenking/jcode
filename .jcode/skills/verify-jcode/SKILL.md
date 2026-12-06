@@ -12,7 +12,8 @@ Use the real built CLI, daemon, terminal input and renderer. Only the external m
 Run from the repository root. Requires Python 3.9+, tmux, a Rust toolchain and justrust. macOS and Linux use Unix sockets. No API key, account, browser or paid provider is needed.
 
 ```bash
-BUILD_DIR="${CARGO_TARGET_DIR:-$HOME/.jcode/shared-build/target}"
+CHECKOUT_SHA=$(python3 -c 'import hashlib, os; print(hashlib.sha256(os.getcwdb()).hexdigest())')
+BUILD_DIR="${CARGO_TARGET_DIR:-${JCODE_HOME:-$HOME/.jcode}/shared-build/checkouts/$CHECKOUT_SHA/target}"
 justrust build --target-dir "$BUILD_DIR" --profile selfdev -p jcode --bin jcode
 BINARY="$BUILD_DIR/selfdev/jcode"
 V="$PWD/.jcode/skills/verify-jcode/scripts/verify-jcode"

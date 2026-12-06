@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Test receipt reuse without building Jcode or Desktop."""
 
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 import fcntl
 import importlib.util
 import io
@@ -201,10 +201,38 @@ class EvidenceSizeTests(unittest.TestCase):
         self.assertEqual(receipt["result"], "BLOCKED")
         self.assertIn("over the 50 MiB limit", stdout.getvalue())
 
-    def test_builds_go_to_the_shared_target_not_the_receipt_dir(self):
+    def test_builds_get_distinct_targets_by_real_checkout(self):
         home = {"JCODE_HOME": "/home/j"}
-        self.assertEqual(SMOKE.shared_target_dir(home), Path("/home/j/shared-build/target"))
-        self.assertEqual(SMOKE.shared_target_dir(dict(home, CARGO_TARGET_DIR="/cache/t")), Path("/cache/t"))
+        cli = self.directory / "jcode"
+        desktop = self.directory / "jcode-desktop"
+        alias = self.directory / "alias"
+        cli.mkdir()
+        desktop.mkdir()
+        alias.symlink_to(cli)
+        cli_target = SMOKE.checkout_target_dir(cli, home)
+        desktop_target = SMOKE.checkout_target_dir(desktop, home)
+        self.assertNotEqual(cli_target, desktop_target)
+        for target in (cli_target, desktop_target):
+            self.assertEqual(target.parent.parent, Path("/home/j/shared-build/checkouts"))
+            self.assertRegex(target.parent.name, r"^[0-9a-f]{64}$")
+            self.assertEqual(target.name, "target")
+        self.assertEqual(SMOKE.checkout_target_dir(alias, home), cli_target)
+        self.assertEqual(SMOKE.checkout_target_dir(cli, dict(home, CARGO_TARGET_DIR="/cache/t")), Path("/cache/t"))
+
+    def test_disposable_checkout_target_is_deleted_unless_overridden(self):
+        repo = self.directory / "jcode"
+        repo.mkdir()
+        home = {"JCODE_HOME": str(self.directory / "home")}
+        with ExitStack() as stack:
+            target = SMOKE.disposable_target_dir(stack, repo, home)
+            (target / "release").mkdir(parents=True)
+        self.assertFalse(target.parent.exists())
+        self.assertTrue((self.directory / "home/shared-build/checkouts").is_dir())
+        explicit = self.directory / "explicit"
+        with ExitStack() as stack:
+            target = SMOKE.disposable_target_dir(stack, repo, dict(home, CARGO_TARGET_DIR=str(explicit)))
+            (target / "release").mkdir(parents=True)
+        self.assertTrue((explicit / "release").is_dir())
 
 
 class ToolchainTests(unittest.TestCase):
