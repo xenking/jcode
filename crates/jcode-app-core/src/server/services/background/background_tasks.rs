@@ -8,7 +8,7 @@ use crate::message::{
     format_background_task_notification_markdown, format_background_task_progress_markdown,
 };
 use crate::protocol::{NotificationType, ServerEvent};
-use crate::wake_store::reminders::{self, Snapshot};
+use crate::reminder_queue::{self as reminders, Snapshot};
 use jcode_agent_runtime::SoftInterruptSource;
 use jcode_session_types::WakeKind;
 use std::collections::{HashMap, HashSet, VecDeque};

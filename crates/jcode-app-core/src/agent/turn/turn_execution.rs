@@ -356,7 +356,7 @@ impl Agent {
         }
         if !matches!(display_role, Some(crate::session::StoredDisplayRole::AutomaticWake(kinds)) if kinds.iter().all(jcode_session_types::WakeKind::is_batched))
         {
-            crate::wake_store::reminders::reset_timer(self.session_id());
+            crate::reminder_queue::reset_timer(self.session_id());
         }
         crate::telemetry::record_turn();
         let turn_started_at = Instant::now();

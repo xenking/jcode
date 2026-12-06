@@ -346,7 +346,7 @@ pub(super) fn control(
 
 fn cancel_todo_reminders(session: &str) {
     for subject in ["todo", "todo-review"] {
-        crate::wake_store::reminders::remove_subject(session, subject);
+        crate::reminder_queue::remove_subject(session, subject);
     }
 }
 

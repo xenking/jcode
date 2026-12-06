@@ -21,7 +21,7 @@ pub(super) async fn run_or_defer_wake(
     if !fenced() {
         if let Some(agent) = idle_live_agent(session_id, sessions, &swarm.members).await {
             let delivered = match delivery_id.as_deref() {
-                Some(id) => has_receipt(&agent, id)?,
+                Some(id) => has_receipt(agent.iter_messages(), id)?,
                 None => false,
             };
             if delivered
@@ -96,8 +96,11 @@ pub(in crate::server) fn cancel_deferred_wakes(session_id: &str) -> Result<()> {
     Ok(())
 }
 
-fn has_receipt(agent: &crate::agent::Agent, delivery_id: &str) -> Result<bool> {
-    for message in agent.iter_messages() {
+fn has_receipt<'a>(
+    messages: impl Iterator<Item = &'a crate::session::StoredMessage>,
+    delivery_id: &str,
+) -> Result<bool> {
+    for message in messages {
         if let Some(receipt) = message.id.strip_prefix("queued:")
             && serde_json::from_str::<Vec<String>>(receipt)?
                 .iter()
@@ -209,7 +212,7 @@ async fn deliver(
             && !super::super::reload_recovery::has_pending_for_session(session_id)
         {
             if let Some(agent) = idle_live_agent(session_id, sessions, &swarm.members).await {
-                if has_receipt(&agent, delivery_id)? {
+                if has_receipt(agent.iter_messages(), delivery_id)? {
                     return remove(&path);
                 }
                 spawn_live_turn(
@@ -228,6 +231,18 @@ async fn deliver(
                 && let Some(queue) = crate::incoming_message::bound_queue(session_id)
                 && let Ok(mut queue) = queue.lock()
             {
+                // Reload can resume a turn whose transcript already contains the
+                // answer but whose wake file had not yet been retired. The live
+                // agent is locked by that turn. Check its durable transcript
+                // under the queue lock before injecting another copy.
+                if crate::session::session_path(session_id)?.try_exists()?
+                    && has_receipt(
+                        crate::session::Session::load(session_id)?.iter_messages(),
+                        delivery_id,
+                    )?
+                {
+                    return remove(&path);
+                }
                 queue.push(super::super::session_control::steering_message(
                     wake.input.message.clone(),
                     Vec::new(),

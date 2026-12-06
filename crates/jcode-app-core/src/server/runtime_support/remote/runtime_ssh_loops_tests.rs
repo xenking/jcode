@@ -429,7 +429,7 @@ async fn delegated_work_durable_await_survives_process_task_refresh() {
 /// Mark the session's pending reminders delivered, as a flush does, and
 /// return the digest text, or `None` when nothing changed since the last one.
 fn deliver_reminders(session: &str) -> Option<String> {
-    let (_, queue) = crate::wake_store::reminders::scan_queues()
+    let (_, queue) = crate::reminder_queue::scan_queues()
         .into_iter()
         .find(|(id, _)| id == session)?;
     let now = queue.deadline();

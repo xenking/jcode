@@ -1,5 +1,5 @@
-use super::{directory as wake_directory, remove};
 use crate::durable_state::now_unix_ms as now_ms;
+use crate::wake_store::{directory as wake_directory, remove};
 use anyhow::Result;
 use jcode_session_types::{WakeKind, WakeKinds};
 use serde::{Deserialize, Serialize};

@@ -6,9 +6,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[path = "reminder_queue.rs"]
-pub(crate) mod reminders;
-
 /// Content and presentation metadata for a server-initiated turn.
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct WakeInput {
