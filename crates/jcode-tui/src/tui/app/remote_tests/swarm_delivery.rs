@@ -284,6 +284,21 @@ fn cross_swarm_dm_receipt_and_injection_show_one_card_per_swarm() {
 }
 
 #[test]
+fn restored_dm_with_an_image_is_a_swarm_row_not_a_user_prompt() {
+    let plain = "DM from fox: status update";
+    let marked = "DM from fox: before [#img_0123456789abcdef0123456789abcdef] after";
+    let mut rows = [crate::tui::DisplayMessage::system(plain.to_owned()),
+                    crate::tui::DisplayMessage::system(marked.to_owned()),
+                    crate::tui::DisplayMessage::user("Owner prompt")];
+    crate::tui::app::remote_notifications::normalize_swarm_delivery_messages(&mut rows);
+    assert_eq!(rows[0].role, "swarm");
+    assert_eq!(rows[1].role, "swarm");
+    assert_eq!(rows[1].title, rows[0].title);
+    assert!(rows[1].content.contains("[#img_0123456789abcdef0123456789abcdef]"));
+    assert_eq!(rows[2].role, "user");
+}
+
+#[test]
 fn injected_system_reminder_never_shows_raw_tags() {
     let mut app = create_test_app();
     let rt = tokio::runtime::Runtime::new().unwrap();

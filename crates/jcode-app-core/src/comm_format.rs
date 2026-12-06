@@ -235,7 +235,7 @@ pub fn format_comm_members(current_session_id: &str, members: &[AgentInfo]) -> S
                 .filter(|effort| !effort.is_empty())
                 .map(|effort| format!(" ({effort})"))
                 .unwrap_or_default();
-            let model_suffix = match (
+            let mut model_suffix = match (
                 member.provider_name.as_deref(),
                 member.provider_model.as_deref(),
             ) {
@@ -245,6 +245,12 @@ pub fn format_comm_members(current_session_id: &str, members: &[AgentInfo]) -> S
                 (None, Some(model)) => format!("\n    Model: {}{}", model, effort_suffix),
                 _ => String::new(),
             };
+            if let Some(pending) = &member.pending_model {
+                if model_suffix.is_empty() {
+                    model_suffix.push_str("\n    Model: unknown");
+                }
+                model_suffix.push_str(&format!(" → {pending} pending"));
+            }
 
             let speed_suffix = member
                 .worker_speed

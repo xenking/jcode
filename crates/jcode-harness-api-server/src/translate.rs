@@ -24,6 +24,7 @@ use jcode_harness_api::{
     ApiEvent, DirectoryEntry, ErrorCode, HistoryMessage, ModelRouteInfo, ModelSwitchState,
     RewindAnchor, ServerFrame, SessionInfo, TextMatch,
 };
+use jcode_session_types::StoredDisplayRole;
 use rusqlite::{Connection, params};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};

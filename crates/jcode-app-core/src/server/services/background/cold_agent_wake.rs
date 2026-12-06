@@ -258,6 +258,47 @@ pub(super) fn defer(
     })
 }
 
+pub(super) fn store_pending_for_user_turn(
+    agent: &mut crate::agent::Agent,
+    session_id: &str,
+) -> Vec<DeferredMessage> {
+    let mut deferred = pending_for_user_turn(session_id);
+    for message in &mut deferred {
+        use jcode_session_types::StoredDisplayRole;
+        let blocks = match crate::session::image_catalog::compose(session_id, &message.text) {
+            Ok(blocks) => blocks,
+            Err(error) => {
+                message.text.push_str(&format!(
+                    "\n\n[Session image unavailable in deferred message: {error:#}]"
+                ));
+                None
+            }
+        };
+        let (blocks, role) = match blocks {
+            Some(blocks) => (blocks, StoredDisplayRole::Swarm),
+            None => (
+                vec![crate::message::ContentBlock::Text {
+                    text: message.text.clone(),
+                    cache_control: None,
+                }],
+                StoredDisplayRole::System,
+            ),
+        };
+        agent.add_message_with_display_role(crate::message::Role::User, blocks, Some(role));
+    }
+    if !deferred.is_empty()
+        && let Err(error) = agent
+            .persist_session_now()
+            .and_then(|()| mark_stored(session_id, &deferred))
+    {
+        crate::logging::warn(&format!(
+            "Could not persist deferred agent messages for {session_id}: {error}"
+        ));
+    }
+
+    deferred
+}
+
 pub(super) fn pending_for_user_turn(recipient: &str) -> Vec<DeferredMessage> {
     match edit(recipient, |state| {
         (std::mem::take(&mut state.pending), false)

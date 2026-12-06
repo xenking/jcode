@@ -4,6 +4,9 @@
 //! ordinal counts only image blocks, making identities independent of text
 //! inserted alongside them. A session namespace prevents cross-session aliases.
 use super::{ContentBlock, Session};
+
+#[path = "image_blobs.rs"]
+pub(super) mod image_blobs;
 use chrono::{DateTime, Utc};
 use jcode_session_types::SessionImageRef;
 use serde::{Deserialize, Serialize};
@@ -89,6 +92,10 @@ pub(super) fn is_archive_marker(text: &str) -> bool {
     parse_archive_marker(text).is_some()
 }
 
+pub(super) fn consumes_image_ordinal(text: &str) -> bool {
+    is_archive_marker(text) || image_blobs::is_unavailable_placeholder(text)
+}
+
 pub(super) fn archived_image_media_type(text: &str, id: &str) -> Option<String> {
     let reference = parse_archive_marker(text)?;
     (reference.image_id == id).then_some(reference.media_type)
@@ -117,7 +124,9 @@ pub(super) fn write_archived_image(id: &str, data: &str) -> anyhow::Result<()> {
 }
 
 fn read_archived_image(id: &str) -> Option<String> {
-    let result = archive_path(id).and_then(|path| Ok(std::fs::read_to_string(path)?));
+    let result = archive_path(id)
+        .and_then(|path| Ok(std::fs::read_to_string(path)?))
+        .and_then(|data| image_blobs::resolve(&data));
     match result {
         Ok(data) => Some(data),
         Err(error) => {
@@ -215,7 +224,7 @@ pub(super) fn annotate_message(session_id: &str, stored: &mut super::StoredMessa
                 ids.push(image_id(session_id, &stored.id, ordinal));
                 ordinal += 1;
             }
-            ContentBlock::Text { text, .. } if is_archive_marker(text) => ordinal += 1,
+            ContentBlock::Text { text, .. } if consumes_image_ordinal(text) => ordinal += 1,
             ContentBlock::Text { text, .. }
                 if text.starts_with(
                     "[Attached image associated with the preceding tool result: Question ",
@@ -307,16 +316,17 @@ pub(super) fn provider_message(session_id: &str, stored: &super::StoredMessage) 
     message.to_message()
 }
 
-struct IndexedImage {
-    info: SessionImageInfo,
-    block_index: usize,
+pub(super) struct IndexedImage {
+    pub(super) info: SessionImageInfo,
+    pub(super) block_index: usize,
+    pub(super) aliases: Vec<String>,
 }
 
 /// Derived from the durable transcript, never from a provider projection or UI page.
 /// Aliases preserve lookups for IDs recorded before re-reads shared an identity.
 #[derive(Default)]
 pub(super) struct SessionImageIndex {
-    entries: Vec<IndexedImage>,
+    pub(super) entries: Vec<IndexedImage>,
     by_id: HashMap<String, usize>,
 }
 
@@ -350,6 +360,10 @@ impl Session {
                 let media_type = match block {
                     ContentBlock::Image { media_type, .. } => media_type.clone(),
                     ContentBlock::Text { text, .. } => {
+                        if image_blobs::is_unavailable_placeholder(text) {
+                            local_ordinal += 1;
+                            continue;
+                        }
                         let Some(reference) = parse_archive_marker(text) else {
                             continue;
                         };
@@ -396,6 +410,7 @@ impl Session {
                 let id = image_id(&self.id, &message.id, local_ordinal);
                 local_ordinal += 1;
                 if let Some(entry_index) = read.take() {
+                    index.entries[entry_index].aliases.push(id.clone());
                     index.by_id.insert(id, entry_index);
                     continue;
                 }
@@ -410,6 +425,7 @@ impl Session {
                         media_type,
                     },
                     block_index,
+                    aliases: Vec::new(),
                 });
             }
         }
@@ -448,15 +464,25 @@ impl Session {
             .get(entry.info.message_index)?
             .content
             .get(entry.block_index)?;
-        let data = match block {
-            ContentBlock::Image { data, .. } => data.clone(),
-            ContentBlock::Text { .. } => read_archived_image(&entry.info.image_id)?,
-            _ => return None,
-        };
+        let data = read_image_block(&entry.info.image_id, block)?;
         Some(SessionImage {
             info: entry.info.clone(),
             data,
         })
+    }
+}
+
+pub(super) fn read_image_block(id: &str, block: &ContentBlock) -> Option<String> {
+    match block {
+        ContentBlock::Image { data, .. } => image_blobs::resolve(data).map_or_else(
+            |error| {
+                crate::logging::debug(&format!("Cannot read session image {id}: {error:#}"));
+                None
+            },
+            Some,
+        ),
+        ContentBlock::Text { .. } => read_archived_image(id),
+        _ => None,
     }
 }
 

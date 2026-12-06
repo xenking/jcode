@@ -1,10 +1,10 @@
 use super::comm_session::swarm_stop_target::{owns_worker, resolve_stop_target_session};
 use super::{Agent, SessionAgents, SwarmMember, broadcast_swarm_status, fanout_session_event};
+use crate::agent::worker_control;
 use crate::protocol::{NotificationType, ServerEvent, SwarmWorkerControl};
 use anyhow::{Result, ensure};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::task::Poll;
 use tokio::sync::{Mutex, OwnedMutexGuard, RwLock, mpsc};
 
 #[derive(Clone)]
@@ -18,6 +18,13 @@ struct WorkerTarget {
 }
 
 impl WorkerTarget {
+    async fn publish_pending(&self) {
+        if let Some(member) = self.members.write().await.get_mut(&self.worker) {
+            member.runtime.pending_model = worker_control::pending_model(&self.worker);
+        }
+        broadcast_swarm_status(&self.swarm, &self.members, &self.swarms).await;
+    }
+
     async fn name(&self) -> Result<String> {
         let members = self.members.read().await;
         let target = members.get(&self.worker).filter(|target| {
@@ -45,37 +52,8 @@ impl WorkerTarget {
             .unwrap_or_else(|| self.worker.clone()))
     }
 
-    async fn notice(&self, session_id: &str, message: String) {
-        fanout_session_event(
-            &self.members,
-            session_id,
-            ServerEvent::Notification {
-                from_session: "jcode".into(),
-                from_name: Some("Jcode".into()),
-                notification_type: NotificationType::Message {
-                    scope: Some("swarm_worker_control".into()),
-                    channel: None,
-                    tldr: None,
-                },
-                message,
-            },
-        )
-        .await;
-    }
-
     async fn coordinator_notice(&self, message: String) {
-        let owner = { self.sessions.get(&self.coordinator).await };
-        if let Some(owner) = owner {
-            let id = self.coordinator.clone();
-            let message = message.clone();
-            crate::runtime_activity::spawn(async move {
-                let mut owner = owner.lock().await;
-                if owner.session_id() == id {
-                    owner.record_swarm_worker_notice(&message);
-                }
-            });
-        }
-        self.notice(&self.coordinator, message).await;
+        coordinator_notice(&self.sessions, &self.members, &self.coordinator, message).await;
     }
 
     async fn apply(
@@ -98,15 +76,9 @@ impl WorkerTarget {
         let name = self.name().await?;
         match control {
             SwarmWorkerControl::SetModel { model, effort } => {
-                validate_model(&model)?;
-                agent.mark_swarm_worker()?;
-                agent.preview_swarm_retune(&model, effort.as_deref())?;
-                super::provider_control::switch_session_model(&mut agent, &model)?;
-                if let Some(effort) = effort {
-                    agent.set_reasoning_effort(&effort)?;
+                if !agent.apply_worker_model(&model, effort.as_deref())? {
+                    return Ok(format!("{name}: already using {model}; no model change"));
                 }
-                agent.enforce_worker_request()?;
-                agent.persist_current_reasoning_effort()?;
                 let model = agent.provider_model();
                 let provider = agent.provider_name();
                 let effort = agent.provider_reasoning_effort();
@@ -121,21 +93,7 @@ impl WorkerTarget {
                 fanout_session_event(
                     &self.members,
                     &self.worker,
-                    ServerEvent::ModelChanged {
-                        id: 0,
-                        model: model.clone(),
-                        provider_name: Some(provider),
-                        context_window: Some(agent.provider_context_window() as u64),
-                        error: None,
-                        resolved_credential,
-                        provider_oauth_email: super::provider_oauth_email(
-                            agent.provider_handle().as_ref(),
-                        ),
-                        provider_oauth_account_label: agent
-                            .provider_handle()
-                            .serving_oauth_account_label(),
-                        reasoning_effort: effort.clone(),
-                    },
+                    agent.worker_model_changed_event(),
                 )
                 .await;
                 let detail = match effort {
@@ -145,7 +103,7 @@ impl WorkerTarget {
                 broadcast_swarm_status(&self.swarm, &self.members, &self.swarms).await;
                 let worker_notice = format!("Worker model set to {detail}");
                 agent.record_swarm_worker_notice(&worker_notice);
-                self.notice(&self.worker, worker_notice).await;
+                notice(&self.members, &self.worker, worker_notice).await;
                 let message = format!("{name}: model set to {detail}");
                 self.coordinator_notice(message.clone()).await;
                 Ok(message)
@@ -169,16 +127,6 @@ impl WorkerTarget {
             }
         }
     }
-}
-
-fn validate_model(model: &str) -> Result<()> {
-    let agents = &crate::config::config().agents;
-    agents
-        .validate_swarm_model_request(Some(model))
-        .map_err(anyhow::Error::msg)?;
-    agents
-        .validate_spawn_allowed_model(Some(model))
-        .map_err(anyhow::Error::msg)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -212,7 +160,7 @@ pub(super) async fn handle(
         };
         let name = target.name().await?;
         if let SwarmWorkerControl::SetModel { model, .. } = &control {
-            validate_model(model)?;
+            worker_control::validate_model(model)?;
         }
         let agent = super::worker_revive::live_or_revived_agent(&target.worker, sessions)
             .await
@@ -223,47 +171,48 @@ pub(super) async fn handle(
                 )
             })?;
         let compact = matches!(control, SwarmWorkerControl::Compact);
-        let mut lock = Box::pin(Arc::clone(&agent).lock_owned());
-        // Enqueue the lock before replying, ahead of a later accepted turn.
-        match futures::poll!(&mut lock) {
-            Poll::Ready(guard) => {
-                let message = target.apply(guard, control).await?;
-                if compact {
-                    monitor_compaction(target.clone(), agent, name);
-                }
-                Ok((target.worker, false, message))
+        if let Ok(guard) = Arc::clone(&agent).try_lock_owned()
+            && !guard.is_compacting_now()
+        {
+            worker_control::discard(&target.worker, &control)?;
+            let message = target.apply(guard, control).await?;
+            if compact {
+                monitor_compaction(target.clone(), agent, name);
             }
-            Poll::Pending => {
-                let scheduled = format!(
-                    "{name}: {} scheduled for the next turn boundary",
-                    if compact {
-                        "compaction"
-                    } else {
-                        "model change"
-                    }
-                );
-                let worker = target.worker.clone();
-                let pending = crate::runtime_activity::spawn_session(&worker, async move {
-                    match target.apply(lock.await, control).await {
-                        Ok(_) if compact => monitor_compaction(target.clone(), agent, name),
-                        Ok(_) => {}
-                        Err(error) => {
-                            target
-                                .coordinator_notice(format!(
-                                    "{name}: worker control failed: {}",
-                                    crate::util::truncate_str(
-                                        &error.to_string().replace('\n', " "),
-                                        240
-                                    )
-                                ))
-                                .await
-                        }
-                    }
-                });
-                ensure!(pending.is_some(), "Worker control unavailable during runtime replacement; retry after reconnecting");
-                Ok((worker, true, scheduled))
-            }
+            target.publish_pending().await;
+            return Ok((target.worker, false, message));
         }
+        let current = if let SwarmWorkerControl::SetModel {
+            model,
+            effort: None,
+        } = &control
+        {
+            super::SessionControlHandle::provider_for_session(&target.worker)
+                .filter(|provider| worker_control::current_model(provider.as_ref(), model))
+                .map(|_| model.clone())
+        } else {
+            None
+        };
+        let (pending, message) = if let Some(model) = current {
+            worker_control::discard(&target.worker, &control)?;
+            (
+                false,
+                format!("{name}: already using {model}; no model change"),
+            )
+        } else {
+            worker_control::schedule(&target.worker, &target.coordinator, control)?;
+            let action = if compact {
+                "compaction"
+            } else {
+                "model change"
+            };
+            (
+                true,
+                format!("{name}: {action} scheduled at the next provider request"),
+            )
+        };
+        target.publish_pending().await;
+        Ok((target.worker, pending, message))
     }
     .await;
     let _ = client.send(match result {
@@ -279,6 +228,71 @@ pub(super) async fn handle(
             retry_after_secs: None,
         },
     });
+}
+
+pub(super) async fn report_scheduled_failure(
+    sessions: &SessionAgents,
+    members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+    requester: &str,
+    worker: &str,
+    message: &str,
+) {
+    let name = members
+        .read()
+        .await
+        .get(worker)
+        .and_then(|member| member.task_label.clone().or(member.friendly_name.clone()));
+    coordinator_notice(
+        sessions,
+        members,
+        requester,
+        format!(
+            "{}: worker control failed: {message}",
+            name.as_deref().unwrap_or(worker)
+        ),
+    )
+    .await;
+}
+
+async fn coordinator_notice(
+    sessions: &SessionAgents,
+    members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+    requester: &str,
+    message: String,
+) {
+    if let Some(owner) = sessions.get(requester).await {
+        let id = requester.to_owned();
+        let message = message.clone();
+        crate::runtime_activity::spawn(async move {
+            let mut owner = owner.lock().await;
+            if owner.session_id() == id {
+                owner.record_swarm_worker_notice(&message);
+            }
+        });
+    }
+    notice(members, requester, message).await;
+}
+
+async fn notice(
+    members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+    session_id: &str,
+    message: String,
+) {
+    fanout_session_event(
+        members,
+        session_id,
+        ServerEvent::Notification {
+            from_session: "jcode".into(),
+            from_name: Some("Jcode".into()),
+            notification_type: NotificationType::Message {
+                scope: Some("swarm_worker_control".into()),
+                channel: None,
+                tldr: None,
+            },
+            message,
+        },
+    )
+    .await;
 }
 
 fn monitor_compaction(target: WorkerTarget, agent: Arc<Mutex<Agent>>, name: String) {

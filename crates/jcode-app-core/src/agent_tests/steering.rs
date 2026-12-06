@@ -312,3 +312,224 @@ async fn adjacent_notifications_each_emit_a_delivery_event() {
         );
     }
 }
+
+/// A temporary `JCODE_HOME` holding one saved session with one PNG.
+struct SharedImageHome {
+    _dir: tempfile::TempDir,
+    previous: Option<std::ffi::OsString>,
+    image_id: String,
+}
+
+impl SharedImageHome {
+    fn new() -> Self {
+        use base64::Engine as _;
+        let dir = tempfile::tempdir().expect("temp home");
+        let previous = std::env::var_os("JCODE_HOME");
+        crate::env::set_var("JCODE_HOME", dir.path());
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(2, 3)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .expect("encode png");
+        let mut source = crate::session::Session::create_with_id("image-source".into(), None, None);
+        source.add_message(
+            Role::User,
+            vec![
+                ContentBlock::Text {
+                    text: "screenshot".into(),
+                    cache_control: None,
+                },
+                ContentBlock::Image {
+                    media_type: "image/png".into(),
+                    data: base64::engine::general_purpose::STANDARD.encode(png.into_inner()),
+                },
+            ],
+        );
+        source.save().expect("save source session");
+        let image_id = source.session_images().remove(0).image_id;
+        Self {
+            _dir: dir,
+            previous,
+            image_id,
+        }
+    }
+}
+
+impl Drop for SharedImageHome {
+    fn drop(&mut self) {
+        match self.previous.take() {
+            Some(home) => crate::env::set_var("JCODE_HOME", home),
+            None => crate::env::remove_var("JCODE_HOME"),
+        }
+    }
+}
+
+fn has_image(message: &crate::session::StoredMessage) -> bool {
+    message
+        .content
+        .iter()
+        .any(|block| matches!(block, ContentBlock::Image { .. }))
+}
+
+#[tokio::test]
+async fn pasted_steering_image_preserves_existing_stable_reference() {
+    let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
+    let registry = Registry::new(provider.clone()).await;
+    let _guard = crate::storage::lock_test_env();
+    let home = SharedImageHome::new();
+    let mut agent = Agent::new(provider, registry);
+    let existing = home.image_id.as_str();
+    let original = format!("Compare [#image 1] with [#{existing}]");
+
+    agent.queue_soft_interrupt(
+        original.clone(),
+        vec![("image/png".into(), "bmV3LWltYWdl".into())],
+        false,
+        SoftInterruptSource::User,
+    );
+    let injected = agent.inject_soft_interrupts();
+    let events = Agent::build_soft_interrupt_events(injected, "D", None);
+    let ServerEvent::UserImageIds {
+        original_content,
+        content,
+        image_ids,
+        ..
+    } = &events[1]
+    else {
+        panic!("expected pasted image IDs");
+    };
+    assert_eq!(original_content, &original);
+    let [pasted] = image_ids.as_slice() else {
+        panic!("expected exactly one attached image");
+    };
+    assert_ne!(pasted, existing);
+    assert_eq!(content, &format!("Compare [#{pasted}] with [#{existing}]"));
+}
+
+#[tokio::test]
+async fn user_steering_with_an_image_reference_stays_a_user_prompt() {
+    let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
+    let registry = Registry::new(provider.clone()).await;
+    let _guard = crate::storage::lock_test_env();
+    let home = SharedImageHome::new();
+    let mut agent = Agent::new(provider, registry);
+    let content = format!("compare with [#{}]", home.image_id);
+
+    agent.queue_soft_interrupt(content.clone(), vec![], false, SoftInterruptSource::User);
+    let injected = agent.inject_soft_interrupts();
+
+    let stored = agent.session.last_message().expect("injected steering");
+    assert_eq!(
+        stored.display_role, None,
+        "the user's prompt became {stored:?}"
+    );
+    assert!(has_image(stored), "the referenced image reaches the model");
+    let events = Agent::build_soft_interrupt_events(injected, "B", None);
+    assert!(
+        matches!(&events[0], ServerEvent::SoftInterruptInjected { content: text, display_role: None, .. } if *text == content),
+        "{events:?}"
+    );
+    let ServerEvent::UserImageIds {
+        content, image_ids, ..
+    } = &events[1]
+    else {
+        panic!("expected forwarded image IDs");
+    };
+    let [forwarded] = image_ids.as_slice() else {
+        panic!("expected exactly one forwarded image");
+    };
+    assert_ne!(forwarded, &home.image_id);
+    assert_eq!(content, &format!("compare with [#{forwarded}]"));
+}
+
+#[tokio::test]
+async fn file_attachment_preserves_forwarded_steering_image_origin() {
+    use jcode_agent_runtime::{QueuedMessageMode, SoftInterruptMessage};
+    use jcode_session_types::{Attachment, StoredAttachment};
+
+    let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
+    let registry = Registry::new(provider.clone()).await;
+    let _guard = crate::storage::lock_test_env();
+    let home = SharedImageHome::new();
+    let mut agent = Agent::new(provider, registry);
+    let original = format!("Compare this file to [#{}]", home.image_id);
+    agent
+        .soft_interrupt_queue()
+        .lock()
+        .unwrap()
+        .push(SoftInterruptMessage {
+            attachments: vec![Attachment::File {
+                name: "notes.txt".into(),
+                mime: "text/plain".into(),
+                size: 4,
+                data: Some("bm90ZQ==".into()),
+                path: None,
+            }],
+            content: original.clone(),
+            images: Vec::new(),
+            urgent: false,
+            source: SoftInterruptSource::User,
+            mode: QueuedMessageMode::Steer,
+            client_id: None,
+            system_reminder: None,
+            active_skill: None,
+            editing_by: None,
+        });
+
+    let injected = agent.inject_soft_interrupts();
+    let stored = agent.session.last_message().unwrap();
+    assert!(has_image(stored));
+    assert!(matches!(
+        stored.attachment_data.as_ref().unwrap().items.as_slice(),
+        [StoredAttachment::File { name, .. }] if name == "notes.txt"
+    ));
+    let events = Agent::build_soft_interrupt_events(injected, "D", None);
+    let [
+        ServerEvent::SoftInterruptInjected { content: echo, .. },
+        ServerEvent::UserImageIds {
+            original_content,
+            content,
+            image_ids,
+            ..
+        },
+    ] = events.as_slice()
+    else {
+        panic!("expected one steering echo and its image IDs: {events:?}");
+    };
+    assert_eq!(echo, &original);
+    assert_eq!(original_content, echo);
+    let [forwarded] = image_ids.as_slice() else {
+        panic!("expected exactly one forwarded image");
+    };
+    assert_ne!(forwarded, &home.image_id);
+    assert_eq!(content, &format!("Compare this file to [#{forwarded}]"));
+}
+
+#[tokio::test]
+async fn peer_image_message_is_a_swarm_delivery_with_its_image() {
+    let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
+    let registry = Registry::new(provider.clone()).await;
+    let _guard = crate::storage::lock_test_env();
+    let home = SharedImageHome::new();
+    let mut agent = Agent::new(provider, registry);
+    let content = format!("DM from moss: see [#{}]", home.image_id);
+
+    agent.queue_soft_interrupt(
+        content.clone(),
+        vec![],
+        false,
+        SoftInterruptSource::SwarmImages,
+    );
+    let injected = agent.inject_soft_interrupts();
+
+    let stored = agent.session.last_message().expect("injected DM");
+    assert_eq!(
+        stored.display_role,
+        Some(crate::session::StoredDisplayRole::Swarm)
+    );
+    assert!(has_image(stored), "the referenced image reaches the model");
+    let events = Agent::build_soft_interrupt_events(injected, "B", None);
+    assert!(
+        matches!(&events[0], ServerEvent::SoftInterruptInjected { content: text, display_role: Some(role), .. } if *text == content && role == "system"),
+        "{events:?}"
+    );
+}

@@ -611,6 +611,11 @@ fn system_reminders_are_hidden_by_default_and_opt_in_searchable() {
             vec![text("display-role-needle")],
             Some(StoredDisplayRole::System),
         );
+        session.add_message_with_display_role(
+            Role::User,
+            vec![text("swarm-display-role-needle")],
+            Some(StoredDisplayRole::Swarm),
+        );
         // Only hidden messages here, so bypass the untouched-session gate
         // (783c979a0) to exercise search over persisted hidden content.
         session.save_prepared().expect("save system session");
@@ -618,11 +623,15 @@ fn system_reminders_are_hidden_by_default_and_opt_in_searchable() {
         let options = SearchOptions::for_test("current-session");
         assert!(run_search(home, "secret-system-needle", &options).is_empty());
         assert!(run_search(home, "display-role-needle", &options).is_empty());
+        assert!(run_search(home, "swarm-display-role-needle", &options).is_empty());
 
         let mut options = SearchOptions::for_test("current-session");
         options.include_system = true;
         assert!(!run_search(home, "secret-system-needle", &options).is_empty());
         assert!(!run_search(home, "display-role-needle", &options).is_empty());
+        let results = run_search(home, "swarm-display-role-needle", &options);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].role, "system");
     });
 }
 

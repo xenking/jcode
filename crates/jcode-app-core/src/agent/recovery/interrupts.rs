@@ -30,6 +30,7 @@ fn soft_interrupt_session_display_role(source: SoftInterruptSource) -> Option<St
         SoftInterruptSource::System => Some(StoredDisplayRole::System),
         SoftInterruptSource::FileActivity => Some(StoredDisplayRole::FileActivity),
         SoftInterruptSource::BackgroundTask => Some(StoredDisplayRole::BackgroundTask),
+        SoftInterruptSource::SwarmImages => Some(StoredDisplayRole::Swarm),
         SoftInterruptSource::AutomaticWake(kind) => {
             Some(StoredDisplayRole::AutomaticWake(kind.into()))
         }
@@ -37,16 +38,13 @@ fn soft_interrupt_session_display_role(source: SoftInterruptSource) -> Option<St
 }
 
 fn soft_interrupt_protocol_display_role(source: SoftInterruptSource) -> Option<String> {
-    match source {
-        SoftInterruptSource::User => None,
-        SoftInterruptSource::JarvisUser => Some("jarvis_user".to_string()),
-        SoftInterruptSource::System => Some("system".to_string()),
-        SoftInterruptSource::BackgroundTask => Some("background_task".to_string()),
-        SoftInterruptSource::AutomaticWake(kind) => {
-            Some(jcode_session_types::WakeKinds::from(kind).display_role())
-        }
-        SoftInterruptSource::FileActivity => Some("file_activity".to_string()),
-    }
+    soft_interrupt_session_display_role(source).map(StoredDisplayRole::wire_name)
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) enum InputImageOrigin {
+    Attached,
+    Forwarded,
 }
 
 #[derive(Debug, Clone)]
@@ -264,6 +262,14 @@ impl Agent {
         Arc::clone(&self.soft_interrupt_queue)
     }
 
+    pub(crate) fn has_queued_soft_interrupt(&self, client_id: &str) -> bool {
+        self.soft_interrupt_queue.lock().is_ok_and(|queue| {
+            queue
+                .iter()
+                .any(|message| message.client_id.as_deref() == Some(client_id))
+        })
+    }
+
     /// Get a handle to the background tool signal.
     /// The server can use this to signal "move tool to background" without holding the agent lock.
     pub fn background_tool_signal(&self) -> InterruptSignal {
@@ -432,6 +438,13 @@ impl Agent {
             .unwrap_or_default()
     }
 
+    /// What a turn's safe point does with the queue, for tests outside the
+    /// agent module. Returns the number of injected groups.
+    #[cfg(test)]
+    pub(crate) fn inject_soft_interrupts_at_safe_point(&mut self) -> usize {
+        self.inject_soft_interrupts().len()
+    }
+
     /// Inject all pending soft interrupt messages into the conversation.
     /// Returns the combined message content and clears the queue.
     pub(super) fn inject_soft_interrupts(&mut self) -> Vec<InjectedSoftInterrupt> {
@@ -499,58 +512,95 @@ impl Agent {
         let mut current_images: Vec<(String, String)> = Vec::new();
         let mut current_ids: Vec<String> = Vec::new();
 
-        let flush_group = |agent: &mut Self,
-                           injected: &mut Vec<InjectedSoftInterrupt>,
-                           source: SoftInterruptSource,
-                           parts: &mut Vec<String>,
-                           images: &mut Vec<(String, String)>,
-                           ids: &mut Vec<String>| {
-            if parts.is_empty() && images.is_empty() {
-                ids.clear();
-                return;
-            }
-            let content = parts.join("\n\n");
-            parts.clear();
-            let mut blocks: Vec<ContentBlock> = std::mem::take(images)
-                .into_iter()
-                .map(|(media_type, data)| ContentBlock::Image { media_type, data })
-                .collect();
-            if !content.is_empty() {
-                blocks.push(ContentBlock::Text {
-                    text: content.clone(),
-                    cache_control: None,
+        let flush_group =
+            |agent: &mut Self,
+             injected: &mut Vec<InjectedSoftInterrupt>,
+             source: SoftInterruptSource,
+             parts: &mut Vec<String>,
+             images: &mut Vec<(String, String)>,
+             ids: &mut Vec<String>,
+             attachment_data: Option<jcode_session_types::MessageAttachments>| {
+                if parts.is_empty() && images.is_empty() {
+                    ids.clear();
+                    return;
+                }
+                let content = parts.join("\n\n");
+                parts.clear();
+                let role = soft_interrupt_session_display_role(source);
+                let mut content = content;
+                let forwards_images = matches!(
+                    source,
+                    SoftInterruptSource::User | SoftInterruptSource::SwarmImages
+                );
+                let forwarded = if forwards_images && images.is_empty() {
+                    match crate::session::image_catalog::compose(agent.session_id(), &content) {
+                        Ok(blocks) => blocks,
+                        Err(error) => {
+                            content.push_str(&format!(
+                                "\n\nImage attachment could not be loaded: {error:#}"
+                            ));
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                let image_origin = if forwarded.is_some() {
+                    InputImageOrigin::Forwarded
+                } else {
+                    InputImageOrigin::Attached
+                };
+                let blocks = forwarded.unwrap_or_else(|| {
+                    let mut blocks: Vec<ContentBlock> = std::mem::take(images)
+                        .into_iter()
+                        .map(|(media_type, data)| ContentBlock::Image { media_type, data })
+                        .collect();
+                    if !content.is_empty() {
+                        blocks.push(ContentBlock::Text {
+                            text: content.clone(),
+                            cache_control: None,
+                        });
+                    }
+                    blocks
                 });
-            }
-            agent.add_message_with_display_role(
-                Role::User,
-                blocks,
-                soft_interrupt_session_display_role(source),
-            );
-            if !ids.is_empty() {
-                agent.session.rename_last_message(format!(
-                    "queued:{}",
-                    serde_json::Value::Array(
-                        ids.iter().cloned().map(serde_json::Value::String).collect()
-                    )
-                ));
-            }
-            let image_ids_event =
-                agent.user_image_ids_event(agent.session.message_count() - 1, &content);
-            injected.push(InjectedSoftInterrupt {
-                content,
-                source,
-                timestamp_ms: agent
-                    .session
-                    .last_message()
-                    .and_then(|message| message.timestamp)
-                    .map(|timestamp| timestamp.timestamp_millis()),
-                image_ids_event,
-                client_ids: std::mem::take(ids),
-            });
-        };
+                agent.add_message_with_display_role(Role::User, blocks, role);
+                if !ids.is_empty() {
+                    agent.session.rename_last_message(format!(
+                        "queued:{}",
+                        serde_json::Value::Array(
+                            ids.iter().cloned().map(serde_json::Value::String).collect()
+                        )
+                    ));
+                }
+                if let Some(attachments) = attachment_data {
+                    content = attachments.display_content.clone();
+                    if !attachments.items.is_empty() {
+                        agent.session.set_last_message_attachments(attachments);
+                    }
+                }
+                let image_ids_event = agent.user_image_ids_event(
+                    agent.session.message_count() - 1,
+                    &content,
+                    image_origin,
+                );
+                injected.push(InjectedSoftInterrupt {
+                    content,
+                    source,
+                    timestamp_ms: agent
+                        .session
+                        .last_message()
+                        .and_then(|message| message.timestamp)
+                        .map(|timestamp| timestamp.timestamp_millis()),
+                    image_ids_event,
+                    client_ids: std::mem::take(ids),
+                });
+            };
 
         for message in messages {
             let has_skill = message.active_skill.is_some();
+            let has_markers = message.source == SoftInterruptSource::User
+                && message.images.is_empty()
+                && crate::session::image_catalog::contains_markers(&message.content);
             if let Some(skill) = message.active_skill.clone() {
                 if let Some(source) = current_source.take() {
                     flush_group(
@@ -560,6 +610,7 @@ impl Agent {
                         &mut current_parts,
                         &mut current_images,
                         &mut current_ids,
+                        None,
                     );
                 }
                 let previous_skill = self.active_skill.clone();
@@ -578,6 +629,7 @@ impl Agent {
                         &mut current_parts,
                         &mut current_images,
                         &mut current_ids,
+                        None,
                     );
                 }
                 let prepared = crate::session::session_path(self.session_id()).and_then(|path| {
@@ -608,20 +660,11 @@ impl Agent {
                     &mut current_parts,
                     &mut current_images,
                     &mut current_ids,
+                    Some(jcode_session_types::MessageAttachments {
+                        display_content,
+                        items: prepared.items,
+                    }),
                 );
-                if !prepared.items.is_empty() {
-                    self.session.set_last_message_attachments(
-                        jcode_session_types::MessageAttachments {
-                            display_content: display_content.clone(),
-                            items: prepared.items,
-                        },
-                    );
-                }
-                if let Some(event) = injected.last_mut() {
-                    event.image_ids_event = self
-                        .user_image_ids_event(self.session.message_count() - 1, &display_content);
-                    event.content = display_content;
-                }
                 continue;
             }
             // User follow-ups may share a model message. Notifications must
@@ -631,7 +674,8 @@ impl Agent {
                     if source != message.source
                         || source != SoftInterruptSource::User
                         || !current_images.is_empty()
-                        || (!message.images.is_empty() && !current_parts.is_empty()) =>
+                        || ((has_markers || !message.images.is_empty())
+                            && !current_parts.is_empty()) =>
                 {
                     flush_group(
                         self,
@@ -640,6 +684,7 @@ impl Agent {
                         &mut current_parts,
                         &mut current_images,
                         &mut current_ids,
+                        None,
                     );
                     current_source = Some(message.source);
                 }
@@ -649,7 +694,7 @@ impl Agent {
             current_parts.push(message.content);
             current_images.extend(message.images);
             current_ids.extend(message.client_id);
-            if has_skill {
+            if has_skill || has_markers {
                 flush_group(
                     self,
                     &mut injected,
@@ -657,6 +702,7 @@ impl Agent {
                     &mut current_parts,
                     &mut current_images,
                     &mut current_ids,
+                    None,
                 );
                 current_source = None;
             }
@@ -670,6 +716,7 @@ impl Agent {
                 &mut current_parts,
                 &mut current_images,
                 &mut current_ids,
+                None,
             );
         }
 
@@ -754,7 +801,12 @@ impl Agent {
 }
 
 impl Agent {
-    pub(super) fn user_image_ids_event(&self, index: usize, original: &str) -> Option<ServerEvent> {
+    pub(super) fn user_image_ids_event(
+        &self,
+        index: usize,
+        original: &str,
+        origin: InputImageOrigin,
+    ) -> Option<ServerEvent> {
         if let Some(message) = self.session.message_at(index) {
             let original = message
                 .attachment_data
@@ -771,6 +823,17 @@ impl Agent {
                     .session_image_references_for_message(&message.id, 0..count)
                     .map(|(id, reference)| (id, reference.map_or(0, |image| image.ordinal)))
                     .unzip();
+                if origin == InputImageOrigin::Forwarded
+                    && let Some(content) =
+                        crate::session::image_catalog::reanchor_markers(original, &image_ids)
+                {
+                    return Some(ServerEvent::UserImageIds {
+                        original_content: original.to_owned(),
+                        content,
+                        image_ids,
+                        image_ordinals,
+                    });
+                }
                 let mut content = original.to_string();
                 let mut missing = Vec::new();
                 for (index, id) in image_ids.iter().enumerate() {

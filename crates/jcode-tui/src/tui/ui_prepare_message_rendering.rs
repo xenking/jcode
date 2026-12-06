@@ -320,25 +320,33 @@ pub(in super::super) fn render_message_into(
         }
         "swarm" => {
             let content_width = width.saturating_sub(4);
-            let cached = if super::super::messages::is_collapsed_agent_dm(msg) {
+            let anchored = &ctx.anchored_images;
+            let can_group = |message: &DisplayMessage| {
+                super::super::messages::is_collapsed_agent_dm(message)
+                    && anchored.swarm_images(&message.content).next().is_none()
+            };
+            let cached = if can_group(msg) {
                 let previous_is_dm = msg_global_idx
                     .checked_sub(1)
                     .and_then(|idx| ctx.messages.get(idx))
-                    .is_some_and(super::super::messages::is_collapsed_agent_dm);
+                    .is_some_and(can_group);
                 if previous_is_dm {
                     Vec::new()
                 } else {
                     let run_len = ctx.messages[msg_global_idx..]
                         .iter()
-                        .take_while(|message| {
-                            super::super::messages::is_collapsed_agent_dm(message)
-                        })
+                        .take_while(|message| can_group(message))
                         .count();
                     vec![super::super::messages::render_agent_dm_run(
                         &ctx.messages[msg_global_idx..msg_global_idx + run_len],
                         content_width,
                     )]
                 }
+            } else if super::super::messages::is_collapsed_agent_dm(msg) {
+                vec![super::super::messages::render_agent_dm_run(
+                    std::slice::from_ref(msg),
+                    content_width,
+                )]
             } else {
                 get_cached_message_lines(msg, content_width, diff_mode, render_swarm_message)
             };
@@ -356,6 +364,19 @@ pub(in super::super) fn render_message_into(
                     end_col: raw_width,
                 }));
                 acc.line_copy_offsets.push(prefix_width);
+            }
+            if let Some(app) = ctx.app {
+                let items: Vec<_> = anchored.swarm_images(&msg.content).cloned().collect();
+                if !items.is_empty() {
+                    for line in super::super::inline_image_ui::anchored_image_lines(
+                        &items,
+                        width,
+                        ctx.inline_images_visible,
+                        &super::super::inline_image_ui::AppExpandLevels(app),
+                    ) {
+                        acc.push_auto(line);
+                    }
+                }
             }
         }
         "memory" => {

@@ -28,3 +28,11 @@ pub(crate) fn selected_provider_oauth_email(
     // active OAuth and account failover. Never substitute a global login here.
     resolve().map(crate::protocol::ProviderOAuthEmail::new)
 }
+
+pub(crate) fn model_label(provider: &dyn crate::provider::Provider) -> String {
+    let model = provider.model();
+    provider
+        .explicit_provider_pin_for_current_model()
+        .map(|pin| format!("{model}@{pin}"))
+        .unwrap_or(model)
+}

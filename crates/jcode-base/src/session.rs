@@ -2152,10 +2152,10 @@ use remote_startup_snapshot::RemoteStartupSessionSnapshot;
 
 #[path = "session/image_archive.rs"]
 mod image_archive;
+pub mod image_catalog;
 #[path = "session/side_questions.rs"]
 mod side_questions;
 pub use side_questions::load_side_question_history;
-#[path = "session/images.rs"]
 mod images;
 pub(crate) use images::is_image_annotation;
 pub use images::{SessionImage, SessionImageInfo, image_id};

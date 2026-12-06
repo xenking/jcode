@@ -706,3 +706,5 @@ fn route(model: &str, available: bool) -> crate::provider::ModelRoute {
 
 #[path = "comm_session_tests/part1.rs"]
 mod part1;
+#[path = "comm_session_tests/worker_control.rs"]
+mod worker_control;

@@ -620,6 +620,9 @@ pub struct AgentInfo {
     /// Provider model id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_model: Option<String>,
+    /// Requested worker route awaiting a safe provider request boundary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_model: Option<String>,
     /// Reasoning effort the agent's provider is running with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_effort: Option<String>,
@@ -770,6 +773,8 @@ pub struct SwarmMemberRuntime {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     /// Human-facing credential route, such as "OAuth" or "API key".
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -806,6 +811,7 @@ impl SwarmMemberRuntime {
             && self.wait_age_secs.is_none()
             && self.todo_statuses.is_empty()
             && self.model.is_none()
+            && self.pending_model.is_none()
             && self.provider.is_none()
             && self.auth_method.is_none()
             && self.effort.is_none()

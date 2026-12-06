@@ -84,6 +84,47 @@ def nested_response(messages, text_of, control, hold):
     return f"NESTED_LEAF_{role}_{token}", None
 
 
+def image_sharing_response(prompt, messages, control):
+    def call(step, tool, **args):
+        return "", [{"id": f"call_image_share_{step}", "type": "function", "function": {
+            "name": tool, "arguments": json.dumps(dict(args, intent=f"Verify image sharing: {step}")),
+        }}]
+
+    replies = {m.get("tool_call_id"): text_of(m) for m in messages if m["role"] == "tool"}
+    worker = re.search(r"Spawned new agent: (session_\w+)", replies.get("call_image_share_spawn", ""))
+    if "[e2e:image-share-root]" in prompt and "call_image_share_spawn" not in replies:
+        ids = list(dict.fromkeys(re.findall(r"img_[0-9a-f]{32}", prompt)))
+        if len(ids) == 2:
+            return call("spawn", "swarm", action="spawn", label="image-worker", spawn_mode="headless",
+                        working_dir=str(control.parent / "work" / "worker"),
+                        prompt=f"[e2e:image-share-worker] first [#{ids[0]}] second [#{ids[1]}]",
+                        spawn={"depth": 1, "max_agents": 1})
+    if "[e2e:image-share-worker]" in prompt:
+        ids = list(dict.fromkeys(re.findall(r"img_[0-9a-f]{32}", prompt)))
+        if len(ids) >= 4 and "call_image_share_nested_lane" not in replies:
+            return call("nested_lane", "todo", add=[{"name": "image-leaf", "lane": "image-leaf",
+                        "description": f"Nested lane screenshot [#{ids[-2]}]", "priority": "high",
+                        "status": "pending", "confidence": "verified"}])
+        if "call_image_share_nested_lane" in replies and "call_image_share_nested" not in replies:
+            return call("nested", "swarm", action="spawn", label="image-leaf", spawn_mode="headless",
+                        working_dir=str(control.parent / "work" / "nested"),
+                        prompt="[e2e:image-share-grandchild]")
+    if worker and (dm := re.search(r"\[e2e:image-share-dm:(img_[0-9a-f]{32})\]", prompt)) and "call_image_share_dm" not in replies:
+        return call("dm", "swarm", action="message", to_session=worker[1], delivery="wake",
+                    message=f"fixture DM before [#{dm[1]}] fixture DM after")
+    if worker and "[e2e:image-share-unknown]" in prompt and "call_image_share_unknown" not in replies:
+        return call("unknown", "swarm", action="message", to_session=worker[1], delivery="wake",
+                    message="unknown fixture [#img_00000000000000000000000000000000]")
+    if reader := re.search(r"\[e2e:image-share-reader:([^:]+):(img_[0-9a-f]{32})\]", prompt):
+        if "call_image_share_query" not in replies:
+            return call("query", "session_search", mode="images", query="sidebar screenshot")
+        if "call_image_share_listing" not in replies:
+            return call("listing", "session_search", mode="images", session_id=reader[1])
+        if "call_image_share_read" not in replies:
+            return call("read", "read", file_path=f"session-image://{reader[2]}")
+    return "Image-sharing fixture acknowledged.", None
+
+
 def budget_response(messages, hold):
     marker = next((match for m in messages if m.get("role") == "user"
                    if (match := re.search(r"\[e2e:budget:(root|worker):([a-z0-9_]+)\]", text_of(m)))), None)
@@ -173,6 +214,12 @@ class H(BaseHTTPRequestHandler):
                         for marker in ("[e2e:worker-step:", "[e2e:boundary-tools:"))):
             last_user -= 1
             prompt = text_of(msgs[last_user])
+        if CONTROL and "fixture DM before" in prompt and "[e2e:image-share-" not in prompt:
+            # An image DM injected mid-turn continues the worker's brief.
+            brief = next((i for i in range(last_user - 1, -1, -1) if msgs[i].get("role") == "user"
+                          and "[e2e:image-share-worker]" in text_of(msgs[i])), None)
+            if brief is not None:
+                last_user, prompt = brief, text_of(msgs[brief])
         if CONTROL and "[Open decision card " in prompt:
             previous_user = next((i for i in range(last_user - 1, -1, -1)
                                   if msgs[i].get("role") == "user"), None)
@@ -187,11 +234,16 @@ class H(BaseHTTPRequestHandler):
         nested = nested_response(msgs, text_of, CONTROL, self.hold) if CONTROL and req.get("tools") else None
         if nested is False:
             return
-        budget = budget_response(msgs, self.hold) if CONTROL and req.get("tools") else None
-        if budget is False:
-            return
-        if nested or budget:
-            text, tool_calls = nested or budget
+        if nested:
+            text, tool_calls = nested
+        elif CONTROL and req.get("tools") and "[e2e:image-share-" in prompt:
+            if "[e2e:image-share-worker]" in prompt and not self.hold("image-share-worker"):
+                return
+            text, tool_calls = image_sharing_response(prompt, msgs, CONTROL)
+        elif CONTROL and req.get("tools") and (budget := budget_response(msgs, self.hold)) is not None:
+            if budget is False:
+                return
+            text, tool_calls = budget
         elif "[e2e:session-mcp]" in prompt:
             tool_name = "mcp__session_fixture__receipt"
             if has_tool_result:

@@ -1,3 +1,4 @@
+use super::interrupts::InputImageOrigin;
 use super::*;
 use crate::{terminal_eprintln as eprintln, terminal_println as println};
 
@@ -205,6 +206,7 @@ impl Agent {
         self.announce_late_skills();
         self.emit_context_messages_since(announcement_start, &event_tx);
         let input_start = self.session.message_count();
+        let mut image_events = Vec::new();
         if !resuming_ask {
             let queued_items = queued_client_id
                 .as_ref()
@@ -267,14 +269,14 @@ impl Agent {
                                         },
                                     )
                                 };
-                                self.append_user_context_message_unpersisted(
+                                image_events.extend(self.append_user_context_message_unpersisted(
                                     &item.content,
                                     item.images,
                                     display_role,
                                     continues_turn,
                                     Some(&ids),
                                     attachment_data,
-                                )?;
+                                )?);
                             }
                             self.session.save()
                         })();
@@ -285,14 +287,15 @@ impl Agent {
                         }
                         result
                     } else {
-                        self.append_user_context_message_with_display_role(
+                        image_events.extend(self.append_user_context_message_with_display_role(
                             &user_message,
                             images,
                             display_role,
                             continues_turn,
                             queued_client_id.as_deref(),
                             attachment_data,
-                        )
+                        )?);
+                        Ok(())
                     }
                 },
             )? {
@@ -333,18 +336,13 @@ impl Agent {
                 client_ids,
             });
         }
-        if !continues_turn
-            && display_role.is_none()
-            && let Some(event) = self.user_image_ids_event(input_start, &user_message)
-        {
+        for event in image_events {
             let _ = event_tx.send(event);
         }
-        if !posted_wake
-            && (continues_turn
-                || display_role
-                    .is_some_and(|role| role != crate::session::StoredDisplayRole::JarvisUser))
-        {
-            self.emit_context_messages_since(input_start, &event_tx);
+        if !posted_wake {
+            let only_context = !continues_turn
+                && !display_role.is_some_and(crate::session::StoredDisplayRole::is_context);
+            self.emit_input_messages_since(input_start, only_context, &event_tx);
         }
         // The per-turn reminder (swarm DM wake, mission continuation, ...) goes
         // into the transcript after the prompt, never into the system prompt.
@@ -448,7 +446,19 @@ impl Agent {
         start: usize,
         event_tx: &mpsc::UnboundedSender<ServerEvent>,
     ) {
+        self.emit_input_messages_since(start, false, event_tx);
+    }
+
+    fn emit_input_messages_since(
+        &self,
+        start: usize,
+        only_context: bool,
+        event_tx: &mpsc::UnboundedSender<ServerEvent>,
+    ) {
         for message in self.session.iter_messages_from(start) {
+            if only_context && !message.has_context_display_role() {
+                continue;
+            }
             let content = message
                 .content
                 .iter()
@@ -518,6 +528,7 @@ impl Agent {
             None,
             attachment_data,
         )
+        .map(|_| ())
     }
 
     fn append_user_context_message_with_display_role(
@@ -530,8 +541,8 @@ impl Agent {
         continues_turn: bool,
         queued_client_id: Option<&[String]>,
         attachment_data: Option<jcode_session_types::MessageAttachments>,
-    ) -> Result<()> {
-        self.append_user_context_message_unpersisted(
+    ) -> Result<Option<ServerEvent>> {
+        let image_event = self.append_user_context_message_unpersisted(
             user_message,
             images,
             display_role,
@@ -539,7 +550,8 @@ impl Agent {
             queued_client_id,
             attachment_data,
         )?;
-        self.session.save()
+        self.session.save()?;
+        Ok(image_event)
     }
 
     fn append_user_context_message_unpersisted(
@@ -550,11 +562,7 @@ impl Agent {
         continues_turn: bool,
         queued_client_id: Option<&[String]>,
         attachment_data: Option<jcode_session_types::MessageAttachments>,
-    ) -> Result<()> {
-        let mut blocks: Vec<ContentBlock> = images
-            .into_iter()
-            .map(|(media_type, data)| ContentBlock::Image { media_type, data })
-            .collect();
+    ) -> Result<Option<ServerEvent>> {
         let text = if continues_turn {
             user_message.to_string()
         } else {
@@ -563,19 +571,41 @@ impl Agent {
                 self.provider.reasoning_effort().as_deref(),
             )
         };
-        blocks.push(ContentBlock::Text {
-            text,
-            cache_control: None,
+        let mut warning = None;
+        let reports_images = !continues_turn
+            && matches!(
+                display_role,
+                None | Some(crate::session::StoredDisplayRole::Swarm)
+            );
+        let forwarded = if images.is_empty() && reports_images {
+            match crate::session::image_catalog::compose(self.session_id(), &text) {
+                Ok(blocks) => blocks,
+                Err(error) if display_role.is_none() => {
+                    warning = Some(format!("No session images attached. {error:#}"));
+                    None
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            None
+        };
+        let image_origin = if forwarded.is_some() {
+            InputImageOrigin::Forwarded
+        } else {
+            InputImageOrigin::Attached
+        };
+        let blocks = forwarded.unwrap_or_else(|| {
+            images
+                .into_iter()
+                .map(|(media_type, data)| ContentBlock::Image { media_type, data })
+                .chain([ContentBlock::Text {
+                    text,
+                    cache_control: None,
+                }])
+                .collect()
         });
-
-        if blocks.len() > 1 {
-            crate::logging::info(&format!(
-                "Agent received message with {} image(s)",
-                blocks.len() - 1
-            ));
-        }
-
         let starts_turn = !continues_turn && (blocks.len() > 1 || !user_message.trim().is_empty());
+        let input_index = self.session.message_count();
         let mut input_id = self.add_message_with_display_role(Role::User, blocks, display_role);
         if let Some(attachment_data) = attachment_data {
             self.session.set_last_message_attachments(attachment_data);
@@ -587,7 +617,21 @@ impl Agent {
         if starts_turn {
             self.begin_model_usage_turn(&input_id);
         }
-        Ok(())
+        if let Some(text) = warning {
+            self.add_message_with_display_role(
+                Role::User,
+                vec![ContentBlock::Text {
+                    text,
+                    cache_control: None,
+                }],
+                Some(crate::session::StoredDisplayRole::System),
+            );
+        }
+        Ok(if reports_images {
+            self.user_image_ids_event(input_index, user_message, image_origin)
+        } else {
+            None
+        })
     }
 
     /// Fire the `turn_start` observer hook when a turn begins, before the model

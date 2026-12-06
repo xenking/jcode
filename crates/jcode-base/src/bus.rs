@@ -554,6 +554,11 @@ pub enum BusEvent {
     SessionProviderChanged {
         session_id: String,
     },
+    WorkerControlFailed {
+        requester: String,
+        worker: String,
+        message: String,
+    },
     /// A single route's usage changed. Carries its snapshot so busy agents do
     /// not prevent clients from refreshing cached picker metadata.
     ModelUsageUpdated(jcode_provider_core::ModelRoute),
@@ -602,6 +607,7 @@ impl BusEvent {
             Self::ToolUpdated(event) => Some(&event.session_id),
             Self::SubagentStatus(event) => Some(&event.session_id),
             Self::SessionProviderChanged { session_id } => Some(session_id),
+            Self::WorkerControlFailed { requester, .. } => Some(requester),
             Self::BatchProgress(event) => Some(&event.session_id),
             Self::ToolReceipts(event) => Some(&event.session_id),
             Self::TodoUpdated(event) => Some(&event.session_id),
@@ -745,6 +751,7 @@ impl Bus {
                 | BusEvent::ToolUpdated(_)
                 | BusEvent::SubagentStatus(_)
                 | BusEvent::SessionProviderChanged { .. }
+                | BusEvent::WorkerControlFailed { .. }
                 | BusEvent::BatchProgress(_)
                 | BusEvent::ToolReceipts(_)
                 | BusEvent::TodoUpdated(_)

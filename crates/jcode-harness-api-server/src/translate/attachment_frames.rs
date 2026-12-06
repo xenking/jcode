@@ -62,10 +62,9 @@ impl BridgeState {
             let Some(role @ ("assistant" | "user")) = message["role"].as_str() else {
                 return;
             };
-            if matches!(
-                message["display_role"].as_str(),
-                Some("system" | "background_task" | "file_activity")
-            ) {
+            if StoredDisplayRole::deserialize(&message["display_role"])
+                .is_ok_and(StoredDisplayRole::is_context)
+            {
                 return;
             }
             if let Some(id) = message["id"].as_str()

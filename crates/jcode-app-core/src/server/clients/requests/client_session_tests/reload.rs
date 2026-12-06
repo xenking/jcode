@@ -34,6 +34,25 @@ fn restored_active_bootstrap_context_is_not_an_interrupted_turn() {
 }
 
 #[test]
+fn restored_active_swarm_image_wake_can_resume_without_a_human_prompt() {
+    let mut session = crate::session::Session::create(None, None);
+    session.add_message_with_display_role(
+        crate::message::Role::User,
+        vec![ContentBlock::Image {
+            media_type: "image/png".into(),
+            data: "aW1hZ2U=".into(),
+        }],
+        Some(crate::session::StoredDisplayRole::Swarm),
+    );
+    let agent = test_agent(session.cloned_messages());
+    assert!(transcript_needs_continuation(&agent));
+    assert_eq!(
+        agent.reload_resume_plan(true),
+        crate::agent::ResumePlan::UserPrompt
+    );
+}
+
+#[test]
 fn restored_active_pending_tool_counts_as_interrupted() {
     let message = crate::session::StoredMessage {
         memory: None,

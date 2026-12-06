@@ -630,7 +630,7 @@ impl CommunicateTool {
     }
 }
 
-const SWARM_DESCRIPTION: &str = "Coordinate agents: spawn todo-lane workers and exchange messages. Use set_model (to_session, model, optional effort) or compact (to_session) on an owned running or idle worker. Both keep its session, worktree, and conversation. If busy, the change is scheduled for the next turn boundary. When a worker only needs more budget, approve a bounded grant_budget in its existing session instead of replacing it.";
+const SWARM_DESCRIPTION: &str = "Coordinate agents: spawn todo-lane workers and exchange messages. Use set_model (to_session, model, optional effort) or compact (to_session) on an owned running or idle worker. Both keep its session, worktree, and conversation. If busy, the change is scheduled at the next provider request, after the current stream and its tools finish. When a worker only needs more budget, approve a bounded grant_budget in its existing session instead of replacing it.";
 const SWARM_PROMPT_SEPARATOR: &str = "\n\nSwarm prompt:\n";
 
 pub(crate) fn swarm_instruction_tokens(
@@ -1068,36 +1068,8 @@ impl Tool for CommunicateTool {
             }
 
             Command::Spawn(spawn) => {
-                // Every spawned worker owns one lane in the coordinator's todo
-                // list: the lane named `label` in `phase` (default: the active
-                // phase). When it does not exist it is created with one todo
-                // named after the label, with the prompt as its details. The
-                // worker's own todo list is that lane and syncs only it.
+                let (lane_id, seeded_count) = spawn.prepare_lane(&ctx.session_id).await?;
                 let label = spawn.label;
-                let (lane_id, seeded_count) = {
-                    let todos = crate::todo::load_todos(&ctx.session_id).unwrap_or_default();
-                    let title = derive_swarm_task_label(&label).unwrap_or_else(|| label.clone());
-                    let (updated, lane_id) = crate::todo::stages::ensure_spawn_lane(
-                        &todos,
-                        &label,
-                        spawn.phase,
-                        &title,
-                        spawn.prompt.as_deref(),
-                        &{
-                            let mut n = todos.len() + 1;
-                            while todos.iter().any(|t| t.id == format!("lane-{n}")) {
-                                n += 1;
-                            }
-                            format!("lane-{n}")
-                        },
-                    );
-                    if updated != todos {
-                        crate::todo::save_todos(&ctx.session_id, &updated)?;
-                    }
-                    let seeded_count =
-                        crate::todo::stages::lane_todos_for_worker(&updated, &lane_id).len();
-                    (lane_id, seeded_count)
-                };
                 let request = Request::CommSpawn {
                     grant: spawn.grant,
                     id: REQUEST_ID,

@@ -1799,7 +1799,7 @@ fn unattached_peek_includes_journal_after_checkpoint_without_duplicates() {
         |id, text| json!({"id": id,"role":"assistant","content":[{"type":"text","text":text}]});
     let old = msg("a", "old");
     std::fs::write(dir.join("case.json"), json!({"messages":[old]}).to_string()).unwrap();
-    std::fs::write(dir.join("case.journal.jsonl"), format!("{}\n{}\n{{", json!({"append_messages":[old]}), json!({"append_messages":[msg("b","recent"), {"id":"c","role":"user","display_role":"system","content":"not a prompt"}]}))).unwrap();
+    std::fs::write(dir.join("case.journal.jsonl"), format!("{}\n{}\n{{", json!({"append_messages":[old]}), json!({"append_messages":[msg("b","recent"), {"id":"c","role":"user","display_role":"swarm","content":"peer image DM"}]}))).unwrap();
     let mut state = BridgeState::default();
     let event = only_reply_event(state.api_request_to_legacy(
         &json!({"req":"peek_session","session_id":"case","limit":12,"id":1}),

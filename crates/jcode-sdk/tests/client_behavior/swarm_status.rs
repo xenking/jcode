@@ -12,6 +12,7 @@ fn scoped_sdk_stream_preserves_ready_then_running_within_100_ms() {
                         members: vec![jcode_sdk::SwarmMemberInfo {
                             spawn_grant: None,
                             model: None,
+                            pending_model: None,
                             provider: None,
                             effort: None,
                             session_id: "worker".into(),

@@ -11,7 +11,10 @@ struct Metadata<'a> {
     id: &'a str,
     role: &'a Role,
     content: &'a [ContentBlock],
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        flatten,
+        serialize_with = "jcode_session_types::stored_display_role_wire::serialize"
+    )]
     display_role: &'a Option<StoredDisplayRole>,
     #[serde(skip_serializing_if = "Option::is_none")]
     timestamp: &'a Option<chrono::DateTime<chrono::Utc>>,
