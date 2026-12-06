@@ -791,18 +791,18 @@ fn test_generic_auto_fallback_skips_excluded_preferred_and_checks_source_pool() 
         assert!(app.pending_fallback_offer.take().is_some());
 
         assert!(app.offer_fallback_after_error_with_payload("401 invalid API key", payload));
-        // A broken source credential cannot serve the turn. Leaving it does
-        // not require pool membership, but the target must still be approved.
-        // Excluding the source must not stall an otherwise consented switch.
-        assert!(app.pending_fallback_offer.is_none());
+        // A broken source credential cannot serve the turn, so leaving it does
+        // not require pool membership. The only approved target runs another
+        // model, and an auth error never changes the model automatically
+        // (ced4034d2), so the switch is offered rather than started.
+        assert!(app.pending_provider_failover.is_none());
         assert_eq!(
-            app.pending_provider_failover
+            app.pending_fallback_offer
                 .as_ref()
                 .unwrap()
-                .prompt
-                .target_route
-                .as_deref(),
-            Some("openai-oauth@openai-fox:gpt-5.4")
+                .selection
+                .api_method,
+            "openai-oauth@openai-fox"
         );
     });
 }
