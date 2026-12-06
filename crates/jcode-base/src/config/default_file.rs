@@ -915,8 +915,10 @@ swarm_stall_after_secs = 600
 #   JCODE_HOOK_PAYLOAD     - JSON mirror of all fields
 # Hook processes get JCODE_HOOKS_DISABLED=1 so nested jcode calls don't recurse.
 #
-# All hooks except pre_tool are observers: detached, fire-and-forget, failures
-# only logged. Env overrides: JCODE_HOOK_TURN_START, JCODE_HOOK_TURN_END,
+# Observer hooks are fire-and-forget, with a hard 10 second deadline per command.
+# At most four observer commands run at once. Excess commands are dropped and
+# counted in the log. All hook commands share a total limit of eight.
+# Observer failures are only logged. Env overrides: JCODE_HOOK_TURN_START, JCODE_HOOK_TURN_END,
 # JCODE_HOOK_SESSION_START, JCODE_HOOK_SESSION_END, JCODE_HOOK_PRE_TOOL,
 # JCODE_HOOK_POST_TOOL (set empty to disable a config hook).
 #

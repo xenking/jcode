@@ -264,6 +264,8 @@ pub fn hook_configured(event: &str) -> bool {
     !hook_commands(event).is_empty()
 }
 
+mod process;
+
 /// Run configured tool-input transformers in declaration order. Transformers
 /// receive the current JSON tool input on stdin and may print a complete
 /// replacement JSON object to stdout. Invalid output, errors, and timeouts
@@ -316,35 +318,12 @@ pub async fn transform_tool_input(
                 continue;
             }
         };
-        let mut cmd = tokio::process::Command::from(std_cmd);
-        cmd.stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true);
-        let mut child = match cmd.spawn() {
-            Ok(child) => child,
-            Err(error) => {
-                crate::logging::warn(&format!(
-                    "Tool transformer '{command_line}' failed to start: {error} (leaving input unchanged)"
-                ));
-                continue;
-            }
+        let Ok(output) = process::capture(std_cmd, &serialized, timeout, true).await else {
+            continue;
         };
-        // A child that never reads stdin can block `write_all` once the pipe
-        // fills. Keep that write under the same deadline as process completion
-        // so a transformer always fails open within its configured timeout.
-        let output = match tokio::time::timeout(timeout, async {
-            if let Some(mut stdin) = child.stdin.take() {
-                use tokio::io::AsyncWriteExt;
-                stdin.write_all(serialized.as_bytes()).await?;
-            }
-            child.wait_with_output().await
-        })
-        .await
-        {
-            Ok(Ok(output)) if output.status.success() => output,
-            Ok(Ok(_)) | Ok(Err(_)) | Err(_) => continue,
-        };
+        if !output.status.success() {
+            continue;
+        }
         let stdout = String::from_utf8_lossy(&output.stdout);
         let candidate = stdout.trim();
         if candidate.is_empty() {
@@ -588,23 +567,7 @@ pub fn dispatch_observer(event: HookEvent) {
     let event_name = event.event;
     for command_line in command_lines {
         match build_hook_process(&command_line, &event) {
-            Ok(mut cmd) => {
-                cmd.stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null());
-                match crate::platform::spawn_detached_without_console_window(&mut cmd) {
-                    Ok(child) => {
-                        crate::platform::reap_detached(child);
-                        crate::logging::debug(&format!(
-                            "Hook '{event_name}' dispatched to '{command_line}' (session={:?})",
-                            event.session_id
-                        ));
-                    }
-                    Err(error) => crate::logging::warn(&format!(
-                        "Hook '{event_name}' command '{command_line}' failed to start: {error}"
-                    )),
-                }
-            }
+            Ok(cmd) => process::dispatch(cmd, event_name, command_line),
             Err(error) => crate::logging::warn(&format!(
                 "Hook '{event_name}' command '{command_line}' is invalid: {error}"
             )),
@@ -719,43 +682,13 @@ async fn run_pre_tool_command(
         }
     };
 
-    let mut cmd = tokio::process::Command::from(std_cmd);
-    cmd.stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-
-    let mut child = match cmd.spawn() {
-        Ok(child) => child,
-        Err(error) => {
-            crate::logging::warn(&format!(
-                "Hook 'pre_tool' command '{command_line}' failed to start: {error} (allowing tool call)"
-            ));
-            return CommandVerdict::default();
-        }
-    };
-
-    if let Some(mut stdin) = child.stdin.take() {
-        use tokio::io::AsyncWriteExt;
-        let _ = stdin.write_all(tool_input_json.as_bytes()).await;
-        // Closing stdin signals EOF to hooks that read the whole input.
-        drop(stdin);
-    }
-
     let timeout =
         std::time::Duration::from_millis(crate::config::config().hooks.pre_tool_timeout_ms.max(1));
-    let output = match tokio::time::timeout(timeout, child.wait_with_output()).await {
-        Ok(Ok(output)) => output,
-        Ok(Err(error)) => {
+    let output = match process::capture(std_cmd, tool_input_json, timeout, true).await {
+        Ok(output) => output,
+        Err(error) => {
             crate::logging::warn(&format!(
                 "Hook 'pre_tool' command '{command_line}' failed: {error} (allowing tool call)"
-            ));
-            return CommandVerdict::default();
-        }
-        Err(_elapsed) => {
-            crate::logging::warn(&format!(
-                "Hook 'pre_tool' command '{command_line}' timed out after {}ms (allowing tool call)",
-                timeout.as_millis()
             ));
             return CommandVerdict::default();
         }
@@ -837,44 +770,11 @@ async fn run_post_tool_feedback_command(
             return None;
         }
     };
-    let mut cmd = tokio::process::Command::from(std_cmd);
-    cmd.stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    let mut child = match cmd.spawn() {
-        Ok(child) => child,
+    let output = match process::capture(std_cmd, tool_input_json, timeout, false).await {
+        Ok(output) => output,
         Err(error) => {
             crate::logging::warn(&format!(
-                "Hook 'post_tool_feedback' command '{command_line}' failed to start: {error}"
-            ));
-            return None;
-        }
-    };
-    // Keep the stdin write under the deadline too: a hook that never reads
-    // stdin could otherwise block once the pipe fills.
-    let output = match tokio::time::timeout(timeout, async {
-        if let Some(mut stdin) = child.stdin.take() {
-            use tokio::io::AsyncWriteExt;
-            // A hook that exits without reading stdin closes the pipe; that
-            // is fine, its stdout still counts.
-            let _ = stdin.write_all(tool_input_json.as_bytes()).await;
-        }
-        child.wait_with_output().await
-    })
-    .await
-    {
-        Ok(Ok(output)) => output,
-        Ok(Err(error)) => {
-            crate::logging::warn(&format!(
                 "Hook 'post_tool_feedback' command '{command_line}' failed: {error}"
-            ));
-            return None;
-        }
-        Err(_elapsed) => {
-            crate::logging::warn(&format!(
-                "Hook 'post_tool_feedback' command '{command_line}' timed out after {}ms",
-                timeout.as_millis()
             ));
             return None;
         }
