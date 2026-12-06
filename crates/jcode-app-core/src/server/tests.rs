@@ -383,9 +383,9 @@ fn persisted_headless_member(
 }
 
 #[tokio::test]
-async fn swarm_worker_report_wakes_idle_root_and_queues_for_busy_root() {
+async fn swarm_worker_report_reaches_idle_busy_and_reattached_root() {
     let _env_lock = crate::storage::lock_test_env();
-    for busy in [false, true] {
+    for (busy, detached) in [(false, false), (true, false), (false, true)] {
         let provider = Arc::new(StreamingMockProvider::default());
         provider.queue_response(vec![
             StreamEvent::TextDelta("Assigning the next chunk.".into()),
@@ -396,12 +396,15 @@ async fn swarm_worker_report_wakes_idle_root_and_queues_for_busy_root() {
         let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
             HashMap::from([(session_id.clone(), agent.clone())]),
         ));
-        let queues: SessionInterruptQueues = Arc::new(RwLock::new(HashMap::new()));
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let members = Arc::new(RwLock::new(HashMap::from([(
-            session_id.clone(),
-            attached_swarm_member(&session_id, tx),
-        )])));
+        let mut member = attached_swarm_member(&session_id, tx.clone());
+        if detached {
+            let (closed_tx, _) = mpsc::unbounded_channel();
+            member.event_tx = closed_tx;
+            member.status = "stopped".into();
+            member.detail = Some("client not attached after server restart".into());
+        }
+        let members = Arc::new(RwLock::new(HashMap::from([(session_id.clone(), member)])));
         let (swarms, history, counter, events) = empty_swarm_status_state();
         let report = crate::bus::SwarmWorkerReported {
             session_id: session_id.clone(),
@@ -409,50 +412,36 @@ async fn swarm_worker_report_wakes_idle_root_and_queues_for_busy_root() {
             notification: "Worker finished parser tests and is ready for more.".into(),
         };
         let reservation = if busy { Some(agent.lock().await) } else { None };
-        let queue = if let Some(guard) = reservation.as_ref() {
-            let queue = guard.soft_interrupt_queue();
-            queues
-                .write()
-                .await
-                .insert(session_id.clone(), queue.clone());
-            Some(queue)
-        } else {
-            None
-        };
         super::background_tasks::dispatch_swarm_worker_report(
             &report,
             &sessions,
-            &queues,
             super::live_turn::LiveTurnSwarmContext::new(
                 &members, &swarms, &history, &counter, &events,
             ),
         )
         .await;
-        if let Some(queue) = queue {
-            assert_eq!(
-                queue.lock().unwrap().len(),
-                1,
-                "busy root must receive the report without a new turn"
-            );
-        } else {
-            timeout(Duration::from_secs(3), async {
-                loop {
-                    if matches!(
-                        rx.recv().await.map(unwrap_test_turn_event),
-                        Some(ServerEvent::Done { .. })
-                    ) {
-                        break;
-                    }
-                }
-            })
-            .await
-            .expect("idle root should wake and finish a real tracked turn");
-            let guard = agent.lock().await;
-            assert!(guard.iter_messages().any(|message| {
-                message.content.iter().any(|block| matches!(block,
-                    crate::message::ContentBlock::Text { text, .. } if text.contains(&report.notification)))
-            }), "worker report must reach model context, not just UI");
+        if busy || detached {
+            assert!(rx.try_recv().is_err(), "root cannot consume its report yet");
         }
+        drop(reservation);
+        if detached {
+            super::register_session_event_sender(&members, &session_id, "reattached", tx).await;
+        }
+        timeout(Duration::from_secs(5), async {
+            while let Some(event) = rx.recv().await {
+                if matches!(unwrap_test_turn_event(event), ServerEvent::Done { .. }) {
+                    return;
+                }
+            }
+            panic!("event stream closed before the report turn finished");
+        })
+        .await
+        .expect("spawner should wake and finish a real tracked turn");
+        let guard = agent.lock().await;
+        assert_eq!(guard.iter_messages().filter(|message| {
+            message.content.iter().any(|block| matches!(block,
+                crate::message::ContentBlock::Text { text, .. } if text.contains(&report.notification)))
+        }).count(), 1, "worker report must reach model context once, not just UI");
     }
 }
 
@@ -465,10 +454,9 @@ async fn swarm_worker_report_does_not_revive_cancelled_root() {
     let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
         HashMap::from([(session_id.clone(), agent.clone())]),
     ));
-    let queues: SessionInterruptQueues = Arc::new(RwLock::new(HashMap::new()));
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let mut member = attached_swarm_member(&session_id, tx);
-    member.status = "stopped".into();
+    drop(crate::turn_activity::global().stop(&session_id).unwrap());
+    let member = attached_swarm_member(&session_id, tx);
     let members = Arc::new(RwLock::new(HashMap::from([(session_id.clone(), member)])));
     let (swarms, history, counter, events) = empty_swarm_status_state();
     super::background_tasks::dispatch_swarm_worker_report(
@@ -478,7 +466,6 @@ async fn swarm_worker_report_does_not_revive_cancelled_root() {
             notification: "done".into(),
         },
         &sessions,
-        &queues,
         super::live_turn::LiveTurnSwarmContext::new(&members, &swarms, &history, &counter, &events),
     )
     .await;
@@ -492,7 +479,8 @@ async fn swarm_worker_report_does_not_revive_cancelled_root() {
             .unwrap()
             .is_empty()
     );
-    assert_eq!(members.read().await[&session_id].status, "stopped");
+    assert_eq!(members.read().await[&session_id].status, "ready");
+    crate::turn_activity::global().resume(&session_id).unwrap();
 }
 
 #[tokio::test]
