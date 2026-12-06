@@ -80,9 +80,12 @@ def nested_response(messages, text_of, hold):
             return "Waiting for both workers.", None
         if "call_nested_done_lead" not in replies:
             return done("lead")
-        if any(m.get("role") == "assistant" and text_of(m) == f"NESTED_AGGREGATE_{token}" for m in messages):
-            return "Nested work was already integrated.", None
-        return f"NESTED_AGGREGATE_{token}", None
+        if "call_nested_report" not in replies:
+            root = re.search(r"owned_by=(session_\w+)", replies["call_nested_list"])
+            if root:
+                return call("report", "swarm", action="message", to_session=root[1], wake=True,
+                            message=f"NESTED_AGGREGATE_{token}")
+        return "Nested work integrated.", None
 
     if "call_nested_write" not in replies:
         return write("write")
