@@ -308,6 +308,9 @@ impl Clone for Registry {
 #[path = "registry/registry_touched_paths.rs"]
 mod registry_touched_paths;
 
+#[path = "registry/read_only.rs"]
+mod read_only;
+
 #[path = "registry/registry_lifecycle.rs"]
 mod registry_lifecycle;
 
@@ -736,7 +739,7 @@ impl Registry {
     async fn execute_inner(
         &self,
         name: &str,
-        input: Value,
+        mut input: Value,
         ctx: ToolContext,
         dispatch: Dispatch<'_>,
         codemode: Option<(&codemode_ledger::CallLedger, usize)>,
@@ -858,13 +861,16 @@ impl Registry {
             return rejected;
         }
 
-        if policy.is_some_and(|policy| policy.is_read_only()) {
-            let effect = dispatched_effect(tool.as_ref(), resolved_name, &input, &ctx);
+        let read_only = policy.is_some_and(|policy| policy.is_read_only());
+        let proven_command = if read_only {
             anyhow::ensure!(
-                effect.allowed_for_read_only_worker(),
-                "Tool '{resolved_name}' refused: this is a read-only worker ({effect:?})"
+                !is_custom,
+                "Tool '{resolved_name}' refused: this is a read-only worker (callback effects are not verified)"
             );
-        }
+            read_only::authorize(tool.as_ref(), &input, &ctx)?
+        } else {
+            None
+        };
 
         let mut read_guard = None;
         let mut write_guard = None;
@@ -898,19 +904,23 @@ impl Registry {
             .map(str::trim)
             .filter(|reason| !reason.is_empty())
             .map(str::to_owned);
-        let input = crate::hooks::transform_tool_input(
-            &ctx.session_id,
-            working_dir.as_deref(),
-            resolved_name,
-            input,
-        )
-        .await;
-
-        let mut input = input;
+        if !read_only {
+            input = crate::hooks::transform_tool_input(
+                &ctx.session_id,
+                working_dir.as_deref(),
+                resolved_name,
+                input,
+            )
+            .await;
+        }
         let reporting = !is_custom && budget_reporting_call(resolved_name, &input);
         let native_budget = jcode_base::worker_budget::admit_tool(&ctx.session_id, reporting)?;
         let mut gate_context: Vec<String> = Vec::new();
-        if native_budget || crate::hooks::hook_configured("pre_tool") {
+        if read_only {
+            if native_budget {
+                jcode_base::worker_budget::check_tool_input(resolved_name, &input.to_string())?;
+            }
+        } else if native_budget || crate::hooks::hook_configured("pre_tool") {
             let input_json = input.to_string();
             let outcome = crate::hooks::run_pre_tool_gate_with_budget(
                 &ctx.session_id,
@@ -1019,7 +1029,9 @@ impl Registry {
         }
         // Hooks, policy, telemetry and the context guard stay in the runtime.
         // Only the workspace side effect moves to the execution environment.
-        let result = if !is_custom && remote_exec::routes(resolved_name, &ctx.session_id) {
+        let result = if let Some(command) = proven_command {
+            read_only::run(command, &input, &ctx).await
+        } else if !read_only && !is_custom && remote_exec::routes(resolved_name, &ctx.session_id) {
             remote_exec::execute(resolved_name, input.clone(), &ctx).await
         } else if resolved_name == "macos_computer_use" && !is_custom {
             let (result, note) = interactive::COMPUTER_REASONING
@@ -1042,7 +1054,9 @@ impl Registry {
         }
 
         crate::telemetry::record_tool_execution(resolved_name, &input, result.is_ok(), latency_ms);
-        Self::fire_post_tool_hook(resolved_name, &input, &ctx, &result, latency_ms);
+        if !read_only {
+            Self::fire_post_tool_hook(resolved_name, &input, &ctx, &result, latency_ms);
+        }
 
         let mut output = match result {
             Ok(output) => output,
@@ -1075,7 +1089,10 @@ impl Registry {
             output.output.push_str("\n[pre_tool context]\n");
             output.output.push_str(context);
         }
-        Self::apply_post_tool_feedback(resolved_name, &input, &ctx, latency_ms, &mut output).await;
+        if !read_only {
+            Self::apply_post_tool_feedback(resolved_name, &input, &ctx, latency_ms, &mut output)
+                .await;
+        }
 
         output = self
             .guard_context_overflow(&ctx.session_id, output, codemode.is_some())

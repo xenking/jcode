@@ -171,7 +171,7 @@ pub enum ToolEffect {
     WorkspaceRead,
     HostRead,
     NetworkRead,
-    /// Updates only daemon-owned worker progress and reports.
+    /// Updates only daemon-owned worker state, progress or communication.
     WorkerBookkeeping,
     WorkspaceWrite,
     HostProcess,

@@ -15,6 +15,7 @@ impl Registry {
     where
         T: Tool + 'static,
     {
+        read_only::require_builtin_decision(name);
         tools.insert(name.into(), Arc::new(tool) as Arc<dyn Tool>);
     }
 
@@ -175,6 +176,19 @@ impl Registry {
     }
 
     pub async fn new(provider: Arc<dyn Provider>) -> Self {
+        Self::new_with_optional_tools(
+            provider,
+            codemode::enabled(),
+            crate::advisor::AdvisorSettings::from_config().is_some(),
+        )
+        .await
+    }
+
+    pub(super) async fn new_with_optional_tools(
+        provider: Arc<dyn Provider>,
+        codemode_enabled: bool,
+        advisor_enabled: bool,
+    ) -> Self {
         let start = std::time::Instant::now();
         let skills_start = std::time::Instant::now();
         let skills = Self::shared_skills_registry();
@@ -216,7 +230,7 @@ impl Registry {
         );
         // Codemode is opt-in (`[tools] codemode = true`). When off, the tool
         // is never registered, so it costs nothing and never reaches a model.
-        if codemode::enabled() {
+        if codemode_enabled {
             Self::insert_tool(
                 &mut tools_map,
                 "codemode",
@@ -225,7 +239,7 @@ impl Registry {
         }
         // The advisor is opt-in (`[agents.advisor] model`). Unconfigured, it
         // is never registered and costs nothing.
-        if crate::advisor::AdvisorSettings::from_config().is_some() {
+        if advisor_enabled {
             Self::insert_tool(
                 &mut tools_map,
                 "advisor",
