@@ -854,8 +854,6 @@ fn send_action(app: &App, alternate_shortcut: bool) -> SendAction {
 #[path = "input/composer_ops.rs"]
 mod composer_ops;
 
-impl App {}
-
 pub(super) fn is_next_prompt_new_session_hotkey(code: KeyCode, modifiers: KeyModifiers) -> bool {
     if code != KeyCode::Char(' ') {
         return false;

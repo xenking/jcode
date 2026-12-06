@@ -451,43 +451,31 @@ pub(super) fn draw_queued(frame: &mut Frame, app: &dyn TuiState, area: Rect, sta
             let normalized_msg = normalize_repaint_sensitive_notice_text(msg);
             let distance = pending_count.saturating_sub(i);
             let num_color = rainbow_prompt_color(distance);
-            let (indicator, indicator_color, msg_color, dim) = match msg_type {
-                QueuedMsgType::Server(_, true, true) => {
-                    ("> edit", queued_color(), queued_color(), false)
+            use crate::protocol::QueuedPromptMode;
+            let (prefix, indicator, color, dim) = match msg_type {
+                QueuedMsgType::Server(mode, selected, editing) => {
+                    let (label, color) = match (mode, editing) {
+                        (_, true) => ("edit", queued_color()),
+                        (QueuedPromptMode::Steer, _) => ("steer", pending_color()),
+                        (QueuedPromptMode::AfterYield, _) => ("after", queued_color()),
+                        (QueuedPromptMode::Queue, _) => ("queue", queued_color()),
+                    };
+                    let prefix = if *selected { "> " } else { "  " };
+                    (prefix, label, color, !selected)
                 }
-                QueuedMsgType::Server(_, false, true) => {
-                    ("  edit", queued_color(), queued_color(), true)
-                }
-                QueuedMsgType::Server(crate::protocol::QueuedPromptMode::Steer, true, _) => {
-                    ("> steer", pending_color(), pending_color(), false)
-                }
-                QueuedMsgType::Server(crate::protocol::QueuedPromptMode::Steer, false, _) => {
-                    ("  steer", pending_color(), pending_color(), true)
-                }
-                QueuedMsgType::Server(crate::protocol::QueuedPromptMode::AfterYield, true, _) => {
-                    ("> after", queued_color(), queued_color(), false)
-                }
-                QueuedMsgType::Server(crate::protocol::QueuedPromptMode::AfterYield, false, _) => {
-                    ("  after", queued_color(), queued_color(), true)
-                }
-                QueuedMsgType::Server(crate::protocol::QueuedPromptMode::Queue, true, _) => {
-                    ("> queue", queued_color(), queued_color(), false)
-                }
-                QueuedMsgType::Server(crate::protocol::QueuedPromptMode::Queue, false, _) => {
-                    ("  queue", queued_color(), queued_color(), true)
-                }
-                QueuedMsgType::Pending => ("queued ⏎", pending_color(), pending_color(), true),
-                QueuedMsgType::Interleave => ("⚡", asap_color(), asap_color(), false),
-                QueuedMsgType::Queued => ("⏳", queued_color(), queued_color(), true),
+                QueuedMsgType::Pending => ("", "queued ⏎", pending_color(), true),
+                QueuedMsgType::Interleave => ("", "⚡", asap_color(), false),
+                QueuedMsgType::Queued => ("", "⏳", queued_color(), true),
             };
-            let mut msg_style = Style::default().fg(msg_color);
+            let mut msg_style = Style::default().fg(color);
             if dim {
                 msg_style = msg_style.dim();
             }
             let mut spans = vec![
                 Span::styled(format!("{}", start_num + i), Style::default().fg(num_color)),
                 Span::raw(" "),
-                Span::styled(indicator, Style::default().fg(indicator_color)),
+                Span::styled(prefix, Style::default().fg(color)),
+                Span::styled(indicator, Style::default().fg(color)),
                 Span::raw(" "),
             ];
             if i == first

@@ -810,8 +810,7 @@ pub(super) fn handle_disconnect(
             .filter_map(|(_, prompt)| prompt),
     );
     app.queue_snapshot_request_id = None;
-    // The daemon may have applied the switch, but the acknowledgement was
-    // lost. Never wait on an old connection's request ID or blindly resend.
+    // The switch may have applied. Never await the old request or blindly resend.
     if app.pending_automatic_failover_request_id.is_some() {
         fail_pending_automatic_failover(app, "Connection lost before route confirmation");
     } else if app.remote_model_switch_in_flight {
