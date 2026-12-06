@@ -105,7 +105,8 @@ async fn jarvis_delegation_policy_only_changes_the_attached_root() {
         assert!(root.contains(rule), "missing {rule}");
     }
     let description = swarm(agent.tool_definitions_for_debug().await);
-    assert!(description.contains("single-lane work"));
+    assert!(description.contains("system prompt's Jarvis root coordination section"));
+    assert!(!description.contains("single-lane work"));
     assert!(!description.contains(crate::prompt::DEFAULT_SWARM_PROMPT.trim()));
     agent.session.apply_lineage(crate::session::Lineage {
         parent_id: Some("coordinator".into()),
