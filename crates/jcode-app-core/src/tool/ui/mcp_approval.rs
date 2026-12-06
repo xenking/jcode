@@ -21,7 +21,6 @@
 use super::ToolContext;
 use super::interactive::mcp_decision as decision;
 use super::interactive::{self, AskFailure, AskRequest};
-use crate::mcp::approvals;
 use crate::protocol::{ApprovalChoice, AskKind, AskOption, AskQuestion, AskResponse, ToolApproval};
 use anyhow::Result;
 use jcode_tool_core::{McpApprovalProbe, McpApprovalRequest, Tool};

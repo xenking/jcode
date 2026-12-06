@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::mcp::approvals::{self, Grant};
+use anyhow::{Result, ensure};
 use jcode_tool_core::McpApprovalRequest;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
