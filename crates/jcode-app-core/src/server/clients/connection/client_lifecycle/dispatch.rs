@@ -85,6 +85,7 @@ fn route_of(request: &Request) -> Route {
         | Request::SetReasoningEffort { .. }
         | Request::SetRoute { .. }
         | Request::SetServiceTier { .. }
+        | Request::SetSpawnGrant { .. }
         | Request::SetSessionEnv { .. }
         | Request::SetSessionMcp { .. }
         | Request::SetSpeedMode { .. }

@@ -190,6 +190,51 @@ impl ClientConnection {
             Request::SetCompactionMode { id, mode } => {
                 handle_set_compaction_mode(id, mode, &self.agent, &self.client_event_tx).await;
             }
+            Request::SetSpawnGrant {
+                id,
+                target_session_id,
+                grant,
+            } => {
+                let result = crate::server::comm_session::owner_grant::set(
+                    &self.client_session_id,
+                    &target_session_id,
+                    grant,
+                    &self.env.swarm_members,
+                    &self.env.swarms_by_id,
+                )
+                .await;
+                send_client_event_best_effort(
+                    &self.client_event_tx,
+                    match result {
+                        Ok(resolved) => {
+                            if let Some(request) = resolved {
+                                let wake = crate::server::live_turn::LiveTurnSwarmContext::new(
+                                    &self.env.swarm_members,
+                                    &self.env.swarms_by_id,
+                                    &self.env.event_history,
+                                    &self.env.event_counter,
+                                    &self.env.swarm_event_tx,
+                                );
+                                crate::server::comm_session::worker_budget_control::Delivery::new(
+                                    &self.env.sessions,
+                                    wake,
+                                    &self.env.soft_interrupt_queues,
+                                    &self.env.swarm_coordinators,
+                                )
+                                .owner_grant_settled(&request)
+                                .await;
+                            }
+                            ServerEvent::Done { id }
+                        }
+                        Err(error) => ServerEvent::Error {
+                            id,
+                            message: error.to_string(),
+                            retry_after_secs: None,
+                        },
+                    },
+                    "client_lifecycle: spawn grant result",
+                );
+            }
             Request::SetSessionEnv { id, env } => {
                 let result = super::super::set_live_session_env(
                     &self.env.sessions,

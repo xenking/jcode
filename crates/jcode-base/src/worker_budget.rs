@@ -5,12 +5,14 @@ use chrono::Utc;
 use jcode_session_types::budget::{
     BudgetDecision, BudgetDelta, BudgetMeter, BudgetRequest, BudgetUsage,
 };
-use jcode_session_types::{SpawnGrant, SpawnLimits};
+use jcode_session_types::{SpawnGrant, SpawnGrantEdit, SpawnLimits};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
+mod owner_grant;
 mod pending;
 mod provider_requests;
+pub use owner_grant::{set_spawn_grant, spawn_grant_state};
 use pending::Notice;
 pub use pending::{
     BudgetPhase, BudgetStatus, PendingBudget, advance_notice, is_pending, pending_requests,
@@ -38,6 +40,8 @@ struct Budget {
     started_at: i64,
     usage: BudgetUsage,
     pending: Option<BudgetRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_baseline: Option<BudgetDelta>,
     #[serde(default)]
     notice: Notice,
     #[serde(default)]
@@ -126,6 +130,7 @@ fn register(db: &Connection, id: &str, limits: SpawnLimits, started_at: i64) -> 
         started_at,
         usage: BudgetUsage::default(),
         pending: None,
+        pending_baseline: None,
         notice: Notice::default(),
         paused_since: None,
         denial: None,
@@ -174,6 +179,14 @@ impl Budget {
                 self.limits.runtime_secs,
             ),
         ]
+    }
+
+    fn resume(&mut self, now: i64) {
+        if let Some(since) = self.paused_since.take() {
+            self.started_at = self
+                .started_at
+                .saturating_add(now.saturating_sub(since).max(0));
+        }
     }
 
     fn remaining(&self, now: i64) -> BudgetDelta {
@@ -235,10 +248,8 @@ fn admit(db: &mut Connection, worker: &str, reporting: bool, now: i64) -> Result
             .into());
         }
     }
-    if budget.limits.tool_calls.is_some() {
-        budget.usage.tool_calls += 1;
-        store(&tx, worker, &budget)?;
-    }
+    budget.usage.tool_calls = budget.usage.tool_calls.saturating_add(1);
+    store(&tx, worker, &budget)?;
     tx.commit()?;
     Ok(true)
 }
@@ -320,11 +331,8 @@ fn decide_in(
         "only the coordinator receiving this request can decide it"
     );
     ensure!(pending.id == request_id, "budget request has changed");
-    if let Some(since) = budget.paused_since.take() {
-        budget.started_at = budget
-            .started_at
-            .saturating_add(now.saturating_sub(since).max(0));
-    }
+    budget.pending_baseline = None;
+    budget.resume(now);
     match decision {
         BudgetDecision::Grant { extra } => {
             ensure!(

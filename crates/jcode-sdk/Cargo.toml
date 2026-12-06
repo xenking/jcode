@@ -6,6 +6,7 @@ publish = false
 description = "Rust SDK for the jcode harness API: connect, drive sessions, stream events"
 
 [dependencies]
+jcode-session-types = { path = "../jcode-session-types" }
 jcode-build-support = { path = "../jcode-build-support" }
 anyhow = "1"
 base64 = "0.22"

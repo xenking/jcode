@@ -1753,19 +1753,6 @@ impl JcodeClient {
         .map(drop)
     }
 
-    /// Replace the session's process-local environment overlay. Empty clears it.
-    pub fn set_session_env(
-        &self,
-        session_id: &str,
-        env: std::collections::HashMap<String, String>,
-    ) -> Result<()> {
-        self.request_ok(ApiRequest::SetSessionEnv {
-            session_id: session_id.to_string(),
-            env,
-        })
-        .map(drop)
-    }
-
     /// Bookmark or unbookmark a session. A label also becomes its title.
     pub fn set_session_saved(
         &self,
@@ -2030,6 +2017,7 @@ impl TextCollector {
 mod global_session_workers;
 mod queued_prompts;
 mod routing;
+mod session_policy;
 mod side_questions;
 use global_session_workers::discover_global_sessions;
 

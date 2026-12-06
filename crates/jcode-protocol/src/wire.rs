@@ -2,6 +2,7 @@ use super::*;
 
 mod mcp;
 mod request_debug;
+mod session_tools;
 pub use mcp::{SessionMcpServer, SessionMcpSetting, SessionMcpTransport};
 
 /// Preserve unconditional behavior for older clients that omit a boolean.
@@ -13,27 +14,7 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
-/// SDK-owned session tool declaration. Parameters is a JSON schema object.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SessionToolDefinition {
-    pub name: String,
-    pub description: String,
-    pub parameters: serde_json::Value,
-}
-
-/// Replaces the session SDK overlay. None inherits normal selection.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct SessionToolConfig {
-    /// Session-only instructions owned by the configuring connection, not persisted.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub system_prompt_append: Option<String>,
-    #[serde(default)]
-    pub enabled: Option<Vec<String>>,
-    #[serde(default)]
-    pub disabled: Vec<String>,
-    #[serde(default)]
-    pub custom: Vec<SessionToolDefinition>,
-}
+pub use session_tools::{SessionToolConfig, SessionToolDefinition};
 
 /// Delivery phase for a queued user prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -774,6 +755,14 @@ pub enum Request {
         id: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
+    },
+
+    /// Update spawn authority for the attached session or a live descendant.
+    #[serde(rename = "set_spawn_grant")]
+    SetSpawnGrant {
+        id: u64,
+        target_session_id: String,
+        grant: jcode_session_types::SpawnGrantEdit,
     },
 
     /// Replace the active session's process-local environment overlay.
