@@ -862,6 +862,10 @@ pub async fn start_agent_gateway(
                         detail: String::new(),
                         cheapness: None,
                         usage: None,
+                        speed_options: Vec::new(),
+                        reasoning_efforts: None,
+                        account: None,
+                        icon: None,
                     },
                 );
                 if route.api_method.is_some() {

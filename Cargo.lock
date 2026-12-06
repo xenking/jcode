@@ -4093,6 +4093,7 @@ dependencies = [
  "core-foundation 0.9.4",
  "core-graphics",
  "jcode-base",
+ "jcode-env",
  "jcode-tool-types",
  "libc",
  "objc2",

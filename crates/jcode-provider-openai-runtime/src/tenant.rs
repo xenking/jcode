@@ -136,6 +136,7 @@ impl Provider for TenantOpenAIProvider {
                 credentials,
                 None,
                 &request,
+                Arc::new(std::sync::Mutex::new(None)),
                 "tenant native HTTPS".to_string(),
                 tx.clone(),
                 None,

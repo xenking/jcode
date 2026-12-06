@@ -166,6 +166,10 @@ pub(super) fn restore(
                 tool_duration_ms: message.tool_duration_ms,
                 display_role: None,
                 token_usage: None,
+                attachment_data: None,
+                codemode: None,
+                ask: None,
+                memory: None,
             })
             .collect(),
     );

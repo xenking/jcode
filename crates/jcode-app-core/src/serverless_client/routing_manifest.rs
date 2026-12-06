@@ -27,7 +27,7 @@ pub(super) fn collect(
             .same_provider_account_failover,
         |key| {
             let cooldown =
-                crate::provider::models::provider_unavailable_until_unix_ms_for_pool_key(key);
+                crate::routing_availability::provider_unavailable_until_unix_ms_for_pool_key(key);
             let Some((provider, label)) = key.split_once(':') else {
                 return (false, false, cooldown);
             };

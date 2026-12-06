@@ -1603,6 +1603,10 @@ impl Agent {
         self.tool_output_scan_index = 0;
     }
 
+    pub(crate) fn session_for_history(&self) -> &Session {
+        &self.session
+    }
+
     pub fn session_id(&self) -> &str {
         self.session.id()
     }

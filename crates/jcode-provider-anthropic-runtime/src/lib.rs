@@ -56,9 +56,11 @@ use jcode_message_types::{ContentBlock, Role};
 use jcode_message_types::{Message, StreamEvent, ToolDefinition};
 #[cfg(test)]
 use jcode_provider_anthropic::{
-    ApiContentBlock, ApiMessage, ApiSystem, ApiTool, ToolResultContent, ToolResultContentBlock,
+    ApiContentBlock, ApiSystem, ToolResultContent, ToolResultContentBlock,
 };
-use jcode_provider_anthropic::{ApiMetadata, ApiOutputConfig, ApiRequest, ApiThinking};
+use jcode_provider_anthropic::{
+    ApiMessage, ApiMetadata, ApiOutputConfig, ApiRequest, ApiThinking, ApiTool,
+};
 use jcode_provider_core::{
     anthropic_is_1m_model as is_1m_model,
     anthropic_map_tool_name_from_oauth as map_tool_name_from_oauth,

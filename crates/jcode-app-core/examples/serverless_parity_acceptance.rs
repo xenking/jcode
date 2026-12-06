@@ -37,6 +37,7 @@ async fn main() -> Result<()> {
     for name in ["home", "tmp", "workspace"] {
         std::fs::create_dir(sandbox.path().join(name))?;
     }
+    let _env_lock = jcode_base::storage::lock_test_env();
     jcode_env::set_var("JCODE_HOME", sandbox.path().join("home"));
     jcode_env::set_var("TMPDIR", sandbox.path().join("tmp"));
     jcode_env::set_var("JCODE_TEST_SESSION", "1");

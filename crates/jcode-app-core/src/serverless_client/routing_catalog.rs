@@ -121,10 +121,11 @@ async fn refresh_key(key: &str, force: bool) -> anyhow::Result<()> {
                     Some(label) => crate::auth::claude::load_credentials_for_account(label)?,
                     None => crate::auth::claude::load_credentials()?,
                 };
-                provider::fetch_anthropic_model_catalog_oauth(&credential.access_token).await?
+                provider::fetch_anthropic_model_catalog_oauth(&credential.access_token, label)
+                    .await?
             } else {
                 provider::fetch_anthropic_model_catalog(
-                    &provider::anthropic::load_anthropic_api_key()?,
+                    &crate::auth::anthropic::load_anthropic_api_key()?,
                 )
                 .await?
             };
@@ -169,7 +170,7 @@ async fn refresh_key(key: &str, force: bool) -> anyhow::Result<()> {
                 return Ok(());
             }
             let catalog = if oauth {
-                provider::fetch_openai_model_catalog(&token).await?
+                provider::fetch_openai_model_catalog(&token, label).await?
             } else {
                 provider::fetch_openai_api_key_model_catalog(&token).await?
             };
@@ -252,6 +253,10 @@ fn build(keys: &[String], models: impl Fn(&str) -> Vec<String>) -> Vec<ModelRout
                 detail: format!("serverless: {display}"),
                 cheapness: None,
                 usage: None,
+                speed_options: Vec::new(),
+                reasoning_efforts: None,
+                account: key.contains(':').then(|| key.to_string()),
+                icon: None,
             })
         })
         .filter(|route| provider::is_listable_model_name(&route.model))
