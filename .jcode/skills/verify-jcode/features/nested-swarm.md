@@ -20,3 +20,7 @@ The drive checks the spawn and list responses, the worktree's branch and base, a
 Launch with `--nested-swarm` and run `drive --evidence "$E" ready-worker` to check explicit wake, notify and interrupt against a ready descendant. The drive exec-reloads the daemon and checks that the same leaf stays listed and handles both wake and resume.
 
 In a separate run, launch with `--cold-workers` and run the same drive to check a direct wake and wake broadcast after two ready workers unload from memory. Both calls must return without parking for approval, and each intended worker must complete a turn on its original transcript.
+
+## Read-only checkout
+
+The `nested-swarm` drive checks that both leaves receive tool hooks but only the reader gets the checkout restriction in its system prompt. The reader runs a normal Bash pipeline, updates its assigned todo and messages its spawner. Its file tools refuse checkout writes, including after reload, but can write, edit and patch a scratch report.

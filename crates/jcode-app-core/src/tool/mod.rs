@@ -863,14 +863,6 @@ impl Registry {
             return rejected;
         }
 
-        if policy.is_some_and(|policy| policy.is_read_only()) {
-            let effect = dispatched_effect(tool.as_ref(), resolved_name, &input, &ctx);
-            anyhow::ensure!(
-                effect.allowed_for_read_only_worker(),
-                "Tool '{resolved_name}' refused: this is a read-only worker ({effect:?})"
-            );
-        }
-
         let mut read_guard = None;
         let mut write_guard = None;
         match dispatch {

@@ -245,7 +245,13 @@ impl Tool for EditTool {
             apply_edits(&content, &edits, &params.file_path)?
         };
 
-        super::file_commit::commit(lock, snapshot, new_content.as_bytes().to_vec()).await?;
+        super::file_commit::commit(
+            lock,
+            snapshot,
+            new_content.as_bytes().to_vec(),
+            super::session_policy::checkout_to_protect(&ctx),
+        )
+        .await?;
         super::edit_stats::record(&ctx, &content, &new_content, false).await;
 
         let intent = params
