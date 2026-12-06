@@ -138,10 +138,10 @@ impl Tool for AskTool {
                 "clear_body": {"type": "boolean", "description": "Remove the native layout on update."},
                 "body": {
                     "type": "object", "additionalProperties": false,
-                    "description": "Native layout. Supply view or express, not both. Use it alone for a form, or beside questions for context.",
+                    "description": "Native layout: choose view or express. Use alone for forms or beside questions for context.",
                     "properties": {
                         "express": {"type": "string", "description": "Compact tree, e.g. root = Input(\"name\", \"Your name\"); applet action=catalog lists constructors."},
-                        "view": {"type": "object", "description": "Applet View tree (stack, grid, markdown, table, etc). For fields use type=input (multiline:true for a textarea), toggle, or select (options:[{label,value}]). Set bind to a unique ID and field:{label,required?,default?,mode?,min?,max?,min_length?,max_length?}. Input mode:number gives a number. Select defaults to single choice; mode:multiple gives a list and mode:dropdown gives one choice. Toggle gives a boolean. No actions in the body."}
+                        "view": {"type": "object", "description": "Applet View tree without actions. Give each input, toggle or select a unique bind and a field."}
                     }
                 },
                 "questions": {
