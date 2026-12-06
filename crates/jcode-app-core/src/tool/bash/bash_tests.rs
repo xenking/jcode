@@ -189,19 +189,11 @@ async fn bash_search_hint_is_scoped_and_nonblocking() {
     let tool = BashTool::new();
     let run = |command: &str| tool.execute(json!({"command": command}), ctx.clone());
     let result = run("grep foo src/a").await.unwrap();
-    assert!(
-        result.output.lines().any(|line| line == "foo"),
-        "{}",
-        result.output
-    );
-    assert!(result.output.contains("agentgrep"));
-    assert!(
-        !run("grep foo src/a")
-            .await
-            .unwrap()
-            .output
-            .contains("agentgrep")
-    );
+    let output = &result.output;
+    assert!(output.lines().any(|s| s == "foo"), "{output}");
+    assert!(output.contains("agentgrep"));
+    let next = run("grep foo src/a").await.unwrap();
+    assert!(!next.output.contains("agentgrep"));
     for command in [
         "git log",
         "justrust test",
