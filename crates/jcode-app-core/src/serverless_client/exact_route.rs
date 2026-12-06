@@ -128,7 +128,7 @@ mod tests {
 
     fn gateway() -> super::super::ServerlessGatewayProvider {
         super::super::ServerlessGatewayProvider {
-            gateway_url: "https://runtime.jcode.sh".into(),
+            gateway_url: "https://gateway.example.invalid".into(),
             grant: "test-grant".into(),
             grant_lifecycle: None,
             selection: std::sync::Mutex::new(Selection::new("anthropic".into())),
@@ -232,14 +232,14 @@ mod tests {
         let selected = Selection::new("anthropic".into())
             .select(
                 "claude-oauth@claude-otter:claude-opus-5-5",
-                "https://runtime.jcode.sh",
+                "https://gateway.example.invalid",
             )
             .unwrap();
         assert_eq!(selected.provider, "anthropic");
         assert_eq!(selected.account_label().as_deref(), Some("claude-otter"));
         assert_eq!(selected.route.as_ref().unwrap().model, "claude-opus-5-5");
         let changed = selected
-            .select("claude-sonnet-5", "https://runtime.jcode.sh")
+            .select("claude-sonnet-5", "https://gateway.example.invalid")
             .unwrap();
         assert_eq!(changed.account_label(), selected.account_label());
         assert_eq!(changed.route.unwrap().model, "claude-sonnet-5");
@@ -248,12 +248,12 @@ mod tests {
     #[test]
     fn model_only_switch_preserves_automatic_routing_but_explicit_pin_disables_it() {
         let mut automatic = Selection::new("anthropic".into())
-            .select("claude-oauth@work:opus", "https://runtime.jcode.sh")
+            .select("claude-oauth@work:opus", "https://gateway.example.invalid")
             .unwrap();
         automatic.allow_account_failover = true;
         automatic.reasoning_effort = Some("high".into());
         let changed = automatic
-            .select("sonnet-future", "https://runtime.jcode.sh")
+            .select("sonnet-future", "https://gateway.example.invalid")
             .unwrap();
         assert!(changed.allow_account_failover);
         assert_eq!(changed.account_label().as_deref(), Some("work"));
@@ -263,19 +263,19 @@ mod tests {
         let pinned = changed
             .select(
                 "claude-oauth@work:sonnet-future",
-                "https://runtime.jcode.sh",
+                "https://gateway.example.invalid",
             )
             .unwrap();
         assert!(!pinned.allow_account_failover);
         assert!(
             !pinned
-                .select("opus-future", "https://runtime.jcode.sh")
+                .select("opus-future", "https://gateway.example.invalid")
                 .unwrap()
                 .allow_account_failover
         );
         assert!(
             !changed
-                .select("openai-api:gpt-future", "https://runtime.jcode.sh")
+                .select("openai-api:gpt-future", "https://gateway.example.invalid")
                 .unwrap()
                 .allow_account_failover
         );
@@ -284,10 +284,10 @@ mod tests {
     #[test]
     fn switching_provider_drops_old_pin_but_api_route_remains_explicit() {
         let selected = Selection::new("anthropic".into())
-            .select("claude-oauth@work:opus", "https://runtime.jcode.sh")
+            .select("claude-oauth@work:opus", "https://gateway.example.invalid")
             .unwrap();
         let openai = selected
-            .select("openai-api:gpt-future", "https://runtime.jcode.sh")
+            .select("openai-api:gpt-future", "https://gateway.example.invalid")
             .unwrap();
         assert_eq!(openai.provider, "openai");
         assert_eq!(openai.account_label(), None);
@@ -297,19 +297,22 @@ mod tests {
         );
         assert!(
             selected
-                .select("openai", "https://runtime.jcode.sh")
+                .select("openai", "https://gateway.example.invalid")
                 .unwrap()
                 .route
                 .is_none()
         );
         assert!(
             selected
-                .select("cursor:model", "https://runtime.jcode.sh")
+                .select("cursor:model", "https://gateway.example.invalid")
                 .is_err()
         );
         assert!(
             selected
-                .select("claude-oauth@work@other:model", "https://runtime.jcode.sh")
+                .select(
+                    "claude-oauth@work@other:model",
+                    "https://gateway.example.invalid"
+                )
                 .is_err()
         );
     }
@@ -317,7 +320,10 @@ mod tests {
     #[test]
     fn legacy_gateway_display_is_not_sent_as_upstream_model() {
         let selected = Selection::new("openai".into())
-            .select("anthropic (runtime.jcode.sh)", "https://runtime.jcode.sh")
+            .select(
+                "anthropic (gateway.example.invalid)",
+                "https://gateway.example.invalid",
+            )
             .unwrap();
         assert_eq!(selected.provider, "anthropic");
         assert!(selected.route.is_none());

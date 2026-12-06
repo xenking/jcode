@@ -1,7 +1,5 @@
 //! Human-readable serverless session-hour exhaustion notices.
 
-const DEFAULT_UPGRADE_URL: &str = "https://jcode.sh/pricing";
-
 /// Recognize the gateway's structured quota response without mistaking unrelated
 /// HTTP failures (or successful responses) for an exhausted monthly allowance.
 pub(super) fn from_response(status: reqwest::StatusCode, body: &str) -> Option<String> {
@@ -40,34 +38,8 @@ pub(super) fn from_response(status: reqwest::StatusCode, body: &str) -> Option<S
     } else {
         notice.push_str(" Allowance resets next calendar month.");
     }
-    let upgrade_url = response
-        .get("upgrade_url")
-        .and_then(serde_json::Value::as_str)
-        .filter(|url| safe_upgrade_url(url))
-        .unwrap_or(DEFAULT_UPGRADE_URL);
-    notice.push_str(&format!(
-        " Upgrade: {upgrade_url}. Local sessions remain unrestricted. Continue locally with --no-serverless."
-    ));
+    notice.push_str(" Local sessions remain unrestricted. Continue locally with --no-serverless.");
     Some(notice)
-}
-
-fn safe_upgrade_url(value: &str) -> bool {
-    // Do not echo terminal escapes, deceptive userinfo, or arbitrary hosts from
-    // gateway error bodies into a user-facing purchase link.
-    if value
-        .chars()
-        .any(|ch| ch.is_whitespace() || ch.is_control())
-    {
-        return false;
-    }
-    let Ok(url) = reqwest::Url::parse(value) else {
-        return false;
-    };
-    url.scheme() == "https"
-        && url.host_str() == Some("jcode.sh")
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.port().is_none()
 }
 
 #[cfg(test)]
@@ -88,16 +60,16 @@ mod tests {
     }
 
     #[test]
-    fn monthly_exhaustion_explains_reset_upgrade_and_unrestricted_local_sessions() {
+    fn monthly_exhaustion_explains_reset_and_unrestricted_local_sessions() {
         let notice = from_response(
             StatusCode::TOO_MANY_REQUESTS,
-            &exhausted(DEFAULT_UPGRADE_URL),
+            &exhausted("https://billing.example.invalid/pricing"),
         )
         .unwrap();
         assert!(notice.contains("monthly serverless session-hours allowance is exhausted"));
         assert!(notice.contains("50.00 of 50.00 serverless session hours"));
         assert!(notice.contains("2027-01-01 00:00:00 UTC"));
-        assert!(notice.contains(DEFAULT_UPGRADE_URL));
+        assert!(!notice.contains("Upgrade:"));
         assert!(notice.contains("Local sessions remain unrestricted"));
         assert!(notice.contains("--no-serverless"));
         assert!(!notice.contains("token"));
@@ -108,25 +80,23 @@ mod tests {
         for body in ["not json", "{}", r#"{"code":"other_error"}"#] {
             assert!(from_response(StatusCode::TOO_MANY_REQUESTS, body).is_none());
         }
-        assert!(from_response(StatusCode::OK, &exhausted(DEFAULT_UPGRADE_URL)).is_none());
+        assert!(
+            from_response(
+                StatusCode::OK,
+                &exhausted("https://billing.example.invalid/pricing")
+            )
+            .is_none()
+        );
     }
 
     #[test]
-    fn unsafe_upgrade_urls_use_official_fallback() {
-        for url in [
-            "javascript:alert(1)",
-            "http://jcode.sh/pricing",
-            "https://evil.example/pricing",
-            "https://jcode.sh.evil.example/pricing",
-            "https://attacker@jcode.sh/pricing",
-            "https://jcode.sh:8443/pricing",
-            "https://jcode.sh/pricing\n\u{1b}[31m",
-        ] {
-            let notice = from_response(StatusCode::PAYMENT_REQUIRED, &exhausted(url)).unwrap();
-            assert!(notice.contains(&format!("Upgrade: {DEFAULT_UPGRADE_URL}.")));
-            assert!(!notice.contains('\u{1b}'));
-        }
-        assert!(safe_upgrade_url("https://jcode.sh/pricing?plan=pro"));
+    fn nonlocal_upgrade_links_are_not_echoed() {
+        let notice = from_response(
+            StatusCode::PAYMENT_REQUIRED,
+            &exhausted("https://billing.example.invalid/pricing"),
+        )
+        .unwrap();
+        assert!(!notice.contains("billing.example.invalid"));
     }
 
     #[test]
@@ -141,7 +111,7 @@ mod tests {
         let notice = from_response(StatusCode::FORBIDDEN, &body).unwrap();
         assert!(notice.contains("next calendar month"));
         assert!(!notice.contains("Used"));
-        assert!(notice.contains(DEFAULT_UPGRADE_URL));
+        assert!(!notice.contains("Upgrade:"));
         assert!(notice.contains("--no-serverless"));
     }
 }

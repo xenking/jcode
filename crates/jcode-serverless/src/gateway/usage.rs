@@ -73,7 +73,6 @@ pub(super) struct Exhausted {
     pub limit_seconds: f64,
     pub remaining_seconds: f64,
     pub reset_at_unix_s: u64,
-    pub upgrade_url: &'static str,
 }
 impl std::fmt::Display for Exhausted {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -207,7 +206,6 @@ impl Store {
                     limit_seconds: limit as f64 / 1000.0,
                     remaining_seconds: 0.0,
                     reset_at_unix_s: end / 1000,
-                    upgrade_url: "https://jcode.sh/pricing",
                 }
                 .into());
             }

@@ -290,7 +290,7 @@ mod tests {
         let manual = selected
             .select(
                 "claude-oauth@uploaded:claude-future-2099",
-                "https://runtime.jcode.sh",
+                "https://gateway.example.invalid",
             )
             .unwrap();
         assert!(!manual.allow_account_failover);
@@ -391,7 +391,7 @@ mod tests {
             let selected = super::super::exact_route::Selection::new("openai".into())
                 .select(
                     &format!("{}:{}", route.api_method, route.model),
-                    "https://runtime.jcode.sh",
+                    "https://gateway.example.invalid",
                 )
                 .unwrap();
             assert_eq!(

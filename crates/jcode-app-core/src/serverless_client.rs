@@ -1409,7 +1409,7 @@ mod tests {
         for runtime in [None, Some(""), Some(" \t")] {
             assert_eq!(runtime_arg_for(runtime), "--no-serverless");
         }
-        for runtime in [Some("serverless"), Some("runtime.jcode.sh")] {
+        for runtime in [Some("serverless"), Some("gateway.example.invalid")] {
             assert_eq!(runtime_arg_for(runtime), "--serverless");
         }
     }

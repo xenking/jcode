@@ -283,7 +283,7 @@ async fn exhausted_hours_returns_structured_402_without_invoking_executor_or_rec
     assert_eq!(body["used_seconds"], 180_000.0);
     assert_eq!(body["limit_seconds"], 180_000.0);
     assert_eq!(body["remaining_seconds"], 0.0);
-    assert_eq!(body["upgrade_url"], "https://jcode.sh/pricing");
+    assert!(body.get("upgrade_url").is_none());
     assert!(body["reset_at_unix_s"].as_u64().unwrap() > now_unix_s());
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_eq!(metrics.lock().unwrap().active_turns, 0);
