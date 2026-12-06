@@ -261,10 +261,9 @@ fn native_display_frozen_legacy_exact_outputs() {
 #[cfg(target_os = "linux")]
 fn native_display_actual_cpu_allocation_probe() {
     let iterations = 2000;
-    assert!(
-        !cfg!(debug_assertions),
-        "CPU probe requires an optimized build"
-    );
+    if cfg!(debug_assertions) {
+        panic!("CPU probe requires an optimized build");
+    }
     for (name, blocks) in cases() {
         for mode in ["fallback", "replay", "downgrade"] {
             let replay = mode != "fallback";
