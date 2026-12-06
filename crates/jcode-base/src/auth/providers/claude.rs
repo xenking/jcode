@@ -880,7 +880,7 @@ pub fn native_credentials_present() -> bool {
 /// reading (and therefore without unlocking/prompting for) its secret value.
 #[cfg(target_os = "macos")]
 fn claude_code_keychain_item_exists() -> bool {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     jcode_env::command("/usr/bin/security")
         .args(["find-generic-password", "-s", CLAUDE_CODE_KEYCHAIN_SERVICE])
         .stdin(Stdio::null())

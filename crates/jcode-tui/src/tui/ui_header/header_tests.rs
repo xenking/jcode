@@ -105,7 +105,7 @@ fn ensure_test_jcode_home_if_unset() {
     let Some(_env_lock) = crate::storage::try_lock_test_env() else {
         return;
     };
-    if std::env::var_os("JCODE_HOME").is_some() {
+    if jcode_env::var_os("JCODE_HOME").is_some() {
         return;
     }
 

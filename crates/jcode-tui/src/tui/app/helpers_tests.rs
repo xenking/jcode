@@ -29,7 +29,7 @@ impl EnvVarGuard {
 
     #[cfg(unix)]
     fn remove(key: &'static str) -> Self {
-        let prev = std::env::var_os(key);
+        let prev = jcode_env::var_os(key);
         crate::env::remove_var(key);
         Self { key, prev }
     }

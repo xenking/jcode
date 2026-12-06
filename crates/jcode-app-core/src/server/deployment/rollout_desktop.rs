@@ -39,7 +39,7 @@ pub(super) fn process_table() -> Result<Vec<(u32, u32, PathBuf)>> {
             .parse()
             .context("invalid process uid")?;
         #[cfg(unix)]
-        if uid != unsafe { libc::geteuid() } {
+        if uid != jcode_sys::geteuid() {
             continue;
         }
         #[cfg(not(unix))]
@@ -123,6 +123,7 @@ fn started_at(pid: u32) -> Result<std::time::SystemTime> {
         )
     };
     anyhow::ensure!(read == size, "cannot determine PID {pid} start time");
+    // SAFETY: proc_pidinfo filled all `size` bytes, checked above.
     let info = unsafe { info.assume_init() };
     Ok(std::time::UNIX_EPOCH
         + Duration::from_secs(info.pbi_start_tvsec)
@@ -256,11 +257,10 @@ pub(super) async fn quit(app: &Path, owners: &[(u32, std::time::SystemTime)]) ->
     }
     for &(pid, _) in owners {
         #[cfg(unix)]
-        if unsafe { libc::kill(pid as i32, libc::SIGTERM) } != 0 {
-            let error = std::io::Error::last_os_error();
-            if error.raw_os_error() != Some(libc::ESRCH) {
-                return Err(error.into());
-            }
+        if let Err(error) = jcode_sys::kill(pid as i32, libc::SIGTERM)
+            && error.raw_os_error() != Some(libc::ESRCH)
+        {
+            return Err(error.into());
         }
     }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
@@ -422,10 +422,9 @@ impl BridgeProcess {
     fn is_live(&self) -> Result<bool> {
         self.is_live_with(
             || {
-                if unsafe { libc::kill(self.pid as libc::pid_t, 0) } == 0 {
+                let Err(error) = jcode_sys::kill(self.pid as libc::pid_t, 0) else {
                     return Ok(true);
-                }
-                let error = std::io::Error::last_os_error();
+                };
                 if error.raw_os_error() == Some(libc::ESRCH) {
                     Ok(false)
                 } else {
@@ -741,11 +740,10 @@ impl BridgeRetirement for SystemBridgeRetirement<'_> {
         if !self.alive()? {
             return Ok(());
         }
-        if unsafe { libc::kill(self.process.pid as i32, signal) } != 0 {
-            let error = std::io::Error::last_os_error();
-            if error.raw_os_error() != Some(libc::ESRCH) {
-                return Err(error.into());
-            }
+        if let Err(error) = jcode_sys::kill(self.process.pid as i32, signal)
+            && error.raw_os_error() != Some(libc::ESRCH)
+        {
+            return Err(error.into());
         }
         Ok(())
     }
@@ -772,7 +770,7 @@ fn user_bridge_processes_with_state(
 ) -> Result<Vec<BridgeProcess>> {
     let listing = output(Command::new("ps").args(["-ww", "-Ao", "uid=,pid=,ppid=,command="]))?;
     #[cfg(unix)]
-    let uid = unsafe { libc::geteuid() };
+    let uid = jcode_sys::geteuid();
     #[cfg(not(unix))]
     let uid = 0;
     bridges_from_listing(&listing, uid, std::process::id(), |pid, parent_pid| {
@@ -900,7 +898,7 @@ fn bridges_from_listing(
 fn bridge_context(app: &Path) -> Result<(PathBuf, PathBuf)> {
     if app != Path::new("/Applications/Jcode.app") {
         Ok((
-            std::env::var_os("HOME")
+            jcode_env::var_os("HOME")
                 .map(PathBuf::from)
                 .context("no isolated HOME")?,
             crate::storage::runtime_dir(),
@@ -1015,8 +1013,10 @@ fn default_runtime_dir(tmpdir: impl FnOnce() -> Option<PathBuf>) -> Option<PathB
 #[cfg(unix)]
 fn process_exists(pid: u32) -> bool {
     // EPERM still means the pid exists (owned by someone else).
-    let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
-    rc == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    match jcode_sys::kill(pid as libc::pid_t, 0) {
+        Ok(()) => true,
+        Err(error) => error.raw_os_error() != Some(libc::ESRCH),
+    }
 }
 
 #[cfg(not(unix))]
@@ -1028,6 +1028,7 @@ fn process_exists(_pid: u32) -> bool {
 fn process_environment(pid: u32) -> Option<Vec<String>> {
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
     let mut size: libc::size_t = 0;
+    // SAFETY: a null buffer with a writable size asks only for the length.
     if unsafe {
         libc::sysctl(
             mib.as_mut_ptr(),
@@ -1043,6 +1044,7 @@ fn process_environment(pid: u32) -> Option<Vec<String>> {
         return None;
     }
     let mut bytes = vec![0u8; size];
+    // SAFETY: bytes is writable for `size` bytes and size is updated in place.
     if unsafe {
         libc::sysctl(
             mib.as_mut_ptr(),
@@ -1090,54 +1092,19 @@ fn process_environment(pid: u32) -> Option<Vec<String>> {
 
 #[cfg(unix)]
 fn system_user_home() -> Result<PathBuf> {
-    use std::ffi::CStr;
-    use std::os::unix::ffi::OsStrExt;
-    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
-    let mut buffer = vec![0u8; 65536];
-    let mut result = std::ptr::null_mut();
-    let rc = unsafe {
-        libc::getpwuid_r(
-            libc::getuid(),
-            &mut pwd,
-            buffer.as_mut_ptr().cast(),
-            buffer.len(),
-            &mut result,
-        )
-    };
-    if rc != 0 || result.is_null() || pwd.pw_dir.is_null() {
-        bail!("cannot determine user's home directory");
-    }
-    Ok(PathBuf::from(std::ffi::OsStr::from_bytes(
-        unsafe { CStr::from_ptr(pwd.pw_dir) }.to_bytes(),
-    )))
+    jcode_sys::passwd_home_dir(jcode_sys::getuid())
+        .context("cannot determine user's home directory")
 }
 
 #[cfg(not(unix))]
 fn system_user_home() -> Result<PathBuf> {
-    dirs::home_dir().context("no home directory")
+    jcode_env::home_dir().context("no home directory")
 }
 
 fn user_runtime_dir() -> Result<PathBuf> {
     #[cfg(target_os = "macos")]
     {
-        let len = unsafe { libc::confstr(libc::_CS_DARWIN_USER_TEMP_DIR, std::ptr::null_mut(), 0) };
-        if len == 0 {
-            bail!("cannot determine macOS user runtime directory");
-        }
-        let mut buf = vec![0u8; len];
-        let written = unsafe {
-            libc::confstr(
-                libc::_CS_DARWIN_USER_TEMP_DIR,
-                buf.as_mut_ptr().cast(),
-                buf.len(),
-            )
-        };
-        if written == 0 || written > buf.len() {
-            bail!("cannot read macOS user runtime directory");
-        }
-        use std::os::unix::ffi::OsStringExt;
-        buf.truncate(written - 1);
-        Ok(PathBuf::from(std::ffi::OsString::from_vec(buf)))
+        jcode_sys::user_temp_dir().context("cannot determine macOS user runtime directory")
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -1160,20 +1127,7 @@ fn output(command: &mut Command) -> Result<String> {
 /// The executable a process runs, from the kernel rather than its argv.
 #[cfg(target_os = "macos")]
 fn executable_of(pid: u32) -> Option<PathBuf> {
-    let mut buffer = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    let length = unsafe {
-        libc::proc_pidpath(
-            pid as libc::c_int,
-            buffer.as_mut_ptr().cast(),
-            buffer.len() as u32,
-        )
-    };
-    if length <= 0 {
-        return None;
-    }
-    buffer.truncate(length as usize);
-    use std::os::unix::ffi::OsStringExt;
-    Some(PathBuf::from(std::ffi::OsString::from_vec(buffer)))
+    jcode_sys::proc_pidpath(pid as i32).ok()
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -1917,9 +1871,7 @@ int main(int argc, char **argv) {
             .unwrap_or_default()
             .parse::<i32>()
         {
-            unsafe {
-                libc::kill(pid, libc::SIGTERM);
-            }
+            let _ = jcode_sys::kill(pid, libc::SIGTERM);
         } else {
             let _ = parent.kill();
         }

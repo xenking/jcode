@@ -47,7 +47,7 @@ pub(super) fn spawn_swarm_agent_window(
         is_ssh_remote,
         jcode_app_core::terminal_launch::spawn_command_in_new_terminal,
         |exe, session_id, cwd| {
-            let socket = std::env::var("JCODE_SOCKET").ok();
+            let socket = jcode_env::var("JCODE_SOCKET").ok();
             super::super::spawn_in_new_terminal(exe, session_id, cwd, socket.as_deref())
         },
     )

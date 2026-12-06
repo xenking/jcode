@@ -28,7 +28,7 @@ impl ProviderEnvGuard {
                 keys.push(profile.api_key_env.to_owned());
             }
         }
-        for (key, _) in std::env::vars_os() {
+        for (key, _) in jcode_env::vars_os() {
             if let Some(key) = key.to_str()
                 && inherited_agent_env_key(key)
                 && !keys.iter().any(|known| known == key)

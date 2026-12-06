@@ -146,7 +146,7 @@ pub fn run_menubar_command(once: bool, json: bool) -> Result<()> {
 #[cfg(target_os = "macos")]
 pub fn ensure_menubar_helper_running() {
     use std::os::unix::process::CommandExt;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     // Allow users to opt out entirely.
     if jcode_env::var_os("JCODE_NO_MENUBAR").is_some() || !menubar_enabled_in_config() {
@@ -418,8 +418,6 @@ mod macos {
     /// back to `Some` so a transient filesystem issue never permanently hides
     /// the indicator.
     fn acquire_singleton_lock() -> Option<SingletonLock> {
-        use std::os::unix::io::AsRawFd;
-
         let dir = super::global_menubar_dir()?;
         let lock_path = dir.join("menubar.lock");
         let file = match std::fs::OpenOptions::new()
@@ -501,6 +499,7 @@ mod macos {
     impl MenuHandler {
         fn new(mtm: MainThreadMarker) -> Retained<Self> {
             let this = Self::alloc(mtm).set_ivars(());
+            // SAFETY: NSObject's init is the designated initializer for this class.
             unsafe { msg_send![super(this), init] }
         }
     }
@@ -579,6 +578,7 @@ mod macos {
         // on which app is focused.
         let menu_bar_font_size = NSFont::menuBarFontOfSize(0.0).pointSize();
         let title_font =
+            // SAFETY: reads an immutable AppKit constant.
             NSFont::monospacedDigitSystemFontOfSize_weight(menu_bar_font_size, unsafe {
                 NSFontWeightRegular
             });
@@ -602,6 +602,7 @@ mod macos {
         menu.addItem(&summary_item);
 
         menu.addItem(&NSMenuItem::separatorItem(mtm));
+        // SAFETY: a freshly allocated item with a valid title, selector and key.
         let new_window_item = unsafe {
             NSMenuItem::initWithTitle_action_keyEquivalent(
                 NSMenuItem::alloc(mtm),
@@ -610,10 +611,12 @@ mod macos {
                 ns_string!("n"),
             )
         };
+        // SAFETY: handler outlives the menu, which only weakly targets it.
         unsafe { new_window_item.setTarget(Some(&handler)) };
         menu.addItem(&new_window_item);
         menu.addItem(&NSMenuItem::separatorItem(mtm));
 
+        // SAFETY: a freshly allocated item with a valid title, selector and key.
         let quit_item = unsafe {
             NSMenuItem::initWithTitle_action_keyEquivalent(
                 NSMenuItem::alloc(mtm),
@@ -752,6 +755,7 @@ mod macos {
         }
         for presence in sessions {
             let title = format_session_menu_item_title(&presence.session_id, presence.streaming);
+            // SAFETY: a freshly allocated item with a valid title, selector and key.
             let item = unsafe {
                 NSMenuItem::initWithTitle_action_keyEquivalent(
                     NSMenuItem::alloc(mtm),
@@ -761,10 +765,10 @@ mod macos {
                 )
             };
             let target: &AnyObject = handler;
-            unsafe {
-                item.setTarget(Some(target));
-                item.setRepresentedObject(Some(&NSString::from_str(&presence.session_id)));
-            }
+            // SAFETY: handler outlives the menu, which only weakly targets it.
+            unsafe { item.setTarget(Some(target)) };
+            // SAFETY: the item retains the represented string.
+            unsafe { item.setRepresentedObject(Some(&NSString::from_str(&presence.session_id))) };
             item.setToolTip(Some(&NSString::from_str(&format!(
                 "Open {} in a new terminal window",
                 presence.session_id
@@ -788,18 +792,18 @@ mod macos {
             refresh();
         });
 
-        unsafe {
-            let timer = NSTimer::timerWithTimeInterval_repeats_block(interval, true, &block);
-            let run_loop = NSRunLoop::currentRunLoop();
-            // Common modes (not just the default mode) so the counts and the
-            // session list keep updating while the dropdown menu is open
-            // (menu tracking runs the loop in NSEventTrackingRunLoopMode).
-            run_loop.addTimer_forMode(&timer, NSRunLoopCommonModes);
-            // The run loop retains the timer; keep our reference alive too so the
-            // owned closure (and its captured `status_item`) lives for the whole
-            // process lifetime.
-            std::mem::forget(timer);
-        }
+        // SAFETY: the timer retains the block, which lives for the process.
+        let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(interval, true, &block) };
+        let run_loop = NSRunLoop::currentRunLoop();
+        // Common modes (not just the default mode) so the counts and the
+        // session list keep updating while the dropdown menu is open
+        // (menu tracking runs the loop in NSEventTrackingRunLoopMode).
+        // SAFETY: NSRunLoopCommonModes is an immutable AppKit constant.
+        unsafe { run_loop.addTimer_forMode(&timer, NSRunLoopCommonModes) };
+        // The run loop retains the timer; keep our reference alive too so the
+        // owned closure (and its captured `status_item`) lives for the whole
+        // process lifetime.
+        std::mem::forget(timer);
     }
 }
 

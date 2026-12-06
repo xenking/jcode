@@ -102,7 +102,7 @@ fn model_subset_filters_compaction_auto_but_not_explicit_choice() {
     }
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     std::fs::write(
         home.path().join("config.toml"),

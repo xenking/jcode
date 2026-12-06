@@ -355,7 +355,7 @@ mod tests {
     #[test]
     #[ignore = "needs JCODE_FIT_SAMPLE"]
     fn fit_sample() {
-        let path = std::env::var("JCODE_FIT_SAMPLE").expect("JCODE_FIT_SAMPLE");
+        let path = jcode_env::var("JCODE_FIT_SAMPLE").expect("JCODE_FIT_SAMPLE");
         let bytes = std::fs::read(&path).unwrap();
         let before = bytes.len();
         let fitted = fit_image_for_model(normalize_image_bytes(bytes).unwrap());

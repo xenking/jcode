@@ -258,12 +258,16 @@ pub fn snapshot_with_source(source: impl Into<String>) -> ProcessMemorySnapshot 
     let source = source.into();
     let mut info = TaskVmInfo::default();
     let mut count = REV3_COUNT as libc::mach_msg_type_number_t;
+    #[allow(deprecated)] // libc::mach_task_self is the same borrowed port as mach2's.
+    let task = {
+        // SAFETY: reads the calling task's own port name, which is always valid.
+        unsafe { libc::mach_task_self() }
+    };
     // SAFETY: The self-task port is borrowed. The writable buffer matches the Mach
     // layout and count, and is initialized even if the kernel writes fewer words.
-    #[allow(deprecated)] // libc::mach_task_self is the same borrowed port as mach2's.
     let result = unsafe {
         libc::task_info(
-            libc::mach_task_self(),
+            task,
             TASK_VM_INFO,
             (&mut info as *mut TaskVmInfo).cast(),
             &mut count,
@@ -553,6 +557,8 @@ fn append_macos_heap_mapping(path: &Path) -> Result<()> {
     // for the lifetime of the process. Both supported macOS targets are 64-bit.
     let header = unsafe { libc::_dyld_get_image_header(0) }.cast::<libc::mach_header_64>();
     if header.is_null()
+        // SAFETY: header is the non-null main image header checked above, the
+        // segment name is NUL-terminated, and size is writable.
         || unsafe { getsegmentdata(header, c"__TEXT".as_ptr(), &mut size) }.is_null()
         || size == 0
     {

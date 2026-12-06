@@ -11,7 +11,7 @@ use tokio_stream::StreamExt;
 fn malformed_credentials_report_catalog_failure_without_losing_models() {
     let _guard = jcode_base::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let previous = std::env::var_os("JCODE_HOME");
+    let previous = jcode_env::var_os("JCODE_HOME");
     jcode_base::env::set_var("JCODE_HOME", home.path());
     // An existing malformed credential file must fail before any network or
     // fallback to credentials from a locally installed third-party client.
@@ -231,7 +231,7 @@ fn available_models_display_includes_dynamic_cache_and_current_override() {
 fn available_models_display_seeds_from_persisted_catalog() {
     let _guard = jcode_base::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("temp dir");
-    let previous = std::env::var_os("JCODE_HOME");
+    let previous = jcode_env::var_os("JCODE_HOME");
     jcode_base::env::set_var("JCODE_HOME", temp.path());
     let path = antigravity_catalog::persisted_catalog_path().expect("catalog path");
     jcode_base::storage::write_json(
@@ -987,8 +987,8 @@ fn antigravity_streams_gemini_thoughts_live_over_sse() {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     let _guard = jcode_base::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let prev_home = std::env::var_os("JCODE_HOME");
-    let prev_endpoint = std::env::var_os(jcode_provider_antigravity::ENDPOINT_ENV);
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let prev_endpoint = jcode_env::var_os(jcode_provider_antigravity::ENDPOINT_ENV);
     jcode_base::env::set_var("JCODE_HOME", home.path());
     write_test_antigravity_tokens();
 
@@ -1136,8 +1136,8 @@ fn antigravity_retries_malformed_function_call_after_thought_only_turn() {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     let _guard = jcode_base::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let prev_home = std::env::var_os("JCODE_HOME");
-    let prev_endpoint = std::env::var_os(jcode_provider_antigravity::ENDPOINT_ENV);
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let prev_endpoint = jcode_env::var_os(jcode_provider_antigravity::ENDPOINT_ENV);
     jcode_base::env::set_var("JCODE_HOME", home.path());
     write_test_antigravity_tokens();
 

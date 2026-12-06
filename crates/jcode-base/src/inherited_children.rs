@@ -297,13 +297,15 @@ mod exec_tests {
     #[test]
     #[ignore = "run in a dedicated process by the exec regression"]
     fn exec_with_exited_child() {
-        let phase = std::env::var(PHASE).expect("exec probe phase");
+        let phase = jcode_env::var(PHASE).expect("exec probe phase");
         if phase == "spawn" {
             #[allow(clippy::zombie_processes)] // The next image must reap this child.
             let child = Command::new("/usr/bin/true").spawn().unwrap();
             let pid = child.id();
             // Wait for exit without reaping the child before exec.
             let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
+            // SAFETY: waitid writes a siginfo_t to this valid pointer, and
+            // WNOWAIT leaves the child for the next image to reap.
             let rc = unsafe {
                 libc::waitid(
                     libc::P_PID,
@@ -322,6 +324,7 @@ mod exec_tests {
 
         let pid = phase.parse::<libc::pid_t>().unwrap();
         super::start();
+        // SAFETY: a null status pointer is allowed and WNOHANG never blocks.
         let result = unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) };
         assert_eq!(result, -1, "inherited child was not reaped at startup");
         assert_eq!(

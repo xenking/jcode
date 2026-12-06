@@ -69,11 +69,13 @@ fn fake_child() {
             // This fixture is its own process, so closing its pipe descriptors cannot
             // affect the parent test harness. Keep running after both pipe EOFs.
             #[cfg(unix)]
-            // SAFETY: closing fds 1 and 2 has no memory-safety preconditions. Nothing in
-            // this fixture process writes to stdout/stderr again before it exits.
-            unsafe {
-                libc::close(1);
-                libc::close(2);
+            {
+                // SAFETY: closing fds 1 and 2 has no memory-safety preconditions.
+                // Nothing in this fixture process writes to stdout/stderr again
+                // before it exits.
+                unsafe { libc::close(1) };
+                // SAFETY: as above, for stderr.
+                unsafe { libc::close(2) };
             }
         }
         std::thread::sleep(Duration::from_secs(30));

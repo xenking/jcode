@@ -55,6 +55,10 @@ fn cleanup_socket_pair_removes_main_and_debug_files() {
 /// copy of the descriptor until it execs, so the "dead" listener still accepts.
 /// A socket that was bound but never listens cannot be revived that way.
 #[cfg(unix)]
+#[allow(
+    clippy::multiple_unsafe_ops_per_block,
+    reason = "one socket/bind/close sequence; a single SAFETY argument covers it"
+)]
 fn bind_without_listening(path: &std::path::Path) {
     use std::os::unix::ffi::OsStrExt;
     // SAFETY: plain socket/bind/close on a descriptor owned by this function.
@@ -647,7 +651,7 @@ fn publish_reload_socket_ready_clears_marker_for_foreign_pid() {
 async fn live_old_listener_without_reload_confirmation_is_not_ready() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let previous = std::env::var_os("JCODE_RUNTIME_DIR");
+    let previous = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
     let socket = temp.path().join("old.sock");
     let _listener = Listener::bind(&socket).expect("old listener");
@@ -954,7 +958,7 @@ async fn await_reload_handoff_returns_failed_after_marker_transition() {
 async fn live_listener_without_reload_marker_is_ready_even_for_an_abandoned_reload() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+    let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
     clear_reload_marker();
 
@@ -1000,7 +1004,7 @@ async fn live_listener_without_reload_marker_is_ready_even_for_an_abandoned_relo
 fn shared_socket_contends_with_a_socket_scoped_lock_holder() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+    let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     let runtime_dir = std::fs::canonicalize(temp.path()).expect("canonicalize tempdir");
     crate::env::set_var("JCODE_RUNTIME_DIR", &runtime_dir);
 
@@ -1032,7 +1036,7 @@ fn shared_socket_contends_with_a_socket_scoped_lock_holder() {
 #[cfg(unix)]
 #[test]
 fn diagnostics_burst_child() {
-    if std::env::var_os("JCODE_TEST_DIAGNOSTICS_CHILD").is_none() {
+    if jcode_env::var_os("JCODE_TEST_DIAGNOSTICS_CHILD").is_none() {
         return;
     }
     // Wait until the parent has closed its end of our stderr pipe.

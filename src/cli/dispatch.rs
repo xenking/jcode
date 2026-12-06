@@ -169,8 +169,8 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             } else if temporary_server {
                 server::configure_temporary_server(owner_pid, temp_idle_timeout_secs);
             } else if server::socket_path_is_custom()
-                || (std::env::var("JCODE_TEST_SESSION").as_deref() == Ok("1")
-                    && std::env::var_os("JCODE_RUNTIME_DIR").is_some()
+                || (jcode_env::var("JCODE_TEST_SESSION").as_deref() == Ok("1")
+                    && jcode_env::var_os("JCODE_RUNTIME_DIR").is_some()
                     && crate::storage::running_with_sandboxed_home())
             {
                 server::configure_private_server(owner_pid, temp_idle_timeout_secs);
@@ -194,7 +194,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 serve_start.elapsed().as_millis()
             ));
             let _persistence = crate::start_daemon_writeback();
-            let replace = replace || std::env::var("JCODE_SERVE_REPLACE").as_deref() == Ok("1");
+            let replace = replace || jcode_env::var("JCODE_SERVE_REPLACE").as_deref() == Ok("1");
             server
                 .run_with_replace(replace && !temporary_server)
                 .await?;

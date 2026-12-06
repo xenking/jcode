@@ -58,10 +58,10 @@ fn macos_hotkey_launchctl_is_never_called_from_isolated_context() {
 #[test]
 fn macos_hotkey_install_and_uninstall_reject_sandbox_before_launchctl() {
     use std::os::unix::fs::PermissionsExt;
-    if std::env::var_os("JCODE_HOTKEY_GUARD_CHILD").is_some() {
+    if jcode_env::var_os("JCODE_HOTKEY_GUARD_CHILD").is_some() {
         assert_ne!(
             real_macos_home().unwrap(),
-            PathBuf::from(std::env::var_os("HOME").unwrap())
+            PathBuf::from(jcode_env::var_os("HOME").unwrap())
         );
         assert!(install_macos_hotkey_listener(None).is_err());
         assert!(uninstall_macos_hotkey_listener().is_err());

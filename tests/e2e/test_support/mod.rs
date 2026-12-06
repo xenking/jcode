@@ -999,6 +999,7 @@ pub(crate) fn spawn_pty_child(mut cmd: Command) -> Result<PtyChild> {
         ws_ypixel: 0,
     };
 
+    // SAFETY: openpty writes both descriptors and reads only the winsize.
     let rc = unsafe {
         libc::openpty(
             &mut master_fd,
@@ -1012,7 +1013,9 @@ pub(crate) fn spawn_pty_child(mut cmd: Command) -> Result<PtyChild> {
         return Err(std::io::Error::last_os_error().into());
     }
 
+    // SAFETY: openpty succeeded, so both descriptors are open and owned here.
     let master = unsafe { std::fs::File::from_raw_fd(master_fd) };
+    // SAFETY: as above.
     let slave = unsafe { std::fs::File::from_raw_fd(slave_fd) };
     let writer = master.try_clone()?;
 

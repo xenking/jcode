@@ -31,9 +31,9 @@ impl ScopedJcodeHome {
             std::process::id()
         ));
         std::fs::create_dir_all(&path).expect("create isolated JCODE_HOME");
-        // SAFETY: all tests in this module that mutate JCODE_HOME share `LOCK`,
+        // All tests in this module that mutate JCODE_HOME share `LOCK`,
         // and this guard restores the prior value before it is released.
-        unsafe { std::env::set_var("JCODE_HOME", &path) };
+        jcode_env::set_var("JCODE_HOME", &path);
         Self {
             path,
             previous,
@@ -45,8 +45,8 @@ impl ScopedJcodeHome {
 impl Drop for ScopedJcodeHome {
     fn drop(&mut self) {
         match self.previous.take() {
-            Some(value) => unsafe { std::env::set_var("JCODE_HOME", value) },
-            None => unsafe { std::env::remove_var("JCODE_HOME") },
+            Some(value) => jcode_env::set_var("JCODE_HOME", value),
+            None => jcode_env::remove_var("JCODE_HOME"),
         }
         let _ = std::fs::remove_dir_all(&self.path);
     }

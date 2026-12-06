@@ -735,8 +735,6 @@ pub async fn run_hook(
 
 #[path = "remote_exec/worker.rs"]
 mod worker;
-#[cfg(test)]
-use worker::*;
 pub use worker::{
     connect_worker_to_gateway, connect_worker_to_gateway_ready, run_worker, run_worker_stdio,
 };

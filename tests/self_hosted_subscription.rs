@@ -41,7 +41,7 @@ impl EnvGuard {
         let saved = keys
             .into_iter()
             .map(|key| {
-                let value = std::env::var(key).ok();
+                let value = jcode_env::var(key).ok();
                 jcode::env::remove_var(key);
                 (key, value)
             })

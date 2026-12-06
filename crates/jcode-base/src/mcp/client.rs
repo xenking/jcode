@@ -927,7 +927,7 @@ mod tests {
     #[tokio::test]
     async fn connect_applies_filtered_environment_to_child() {
         const PROBE: &str = "JCODE_TEST_MCP_CHILD_ENV_PROBE";
-        if std::env::var_os(PROBE).is_none() {
+        if jcode_env::var_os(PROBE).is_none() {
             // Re-run this exact test in a process whose inherited environment
             // contains only synthetic values. Never mutate the test runner's env.
             let home = tempfile::tempdir().unwrap();

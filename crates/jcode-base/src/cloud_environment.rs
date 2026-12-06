@@ -374,10 +374,7 @@ fn lock_private(base: &Path, relative: &Path) -> Result<std::fs::File> {
         // five seconds was short enough that a loaded test machine (and a slow
         // external volume) timed out instead of waiting.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        loop {
-            let Err(error) = jcode_sys::flock(&file, libc::LOCK_EX | libc::LOCK_NB) else {
-                break;
-            };
+        while let Err(error) = jcode_sys::flock(&file, libc::LOCK_EX | libc::LOCK_NB) {
             ensure!(
                 matches!(
                     error.kind(),

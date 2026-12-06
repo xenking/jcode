@@ -1099,7 +1099,7 @@ mod scoped_refresh_tests {
     fn openai_catalog_fallback_skips_excluded_model() {
         let _guard = crate::storage::lock_test_env();
         let home = tempfile::tempdir().unwrap();
-        let previous = std::env::var_os("JCODE_HOME");
+        let previous = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", home.path());
         crate::config::Config::invalidate_cache();
         let mut config = crate::config::Config::load();

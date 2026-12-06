@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 #[ignore = "requires JCODE_SNAPCOMPACT_FIXTURE pointing to a copied session"]
 async fn snapcompact_copied_session_pipeline_benchmark() {
     crate::logging::init();
-    let fixture = std::env::var("JCODE_SNAPCOMPACT_FIXTURE").unwrap();
+    let fixture = jcode_env::var("JCODE_SNAPCOMPACT_FIXTURE").unwrap();
     let session: crate::session::Session =
         serde_json::from_slice(&std::fs::read(fixture).unwrap()).unwrap();
     let messages: Vec<_> = session.iter_messages().map(|m| m.to_message()).collect();
@@ -51,7 +51,7 @@ async fn snapcompact_copied_session_pipeline_benchmark() {
 #[ignore = "requires JCODE_SNAPCOMPACT_FIXTURE pointing to a copied session"]
 async fn snapcompact_copied_session_incremental_benchmark() {
     crate::logging::init();
-    let fixture = std::env::var("JCODE_SNAPCOMPACT_FIXTURE").unwrap();
+    let fixture = jcode_env::var("JCODE_SNAPCOMPACT_FIXTURE").unwrap();
     let session: crate::session::Session =
         serde_json::from_slice(&std::fs::read(fixture).unwrap()).unwrap();
     let messages: Vec<_> = session.iter_messages().map(|m| m.to_message()).collect();
@@ -293,7 +293,7 @@ async fn copied_session_compaction_request_budget() {
         messages: Vec<crate::session::StoredMessage>,
         compaction: crate::session::StoredCompactionState,
     }
-    let path = std::env::var("JCODE_COMPACTION_FIXTURE").expect("isolated fixture path");
+    let path = jcode_env::var("JCODE_COMPACTION_FIXTURE").expect("isolated fixture path");
     let fixture: Fixture = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     let messages: Vec<_> = fixture.messages.iter().map(|m| m.to_message()).collect();
     let mut manager = CompactionManager::new().with_budget(500_000);

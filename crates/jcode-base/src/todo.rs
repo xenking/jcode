@@ -271,7 +271,7 @@ mod tests {
                 }
             }
         }
-        let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+        let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
         crate::env::set_var("JCODE_HOME", dir.path());
         let session = "corrupt-todo-state";
         assert!(load_todos(session).unwrap().is_empty());
@@ -798,7 +798,7 @@ mod lane_sync_tests {
     fn orchestrator_manages_local_lanes_without_copying_them_upstream() {
         let _guard = crate::storage::lock_test_env();
         let home = tempfile::tempdir().unwrap();
-        let saved = std::env::var_os("JCODE_HOME");
+        let saved = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", home.path());
 
         let assigned = laned("integrate", 1, "orchestrator");

@@ -1388,7 +1388,7 @@ impl OpenAIProvider {
     fn responses_url(credentials: &CodexCredentials) -> String {
         #[cfg(test)]
         if Self::is_chatgpt_mode(credentials)
-            && let Ok(base) = std::env::var("JCODE_TEST_OPENAI_OAUTH_BASE")
+            && let Ok(base) = jcode_env::var("JCODE_TEST_OPENAI_OAUTH_BASE")
             && base.starts_with("http://127.0.0.1:")
         {
             return format!("{}/{RESPONSES_PATH}", base.trim_end_matches('/'));

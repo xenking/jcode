@@ -1066,7 +1066,7 @@ async fn resume_all_reports_recovery_already_scheduled_for_live_session() {
         ["JCODE_HOME", "JCODE_RUNTIME_DIR"]
             .into_iter()
             .map(|key| {
-                let previous = std::env::var_os(key);
+                let previous = jcode_env::var_os(key);
                 crate::env::set_var(key, temp.path());
                 (key, previous)
             })

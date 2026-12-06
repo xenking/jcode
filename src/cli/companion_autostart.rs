@@ -26,7 +26,7 @@ pub fn spawn_if_needed(native_ssh: bool) {
         native_ssh,
         crate::harness_detect::running_in_test_harness()
             || crate::storage::running_with_sandboxed_home()
-            || std::env::var("JCODE_TEST_SESSION").as_deref() == Ok("1"),
+            || jcode_env::var("JCODE_TEST_SESSION").as_deref() == Ok("1"),
         env_off,
         jcode_env::var_os("JCODE_COMPANION").is_some(),
     ) {

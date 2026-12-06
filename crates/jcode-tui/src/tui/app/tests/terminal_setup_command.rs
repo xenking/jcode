@@ -25,6 +25,10 @@
 /// Runs in a forked child because installing a controlling terminal is
 /// process-global and must not leak into the rest of the test binary.
 #[cfg(unix)]
+#[allow(
+    clippy::multiple_unsafe_ops_per_block,
+    reason = "fork/pty harness; each block's Safety comment covers its sequence"
+)]
 fn decode_key_event_via_pty(bytes: &[u8]) -> Option<(crossterm::event::KeyCode, u8)> {
     use std::io::{Read, Write};
     use std::os::fd::FromRawFd;

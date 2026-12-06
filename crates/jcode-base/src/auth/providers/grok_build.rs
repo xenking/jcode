@@ -692,8 +692,8 @@ mod tests {
     fn cli_auth_json_is_ignored_until_trusted_then_read() {
         let _guard = crate::storage::lock_test_env();
         let temp = tempfile::TempDir::new().unwrap();
-        let prev_jcode = std::env::var_os("JCODE_HOME");
-        let prev_grok = std::env::var_os("GROK_HOME");
+        let prev_jcode = jcode_env::var_os("JCODE_HOME");
+        let prev_grok = jcode_env::var_os("GROK_HOME");
         let grok_dir = temp.path().join("grok");
         std::fs::create_dir_all(&grok_dir).unwrap();
         crate::env::set_var("JCODE_HOME", temp.path().join("jcode"));

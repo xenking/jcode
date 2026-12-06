@@ -18,7 +18,7 @@ struct TestHome {
 
 impl TestHome {
     fn new() -> Self {
-        let previous = std::env::var_os("JCODE_HOME");
+        let previous = jcode_env::var_os("JCODE_HOME");
         let home = tempfile::tempdir().unwrap();
         crate::env::set_var("JCODE_HOME", home.path());
         Self {

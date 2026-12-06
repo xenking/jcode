@@ -53,7 +53,7 @@ pub(super) fn with_current_macos_hotkey_authorization<T>(
 ) -> Result<T> {
     let home = real_macos_home()?;
     let plist = mac_hotkey_launch_agent_path()?;
-    let data = std::env::var_os("JCODE_HOME").map(PathBuf::from);
+    let data = jcode_env::var_os("JCODE_HOME").map(PathBuf::from);
     let executable = std::env::current_exe()?;
     with_macos_hotkey_authorization(
         &home,

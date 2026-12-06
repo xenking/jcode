@@ -42,7 +42,7 @@ fn item(extra: Value) -> Value {
 async fn agent_todo_first_result_after_plan_seed_is_full() {
     let _guard = crate::storage::lock_test_env();
     let directory = tempfile::TempDir::new().unwrap();
-    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", directory.path());
     let tool = TodoTool::new();
     let items: Vec<_> = (0..10)
@@ -87,7 +87,7 @@ async fn agent_todo_first_result_after_plan_seed_is_full() {
 async fn agent_todo_delta_keeps_first_snapshot_and_opens_exact_previous_version() {
     let _guard = crate::storage::lock_test_env();
     let directory = tempfile::TempDir::new().unwrap();
-    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", directory.path());
     let tool = TodoTool::new();
     let mut ctx = context();

@@ -417,7 +417,7 @@ mod tests {
     #[test]
     fn poisoned_turn_registry_preserves_live_cancellation_and_cleanup() {
         const CHILD: &str = "JCODE_TEST_POISONED_TURN_REGISTRY";
-        if std::env::var_os(CHILD).is_none() {
+        if jcode_env::var_os(CHILD).is_none() {
             let home = tempfile::tempdir().unwrap();
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "turn_cancel_registry::tests::poisoned_turn_registry_preserves_live_cancellation_and_cleanup", "--test-threads=1"])

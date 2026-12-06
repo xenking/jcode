@@ -211,7 +211,7 @@ impl Target {
                 // Sessions keep their local paths, so this computer's home has
                 // to exist there. Best effort: a repository elsewhere may not
                 // need it, and the receive step reports a path it cannot create.
-                if let Some(home) = dirs::home_dir() {
+                if let Some(home) = jcode_env::home_dir() {
                     let home = shell_quote(&home.to_string_lossy());
                     let _ = self.run_shell(
                         host,

@@ -6,7 +6,7 @@ impl EnvGuard {
     pub(super) fn set(values: &[(&'static str, &str)]) -> Self {
         let mut previous = Vec::new();
         for (key, value) in values {
-            previous.push((*key, std::env::var_os(key)));
+            previous.push((*key, jcode_env::var_os(key)));
             crate::env::set_var(key, value);
         }
         Self(previous)

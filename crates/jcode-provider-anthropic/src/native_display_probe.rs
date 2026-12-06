@@ -1,6 +1,7 @@
 //! Exact-output legacy comparison and opt-in real thread CPU/allocation probe.
 use super::native_display_legacy::*;
 use super::*;
+#[cfg(target_os = "linux")]
 use std::hint::black_box;
 
 #[global_allocator]

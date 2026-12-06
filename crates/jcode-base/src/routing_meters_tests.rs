@@ -9,7 +9,7 @@ struct HomeGuard(Option<OsString>);
 
 impl HomeGuard {
     fn set(path: &std::path::Path) -> Self {
-        let prev = std::env::var_os("JCODE_HOME");
+        let prev = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", path);
         Self(prev)
     }

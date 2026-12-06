@@ -383,7 +383,7 @@ fn remote_working_dir_is_absolute(path: &str) -> bool {
 fn spawn_background_update_check(args: &Args) {
     // JCODE_NO_AUTO_UPDATE disables the whole background check (release and source builds).
     let check_updates = should_spawn_background_update_check(args)
-        && std::env::var_os("JCODE_NO_AUTO_UPDATE").is_none();
+        && jcode_env::var_os("JCODE_NO_AUTO_UPDATE").is_none();
     let auto_update = should_auto_install_update(args);
 
     if !check_updates {

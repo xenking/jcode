@@ -1231,8 +1231,8 @@ fn cursor_plan_usage_report_builds_named_limits() {
 async fn a_cursor_login_without_usage_does_not_ask_for_an_api_key() {
     let _guard = crate::storage::lock_test_env();
     let home = tempfile::TempDir::new().unwrap();
-    let previous_home = std::env::var_os("JCODE_HOME");
-    let previous_key = std::env::var_os("CURSOR_API_KEY");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
+    let previous_key = jcode_env::var_os("CURSOR_API_KEY");
     crate::env::set_var("JCODE_HOME", home.path());
     crate::env::remove_var("CURSOR_API_KEY");
     let tokens = crate::auth::cursor::CursorDirectTokens {

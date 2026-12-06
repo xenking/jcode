@@ -10,7 +10,7 @@ use std::sync::{Arc, atomic::AtomicBool};
 #[ignore = "paid live Soniox call"]
 async fn live_realtime_session_transcribes_wav() {
     let key = soniox_api_key().expect("SONIOX_API_KEY or <jcode config dir>/soniox.env");
-    let path = std::env::var("SONIOX_LIVE_WAV").expect("SONIOX_LIVE_WAV");
+    let path = jcode_env::var("SONIOX_LIVE_WAV").expect("SONIOX_LIVE_WAV");
     let bytes = std::fs::read(path).unwrap();
     // Find the `data` chunk (macOS afconvert inserts an FLLR padding chunk).
     let data = bytes

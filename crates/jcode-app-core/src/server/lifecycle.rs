@@ -93,7 +93,7 @@ pub fn configure_persistent_server() {
 }
 
 pub(crate) fn persistent_server_enabled() -> bool {
-    std::env::var(SERVER_SCOPE_ENV).as_deref() == Ok("persistent")
+    jcode_env::var(SERVER_SCOPE_ENV).as_deref() == Ok("persistent")
 }
 
 /// An implicit private daemon keeps the usual idle budget, even with debug
@@ -101,7 +101,7 @@ pub(crate) fn persistent_server_enabled() -> bool {
 pub fn configure_private_server(owner_pid: Option<u32>, idle_timeout_secs: Option<u64>) {
     if !persistent_server_enabled() && !temporary_server_enabled() {
         let timeout = idle_timeout_secs.or_else(|| {
-            std::env::var_os(TEMP_IDLE_SECS_ENV)
+            jcode_env::var_os(TEMP_IDLE_SECS_ENV)
                 .is_none()
                 .then_some(super::IDLE_TIMEOUT_SECS)
         });
@@ -287,13 +287,15 @@ async fn wait_for_owner_exit(owner_pid: Option<u32>) -> u32 {
 fn take_owner_socket() -> Option<tokio::net::UnixStream> {
     use std::os::fd::FromRawFd;
 
-    let fd = std::env::var(OWNER_FD_ENV).ok()?.parse::<i32>().ok()?;
+    let fd = jcode_env::var(OWNER_FD_ENV).ok()?.parse::<i32>().ok()?;
     crate::env::remove_var(OWNER_FD_ENV);
+    // SAFETY: F_GETFD only queries descriptor flags and touches no memory.
     if fd < 3 || unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
         return None;
     }
     // This fd is deliberately inherited by spawn_server_notify_impl. Don't
     // pass it to tools. An exec-based reload falls back to owner_pid instead.
+    // SAFETY: the inherited fd is open (checked above) and nothing else owns it.
     let socket = unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd) };
     super::socket::mark_close_on_exec(&socket);
     socket.set_nonblocking(true).ok()?;

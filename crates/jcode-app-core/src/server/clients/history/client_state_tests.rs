@@ -748,7 +748,7 @@ async fn handle_get_history_uses_live_snapshot_when_agent_is_available() {
 async fn history_attach_replays_persisted_context_occupancy() {
     let _env = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().unwrap();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp_home.path());
 
     let session_id = "session_history_context_occupancy";

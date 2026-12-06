@@ -74,7 +74,7 @@ impl RuntimeDir {
     fn new() -> Self {
         let guard = crate::storage::lock_test_env();
         let dir = tempfile::TempDir::new().unwrap();
-        let previous = std::env::var_os("JCODE_RUNTIME_DIR");
+        let previous = jcode_env::var_os("JCODE_RUNTIME_DIR");
         crate::env::set_var("JCODE_RUNTIME_DIR", dir.path());
         Self {
             _guard: guard,

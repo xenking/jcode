@@ -556,7 +556,7 @@ async fn pre_tool_hook_gates_each_nested_call() {
     )
     .unwrap();
     std::fs::set_permissions(&policy, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let prev = std::env::var_os("JCODE_HOOK_PRE_TOOL");
+    let prev = jcode_env::var_os("JCODE_HOOK_PRE_TOOL");
     crate::env::set_var("JCODE_HOOK_PRE_TOOL", policy.to_string_lossy().to_string());
     crate::config::invalidate_config_cache();
 

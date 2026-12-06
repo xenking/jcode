@@ -100,6 +100,7 @@ pub fn exchange_paths(left: &Path, right: &Path) -> Result<()> {
         let left = CString::new(left.as_os_str().as_bytes())?;
         let right = CString::new(right.as_os_str().as_bytes())?;
         #[cfg(target_os = "macos")]
+        // SAFETY: both paths are NUL-terminated CStrings that outlive the call.
         let result = unsafe { libc::renamex_np(left.as_ptr(), right.as_ptr(), libc::RENAME_SWAP) };
         #[cfg(target_os = "linux")]
         // The raw syscall: glibc gained the `renameat2` wrapper in 2.28, and

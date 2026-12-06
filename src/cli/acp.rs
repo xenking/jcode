@@ -1026,7 +1026,7 @@ impl AcpRuntime {
     fn session_environment(&self) -> Result<Option<HashMap<String, String>>> {
         match self.session_env {
             SessionEnvMode::None => Ok(None),
-            SessionEnvMode::Inherit => inherited_session_env(std::env::vars_os()).map(Some),
+            SessionEnvMode::Inherit => inherited_session_env(jcode_env::vars_os()).map(Some),
         }
     }
 
@@ -1558,7 +1558,7 @@ pub(crate) async fn run_acp_command(
     session_env: Option<SessionEnvMode>,
 ) -> Result<()> {
     let session_env =
-        SessionEnvMode::resolve(session_env, std::env::var_os("JCODE_ACP_SESSION_ENV"))?;
+        SessionEnvMode::resolve(session_env, jcode_env::var_os("JCODE_ACP_SESSION_ENV"))?;
     crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
     let (profile, tool_profile) = crate::config::config().acp_launch_profiles();
     let profile = AcpProfile::parse(profile);

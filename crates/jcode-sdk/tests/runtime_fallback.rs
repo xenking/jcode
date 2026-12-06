@@ -8,7 +8,7 @@ use std::time::Duration;
 
 #[test]
 fn sdk_fallback_child() {
-    let Some(root) = std::env::var_os("SDK_FALLBACK_CHILD_ROOT") else {
+    let Some(root) = jcode_env::var_os("SDK_FALLBACK_CHILD_ROOT") else {
         return;
     };
     let root = Path::new(&root);
@@ -19,7 +19,7 @@ fn sdk_fallback_child() {
     };
     // The fixture executable records its invocation but deliberately never binds.
     let result = ensure_runtime(&options, &|_| {});
-    if std::env::var_os("SDK_FALLBACK_WARM").is_some() {
+    if jcode_env::var_os("SDK_FALLBACK_WARM").is_some() {
         assert!(result.is_ok(), "{result:?}");
     } else {
         assert!(result.is_err());

@@ -30,7 +30,8 @@ impl Server {
         // and reconcile via their real pid).
         let run_retention = !cfg!(test)
             && temporary_server_policy.is_none()
-            && std::env::var_os("JCODE_TEST_SESSION").as_deref() != Some(std::ffi::OsStr::new("1"));
+            && jcode_env::var_os("JCODE_TEST_SESSION").as_deref()
+                != Some(std::ffi::OsStr::new("1"));
         tokio::spawn(async move {
             let manager = crate::background::global();
             let reconciled = manager.reconcile_orphaned_tasks().await;

@@ -6,6 +6,10 @@ use futures::StreamExt;
 use jcode_app_core::provider::Provider;
 
 #[tokio::main]
+#[allow(
+    clippy::await_holding_lock,
+    reason = "the env lock must cover the whole isolated acceptance run"
+)]
 async fn main() -> Result<()> {
     let _ = tokio_rustls::rustls::crypto::ring::default_provider().install_default();
     let mut args = std::env::args().skip(1);

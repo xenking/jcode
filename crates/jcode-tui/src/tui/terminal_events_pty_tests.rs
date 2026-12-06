@@ -5,7 +5,7 @@ use super::*;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::CommandExt;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 async fn next_event(events: &mut EventStream) -> Event {
     use futures::StreamExt;
@@ -59,6 +59,10 @@ fn pty_child() {
 }
 
 #[test]
+#[allow(
+    clippy::multiple_unsafe_ops_per_block,
+    reason = "the pre_exec hook is one child-only setup step"
+)]
 fn live_queries_and_fragmented_color_replies_work_through_crossterm() {
     let mut master = -1;
     let mut slave = -1;
@@ -70,8 +74,8 @@ fn live_queries_and_fragmented_color_replies_work_through_crossterm() {
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
-    // SAFETY: openpty initializes both descriptors, with no name or termios.
     assert_eq!(
+        // SAFETY: openpty initializes both descriptors, with no name or termios.
         unsafe {
             libc::openpty(
                 &mut master,
@@ -85,6 +89,7 @@ fn live_queries_and_fragmented_color_replies_work_through_crossterm() {
     );
     // SAFETY: these descriptors are newly allocated and exclusively owned.
     let mut master = unsafe { std::fs::File::from_raw_fd(master) };
+    // SAFETY: as above.
     let slave = unsafe { std::fs::File::from_raw_fd(slave) };
     let mut command = jcode_env::command(std::env::current_exe().unwrap());
     command

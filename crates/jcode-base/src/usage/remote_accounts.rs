@@ -16,7 +16,7 @@ static REMOTE: OnceLock<Mutex<RemoteAccounts>> = OnceLock::new();
 #[cfg(test)]
 pub(crate) fn run_remote_account_test_in_subprocess(test_name: &str) -> bool {
     const CHILD: &str = "JCODE_REMOTE_ACCOUNT_TEST";
-    if std::env::var(CHILD).as_deref() == Ok(test_name) {
+    if jcode_env::var(CHILD).as_deref() == Ok(test_name) {
         return false;
     }
     // Enabling the mirror is irreversible: even clearing it must keep local

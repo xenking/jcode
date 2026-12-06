@@ -9,7 +9,7 @@ struct EnvVarGuard {
 
 impl EnvVarGuard {
     fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-        let prev = std::env::var_os(key);
+        let prev = jcode_env::var_os(key);
         crate::env::set_var(key, value);
         Self { key, prev }
     }
@@ -1476,7 +1476,7 @@ fn background_timeout_honors_values_above_the_foreground_cap() {
 #[cfg(not(windows))]
 fn process_is_alive(pid: i32) -> bool {
     // Signal 0 only probes for existence; a reaped pid returns ESRCH.
-    unsafe { libc::kill(pid, 0) == 0 }
+    jcode_sys::kill(pid, 0).is_ok()
 }
 
 /// Requirement: Esc (turn cancel) must actually stop a running bash command.

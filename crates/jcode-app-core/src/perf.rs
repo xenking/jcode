@@ -433,7 +433,7 @@ fn compute_tier(
 
 fn detect_wsl() -> bool {
     let env_hint =
-        std::env::var_os("WSL_DISTRO_NAME").is_some() || std::env::var_os("WSLENV").is_some();
+        jcode_env::var_os("WSL_DISTRO_NAME").is_some() || jcode_env::var_os("WSLENV").is_some();
     env_hint || proc_version_mentions_wsl()
 }
 

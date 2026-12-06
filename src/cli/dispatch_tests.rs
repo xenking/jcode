@@ -14,7 +14,7 @@ fn cli_invocation_ignores_inherited_runtime_target() {
         "JCODE_RUNTIME_RELOAD_ID",
         "JCODE_RUNTIME_GENERATION",
     ];
-    let previous: Vec<_> = keys.iter().map(std::env::var_os).collect();
+    let previous: Vec<_> = keys.iter().map(jcode_env::var_os).collect();
     let foreign = serde_json::json!({
         "binary_path": "/nonexistent/versions/old/jcode",
         "git_hash": "oldhash123",
@@ -31,7 +31,7 @@ fn cli_invocation_ignores_inherited_runtime_target() {
 
     for key in keys {
         assert!(
-            std::env::var_os(key).is_none(),
+            jcode_env::var_os(key).is_none(),
             "{key} must not reach anything this CLI spawns"
         );
     }
@@ -99,7 +99,7 @@ impl ServerlessTestEnv {
 
     fn new() -> Self {
         Self(Self::KEYS.map(|key| {
-            let value = std::env::var_os(key);
+            let value = jcode_env::var_os(key);
             crate::env::remove_var(key);
             value
         }))

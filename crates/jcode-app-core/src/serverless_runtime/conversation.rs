@@ -233,9 +233,12 @@ mod tests {
     use jcode_serverless::{SecretString, TenantId};
     use std::sync::{Arc, Mutex};
 
+    /// Each observed request: its messages and system prompt.
+    type ObservedRequests = Vec<(Vec<Message>, String)>;
+
     #[derive(Clone, Default)]
     struct ObservingProvider {
-        requests: Arc<Mutex<Vec<(Vec<Message>, String)>>>,
+        requests: Arc<Mutex<ObservedRequests>>,
         tool_first: bool,
     }
 
@@ -288,6 +291,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn gateway_provider_receives_native_history_and_legacy_second_turn_is_tenant_scoped() {
         let _guard = crate::storage::lock_test_env();
         let home = tempfile::tempdir().unwrap();

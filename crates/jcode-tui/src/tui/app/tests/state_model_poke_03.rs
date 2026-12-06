@@ -1917,7 +1917,7 @@ GPT:
 #[test]
 fn test_login_smoke_model_picker_renders_unstacked_provider_rows() {
     const CHILD_ENV: &str = "JCODE_LOGIN_SMOKE_PICKER_CHILD";
-    if std::env::var_os(CHILD_ENV).is_none() {
+    if jcode_env::var_os(CHILD_ENV).is_none() {
         let home = tempfile::tempdir().expect("isolated model picker home");
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("tui::app::tests::test_login_smoke_model_picker_renders_unstacked_provider_rows")

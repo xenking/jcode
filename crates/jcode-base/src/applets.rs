@@ -535,7 +535,10 @@ mod tests {
 
     impl Restore {
         fn new() -> Self {
-            let home = Self(std::env::var_os("JCODE_HOME"), tempfile::tempdir().unwrap());
+            let home = Self(
+                jcode_env::var_os("JCODE_HOME"),
+                tempfile::tempdir().unwrap(),
+            );
             crate::env::set_var("JCODE_HOME", home.1.path());
             home
         }

@@ -23,7 +23,7 @@ impl Drop for FakeProvider {
 #[test]
 fn transcript_file_references_open_through_local_and_multiplexed_paired_clients() {
     let mut machine = Machine::new();
-    if let Some(binary) = std::env::var_os("JCODE_FILE_REFERENCE_TEST_BINARY") {
+    if let Some(binary) = jcode_env::var_os("JCODE_FILE_REFERENCE_TEST_BINARY") {
         machine.binary = binary.into();
     }
     let root = machine.root.path().canonicalize().unwrap();
@@ -71,7 +71,7 @@ fn transcript_file_references_open_through_local_and_multiplexed_paired_clients(
                 "0",
             ])
             .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("PATH", jcode_env::var_os("PATH").unwrap_or_default())
             .env("FAKE_PORT_FILE", &port_file)
             .env("FAKE_CONTROL_DIR", &control)
             .env("FAKE_LOG", control.join("provider.jsonl"))

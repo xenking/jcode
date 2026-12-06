@@ -291,7 +291,7 @@ where
 }
 
 pub(super) fn read_clipboard_text() -> Option<String> {
-    if std::env::var("WAYLAND_DISPLAY").is_ok()
+    if jcode_env::var("WAYLAND_DISPLAY").is_ok()
         && let Some(text) = read_wayland_clipboard_text()
     {
         return Some(text);

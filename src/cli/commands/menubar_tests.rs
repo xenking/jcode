@@ -338,6 +338,10 @@ fn passwd_home_probe_child() {
 
 #[cfg(unix)]
 #[test]
+#[allow(
+    clippy::multiple_unsafe_ops_per_block,
+    reason = "one getpwuid read; a single SAFETY argument covers it"
+)]
 fn passwd_home_matches_getpwuid_and_ignores_home_env() {
     use std::ffi::CStr;
     use std::os::unix::ffi::OsStrExt;

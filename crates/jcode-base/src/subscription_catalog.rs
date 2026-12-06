@@ -463,7 +463,7 @@ mod tests {
     fn no_base_means_no_runtime_and_no_hosted_fallback() {
         let _guard = crate::storage::lock_test_env();
         let temp = tempfile::tempdir().expect("temp home");
-        let saved_home = std::env::var_os("JCODE_HOME");
+        let saved_home = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", temp.path());
         crate::env::remove_var(JCODE_API_BASE_ENV);
         clear_runtime_env();
@@ -472,7 +472,7 @@ mod tests {
         assert!(!has_router_base());
         assert!(!apply_runtime_env());
         assert!(!is_runtime_mode_enabled());
-        assert_eq!(std::env::var("JCODE_OPENROUTER_API_BASE").ok(), None);
+        assert_eq!(jcode_env::var("JCODE_OPENROUTER_API_BASE").ok(), None);
 
         crate::env::set_var(JCODE_API_BASE_ENV, " https://gateway.example/v1/ ");
         assert_eq!(
@@ -482,7 +482,7 @@ mod tests {
         assert!(apply_runtime_env());
         assert!(is_runtime_mode_enabled());
         assert_eq!(
-            std::env::var("JCODE_OPENROUTER_API_BASE").as_deref(),
+            jcode_env::var("JCODE_OPENROUTER_API_BASE").as_deref(),
             Ok("https://gateway.example/v1")
         );
 

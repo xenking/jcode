@@ -41,7 +41,7 @@ mod tests {
     fn update_persists_and_prunes() {
         let _lock = crate::storage::lock_test_env();
         let home = tempfile::tempdir().unwrap();
-        let previous = std::env::var_os("JCODE_HOME");
+        let previous = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", home.path());
 
         let account = AccountId::parse("claude:a").unwrap();

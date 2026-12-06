@@ -275,7 +275,7 @@ impl Drop for RestoreHome {
 async fn delivered_reload_turn_does_not_launch_followup() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     let provider = RecordingProvider::default();
@@ -325,8 +325,8 @@ fn headless_startup_does_not_resume_a_lane_waiting_on_a_pending_await() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
     let runtime = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
-    let _restore_runtime = RestoreRuntime(std::env::var_os("JCODE_RUNTIME_DIR"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
+    let _restore_runtime = RestoreRuntime(jcode_env::var_os("JCODE_RUNTIME_DIR"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::env::set_var("JCODE_RUNTIME_DIR", runtime.path());
     let session = "headless-pending-await-test";
@@ -446,7 +446,7 @@ fn deliver_reminders(session: &str) -> Option<String> {
 async fn user_cancel_drops_a_queued_todo_reminder() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     let provider = RecordingProvider::default();
@@ -470,7 +470,7 @@ async fn user_cancel_drops_a_queued_todo_reminder() {
 async fn resolved_await_reminds_once_about_its_waiting_todo() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     let provider = RecordingProvider::default();
@@ -964,7 +964,7 @@ fn turn_tool_call_detection_only_looks_at_new_messages() {
 fn user_cancel_suppresses_auto_poke_until_the_user_sends_something() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     initialize_remote_session("cancelled-session", true).unwrap();
     todo::save_todos("cancelled-session", &open_snapshot().todos).unwrap();

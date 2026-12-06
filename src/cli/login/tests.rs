@@ -51,8 +51,8 @@ fn novita_login_saves_private_key_and_rejects_empty_replacement() {
 fn account_label_saves_a_second_key_without_touching_the_first() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().unwrap();
-    let prev_home = std::env::var_os("JCODE_HOME");
-    let prev_key = std::env::var_os("OPENCODE_GO_API_KEY");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let prev_key = jcode_env::var_os("OPENCODE_GO_API_KEY");
     crate::env::remove_var("OPENCODE_GO_API_KEY");
     crate::env::set_var("JCODE_HOME", temp.path());
     let profile = crate::provider_catalog::OPENCODE_GO_PROFILE;
@@ -267,7 +267,7 @@ fn cursor_browser_login_is_scriptable_but_key_and_app_import_are_not() {
 async fn cursor_print_auth_url_saves_a_resumable_flow_the_sdk_can_complete_or_cancel() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().unwrap();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
     let provider =
         crate::provider_catalog::resolve_login_provider("cursor").expect("resolve cursor");
@@ -938,7 +938,7 @@ fn obtain_api_key_prefers_flag_then_env_var() {
 #[tokio::test]
 async fn antigravity_acp_scriptable_login_is_explicitly_unsupported() {
     let _guard = crate::storage::lock_test_env();
-    let previous = std::env::var_os("JCODE_ANTIGRAVITY_CLI");
+    let previous = jcode_env::var_os("JCODE_ANTIGRAVITY_CLI");
     crate::env::set_var("JCODE_ANTIGRAVITY_CLI", "test-acp-executable");
     let provider = crate::provider_catalog::resolve_login_provider("antigravity").unwrap();
     let options = LoginOptions::default();

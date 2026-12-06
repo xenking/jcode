@@ -207,7 +207,7 @@ async fn bash_handoff_budget_starts_after_slow_pre_tool_hook() {
     use std::os::unix::fs::PermissionsExt;
 
     const CHILD: &str = "JCODE_TEST_SLOW_PRE_TOOL_DIR";
-    let Some(dir) = std::env::var_os(CHILD).map(PathBuf::from) else {
+    let Some(dir) = jcode_env::var_os(CHILD).map(PathBuf::from) else {
         let dir = tempfile::tempdir().unwrap();
         let hook = dir.path().join("pre-tool");
         std::fs::write(&hook, "#!/bin/sh\nsleep 1.5\ntouch hook-finished\n").unwrap();
@@ -225,7 +225,7 @@ async fn bash_handoff_budget_starts_after_slow_pre_tool_hook() {
                 "--nocapture",
             ])
             .env_clear()
-            .envs(std::env::vars_os().filter(|(key, _)| key == "PATH"))
+            .envs(jcode_env::vars_os().filter(|(key, _)| key == "PATH"))
             .env("HOME", dir.path())
             .env("JCODE_HOME", dir.path())
             .env("JCODE_TEST_SESSION", "1")
@@ -576,7 +576,7 @@ async fn cancel_ends_a_tool_that_ignores_the_shutdown_signal() {
 
 #[cfg(not(windows))]
 fn pid_is_alive(pid: i32) -> bool {
-    unsafe { libc::kill(pid, 0) == 0 }
+    jcode_sys::kill(pid, 0).is_ok()
 }
 
 /// A bash call that was promoted to a background task still belongs to the

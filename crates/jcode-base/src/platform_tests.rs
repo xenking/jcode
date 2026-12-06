@@ -54,12 +54,14 @@ fn spawn_detached_creates_new_session() {
     let mut child = super::spawn_detached(&mut cmd).expect("spawn detached child");
     let child_pid = child.id() as libc::pid_t;
     // pre_exec runs in the child after fork; give it a moment to call setsid.
+    // SAFETY: getsid takes a pid and touches no memory.
     let mut child_sid = unsafe { libc::getsid(child_pid) };
     for _ in 0..100 {
         if child_sid == child_pid {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
+        // SAFETY: getsid takes a pid and touches no memory.
         child_sid = unsafe { libc::getsid(child_pid) };
     }
     assert!(child_sid > 0, "getsid failed for the detached child");
@@ -191,9 +193,11 @@ fn spawn_replacement_process_returns_without_waiting_for_child_exit() {
 #[cfg(unix)]
 #[test]
 fn a_failed_exec_leaves_sigpipe_ignored_so_a_closed_pipe_is_an_error_not_a_signal() {
-    let disposition = || unsafe {
-        let mut current: libc::sigaction = std::mem::zeroed();
-        libc::sigaction(libc::SIGPIPE, std::ptr::null(), &mut current);
+    let disposition = || {
+        // SAFETY: an all-zero sigaction is a valid value for this C struct.
+        let mut current: libc::sigaction = unsafe { std::mem::zeroed() };
+        // SAFETY: a null new action makes this a read-only query into `current`.
+        unsafe { libc::sigaction(libc::SIGPIPE, std::ptr::null(), &mut current) };
         current.sa_sigaction
     };
     // The Rust runtime ignores SIGPIPE; every test binary starts that way.

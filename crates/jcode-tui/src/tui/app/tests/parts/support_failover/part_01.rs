@@ -191,7 +191,7 @@ impl Provider for OpenRouterSpecCaptureProvider {
 /// developer's credentials nor a sibling's half-applied env can leak in.
 pub(crate) fn runs_in_isolated_process(test_name: &str) -> bool {
     const CHILD: &str = "JCODE_ISOLATED_TEST_CHILD";
-    if std::env::var(CHILD).as_deref() == Ok(test_name) {
+    if jcode_env::var(CHILD).as_deref() == Ok(test_name) {
         return false;
     }
     let home = tempfile::tempdir().expect("isolated test home");

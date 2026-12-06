@@ -24,7 +24,7 @@ pub(crate) fn ssh_remote_host() -> Option<String> {
 }
 
 fn read_label_env(name: &str) -> Option<String> {
-    match std::env::var(name) {
+    match jcode_env::var(name) {
         Ok(value) => Some(value),
         Err(std::env::VarError::NotPresent) => None,
         Err(std::env::VarError::NotUnicode(_)) => {

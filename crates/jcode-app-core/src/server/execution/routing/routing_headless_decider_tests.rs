@@ -49,7 +49,7 @@ fn set_routing(mode: &str) {
 /// installed by `route_unattached_turn` stays out of every other test.
 fn in_child_process(test: &str) -> bool {
     const CHILD: &str = "JCODE_HEADLESS_DECIDER_TEST";
-    if std::env::var_os(CHILD).is_some() {
+    if jcode_env::var_os(CHILD).is_some() {
         return false;
     }
     let home = tempfile::tempdir().unwrap();
