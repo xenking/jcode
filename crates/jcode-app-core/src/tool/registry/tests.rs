@@ -1270,10 +1270,11 @@ fn the_dialect_sweep_catches_the_issue_754_schema() {
 #[tokio::test]
 async fn only_the_known_open_world_tools_are_ineligible_for_openai_strict_mode() {
     // Applet views, state, and patch payloads accept open objects.
+    // ask.body.view accepts the same open View shape without actions.
     // todo's update items are open on purpose: repeating every item field a
     // third time cost ~230 tokens per request. apply_todo_patch rejects
     // unknown fields instead.
-    const KNOWN_OPEN_WORLD_TOOLS: &[&str] = &["applet", "batch", "browser", "todo"];
+    const KNOWN_OPEN_WORLD_TOOLS: &[&str] = &["applet", "ask", "batch", "browser", "todo"];
 
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
     let registry = Registry::new(provider).await;
