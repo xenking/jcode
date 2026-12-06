@@ -70,16 +70,8 @@ mod tests {
     #[test]
     fn unset_runtime_override_resolves_to_the_isolated_dir() {
         let _lock = crate::test_jcode_home_lock();
-        let saved = std::env::var_os("JCODE_RUNTIME_DIR");
-        unsafe {
-            std::env::remove_var("JCODE_RUNTIME_DIR");
-        }
+        let _unset = jcode_env::EnvVarGuard::remove("JCODE_RUNTIME_DIR");
         let (runtime, user) = (crate::runtime_dir(), crate::user_runtime_dir());
-        unsafe {
-            if let Some(saved) = saved {
-                std::env::set_var("JCODE_RUNTIME_DIR", saved);
-            }
-        }
         assert_eq!(runtime, isolated_test_runtime_dir());
         assert_eq!(user, isolated_test_runtime_dir());
         assert_ne!(runtime, isolated_test_home());
