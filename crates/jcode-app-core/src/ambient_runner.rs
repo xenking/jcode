@@ -539,7 +539,7 @@ impl AmbientRunnerHandle {
         item: &ScheduledItem,
         parent_session_id: &str,
     ) -> anyhow::Result<String> {
-        let mut child = scheduled_session::scheduled_child_session(item, parent_session_id);
+        let mut child = scheduled_session::scheduled_child_session(item, parent_session_id)?;
         child.mark_closed_unregistered();
         child.save()?;
 

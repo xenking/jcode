@@ -48,10 +48,10 @@ fn snapshot_child_session(
     })?;
 
     let mut child = Session::create(Some(parent_session_id.to_string()), None);
+    child.inherit_messages(&parent)?;
     child.inherit_from(
         &parent,
-        Inherit::MESSAGES
-            | Inherit::COMPACTION
+        Inherit::COMPACTION
             | Inherit::SYSTEM_PROMPT
             | Inherit::WORKING_DIR
             // Keep the same provider account. Replayed provider-native blocks

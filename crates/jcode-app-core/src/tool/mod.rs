@@ -133,7 +133,7 @@ mod side_panel;
 #[path = "assist/skill.rs"]
 mod skill;
 #[path = "todo/todo.rs"]
-mod todo;
+pub(crate) mod todo;
 #[path = "ui/user_response.rs"]
 mod user_response;
 #[path = "web/webfetch.rs"]

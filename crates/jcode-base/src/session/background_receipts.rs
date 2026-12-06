@@ -10,6 +10,18 @@ fn directory(session_id: &str) -> anyhow::Result<PathBuf> {
 }
 
 fn path(session_id: &str, call_id: &str, handoff: &str) -> anyhow::Result<PathBuf> {
+    // The task ID is in the first paragraph. History shaping can replace
+    // the guidance after it without changing which task owns the receipts.
+    let handoff = handoff
+        .split_once("\n\n")
+        .map(|(header, _)| header)
+        .filter(|header| {
+            header.starts_with("Tool '")
+                && header.contains(" was moved to background ")
+                && header.contains(" (task_id: ")
+                && header.ends_with(").")
+        })
+        .unwrap_or(handoff);
     let mut digest = Sha256::new();
     digest.update((call_id.len() as u64).to_le_bytes());
     digest.update(call_id.as_bytes());

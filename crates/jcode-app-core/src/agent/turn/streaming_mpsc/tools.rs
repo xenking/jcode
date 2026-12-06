@@ -481,7 +481,7 @@ impl Agent {
 
                 match result {
                     Ok(output) => {
-                        let output = cap_tool_output_for_history(&tc.name, output);
+                        let output = self.shape_tool_output_for_history(&tc.name, output);
                         let codemode =
                             crate::tool::codemode_ledger::output_summary(&tc.name, &output);
                         let ask = crate::tool::ask_output_record(&tc.name, &output);
@@ -524,7 +524,14 @@ impl Agent {
                                         tool_use_id,
                                         content,
                                         ..
-                                    } if tool_use_id == &tc.id => Some(content.clone()),
+                                    } if tool_use_id == &tc.id => Some(
+                                        crate::session::tool_result_for_display(
+                                            self.session.id(),
+                                            &tc.name,
+                                            content,
+                                        )
+                                        .into_owned(),
+                                    ),
                                     _ => None,
                                 })
                             })
@@ -538,6 +545,7 @@ impl Agent {
                             output: output_text,
                             error: None,
                         });
+                        self.emit_tool_token_usage(event_tx, &tc.id);
 
                         if !side_pane_images.is_empty() {
                             logging::info(&format!(
@@ -577,6 +585,7 @@ impl Agent {
                             None,
                             None,
                         );
+                        self.emit_tool_token_usage(event_tx, &tc.id);
                         if awaits_owner {
                             self.persist_session_now()?;
                             crate::tool::applet::clear_completed_wait(
@@ -664,6 +673,7 @@ impl Agent {
                     }],
                     Some(tool_elapsed.as_millis() as u64),
                 );
+                self.emit_tool_token_usage(event_tx, &tc.id);
                 self.persist_session_now()?;
                 if !is_reload {
                     crate::tool::applet::clear_completed_wait(
@@ -719,7 +729,7 @@ impl Agent {
                 } else {
                     "by the user".to_string()
                 };
-                let bg_msg = tool_handoff::adopt_tool_call(
+                let mut bg_msg = tool_handoff::adopt_tool_call(
                     &tc.name,
                     tool_handoff::handoff_display_name(&tc.input),
                     self.session.id(),
@@ -729,6 +739,7 @@ impl Agent {
                 )
                 .await;
                 abort_tool_on_drop.0 = None;
+                self.dedup_background_guidance(&mut bg_msg);
 
                 let _ = event_tx.send(ServerEvent::ToolDone {
                     memory: None,
@@ -749,6 +760,7 @@ impl Agent {
                     }],
                     Some(tool_elapsed.as_millis() as u64),
                 );
+                self.emit_tool_token_usage(event_tx, &tc.id);
                 self.session.save()?;
 
                 self.background_tool_signal.reset();

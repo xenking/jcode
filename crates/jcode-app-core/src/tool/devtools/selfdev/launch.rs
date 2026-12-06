@@ -17,10 +17,10 @@ pub fn enter_selfdev_session(
                     Some(parent_session_id.to_string()),
                     Some("Self-development session".to_string()),
                 );
+                child.inherit_messages(&parent)?;
                 child.inherit_from(
                     &parent,
-                    Inherit::MESSAGES
-                        | Inherit::COMPACTION
+                    Inherit::COMPACTION
                         | Inherit::ROUTE
                         | Inherit::SUBAGENT_MODEL
                         | Inherit::AUTONOMY

@@ -43,6 +43,11 @@ async fn backgrounded_codemode_receipts_survive_session_reload() {
     .await
     .unwrap();
     assert!(handoff.output.contains("moved to background"));
+    let displayed_handoff = handoff.output.replace(
+        crate::tool::BACKGROUND_WAIT_GUIDANCE,
+        "(Same background-task guidance as above.)",
+    );
+    assert_ne!(displayed_handoff, handoff.output);
     session.add_message(
         Role::Assistant,
         vec![ContentBlock::ToolUse {
@@ -56,7 +61,7 @@ async fn backgrounded_codemode_receipts_survive_session_reload() {
         Role::User,
         vec![ContentBlock::ToolResult {
             tool_use_id: call_id.into(),
-            content: handoff.output.clone(),
+            content: displayed_handoff.clone(),
             is_error: None,
         }],
     );
@@ -78,7 +83,7 @@ async fn backgrounded_codemode_receipts_survive_session_reload() {
     let reloaded = Session::load(&session_id).unwrap();
     let rows = render_messages(&reloaded);
     let row = rows.iter().find(|row| row.role == "tool").unwrap();
-    assert_eq!(row.content, handoff.output);
+    assert_eq!(row.content, displayed_handoff);
     let receipts = row
         .codemode
         .as_ref()
@@ -91,7 +96,7 @@ async fn backgrounded_codemode_receipts_survive_session_reload() {
     );
 
     let mut child = Session::create(Some(session_id), None);
-    child.inherit_from(&reloaded, crate::session::Inherit::MESSAGES);
+    child.inherit_messages(&reloaded).unwrap();
     child.save().unwrap();
     let child = Session::load(child.id()).unwrap();
     let child_rows = render_messages(&child);

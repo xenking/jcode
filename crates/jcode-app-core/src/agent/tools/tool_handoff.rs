@@ -225,7 +225,7 @@ async fn wait_for_started_tool(
                 &ctx.tool_call_id,
                 &automatic_handoff_reason(handoff.unwrap_or_default()),
                 work,
-            ).await))
+            ).await).with_metadata(serde_json::json!({"background": true})))
         }
     }
 }

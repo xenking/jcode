@@ -315,34 +315,35 @@ fn validate_unique_names(todos: &[Value]) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn public_todos(todos: &[TodoItem]) -> Result<Value> {
-    let mut value = serde_json::to_value(todos)?;
-    if let Some(items) = value.as_array_mut() {
-        for item in items {
-            let fields = item
-                .as_object_mut()
-                .ok_or_else(|| anyhow::anyhow!("Serialized todo must be an object"))?;
-            fields.remove("id");
-            if let Some(name) = fields.remove("content") {
-                fields.insert("name".into(), name);
-            }
-            if let Some(description) = fields.remove("details") {
-                fields.insert("description".into(), description);
-            }
-            if let Some(after) = fields.get_mut("lane_after").and_then(Value::as_array_mut) {
-                for id in after {
-                    if let Some(todo) = todos
-                        .iter()
-                        .find(|todo| Some(todo.id.as_str()) == id.as_str())
-                    {
-                        *id = json!(todo.content);
-                    }
+pub(super) fn public_todos(todos: &[TodoItem]) -> Result<Vec<Value>> {
+    let mut items = todos
+        .iter()
+        .map(serde_json::to_value)
+        .collect::<serde_json::Result<Vec<_>>>()?;
+    for item in &mut items {
+        let fields = item
+            .as_object_mut()
+            .ok_or_else(|| anyhow::anyhow!("Serialized todo must be an object"))?;
+        fields.remove("id");
+        if let Some(name) = fields.remove("content") {
+            fields.insert("name".into(), name);
+        }
+        if let Some(description) = fields.remove("details") {
+            fields.insert("description".into(), description);
+        }
+        if let Some(after) = fields.get_mut("lane_after").and_then(Value::as_array_mut) {
+            for id in after {
+                if let Some(todo) = todos
+                    .iter()
+                    .find(|todo| Some(todo.id.as_str()) == id.as_str())
+                {
+                    *id = json!(todo.content);
                 }
             }
-            if let Some(dependencies) = fields.remove("lane_after") {
-                fields.insert("lane_dependencies".into(), dependencies);
-            }
+        }
+        if let Some(dependencies) = fields.remove("lane_after") {
+            fields.insert("lane_dependencies".into(), dependencies);
         }
     }
-    Ok(value)
+    Ok(items)
 }

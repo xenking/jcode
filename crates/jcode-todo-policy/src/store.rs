@@ -18,6 +18,8 @@ pub enum TodoFile {
     Plan,
     GateObservations,
     ReviewState,
+    /// The plan as the model last saw it in a todo result.
+    ModelView,
     /// Swarm lane links: which coordinator lane this worker session owns, or
     /// which workers own this coordinator's lanes.
     LaneLinks,
@@ -31,6 +33,7 @@ impl TodoFile {
             Self::Plan => "-plan",
             Self::GateObservations => "-gate-observations",
             Self::ReviewState => "-review-state",
+            Self::ModelView => "-model-view",
             Self::LaneLinks => "-lane-links",
         }
     }

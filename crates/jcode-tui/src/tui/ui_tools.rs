@@ -1357,6 +1357,11 @@ pub(super) fn tool_usage_spans(
     ]
 }
 
+#[path = "ui_tools/token_pair.rs"]
+mod token_pair;
+use token_pair::subcall_token_badge;
+pub(super) use token_pair::{fitted_tool_usage_label, tool_token_pair, tool_token_pair_label};
+
 pub(super) fn render_batch_subcall_line(
     tool: &ToolCall,
     icon: &str,
@@ -1367,19 +1372,11 @@ pub(super) fn render_batch_subcall_line(
 ) -> Line<'static> {
     let display_name = resolve_display_tool_name(&tool.name).to_string();
     let token_badge = output_content.map(|content| {
-        let tokens = crate::message::estimate_text(crate::message::TokenFamily::default(), content);
-        let color = match crate::util::approx_tool_output_token_severity(tokens) {
-            crate::util::ApproxTokenSeverity::Normal => rgb(118, 118, 118),
-            crate::util::ApproxTokenSeverity::Warning => rgb(214, 184, 92),
-            crate::util::ApproxTokenSeverity::Danger => rgb(224, 118, 118),
-        };
-        (
-            tool_usage_label(
-                &crate::util::format_approx_token_count(tokens),
-                None,
-                content,
-            ),
-            color,
+        subcall_token_badge(
+            tool,
+            content,
+            &format!("    {icon} {display_name}"),
+            max_width,
         )
     });
     let intent = tool

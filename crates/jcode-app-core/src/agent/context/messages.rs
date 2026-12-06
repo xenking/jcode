@@ -86,6 +86,41 @@ impl Agent {
         id
     }
 
+    pub(super) fn emit_tool_token_usage(
+        &self,
+        events: &crate::stream_batching::BatchingSender,
+        call_id: &str,
+    ) {
+        let mut blocks = self
+            .session
+            .iter_messages()
+            .rev()
+            .flat_map(|m| m.content.iter().rev());
+        let Some(result) = blocks.find(|block| matches!(block, ContentBlock::ToolResult { tool_use_id, .. } if tool_use_id == call_id)) else {
+            return;
+        };
+        let Some(call) =
+            blocks.find(|block| matches!(block, ContentBlock::ToolUse { id, .. } if id == call_id))
+        else {
+            return;
+        };
+        let family = crate::message::TokenFamily::from_model(&self.provider_model());
+        let (_, argument_tokens) =
+            crate::compaction::conversation_block_tokens(family, Role::Assistant, call, false);
+        let (_, result_tokens) =
+            crate::compaction::conversation_block_tokens(family, Role::User, result, false);
+        if events
+            .send(ServerEvent::ToolTokenUsage {
+                call_id: call_id.to_owned(),
+                argument_tokens,
+                result_tokens,
+            })
+            .is_err()
+        {
+            crate::logging::info("Tool token usage has no active event receiver");
+        }
+    }
+
     pub(crate) fn add_message_ext(
         &mut self,
         role: Role,
@@ -358,6 +393,97 @@ mod durable_error_tests {
                 "second question",
                 "repeated answer"
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn rewind_discards_the_todo_receipt_baseline() {
+        use crate::tool::{Tool, ToolContext, ToolExecutionMode, todo::TodoTool};
+        use serde_json::json;
+
+        let _lock = crate::storage::lock_test_env();
+        let _home = TestHome::new();
+        let mut agent = Agent::new(Arc::new(NoNetworkProvider), Registry::empty());
+        let tool = TodoTool::new();
+        let context = ToolContext {
+            session_id: agent.session_id().to_owned(),
+            execution_mode: ToolExecutionMode::AgentTurn,
+            message_id: "todo-test".into(),
+            tool_call_id: "todo-test".into(),
+            working_dir: None,
+            stdin_request_tx: None,
+            graceful_shutdown_signal: None,
+        };
+        let rows = (0..12)
+            .map(|i| {
+                json!({
+                    "name": format!("task {i}"), "status": "pending", "priority": "high",
+                })
+            })
+            .collect::<Vec<_>>();
+        agent.add_message(Role::User, Message::user("Seed the plan").content);
+        let seed = tool
+            .execute(json!({"add": rows}), context.clone())
+            .await
+            .unwrap();
+        agent.add_message(
+            Role::User,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: "seed".into(),
+                content: seed.output,
+                is_error: None,
+            }],
+        );
+        agent.add_message(Role::Assistant, Message::user("Plan seeded").content);
+        let keep = agent.session.rewind_target_count();
+        agent.add_message(Role::User, Message::user("Remove the last task").content);
+        let removed = tool
+            .execute(json!({"remove":["task 11"]}), context.clone())
+            .await
+            .unwrap();
+        assert!(
+            removed.output.starts_with("Todo delta:\n"),
+            "{}",
+            removed.output
+        );
+        agent.add_message(
+            Role::User,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: "removed".into(),
+                content: removed.output,
+                is_error: None,
+            }],
+        );
+        agent.add_message(Role::Assistant, Message::user("Task removed").content);
+        assert_eq!(agent.rewind_to_message(keep), Ok(2));
+
+        let updated = tool
+            .execute(
+                json!({"update":[{"name":"task 0", "status":"in_progress"}]}),
+                context.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            updated.output.starts_with('['),
+            "expected a full echo after rewind: {}",
+            updated.output
+        );
+        assert!(updated.output.contains("\"task 0\""));
+        assert!(!updated.output.contains("\"task 11\""));
+
+        assert_eq!(agent.undo_rewind(), Ok(2));
+        let updated = tool
+            .execute(
+                json!({"update":[{"name":"task 1", "status":"in_progress"}]}),
+                context,
+            )
+            .await
+            .unwrap();
+        assert!(
+            updated.output.starts_with('['),
+            "expected a full echo after undo: {}",
+            updated.output
         );
     }
 

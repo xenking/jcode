@@ -1045,6 +1045,14 @@ export type ApiEvent =
       /** What a completed `memory` call read or wrote, as entries. */
       memory?: MemoryDisplay;
     }
+  | {
+      /** Estimated provider context charge of both sides of a completed tool call. */
+      ev: "tool_token_usage";
+      session_id: string;
+      call_id: string;
+      argument_tokens: number;
+      result_tokens: number;
+    }
   | { ev: "side_panel_state"; session_id: string; snapshot: SidePanelSnapshot }
   | { ev: "applet_state"; session_id: string; snapshot: AgentApplets }
   | { ev: "side_pane_images"; session_id: string; images: RenderedImage[] }
@@ -1354,6 +1362,7 @@ export const KNOWN_EVENT_KINDS = [
   "tool_exec",
   "tool_receipts",
   "tool_done",
+  "tool_token_usage",
   "token_usage",
   "request_usage",
   "context_cap_changed",

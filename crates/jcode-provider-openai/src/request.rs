@@ -3,9 +3,6 @@ use jcode_message_types::{
     ContentBlock, Message as ChatMessage, Role, TOOL_OUTPUT_MISSING_TEXT, ToolDefinition,
     sanitize_tool_id,
 };
-use jcode_provider_core::openai_schema::{
-    openai_compatible_schema, schema_supports_strict, strict_normalize_schema,
-};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -52,36 +49,8 @@ pub fn is_openai_encrypted_content_too_large_error(error: &str) -> bool {
             || lower.contains("largestringparam"))
 }
 
-pub fn build_tools(tools: &[ToolDefinition]) -> Vec<Value> {
-    tools
-        .iter()
-        .filter(|t| !t.defer_loading)
-        .map(build_tool)
-        .collect()
-}
-
-/// Build the Responses API definition for one tool.
-pub fn build_tool(t: &ToolDefinition) -> Value {
-    if let Some(tool) = raw_exec::custom_tool(t) {
-        return tool;
-    }
-    let compatible_schema = openai_compatible_schema(&t.input_schema);
-    let supports_strict = schema_supports_strict(&compatible_schema);
-    let parameters = if supports_strict {
-        strict_normalize_schema(&compatible_schema)
-    } else {
-        compatible_schema
-    };
-    serde_json::json!({
-        "type": "function",
-        "name": t.name,
-        // Prompt-visible. Approximate token cost for this field:
-        // t.description_token_estimate().
-        "description": t.description,
-        "strict": supports_strict,
-        "parameters": parameters,
-    })
-}
+mod tool_schema;
+pub use tool_schema::{build_tool, build_tools};
 
 const DEFERRED_TOOLS_SNAPSHOT: &str = "jcode_deferred_tools";
 
@@ -854,10 +823,12 @@ mod tests {
                 .filter(|msg| msg.role == Role::Assistant)
                 .count();
             assert_eq!(items.len(), calls * 2);
-            for pair in items.chunks_exact(2) {
-                assert_eq!(pair[0]["type"], "function_call");
-                assert_eq!(pair[1]["type"], "function_call_output");
-                assert_eq!(pair[0]["call_id"], pair[1]["call_id"]);
+            let (pairs, remainder) = items.as_chunks::<2>();
+            assert!(remainder.is_empty());
+            for [call, output] in pairs {
+                assert_eq!(call["type"], "function_call");
+                assert_eq!(output["type"], "function_call_output");
+                assert_eq!(call["call_id"], output["call_id"]);
             }
         }
     }

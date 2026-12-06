@@ -12,6 +12,47 @@
 use super::*;
 use serde_json::json;
 
+#[test]
+fn responses_hot_tools_accept_omissions_without_relaxing_other_tools() {
+    let definition = |name: &str, primary: &str| {
+        ToolDefinition::new(
+            name,
+            "d",
+            json!({
+                "type": "object",
+                "properties": {
+                    (primary): {"type": "string"},
+                    "intent": {"type": "string"},
+                    "notify": {"type": "boolean"}
+                },
+                "required": [primary, "intent"],
+                "additionalProperties": false
+            }),
+        )
+    };
+    let tools = build_tools(&[
+        definition("bash", "command"),
+        definition("bg", "action"),
+        definition("write", "file_path"),
+    ]);
+    for (tool, required) in tools.iter().zip(["command", "action"]) {
+        assert_eq!(tool["strict"], false);
+        assert_eq!(tool["parameters"]["required"], json!([required, "intent"]));
+        assert_eq!(
+            tool["parameters"]["properties"]["notify"]["type"],
+            "boolean"
+        );
+        assert!(tool["description"].as_str().unwrap().contains("Omit"));
+    }
+    assert_eq!(tools[2]["strict"], true);
+    assert!(
+        tools[2]["parameters"]["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("notify"))
+    );
+}
+
 fn legacy_reorder_outputs<F: FnMut(OpenAiRequestLogLevel, &str)>(
     normalized: Vec<Value>,
     missing_output: &str,

@@ -121,19 +121,13 @@ pub enum ServerEvent {
     /// Assistant text message boundary within a provider response.
     TextDone,
 
-    /// Streaming reasoning/thinking delta (raw, unformatted model text).
-    ///
-    /// Unlike [`ServerEvent::TextDelta`], this carries the model's reasoning as
-    /// raw text deltas so the client can render the in-progress line live
-    /// (token-by-token) rather than waiting for a whole line to complete. The
-    /// client is responsible for the dim+italic styling. Clients that predate
-    /// this event simply ignore it (reasoning is still persisted as a
-    /// history-only trace and shown when the message commits).
+    /// Raw reasoning text for live client styling. Recorded in history even
+    /// when older clients ignore this event.
+    #[serde(rename = "reasoning_delta")]
     ReasoningDelta { text: String },
 
-    /// Reasoning/thinking finished for the current step. Lets the client close
-    /// its live reasoning region (flush the partial line, add separators) before
-    /// normal output or a tool call begins.
+    /// Close the live reasoning region before normal text or a tool call.
+    #[serde(rename = "reasoning_done")]
     ReasoningDone {
         /// Wall-clock reasoning duration in seconds, when known.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -177,6 +171,14 @@ pub enum ServerEvent {
         /// Display-only memory entries of a memory call or injection.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         memory: Option<Box<jcode_session_types::MemoryDisplay>>,
+    },
+
+    /// The tool call and result charges in the provider conversation estimate.
+    #[serde(rename = "tool_token_usage")]
+    ToolTokenUsage {
+        call_id: String,
+        argument_tokens: usize,
+        result_tokens: usize,
     },
 
     /// Rendered images produced during the live turn, including image-bearing

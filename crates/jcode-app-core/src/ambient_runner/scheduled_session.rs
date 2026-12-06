@@ -1,7 +1,10 @@
 use super::{ScheduledItem, Session, logging};
 use crate::session::Inherit;
 
-pub(super) fn scheduled_child_session(item: &ScheduledItem, parent_session_id: &str) -> Session {
+pub(super) fn scheduled_child_session(
+    item: &ScheduledItem,
+    parent_session_id: &str,
+) -> anyhow::Result<Session> {
     let mut child = match Session::load(parent_session_id) {
         Ok(parent) => {
             let mut child = Session::create(
@@ -12,10 +15,10 @@ pub(super) fn scheduled_child_session(item: &ScheduledItem, parent_session_id: &
                         .unwrap_or_else(|| "Scheduled task".to_string()),
                 ),
             );
+            child.inherit_messages(&parent)?;
             child.inherit_from(
                 &parent,
-                Inherit::MESSAGES
-                    | Inherit::COMPACTION
+                Inherit::COMPACTION
                     | Inherit::ACCOUNT_ROUTE
                     | Inherit::AGENT_MODEL_OVERRIDES
                     | Inherit::SUBAGENT_MODEL
@@ -61,5 +64,5 @@ pub(super) fn scheduled_child_session(item: &ScheduledItem, parent_session_id: &
         }
     };
     child.mark_agent_started();
-    child
+    Ok(child)
 }
