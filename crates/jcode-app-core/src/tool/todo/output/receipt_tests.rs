@@ -211,6 +211,42 @@ async fn receipt_reports_changes_by_other_writers_since_the_model_last_looked() 
     assert_eq!(changed_names(&receipt(&after.output)), ["receipt task 2"]);
 }
 
+#[tokio::test]
+async fn receipt_updates_dependents_when_a_prerequisite_is_renamed() {
+    let _guard = crate::storage::lock_test_env();
+    let directory = tempfile::TempDir::new().unwrap();
+    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    crate::env::set_var("JCODE_HOME", directory.path());
+    let session = "receipt-rename-dependency";
+    let tool = TodoTool::new();
+    let filler = seed()["add"].clone();
+    let initial = tool.execute(json!({"phases": [
+        {"phase": 1, "lanes": [
+            {"lane": "base", "items": [{"name": "Build", "status": "pending", "priority": "high"}]},
+            {"lane": "unrelated", "items": filler}
+        ]},
+        {"phase": 2, "lanes": [{"lane": "checks", "after": ["Build"], "items": [
+            {"name": "Test", "status": "pending", "priority": "high"}
+        ]}]}
+    ]}), model(session)).await.unwrap();
+    let mut rows = serde_json::Deserializer::from_str(&initial.output).into_iter::<Vec<Value>>();
+    let rows = rows.next().unwrap().unwrap();
+    let test = rows.iter().find(|row| row["name"] == "Test").unwrap();
+    assert_eq!(test["lane_dependencies"], json!(["Build"]));
+
+    let output = tool
+        .execute(
+            json!({"update": [{"name": "Build", "rename_to": "Compile"}]}),
+            model(session),
+        )
+        .await
+        .unwrap();
+    let delta = receipt(&output.output);
+    assert_eq!(delta["removed"], json!(["Build"]));
+    assert_eq!(changed_names(&delta), ["Compile", "Test"], "{delta}");
+    assert_eq!(delta["changed"][1]["lane_dependencies"], json!(["Compile"]));
+}
+
 /// A model that reads only the newest result can still name its open items.
 #[tokio::test]
 async fn receipt_lists_open_items_by_status() {

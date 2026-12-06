@@ -21,7 +21,11 @@ pub(super) fn render(
     after: Snapshot<'_>,
     full: &str,
 ) -> Result<Option<String>> {
-    let old_map: HashMap<_, _> = previous.iter().map(|row| (row.id.as_str(), row)).collect();
+    let old_map: HashMap<_, _> = previous
+        .iter()
+        .map(|row| row.id.as_str())
+        .zip(names::public_todos(previous)?)
+        .collect();
     let new_map: HashMap<_, _> = after
         .rows
         .iter()
@@ -30,7 +34,7 @@ pub(super) fn render(
     let public = names::public_todos(after.rows)?;
     let mut changed = Vec::new();
     for (row, public) in after.rows.iter().zip(&public) {
-        if old_map.get(row.id.as_str()).copied() != Some(row) {
+        if old_map.get(row.id.as_str()) != Some(public) {
             let mut public = public.clone();
             for field in super::output::COMPACT_ECHO_DROPPED_TODO_FIELDS {
                 if let Some(object) = public.as_object_mut() {
