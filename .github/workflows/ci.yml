@@ -277,7 +277,7 @@ jobs:
           # race on the shared `~/.rustup/downloads/*.partial` file and fail with
           # "could not rename ... No such file or directory". Fetching it once here
           # removes the race. (Was failing every Build & Test job.)
-          components: rust-src
+          components: ${{ runner.os == 'macOS' && 'rust-src, clippy' || 'rust-src' }}
 
       - uses: Swatinem/rust-cache@v2
         if: ${{ runner.os == 'macOS' || env.JCODE_CI_HAS_JUSTRUST != 'true' }}
@@ -565,6 +565,11 @@ jobs:
         shell: bash
         run: |
           scripts/check_warning_budget.sh
+
+      - name: Lint Anthropic test targets (macOS)
+        if: runner.os == 'macOS'
+        # Its Linux-only replay probes must leave the other test targets clean.
+        run: bash scripts/justrust_ci_run.sh clippy --locked --target ${{ matrix.target }} -p jcode-provider-anthropic --all-targets -- -D warnings
 
       - name: Security preflight (Linux)
         if: ${{ !cancelled() && runner.os == 'Linux' }}
