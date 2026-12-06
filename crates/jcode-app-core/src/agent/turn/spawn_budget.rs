@@ -71,7 +71,7 @@ impl<'turn> WorkerBudget<'turn> {
             native_requests: false,
             replay_verdicts: None,
         };
-        if let Some(limits) = session.spawn_grant().map(|grant| grant.limits)
+        if let Some(limits) = session.spawn_limits()
             && (limits.requests.is_some() || limits.runtime_secs.is_some())
         {
             if let Some(native) = worker_budget::effective_limits(session.id())? {
@@ -87,7 +87,7 @@ impl<'turn> WorkerBudget<'turn> {
     /// provider must ask before it replays a request that failed mid-stream.
     pub(super) fn request_scope(&mut self, session: &Session) -> WorkerRequest {
         let (gate, verdicts) = jcode_provider_core::request_scope::replay_gate();
-        let budgeted = session.spawn_grant().is_some();
+        let budgeted = session.spawn_limits().is_some();
         self.replay_verdicts = budgeted.then_some(verdicts);
         WorkerRequest {
             pinned: session.is_swarm_worker(),
@@ -113,7 +113,7 @@ impl<'turn> WorkerBudget<'turn> {
     }
 
     pub(super) fn before_round(&mut self, session: &mut Session) -> Result<Option<String>> {
-        let Some(mut limits) = session.spawn_grant().map(|grant| grant.limits) else {
+        let Some(mut limits) = session.spawn_limits() else {
             return if session.is_swarm_worker() {
                 jcode_base::worker_budget::take_warning(session.id())
             } else {
@@ -188,11 +188,10 @@ impl<'turn> WorkerBudget<'turn> {
         session: &mut Session,
         estimated_prompt_tokens: u64,
     ) -> Result<bool> {
-        let Some(grant) = session.spawn_grant() else {
+        let Some(limits) = session.spawn_limits() else {
             return Ok(true);
         };
-        if grant
-            .limits
+        if limits
             .context_tokens
             .is_some_and(|cap| estimated_prompt_tokens > cap)
         {

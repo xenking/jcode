@@ -69,8 +69,8 @@ pub(super) fn ensure_unmetered_coordinator(coordinator: &str) -> Result<()> {
         .context("cannot verify the coordinator's provider request grant")?;
     ensure!(
         session
-            .spawn_grant()
-            .is_none_or(|grant| grant.limits.requests.is_none()),
+            .spawn_limits()
+            .is_none_or(|limits| limits.requests.is_none()),
         "coordinator has a provider request limit without a native budget ledger"
     );
     Ok(())

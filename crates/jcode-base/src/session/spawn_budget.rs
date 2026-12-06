@@ -1,8 +1,12 @@
 use super::Session;
 use anyhow::Result;
-use jcode_session_types::{SpawnLimitKind, SpawnUsage};
+use jcode_session_types::{SpawnLimitKind, SpawnLimits, SpawnUsage};
 
 impl Session {
+    pub fn spawn_limits(&self) -> Option<SpawnLimits> {
+        self.spawn_grant.as_ref().map(|grant| grant.limits)
+    }
+
     pub fn spawn_usage(&self) -> SpawnUsage {
         self.spawn_usage
     }
