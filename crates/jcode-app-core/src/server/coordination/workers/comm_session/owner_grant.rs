@@ -45,8 +45,8 @@ pub(in crate::server) async fn set(
             let session = Session::load_startup_stub(target)?;
             Some((
                 session
-                    .spawn_limits()
-                    .map_or_else(SpawnLimits::default, std::convert::identity),
+                    .spawn_grant()
+                    .map_or_else(SpawnLimits::default, |grant| grant.limits),
                 session.created_at().timestamp(),
             ))
         } else {

@@ -159,10 +159,12 @@ pub(super) async fn admit(
                 runtime_secs: edit.runtime_secs,
                 ..Default::default()
             })
+    } else if let Some(limits) = worker_limits {
+        limits
     } else {
-        worker_limits
-            .or_else(|| parent.as_ref().map(|grant| grant.limits))
-            .map_or_else(SpawnLimits::default, std::convert::identity)
+        parent
+            .as_ref()
+            .map_or_else(SpawnLimits::default, |grant| grant.limits)
     };
     let limits = level_limits(&level, inherited)?;
     request.limits.tool_calls = request
