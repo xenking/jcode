@@ -371,3 +371,109 @@ async fn conversation_breakdown_splits_each_block_class_and_sums_to_the_total() 
     );
     assert!(tool_results.tools[0].tokens > 0);
 }
+
+/// A repeated guidance paragraph is stored as a pointer. When compaction
+/// folds the only full copy, the request carries the paragraph again.
+#[tokio::test]
+async fn deduplicated_tool_guidance_survives_compaction_of_its_first_copy() {
+    let _lock = crate::storage::lock_test_env();
+    let provider: Arc<dyn Provider> = Arc::new(ArchiveReplayProvider { images: false });
+    let mut agent = Agent::new(provider, Registry::empty());
+    let guidance = crate::tool::BACKGROUND_WAIT_GUIDANCE;
+    for task in 1..=3 {
+        let id = format!("call_bg_{task}");
+        agent.add_message(
+            Role::Assistant,
+            vec![ContentBlock::ToolUse {
+                id: id.clone(),
+                name: "bash".into(),
+                input: serde_json::json!({"command": "sleep 1", "run_in_background": true}),
+                thought_signature: None,
+            }],
+        );
+        let mut output = crate::tool::ToolOutput::new(format!(
+            "Command started in background (task_id: {task}).\n\n{guidance}"
+        ))
+        .with_metadata(serde_json::json!({"background": true}));
+        agent.dedup_tool_status_guidance("bash", &mut output);
+        assert_eq!(
+            output.output.contains(guidance),
+            task == 1,
+            "{}",
+            output.output
+        );
+        agent.add_tool_result(
+            vec![ContentBlock::ToolResult {
+                tool_use_id: id,
+                content: output.output,
+                is_error: None,
+            }],
+            10,
+            None,
+            None,
+        );
+    }
+    agent.add_message(
+        Role::User,
+        vec![ContentBlock::Text {
+            text: "continue".into(),
+            cache_control: None,
+        }],
+    );
+    let results = |messages: &[Message]| -> Vec<String> {
+        messages
+            .iter()
+            .flat_map(|message| message.content.iter())
+            .filter_map(|block| match block {
+                ContentBlock::ToolResult { content, .. } => Some(content.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let before = results(agent.session.provider_messages());
+    assert_eq!(before.len(), 3);
+    assert_eq!(before.iter().filter(|r| r.contains(guidance)).count(), 1);
+
+    // Fold the first call and its result, the only full copy.
+    let fold = agent
+        .session
+        .provider_messages()
+        .iter()
+        .position(|message| {
+            message
+                .content
+                .iter()
+                .any(|block| matches!(block, ContentBlock::ToolUse { id, .. } if id == "call_bg_2"))
+        })
+        .unwrap();
+    agent
+        .session
+        .adopt_compaction(Some(crate::session::StoredCompactionState {
+            summary_text: "Earlier work summary".into(),
+            plan_context: None,
+            openai_encrypted_content: None,
+            snapcompact: None,
+            covers_up_to_turn: 0,
+            original_turn_count: 0,
+            compacted_count: fold,
+        }));
+    agent.seed_compaction_from_session();
+    let (after, _) = agent.messages_for_provider(None).await.unwrap();
+    let after = results(&after);
+    assert_eq!(after.len(), 2, "{after:#?}");
+    assert!(after[0].starts_with("Command started in background (task_id: 2)."));
+    assert!(after[0].ends_with(guidance), "{}", after[0]);
+    assert!(!after[1].contains(guidance), "{}", after[1]);
+    // The stored history keeps the pointer; only the request changes.
+    assert!(
+        agent
+            .session
+            .provider_messages()
+            .iter()
+            .flat_map(|message| message.content.iter())
+            .filter(|block| matches!(block, ContentBlock::ToolResult { content, .. } if content.contains(guidance)))
+            .count()
+            == 1
+    );
+}

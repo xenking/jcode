@@ -114,14 +114,18 @@ fn render_tool_message_groups_duration_and_tokens() {
                 },
             );
             msg.duration_secs = Some(2.4);
-            let tokens = crate::util::format_approx_token_count(crate::message::estimate_text(
-                crate::message::TokenFamily::default(),
-                content,
-            ));
+            let (arguments, result) =
+                tools_ui::tool_token_pair(msg.tool_data.as_ref().unwrap(), content);
+            let tokens = tools_ui::tool_token_pair_label(arguments, result);
+            let result_only = crate::util::format_approx_token_count(result);
             for width in [32, 60, 120] {
                 let lines = render_tool_message(&msg, width, crate::config::DiffDisplayMode::Off);
                 let row = extract_line_text(&lines[0]);
-                assert!(row.contains(&format!("2.4s, {tokens}")), "{name}: {row}");
+                assert!(
+                    row.ends_with(&format!("2.4s, {tokens}"))
+                        || row.ends_with(&format!(" · 2.4s, {result_only}")),
+                    "{name}: {row}"
+                );
                 assert!(!row.contains("2.4s ·"), "{row}");
                 assert!(lines[0].width() < width as usize, "{row}");
             }
@@ -184,6 +188,36 @@ fn tool_usage_label_handles_missing_and_legacy_duration() {
     );
 }
 
+/// Wide rows show both context charges. A row too narrow for the pair keeps
+/// the tool name and shows the result charge alone.
+#[test]
+fn token_pair_badge_yields_to_the_tool_name_on_narrow_rows() {
+    let msg = DisplayMessage::tool(
+        "2\n",
+        crate::message::ToolCall {
+            id: "pair".into(),
+            name: "bash".into(),
+            input: serde_json::json!({"command": "grep -rn unwrap src | wc -l"}),
+            intent: None,
+            thought_signature: None,
+        },
+    );
+    let (arguments, result) = tools_ui::tool_token_pair(msg.tool_data.as_ref().unwrap(), "2\n");
+    assert!(arguments > 0);
+    let pair = tools_ui::tool_token_pair_label(arguments, result);
+    let wide =
+        extract_line_text(&render_tool_message(&msg, 120, crate::config::DiffDisplayMode::Off)[0]);
+    assert!(wide.ends_with(&format!(" · {pair}")), "{wide}");
+    for width in [18, 19] {
+        let row = extract_line_text(
+            &render_tool_message(&msg, width, crate::config::DiffDisplayMode::Off)[0],
+        );
+        assert!(row.starts_with("  ✓ bash"), "{width}: {row}");
+        assert!(!row.contains('+'), "{width}: {row}");
+        assert!(row.width() < width as usize, "{width}: {row}");
+    }
+}
+
 #[test]
 fn render_tool_message_colors_duration_independently_from_tokens() {
     for (seconds, duration_color) in [
@@ -205,7 +239,10 @@ fn render_tool_message_colors_duration_independently_from_tokens() {
                 },
             );
             msg.duration_secs = Some(seconds);
-            let badge = tool_output_token_badge(&msg.content);
+            let (arguments, result) =
+                tools_ui::tool_token_pair(msg.tool_data.as_ref().unwrap(), &msg.content);
+            let mut badge = token_badge_for_count(arguments.max(result));
+            badge.label = tools_ui::tool_token_pair_label(arguments, result);
             for width in [32, 120] {
                 let lines = render_tool_message(&msg, width, crate::config::DiffDisplayMode::Off);
                 let spans = &lines[0].spans;
@@ -262,6 +299,44 @@ fn batch_subcall_colors_duration_independently_from_tokens() {
         assert_eq!(tokens.style.fg, Some(rgb(224, 118, 118)));
         assert!(line.width() <= 60);
     }
+}
+
+#[test]
+fn todo_card_text_with_diagnostics_is_not_metered_as_a_tool_result() {
+    let todo = crate::todo::TodoItem {
+        id: "draft".into(),
+        content: "Review the draft".into(),
+        status: "pending".into(),
+        priority: "high".into(),
+        details: Some(format!(
+            "compile terminated by signal {}",
+            crate::test_tokens::text_of_tokens(12_000)
+        )),
+        ..Default::default()
+    };
+    let msg = DisplayMessage {
+        role: "tool".into(),
+        content: serde_json::to_string(&[todo]).unwrap(),
+        tool_calls: Vec::new(),
+        duration_secs: None,
+        title: None,
+        tool_data: Some(crate::message::ToolCall {
+            id: "todo-call".into(),
+            name: "todo".into(),
+            input: serde_json::Value::Null,
+            intent: None,
+            thought_signature: None,
+        }),
+        codemode: None,
+        ask: None,
+    };
+    let lines = render_tool_message(&msg, 120, crate::config::DiffDisplayMode::Off);
+    let text: Vec<_> = lines.iter().map(extract_line_text).collect();
+    assert!(
+        text.iter().any(|line| line.contains("Review the draft")),
+        "{text:?}"
+    );
+    assert!(text.iter().all(|line| !line.contains(" tok")), "{text:?}");
 }
 
 #[test]

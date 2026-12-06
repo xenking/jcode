@@ -18,6 +18,11 @@ pub struct TodoTool;
 
 #[path = "todo_names.rs"]
 mod names;
+#[path = "output/receipt.rs"]
+mod receipt;
+#[cfg(test)]
+#[path = "output/receipt_tests.rs"]
+mod receipt_tests;
 
 #[cfg(test)]
 #[path = "todo_name_tests.rs"]
@@ -1007,117 +1012,9 @@ fn record_reframe_observations(
 /// descriptions alone were 80% of all todo result characters. A read is the
 /// model explicitly asking for the state, so it still gets every field. Both
 /// keep the JSON-then-labelled-sections shape the TUI todo card parses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TodoEcho {
-    Full,
-    Compact,
-}
-
-/// Fields a compact echo drops from each serialized todo, plan and goal.
-const COMPACT_ECHO_DROPPED_TODO_FIELDS: &[&str] = &["description", "confidence_history"];
-
-fn strip_history_fields(value: &mut Value) {
-    if let Some(fields) = value.as_object_mut() {
-        fields.retain(|key, _| !key.ends_with("_history"));
-    }
-}
-
-/// One JSON object per line: valid JSON for the card parser, without the
-/// indentation that pretty printing spends on every field.
-fn json_lines(items: &[Value]) -> Result<String> {
-    if items.is_empty() {
-        return Ok("[]".to_string());
-    }
-    let lines = items
-        .iter()
-        .map(serde_json::to_string)
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    Ok(format!("[\n{}\n]", lines.join(",\n")))
-}
-
-fn render_todos(todos: &[TodoItem], echo: TodoEcho) -> Result<(String, bool)> {
-    let public = names::public_todos(todos)?;
-    let mut items = public.as_array().cloned().unwrap_or_default();
-    let mut omitted_descriptions = false;
-    if echo == TodoEcho::Compact {
-        for item in &mut items {
-            if let Some(fields) = item.as_object_mut() {
-                omitted_descriptions |= fields.contains_key("description");
-                for field in COMPACT_ECHO_DROPPED_TODO_FIELDS {
-                    fields.remove(*field);
-                }
-            }
-        }
-    }
-    Ok((json_lines(&items)?, omitted_descriptions))
-}
-
-fn render_section<T: serde::Serialize>(value: &T, echo: TodoEcho) -> Result<String> {
-    let mut value = serde_json::to_value(value)?;
-    match echo {
-        TodoEcho::Full => Ok(serde_json::to_string_pretty(&value)?),
-        TodoEcho::Compact => {
-            if let Some(items) = value.as_array_mut() {
-                items.iter_mut().for_each(strip_history_fields);
-                json_lines(items)
-            } else {
-                strip_history_fields(&mut value);
-                Ok(serde_json::to_string(&value)?)
-            }
-        }
-    }
-}
-
-fn build_todo_output(
-    todos: Vec<TodoItem>,
-    plan: TodoPlan,
-    goals: Vec<TodoGoal>,
-    plan_change: Option<TodoPlanChange>,
-    goal_changes: Option<Vec<TodoGoalChange>>,
-    continuations: impl IntoIterator<Item = String>,
-    echo: TodoEcho,
-) -> Result<ToolOutput> {
-    let remaining = todos
-        .iter()
-        .filter(|todo| todo.status != "completed")
-        .count();
-    let (mut text, omitted_descriptions) = render_todos(&todos, echo)?;
-    if plan != TodoPlan::default() {
-        text.push_str("\n\nPlan:\n");
-        text.push_str(&render_section(&plan, echo)?);
-    }
-    if !goals.is_empty() {
-        text.push_str("\n\nGoals:\n");
-        text.push_str(&render_section(&goals, echo)?);
-    }
-    if let Some(plan_change) = plan_change.as_ref() {
-        text.push_str("\n\nPlan updates:\n");
-        text.push_str(&render_section(plan_change, echo)?);
-    }
-    if let Some(goal_changes) = goal_changes.as_ref().filter(|changes| !changes.is_empty()) {
-        text.push_str("\n\nGoal updates:\n");
-        text.push_str(&render_section(goal_changes, echo)?);
-    }
-    if omitted_descriptions {
-        text.push_str(
-            "\n\n(Descriptions and history omitted; call todo with no changes to read them.)",
-        );
-    }
-    for continuation in continuations {
-        text.push_str("\n\n");
-        text.push_str(&continuation);
-    }
-    let mut metadata = json!({"todos": todos, "plan": plan, "goals": goals});
-    if let Some(plan_change) = plan_change {
-        metadata["plan_update"] = serde_json::to_value(plan_change)?;
-    }
-    if let Some(goal_changes) = goal_changes.filter(|changes| !changes.is_empty()) {
-        metadata["goal_updates"] = serde_json::to_value(goal_changes)?;
-    }
-    Ok(ToolOutput::new(text)
-        .with_title(format!("{} todos", remaining))
-        .with_metadata(metadata))
-}
+#[path = "output/full.rs"]
+pub(crate) mod output;
+use output::{TodoEcho, build_todo_output};
 
 #[path = "todo_normalize.rs"]
 mod normalize;
@@ -1422,6 +1319,16 @@ impl Tool for TodoTool {
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
         let write_mode_input = input.clone();
         let previous = load_todos(&ctx.session_id)?;
+        let model_call = ctx.execution_mode == crate::tool::ToolExecutionMode::AgentTurn;
+        let view_path = model_call
+            .then(|| output::model_view_path(&ctx.session_id))
+            .flatten();
+        let model_view = view_path.as_deref().and_then(output::load_model_view);
+        let first_echo = model_call && model_view.is_none();
+        // A receipt points at read_result, so it is only for sessions that
+        // can call it. Others keep the compact echo and its bare-todo hint.
+        let receipt_base =
+            model_view.filter(|_| crate::tool::session_allows_tool(&ctx.session_id, "read_result"));
         let stored_goals = load_goals(&ctx.session_id)?;
         let stored_plan = load_plan(&ctx.session_id)?;
         let stored = serde_json::to_value(&previous)?;
@@ -1548,28 +1455,64 @@ impl Tool for TodoTool {
                     todos: todos.clone(),
                 }));
 
-                build_todo_output(
-                    todos,
-                    plan,
-                    goals,
+                let mut output = build_todo_output(
+                    &todos,
+                    &plan,
+                    &goals,
                     concise_plan_change,
                     concise_goal_changes,
                     nudges,
-                    TodoEcho::Compact,
-                )
+                    if first_echo {
+                        TodoEcho::Full
+                    } else {
+                        TodoEcho::Compact
+                    },
+                )?;
+                if let Some(seen) = receipt_base.as_ref() {
+                    // The write is already durable. If the full snapshot cannot
+                    // be recorded, return the ordinary output, not a false error.
+                    let output_state = receipt::Snapshot {
+                        rows: &todos,
+                        plan: &plan,
+                        goals: &goals,
+                    };
+                    match receipt::render(
+                        &ctx.session_id,
+                        &seen.todos,
+                        &seen.plan,
+                        output_state,
+                        &output.output,
+                    ) {
+                        Ok(Some(text)) => output.output = text,
+                        Ok(None) => {}
+                        Err(error) => crate::logging::warn(&format!(
+                            "Could not store todo snapshot: {error:#}"
+                        )),
+                    }
+                }
+                if let Some(path) = view_path.as_deref() {
+                    output::remember_model_view(path, &todos, &plan);
+                }
+                Ok(output)
             })()
         } else {
             record_todo_write_mode(&write_mode_input);
             record_todo_telemetry(&previous, &previous, &stored_goals, &stored_plan);
-            build_todo_output(
-                previous,
-                stored_plan,
-                stored_goals,
+            let output = build_todo_output(
+                &previous,
+                &stored_plan,
+                &stored_goals,
                 None,
                 None,
                 Vec::new(),
                 TodoEcho::Full,
-            )
+            );
+            if output.is_ok()
+                && let Some(path) = view_path.as_deref()
+            {
+                output::remember_model_view(path, &previous, &stored_plan);
+            }
+            output
         };
         result.map_err(|err| {
             crate::logging::warn(&format!(

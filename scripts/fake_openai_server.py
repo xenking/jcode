@@ -244,6 +244,32 @@ class H(BaseHTTPRequestHandler):
             if budget is False:
                 return
             text, tool_calls = budget
+        elif CONTROL and any("[e2e:todo-receipt]" in text_of(m) for m in msgs if m.get("role") == "user"):
+            replies = [text_of(m) for m in msgs
+                       if m.get("role") == "tool" and m.get("tool_call_id", "").startswith("call_receipt_")]
+            step = len(replies)
+            def receipt_call(name, **args):
+                return [{"id": f"call_receipt_{step}", "type": "function", "function": {
+                    "name": name, "arguments": json.dumps(args)}}]
+            if not replies:
+                tool_calls = receipt_call("todo", intent="Seed the isolated plan", add=[{
+                    "name": f"receipt task {i}", "status": "pending", "priority": "high",
+                    "description": f"original detail number {i}",
+                } for i in range(16)])
+            elif step <= 12:
+                tool_calls = receipt_call("todo", intent="Move one isolated task",
+                    update=[{"name": f"receipt task {step}", "status": "in_progress"}])
+            elif step == 13:
+                handle = re.search(r'"snapshot":"(result:[0-9a-f]{64})"', replies[1])
+                if handle:
+                    tool_calls = receipt_call("read_result", intent="Reopen the first update snapshot",
+                        handle=handle[1], select={"kind": "json", "pointer": "/todos", "offset": 1, "limit": 1})
+                else:
+                    text = "TODO_RECEIPT_BASELINE"
+            elif '"status":"in_progress"' in replies[-1] and "original detail number 1" in replies[-1]:
+                text = "TODO_RECEIPT_REOPENED"
+            else:
+                text = "TODO_RECEIPT_FAILED"
         elif "[e2e:session-mcp]" in prompt:
             tool_name = "mcp__session_fixture__receipt"
             if has_tool_result:

@@ -11,10 +11,10 @@ pub(super) fn create_coordinator_session(
     });
     let mut child = Session::create(Some(parent.id().to_owned()), title);
     child.mark_agent_started();
+    child.inherit_messages(parent)?;
     child.inherit_from(
         parent,
-        Inherit::MESSAGES
-            | Inherit::COMPACTION
+        Inherit::COMPACTION
             | Inherit::ACCOUNT_ROUTE
             | Inherit::REASONING_EFFORT
             | Inherit::SUBAGENT_MODEL

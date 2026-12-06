@@ -14,8 +14,6 @@ pub struct Inherit(u32);
 
 impl Inherit {
     pub const NONE: Self = Self(0);
-    /// The visible conversation.
-    pub const MESSAGES: Self = Self(1 << 0);
     /// The compacted view of the conversation.
     pub const COMPACTION: Self = Self(1 << 1);
     pub const SYSTEM_PROMPT: Self = Self(1 << 2);
@@ -76,12 +74,16 @@ impl std::ops::BitOr for Inherit {
 }
 
 impl Session {
+    /// Copy the transcript and the immutable todo snapshots it references.
+    pub fn inherit_messages(&mut self, parent: &Session) -> anyhow::Result<()> {
+        super::render::todo_receipt::link_inherited_snapshots(parent, self)?;
+        self.replace_messages(parent.messages.clone());
+        Ok(())
+    }
+
     /// Copy the selected axes from `parent`. Axes not selected keep the child's
     /// own values, so callers can override a field before or after.
     pub fn inherit_from(&mut self, parent: &Session, axes: Inherit) {
-        if axes.contains(Inherit::MESSAGES) {
-            self.replace_messages(parent.messages.clone());
-        }
         if axes.contains(Inherit::COMPACTION) {
             self.compaction = parent.compaction.clone();
         }

@@ -99,7 +99,7 @@ fn test_patch_headers_preserve_line_counts_and_token_severity() {
                 let badge = line
                     .spans
                     .iter()
-                    .find(|span| span.content == label)
+                    .find(|span| span.content.ends_with(&label))
                     .expect("missing token badge");
                 assert_eq!(badge.style.fg, Some(color), "{name}: {tokens}");
             }

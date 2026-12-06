@@ -39,6 +39,111 @@ fn item(extra: Value) -> Value {
 }
 
 #[tokio::test]
+async fn agent_todo_first_result_after_plan_seed_is_full() {
+    let _guard = crate::storage::lock_test_env();
+    let directory = tempfile::TempDir::new().unwrap();
+    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    crate::env::set_var("JCODE_HOME", directory.path());
+    let tool = TodoTool::new();
+    let items: Vec<_> = (0..10)
+        .map(|index| {
+            json!({"name": format!("seeded task {index}"), "status":"pending",
+            "priority":"high", "description":format!("seeded detail {index}")})
+        })
+        .collect();
+    tool.execute(json!({"add": items}), context())
+        .await
+        .unwrap();
+    let mut ctx = context();
+    ctx.execution_mode = crate::tool::ToolExecutionMode::AgentTurn;
+    assert!(
+        tool.execute(
+            json!({"update":[{"name":"missing task", "status":"in_progress"}]}),
+            ctx.clone()
+        )
+        .await
+        .is_err()
+    );
+    let output = tool
+        .execute(
+            json!({"update":[{"name":"seeded task 0", "status":"in_progress"}]}),
+            ctx.clone(),
+        )
+        .await
+        .unwrap();
+    assert!(output.output.starts_with('['));
+    assert!(output.output.contains("seeded detail 9"));
+    let next = TodoTool::new()
+        .execute(
+            json!({"update":[{"name":"seeded task 1", "status":"in_progress"}]}),
+            ctx,
+        )
+        .await
+        .unwrap();
+    assert!(next.output.starts_with("Todo delta:\n"));
+}
+
+#[tokio::test]
+async fn agent_todo_delta_keeps_first_snapshot_and_opens_exact_previous_version() {
+    let _guard = crate::storage::lock_test_env();
+    let directory = tempfile::TempDir::new().unwrap();
+    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    crate::env::set_var("JCODE_HOME", directory.path());
+    let tool = TodoTool::new();
+    let mut ctx = context();
+    ctx.execution_mode = crate::tool::ToolExecutionMode::AgentTurn;
+    let items: Vec<_> = (0..10)
+        .map(|i| {
+            json!({
+                "name": format!("retained task number {i}"), "status":"pending", "priority":"high",
+                "description":format!("original brief detail {i}")
+            })
+        })
+        .collect();
+    let first = tool
+        .execute(json!({"add":items}), ctx.clone())
+        .await
+        .unwrap();
+    assert!(first.output.starts_with('['));
+    assert!(first.output.contains("original brief detail 0"));
+    let write = |status| json!({"update":[{"name":"retained task number 3", "status":status}]});
+    let delta = tool
+        .execute(write("in_progress"), ctx.clone())
+        .await
+        .unwrap();
+    let payload = delta
+        .output
+        .strip_prefix("Todo delta:\n")
+        .expect("delta receipt");
+    let receipt: Value = serde_json::from_str(payload.lines().next().unwrap()).unwrap();
+    assert_eq!(receipt["changed"].as_array().unwrap().len(), 1);
+    assert_eq!(receipt["changed"][0]["name"], "retained task number 3");
+    assert_eq!(receipt["plan_changed"], false);
+    assert!(!delta.output.contains("original brief detail 8"));
+    let latest = tool.execute(write("pending"), ctx.clone()).await.unwrap();
+    assert_ne!(latest.output, delta.output);
+    let recovered = crate::tool::result_artifact::ReadResultTool.execute(json!({
+        "handle": receipt["snapshot"], "select":{"kind":"json", "pointer":"/todos", "offset":3, "limit":1}
+    }), ctx.clone()).await.unwrap();
+    let recovered: Value = serde_json::from_str(&recovered.output).unwrap();
+    assert_eq!(recovered["items"][0]["status"], "in_progress");
+    assert_eq!(
+        recovered["items"][0]["description"],
+        "original brief detail 3"
+    );
+    let full = tool.execute(json!({}), ctx.clone()).await.unwrap();
+    assert!(full.output.contains("original brief detail 8"));
+    assert!(
+        tool.execute(
+            json!({"update":[{"name":"does not exist", "status":"pending"}]}),
+            ctx
+        )
+        .await
+        .is_err()
+    );
+}
+
+#[tokio::test]
 async fn requires_user_auth_validates_updates_clears_and_ends_with_the_todo() {
     let _lock = crate::storage::lock_test_env();
     let _home = HomeGuard(std::env::var_os("JCODE_HOME"));

@@ -1,5 +1,29 @@
 use super::*;
 
+#[test]
+fn tool_token_usage_bridge_keeps_argument_and_result_counts_separate() {
+    let mut state = state_with_session();
+    let legacy = jcode_base::protocol::ServerEvent::ToolTokenUsage {
+        call_id: "call_a".into(),
+        argument_tokens: 2356,
+        result_tokens: 67,
+    };
+    let frames = state.legacy_event_to_api(&serde_json::to_value(legacy).unwrap());
+    let [frame] = frames.as_slice() else {
+        panic!("expected one tool usage event");
+    };
+    assert!(matches!(&frame.event, ApiEvent::ToolTokenUsage {
+        call_id, argument_tokens: 2356, result_tokens: 67, ..
+    } if call_id == "call_a"));
+    assert!(
+        state
+            .legacy_event_to_api(&json!({
+                "type": "tool_token_usage", "call_id":"call_a", "result_tokens": 0,
+            }))
+            .is_empty()
+    );
+}
+
 fn tool_state() -> BridgeState {
     BridgeState {
         session_id: Some("s1".into()),

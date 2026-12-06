@@ -161,23 +161,13 @@ pub(crate) fn render_tool_message(
         return lines;
     }
 
-    let centered = markdown::center_code_blocks();
-    let mut token_badge = tool_output_token_badge(&msg.content);
-    token_badge.label =
-        tools_ui::tool_usage_label(&token_badge.label, msg.duration_secs, &msg.content);
-
-    // A restored or remotely mirrored transcript can occasionally retain the
-    // todo result while losing its paired ToolCall metadata. Recognize the
-    // structured todo payload itself so the full card never disappears merely
-    // because that display-only association was unavailable.
+    // A validated todo card is display data, not provider output to meter or
+    // search for error phrases. Restored history may lack ToolCall metadata.
     let is_todo_tool = msg
         .tool_data
         .as_ref()
         .is_none_or(|tc| tools_ui::canonical_tool_name(&tc.name) == "todo");
-    if is_todo_tool
-        && !tools_ui::tool_output_looks_failed(&msg.content)
-        && let Some(parsed) = parse_todo_tool_output(&msg.content)
-    {
+    if is_todo_tool && let Some(parsed) = parse_todo_tool_output(&msg.content) {
         if !parsed.goal_updates.is_empty() || parsed.plan_update.is_some() {
             return render_todo_assessment_updates(
                 parsed.plan_update.as_ref(),
@@ -212,6 +202,12 @@ pub(crate) fn render_tool_message(
     let Some(ref tc) = msg.tool_data else {
         return lines;
     };
+    let centered = markdown::center_code_blocks();
+    let usage_label =
+        |tokens: &str| tools_ui::tool_usage_label(tokens, msg.duration_secs, &msg.content);
+    let (arguments, result) = tools_ui::tool_token_pair(tc, &msg.content);
+    let mut token_badge = token_badge_for_count(arguments.max(result));
+    token_badge.label = usage_label(&tools_ui::tool_token_pair_label(arguments, result));
 
     if tools_ui::is_memory_store_tool(tc) && !tools_ui::tool_output_looks_failed(&msg.content) {
         let content = tc
@@ -337,6 +333,12 @@ pub(crate) fn render_tool_message(
     let row_width = block_width.saturating_sub(1);
     let display_name = tools_ui::resolve_display_tool_name(&tc.name).to_string();
     let base_prefix = format!("  {} {} ", icon, display_name);
+    token_badge.label = tools_ui::fitted_tool_usage_label(
+        (arguments, result),
+        UnicodeWidthStr::width(base_prefix.trim_end()),
+        row_width,
+        usage_label,
+    );
     let token_suffix_width =
         UnicodeWidthStr::width(format!(" · {}", token_badge.label.as_str()).as_str());
     let edit_suffix_width = if show_header_diff_counts {

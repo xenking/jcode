@@ -261,13 +261,40 @@ async fn keyed_tool_streaming_emits_each_name_before_args_and_executes_once() {
     inputs.sort_by_key(Value::to_string);
     assert_eq!(inputs, vec![json!({"value":"a"}), json!({"value":"b"})]);
     let mut executions = Vec::new();
+    let mut tool_usage = std::collections::BTreeMap::new();
     while let Ok(event) = rx.try_recv() {
-        if let ServerEvent::ToolExec { id, .. } = event {
-            executions.push(id);
+        match event {
+            ServerEvent::ToolExec { id, .. } => executions.push(id),
+            ServerEvent::ToolTokenUsage {
+                call_id,
+                argument_tokens,
+                result_tokens,
+            } => {
+                assert!(
+                    tool_usage
+                        .insert(call_id, (argument_tokens, result_tokens))
+                        .is_none()
+                );
+            }
+            _ => {}
         }
     }
     assert_eq!(executions, ["a", "b"]);
+    assert_eq!(tool_usage.len(), 2);
+    let family = crate::message::TokenFamily::from_model(&agent.provider_model());
     for id in ["a", "b"] {
+        let blocks = || agent.session.iter_messages().flat_map(|m| m.content.iter());
+        let arg = blocks()
+            .find(|block| matches!(block, ContentBlock::ToolUse { id: actual, .. } if actual == id))
+            .unwrap();
+        let result = blocks().find(|block| matches!(block, ContentBlock::ToolResult { tool_use_id, .. } if tool_use_id == id)).unwrap();
+        assert_eq!(
+            tool_usage[id],
+            (
+                crate::compaction::conversation_block_tokens(family, Role::Assistant, arg, false).1,
+                crate::compaction::conversation_block_tokens(family, Role::User, result, false).1,
+            )
+        );
         assert!(agent.session.iter_messages().flat_map(|m| &m.content).any(
             |block| matches!(block,
             ContentBlock::ToolUse { id: actual, thought_signature: Some(signature), .. }
