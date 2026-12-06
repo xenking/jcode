@@ -613,7 +613,7 @@ fn welcome_body_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'static>> {
             return lines;
         }
         OnboardingWelcomeKind::Serverless(view) => {
-            lines.extend(serverless_page_lines(&view, align));
+            lines.extend(serverless_page_lines(&view, width, align));
             return lines;
         }
         OnboardingWelcomeKind::Suggestions => {}
@@ -732,6 +732,7 @@ pub(super) fn draw_onboarding_welcome(frame: &mut Frame, app: &dyn TuiState, are
 /// the Jcode account (detected email, another email, Google, or skip).
 fn serverless_page_lines(
     view: &crate::tui::ServerlessView,
+    width: u16,
     align: Alignment,
 ) -> Vec<Line<'static>> {
     use crate::tui::ServerlessViewStep as Step;
@@ -765,22 +766,35 @@ fn serverless_page_lines(
             lines.push(Line::from(""));
             // Lay the options out as one aligned column: pills share a width
             // and captions are padded to a shared width, so every centered
-            // row starts at the same column. Long captions are truncated.
+            // row starts at the same column. Both columns fit `width`: labels
+            // are cut first only when they alone overflow, and captions take
+            // what is left or are dropped when too little remains.
             use unicode_width::UnicodeWidthStr;
             const MAX_CAPTION: usize = 36;
-            let captions: Vec<String> = view
+            const MIN_CAPTION: usize = 8;
+            // Pill caps and the padding around a label.
+            const PILL_CHROME: usize = 4;
+            const CAPTION_GAP: usize = 2;
+            let width = usize::from(width);
+            let labels: Vec<String> = view
                 .options
                 .iter()
-                .map(|(_, c, _)| truncate_cells(c, MAX_CAPTION))
+                .map(|(l, _, _)| truncate_cells(l, width.saturating_sub(PILL_CHROME).max(1)))
                 .collect();
-            let label_w = view
-                .options
-                .iter()
-                .map(|(l, _, _)| l.width())
-                .max()
-                .unwrap_or(0);
+            let label_w = labels.iter().map(|l| l.width()).max().unwrap_or(0);
+            let caption_budget = width
+                .saturating_sub(label_w + PILL_CHROME + CAPTION_GAP)
+                .min(MAX_CAPTION);
+            let captions: Vec<String> = if caption_budget < MIN_CAPTION {
+                vec![String::new(); view.options.len()]
+            } else {
+                view.options
+                    .iter()
+                    .map(|(_, c, _)| truncate_cells(c, caption_budget))
+                    .collect()
+            };
             let caption_w = captions.iter().map(|c| c.width()).max().unwrap_or(0);
-            for (i, (label, _, is_skip)) in view.options.iter().enumerate() {
+            for (i, (label, (_, _, is_skip))) in labels.iter().zip(&view.options).enumerate() {
                 let focused = i == view.cursor;
                 let caption = &captions[i];
                 let padded = format!("{label}{}", " ".repeat(label_w - label.width()));
@@ -878,7 +892,7 @@ mod serverless_allowance_tests {
             error: None,
             free_hours: 50,
         };
-        let rendered = serverless_page_lines(&view, Alignment::Left)
+        let rendered = serverless_page_lines(&view, 80, Alignment::Left)
             .iter()
             .map(|line| {
                 line.spans
@@ -891,5 +905,67 @@ mod serverless_allowance_tests {
         assert!(rendered.contains("50 serverless session hours per user per month"));
         assert!(rendered.contains("Local sessions remain unrestricted."));
         assert!(!rendered.to_lowercase().contains("token"));
+    }
+
+    #[test]
+    fn serverless_account_options_fit_the_available_width() {
+        use unicode_width::UnicodeWidthStr;
+        let email = "someone.with.a.very.long.address@example-company.com";
+        let view = crate::tui::ServerlessView {
+            step: crate::tui::ServerlessViewStep::Choose,
+            options: vec![
+                (
+                    email.to_string(),
+                    "detected on this computer".to_string(),
+                    false,
+                ),
+                (
+                    "Another email".to_string(),
+                    "receive a sign-in code".to_string(),
+                    false,
+                ),
+                ("Skip".to_string(), "stay local".to_string(), true),
+            ],
+            cursor: 0,
+            input: String::new(),
+            busy: false,
+            error: None,
+            free_hours: 50,
+        };
+        for width in [24u16, 40, 60] {
+            let option_rows: Vec<String> = serverless_page_lines(&view, width, Alignment::Center)
+                .iter()
+                .map(|line| {
+                    line.spans
+                        .iter()
+                        .map(|span| span.content.as_ref())
+                        .collect::<String>()
+                })
+                .filter(|row| {
+                    row.contains("Another") || row.contains("Skip") || row.contains("someone")
+                })
+                .collect();
+            assert_eq!(option_rows.len(), 3, "width {width}: {option_rows:?}");
+            for row in &option_rows {
+                assert!(
+                    row.width() <= usize::from(width),
+                    "width {width}: row {row:?} is {} cells",
+                    row.width()
+                );
+            }
+            if usize::from(width) < email.width() + 4 {
+                assert!(
+                    option_rows[0].contains('…'),
+                    "width {width}: the cut email must end with an ellipsis: {:?}",
+                    option_rows[0]
+                );
+            } else {
+                assert!(
+                    option_rows[0].contains(email),
+                    "width {width}: {:?}",
+                    option_rows[0]
+                );
+            }
+        }
     }
 }
