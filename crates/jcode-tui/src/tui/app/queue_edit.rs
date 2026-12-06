@@ -27,9 +27,10 @@ impl App {
         self.queued_prompt_edit.is_some()
     }
 
-    /// Keep the edit target pointing at the same prompt after a queue snapshot,
-    /// and give the composer back if the daemon no longer owns that prompt.
-    pub(super) fn sync_queued_prompt_edit_snapshot(&mut self) {
+    pub(super) fn sync_queued_prompt_edit_snapshot(
+        &mut self,
+        previous_prompts: &[crate::protocol::QueuedPrompt],
+    ) {
         let Some(edit) = self.queued_prompt_edit.as_ref() else {
             return;
         };
@@ -46,12 +47,23 @@ impl App {
         let Some(edit) = self.queued_prompt_edit.take() else {
             return;
         };
-        self.input = edit.draft;
-        self.cursor_pos = edit.cursor_pos.min(self.input.len());
-        self.pending_images = edit.images;
-        self.push_display_message(DisplayMessage::error(
-            "The queued prompt you were editing is no longer queued. Draft restored; check the conversation before sending it again.",
-        ));
+        let unchanged = previous_prompts
+            .iter()
+            .find(|prompt| prompt.client_id == edit.prompt_id)
+            .is_some_and(|prompt| {
+                prompt.content == self.input && prompt.images == self.pending_images
+            });
+        let notice = if unchanged {
+            self.input = edit.draft;
+            self.cursor_pos = edit.cursor_pos.min(self.input.len());
+            self.pending_images = edit.images;
+            "The prompt you recalled is no longer queued."
+        } else {
+            "The prompt you were editing is no longer queued. Edits kept in the composer. Check the conversation before sending again."
+        };
+        self.reset_tab_completion();
+        self.sync_model_picker_preview_from_input();
+        self.push_display_message(DisplayMessage::error(notice));
     }
 
     /// Up on an empty composer recalls the newest queued prompt for editing.

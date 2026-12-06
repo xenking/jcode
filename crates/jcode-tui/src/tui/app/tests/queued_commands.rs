@@ -639,6 +639,35 @@ fn queued_edit_up_loads_newest_then_older_and_saves_in_place() {
 }
 
 #[test]
+fn disappearing_queue_slot_preserves_edited_composer_only() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    for edited in [false, true] {
+        let mut app = create_test_app();
+        queue_prompts(&mut app, &[("p1", "queued original", false)]);
+        rt.block_on(async {
+            let mut remote = crate::tui::backend::RemoteConnection::dummy();
+            remote.note_server_capabilities(&["queued_prompts".into(), "queued_prompt_editing".into()]);
+            app.handle_remote_key(KeyCode::Up, KeyModifiers::NONE, &mut remote)
+                .await
+                .unwrap();
+            assert_eq!(app.input, "queued original");
+            if edited {
+                app.set_input_for_test("queued original with unsaved edits");
+                app.pending_images = vec![("image/png".into(), "draft image".into())];
+            }
+            app.handle_server_event(
+                crate::protocol::ServerEvent::QueuedPrompts { id: 0, prompts: vec![] },
+                &mut remote,
+            );
+            assert!(!app.queued_prompt_edit_active());
+            assert_eq!(app.input, if edited { "queued original with unsaved edits" } else { "" });
+            assert_eq!(app.pending_images.len(), usize::from(edited));
+            assert!(app.pending_queue_requests.is_empty(), "must not resend automatically");
+        });
+    }
+}
+
+#[test]
 fn queued_edit_esc_restores_draft_and_releases_hold() {
     use tokio::io::{AsyncBufReadExt, BufReader};
     let mut app = create_test_app();

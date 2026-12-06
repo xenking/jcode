@@ -733,7 +733,7 @@ fn handle_server_event_inner(
                 .and_then(|index| app.server_queued_prompts.get(index))
                 .map(|prompt| prompt.client_id.clone());
             let mut seen = std::collections::HashSet::new();
-            app.server_queued_prompts = prompts
+            let prompts = prompts
                 .into_iter()
                 .filter(|prompt| seen.insert(prompt.client_id.clone()))
                 .filter(|prompt| {
@@ -742,12 +742,13 @@ fn handle_server_event_inner(
                     })
                 })
                 .collect();
+            let previous_prompts = std::mem::replace(&mut app.server_queued_prompts, prompts);
             app.selected_queued_prompt = selected_id.and_then(|id| {
                 app.server_queued_prompts
                     .iter()
                     .position(|prompt| prompt.client_id == id)
             });
-            app.sync_queued_prompt_edit_snapshot();
+            app.sync_queued_prompt_edit_snapshot(&previous_prompts);
             true
         }
         ServerEvent::QueuedPromptEdited {
