@@ -726,10 +726,9 @@ pub(super) fn apply_saved_grant(
         })
     });
     for id in ids {
-        let other = state
-            .pending
-            .remove(&id)
-            .expect("matching pending approval");
+        let Some(other) = state.pending.remove(&id) else {
+            continue;
+        };
         let resolved = covered_reply(other.revision, answer.approval_note());
         close_answer(
             state,
