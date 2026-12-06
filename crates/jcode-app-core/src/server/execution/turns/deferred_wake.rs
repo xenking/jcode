@@ -243,15 +243,7 @@ async fn deliver(
                 {
                     return remove(&path);
                 }
-                queue.push(super::super::session_control::steering_message(
-                    wake.input.message.clone(),
-                    Vec::new(),
-                    false,
-                    jcode_agent_runtime::SoftInterruptSource::AutomaticWake(
-                        jcode_session_types::WakeKind::DecisionAnswered,
-                    ),
-                    Some(delivery_id.to_owned()),
-                ));
+                enqueue_decision(&mut queue, delivery_id, &wake.input.message);
                 queued = true;
             }
         }
@@ -259,9 +251,46 @@ async fn deliver(
     }
 }
 
+fn enqueue_decision(
+    queue: &mut Vec<jcode_agent_runtime::SoftInterruptMessage>,
+    delivery_id: &str,
+    message: &str,
+) {
+    if queue
+        .iter()
+        .any(|item| item.client_id.as_deref() == Some(delivery_id))
+    {
+        return;
+    }
+    queue.push(super::super::session_control::steering_message(
+        message.to_owned(),
+        Vec::new(),
+        false,
+        jcode_agent_runtime::SoftInterruptSource::AutomaticWake(
+            jcode_session_types::WakeKind::DecisionAnswered,
+        ),
+        Some(delivery_id.to_owned()),
+    ));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovered_decision_reuses_the_queued_copy() {
+        let _env = crate::storage::lock_test_env();
+        let session_id = &crate::id::new_id("session");
+        let mut queue = Vec::new();
+        enqueue_decision(&mut queue, "first", "original answer");
+        enqueue_decision(&mut queue, "second", "another decision");
+        crate::soft_interrupt_store::overwrite(session_id, &queue).unwrap();
+        let mut queue = crate::soft_interrupt_store::load(session_id).unwrap();
+        enqueue_decision(&mut queue, "first", "recovered answer");
+        let messages: Vec<_> = queue.iter().map(|item| item.content.as_str()).collect();
+        assert_eq!(messages, ["original answer", "another decision"]);
+        crate::soft_interrupt_store::clear(session_id).unwrap();
+    }
 
     #[test]
     fn stopping_a_session_discards_only_its_deferred_wakes() {
