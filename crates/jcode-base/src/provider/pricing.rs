@@ -26,26 +26,52 @@ pub(crate) fn copilot_pricing(model: &str) -> RouteCheapnessEstimate {
     core_pricing::copilot_pricing(model, zero_premium_mode)
 }
 
+struct OpenRouterPrices {
+    rates: RouteCheapnessEstimate,
+    cache_write_usd_per_token: Option<f64>,
+}
+
+fn openrouter_prices_from_model(
+    pricing: &openrouter::ModelPricing,
+    source: RouteCostSource,
+    confidence: RouteCostConfidence,
+    note: Option<String>,
+) -> Option<OpenRouterPrices> {
+    Some(OpenRouterPrices {
+        rates: core_pricing::openrouter_pricing_from_token_prices(
+            pricing.prompt.as_deref(),
+            pricing.completion.as_deref(),
+            pricing.input_cache_read.as_deref(),
+            source,
+            confidence,
+            note,
+        )?,
+        cache_write_usd_per_token: pricing.input_cache_write.as_deref().and_then(
+            |price| match price.parse::<f64>() {
+                Ok(rate) if rate.is_finite() && rate >= 0.0 => Some(rate),
+                _ => None,
+            },
+        ),
+    })
+}
+
 pub(crate) fn openrouter_pricing_from_model_pricing(
     pricing: &openrouter::ModelPricing,
     source: RouteCostSource,
     confidence: RouteCostConfidence,
     note: Option<String>,
 ) -> Option<RouteCheapnessEstimate> {
-    core_pricing::openrouter_pricing_from_token_prices(
-        pricing.prompt.as_deref(),
-        pricing.completion.as_deref(),
-        pricing.input_cache_read.as_deref(),
-        source,
-        confidence,
-        note,
-    )
+    openrouter_prices_from_model(pricing, source, confidence, note).map(|pricing| pricing.rates)
 }
 
 pub(crate) fn openrouter_route_pricing(
     model: &str,
     provider: &str,
 ) -> Option<RouteCheapnessEstimate> {
+    openrouter_prices(model, provider).map(|pricing| pricing.rates)
+}
+
+fn openrouter_prices(model: &str, provider: &str) -> Option<OpenRouterPrices> {
     let (model, pinned_provider) = openrouter::parse_model_spec(model);
     let provider = pinned_provider
         .as_ref()
@@ -56,7 +82,7 @@ pub(crate) fn openrouter_route_pricing(
         if provider == "auto"
             && let Some(best) = endpoints.first()
         {
-            return openrouter_pricing_from_model_pricing(
+            return openrouter_prices_from_model(
                 &best.pricing,
                 RouteCostSource::OpenRouterEndpoint,
                 RouteCostConfidence::High,
@@ -67,7 +93,7 @@ pub(crate) fn openrouter_route_pricing(
             );
         }
         if let Some(endpoint) = endpoints.iter().find(|ep| ep.provider_name == provider) {
-            return openrouter_pricing_from_model_pricing(
+            return openrouter_prices_from_model(
                 &endpoint.pricing,
                 RouteCostSource::OpenRouterEndpoint,
                 RouteCostConfidence::High,
@@ -77,7 +103,7 @@ pub(crate) fn openrouter_route_pricing(
     }
 
     openrouter::load_model_pricing_disk_cache_public(&model).and_then(|pricing| {
-        openrouter_pricing_from_model_pricing(
+        openrouter_prices_from_model(
             &pricing,
             RouteCostSource::OpenRouterCatalog,
             RouteCostConfidence::Medium,
@@ -303,8 +329,8 @@ fn opencode_go_worker_pricing(
 /// a misleading `$0`.
 ///
 /// Providers report usage in two conventions. Anthropic splits cache reads and
-/// writes out of `input`. OpenAI counts both inside `input`. Others are
-/// inferred: cache writes or reads larger than input imply split accounting.
+/// writes out of `input`. OpenAI and OpenRouter count both inside `input`.
+/// For unclassified providers, cache writes or reads larger than input imply split accounting.
 pub fn metered_usage_cost_usd(
     source_key: &str,
     model: &str,
@@ -363,7 +389,17 @@ fn usage_cost_micros(
     } = usage;
     let anthropic = source_key == "claude:api-key";
     let openai = source_key == "openai:api-key";
-    let estimate = if anthropic && service_tier == Some("fast") {
+    let router = if source_key == "openrouter" {
+        openrouter_prices(model, "auto")
+    } else {
+        None
+    };
+    let openrouter_write_price = router
+        .as_ref()
+        .and_then(|price| price.cache_write_usd_per_token);
+    let estimate = if let Some(router) = router {
+        router.rates
+    } else if anthropic && service_tier == Some("fast") {
         core_pricing::anthropic_api_fast_pricing(model)?
     } else if source_key == "openai-compatible:opencode-go" {
         let base = opencode_go_worker_pricing(model, chrono::Utc::now());
@@ -400,8 +436,8 @@ fn usage_cost_micros(
                 0
             }
         });
-    let write_cost = configured_cost_override(source_key, model)
-        .and_then(|cost| cost.cache_write)
+    let write_cost = openrouter_write_price
+        .or_else(|| configured_cost_override(source_key, model).and_then(|cost| cost.cache_write))
         .filter(|price| price.is_finite() && *price >= 0.0)
         .map_or_else(
             || {
@@ -439,8 +475,10 @@ fn usage_cost_micros(
 
 fn split_cache_accounting(source: &str, input: u64, reads: u64, writes: u64) -> bool {
     source.starts_with("claude")
-        || (!matches!(source, "openai:api-key" | "openai-compatible:opencode-go")
-            && (writes > 0 || reads > input))
+        || (!matches!(
+            source,
+            "openai:api-key" | "openai-compatible:opencode-go" | "openrouter"
+        ) && (writes > 0 || reads > input))
 }
 
 pub fn metered_prompt_tokens(source: &str, input: u64, reads: u64, writes: u64) -> u64 {
@@ -533,6 +571,15 @@ mod tests {
         assert_eq!(
             attempt_usage_cost_micros("openai:api-key", "gpt-6.2-sol", usage, Some("fast")),
             Some(65_000)
+        );
+    }
+
+    #[test]
+    fn openrouter_prompt_total_includes_cache_reads_and_writes() {
+        assert_eq!(metered_prompt_tokens("openrouter", 1_000, 800, 100), 1_000);
+        assert_eq!(
+            metered_prompt_tokens("claude:api-key", 100, 800, 100),
+            1_000
         );
     }
 
@@ -638,9 +685,9 @@ mod tests {
             prompt: Some("0.0000025".to_string()),
             completion: Some("0.000015".to_string()),
             input_cache_read: Some("0.00000025".to_string()),
-            input_cache_write: None,
+            input_cache_write: Some("0.000003".to_string()),
         };
-        let estimate = openrouter_pricing_from_model_pricing(
+        let prices = openrouter_prices_from_model(
             &pricing,
             RouteCostSource::OpenRouterCatalog,
             RouteCostConfidence::Medium,
@@ -648,9 +695,10 @@ mod tests {
         )
         .expect("parsed pricing");
 
-        assert_eq!(estimate.input_price_per_mtok_micros, Some(2_500_000));
-        assert_eq!(estimate.output_price_per_mtok_micros, Some(15_000_000));
-        assert_eq!(estimate.cache_read_price_per_mtok_micros, Some(250_000));
+        assert_eq!(prices.rates.input_price_per_mtok_micros, Some(2_500_000));
+        assert_eq!(prices.rates.output_price_per_mtok_micros, Some(15_000_000));
+        assert_eq!(prices.rates.cache_read_price_per_mtok_micros, Some(250_000));
+        assert_eq!(prices.cache_write_usd_per_token, Some(0.000003));
     }
 
     #[test]
@@ -670,7 +718,12 @@ mod tests {
             },
             {
                 "provider_name": "Sail Research",
-                "pricing": { "prompt": "0.0000005", "completion": "0.0000015" }
+                "pricing": {
+                    "prompt": "0.0000005",
+                    "completion": "0.0000015",
+                    "input_cache_read": "0.0000001",
+                    "input_cache_write": "0.0000008"
+                }
             }
         ]))
         .expect("endpoints");
@@ -680,6 +733,17 @@ mod tests {
             .expect("pinned endpoint priced");
         assert_eq!(pinned.source, RouteCostSource::OpenRouterEndpoint);
         assert_eq!(pinned.input_price_per_mtok_micros, Some(500_000));
+        let usage = AttemptTokenUsage {
+            input: 1_000,
+            cache_read: 800,
+            cache_write: 100,
+            output: 100,
+            ..Default::default()
+        };
+        assert_eq!(
+            attempt_usage_cost_micros("openrouter", &format!("{model}@Sail Research"), usage, None),
+            Some(360) // 100 × .5 + 800 × .1 + 100 × .8 + 100 × 1.5 µUSD.
+        );
         assert_eq!(pinned.output_price_per_mtok_micros, Some(1_500_000));
 
         let bare = openrouter_route_pricing(model, "auto").expect("auto route priced");
