@@ -773,9 +773,15 @@ fn retire_with_fallback(process: &BridgeProcess, ops: &mut impl BridgeRetirement
                 }
             }
             Err(error) if error.kind == jcode_sdk::ErrorKind::UnsupportedCapability => {}
-            Err(error) if error.kind == jcode_sdk::ErrorKind::Transport => {
-                // A draining bridge can unlink its listener before exiting. A
-                // transport failure is not proof the PID is gone or safe to signal.
+            Err(error)
+                if matches!(
+                    error.kind,
+                    jcode_sdk::ErrorKind::Transport | jcode_sdk::ErrorKind::HandshakeFailed
+                ) =>
+            {
+                // A draining bridge can unlink its listener before exiting, and a
+                // client can then bind a successor on the same path (the peer
+                // check fails). Neither proves the PID is gone or safe to signal.
                 if wait_for_bridge_exit(ops)? {
                     return Ok(());
                 }
@@ -2085,6 +2091,40 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(error.contains("foreign bridge 79"), "{error}");
+    }
+
+    #[test]
+    fn successor_on_the_listener_path_waits_for_the_discovered_bridge_to_drain() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("jcode-api.sock");
+        // The discovered bridge withdrew and a client bound a successor.
+        let successor = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let (process, _) = fake_bridge(&[], false);
+        let changed = jcode_sdk::bundle_bridge::retire_bridge_if_pid(
+            &socket,
+            std::process::id() + 1,
+            Duration::from_secs(1),
+        )
+        .unwrap_err();
+        drop(successor);
+        for exit_at in [Some(Duration::from_millis(300)), None] {
+            let mut fake = FakeBridge {
+                request: Some(changed.clone()),
+                exit_at,
+                ..fake_bridge(&[], false).1
+            };
+            let result = retire_with_fallback(&process, &mut fake);
+            if exit_at.is_some() {
+                result.unwrap();
+            } else {
+                let failure = format!("{:#}", result.unwrap_err());
+                assert!(failure.contains("foreign bridge 77"), "{failure}");
+            }
+            assert!(
+                fake.signals.is_empty(),
+                "a withdrawn bridge is never signalled"
+            );
+        }
     }
 
     #[test]
