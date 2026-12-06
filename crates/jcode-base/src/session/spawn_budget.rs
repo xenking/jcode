@@ -130,6 +130,8 @@ mod tests {
         let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
         let id = "session_spawn_budget_estimated";
         let mut session = Session::create_with_id(id.into(), None, None);
+        session.mark_swarm_worker();
+        session.save_prepared().unwrap();
         for cost in [
             SpawnAttemptCost::ApiEquivalent(320),
             SpawnAttemptCost::Metered(80),

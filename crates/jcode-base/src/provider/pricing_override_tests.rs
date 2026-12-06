@@ -60,9 +60,8 @@ fn cost_override_changes_the_priced_estimate_and_the_recorded_spend() {
     let source = "openai-compatible:opencode-go";
     let model = "kimi-k2.5";
     let usage = |source: &str| {
-        // Cache writes imply split accounting, so `input` is all fresh:
-        // 1M fresh input, 1M output, 1M cache reads, 1M cache writes.
-        metered_usage_cost_usd(source, model, MTOK, MTOK, MTOK, MTOK)
+        // Go reports the inclusive prompt total: 1M fresh, 1M reads, 1M writes.
+        metered_usage_cost_usd(source, model, 3 * MTOK, MTOK, MTOK, MTOK)
     };
 
     write_config(
