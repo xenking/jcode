@@ -383,6 +383,38 @@ async fn live_owner_edit_controls_the_next_admission() {
 }
 
 #[tokio::test]
+async fn owner_model_edit_keeps_earlier_host_level_ceiling() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let edit = serde_json::from_value(serde_json::json!({
+        "rights": {"depth": 1, "max_agents": 2, "models": ["test:m"]}
+    }))
+    .unwrap();
+    jcode_base::worker_budget::set_spawn_grant("lead", edit, None).unwrap();
+    let inputs = Inputs {
+        config: r#"
+[nesting]
+max_depth = 2
+default_depth = 2
+[nesting.level.1]
+models = ["test:cheap"]
+[nesting.level.2]
+models = ["test:cheap", "test:m"]
+"#
+        .into(),
+        request: serde_json::json!({}),
+        parent: Some(serde_json::json!({
+            "spawn": {"depth": 1, "max_agents": 2, "models": ["test:cheap"]},
+            "model_policy": {"route_allowlists": [["test:cheap"]]}
+        })),
+    };
+    let admission = admit_cell(&inputs, Arc::new(CountingProvider::default())).await;
+    assert!(matches!(
+        admission.unwrap_err().downcast::<GrantError>(),
+        Ok(GrantError::Model(_))
+    ));
+}
+
+#[tokio::test]
 async fn every_limit_keeps_omitted_zero_and_positive_apart_through_admission() {
     let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let mut wrong = Vec::new();

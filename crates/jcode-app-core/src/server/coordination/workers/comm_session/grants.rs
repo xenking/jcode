@@ -214,7 +214,15 @@ pub(super) async fn admit(
                 .any(|model| !admitted_models.contains(model))
     });
     if owner_changed_models && let Some(policy) = &mut model_policy {
-        policy.route_allowlists.clear();
+        policy.route_allowlists = config
+            .nesting
+            .as_ref()
+            .into_iter()
+            .flat_map(|nesting| {
+                (1..=parent_depth).filter_map(|level| nesting.policy_at(level).models)
+            })
+            .filter(|models| !models.is_empty())
+            .collect();
     }
     effective.model_policy = spawn_model_policy::narrow(
         model_policy.as_ref(),
