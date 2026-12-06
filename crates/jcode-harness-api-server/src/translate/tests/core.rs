@@ -169,6 +169,9 @@ mod tool_controls;
 #[path = "core/part1.rs"]
 mod part1;
 
+#[path = "core/swarm_status.rs"]
+mod swarm_status;
+
 #[path = "core/part2.rs"]
 mod part2;
 
