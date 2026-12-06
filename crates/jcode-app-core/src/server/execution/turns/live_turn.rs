@@ -23,8 +23,27 @@ use super::{
 };
 use crate::agent::Agent;
 use crate::protocol::ServerEvent;
+pub(super) use deferred_wake::resume_wake;
 use deferred_wake::run_or_defer_wake;
 pub(in crate::server) use deferred_wake::{cancel_deferred_wakes, resume_deferred_wakes};
+
+pub(crate) fn persist_decision_wake(
+    session_id: &str,
+    request_id: &str,
+    record: &crate::protocol::AskRecord,
+) -> anyhow::Result<String> {
+    let text = format!(
+        "[Open decision card {request_id} answered]\n{}",
+        record.model_text()
+    );
+    let mut input = wake_input(&text, None);
+    input.display_role = Some(crate::session::StoredDisplayRole::AutomaticWake(
+        jcode_session_types::WakeKind::DecisionAnswered.into(),
+    ));
+    let id = crate::id::new_id("decision");
+    deferred_wake::persist(session_id, input, &id)?;
+    Ok(id)
+}
 use futures::FutureExt;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;

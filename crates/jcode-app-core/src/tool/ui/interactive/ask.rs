@@ -51,6 +51,17 @@ pub(super) struct Deferred {
     observes_approval: bool,
 }
 
+impl Deferred {
+    pub(super) fn open(requester: String, generation: u64, answer: AnswerRx) -> Self {
+        Self {
+            requester,
+            generation,
+            answer,
+            observes_approval: false,
+        }
+    }
+}
+
 fn deferred_capacity(state: &State, requester: &str) -> bool {
     state
         .deferred
@@ -183,7 +194,7 @@ pub(super) async fn register(
     let generation = NEXT.fetch_add(1, Ordering::Relaxed);
     let request_id = match &opener {
         Some(opener) => client_ask_id(&requester, &opener.key),
-        None if deferred => format!("ask-{call}-{generation}"),
+        None if deferred => crate::id::new_id("ask"),
         None => format!("ask-{call}"),
     };
     let (answer_tx, answer_rx) = oneshot::channel();
@@ -217,12 +228,7 @@ pub(super) async fn register(
             };
             state.deferred.insert(
                 request_id.clone(),
-                Deferred {
-                    requester: requester.clone(),
-                    generation,
-                    answer,
-                    observes_approval: false,
-                },
+                Deferred::open(requester.clone(), generation, answer),
             );
         }
         let previous = state.pending.insert(

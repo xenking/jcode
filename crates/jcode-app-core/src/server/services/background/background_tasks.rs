@@ -367,44 +367,6 @@ pub(super) async fn dispatch_swarm_await_completion(
     }
 }
 
-pub(super) async fn dispatch_ask_answered(
-    event: &crate::bus::AskAnswered,
-    sessions: &SessionAgents,
-    soft_interrupt_queues: &SessionInterruptQueues,
-    swarm: LiveTurnSwarmContext,
-) {
-    let notification = format!(
-        "[Open decision card {} answered]\n{}",
-        event.request_id, event.notification
-    );
-    if !accept_automatic_wake(
-        &event.session_id,
-        WakeKind::DecisionAnswered,
-        &notification,
-        None,
-        sessions,
-        swarm,
-        None,
-    )
-    .await
-    .unwrap_or(false)
-        && !queue_soft_interrupt_for_session(
-            &event.session_id,
-            notification,
-            false,
-            SoftInterruptSource::AutomaticWake(WakeKind::DecisionAnswered),
-            soft_interrupt_queues,
-            sessions,
-        )
-        .await
-    {
-        crate::logging::warn(&format!(
-            "Failed to deliver answered decision card to session {}",
-            event.session_id
-        ));
-    }
-}
-
 /// Completion is actionable even without an explicit await. Keep the UI card
 /// emitted by the status transition, but deliver the full report to the model.
 pub(super) async fn dispatch_swarm_worker_report(

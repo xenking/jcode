@@ -328,18 +328,13 @@ pub struct SwarmWorkerReported {
     pub notification: String,
 }
 
-/// An open (`action: open`) decision card was answered while its requester was
-/// not waiting on it. Carries already-rendered notification/wake payloads so
-/// the bus monitor can deliver the answer through the same notify/wake path as
-/// background tasks, without re-coupling `jcode-base` to ask internals.
+/// A decision wake is already on disk. The live daemon can start delivering it
+/// without waiting for startup recovery to scan the store.
 #[derive(Clone, Debug)]
 pub struct AskAnswered {
     /// Session that opened the card (delivery target).
     pub session_id: String,
-    /// The card's request id, so the requester can `wait` on it later.
-    pub request_id: String,
-    /// The already-rendered answer text (the ask record's model text).
-    pub notification: String,
+    pub delivery_id: String,
 }
 
 /// Result of a `/productivity` report generation run.

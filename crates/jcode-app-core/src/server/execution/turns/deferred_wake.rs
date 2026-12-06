@@ -60,18 +60,36 @@ pub(super) fn defer_wake(
     swarm: LiveTurnSwarmContext,
     delivery_id: Option<String>,
 ) -> Result<()> {
-    let (path, wake) = {
-        let _delivery = crate::turn_activity::global().admit_queue_delivery(session_id)?;
-        let wake = DeferredWake {
-            session_id: session_id.to_owned(),
-            input,
-        };
-        let id = delivery_id.unwrap_or_else(|| crate::id::new_id("wake"));
-        let path = wake_path(&id)?;
-        crate::storage::write_json_secret_sidecar(&path, &wake)?;
-        (path, wake)
-    };
+    let id = delivery_id.unwrap_or_else(|| crate::id::new_id("wake"));
+    let (path, wake) = store(session_id, input, &id)?;
     schedule(path, wake, Arc::clone(sessions), swarm);
+    Ok(())
+}
+
+pub(super) fn persist(session_id: &str, input: LiveTurnInput, id: &str) -> Result<()> {
+    store(session_id, input, id).map(|_| ())
+}
+
+fn store(session_id: &str, input: LiveTurnInput, id: &str) -> Result<(PathBuf, DeferredWake)> {
+    let _delivery = crate::turn_activity::global().admit_queue_delivery(session_id)?;
+    let wake = DeferredWake {
+        session_id: session_id.to_owned(),
+        input,
+    };
+    let path = wake_path(id)?;
+    crate::storage::write_json_secret_sidecar(&path, &wake)?;
+    Ok((path, wake))
+}
+
+pub(in crate::server) fn resume_wake(
+    id: &str,
+    sessions: &SessionAgents,
+    swarm: LiveTurnSwarmContext,
+) -> Result<()> {
+    let path = wake_path(id)?;
+    if let Some(wake) = crate::rollout_journal::load_json(&path)? {
+        schedule(path, wake, Arc::clone(sessions), swarm);
+    }
     Ok(())
 }
 
@@ -106,8 +124,16 @@ pub(in crate::server) fn cancel_deferred_wakes(session_id: &str) -> Result<()> {
 }
 
 fn has_receipt(agent: &crate::agent::Agent, delivery_id: &str) -> Result<bool> {
-    let receipt = format!("queued:{}", serde_json::to_string(&[delivery_id])?);
-    Ok(agent.iter_messages().any(|message| message.id == receipt))
+    for message in agent.iter_messages() {
+        if let Some(receipt) = message.id.strip_prefix("queued:")
+            && serde_json::from_str::<Vec<String>>(receipt)?
+                .iter()
+                .any(|id| id == delivery_id)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(in crate::server) fn resume_deferred_wakes(handles: &ServerHandles) {
@@ -152,7 +178,29 @@ fn schedule(
     sessions: SessionAgents,
     swarm: LiveTurnSwarmContext,
 ) {
+    use std::collections::HashSet;
+    use std::sync::{LazyLock, Mutex};
+
+    static ACTIVE: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::default);
+    struct Scheduled(PathBuf);
+    impl Drop for Scheduled {
+        fn drop(&mut self) {
+            ACTIVE
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .remove(&self.0);
+        }
+    }
+    if !ACTIVE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .insert(path.clone())
+    {
+        return;
+    }
+    let scheduled = Scheduled(path.clone());
     tokio::spawn(async move {
+        let _scheduled = scheduled;
         if let Err(error) = deliver(path, wake, &sessions, swarm).await {
             crate::logging::error(&format!("Cannot replay deferred wake: {error:#}"));
         }
@@ -171,6 +219,11 @@ async fn deliver(
         .and_then(|stem| stem.to_str())
         .ok_or_else(|| anyhow::anyhow!("Invalid wake path: {}", path.display()))?;
     let activity = crate::turn_activity::global();
+    let decision = wake.input.display_role
+        == Some(crate::session::StoredDisplayRole::AutomaticWake(
+            jcode_session_types::WakeKind::DecisionAnswered.into(),
+        ));
+    let mut queued = false;
     loop {
         activity.wait_new_turns_open(session_id).await;
         if !path.try_exists()? {
@@ -179,20 +232,40 @@ async fn deliver(
         if crate::turn_activity::session_is_stopped(session_id) {
             return remove(&path);
         }
-        if !super::super::reload_recovery::has_pending_for_session(session_id)
-            && let Some(agent) = idle_live_agent(session_id, sessions, &swarm.members).await
+        if !activity.admissions_closed()
+            && !super::super::reload_recovery::has_pending_for_session(session_id)
         {
-            if has_receipt(&agent, delivery_id)? {
-                return remove(&path);
+            if let Some(agent) = idle_live_agent(session_id, sessions, &swarm.members).await {
+                if has_receipt(&agent, delivery_id)? {
+                    return remove(&path);
+                }
+                spawn_live_turn(
+                    session_id,
+                    agent,
+                    wake.input.clone(),
+                    swarm.clone(),
+                    Some(delivery_id.to_owned()),
+                )
+                .await;
+                queued = true;
+            } else if decision
+                && !queued
+                && crate::turn_cancel_registry::has_active_turn(session_id)
+                && let Ok(_delivery) = activity.admit_queue_delivery(session_id)
+                && let Some(queue) = crate::incoming_message::bound_queue(session_id)
+                && let Ok(mut queue) = queue.lock()
+            {
+                queue.push(super::super::session_control::steering_message(
+                    wake.input.message.clone(),
+                    Vec::new(),
+                    false,
+                    jcode_agent_runtime::SoftInterruptSource::AutomaticWake(
+                        jcode_session_types::WakeKind::DecisionAnswered,
+                    ),
+                    Some(delivery_id.to_owned()),
+                ));
+                queued = true;
             }
-            spawn_live_turn(
-                session_id,
-                agent,
-                wake.input.clone(),
-                swarm.clone(),
-                Some(delivery_id.to_owned()),
-            )
-            .await;
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }

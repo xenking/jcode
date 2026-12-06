@@ -591,11 +591,23 @@ pub(super) async fn await_reload_signal(
                 // wait on a timer that will never fire.
                 super::lifecycle::flush_deferred_persistence().await;
                 verify_card_exec_gate("after-save").await;
-                if signal.rollout.is_some() {
-                    mark_reload_starting(&signal);
-                }
-                prepare_server_exec(&mut cmd, &socket);
-                let err = crate::platform::replace_process(&mut cmd);
+                let err =
+                    match crate::tool::interactive::exec_with_open_cards(&signal.request_id, || {
+                        if signal.rollout.is_some() {
+                            mark_reload_starting(&signal);
+                        }
+                        prepare_server_exec(&mut cmd, &socket);
+                        crate::platform::replace_process(&mut cmd)
+                    }) {
+                        Ok(error) => error,
+                        Err(error) => {
+                            reload_deferred(
+                                &signal,
+                                format!("cannot stage open decision cards: {error:#}"),
+                            );
+                            continue;
+                        }
+                    };
                 drop(handoff);
                 crate::server::write_reload_state(
                     &signal.request_id,
