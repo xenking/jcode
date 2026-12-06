@@ -664,6 +664,7 @@ impl App {
             pending_soft_interrupts: Vec::new(),
             pending_soft_interrupt_images: Vec::new(),
             server_queued_prompts: Vec::new(),
+            queued_prompt_edit_supported: false,
             queued_prompt_edit: None,
             selected_queued_prompt: None,
             pending_queue_requests: Vec::new(),
@@ -1212,6 +1213,7 @@ impl App {
             pending_soft_interrupts: Vec::new(),
             pending_soft_interrupt_images: Vec::new(),
             server_queued_prompts: Vec::new(),
+            queued_prompt_edit_supported: false,
             queued_prompt_edit: None,
             selected_queued_prompt: None,
             pending_queue_requests: Vec::new(),
@@ -1302,10 +1304,8 @@ impl App {
     }
 
     pub fn new_for_test_harness(provider: Arc<dyn Provider>, registry: Registry) -> Self {
-        // Pin the perf tier before anything touches `perf::profile()`: on a
-        // loaded host the auto-detected Reduced/Minimal tier changes rendered
-        // output (perf badge in the header, animation gating), which makes
-        // frame-snapshot tests flake under parallel cargo builds.
+        // Pin before `perf::profile()` so host load cannot change the perf badge
+        // or animation gating in frame snapshots.
         crate::perf::pin_full_profile_for_tests();
         let mut app = Self::new(provider, registry);
         app.runtime_mode = AppRuntimeMode::TestHarness;

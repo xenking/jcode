@@ -2,7 +2,7 @@
 
 `selfdev build` (`scripts/dev_cargo.sh`), local `justrust` builds, macOS rollout
 build preparation, and Desktop's local `package-macos.sh` share a per-user
-disk budget. They check before Cargo writes artifacts, justrust seeds a slot,
+disk and host budget. They check before Cargo writes artifacts, justrust seeds a slot,
 or packaging fetches Sparkle. Rollout also guards creation and checkout of its
 build worktrees.
 
@@ -76,16 +76,27 @@ probed once, then refused instead of waiting. Refusals name free and required
 space, build output and active owners. The ledger lock is not held during the
 wait or the sweep.
 
+Across all managed build entry points and worktrees using that ledger, at most
+two heavy jobs may run at once. New builds also wait if the one-minute load
+average exceeds 20 or available memory falls below 4 GiB. Linux uses
+`MemAvailable`; macOS uses free plus speculative pages from `vm_stat`, a
+conservative estimate that excludes inactive pages. The same timeout applies
+to host checks, without disk reclamation. Checkout-only leases reserve disk
+but do not count as heavy jobs.
+
 A file descriptor keeps each lease live across `exec` and through child
 processes that inherit it. A nested package build validates and reuses its
 parent's lease. A later admission attempt discards closed leases automatically.
 Do not remove the ledger, its lock, or active lease files while builds run.
 
-To adjust the estimates for a host, put a JSON object with integer byte values
+To adjust the estimates for a host, put a JSON object with integer values
 at `~/.local/state/jcode/build-admission/policy.json`. Recognized keys are
 `floor`, `dev`, `release`, `desktop`, `checkout`, `aux_floor`, `aux`,
 `agent_floor`, and the `_warm` and `_cold` claims for `check`, `test`, `selfdev`
-and `build`. Omitted keys keep their defaults. Create the containing directory
+and `build`. Disk values and `min_available_memory` are in bytes. Set
+`max_load_1m` for the one-minute load threshold and `max_heavy_jobs` for the
+positive job limit. A zero load or memory threshold disables that check.
+Omitted keys keep their defaults. Create the containing directory
 with mode `0700` if it does not already exist. `JCODE_BUILD_MIN_FREE_GIB`
 raises the floor for a single invocation, including on separate auxiliary
 filesystems.

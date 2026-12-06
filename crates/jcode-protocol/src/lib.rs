@@ -896,6 +896,7 @@ impl Request {
             Request::SetModel { id, .. } => *id,
             Request::CancelPendingModelChange { id } => *id,
             Request::SetContextCap { id, .. } => *id,
+            Request::SetCompactionThreshold { id, .. } => *id,
             Request::SetRoute { id, .. } => *id,
             Request::SetSubagentModel { id, .. } | Request::SetAgentModel { id, .. } => *id,
             Request::RunSubagent { id, .. } => *id,

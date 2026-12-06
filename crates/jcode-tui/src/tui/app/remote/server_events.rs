@@ -555,7 +555,13 @@ fn handle_server_event_inner(
             app.update_terminal_title();
             false
         }
-        ServerEvent::Pong { .. } => false,
+        ServerEvent::Pong { capabilities, .. } => {
+            let was_supported = app.queued_prompt_edit_supported;
+            app.queued_prompt_edit_supported |= capabilities
+                .iter()
+                .any(|capability| capability == "queued_prompt_editing");
+            app.queued_prompt_edit_supported != was_supported
+        }
         ServerEvent::UsageLimit { message, .. } => {
             app.push_display_message(DisplayMessage::system(message));
             false
@@ -749,7 +755,7 @@ fn handle_server_event_inner(
                 .and_then(|index| app.server_queued_prompts.get(index))
                 .map(|prompt| prompt.client_id.clone());
             let mut seen = std::collections::HashSet::new();
-            app.server_queued_prompts = prompts
+            let prompts = prompts
                 .into_iter()
                 .filter(|prompt| seen.insert(prompt.client_id.clone()))
                 .filter(|prompt| {
@@ -758,12 +764,13 @@ fn handle_server_event_inner(
                     })
                 })
                 .collect();
+            let previous_prompts = std::mem::replace(&mut app.server_queued_prompts, prompts);
             app.selected_queued_prompt = selected_id.and_then(|id| {
                 app.server_queued_prompts
                     .iter()
                     .position(|prompt| prompt.client_id == id)
             });
-            app.sync_queued_prompt_edit_snapshot();
+            app.sync_queued_prompt_edit_snapshot(&previous_prompts);
             true
         }
         ServerEvent::QueuedPromptEdited {
@@ -934,7 +941,6 @@ fn handle_server_event_inner(
         ServerEvent::TurnState { .. }
         | ServerEvent::TurnStarted { .. }
         | ServerEvent::TurnEvent { .. } => false,
-        ServerEvent::Done { id } if app.settle_ask_answer(id, None) => true,
         event @ ServerEvent::Done { .. } => {
             handle_done_event(app, event, remote, had_remote_resume_activity)
         }
@@ -1261,6 +1267,13 @@ fn handle_server_event_inner(
             false
         }
         ServerEvent::ContextCapChanged { session_id, .. } => {
+            if app.remote_session_id.as_ref() == Some(&session_id) {
+                app.remote_compaction_threshold = None;
+                app.remote_context_meter_request = remote.request_context_meter(&session_id);
+            }
+            false
+        }
+        ServerEvent::CompactionThresholdChanged { session_id, .. } => {
             if app.remote_session_id.as_ref() == Some(&session_id) {
                 app.remote_compaction_threshold = None;
                 app.remote_context_meter_request = remote.request_context_meter(&session_id);

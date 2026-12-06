@@ -426,6 +426,16 @@ impl super::App {
         true
     }
 
+    pub(super) fn discard_submitted_ask_on_disconnect(&mut self) {
+        if self
+            .ask_picker
+            .as_ref()
+            .is_some_and(|picker| picker.pending_reply.is_some())
+        {
+            self.advance_ask_picker();
+        }
+    }
+
     /// The ask closed elsewhere: drop its picker and say why, so no keypress
     /// answers a question that is gone.
     pub(super) fn close_ask_picker(&mut self, request_id: &str, closure: &AskClosure) {

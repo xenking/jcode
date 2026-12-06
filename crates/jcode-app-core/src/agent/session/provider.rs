@@ -628,6 +628,31 @@ impl Agent {
         Ok(manager.token_budget())
     }
 
+    /// Set this session's reactive compaction threshold override (tokens).
+    /// `None` or zero clears it. Returns the resolved reactive threshold, or
+    /// `None` when compaction is not in reactive mode.
+    pub async fn set_compaction_threshold(
+        &mut self,
+        threshold_tokens: Option<usize>,
+    ) -> Result<Option<usize>> {
+        let threshold = threshold_tokens.filter(|t| *t > 0);
+        let compaction = self.registry.compaction();
+        let mut manager = compaction.write().await;
+        let previous = self.session.limits();
+        self.session.apply_limits(crate::session::Limits {
+            compaction_threshold: threshold,
+            ..previous.clone()
+        });
+        if let Err(error) = self.persist_session_now() {
+            self.session.apply_limits(previous);
+            return Err(error);
+        }
+        manager.set_compaction_threshold_override(threshold);
+        manager.set_active_model(Some(self.provider.name()), Some(&self.provider.model()));
+        manager.set_budget(self.provider.context_window());
+        Ok(manager.reactive_compaction_threshold_tokens())
+    }
+
     fn refresh_compaction_budget(&self) {
         let compaction = self.registry.compaction();
         match compaction.try_write() {

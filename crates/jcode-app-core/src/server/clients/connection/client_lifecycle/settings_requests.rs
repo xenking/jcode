@@ -53,6 +53,33 @@ impl ClientConnection {
                 )
                 .await;
             }
+            Request::SetCompactionThreshold {
+                id,
+                threshold_tokens,
+                session_id,
+            } => {
+                let target_agent = self.env.sessions.get(&session_id).await;
+                if let Some(target_agent) = target_agent {
+                    handle_set_compaction_threshold(
+                        id,
+                        session_id,
+                        threshold_tokens,
+                        &target_agent,
+                        &self.client_event_tx,
+                    )
+                    .await;
+                } else {
+                    send_client_event_best_effort(
+                        &self.client_event_tx,
+                        ServerEvent::Error {
+                            id,
+                            message: "target session not found".to_string(),
+                            retry_after_secs: None,
+                        },
+                        "client_lifecycle: Error",
+                    );
+                }
+            }
             Request::SetContextCap {
                 id,
                 max_context_tokens,

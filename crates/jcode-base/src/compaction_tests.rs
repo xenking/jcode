@@ -1760,6 +1760,27 @@ fn max_context_tokens_applies_at_construction_and_reloads_before_requests() {
     assert_eq!(manager.token_budget(), 5_000);
 }
 
+#[test]
+fn compaction_threshold_override_replaces_config_and_clamps_to_budget() {
+    let mut manager = CompactionManager::new();
+    manager.set_budget(100_000);
+    let configured = manager.resolved_compaction_threshold_tokens();
+    manager.set_compaction_threshold_override(Some(40_000));
+    assert_eq!(manager.compaction_threshold_override(), Some(40_000));
+    assert_eq!(manager.resolved_compaction_threshold_tokens(), Some(40_000));
+    manager.set_compaction_threshold_override(Some(500_000));
+    assert_eq!(
+        manager.resolved_compaction_threshold_tokens(),
+        Some(manager.token_budget())
+    );
+    manager.set_compaction_threshold_override(Some(0));
+    assert_eq!(manager.compaction_threshold_override(), None);
+    assert_eq!(manager.resolved_compaction_threshold_tokens(), configured);
+    manager.set_compaction_threshold_override(Some(10));
+    manager.set_compaction_threshold_override(None);
+    assert_eq!(manager.resolved_compaction_threshold_tokens(), configured);
+}
+
 #[path = "compaction_native_usage_tests.rs"]
 mod native_usage;
 

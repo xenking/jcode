@@ -442,6 +442,14 @@ pub enum ApiEvent {
         effective_budget: usize,
     },
 
+    /// A session compaction threshold override changed.
+    CompactionThresholdChanged {
+        session_id: String,
+        threshold_tokens: Option<usize>,
+        /// Resolved reactive trigger; null when not in reactive mode.
+        effective_threshold: Option<usize>,
+    },
+
     /// Prompt occupancy replayed when a client attaches, before the next
     /// provider call reports usage.
     ///

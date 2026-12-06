@@ -54,6 +54,8 @@ pub struct SpeedState {
 pub struct Limits {
     pub reasoning_effort: Option<String>,
     pub context_cap: Option<usize>,
+    /// Per-session reactive compaction trigger in tokens.
+    pub compaction_threshold: Option<usize>,
 }
 
 /// Where the session sends its requests: the model, the account that serves
@@ -193,12 +195,14 @@ impl Session {
         Limits {
             reasoning_effort: self.reasoning_effort.clone(),
             context_cap: self.context_cap,
+            compaction_threshold: self.compaction_threshold,
         }
     }
 
     pub fn apply_limits(&mut self, limits: Limits) {
         self.reasoning_effort = limits.reasoning_effort;
         self.context_cap = limits.context_cap;
+        self.compaction_threshold = limits.compaction_threshold;
     }
 
     pub fn worker_routing(&self) -> WorkerRouting {

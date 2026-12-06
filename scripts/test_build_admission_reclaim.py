@@ -268,6 +268,9 @@ class ManagedSlots(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
         self.home, self.target = self.root / "home", self.root / "test-target"
+        state = self.home / ".local/state/jcode/build-admission"
+        state.mkdir(mode=0o700, parents=True)
+        (state / "policy.json").write_text('{"max_load_1m":0,"min_available_memory":0}')
         self.slots = self.target / "justrust-slots"
         self.slots.mkdir(parents=True)
         self.built = self.root / "cargo-started"
@@ -433,6 +436,8 @@ sys.exit(runpy.run_path(helper)['main'](args, probe, lambda: float(now), {pathli
         self.built.unlink()
 
     def test_three_warm_agent_builds_are_admitted_at_40_gib(self):
+        policy = self.home / ".local/state/jcode/build-admission/policy.json"
+        policy.write_text('{"max_load_1m":0,"min_available_memory":0,"max_heavy_jobs":4}')
         workloads = [(["check", "-p", "small"], "debug/.fingerprint/small-0123456789abcdef/lib-small", "check_warm"),
                      (["test", "-p", "app-core"], "debug/build/app-core/hash/fingerprint/test-lib-app_core", "test_warm"),
                      (["build", "--profile", "selfdev", "-p", "jcode"], "selfdev/build/jcode/hash/fingerprint/bin-jcode", "selfdev_warm")]

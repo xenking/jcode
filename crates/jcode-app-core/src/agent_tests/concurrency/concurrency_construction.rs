@@ -8,10 +8,15 @@ struct IsolatedTelemetryEnv {
 impl IsolatedTelemetryEnv {
     fn new() -> Self {
         let home = tempfile::tempdir().unwrap();
-        let previous = ["JCODE_HOME", "JCODE_NO_TELEMETRY"]
-            .into_iter()
-            .map(|key| (key, jcode_env::var_os(key)))
-            .collect();
+        let previous = [
+            "JCODE_HOME",
+            "JCODE_NO_TELEMETRY",
+            "JCODE_HOOK_SESSION_START",
+            "JCODE_HOOK_SESSION_END",
+        ]
+        .into_iter()
+        .map(|key| (key, jcode_env::var_os(key)))
+        .collect();
         crate::env::set_var("JCODE_HOME", home.path());
         crate::env::set_var("JCODE_NO_TELEMETRY", "1");
         Self {
@@ -29,7 +34,62 @@ impl Drop for IsolatedTelemetryEnv {
                 None => crate::env::remove_var(key),
             }
         }
+        crate::config::invalidate_config_cache();
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn only_owned_sessions_emit_lifecycle_hooks() {
+    let _lock = crate::storage::lock_test_env();
+    let env = IsolatedTelemetryEnv::new();
+    let _allow_hooks = jcode_base::hooks::TestHooksGuard::allow();
+    let root = env._home.path();
+    let script = root.join("count-hook.sh");
+    std::fs::write(
+        &script,
+        "printf '%s %s\n' \"$JCODE_HOOK_SESSION_ID\" \"$JCODE_HOOK_EVENT\" >> \"${0%/*}/calls\"\n",
+    )
+    .unwrap();
+    let command = format!("/bin/sh '{}'", script.display());
+    crate::env::set_var("JCODE_HOOK_SESSION_START", &command);
+    crate::env::set_var("JCODE_HOOK_SESSION_END", &command);
+    crate::config::invalidate_config_cache();
+
+    let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
+    let registry = Registry::empty();
+    let mut placeholder =
+        Agent::new_provisional_with_initial_working_dir(provider.clone(), registry.clone(), None);
+    placeholder.mark_closed_for_replacement();
+    let mut real =
+        Agent::new_provisional_with_initial_working_dir(provider.clone(), registry.clone(), None);
+    real.activate_concurrency_tracking();
+    real.activate_concurrency_tracking();
+    real.mark_closed();
+    let mut immediate = Agent::new(provider, registry);
+    immediate.mark_closed();
+    immediate.mark_closed();
+
+    let mut expected = [real.session.id(), immediate.session.id()]
+        .into_iter()
+        .flat_map(|id| [format!("{id} session_start"), format!("{id} session_end")])
+        .collect::<Vec<_>>();
+    expected.sort();
+    let ledger = root.join("calls");
+    let read_calls = || {
+        let mut seen = std::fs::read_to_string(&ledger)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        seen.sort();
+        seen
+    };
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    while read_calls().len() < expected.len() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(read_calls(), expected);
 }
 
 #[tokio::test]

@@ -90,14 +90,16 @@ fn remote_image_queue_sends_complete_payload_for_both_enter_shortcuts() {
 }
 
 #[test]
-fn remote_enter_preserves_pending_queue_order_and_alternate_steers() {
+fn remote_plain_enter_keeps_steering_across_queue_events() {
+    use crate::protocol::QueuedPromptMode;
+
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();
     for stage in ["unacknowledged", "acknowledged", "snapshot"] {
         let mut app = create_test_app();
         app.is_remote = true;
         app.is_processing = true;
-        app.queue_mode = true;
+        app.queue_mode = false;
         let mut connection = crate::tui::backend::RemoteConnection::dummy();
         app.set_input_for_test("first");
         rt.block_on(remote::handle_remote_key(
@@ -107,6 +109,10 @@ fn remote_enter_preserves_pending_queue_order_and_alternate_steers() {
             &mut connection,
         ))
         .unwrap();
+        assert_eq!(
+            app.pending_queue_requests[0].1.as_ref().unwrap().mode,
+            QueuedPromptMode::Steer,
+        );
         if stage != "unacknowledged" {
             let id = app.pending_queue_requests[0].0;
             app.handle_server_event(crate::protocol::ServerEvent::Ack { id }, &mut connection);
@@ -118,7 +124,6 @@ fn remote_enter_preserves_pending_queue_order_and_alternate_steers() {
                 );
             }
         }
-        app.queue_mode = false;
         app.set_input_for_test("second [image 1]");
         app.pending_images = vec![("image/png".into(), "image".into())];
         rt.block_on(remote::handle_remote_key(
@@ -137,9 +142,8 @@ fn remote_enter_preserves_pending_queue_order_and_alternate_steers() {
             .unwrap();
         assert_eq!(prompt.content, "second [image 1]");
         assert_eq!(prompt.images.len(), 1);
-        assert_eq!(prompt.mode, crate::protocol::QueuedPromptMode::AfterYield);
-        app.queue_mode = true;
-        app.set_input_for_test("explicit steer");
+        assert_eq!(prompt.mode, QueuedPromptMode::Steer, "{stage}");
+        app.set_input_for_test("explicit after yield");
         rt.block_on(remote::handle_remote_key(
             &mut app,
             KeyCode::Enter,
@@ -155,7 +159,7 @@ fn remote_enter_preserves_pending_queue_order_and_alternate_steers() {
                 .as_ref()
                 .unwrap()
                 .mode,
-            crate::protocol::QueuedPromptMode::Steer
+            QueuedPromptMode::AfterYield
         );
     }
 }

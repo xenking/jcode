@@ -387,6 +387,7 @@ discovery pass only.
 | `respondToPermission(id, requestId, decision)` | Answer a permission prompt |
 | `listModels(id)` / `setModel(id, model)` | List and choose the session's model |
 | `setContextCap(id, maxContextTokens)` | Set a context budget override, or pass `null`/`0` to clear it. Returns the effective budget |
+| `setCompactionThreshold(id, thresholdTokens)` | Override the reactive compaction threshold in tokens, or pass `null`/`0` to clear it. Returns the effective threshold (`null` outside reactive mode) |
 | `getRuntimeInfo(id)` | Provider, model route, protocol, capability, and health metadata |
 | `setApiKey(provider, key)` / `clearApiKey(provider)` | Atomically provision or remove owner-only API-key files |
 | `readFile(id, path, maxBytes?)` | Read bounded UTF-8 text under the session root |

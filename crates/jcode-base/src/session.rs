@@ -210,6 +210,9 @@ pub struct Session {
     /// Per-session context ceiling. Missing values follow the global cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     context_cap: Option<usize>,
+    /// Per-session reactive compaction trigger in tokens. Missing follows config.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    compaction_threshold: Option<usize>,
     /// Optional fixed model to use for subagents launched from this session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     subagent_model: Option<String>,
@@ -373,6 +376,8 @@ struct SessionStartupStub {
     #[serde(default)]
     context_cap: Option<usize>,
     #[serde(default)]
+    compaction_threshold: Option<usize>,
+    #[serde(default)]
     subagent_model: Option<String>,
     routed_key_account: Option<String>,
     #[serde(default)]
@@ -532,6 +537,7 @@ impl Session {
         session.agent_started = stub.agent_started;
         session.worker_model_approval = stub.worker_model_approval;
         session.context_cap = stub.context_cap;
+        session.compaction_threshold = stub.compaction_threshold;
         session.subagent_model = stub.subagent_model;
         session.routed_key_account = stub.routed_key_account;
         session.agent_model_overrides = stub.agent_model_overrides;
@@ -590,6 +596,7 @@ impl Session {
         session.agent_started = snapshot.agent_started;
         session.worker_model_approval = snapshot.worker_model_approval;
         session.context_cap = snapshot.context_cap;
+        session.compaction_threshold = snapshot.compaction_threshold;
         session.subagent_model = snapshot.subagent_model;
         session.routed_key_account = snapshot.routed_key_account;
         session.agent_model_overrides = snapshot.agent_model_overrides;
@@ -1013,6 +1020,7 @@ impl Session {
             agent_started: false,
             worker_model_approval: None,
             context_cap: None,
+            compaction_threshold: None,
             subagent_model: None,
             routed_key_account: None,
             agent_model_overrides: AgentModelOverrides::new(),

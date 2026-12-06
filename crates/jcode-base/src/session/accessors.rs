@@ -122,6 +122,10 @@ impl Session {
         self.context_cap
     }
 
+    pub fn compaction_threshold(&self) -> Option<usize> {
+        self.compaction_threshold
+    }
+
     pub fn subagent_model(&self) -> Option<&str> {
         self.subagent_model.as_deref()
     }

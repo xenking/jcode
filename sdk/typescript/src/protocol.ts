@@ -792,6 +792,7 @@ export type ApiRequest =
   | { req: "set_model"; session_id: string; model: string }
   | { req: "cancel_pending_model"; session_id: string }
   | { req: "set_context_cap"; session_id: string; max_context_tokens: number | null }
+  | { req: "set_compaction_threshold"; session_id: string; threshold_tokens: number | null }
   | { req: "routing_gate_answer"; session_id: string; gate_id: string; choice: RoutingGateChoice }
   | { req: "routing_intent"; session_id: string; action: RoutingIntentAction }
   | { req: "get_routing_view" }
@@ -1092,6 +1093,7 @@ export type ApiEvent =
       cache_creation_input?: number;
     }
   | { ev: "context_cap_changed"; session_id: string; max_context_tokens: number | null; effective_budget: number }
+  | { ev: "compaction_threshold_changed"; session_id: string; threshold_tokens: number | null; effective_threshold: number | null }
   /** The routing policy chose the account for the session's next turn. `pending` is the account a warm session moves to at its next cache-cold seam. */
   | { ev: "routing_decision"; session_id: string; account: string; reason: string; warnings?: string[]; pending?: string }
   /** The turn is held on a spending limit. An update to the same gate with `wait` confirms Wait. */
@@ -1380,6 +1382,7 @@ export const KNOWN_EVENT_KINDS = [
   "token_usage",
   "request_usage",
   "context_cap_changed",
+  "compaction_threshold_changed",
   "routing_decision",
   "routing_gate",
   "routing_gate_closed",
@@ -1519,6 +1522,7 @@ export const KNOWN_REQUEST_KINDS = [
   "set_model",
   "cancel_pending_model",
   "set_context_cap",
+  "set_compaction_threshold",
   "routing_gate_answer",
   "routing_intent",
   "get_routing_view",

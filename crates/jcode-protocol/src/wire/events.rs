@@ -915,6 +915,18 @@ pub enum ServerEvent {
         effective_budget: usize,
     },
 
+    /// Session reactive compaction threshold override changed.
+    #[serde(rename = "compaction_threshold_changed")]
+    CompactionThresholdChanged {
+        id: u64,
+        session_id: String,
+        /// Normalized override, null when cleared.
+        threshold_tokens: Option<usize>,
+        /// Resolved reactive trigger after the override; null when the session
+        /// is not in reactive compaction mode.
+        effective_threshold: Option<usize>,
+    },
+
     /// Model changed (response to cycle_model)
     #[serde(rename = "model_changed")]
     ModelChanged {

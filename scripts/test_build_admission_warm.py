@@ -25,6 +25,9 @@ class CargoWarmBudget(unittest.TestCase):
                         JUSTRUST_BUILD_ADMISSION=str(ADMISSION), JUSTRUST_TOOLCHAIN="system",
                         JUSTRUST_DISABLE="1", JUSTRUST_REMOTE="off", JUSTRUST_NO_UPDATE="1",
                         JCODE_BUILD_RECLAIM="", REAL_CARGO=shutil.which("cargo"))
+        state = self.root / "home/.local/state/jcode/build-admission"
+        state.mkdir(mode=0o700, parents=True)
+        (state / "policy.json").write_text('{"max_load_1m":0,"min_available_memory":0}')
         wrapper = self.root / "fixture-cargo"
         wrapper.write_text('''#!/bin/sh
 case "$1" in metadata|-Vv) exec "$REAL_CARGO" "$@";; esac

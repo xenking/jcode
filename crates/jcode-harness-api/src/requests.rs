@@ -725,6 +725,13 @@ pub enum ApiRequest {
         max_context_tokens: Option<usize>,
     },
 
+    /// Override the session reactive compaction threshold, in tokens. Null or
+    /// zero restores the configured threshold.
+    SetCompactionThreshold {
+        session_id: String,
+        threshold_tokens: Option<usize>,
+    },
+
     /// Set how much the model deliberates before answering.
     ///
     /// The cost/quality dial: `minimal`, `low`, `medium`, `high`, `xhigh`, or

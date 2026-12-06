@@ -275,6 +275,70 @@ async fn test_agent(
 }
 
 #[tokio::test]
+async fn set_compaction_threshold_is_persisted_and_clearable() {
+    let _guard = crate::storage::lock_test_env();
+    let _runtime = IsolatedRuntimeDir::new();
+    let home = tempfile::tempdir().unwrap();
+    let previous_home = jcode_env::var_os("JCODE_HOME");
+    crate::env::set_var("JCODE_HOME", home.path());
+    crate::config::Config::invalidate_cache();
+    let (_, agent, tx, mut rx) = test_agent("session_compaction_threshold_control").await;
+    handle_set_compaction_threshold(
+        80,
+        "session_compaction_threshold_control".to_string(),
+        Some(8_000),
+        &agent,
+        &tx,
+    )
+    .await;
+    let event = timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        event,
+        ServerEvent::CompactionThresholdChanged {
+            id: 80,
+            threshold_tokens: Some(8_000),
+            ..
+        }
+    ));
+    let saved = crate::session::Session::load("session_compaction_threshold_control").unwrap();
+    assert_eq!(saved.compaction_threshold(), Some(8_000));
+    handle_set_compaction_threshold(
+        81,
+        "session_compaction_threshold_control".to_string(),
+        Some(0),
+        &agent,
+        &tx,
+    )
+    .await;
+    let event = timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        event,
+        ServerEvent::CompactionThresholdChanged {
+            id: 81,
+            threshold_tokens: None,
+            ..
+        }
+    ));
+    assert_eq!(
+        crate::session::Session::load("session_compaction_threshold_control")
+            .unwrap()
+            .compaction_threshold(),
+        None
+    );
+    match previous_home {
+        Some(home) => crate::env::set_var("JCODE_HOME", home),
+        None => crate::env::remove_var("JCODE_HOME"),
+    }
+    crate::config::Config::invalidate_cache();
+}
+
+#[tokio::test]
 async fn set_context_cap_is_deferred_isolated_and_persisted() {
     let _guard = crate::storage::lock_test_env();
     let _runtime = IsolatedRuntimeDir::new();

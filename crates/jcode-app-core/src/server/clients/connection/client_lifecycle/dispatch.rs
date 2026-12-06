@@ -80,6 +80,7 @@ fn route_of(request: &Request) -> Route {
         | Request::RefreshModels { .. }
         | Request::SetCompactionMode { .. }
         | Request::SetContextCap { .. }
+        | Request::SetCompactionThreshold { .. }
         | Request::SetModel { .. }
         | Request::SetPremiumMode { .. }
         | Request::SetReasoningEffort { .. }

@@ -167,6 +167,22 @@ Both return the effective budget. Live `token_usage` events also carry an option
 `effective_budget` from the daemon, allowing clients to render a context meter
 without treating the model's full window as the active compaction budget.
 
+## Session compaction threshold
+
+`set_compaction_threshold` overrides the reactive compaction trigger for one session:
+
+```json
+{"v":1,"id":43,"req":"set_compaction_threshold","session_id":"session-id","threshold_tokens":150000}
+{"v":1,"reply_to":43,"ev":"compaction_threshold_changed","session_id":"session-id","threshold_tokens":150000,"effective_threshold":150000}
+```
+
+The override replaces both the configured `reactive_threshold` ratio and
+`reactive_threshold_tokens`; the effective threshold is the override clamped to
+the session's effective budget (minimum 1). `effective_threshold` is `null` when
+the session is not in reactive compaction mode. Pass `0` or `null` to clear.
+The value is saved with the session. Rust: `client.set_compaction_threshold(id, Some(150_000))`;
+TypeScript: `await client.setCompactionThreshold(id, 150_000)`.
+
 ## Live ask cards
 
 A daemon advertising `ask_live_cards` sends `ask_request` snapshots with a

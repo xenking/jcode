@@ -1792,6 +1792,43 @@ fn todo_state_is_served_from_the_session_home_and_acked() {
     assert_ne!(settled["state"]["pending_swarm_await"], true);
 }
 #[test]
+fn compaction_threshold_requests_reply_broadcast_and_validate() {
+    let mut state = state_with_session();
+    for threshold in [json!(150_000), json!(0), Value::Null] {
+        let out = state.api_request_to_legacy(&json!({
+            "id": 1972, "req": "set_compaction_threshold", "session_id": "s1",
+            "threshold_tokens": threshold,
+        }));
+        let [Outbound::Legacy(request)] = &out[..] else {
+            panic!("{out:?}")
+        };
+        assert_eq!(request["type"], "set_compaction_threshold");
+        assert_eq!(request["threshold_tokens"], threshold);
+        let frames = state.legacy_event_to_api(&json!({
+            "type": "compaction_threshold_changed", "id": request["id"], "session_id": "s1",
+            "threshold_tokens": threshold, "effective_threshold": 90_000,
+        }));
+        assert_eq!(frames.len(), 2);
+        assert!(frames.iter().any(|f| f.reply_to == Some(1972)));
+        assert!(frames.iter().any(|f| f.reply_to.is_none()));
+        for frame in frames {
+            assert!(
+                matches!(frame.event, ApiEvent::CompactionThresholdChanged { effective_threshold: Some(90_000), threshold_tokens, .. }
+                if threshold_tokens == threshold.as_u64().map(|n| n as usize).filter(|n| *n != 0))
+            );
+        }
+    }
+    for bad in [json!(-1), json!(1.5), json!("1000")] {
+        let out = state.api_request_to_legacy(&json!({
+            "id": 4, "req": "set_compaction_threshold", "session_id": "s1", "threshold_tokens": bad,
+        }));
+        assert!(
+            matches!(&out[..], [Outbound::Reply(frame)] if matches!(frame.event, ApiEvent::Error { code: ErrorCode::InvalidRequest, .. }))
+        );
+    }
+}
+
+#[test]
 fn context_cap_requests_reply_broadcast_and_validate() {
     let mut state = state_with_session();
     for cap in [json!(100_000), json!(0), Value::Null] {

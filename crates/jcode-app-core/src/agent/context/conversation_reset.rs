@@ -3,6 +3,7 @@ use super::*;
 impl Agent {
     /// Clear conversation history
     pub fn clear(&mut self) {
+        self.end_session_hooks();
         self.session.mark_closed();
         self.finish_concurrency_tracking();
         self.persist_session_best_effort("pre-clear session close state");
@@ -38,6 +39,7 @@ impl Agent {
         self.reset_runtime_state_for_session_change();
         self.provider_session_id = None;
         self.seed_compaction_from_session();
+        self.start_session_hooks("create");
     }
 
     /// Clear provider session so the next turn sends full context.

@@ -656,6 +656,15 @@ pub enum Request {
         max_context_tokens: Option<usize>,
     },
 
+    /// Set a session reactive compaction threshold override, in tokens.
+    /// Null or zero clears the override.
+    #[serde(rename = "set_compaction_threshold")]
+    SetCompactionThreshold {
+        id: u64,
+        session_id: String,
+        threshold_tokens: Option<usize>,
+    },
+
     /// Set the active model by structured route identity.
     #[serde(rename = "set_route")]
     SetRoute {

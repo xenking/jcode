@@ -68,6 +68,8 @@ pub(super) struct SessionJournalMeta {
     pub(super) worker_model_approval: Option<AuthorizedWorkerModel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) context_cap: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) compaction_threshold: Option<usize>,
     pub(super) subagent_model: Option<String>,
     #[serde(default)]
     pub(super) routed_key_account: Option<String>,
@@ -176,6 +178,7 @@ impl Session {
             is_swarm_worker: self.is_swarm_worker,
             worker_model_approval: self.worker_model_approval.clone(),
             context_cap: self.context_cap,
+            compaction_threshold: self.compaction_threshold,
             subagent_model: self.subagent_model.clone(),
             routed_key_account: self.routed_key_account.clone(),
             agent_model_overrides: self.agent_model_overrides.clone(),
@@ -248,6 +251,7 @@ impl Session {
         self.is_swarm_worker = meta.is_swarm_worker;
         self.worker_model_approval = meta.worker_model_approval;
         self.context_cap = meta.context_cap;
+        self.compaction_threshold = meta.compaction_threshold;
         self.subagent_model = meta.subagent_model;
         self.routed_key_account = meta.routed_key_account;
         self.agent_model_overrides = meta.agent_model_overrides;
@@ -309,6 +313,7 @@ pub(super) fn metadata_requires_snapshot(
         || prev.worker_isolation != current.worker_isolation
         || prev.worker_model_approval != current.worker_model_approval
         || prev.context_cap != current.context_cap
+        || prev.compaction_threshold != current.compaction_threshold
         || prev.subagent_model != current.subagent_model
         || prev.routed_key_account != current.routed_key_account
         || prev.agent_model_overrides != current.agent_model_overrides

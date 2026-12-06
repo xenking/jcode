@@ -1718,6 +1718,29 @@ impl JcodeClient {
         }
     }
 
+    /// Override the reactive compaction threshold in tokens. None or zero
+    /// clears it. Returns the resolved reactive threshold after applying the
+    /// override, or None when the session is not in reactive mode.
+    pub fn set_compaction_threshold(
+        &self,
+        session_id: &str,
+        threshold_tokens: Option<usize>,
+    ) -> Result<Option<usize>> {
+        match self
+            .request_ok(ApiRequest::SetCompactionThreshold {
+                session_id: session_id.to_string(),
+                threshold_tokens,
+            })?
+            .event
+        {
+            ApiEvent::CompactionThresholdChanged {
+                effective_threshold,
+                ..
+            } => Ok(effective_threshold),
+            other => Err(unexpected("compaction_threshold_changed", &other)),
+        }
+    }
+
     /// Set how much the model deliberates before answering. The accepted set
     /// is per-provider, so this takes a string rather than a union that would
     /// go stale.
@@ -2043,6 +2066,7 @@ fn event_session(event: &ApiEvent) -> Option<&str> {
         | TokenUsage { session_id, .. }
         | RequestUsage { session_id, .. }
         | ContextCapChanged { session_id, .. }
+        | CompactionThresholdChanged { session_id, .. }
         | ContextOccupancy { session_id, .. }
         | CacheKeepalive { session_id, .. }
         | KvCacheMiss { session_id, .. }
