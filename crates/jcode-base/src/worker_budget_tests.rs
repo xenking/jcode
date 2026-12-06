@@ -465,11 +465,118 @@ async fn native_budget_still_guards_config_and_allows_reporting() {
     use crate::hooks::{GateDecision, run_pre_tool_gate_with_budget};
     let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let path = crate::storage::jcode_dir().unwrap().join("config.toml");
-    let input = serde_json::json!({"path": path}).to_string();
+    let input = serde_json::json!({"file_path": path, "content": ""}).to_string();
     let guarded = run_pre_tool_gate_with_budget("worker", None, "write", &input, true).await;
     assert!(matches!(guarded.decision, GateDecision::Block { .. }));
     let reporter = run_pre_tool_gate_with_budget("worker", None, "swarm", &input, true).await;
     assert_eq!(reporter.decision, GateDecision::Allow);
     let root = run_pre_tool_gate_with_budget("root", None, "write", &input, false).await;
     assert_eq!(root.decision, GateDecision::Allow);
+}
+
+async fn worker_write_gate(
+    cwd: &std::path::Path,
+    tool: &str,
+    input: serde_json::Value,
+) -> crate::hooks::GateDecision {
+    crate::hooks::run_pre_tool_gate_with_budget(
+        "worker",
+        Some(cwd.to_str().unwrap()),
+        tool,
+        &input.to_string(),
+        true,
+    )
+    .await
+    .decision
+}
+
+#[tokio::test]
+async fn native_budget_allows_source_content_mentioning_protected_paths() {
+    use crate::hooks::GateDecision;
+    use serde_json::json;
+
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let body = format!(
+        "{} {} {}",
+        concat!(".jcode/", "hooks"),
+        concat!(".jcode/", "config.toml"),
+        concat!("worker-budgets", ".sqlite3"),
+    );
+    for (tool, input) in [
+        ("write", json!({"file_path": "source.rs", "content": body})),
+        (
+            "edit",
+            json!({"file_path": "source.rs", "edits": [{"old_string": body, "new_string": body}]}),
+        ),
+        (
+            "apply_patch",
+            json!({"patch_text": format!("*** Begin Patch\n*** Add File: source.rs\n+*** Add File: {body}\n*** End Patch")}),
+        ),
+    ] {
+        assert_eq!(
+            worker_write_gate(repo.path(), tool, input).await,
+            GateDecision::Allow,
+            "{tool}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn native_budget_blocks_each_protected_target_before_file_tools_run() {
+    use crate::hooks::GateDecision;
+    use serde_json::json;
+
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let home = crate::storage::jcode_dir().unwrap();
+    let config = home.join("config.toml");
+    let hooks = home.join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("pre-tool");
+    for path in [
+        &config,
+        &hook,
+        &home.join(concat!("worker-budgets", ".sqlite3")),
+    ] {
+        assert!(
+            matches!(
+                worker_write_gate(
+                    repo.path(),
+                    "write",
+                    json!({"file_path": path, "content": ""})
+                )
+                .await,
+                GateDecision::Block { .. }
+            ),
+            "{}",
+            path.display()
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        for (name, path) in [("settings", &config), ("hook", &hook)] {
+            std::fs::write(path, "original").unwrap();
+            std::os::unix::fs::symlink(path, repo.path().join(name)).unwrap();
+            assert!(
+                matches!(
+                    worker_write_gate(
+                        repo.path(),
+                        "write",
+                        json!({"file_path": name, "content": ""})
+                    )
+                    .await,
+                    GateDecision::Block { .. }
+                ),
+                "{name}"
+            );
+        }
+        std::os::unix::fs::symlink(&hooks, repo.path().join("scripts")).unwrap();
+        let patch = "*** Begin Patch\n*** Add File: source.rs\n+new source\n*** Add File: scripts/new-hook\n+new hook\n*** End Patch";
+        assert!(matches!(
+            worker_write_gate(repo.path(), "apply_patch", json!({"patch_text": patch})).await,
+            GateDecision::Block { .. }
+        ));
+    }
 }
