@@ -1,6 +1,6 @@
 use super::response_recovery::MalformedToolCallInfo;
-use super::spawn_budget::{WorkerBudget, reserve_request};
-use super::streaming::{AttemptEnd, AttemptRecorder, NetworkRecoveryAction, StreamUsageRecorder};
+use super::spawn_budget::WorkerBudget;
+use super::streaming::{AttemptEnd, AttemptRecorder, NetworkRecoveryAction};
 use super::turn_loop_policy::{FINISH_TOOL_REFUSAL, FinishPhase, FinishRequest};
 use super::*;
 use crate::provider::openai_request::freeze_deferred_tools;
@@ -51,7 +51,7 @@ impl Agent {
         let mut consecutive_malformed_tool_rounds = 0u32;
         let mut network_recovery = crate::network_retry::NetworkRecoveryTracker::new();
         let mut finish = FinishPhase::Open;
-        let mut worker_budget = WorkerBudget::for_turn(&self.session)?;
+        let mut worker_budget = WorkerBudget::for_turn(&self.session, &_turn_cancel_guard)?;
         let mut attempt_timings = Vec::new();
 
         'turn_loop: loop {
@@ -246,15 +246,12 @@ impl Agent {
                 && !self.provider.owns_agent_loop())
             .then(|| Message::with_timestamps(&messages_with_memory));
             let send_messages = stamped.as_deref().unwrap_or(&messages_with_memory);
-            self.enforce_worker_request()?;
-            let mut usage_recorder = StreamUsageRecorder::new(
-                &self.session,
-                self.provider.as_ref(),
-                send_messages,
-                &tools,
-                &split_prompt,
-            );
-            reserve_request(&mut self.session, usage_recorder.estimated_prompt_tokens())?;
+            let Some(mut usage_recorder) = self
+                .prepare_provider_attempt(&worker_budget, send_messages, &tools, &split_prompt)
+                .await?
+            else {
+                break;
+            };
             self.last_status_detail = None;
             self.provider.set_session_id(self.session.id());
             let cache_capture = cache_turn
@@ -766,7 +763,8 @@ impl Agent {
                     StreamEvent::RetryRollback { attempt, max } => {
                         // Preserve reported usage from the failed attempt, but
                         // never let its model or counters bleed into the retry.
-                        self.rollback_attempt(&mut usage_recorder, &mut worker_budget)?;
+                        self.rollback_attempt(&mut usage_recorder, &mut worker_budget)
+                            .await?;
                         usage_input = None;
                         usage_output = None;
                         usage_cache_read = None;

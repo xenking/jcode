@@ -10,11 +10,13 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
 mod pending;
+mod provider_requests;
 use pending::Notice;
 pub use pending::{
     BudgetPhase, BudgetStatus, PendingBudget, advance_notice, is_pending, pending_requests,
     status_for, submit,
 };
+pub use provider_requests::{ProviderRequest, reserve_provider_request};
 
 pub(crate) fn targets_protected_files(tool: &str, input: &str) -> bool {
     if matches!(tool, "swarm" | "todo") {
@@ -47,6 +49,8 @@ struct Budget {
     #[serde(default)]
     paused_since: Option<i64>,
     denial: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    request_denial: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -131,6 +135,7 @@ fn register(db: &Connection, id: &str, limits: SpawnLimits, started_at: i64) -> 
         notice: Notice::default(),
         paused_since: None,
         denial: None,
+        request_denial: None,
     };
     db.execute(
         "INSERT OR IGNORE INTO worker_budgets(session, state) VALUES (?1, ?2)",
@@ -180,6 +185,9 @@ impl Budget {
     fn remaining(&self, now: i64) -> BudgetDelta {
         let [(_, used_calls, calls), (_, used_secs, secs)] = self.measurements(now);
         BudgetDelta {
+            requests: self.limits.requests.map_or(u32::MAX, |limit| {
+                limit.saturating_sub(self.used_provider_requests())
+            }),
             tool_calls: calls.map_or(u64::MAX, |limit| limit.saturating_sub(used_calls)),
             runtime_secs: secs.map_or(u64::MAX, |limit| limit.saturating_sub(used_secs)),
         }
@@ -192,11 +200,13 @@ impl Budget {
         ] = self.measurements(now);
         BudgetMeter {
             usage: BudgetDelta {
+                requests: self.used_provider_requests(),
                 tool_calls,
                 runtime_secs,
             },
             tool_call_limit,
             runtime_secs_limit,
+            request_limit: self.limits.requests,
         }
     }
 }
@@ -281,6 +291,11 @@ pub fn decide(
     decision: &BudgetDecision,
 ) -> Result<BudgetRequest> {
     let mut db = open(false)?.context("worker budget ledger unavailable")?;
+    if matches!(decision, BudgetDecision::Grant { extra } if extra.requests > 0)
+        && load(&db, actor)?.is_none()
+    {
+        provider_requests::ensure_unmetered_coordinator(actor)?;
+    }
     decide_in(
         &mut db,
         worker,
@@ -322,11 +337,29 @@ fn decide_in(
                 *extra != BudgetDelta::default() && extra.fits(pending.extra),
                 "grant must be positive and within the requested extension"
             );
+            if extra.requests > 0 {
+                budget.extend_provider_requests(extra.requests)?;
+            }
             if let Some(mut parent) = load(&tx, actor)? {
+                if extra.requests > 0 {
+                    parent.restore_provider_requests(actor)?;
+                    ensure!(
+                        parent
+                            .limits
+                            .requests
+                            .is_none_or(|limit| budget.limits.requests <= Some(limit)),
+                        "target provider request limit would exceed the coordinator's grant"
+                    );
+                }
                 ensure!(
                     extra.fits(parent.remaining(now)),
                     "grant exceeds the coordinator's remaining budget"
                 );
+                parent.usage.delegated.requests = parent
+                    .usage
+                    .delegated
+                    .requests
+                    .saturating_add(extra.requests);
                 parent.usage.delegated.tool_calls = parent
                     .usage
                     .delegated
@@ -355,6 +388,9 @@ fn decide_in(
                 "denial reason requires 1 to 2000 bytes"
             );
             budget.denial = Some(reason.clone());
+            if pending.extra.requests > 0 {
+                budget.request_denial = Some(reason.clone());
+            }
         }
     }
     audit(&tx, &pending, Some(decision), now)?;

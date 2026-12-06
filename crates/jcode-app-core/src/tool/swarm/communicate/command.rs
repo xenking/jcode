@@ -19,6 +19,7 @@ use serde::Deserialize;
 
 #[derive(Clone, Deserialize)]
 pub(super) struct CommunicateInput {
+    requests: Option<u32>,
     tool_calls: Option<u64>,
     runtime_secs: Option<u64>,
     remaining_work: Option<String>,
@@ -412,6 +413,7 @@ impl CommunicateInput {
             "request_budget" | "grant_budget" | "deny_budget" => {
                 use jcode_session_types::budget::{BudgetAction, BudgetDecision, BudgetDelta};
                 let extra = BudgetDelta {
+                    requests: self.requests.unwrap_or(0),
                     tool_calls: self.tool_calls.unwrap_or(0),
                     runtime_secs: self.runtime_secs.unwrap_or(0),
                 };

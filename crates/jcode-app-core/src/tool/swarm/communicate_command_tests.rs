@@ -39,7 +39,7 @@ fn worker_budget_actions_keep_terms_and_target_typed() {
         reason,
         remaining_work,
     }) = parse(json!({
-        "action": "request_budget", "tool_calls": 4, "runtime_secs": 30,
+        "action": "request_budget", "tool_calls": 4, "runtime_secs": 30, "requests": 2,
         "reason": "tests remain", "remaining_work": "run integration"
     }))
     .unwrap()
@@ -49,6 +49,7 @@ fn worker_budget_actions_keep_terms_and_target_typed() {
     assert_eq!(
         extra,
         BudgetDelta {
+            requests: 2,
             tool_calls: 4,
             runtime_secs: 30
         }
@@ -61,7 +62,7 @@ fn worker_budget_actions_keep_terms_and_target_typed() {
         request_id,
         decision,
     }) = parse(json!({
-        "action": "grant_budget", "tool_calls": 3,
+        "action": "grant_budget", "tool_calls": 3, "requests": 1,
         "to_session": "worker", "request_id": "budget-1"
     }))
     .unwrap()
@@ -74,6 +75,7 @@ fn worker_budget_actions_keep_terms_and_target_typed() {
         decision,
         BudgetDecision::Grant {
             extra: BudgetDelta {
+                requests: 1,
                 tool_calls: 3,
                 runtime_secs: 0
             }

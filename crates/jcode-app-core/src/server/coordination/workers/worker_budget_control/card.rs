@@ -8,9 +8,10 @@ impl Delivery {
     pub(super) fn offer_card(&self, pending: &PendingBudget) {
         let request = pending.request.clone();
         let question = format!(
-            "Grant {} tools and {} seconds to {}?\nReason: {}\nRemaining: {}",
+            "Grant {} tools, {} seconds and {} provider requests to {}?\nReason: {}\nRemaining: {}",
             request.extra.tool_calls,
             request.extra.runtime_secs,
+            request.extra.requests,
             request.worker,
             request.reason,
             request.remaining_work,
