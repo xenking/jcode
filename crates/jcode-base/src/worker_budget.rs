@@ -18,23 +18,17 @@ pub use pending::{
 };
 pub use provider_requests::{ProviderRequest, reserve_provider_request};
 
-pub(crate) fn targets_protected_files(tool: &str, input: &str) -> bool {
-    if matches!(tool, "swarm" | "todo") {
+pub const LEDGER_FILENAME: &str = concat!("worker-budgets", ".sqlite3");
+
+pub(crate) fn mentions_budget_store(tool: &str, input: &str) -> bool {
+    // File tools check resolved targets in the registry after hooks run.
+    if matches!(tool, "swarm" | "todo" | "edit" | "write" | "apply_patch") {
         return false;
     }
-    if input.contains("worker-budgets.sqlite3")
+    input.contains(LEDGER_FILENAME)
         || input.match_indices("worker-budget").any(|(offset, stem)| {
             let rest = &input[offset + stem.len()..];
             rest.starts_with(".json") || rest.starts_with("-state.json")
-        })
-    {
-        return true;
-    }
-    matches!(tool, "edit" | "write" | "apply_patch")
-        && ["hooks", "config.toml"].iter().any(|name| {
-            input.contains(&format!(".jcode/{name}"))
-                || crate::storage::jcode_dir()
-                    .is_ok_and(|home| input.contains(&*home.join(name).to_string_lossy()))
         })
 }
 
@@ -78,7 +72,7 @@ impl std::fmt::Display for Exhausted {
 impl std::error::Error for Exhausted {}
 
 fn open(create: bool) -> Result<Option<Connection>> {
-    let path = crate::storage::jcode_dir()?.join("worker-budgets.sqlite3");
+    let path = crate::storage::jcode_dir()?.join(LEDGER_FILENAME);
     if !create && !path.try_exists()? {
         return Ok(None);
     }

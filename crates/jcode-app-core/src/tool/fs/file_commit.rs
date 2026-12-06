@@ -177,7 +177,7 @@ fn check_checkout(cwd: &Path, changes: &[Mutation]) -> Result<()> {
     Ok(())
 }
 
-fn target_path(path: &Path) -> io::Result<PathBuf> {
+pub(super) fn target_path(path: &Path) -> io::Result<PathBuf> {
     resolve_target(path, 40)
 }
 

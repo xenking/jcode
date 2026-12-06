@@ -130,6 +130,13 @@ impl Tool for PatchTool {
     }
 }
 
+pub(super) fn target_paths(text: &str) -> Result<Vec<String>> {
+    Ok(parse_patch(text)?
+        .into_iter()
+        .map(|patch| patch.path)
+        .collect())
+}
+
 fn parse_patch(text: &str) -> Result<Vec<FilePatch>> {
     let mut patches = Vec::new();
     let lines: Vec<&str> = text.lines().collect();

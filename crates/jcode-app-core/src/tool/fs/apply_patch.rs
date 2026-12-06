@@ -70,6 +70,20 @@ fn is_unified_diff(text: &str) -> bool {
     false
 }
 
+pub(super) fn target_paths(text: &str) -> Result<Vec<String>> {
+    if is_unified_diff(text) {
+        return super::patch::target_paths(text);
+    }
+    Ok(parse_apply_patch(text)?
+        .into_iter()
+        .flat_map(|hunk| match hunk {
+            PatchHunk::AddFile { path, .. } | PatchHunk::DeleteFile { path } => [Some(path), None],
+            PatchHunk::UpdateFile { path, move_to, .. } => [Some(path), move_to],
+        })
+        .flatten()
+        .collect())
+}
+
 #[async_trait]
 impl Tool for ApplyPatchTool {
     fn effect(&self, _input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
