@@ -51,7 +51,7 @@ impl Agent {
             self.session.mark_active_unregistered();
             self.activate_concurrency_tracking();
             self.log_env_snapshot_unsaved("resume");
-            self.fire_session_lifecycle_hook("session_start", "resume");
+            self.start_session_hooks("resume");
         }
     }
 
@@ -164,7 +164,7 @@ impl Agent {
         // The save just below persists this snapshot too.
         if !self.attached_for_view {
             self.log_env_snapshot_unsaved("resume");
-            self.fire_session_lifecycle_hook("session_start", "resume");
+            self.start_session_hooks("resume");
         }
         let env_snapshot_ms = env_snapshot_start.elapsed().as_millis();
 
