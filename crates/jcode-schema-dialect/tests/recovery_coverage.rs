@@ -162,7 +162,8 @@ fn no_dialect_treats_an_operational_failure_as_a_schema_rejection() {
 /// earlier version of this test pass anyway.
 const RUNTIME_RECOVERY_EXPECTATIONS: &[(&str, bool)] = &[
     ("../jcode-provider-gemini-runtime/src/lib.rs", true),
-    ("../jcode-provider-antigravity-runtime/src/lib.rs", true),
+    ("../jcode-provider-antigravity-runtime/src/legacy.rs", true),
+    ("../jcode-provider-antigravity-runtime/src/lib.rs", false),
     // Learns without retrying: this path owns its own retry and backoff, so a
     // second retry inside it would double attempts against a possibly
     // rate-limited endpoint. Learning still turns "every request fails until a
