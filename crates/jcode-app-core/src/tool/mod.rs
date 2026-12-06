@@ -176,8 +176,7 @@ pub(crate) use session_policy::{
     session_delegable_tool_selection, session_mcp_alias_is_allowed,
 };
 use session_policy::{
-    authorize_read_only, budget_reporting_call, ensure_mcp_action_allowed, run_proven_command,
-    session_tool_policy, tool_hooks_configured,
+    budget_reporting_call, ensure_mcp_action_allowed, session_tool_policy, tool_hooks_configured,
 };
 #[cfg(test)]
 pub(crate) use session_policy::{
@@ -293,7 +292,16 @@ pub struct Registry {
 
 impl Clone for Registry {
     fn clone(&self) -> Self {
-        self.with_compaction(Arc::new(RwLock::new(CompactionManager::new())))
+        Self {
+            tools: self.tools.clone(),
+            mcp_policy: Arc::clone(&self.mcp_policy),
+            mcp_manager: self.mcp_manager.clone(),
+            skills: self.skills.clone(),
+            validators: self.validators.clone(),
+            // Each clone gets a fresh CompactionManager to prevent parallel
+            // subagents from corrupting each other's message history
+            compaction: Arc::new(RwLock::new(CompactionManager::new())),
+        }
     }
 }
 
@@ -325,36 +333,42 @@ fn dispatched_effect(tool: &dyn Tool, name: &str, input: &Value, ctx: &ToolConte
 }
 
 impl Registry {
-    fn with_compaction(&self, compaction: Arc<RwLock<CompactionManager>>) -> Self {
+    pub(crate) async fn effect(&self, name: &str, input: &Value, ctx: &ToolContext) -> ToolEffect {
+        let resolved = Self::resolve_tool_name_for_session(&ctx.session_id, name);
+        if sdk::custom(&ctx.session_id, resolved) {
+            return ToolEffect::Unknown;
+        }
+        let tool = self.tools.read().await.get(resolved).cloned();
+        tool.map_or(ToolEffect::Unknown, |tool| {
+            if self
+                .validators
+                .check_builtin(tool.as_ref(), resolved, input)
+                .is_err()
+            {
+                return ToolEffect::Unknown;
+            }
+            dispatched_effect(tool.as_ref(), resolved, input, ctx)
+        })
+    }
+
+    /// A view for a *tool* sub-call (`batch`, `codemode`): same tool map, same
+    /// session compaction state.
+    ///
+    /// [`Clone`] deliberately starts a fresh `CompactionManager`, because a
+    /// parallel *agent* must not share a parent's message history. A tool
+    /// sub-call is not an agent: it reports into the caller's transcript, so the
+    /// context guard has to judge it against the caller's budget and usage.
+    /// Cloning there made every sub-call see a default budget and a synthetic
+    /// usage count, so a batch could refuse or admit outputs on numbers that had
+    /// nothing to do with the session.
+    fn for_tool_subcall(&self) -> Self {
         Self {
             tools: self.tools.clone(),
             mcp_policy: Arc::clone(&self.mcp_policy),
             mcp_manager: self.mcp_manager.clone(),
             skills: Arc::clone(&self.skills),
             validators: Arc::clone(&self.validators),
-            compaction,
-        }
-    }
-
-    /// A subcall shares the caller's history budget. A cloned agent gets its own.
-    fn for_tool_subcall(&self) -> Self {
-        self.with_compaction(Arc::clone(&self.compaction))
-    }
-
-    pub(crate) async fn effect(&self, name: &str, input: &Value, ctx: &ToolContext) -> ToolEffect {
-        let resolved = Self::resolve_tool_name_for_session(&ctx.session_id, name);
-        if sdk::custom(&ctx.session_id, resolved) {
-            return ToolEffect::Unknown;
-        }
-        let Some(tool) = self.tools.read().await.get(resolved).cloned() else {
-            return ToolEffect::Unknown;
-        };
-        match self
-            .validators
-            .check_builtin(tool.as_ref(), resolved, input)
-        {
-            Ok(()) => dispatched_effect(tool.as_ref(), resolved, input, ctx),
-            Err(_) => ToolEffect::Unknown,
+            compaction: Arc::clone(&self.compaction),
         }
     }
 
@@ -722,7 +736,7 @@ impl Registry {
     async fn execute_inner(
         &self,
         name: &str,
-        mut input: Value,
+        input: Value,
         ctx: ToolContext,
         dispatch: Dispatch<'_>,
         codemode: Option<(&codemode_ledger::CallLedger, usize)>,
@@ -844,21 +858,6 @@ impl Registry {
             return rejected;
         }
 
-        let read_only = policy.is_some_and(|policy| policy.is_read_only());
-        let proven_command = if read_only {
-            anyhow::ensure!(
-                !is_custom,
-                "Tool '{resolved_name}' refused: this is a read-only worker (callback effects are not verified)"
-            );
-            anyhow::ensure!(
-                !remote_exec::routes(resolved_name, &ctx.session_id),
-                "Tool '{resolved_name}' refused: this is a read-only worker (remote tool effects are not verified)"
-            );
-            authorize_read_only(tool.as_ref(), &input, &ctx)?
-        } else {
-            None
-        };
-
         let mut read_guard = None;
         let mut write_guard = None;
         match dispatch {
@@ -891,23 +890,19 @@ impl Registry {
             .map(str::trim)
             .filter(|reason| !reason.is_empty())
             .map(str::to_owned);
-        if !read_only {
-            input = crate::hooks::transform_tool_input(
-                &ctx.session_id,
-                working_dir.as_deref(),
-                resolved_name,
-                input,
-            )
-            .await;
-        }
+        let input = crate::hooks::transform_tool_input(
+            &ctx.session_id,
+            working_dir.as_deref(),
+            resolved_name,
+            input,
+        )
+        .await;
+
+        let mut input = input;
         let reporting = !is_custom && budget_reporting_call(resolved_name, &input);
         let native_budget = jcode_base::worker_budget::admit_tool(&ctx.session_id, reporting)?;
         let mut gate_context: Vec<String> = Vec::new();
-        if read_only {
-            if native_budget {
-                jcode_base::worker_budget::check_tool_input(resolved_name, &input.to_string())?;
-            }
-        } else if native_budget || crate::hooks::hook_configured("pre_tool") {
+        if native_budget || crate::hooks::hook_configured("pre_tool") {
             let input_json = input.to_string();
             let outcome = crate::hooks::run_pre_tool_gate_with_budget(
                 &ctx.session_id,
@@ -1016,9 +1011,7 @@ impl Registry {
         }
         // Hooks, policy, telemetry and the context guard stay in the runtime.
         // Only the workspace side effect moves to the execution environment.
-        let result = if let Some(command) = proven_command {
-            run_proven_command(command, &input, &ctx).await
-        } else if !read_only && !is_custom && remote_exec::routes(resolved_name, &ctx.session_id) {
+        let result = if !is_custom && remote_exec::routes(resolved_name, &ctx.session_id) {
             remote_exec::execute(resolved_name, input.clone(), &ctx).await
         } else if resolved_name == "macos_computer_use" && !is_custom {
             let (result, note) = interactive::COMPUTER_REASONING
@@ -1041,9 +1034,7 @@ impl Registry {
         }
 
         crate::telemetry::record_tool_execution(resolved_name, &input, result.is_ok(), latency_ms);
-        if !read_only {
-            Self::fire_post_tool_hook(resolved_name, &input, &ctx, &result, latency_ms);
-        }
+        Self::fire_post_tool_hook(resolved_name, &input, &ctx, &result, latency_ms);
 
         let mut output = match result {
             Ok(output) => output,
@@ -1076,10 +1067,7 @@ impl Registry {
             output.output.push_str("\n[pre_tool context]\n");
             output.output.push_str(context);
         }
-        if !read_only {
-            Self::apply_post_tool_feedback(resolved_name, &input, &ctx, latency_ms, &mut output)
-                .await;
-        }
+        Self::apply_post_tool_feedback(resolved_name, &input, &ctx, latency_ms, &mut output).await;
 
         output = self
             .guard_context_overflow(&ctx.session_id, output, codemode.is_some())

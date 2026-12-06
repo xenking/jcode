@@ -93,6 +93,8 @@ enum Frame {
         tool_call_id: String,
         working_dir: Option<PathBuf>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        read_only_checkout: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         supervised_bash: bool,
     },
     Cancel {
@@ -653,6 +655,7 @@ async fn call_transport(
             message_id: ctx.message_id.clone(),
             tool_call_id: ctx.tool_call_id.clone(),
             working_dir,
+            read_only_checkout: super::session_policy::read_only_checkout(&ctx.session_id),
             supervised_bash,
         })
         .map_err(|_| {

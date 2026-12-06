@@ -63,8 +63,6 @@ mod grammar;
 mod lookup;
 mod mutations;
 mod paths;
-#[path = "shell/read_only.rs"]
-mod read_only;
 mod shell;
 mod tokenize;
 mod unchecked_mktemp;
@@ -74,7 +72,6 @@ mod word_ops;
 pub use gate::{GateOutcome, Justification, gate};
 pub use grammar::in_closed_grammar;
 pub use paths::{ProtectedPaths, is_catastrophic_target};
-pub use read_only::ReadOnlyCommand;
 pub use tokenize::{Token, tokenize};
 
 /// How dangerous a command looks, and therefore how much scrutiny it earns.

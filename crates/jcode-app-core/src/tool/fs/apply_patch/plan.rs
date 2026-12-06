@@ -197,7 +197,12 @@ pub(super) async fn execute(
 
     // A failed move should leave its source rather than delete it before writing the destination.
     writes.extend(deletes);
-    file_commit::commit_all(locks, writes).await?;
+    file_commit::commit_all(
+        locks,
+        writes,
+        crate::tool::session_policy::checkout_to_protect(ctx),
+    )
+    .await?;
     for (&path, (verb, old, new)) in &reports {
         let old_text = old
             .as_ref()

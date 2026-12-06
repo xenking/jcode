@@ -711,7 +711,7 @@ class Harness:
             return members if set(members) == set(roles) else None
 
         def leaves_held():
-            refusals = {"call_nested_write", "call_nested_bash_write", "call_nested_edit", "call_nested_patch"}
+            refusals = {"call_nested_write", "call_nested_edit", "call_nested_patch"}
             for role in ("root", "lead", "a", "b"):
                 for request in requests(role):
                     for step, result in replies(request).items():
@@ -773,14 +773,20 @@ class Harness:
                 require("NESTED_REAL_READ" in results.get("call_nested_read", ""),
                         f"Read was not executed for leaf {role}")
             reader = held["b"]
+            rule = "Read-only worker: do not run state-changing commands in the checkout."
+            for role in roles:
+                count = sum(json.dumps(m.get("content")).count(rule)
+                            for m in requests(role)[0]["messages"] if m.get("role") in ("system", "developer"))
+                require(count == (role == "b"), f"Wrong read-only system instruction count for {role}: {count}")
             for step in ("grep", "bash_read"):
                 require("NESTED_REAL_READ" in reader.get(f"call_nested_{step}", ""), f"No read via {step}")
             for step in ("worker_list", "worker_status"):
                 require(before["b"]["session_id"] in reader.get(f"call_nested_{step}", ""), f"No worker in {step}")
-            require("redirections" in reader.get("call_nested_bash_write", ""), "Bash refusal omitted the reason")
             require((workspace / "nested-fixture.txt").read_text() == "NESTED_REAL_READ\n" and
-                    all(not (workspace / f"{token}-{kind}.txt").exists() for kind in ("bash", "patch")),
+                    not (workspace / f"{token}-patch.txt").exists(),
                     "Read-only worker modified its checkout")
+            require((self.root / "data/scratch" / f"{token}-report.txt").read_text() == "Final report\n",
+                    "Read-only file tools could not write, edit and patch a scratch report")
             dump(self.evidence / f"{label}-before-restart.json", before)
             previous = self.debug("server:info")["id"]
             post = len(self.records())
@@ -832,8 +838,6 @@ class Harness:
         require("read-only worker" in readonly.get("call_nested_write_after_reload", "") and
                 not (workspace / f"{token}-b-write_after_reload.txt").exists(),
                 "Read-only worker could write after reload")
-        require("read-only worker" in readonly.get("call_nested_add", ""),
-                "Read-only worker could add a task instead of updating its assignment")
         require('"status":"completed"' in json.loads(readonly["call_nested_done_b"]) and
                 "Report recorded with status `completed`" in readonly["call_nested_finish_b"],
                 "Read-only worker could not complete its assigned lane and report")
@@ -841,9 +845,9 @@ class Harness:
                 "Reload removed uncommitted work")
         hook_log = (self.root / "data/tool-hooks.log").read_text()
         for event in ("pre_tool_transform", "pre_tool", "post_tool", "post_tool_feedback"):
-            require(f'{before["a"]["session_id"]} {event}' in hook_log and
-                    f'{before["b"]["session_id"]} {event}' not in hook_log,
-                    f"Wrong {event} delivery for read-only and writable leaves")
+            for role in roles[1:]:
+                require(f'{before[role]["session_id"]} {event}' in hook_log,
+                        f"Missing {event} for {role}")
         (self.evidence / f"{label}-tool-hooks.log").write_text(hook_log)
         dump(self.evidence / f"{label}-isolation.json", {"branch": branch, "base": base.strip(),
              "paths": {role: str(path) for role, path in paths.items()}, "modes": modes,

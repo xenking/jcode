@@ -1,12 +1,7 @@
 //! Per-session tool allow and deny policy: what a session's config, SDK and agent
 //! profile let it call, and the MCP surfaces that policy also governs.
 
-use std::process::Stdio;
 use std::sync::{LazyLock, RwLock as StdRwLock};
-use std::time::Duration;
-
-use jcode_command_risk::{ReadOnlyCommand, RiskContext};
-use tokio::io::AsyncReadExt;
 
 use super::*;
 
@@ -290,154 +285,19 @@ pub(crate) fn session_mcp_alias_is_allowed(
         && !tool_name_is_disabled(&policy.disabled_tools, legacy_name)
 }
 
-#[derive(Clone, Copy)]
-enum Policy {
-    Allow,
-    ByEffect,
-    Shell,
-    Deny(&'static str),
+tokio::task_local! {
+    pub(super) static REMOTE_READ_ONLY_CHECKOUT: bool;
 }
 
-fn policy(name: &str) -> Option<Policy> {
-    use Policy::*;
-    Some(match name {
-        "read"
-        | "read_result"
-        | "todo"
-        | "swarm"
-        | "bg"
-        | "memory"
-        | "skill_manage"
-        | "webfetch"
-        | "websearch"
-        | "jcode_docs"
-        | "session_search"
-        | "conversation_search"
-        | "rollout_wait"
-        | "load_tools" => ByEffect,
-        // Search may run ripgrep without its user config. It uses structured
-        // search arguments and writes only daemon-owned search state.
-        "agentgrep" => Allow,
-        "bash" => Shell,
-        "write" | "edit" | "apply_patch" => Deny("it writes to the workspace"),
-        "mcp" | "mcp_search" | "mcp_call" | "batch" | "codemode" => {
-            Deny("it can dispatch or manage other tools")
-        }
-        "side_panel"
-        | "panel"
-        | "applet"
-        | "user_response"
-        | "browser"
-        | "macos_computer_use"
-        | "maintainer_feedback"
-        | "ask"
-        | "gmail"
-        | "calendar"
-        | "schedule"
-        | "desktop"
-        | "selfdev"
-        | "desktop_selfdev"
-        | "advisor"
-        | "debug_socket"
-        | "end_ambient_cycle"
-        | "schedule_ambient"
-        | "request_permission"
-        | "send_message" => Deny("it may start a process, change state or act externally"),
-        _ => return None,
-    })
+pub(super) fn read_only_checkout(session_id: &str) -> bool {
+    REMOTE_READ_ONLY_CHECKOUT
+        .try_with(|read_only| *read_only)
+        .unwrap_or(false)
+        || session_tool_policy(session_id).is_some_and(|policy| policy.is_read_only())
 }
 
-pub(super) fn authorize_read_only(
-    tool: &dyn Tool,
-    input: &Value,
-    ctx: &ToolContext,
-) -> Result<Option<ReadOnlyCommand>> {
-    let name = tool.name();
-    let refusal = |reason: &str| {
-        anyhow::anyhow!("Tool '{name}' refused: this is a read-only worker ({reason})")
-    };
-    if tool.mcp_identity().is_some() {
-        return Err(refusal("MCP tool effects are not verified"));
-    }
-    match policy(name) {
-        Some(Policy::Allow) => Ok(None),
-        Some(Policy::ByEffect) if tool.effect(input, ctx).allowed_for_read_only_worker() => {
-            Ok(None)
-        }
-        Some(Policy::ByEffect) => Err(refusal(
-            "this action is not read-only worker bookkeeping or a read",
-        )),
-        Some(Policy::Shell) => {
-            if !cfg!(unix) {
-                return Err(refusal(
-                    "no read-only command proof is available for this platform",
-                ));
-            }
-            if input["run_in_background"].as_bool() == Some(true) {
-                return Err(refusal("read-only commands must run in the foreground"));
-            }
-            let command = input["command"]
-                .as_str()
-                .ok_or_else(|| refusal("missing command"))?;
-            ReadOnlyCommand::prove(command, &RiskContext::from_env(ctx.working_dir.clone()))
-                .map(Some)
-                .map_err(|reason| refusal(&reason))
-        }
-        Some(Policy::Deny(reason)) => Err(refusal(reason)),
-        None => Err(refusal("no declared read-only decision")),
-    }
-}
-
-pub(super) async fn run_proven_command(
-    command: ReadOnlyCommand,
-    input: &Value,
-    ctx: &ToolContext,
-) -> Result<ToolOutput> {
-    let (program, args) = command.argv();
-    let mut process = tokio::process::Command::new(program);
-    process
-        .args(args)
-        .env_clear()
-        .kill_on_drop(true)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if let Some(dir) = &ctx.working_dir {
-        process.current_dir(dir);
-    }
-    let timeout = Duration::from_millis(input["timeout"].as_u64().unwrap_or(120_000).min(120_000));
-    tokio::time::timeout(timeout, capture(process.spawn()?)).await?
-}
-
-async fn capture(mut child: tokio::process::Child) -> Result<ToolOutput> {
-    async fn drain(stream: impl tokio::io::AsyncRead + Unpin) -> std::io::Result<String> {
-        const LIMIT: u64 = 128 * 1024;
-        let mut bytes = Vec::new();
-        stream.take(LIMIT + 1).read_to_end(&mut bytes).await?;
-        let truncated = bytes.len() as u64 > LIMIT;
-        bytes.truncate(LIMIT as usize);
-        let mut text = String::from_utf8_lossy(&bytes).into_owned();
-        if truncated {
-            text.push_str("\n[output truncated]");
-        }
-        Ok(text)
-    }
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| anyhow::anyhow!("stdout was not piped"))?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| anyhow::anyhow!("stderr was not piped"))?;
-    let (stdout, stderr) = tokio::try_join!(drain(stdout), drain(stderr))?;
-    let status = child.wait().await?;
-    if !status.success() {
-        return Ok(ToolOutput::new(format!(
-            "{stdout}{stderr}\n[exit status: {status}]"
-        )));
-    }
-    Ok(ToolOutput::new(format!("{stdout}{stderr}")))
+pub(super) fn checkout_to_protect(ctx: &ToolContext) -> Option<std::path::PathBuf> {
+    read_only_checkout(&ctx.session_id).then(|| ctx.resolve_path(std::path::Path::new(".")))
 }
 
 #[cfg(test)]
@@ -446,6 +306,60 @@ mod read_only_tests {
         MockProvider, TestHomeGuard, mcp_test_context, register_empty_mcp_tools,
     };
     use super::*;
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Decision {
+        Normal,
+        CheckWritePath,
+    }
+
+    fn decision(name: &str) -> Option<Decision> {
+        Some(match name {
+            "edit" | "write" | "apply_patch" => Decision::CheckWritePath,
+            "read"
+            | "read_result"
+            | "agentgrep"
+            | "todo"
+            | "swarm"
+            | "bg"
+            | "memory"
+            | "skill_manage"
+            | "webfetch"
+            | "websearch"
+            | "jcode_docs"
+            | "session_search"
+            | "conversation_search"
+            | "rollout_wait"
+            | "load_tools"
+            | "bash"
+            | "mcp"
+            | "mcp_search"
+            | "mcp_call"
+            | "batch"
+            | "codemode"
+            | "side_panel"
+            | "panel"
+            | "applet"
+            | "user_response"
+            | "browser"
+            | "macos_computer_use"
+            | "maintainer_feedback"
+            | "ask"
+            | "gmail"
+            | "calendar"
+            | "schedule"
+            | "desktop"
+            | "selfdev"
+            | "desktop_selfdev"
+            | "advisor"
+            | "debug_socket"
+            | "end_ambient_cycle"
+            | "schedule_ambient"
+            | "request_permission"
+            | "send_message" => Decision::Normal,
+            _ => return None,
+        })
+    }
 
     #[tokio::test]
     async fn every_registered_builtin_has_an_explicit_read_only_decision() {
@@ -466,7 +380,10 @@ mod read_only_tests {
         ] {
             assert!(tools.contains_key(name), "test did not register {name}");
         }
-        let missing: Vec<_> = tools.keys().filter(|name| policy(name).is_none()).collect();
+        let missing: Vec<_> = tools
+            .keys()
+            .filter(|name| decision(name).is_none())
+            .collect();
         assert!(
             missing.is_empty(),
             "missing read-only decisions: {missing:?}"

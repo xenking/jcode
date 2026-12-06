@@ -93,13 +93,17 @@ def nested_response(messages, text_of, hold):
     if "call_nested_read" not in replies:
         return call("read", "read", file_path="nested-fixture.txt")
     if role == "b":
+        scratch = CONTROL.parent / "data" / "scratch" / f"{token}-report.txt"
         for step, tool, args in (
             ("grep", "agentgrep", {"query": "NESTED_REAL_READ", "glob": "nested-fixture.txt"}),
-            ("bash_read", "bash", {"command": "cat nested-fixture.txt"}),
-            ("bash_write", "bash", {"command": f"cat nested-fixture.txt > {token}-bash.txt"}),
+            ("bash_read", "bash", {"command": "cat nested-fixture.txt | grep NESTED_REAL_READ"}),
             ("edit", "edit", {"file_path": "nested-fixture.txt", "edits": [
                 {"old_string": "NESTED_REAL_READ", "new_string": "CHANGED"}]}),
             ("patch", "apply_patch", {"patch_text": f"*** Begin Patch\n*** Add File: {token}-patch.txt\n+changed\n*** End Patch\n"}),
+            ("scratch_write", "write", {"file_path": str(scratch), "content": "Draft\n"}),
+            ("scratch_edit", "edit", {"file_path": str(scratch), "edits": [
+                {"old_string": "Draft", "new_string": "Reviewed"}]}),
+            ("scratch_patch", "apply_patch", {"patch_text": f"--- {scratch}\n+++ {scratch}\n@@ -1 +1 @@\n-Reviewed\n+Final report\n"}),
             ("worker_list", "swarm", {"action": "list"}),
             ("worker_status", "swarm", {"action": "status"}),
         ):
@@ -109,9 +113,6 @@ def nested_response(messages, text_of, hold):
         return False
     if role == "b" and "call_nested_write_after_reload" not in replies:
         return write("write_after_reload")
-    if role == "b" and "call_nested_add" not in replies:
-        return call("add", "todo", add=[{"name": "outside-assignment", "priority": "low",
-                    "status": "pending", "confidence": "verified"}])
     if role == "b" and "call_nested_message" not in replies:
         return call("message", "swarm", action="message", message=f"NESTED_PROGRESS_{token}")
     if f"call_nested_done_{role}" not in replies:

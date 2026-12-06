@@ -109,7 +109,12 @@ impl Tool for PatchTool {
             });
             prepared.push(file);
         }
-        super::file_commit::commit_all(locks, mutations).await?;
+        super::file_commit::commit_all(
+            locks,
+            mutations,
+            super::session_policy::checkout_to_protect(&ctx),
+        )
+        .await?;
         for (patch, file) in patches.iter().zip(prepared) {
             let (msg, diff) = file.report(&ctx).await;
             if diff.is_empty() {

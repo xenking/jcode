@@ -67,7 +67,13 @@ impl Tool for WriteTool {
         let (snapshot, old) = super::file_commit::observe(path.clone()).await?;
         let existed = old.is_some();
         let old_content = old.and_then(|bytes| String::from_utf8(bytes).ok());
-        super::file_commit::commit(lock, snapshot, params.content.as_bytes().to_vec()).await?;
+        super::file_commit::commit(
+            lock,
+            snapshot,
+            params.content.as_bytes().to_vec(),
+            super::session_policy::checkout_to_protect(&ctx),
+        )
+        .await?;
         super::edit_stats::record(
             &ctx,
             old_content.as_deref().unwrap_or(""),

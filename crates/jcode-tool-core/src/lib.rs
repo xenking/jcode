@@ -171,7 +171,7 @@ pub enum ToolEffect {
     WorkspaceRead,
     HostRead,
     NetworkRead,
-    /// Updates only daemon-owned worker state, progress or communication.
+    /// Updates only daemon-owned worker progress and reports.
     WorkerBookkeeping,
     WorkspaceWrite,
     HostProcess,
@@ -181,10 +181,6 @@ pub enum ToolEffect {
 }
 
 impl ToolEffect {
-    pub const fn allowed_for_read_only_worker(self) -> bool {
-        self.parallel_safe() || matches!(self, Self::WorkerBookkeeping)
-    }
-
     /// Whether the call can overlap another read-only call in the same group.
     pub const fn parallel_safe(self) -> bool {
         matches!(

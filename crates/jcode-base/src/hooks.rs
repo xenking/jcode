@@ -690,10 +690,10 @@ pub async fn run_pre_tool_gate_with_budget(
     }
     if native_budget
         && !matches!(outcome.decision, GateDecision::Block { .. })
-        && let Err(error) = crate::worker_budget::check_tool_input(tool_name, &current_input)
+        && crate::worker_budget::targets_protected_files(tool_name, &current_input)
     {
         outcome.decision = GateDecision::Block {
-            reason: error.to_string(),
+            reason: "Workers may not change their budget, hooks or Jcode config".into(),
         };
     }
     if matches!(outcome.decision, GateDecision::Block { .. }) {

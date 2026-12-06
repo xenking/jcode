@@ -18,16 +18,7 @@ pub use pending::{
 };
 pub use provider_requests::{ProviderRequest, reserve_provider_request};
 
-/// Protect the daemon-owned budget ledger and the worker's configuration.
-pub fn check_tool_input(tool: &str, input: &str) -> Result<()> {
-    ensure!(
-        !targets_protected_files(tool, input),
-        "Workers may not change their budget, hooks or Jcode config"
-    );
-    Ok(())
-}
-
-fn targets_protected_files(tool: &str, input: &str) -> bool {
+pub(crate) fn targets_protected_files(tool: &str, input: &str) -> bool {
     if matches!(tool, "swarm" | "todo") {
         return false;
     }
