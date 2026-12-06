@@ -1011,6 +1011,7 @@ impl Server {
                     .await;
                 }
                 BusEvent::AskAnswered(event) => {
+                    crate::server::reload::verify_card_exec_gate("answer-bus").await;
                     background_tasks::dispatch_ask_answered(
                         &event,
                         &sessions,

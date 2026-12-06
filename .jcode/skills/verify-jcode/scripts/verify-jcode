@@ -19,6 +19,8 @@ import time
 import urllib.request
 import uuid
 
+import ask_exec
+
 REPO = Path(__file__).resolve().parents[4]
 ACK = "[verify-jcode] ack. saw_cloud_notice=False"
 TOOL_CONTENT = "verification tool side effect\n"
@@ -1073,7 +1075,7 @@ class Harness:
         return {"jobs": results, "daemon_pid": daemon_pid, "reload_id": reload_id,
                 "previous_server_id": old_server, "server_id": successor["id"], "session_id": sid}
 
-    def drive(self, feature, mode, text=None, keys=None, expect=None):
+    def drive(self, feature, mode, text=None, keys=None, expect=None, point=None):
         self.doctor()
         self.state["drive_sequence"] = self.state.get("drive_sequence", 0) + 1
         number = self.state["drive_sequence"]
@@ -1206,6 +1208,8 @@ class Harness:
             elif feature in {"reload-bg", "reload-bg-before-attach", "reload-bg-wait"}:
                 result.update(self.reload_background(token, start, label,
                     finish_before_attach=feature == "reload-bg-before-attach", wait_in_turn=feature == "reload-bg-wait"))
+            elif feature == "reload-ask":
+                result.update(ask_exec.verify(self, point, token, label, wait_for, load_persisted, dump, require))
             elif feature == "reload-selfdev":
                 result.update(self.reload_selfdev(token, label))
             elif feature in {"resume", "restart", "mode-set"}:
@@ -1411,7 +1415,7 @@ class Harness:
                     dump(self.evidence / f"{label}-panel.json", self.debug("client:side-panel:stats"))
                 result["session_id"] = sid
             text = self.frame(label + "-after")
-            if feature != "cli":
+            if feature not in {"cli", "reload-ask"}:
                 require(ACK in text and token in text, "Fresh prompt and assistant reply not visible in terminal")
             if feature == "tui":
                 require("write · Prove a real tool side effect" in text, "Real tool row not rendered")
@@ -1702,12 +1706,14 @@ def main():
         command = sub.add_parser(name)
         command.add_argument("--evidence", required=True)
         if name == "drive":
-            command.add_argument("feature", choices=["cli", "tui", "terminal-journey", "slash", "resume", "restart", "reload-bg", "reload-bg-before-attach", "reload-bg-wait", "reload-selfdev", "cancel",
+            command.add_argument("feature", choices=["cli", "tui", "terminal-journey", "slash", "resume", "restart", "reload-bg", "reload-bg-before-attach", "reload-bg-wait", "reload-selfdev", "reload-ask", "cancel",
                                                      "side-panel", "file-tools", "line-anchors", "read-overlap", "mode", "mode-set", "draft-models", "worker-budget", "worker-reload", "ready-worker", "boundary-reload", "nested-swarm", "premium-spawn", "input", "keys"])
             command.add_argument("--mode", choices=["plain", "json", "ndjson"], default="json")
             command.add_argument("--text", help="Text for exploratory input drive")
             command.add_argument("--keys", nargs="+", help="tmux keys, e.g. Escape or C-u")
             command.add_argument("--expect", help="Required visible text for exploratory drives")
+            command.add_argument("--point", choices=ask_exec.POINTS, default="after-save",
+                                 help="When reload-ask submits its answer")
         if name == "frame":
             command.add_argument("--label", default="manual")
     args = parser.parse_args()
@@ -1731,7 +1737,7 @@ def main():
             if args.command == "doctor":
                 result = harness.doctor()
             elif args.command == "drive":
-                result = harness.drive(args.feature, args.mode, args.text, args.keys, args.expect)
+                result = harness.drive(args.feature, args.mode, args.text, args.keys, args.expect, args.point)
             elif args.command == "frame":
                 harness.doctor()
                 harness.frame(args.label)

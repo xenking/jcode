@@ -28,6 +28,8 @@ Preconditions: Launch and doctor passed. The provider uses the existing file-gat
 - **Restart:** `"$V" drive --evidence "$E" restart`. The helper saves a fresh turn and closes its own TUI. It checks daemon PID ownership, sends SIGTERM to that process group, waits for exit, and starts the copied binary on the same private socket and home. It reopens the exact session and continues.
 - **Restart proof:** require different `previous_server_id` and `server_id` in the receipt, the same session ID, the original prompt visible, and unchanged original message IDs in the continued transcript. Doctor runs after reattachment.
 
+Run `drive reload-ask --point {before-freeze,during-drain,after-save,successor}` on a fresh private run for each point. The fixture opens `ask(action=open)` through a real socket client. For the first three points, the old bus cannot dispatch the answer before exec. The proof requires a successful answer ACK, one provider request and one transcript entry, then rejection of a duplicate submission. The successor case answers the original card ID after reconnecting.
+
 ## Gotchas
 
 - Cancellation holds a provider request before response headers. It does not test cancellation during tool execution, queued follow-ups, or partial token streaming.
