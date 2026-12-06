@@ -962,44 +962,34 @@ id = "llama3.1:8b"
     reason = "test env locks intentionally stay held across provider init to isolate process-global auth env"
 )]
 async fn auto_provider_noninteractive_skips_untrusted_external_auth_instead_of_blocking() {
-    let _guard = lock_env();
-    let _env_guard = crate::storage::lock_test_env();
-    let dir = TempDir::new().expect("temp dir");
-    let saved: Vec<(String, Option<String>)> = [
-        "JCODE_HOME",
-        "JCODE_NON_INTERACTIVE",
-        "JCODE_DEFERRED_AUTH_BOOTSTRAP",
-        "ANTHROPIC_API_KEY",
-        "OPENAI_API_KEY",
-        "OPENROUTER_API_KEY",
-        "GITHUB_TOKEN",
-        "GEMINI_API_KEY",
-        "CURSOR_API_KEY",
-        "JCODE_RUNTIME_PROVIDER",
-        "JCODE_ACTIVE_PROVIDER",
-        "JCODE_INITIAL_PROVIDER_EXPLICIT",
-        "JCODE_ANTIGRAVITY_CLI",
-    ]
-    .iter()
-    .map(|k| (k.to_string(), std::env::var(k).ok()))
-    .collect();
+    struct RestoreEnv([(&'static str, Option<std::ffi::OsString>); 4]);
 
-    crate::env::set_var("JCODE_HOME", dir.path());
-    crate::env::set_var("JCODE_ANTIGRAVITY_CLI", dir.path().join("missing-agy"));
-    crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
-    for key in [
-        "JCODE_DEFERRED_AUTH_BOOTSTRAP",
-        "ANTHROPIC_API_KEY",
-        "OPENAI_API_KEY",
-        "OPENROUTER_API_KEY",
-        "GITHUB_TOKEN",
-        "GEMINI_API_KEY",
-        "CURSOR_API_KEY",
-        "JCODE_ACTIVE_PROVIDER",
-        "JCODE_INITIAL_PROVIDER_EXPLICIT",
-    ] {
-        crate::env::remove_var(key);
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            for (key, value) in &self.0 {
+                match value {
+                    Some(value) => crate::env::set_var(key, value),
+                    None => crate::env::remove_var(key),
+                }
+            }
+        }
     }
+
+    let _guard = lock_env();
+    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().expect("auth sandbox");
+    let _restore = RestoreEnv(
+        [
+            "JCODE_NON_INTERACTIVE",
+            "JCODE_DEFERRED_AUTH_BOOTSTRAP",
+            "GITHUB_TOKEN",
+            "JCODE_ANTIGRAVITY_CLI",
+        ]
+        .map(|key| (key, std::env::var_os(key))),
+    );
+    crate::env::set_var("JCODE_ANTIGRAVITY_CLI", sandbox.root().join("missing-agy"));
+    crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
+    crate::env::remove_var("JCODE_DEFERRED_AUTH_BOOTSTRAP");
+    crate::env::remove_var("GITHUB_TOKEN");
 
     let opencode_path = crate::auth::claude::ExternalClaudeAuthSource::OpenCode
         .path()
@@ -1052,14 +1042,6 @@ async fn auto_provider_noninteractive_skips_untrusted_external_auth_instead_of_b
     // Serve opts in locally, rather than leaking a process-wide exemption.
     assert!(std::env::var_os("JCODE_DEFERRED_AUTH_BOOTSTRAP").is_none());
     assert!(init_provider(&ProviderChoice::Auto, None).await.is_err());
-
-    for (key, value) in saved {
-        if let Some(value) = value {
-            crate::env::set_var(&key, value);
-        } else {
-            crate::env::remove_var(&key);
-        }
-    }
 }
 
 #[test]
