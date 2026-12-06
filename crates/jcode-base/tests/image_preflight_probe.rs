@@ -70,10 +70,9 @@ fn fixture(width: u32, height: u32, noise: bool) -> String {
 #[test]
 #[ignore = "explicit optimized isolated CPU/allocation measurement"]
 fn isolated_probe() {
-    assert!(
-        !cfg!(debug_assertions),
-        "use --release for optimized measurements"
-    );
+    if cfg!(debug_assertions) {
+        panic!("use --release for optimized measurements");
+    }
     let ordinary = fixture(100, 100, false);
     let large = fixture(1400, 1400, true);
     for (name, data, iterations, expected) in [
