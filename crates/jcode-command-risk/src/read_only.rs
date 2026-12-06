@@ -59,7 +59,7 @@ mod tests {
         let command = ReadOnlyCommand::prove("cat 'path with spaces'", &ctx).unwrap();
         assert_eq!(
             command.argv(),
-            ("/bin/cat", ["path with spaces".into()].as_slice())
+            ("/bin/cat", [String::from("path with spaces")].as_slice())
         );
         assert!(ReadOnlyCommand::prove("ls -la src", &ctx).is_ok());
         for input in [

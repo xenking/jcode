@@ -86,7 +86,7 @@ async fn read_only_worker_can_page_a_saved_result() {
     let output = registry
         .execute(
             "read_result",
-            json!({"intent": "Page a stored result", "handle": artifact["handle"], "select": {"kind": "lines"}}),
+            serde_json::json!({"intent": "Page a stored result", "handle": artifact["handle"], "select": {"kind": "lines"}}),
             ctx,
         )
         .await
