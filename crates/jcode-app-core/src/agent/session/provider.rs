@@ -748,6 +748,7 @@ impl Agent {
             self.turn_failover = previous_state;
             return Err(error);
         }
+        self.publish_serving_provider(&previous_provider);
         self.reset_provider_session();
         crate::cache_keepalive::invalidate(self.session.id());
         self.refresh_compaction_budget();
@@ -758,12 +759,22 @@ impl Agent {
         let Some(state) = self.turn_failover.take() else {
             return false;
         };
-        self.provider = state.selected_provider;
+        let fallback = std::mem::replace(&mut self.provider, state.selected_provider);
+        self.publish_serving_provider(&fallback);
         self.retry_limits_in_place();
         self.reset_provider_session();
         self.refresh_compaction_budget();
         self.log_setting_changes("returning to the selected model for the next turn");
         true
+    }
+
+    fn publish_serving_provider(&self, previous: &Arc<dyn crate::provider::Provider>) {
+        crate::server::session_manager::replace_session_provider_if_current(
+            self.session.id(),
+            previous,
+            &self.provider,
+        );
+        self.publish_provider_change();
     }
 
     pub(super) fn observe_provider_session_id(&mut self, id: String) {
@@ -793,6 +804,24 @@ impl Agent {
         )
     }
 
+    pub(crate) fn bind_routed_account_selection(
+        &mut self,
+        selection: &crate::provider::RouteSelection,
+    ) -> Result<()> {
+        if self.turn_failover.is_none() {
+            return self.set_route_selection(selection);
+        }
+        let previous_effort = self.provider.reasoning_effort();
+        self.provider.set_route_selection(selection)?;
+        if let Some(state) = self.turn_failover.as_mut() {
+            state.provider_key = Some(selection.runtime_key.stable_id());
+            state.route_api_method = Some(selection.api_method.clone());
+        }
+        self.clamp_worker_effort_after_model_switch(previous_effort)?;
+        self.refresh_compaction_budget();
+        Ok(())
+    }
+
     pub(crate) fn set_route_selection_from_auth(
         &mut self,
         selection: &crate::provider::RouteSelection,
@@ -808,17 +837,11 @@ impl Agent {
         selection: &crate::provider::RouteSelection,
         source: crate::provider::ProviderModelSelectionSource,
     ) -> Result<()> {
+        self.finish_turn_failover();
         self.begin_setting_change();
         let previous_effort = self.provider.reasoning_effort();
         crate::cache_keepalive::invalidate(self.session.id());
         self.provider.set_route_selection(selection)?;
-        if let Some(state) = self.turn_failover.as_mut() {
-            state.provider_key = Some(selection.runtime_key.stable_id());
-            state.route_api_method = Some(selection.api_method.clone());
-            self.clamp_worker_effort_after_model_switch(previous_effort)?;
-            self.refresh_compaction_budget();
-            return Ok(());
-        }
         self.reset_speed_after_route_change()?;
         let resolved_model = self.provider.model();
         self.session.apply_route(crate::session::Route {

@@ -392,6 +392,7 @@ fn apply_gate_switch(
     selection: &crate::provider::RouteSelection,
     event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) -> anyhow::Result<()> {
+    agent.finish_turn_failover();
     agent.set_setting_cause(format!("routing: {}", outcome.reason));
     let switched = (|| {
         agent.set_route_selection(selection)?;

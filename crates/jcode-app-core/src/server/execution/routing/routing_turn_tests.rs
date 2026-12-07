@@ -48,7 +48,11 @@ impl Provider for Probe {
     }
 
     fn model(&self) -> String {
-        "probe-model".into()
+        self.selection
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map_or_else(|| "probe-model".into(), |selection| selection.model.clone())
     }
 
     fn set_route_selection(&self, selection: &RouteSelection) -> anyhow::Result<()> {
@@ -105,6 +109,55 @@ impl Drop for Home {
 
 fn account(raw: &str) -> AccountId {
     AccountId::parse(raw).unwrap()
+}
+
+#[test]
+fn a_routing_gate_choice_replaces_a_temporary_fallback() {
+    let _home = Home::new();
+    let provider = Probe::new("OpenCode Go");
+    let mut agent = Agent::new(provider, Registry::empty());
+    let (events, _rx) = mpsc::unbounded_channel();
+    let control = crate::server::SessionControlHandle::new(
+        agent.session_id(),
+        agent.soft_interrupt_queue(),
+        crate::agent::InterruptSignal::new(),
+        agent.graceful_shutdown_signal(),
+    )
+    .with_provider(agent.provider_handle());
+    let mut offered = RouteSelection::from_model_route(&keyed_model_route());
+    let account = account("opencode-go:gate-choice");
+    offered.model = "temporary-model".into();
+    agent
+        .set_turn_failover(&offered.model, Some(&offered))
+        .unwrap();
+    assert_eq!(agent.provider_model(), "temporary-model");
+    assert_eq!(
+        control.provider_handle().unwrap().model(),
+        "temporary-model"
+    );
+    assert!(agent.finish_turn_failover());
+    assert_eq!(control.provider_handle().unwrap().model(), "probe-model");
+    agent
+        .set_turn_failover(&offered.model, Some(&offered))
+        .unwrap();
+    offered.model = "chosen-at-gate".into();
+    apply_gate_switch(
+        &mut agent,
+        &routing_service::Outcome {
+            account,
+            reason: "chosen at the gate".into(),
+            warnings: Vec::new(),
+            pending: None,
+            alternative: false,
+        },
+        &offered,
+        &events,
+    )
+    .unwrap();
+    assert!(!agent.finish_turn_failover());
+    assert_eq!(agent.provider_model(), "chosen-at-gate");
+    let saved = crate::session::Session::load(agent.session_id()).unwrap();
+    assert_eq!(saved.model(), Some("chosen-at-gate"));
 }
 
 fn keyed_model_route() -> crate::provider::ModelRoute {
