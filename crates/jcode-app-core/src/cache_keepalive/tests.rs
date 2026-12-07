@@ -164,6 +164,53 @@ keepalive_test!(a_turn_ended_with_live_workers_and_no_await_pings, |fx| {
     assert!(fx.pinged().await);
 });
 
+keepalive_test!(restoring_a_model_drops_the_parked_fallback_cache, |fx| {
+    use crate::message::{Message, ToolDefinition};
+    use crate::provider::{EventStream, Provider};
+
+    struct Switchable(Mutex<String>);
+
+    #[async_trait::async_trait]
+    impl Provider for Switchable {
+        async fn complete(
+            &self,
+            _: &[Message],
+            _: &[ToolDefinition],
+            _: &str,
+            _: Option<&str>,
+        ) -> anyhow::Result<EventStream> {
+            panic!("the keepalive replays the captured request")
+        }
+
+        fn name(&self) -> &str {
+            "test"
+        }
+        fn model(&self) -> String {
+            self.0.lock().unwrap().clone()
+        }
+        fn set_model(&self, model: &str) -> anyhow::Result<()> {
+            *self.0.lock().unwrap() = model.into();
+            Ok(())
+        }
+        fn fork(&self) -> Arc<dyn Provider> {
+            Arc::new(Self(Mutex::new(self.model())))
+        }
+    }
+
+    let provider = Arc::new(Switchable(Mutex::new("chosen-model".into())));
+    let mut agent = crate::agent::Agent::new_with_session(
+        provider,
+        crate::tool::Registry::empty(),
+        fx.session.clone(),
+        None,
+    );
+    agent.set_turn_failover("fallback-model", None).unwrap();
+    fx.set_worker("keepalive-fallback-worker", "running").await;
+    Fixture::end_turn(fx.turn());
+    assert!(agent.finish_turn_failover());
+    assert!(fx.never_pings().await);
+});
+
 keepalive_test!(a_human_wait_never_pings, |fx| {
     // Same as the case above, but nobody is working for the session.
     Fixture::end_turn(fx.turn());

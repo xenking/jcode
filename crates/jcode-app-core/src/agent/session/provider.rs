@@ -759,6 +759,7 @@ impl Agent {
         let Some(state) = self.turn_failover.take() else {
             return false;
         };
+        crate::cache_keepalive::invalidate(self.session.id());
         let fallback = std::mem::replace(&mut self.provider, state.selected_provider);
         self.publish_serving_provider(&fallback);
         self.retry_limits_in_place();
