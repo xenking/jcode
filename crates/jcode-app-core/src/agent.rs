@@ -99,6 +99,7 @@ pub(crate) use turn_ownership::{
 };
 #[path = "agent/turn/turn_streaming_mpsc.rs"]
 mod turn_streaming_mpsc;
+pub(crate) use turn_streaming_mpsc::UncheckpointedNativeTool;
 #[path = "agent/session/utils.rs"]
 mod utils;
 
@@ -423,9 +424,16 @@ struct RewindUndoSnapshot {
     visible_message_count: usize,
 }
 
+struct TurnFailover {
+    selected_provider: Arc<dyn Provider>,
+    provider_key: Option<String>,
+    route_api_method: Option<String>,
+}
+
 pub struct Agent {
     turn_ownership: turn_ownership::TurnOwnership,
     provider: Arc<dyn Provider>,
+    turn_failover: Option<TurnFailover>,
     registry: Registry,
     skills: Arc<SkillRegistry>,
     session: Session,
@@ -609,6 +617,7 @@ impl Agent {
         let mut agent = Self {
             turn_ownership: Default::default(),
             provider,
+            turn_failover: None,
             registry,
             skills,
             session,

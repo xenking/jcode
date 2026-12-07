@@ -99,11 +99,17 @@ impl Agent {
         self.setting_cause = None;
     }
 
-    /// The next change is an automatic failover; record the provider error that
-    /// triggered it.
+    #[cfg(test)]
     pub(crate) fn set_failover_cause(&mut self, error: &str) {
         self.set_setting_cause(format!(
             "automatic failover after: {}",
+            one_line_cause(error)
+        ));
+    }
+
+    pub(crate) fn log_turn_failover(&mut self, error: &str) {
+        self.log_setting_changes(format!(
+            "automatic failover for this turn only after: {}",
             one_line_cause(error)
         ));
     }

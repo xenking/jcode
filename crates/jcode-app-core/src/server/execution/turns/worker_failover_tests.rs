@@ -17,6 +17,7 @@ const NEXT_BRIEF: &str = "Continue on the selected model.";
 const SESSION: &str = "session_worker_failover_regression";
 const CURSOR: &str = "gemini-4-neon";
 const STREAM_RESET: &str = "stream error received: unexpected internal error encountered";
+const RESET_AFTER_TOOL: &str = "reset after native tool";
 
 type RecordedCall = (String, Vec<Message>);
 
@@ -46,6 +47,16 @@ impl Provider for WorkerProvider {
             self.saved_routes.lock().unwrap().push(saved.route());
         }
         if let Some((_, error)) = self.errors.iter().find(|(name, _)| *name == model) {
+            if *error == RESET_AFTER_TOOL {
+                return Ok(Box::pin(futures::stream::iter([
+                    Ok(StreamEvent::ToolResult {
+                        tool_use_id: "already-executed".into(),
+                        content: "provider ran the tool".into(),
+                        is_error: false,
+                    }),
+                    Err(anyhow::anyhow!(STREAM_RESET)),
+                ])));
+            }
             if *error == STREAM_RESET {
                 let next_turn = messages.iter().flat_map(|message| &message.content).any(|block| {
                     matches!(block, ContentBlock::Text { text, .. } if text.contains(NEXT_BRIEF))
@@ -265,6 +276,33 @@ fn a_cursor_stream_reset_never_replaces_the_chosen_worker_model() {
     assert!(outcome.events.iter().any(|event| matches!(event,
         ServerEvent::ConnectionPhase { phase } if phase.contains("for this turn")
     )));
+    let model_changes: Vec<_> = outcome
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            ServerEvent::ModelChanged { model, .. } => Some(model.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(model_changes, [PRIMARY, CURSOR]);
+}
+
+#[test]
+fn a_cursor_reset_does_not_replay_an_uncheckpointed_native_tool_result() {
+    let outcome = worker_turn(
+        CURSOR,
+        &["openai:gpt-6.2-sol"],
+        &[(CURSOR, RESET_AFTER_TOOL)],
+        false,
+    );
+    assert_eq!(outcome.requested_models(), [CURSOR]);
+    assert_eq!(outcome.model, CURSOR);
+    assert!(
+        outcome
+            .result
+            .unwrap_err()
+            .is::<crate::agent::UncheckpointedNativeTool>()
+    );
 }
 
 #[test]

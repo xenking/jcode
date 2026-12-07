@@ -304,7 +304,7 @@ impl Agent {
         self.session.is_swarm_worker()
             && Self::worker_effort_is_constrained(
                 self.provider.as_ref(),
-                self.session.provider_key(),
+                self.serving_provider_key(),
                 &self.provider_model(),
             )
     }
@@ -332,7 +332,7 @@ impl Agent {
         }
         capped_worker_effort(
             &crate::config::config().agents,
-            self.session.provider_key(),
+            self.serving_provider_key(),
             self.provider.name(),
             &self.provider_model(),
             requested,
@@ -373,7 +373,9 @@ impl Agent {
                     self.provider.reasoning_effort().as_deref() == Some(clamped.as_str()),
                     "Provider did not apply the required swarm effort {clamped}"
                 );
-                crate::session_effort::record_session_effort(self.session.id(), Some(&clamped));
+                if self.turn_failover.is_none() {
+                    crate::session_effort::record_session_effort(self.session.id(), Some(&clamped));
+                }
             }
         } else {
             anyhow::ensure!(
@@ -398,14 +400,16 @@ impl Agent {
             {
                 self.provider.set_reasoning_effort(&effort)?;
             }
-            self.session.apply_limits(crate::session::Limits {
-                reasoning_effort: self.provider.reasoning_effort(),
-                ..self.session.limits()
-            });
-            crate::session_effort::record_session_effort(
-                self.session.id(),
-                self.session.reasoning_effort(),
-            );
+            if self.turn_failover.is_none() {
+                self.session.apply_limits(crate::session::Limits {
+                    reasoning_effort: self.provider.reasoning_effort(),
+                    ..self.session.limits()
+                });
+                crate::session_effort::record_session_effort(
+                    self.session.id(),
+                    self.session.reasoning_effort(),
+                );
+            }
         }
         Ok(())
     }
@@ -477,6 +481,9 @@ impl Agent {
     }
 
     pub(super) fn sync_bound_account_route(&mut self) {
+        if self.turn_failover.is_some() {
+            return;
+        }
         let Some(label) = self.provider.oauth_account_label() else {
             return;
         };
@@ -553,7 +560,7 @@ impl Agent {
         }
         let Some(mut route) = crate::model_usage::serving_route(
             self.provider.as_ref(),
-            self.session.route_api_method(),
+            self.serving_route_api_method(),
         ) else {
             return;
         };
@@ -696,6 +703,79 @@ impl Agent {
         self.session.messages_for_provider()
     }
 
+    /// Bind an automatic fallback to this turn without changing the saved route.
+    pub(crate) fn set_turn_failover(
+        &mut self,
+        model: &str,
+        selection: Option<&crate::provider::RouteSelection>,
+    ) -> Result<()> {
+        let selected = Arc::clone(
+            self.turn_failover
+                .as_ref()
+                .map_or(&self.provider, |state| &state.selected_provider),
+        );
+        let candidate = selected.fork();
+        anyhow::ensure!(
+            !Arc::ptr_eq(&selected, &candidate),
+            "Cannot isolate fallback provider"
+        );
+        let previous_effort = selected.reasoning_effort();
+        match selection {
+            Some(selection) => candidate.set_route_selection(selection)?,
+            None => crate::provider::set_model_with_auth_refresh(candidate.as_ref(), model)?,
+        }
+        candidate.set_speed_mode(jcode_provider_core::SpeedMode::Standard)?;
+        let (provider_key, route_api_method) = match selection {
+            Some(selection) => (
+                Some(selection.runtime_key.stable_id()),
+                Some(selection.api_method.clone()),
+            ),
+            None => {
+                let route =
+                    Self::resolved_model_route(candidate.as_ref(), model, self.session.route());
+                (route.provider_key, route.route_api_method)
+            }
+        };
+        self.begin_setting_change();
+        let previous_provider = std::mem::replace(&mut self.provider, candidate);
+        let previous_state = self.turn_failover.replace(super::TurnFailover {
+            selected_provider: selected,
+            provider_key,
+            route_api_method,
+        });
+        if let Err(error) = self.clamp_worker_effort_after_model_switch(previous_effort) {
+            self.provider = previous_provider;
+            self.turn_failover = previous_state;
+            return Err(error);
+        }
+        self.reset_provider_session();
+        crate::cache_keepalive::invalidate(self.session.id());
+        self.refresh_compaction_budget();
+        Ok(())
+    }
+
+    pub(crate) fn finish_turn_failover(&mut self) -> bool {
+        let Some(state) = self.turn_failover.take() else {
+            return false;
+        };
+        self.provider = state.selected_provider;
+        self.retry_limits_in_place();
+        self.reset_provider_session();
+        self.refresh_compaction_budget();
+        self.log_setting_changes("returning to the selected model for the next turn");
+        true
+    }
+
+    pub(super) fn observe_provider_session_id(&mut self, id: String) {
+        self.provider_session_id = Some(id.clone());
+        if self.turn_failover.is_none() {
+            self.session.apply_route(crate::session::Route {
+                provider_session_id: Some(id),
+                ..self.session.route()
+            });
+        }
+    }
+
     pub fn set_model(&mut self, model: &str) -> Result<()> {
         self.set_model_from_provider_state_event(
             model,
@@ -732,6 +812,13 @@ impl Agent {
         let previous_effort = self.provider.reasoning_effort();
         crate::cache_keepalive::invalidate(self.session.id());
         self.provider.set_route_selection(selection)?;
+        if let Some(state) = self.turn_failover.as_mut() {
+            state.provider_key = Some(selection.runtime_key.stable_id());
+            state.route_api_method = Some(selection.api_method.clone());
+            self.clamp_worker_effort_after_model_switch(previous_effort)?;
+            self.refresh_compaction_budget();
+            return Ok(());
+        }
         self.reset_speed_after_route_change()?;
         let resolved_model = self.provider.model();
         self.session.apply_route(crate::session::Route {
@@ -769,37 +856,8 @@ impl Agent {
         crate::provider::set_model_with_auth_refresh(self.provider.as_ref(), model)?;
         self.reset_speed_after_route_change()?;
         let resolved_model = self.provider.model();
-        let provider_key = crate::provider::MultiProvider::session_provider_key_after_model_switch(
-            model,
-            self.provider.name(),
-            self.session.provider_key(),
-        );
-        let route_api_method = if let Some(method) = self.provider.active_route_api_method() {
-            Some(method)
-        } else if let Some(label) = self.provider.oauth_account_label() {
-            let method = if self.provider.name().eq_ignore_ascii_case("openai") {
-                "openai-oauth"
-            } else {
-                "claude-oauth"
-            };
-            Some(format!("{method}@{label}"))
-        } else if let Some((_, method, _)) = self.provider.direct_openai_compatible_route_parts() {
-            Some(method)
-        } else {
-            self.session
-                .route_api_method()
-                .filter(|method| {
-                    provider_key.as_deref() == self.session.provider_key()
-                        && jcode_provider_core::oauth_account_label(method).is_none()
-                })
-                .map(str::to_owned)
-        };
-        self.session.apply_route(crate::session::Route {
-            model: Some(self.provider_model()),
-            provider_key,
-            route_api_method,
-            ..self.session.route()
-        });
+        let route = Self::resolved_model_route(self.provider.as_ref(), model, self.session.route());
+        self.session.apply_route(route);
         self.clamp_worker_effort_after_model_switch(previous_effort)?;
         let event = crate::provider::ProviderStateEvent::selected_model(source, resolved_model);
         self.provider_runtime_state.apply(event);
@@ -809,6 +867,45 @@ impl Agent {
         self.publish_provider_change();
         self.log_env_snapshot("set_model");
         Ok(())
+    }
+
+    fn resolved_model_route(
+        provider: &dyn crate::provider::Provider,
+        requested: &str,
+        previous: crate::session::Route,
+    ) -> crate::session::Route {
+        let provider_key = crate::provider::MultiProvider::session_provider_key_after_model_switch(
+            requested,
+            provider.name(),
+            previous.provider_key.as_deref(),
+        );
+        let route_api_method = if let Some(method) = provider.active_route_api_method() {
+            Some(method)
+        } else if let Some(label) = provider.oauth_account_label() {
+            let method = if provider.name().eq_ignore_ascii_case("openai") {
+                "openai-oauth"
+            } else {
+                "claude-oauth"
+            };
+            Some(format!("{method}@{label}"))
+        } else if let Some((_, method, _)) = provider.direct_openai_compatible_route_parts() {
+            Some(method)
+        } else {
+            previous
+                .route_api_method
+                .as_ref()
+                .filter(|method| {
+                    provider_key == previous.provider_key
+                        && jcode_provider_core::oauth_account_label(method).is_none()
+                })
+                .cloned()
+        };
+        crate::session::Route {
+            model: Some(crate::provider_identity::model_label(provider)),
+            provider_key,
+            route_api_method,
+            ..previous
+        }
     }
 
     fn publish_provider_change(&self) {
@@ -861,6 +958,9 @@ impl Agent {
     }
 
     pub(super) fn ensure_session_speed(&self) -> Result<()> {
+        if self.turn_failover.is_some() {
+            return Ok(());
+        }
         if let Some(choice) = &self.session.speed_state().selection {
             anyhow::ensure!(
                 self.speed_selection_matches(choice) && self.provider.speed_mode() == choice.mode,
@@ -1181,7 +1281,21 @@ impl Agent {
     }
 
     pub fn session_provider_key(&self) -> Option<String> {
-        self.session.provider_key().map(str::to_owned)
+        self.serving_provider_key().map(str::to_owned)
+    }
+
+    pub(super) fn serving_provider_key(&self) -> Option<&str> {
+        match self.turn_failover.as_ref() {
+            Some(state) => state.provider_key.as_deref(),
+            None => self.session.provider_key(),
+        }
+    }
+
+    pub(super) fn serving_route_api_method(&self) -> Option<&str> {
+        match self.turn_failover.as_ref() {
+            Some(state) => state.route_api_method.as_deref(),
+            None => self.session.route_api_method(),
+        }
     }
 
     /// API method/runtime route used to select the active model (e.g.
@@ -1200,7 +1314,7 @@ impl Agent {
             };
             return Some(format!("{method}@{label}"));
         }
-        self.session.route_api_method().map(str::to_owned)
+        self.serving_route_api_method().map(str::to_owned)
     }
 
     /// The credential the active provider will use for the next request, when

@@ -229,11 +229,7 @@ pub(super) fn apply_failover_target(
     {
         anyhow::bail!("Auto-switch canceled: {reason}.");
     }
-    match target.selection.as_ref() {
-        Some(selection) => agent.set_route_selection(selection)?,
-        None => agent.set_model(&target.spec)?,
-    }
-    agent.reset_provider_session();
+    agent.set_turn_failover(&target.spec, target.selection.as_ref())?;
     crate::telemetry::record_model_switch();
     crate::logging::event_info(
         "server_account_failover",
@@ -245,9 +241,22 @@ pub(super) fn apply_failover_target(
     );
     emit_model_changed(agent, event_tx);
     let _ = event_tx.send(ServerEvent::ConnectionPhase {
-        phase: format!("retrying on {}", target.label),
+        phase: format!("retrying on {} for this turn only", target.label),
     });
     Ok(())
+}
+
+struct TurnFailoverScope<'a> {
+    agent: &'a mut Agent,
+    events: &'a mpsc::UnboundedSender<ServerEvent>,
+}
+
+impl Drop for TurnFailoverScope<'_> {
+    fn drop(&mut self) {
+        if self.agent.finish_turn_failover() {
+            emit_model_changed(self.agent, self.events);
+        }
+    }
 }
 
 fn emit_model_changed(agent: &Agent, event_tx: &mpsc::UnboundedSender<ServerEvent>) {
@@ -615,70 +624,40 @@ fn is_policy_rejection(error: &str) -> bool {
     .any(|code| error.contains(code))
 }
 
-struct FallbackSource {
-    model: String,
-    route: Option<RouteSelection>,
-    effort: Option<String>,
-    key_account_label: Option<String>,
-}
-
-impl FallbackSource {
-    fn capture(agent: &Agent) -> Self {
-        let model = agent.provider_model();
-        let provider_label = agent.provider_name();
-        let route = agent
-            .session_route_api_method()
-            .map(|api_method| RouteSelection {
-                runtime_key: jcode_provider_core::RuntimeKey::from_api_method(
-                    &crate::provider::ModelRouteApiMethod::parse(&api_method),
-                    &provider_label,
-                ),
-                api_method,
-                model: agent.provider_handle().model(),
-                provider_label,
-                detail: String::new(),
-            });
-        let key_account_label = agent
-            .provider_handle()
-            .serving_api_key_account()
-            .and_then(|account| jcode_routing_policy::AccountId::parse(&account))
-            .and_then(|account| account.label().map(str::to_owned));
-        Self {
-            model,
-            route,
-            effort: agent.provider_reasoning_effort(),
-            key_account_label,
-        }
-    }
-
-    fn restore(&self, agent: &mut Agent) -> anyhow::Result<()> {
-        if let Some(route) = &self.route {
-            agent.set_route_selection(route)?;
-        } else {
-            agent.set_model(&self.model)?;
-        }
-        if let Some(label) = &self.key_account_label {
-            agent.provider_handle().set_api_key_account(Some(label))?;
-        }
-        if let Some(effort) = &self.effort
-            && agent.provider_reasoning_effort().as_ref() != Some(effort)
-        {
-            agent.set_reasoning_effort(effort)?;
-        }
-        agent.reset_provider_session();
-        Ok(())
-    }
-}
-
 /// While the turn keeps failing, switch to each configured fallback model in
 /// order (skipping the model already in use) and retry the same turn.
 async fn retry_turn_with_model_fallbacks(
     agent: &mut Agent,
     lease: &crate::agent::TurnLease,
     result: anyhow::Result<()>,
+    attempt_start: usize,
+    pending: Option<MessageTurn<'_>>,
+    event_tx: mpsc::UnboundedSender<ServerEvent>,
+    policy: WorkerFallbackPolicy<'_>,
+) -> anyhow::Result<()> {
+    let scope = TurnFailoverScope {
+        agent,
+        events: &event_tx,
+    };
+    try_model_fallbacks(
+        scope.agent,
+        lease,
+        result,
+        attempt_start,
+        pending,
+        scope.events,
+        policy,
+    )
+    .await
+}
+
+async fn try_model_fallbacks(
+    agent: &mut Agent,
+    lease: &crate::agent::TurnLease,
+    result: anyhow::Result<()>,
     mut attempt_start: usize,
     mut pending: Option<MessageTurn<'_>>,
-    event_tx: mpsc::UnboundedSender<ServerEvent>,
+    event_tx: &mpsc::UnboundedSender<ServerEvent>,
     WorkerFallbackPolicy {
         fallbacks,
         allowed_models,
@@ -695,6 +674,7 @@ async fn retry_turn_with_model_fallbacks(
                 Some(jcode_base::routing_service::RouteError::Cancelled)
             )
         })
+        || first_error.is::<crate::agent::UncheckpointedNativeTool>()
         || is_policy_rejection(&failure)
         || jcode_base::egress::RequiredProxyUnavailable::from_error(&first_error).is_some()
         || attempt_produced_reply(agent, attempt_start)
@@ -707,8 +687,7 @@ async fn retry_turn_with_model_fallbacks(
     let fallbacks =
         super::spawn_model_selection::worker_allowed_fallbacks(allowed_models, fallbacks);
     let mut tried: Vec<FallbackTarget> = vec![current_target(agent)];
-    let source = FallbackSource::capture(agent);
-    let mut tried_switch = false;
+
     for fallback in &fallbacks {
         let candidate = FallbackTarget::parse(fallback);
         if crate::config::Config::load()
@@ -724,9 +703,7 @@ async fn retry_turn_with_model_fallbacks(
             continue;
         }
         let limit_event = usage_limit_event(agent, &failure, "failed_over", Some(fallback));
-        agent.set_failover_cause(&failure);
-        tried_switch = true;
-        if let Err(switch_error) = agent.set_model(fallback) {
+        if let Err(switch_error) = agent.set_turn_failover(fallback, None) {
             crate::logging::warn(&format!(
                 "Swarm fallback model {fallback} unavailable: {switch_error}"
             ));
@@ -734,11 +711,10 @@ async fn retry_turn_with_model_fallbacks(
             // candidate that reaches it again must still get its chance.
             continue;
         }
-        agent.reset_provider_session();
         let pending_tokens = pending
             .as_ref()
             .map_or(0, |turn| turn.pending_tokens(agent));
-        match routing_turn::before_turn(agent, &event_tx, pending_tokens).await {
+        match routing_turn::before_turn(agent, event_tx, pending_tokens).await {
             Ok(routing_turn::RoutingAdmission::Ready) => {}
             Ok(routing_turn::RoutingAdmission::Cancelled) => return Ok(()),
             Err(error) => {
@@ -754,9 +730,10 @@ async fn retry_turn_with_model_fallbacks(
             let _ = event_tx.send(event);
         }
         tried.push(candidate);
-        emit_model_changed(agent, &event_tx);
+        agent.log_turn_failover(&failure);
+        emit_model_changed(agent, event_tx);
         let _ = event_tx.send(ServerEvent::ConnectionPhase {
-            phase: format!("retrying on fallback {fallback}"),
+            phase: format!("retrying on fallback {fallback} for this turn only"),
         });
         attempt_start = agent.message_count();
         let result = match pending.take() {
@@ -780,23 +757,10 @@ async fn retry_turn_with_model_fallbacks(
             return Err(error);
         }
         if is_policy_rejection(&failure)
+            || error.is::<crate::agent::UncheckpointedNativeTool>()
             || jcode_base::egress::RequiredProxyUnavailable::from_error(&error).is_some()
         {
-            match source.restore(agent) {
-                Ok(()) => emit_model_changed(agent, &event_tx),
-                Err(error) => crate::logging::warn(&format!(
-                    "Could not restore swarm failover source: {error:#}"
-                )),
-            }
             return Err(error);
-        }
-    }
-    if tried_switch {
-        match source.restore(agent) {
-            Ok(()) => emit_model_changed(agent, &event_tx),
-            Err(error) => crate::logging::warn(&format!(
-                "Could not restore swarm failover source: {error:#}"
-            )),
         }
     }
     Err(first_error
@@ -1088,10 +1052,16 @@ pub(super) async fn retry_turn_with_server_failover(
     allowed_models: &[String],
 ) -> anyhow::Result<()> {
     agent.validate_server_turn(lease)?;
+    let scope = TurnFailoverScope {
+        agent,
+        events: &event_tx,
+    };
+    let agent = &mut *scope.agent;
     let mut attempts = 0;
     while let Err(error) = &result {
         if attempts >= MAX_SERVER_FAILOVERS
             || error.is::<jcode_base::routing_service::RouteError>()
+            || error.is::<crate::agent::UncheckpointedNativeTool>()
             || jcode_base::egress::RequiredProxyUnavailable::from_error(error).is_some()
         {
             break;
@@ -1146,7 +1116,6 @@ pub(super) async fn retry_turn_with_server_failover(
             break;
         }
         let limit_event = usage_limit_event(agent, &message, "failed_over", Some(&target.label));
-        agent.set_failover_cause(&message);
         if let Err(switch_error) = apply_failover_target(agent, &target, &event_tx) {
             crate::logging::warn(&format!(
                 "Server account failover to {} failed: {switch_error}",
@@ -1154,6 +1123,7 @@ pub(super) async fn retry_turn_with_server_failover(
             ));
             break;
         }
+        agent.log_turn_failover(&message);
         if let Some(event) = limit_event {
             let _ = event_tx.send(event);
         }

@@ -227,6 +227,8 @@ fn classify_text(text: &str) -> Option<String> {
         // protocol error detected".
         "client error (sendrequest)",
         "http2 error",
+        "stream error received: unexpected internal error encountered",
+        "cursor agent stream ended before an authoritative terminal frame",
         "error decoding response body",
         "request or response body error",
         "websocket protocol error",

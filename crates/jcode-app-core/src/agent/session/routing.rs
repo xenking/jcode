@@ -86,6 +86,9 @@ impl Agent {
     /// daemon restart restores it from here, never from the process-wide
     /// active login, which may have changed since.
     pub(crate) fn record_routed_account(&mut self, account: &AccountId) {
+        if self.turn_failover.is_some() {
+            return;
+        }
         let Some(label) = account.label() else {
             return;
         };

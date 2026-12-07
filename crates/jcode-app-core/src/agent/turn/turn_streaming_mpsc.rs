@@ -14,6 +14,15 @@ mod streamed_boundary;
 mod streamed_tools;
 use streamed_tools::{StreamedToolRound, ToolRoundEnd};
 
+#[derive(Debug)]
+pub(crate) struct UncheckpointedNativeTool;
+
+impl std::fmt::Display for UncheckpointedNativeTool {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Cannot replay a request with an uncheckpointed native tool result")
+    }
+}
+
 impl Agent {
     pub(super) async fn run_turn_streaming_from_boundary(
         &mut self,
@@ -643,7 +652,11 @@ impl Agent {
                             api_start,
                             || vec![("mode", "mpsc".to_string()), ("error", err_str)],
                         );
-                        return Err(e);
+                        return Err(if executed_native_tool {
+                            e.context(UncheckpointedNativeTool)
+                        } else {
+                            e
+                        });
                     }
                 };
 
@@ -1182,11 +1195,7 @@ impl Agent {
                         // reconnect resumes a session that does not exist and
                         // the user lands in an empty new session while the
                         // real transcript sits untouched on disk.
-                        self.provider_session_id = Some(sid.clone());
-                        self.session.apply_route(crate::session::Route {
-                            provider_session_id: Some(sid),
-                            ..self.session.route()
-                        });
+                        self.observe_provider_session_id(sid);
                     }
                     StreamEvent::OpenAIReasoning {
                         id,
@@ -1377,7 +1386,12 @@ impl Agent {
                                 ]
                             },
                         );
-                        return Err(StreamError::new(message, retry_after_secs).into());
+                        let error = anyhow::Error::new(StreamError::new(message, retry_after_secs));
+                        return Err(if executed_native_tool {
+                            error.context(UncheckpointedNativeTool)
+                        } else {
+                            error
+                        });
                     }
                 }
             }

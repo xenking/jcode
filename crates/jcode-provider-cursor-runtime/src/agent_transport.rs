@@ -869,6 +869,43 @@ pub(crate) fn resolve_native_tool_name(
     }
 }
 
+const POST_TEXT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+const TOOL_EXEC_TIMEOUT: Duration = Duration::from_secs(300);
+
+struct ProgressDeadline {
+    pre_answer_timeout: Duration,
+    last_meaningful: Instant,
+}
+
+impl ProgressDeadline {
+    fn new(model: &str, now: Instant) -> Self {
+        let seconds = if model.starts_with("gemini-4-") {
+            300
+        } else {
+            120
+        };
+        Self {
+            pre_answer_timeout: Duration::from_secs(seconds),
+            last_meaningful: now,
+        }
+    }
+
+    fn mark_progress(&mut self, now: Instant) {
+        self.last_meaningful = now;
+    }
+
+    fn remaining(&self, now: Instant, got_text: bool, active_tool_calls: usize) -> Duration {
+        let budget = if active_tool_calls > 0 {
+            TOOL_EXEC_TIMEOUT
+        } else if got_text {
+            POST_TEXT_IDLE_TIMEOUT
+        } else {
+            self.pre_answer_timeout
+        };
+        budget.saturating_sub(now.duration_since(self.last_meaningful))
+    }
+}
+
 /// Run one Cursor agent turn and forward assistant text as [`StreamEvent`]s.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_agent_turn(
@@ -1058,29 +1095,12 @@ pub async fn run_agent_turn(
     let mut idle_finished = false;
     let mut stream_error: Option<anyhow::Error> = None;
 
-    // Idle timeouts guard against the server holding the stream open after
-    // the assistant message. The first-byte budget is longer because reasoning
-    // models can think for a while before streaming. The post-text budget has
-    // to tolerate mid-answer pauses (reasoning models such as Grok routinely
-    // go quiet for several seconds while planning a tool call); a 4s budget
-    // cut those turns off with a "timed out" error after partial output.
-    let first_byte_timeout = Duration::from_secs(120);
-    let idle_timeout = Duration::from_secs(30);
-    let tool_exec_timeout = Duration::from_secs(300);
-    // Heartbeat, KV, and acknowledgement frames are transport activity, not
-    // model progress. Keep a phase deadline so a server that only emits those
-    // frames cannot keep a user-facing turn alive forever.
-    let mut phase_started = Instant::now();
-    let mut last_meaningful = phase_started;
+    // Judge the gap since model progress, not the age of the reasoning phase.
+    // Heartbeats, KV traffic and acknowledgements do not reset this deadline.
+    let mut progress = ProgressDeadline::new(model, Instant::now());
 
     'read: loop {
-        let budget = if active_tool_calls > 0 {
-            tool_exec_timeout.saturating_sub(last_meaningful.elapsed())
-        } else if got_text {
-            idle_timeout.saturating_sub(last_meaningful.elapsed())
-        } else {
-            first_byte_timeout.saturating_sub(phase_started.elapsed())
-        };
+        let budget = progress.remaining(Instant::now(), got_text, active_tool_calls);
         let next = tokio::select! {
             res = tokio::time::timeout(budget, body.data()) => {
                 match res {
@@ -1135,8 +1155,7 @@ pub async fn run_agent_turn(
                 let connect_bytes = crate::wire::connect_frame(&agent_client_bytes);
                 let _ = outbound_tx.send(connect_bytes).await;
                 active_tool_calls = active_tool_calls.saturating_sub(1);
-                phase_started = Instant::now();
-                last_meaningful = phase_started;
+                progress.mark_progress(Instant::now());
                 got_text = false;
                 continue 'read;
             }
@@ -1176,14 +1195,14 @@ pub async fn run_agent_turn(
                     let _ = tx.send(Ok(event)).await;
                 }
                 got_text = true;
-                last_meaningful = Instant::now();
+                progress.mark_progress(Instant::now());
                 if tx.send(Ok(StreamEvent::TextDelta(text))).await.is_err() {
                     break 'read;
                 }
                 continue;
             }
             if let Some(events) = thinking.frame(&payload) {
-                last_meaningful = Instant::now();
+                progress.mark_progress(Instant::now());
                 for event in events {
                     if tx.send(Ok(event)).await.is_err() {
                         break 'read;
@@ -1192,7 +1211,7 @@ pub async fn run_agent_turn(
                 continue;
             }
             if let Some(used_tokens) = crate::wire::extract_checkpoint_used_tokens(&payload) {
-                last_meaningful = Instant::now();
+                progress.mark_progress(Instant::now());
                 let _ = tx
                     .send(Ok(StreamEvent::TokenUsage {
                         input_tokens: Some(used_tokens),
@@ -1287,7 +1306,7 @@ pub async fn run_agent_turn(
                             resolve_native_tool_name(&mcp_args.name, &mcp_args.tool_name, tools);
                         let corr_request_id = format!("{}:{}:{}", stream_uuid, msg.id, msg.exec_id);
                         active_tool_calls += 1;
-                        last_meaningful = Instant::now();
+                        progress.mark_progress(Instant::now());
                         if tx
                             .send(Ok(StreamEvent::NativeToolCall {
                                 request_id: corr_request_id,
@@ -1551,7 +1570,7 @@ pub async fn run_agent_turn(
     }
 
     if let Some(err) = stream_error {
-        anyhow::bail!("{err}");
+        return Err(err);
     }
     if let Some(err) = error_message {
         anyhow::bail!("Cursor agent stream error: {err}");
@@ -1577,6 +1596,37 @@ pub async fn run_agent_turn(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reasoning_progress_extends_the_deadline_not_heartbeats() {
+        let start = Instant::now();
+        let seconds = Duration::from_secs;
+        let mut deadline = ProgressDeadline::new("gemini-4-neon", start);
+        assert_eq!(
+            deadline.remaining(start + seconds(120), false, 0),
+            seconds(180)
+        );
+        deadline.mark_progress(start + seconds(250));
+        assert_eq!(
+            deadline.remaining(start + seconds(300), false, 0),
+            seconds(250)
+        );
+        assert!(deadline.remaining(start + seconds(550), false, 0).is_zero());
+        assert_eq!(
+            deadline.remaining(start + seconds(251), true, 0),
+            seconds(29)
+        );
+        assert_eq!(
+            deadline.remaining(start + seconds(251), true, 1),
+            seconds(299)
+        );
+        let non_reasoning = ProgressDeadline::new("other-model", start);
+        assert!(
+            non_reasoning
+                .remaining(start + seconds(120), false, 0)
+                .is_zero()
+        );
+    }
 
     #[test]
     fn usable_model_decoder_reads_wire_ids_and_deduplicates() {
