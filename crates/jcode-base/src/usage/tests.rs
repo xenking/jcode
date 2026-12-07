@@ -1023,6 +1023,21 @@ fn jcode_me(memory_used: u64, upgrade: bool) -> crate::subscription_api::Subscri
 }
 
 #[test]
+fn jcode_usage_exposes_advertised_model_capability() {
+    for models in [true, false] {
+        let mut me = jcode_me(100, true);
+        me.capabilities.models = models;
+        let report = jcode_usage_report(&me);
+        assert_eq!(report.models, Some(models));
+        assert!(report.error.is_none());
+        assert!(!report.limits.is_empty(), "account features remain visible");
+    }
+    // Older gateways omit models, which their existing /me contract defines as false.
+    assert_eq!(jcode_usage_report(&jcode_me(100, true)).models, Some(false));
+    assert_eq!(ProviderUsage::default().models, None);
+}
+
+#[test]
 fn jcode_usage_shows_monthly_inference_spending_and_remaining() {
     let mut me = jcode_me(100, true);
     me.usage.used_usd = 12.5;

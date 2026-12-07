@@ -421,6 +421,7 @@ pub(super) async fn fetch_openai_usage_at(
 
     let report = ProviderUsage {
         provider_name: display_name,
+        models: None,
         limits: parsed.limits,
         extra_info: parsed.extra_info,
         hard_limit_reached: parsed.hard_limit_reached,
@@ -557,6 +558,7 @@ pub(super) async fn fetch_openrouter_usage_report() -> Option<ProviderUsage> {
 
     Some(ProviderUsage {
         provider_name: "OpenRouter".to_string(),
+        models: None,
         limits,
         extra_info,
         hard_limit_reached: false,
@@ -659,6 +661,7 @@ pub(super) async fn fetch_antigravity_usage_report() -> Option<ProviderUsage> {
 
     Some(ProviderUsage {
         provider_name: "Antigravity".to_string(),
+        models: None,
         limits,
         extra_info,
         hard_limit_reached: false,
@@ -705,6 +708,7 @@ pub(super) async fn fetch_gemini_usage_report() -> Option<ProviderUsage> {
 
     Some(ProviderUsage {
         provider_name: "Google Gemini (API key)".to_string(),
+        models: None,
         limits: Vec::new(),
         extra_info: vec![("Key status".to_string(), status)],
         hard_limit_reached: false,
@@ -838,6 +842,7 @@ pub(super) fn cursor_plan_usage_report(json: &serde_json::Value) -> ProviderUsag
 
     ProviderUsage {
         provider_name: format!("Cursor {}", membership_title),
+        models: None,
         limits,
         extra_info: Vec::new(),
         hard_limit_reached: false,
@@ -922,6 +927,7 @@ pub(super) async fn cursor_key_status_report() -> ProviderUsage {
 
     ProviderUsage {
         provider_name: "Cursor".to_string(),
+        models: None,
         limits: Vec::new(),
         extra_info,
         hard_limit_reached: false,
@@ -1049,6 +1055,7 @@ pub(super) async fn fetch_copilot_usage_report() -> Option<ProviderUsage> {
 
     Some(ProviderUsage {
         provider_name: "GitHub Copilot".to_string(),
+        models: None,
         limits,
         extra_info,
         hard_limit_reached: false,
@@ -1146,6 +1153,7 @@ pub(crate) fn jcode_usage_report(me: &crate::subscription_api::SubscriptionMe) -
     }
     ProviderUsage {
         provider_name: crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME.to_string(),
+        models: Some(me.capabilities.models),
         limits,
         extra_info,
         hard_limit_reached,

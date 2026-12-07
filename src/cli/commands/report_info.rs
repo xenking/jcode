@@ -168,6 +168,8 @@ struct UsageBankedGrantReport {
 #[derive(Debug, Serialize)]
 struct UsageProviderReport {
     provider_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    models: Option<bool>,
     limits: Vec<UsageLimitReport>,
     extra_info: Vec<(String, String)>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -739,6 +741,7 @@ fn select_auth_doctor_providers(
 fn usage_provider_report(provider: &crate::usage::ProviderUsage) -> UsageProviderReport {
     UsageProviderReport {
         provider_name: provider.provider_name.clone(),
+        models: provider.models,
         limits: provider
             .limits
             .iter()
@@ -761,6 +764,20 @@ fn usage_provider_report(provider: &crate::usage::ProviderUsage) -> UsageProvide
             credits,
         }),
         error: provider.error.clone(),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn usage_json_preserves_models_tristate() {
+    for models in [Some(true), Some(false), None] {
+        let provider = crate::usage::ProviderUsage {
+            models,
+            error: Some("unavailable".into()),
+            ..Default::default()
+        };
+        let json = serde_json::to_value(usage_provider_report(&provider)).unwrap();
+        assert_eq!(json.get("models").and_then(|value| value.as_bool()), models);
     }
 }
 
