@@ -488,20 +488,49 @@ impl Budget {
     }
 }
 
-/// True means this worker is governed by the native ledger, even if unlimited.
-pub fn admit_tool(worker: &str, reporting: bool) -> Result<bool> {
+/// How the native ledger governs one worker's tools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolBudget {
+    /// No ledger row: the legacy hook governs everything.
+    Legacy,
+    /// The ledger holds the worker's runtime only. Its tool calls stay with the
+    /// hook that governed them, but the store itself is the ledger's to protect.
+    RuntimeOnly,
+    /// The ledger governs the worker, even if unlimited.
+    Native,
+}
+
+impl ToolBudget {
+    /// The budget store must not be reachable by the worker's tools.
+    pub fn protects_store(self) -> bool {
+        self != Self::Legacy
+    }
+
+    /// The retired per-worker tool-budget hook is redundant.
+    pub fn owns_tool_calls(self) -> bool {
+        self == Self::Native
+    }
+}
+
+/// Admit one tool call. A worker with a ledger row is governed, even if unlimited.
+pub fn admit_tool(worker: &str, reporting: bool) -> Result<ToolBudget> {
     let Some(mut db) = open(false)? else {
-        return Ok(false);
+        return Ok(ToolBudget::Legacy);
     };
     admit(&mut db, worker, reporting, Utc::now().timestamp())
 }
 
-fn admit(db: &mut Connection, worker: &str, reporting: bool, now: i64) -> Result<bool> {
+fn admit(db: &mut Connection, worker: &str, reporting: bool, now: i64) -> Result<ToolBudget> {
     let Some(governed) = load(db, worker)? else {
-        return Ok(false);
+        return Ok(ToolBudget::Legacy);
+    };
+    let scope = if governed.runtime_only {
+        ToolBudget::RuntimeOnly
+    } else {
+        ToolBudget::Native
     };
     if reporting {
-        return Ok(!governed.runtime_only);
+        return Ok(scope);
     }
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut budget = load(&tx, worker)?.context("worker budget disappeared")?;
@@ -521,8 +550,7 @@ fn admit(db: &mut Connection, worker: &str, reporting: bool, now: i64) -> Result
     budget.usage.tool_calls = budget.usage.tool_calls.saturating_add(1);
     store(&tx, worker, &budget)?;
     tx.commit()?;
-    // A runtime-only row leaves tool calls to the hook that governed them.
-    Ok(!budget.runtime_only)
+    Ok(scope)
 }
 
 pub fn take_warning(worker: &str) -> Result<Option<String>> {

@@ -591,7 +591,14 @@ pub async fn run_pre_tool_gate(
     tool_name: &str,
     tool_input_json: &str,
 ) -> GateOutcome {
-    run_pre_tool_gate_with_budget(session_id, working_dir, tool_name, tool_input_json, false).await
+    run_pre_tool_gate_with_budget(
+        session_id,
+        working_dir,
+        tool_name,
+        tool_input_json,
+        crate::worker_budget::ToolBudget::Legacy,
+    )
+    .await
 }
 
 pub async fn run_pre_tool_gate_with_budget(
@@ -599,13 +606,15 @@ pub async fn run_pre_tool_gate_with_budget(
     working_dir: Option<&str>,
     tool_name: &str,
     tool_input_json: &str,
-    native_budget: bool,
+    budget: crate::worker_budget::ToolBudget,
 ) -> GateOutcome {
     let mut outcome = GateOutcome::allow();
     let mut current_input = tool_input_json.to_string();
     for command_line in hook_commands("pre_tool") {
         // Avoid enforcing the retired per-worker budget twice during rollout.
-        if native_budget && command_line.trim() == concat!("~/.", "jcode", "/hooks/worker-budget") {
+        if budget.owns_tool_calls()
+            && command_line.trim() == concat!("~/.", "jcode", "/hooks/worker-budget")
+        {
             continue;
         }
         let mut event = HookEvent::new("pre_tool")
@@ -651,7 +660,7 @@ pub async fn run_pre_tool_gate_with_budget(
             outcome.additional_context.push(context);
         }
     }
-    if native_budget
+    if budget.protects_store()
         && !matches!(outcome.decision, GateDecision::Block { .. })
         && crate::worker_budget::mentions_budget_store(tool_name, &current_input)
     {

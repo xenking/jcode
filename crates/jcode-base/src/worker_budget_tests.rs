@@ -167,7 +167,7 @@ fn warn_once_at_eighty_percent_and_refuse_the_first_extra_call() {
     let mut db = db();
     register_running(&db, "worker", calls(5), 0).unwrap();
     for _ in 0..3 {
-        assert!(admit(&mut db, "worker", false, 0).unwrap());
+        assert!(admit(&mut db, "worker", false, 0).unwrap().protects_store());
     }
     assert_eq!(warn(&mut db, "worker", 0).unwrap(), None);
     admit(&mut db, "worker", false, 0).unwrap();
@@ -178,7 +178,7 @@ fn warn_once_at_eighty_percent_and_refuse_the_first_extra_call() {
     let error = admit(&mut db, "worker", false, 0).unwrap_err();
     assert!(error.is::<Exhausted>());
     assert!(error.to_string().contains("5/5"));
-    assert!(admit(&mut db, "worker", true, 0).unwrap());
+    assert!(admit(&mut db, "worker", true, 0).unwrap().protects_store());
 
     submit_in(&mut db, request("worker", "root", delta(5, 0)), 1).unwrap();
     decide_in(
@@ -252,7 +252,7 @@ fn denial_remains_blocked_and_one_approved_extension_reopens_immediately() {
     assert!(decide_in(&mut db, "worker", "root", "request-worker", &grant, 6).is_err());
     decide_in(&mut db, "worker", "root", "second-request", &grant, 6).unwrap();
     assert!(decide_in(&mut db, "worker", "root", "second-request", &grant, 6).is_err());
-    assert!(admit(&mut db, "worker", false, 7).unwrap());
+    assert!(admit(&mut db, "worker", false, 7).unwrap().protects_store());
     assert!(
         admit(&mut db, "worker", false, 8)
             .unwrap_err()
@@ -317,7 +317,7 @@ fn rerouting_pending_budget_revokes_the_old_coordinator_and_request() {
     assert!(decide("worker", "root", &pending.request.id, &decision).is_err());
     decide("worker", "root", &fallback.id, &decision).unwrap();
     assert!(pending_requests().unwrap().is_empty());
-    assert!(admit_tool("worker", false).unwrap());
+    assert!(admit_tool("worker", false).unwrap().owns_tool_calls());
     assert!(admit_tool("worker", false).unwrap_err().is::<Exhausted>());
 }
 
@@ -395,7 +395,11 @@ fn reload_preserves_runtime_usage_request_and_approved_limit() {
     let mut db = Connection::open(path).unwrap();
     register_running(&db, "worker", limits, 0).unwrap();
     assert_eq!(warn(&mut db, "worker", 12).unwrap(), None);
-    assert!(admit(&mut db, "worker", false, 12).unwrap());
+    assert!(
+        admit(&mut db, "worker", false, 12)
+            .unwrap()
+            .protects_store()
+    );
     assert!(
         admit(&mut db, "worker", false, 12)
             .unwrap_err()
@@ -434,7 +438,11 @@ fn time_grant_adds_usable_time_even_after_an_overdue_request_and_wait() {
         37,
     )
     .unwrap();
-    assert!(admit(&mut db, "worker", false, 41).unwrap());
+    assert!(
+        admit(&mut db, "worker", false, 41)
+            .unwrap()
+            .protects_store()
+    );
     assert!(
         admit(&mut db, "worker", false, 42)
             .unwrap_err()
@@ -455,7 +463,11 @@ fn zero_config_means_unlimited_but_unset_means_default() {
     let mut db = db();
     register_running(&db, "worker", unlimited.initial(), 0).unwrap();
     for _ in 0..601 {
-        assert!(admit(&mut db, "worker", false, 28_801).unwrap());
+        assert!(
+            admit(&mut db, "worker", false, 28_801)
+                .unwrap()
+                .protects_store()
+        );
     }
     assert_eq!(warn(&mut db, "worker", 28_801).unwrap(), None);
 }
@@ -468,13 +480,16 @@ async fn native_budget_keeps_the_non_file_tool_guard_and_allows_reporting() {
         "command": concat!("cat worker-budgets", ".sqlite3")
     })
     .to_string();
-    let guarded = run_pre_tool_gate_with_budget("worker", None, "bash", &input, true).await;
+    let guarded =
+        run_pre_tool_gate_with_budget("worker", None, "bash", &input, ToolBudget::Native).await;
     assert!(matches!(guarded.decision, GateDecision::Block { .. }));
     for tool in ["swarm", "todo"] {
-        let reporter = run_pre_tool_gate_with_budget("worker", None, tool, &input, true).await;
+        let reporter =
+            run_pre_tool_gate_with_budget("worker", None, tool, &input, ToolBudget::Native).await;
         assert_eq!(reporter.decision, GateDecision::Allow);
     }
-    let root = run_pre_tool_gate_with_budget("root", None, "bash", &input, false).await;
+    let root =
+        run_pre_tool_gate_with_budget("root", None, "bash", &input, ToolBudget::Legacy).await;
     assert_eq!(root.decision, GateDecision::Allow);
 }
 
@@ -495,7 +510,11 @@ fn used_secs(db: &Connection, worker: &str, now: i64) -> u64 {
 fn a_worker_whose_daemon_was_down_for_hours_is_not_out_of_runtime() {
     let mut db = db();
     register_running(&db, "worker", runtime(600), 0).unwrap();
-    assert!(admit(&mut db, "worker", false, 8 * 3600).unwrap());
+    assert!(
+        admit(&mut db, "worker", false, 8 * 3600)
+            .unwrap()
+            .protects_store()
+    );
 }
 
 /// Eight hours of daemon downtime, or a host asleep, are not worker runtime.
@@ -503,9 +522,17 @@ fn a_worker_whose_daemon_was_down_for_hours_is_not_out_of_runtime() {
 fn a_gap_with_no_heartbeat_adds_at_most_one_tick() {
     let mut db = db();
     register_running(&db, "worker", runtime(600), 0).unwrap();
-    assert!(admit(&mut db, "worker", false, 8 * 3600).unwrap());
+    assert!(
+        admit(&mut db, "worker", false, 8 * 3600)
+            .unwrap()
+            .protects_store()
+    );
     assert_eq!(used_secs(&db, "worker", 8 * 3600), 30);
-    assert!(admit(&mut db, "worker", false, 8 * 3600 + 1).unwrap());
+    assert!(
+        admit(&mut db, "worker", false, 8 * 3600 + 1)
+            .unwrap()
+            .protects_store()
+    );
 }
 
 #[test]
@@ -575,7 +602,11 @@ fn waiting_for_a_budget_decision_is_not_runtime() {
     )
     .unwrap();
     assert_eq!(used_secs(&db, "worker", 20 + 6 * 3600), 20);
-    assert!(admit(&mut db, "worker", false, 20 + 6 * 3600 + 5).unwrap());
+    assert!(
+        admit(&mut db, "worker", false, 20 + 6 * 3600 + 5)
+            .unwrap()
+            .protects_store()
+    );
     assert_eq!(used_secs(&db, "worker", 20 + 6 * 3600 + 5), 25);
 }
 
@@ -660,8 +691,16 @@ fn a_runtime_only_row_does_not_take_over_tool_call_admission() {
     let mut budget = load(&db, "adopted").unwrap().unwrap();
     budget.runtime_only = true;
     store(&db, "adopted", &budget).unwrap();
-    assert!(!admit(&mut db, "adopted", false, 5).unwrap());
-    assert!(!admit(&mut db, "adopted", true, 5).unwrap());
+    let adopted = admit(&mut db, "adopted", false, 5).unwrap();
+    assert!(!adopted.owns_tool_calls());
+    assert!(
+        adopted.protects_store(),
+        "the ledger's store stays protected"
+    );
+    assert_eq!(
+        admit(&mut db, "adopted", true, 5).unwrap(),
+        ToolBudget::RuntimeOnly
+    );
     // The runtime limit is still the ledger's.
     let mut spent = load(&db, "adopted").unwrap().unwrap();
     spent.clock.as_mut().unwrap().active_ms = 601_000;
@@ -673,5 +712,8 @@ fn a_runtime_only_row_does_not_take_over_tool_call_admission() {
             .contains("runtime_secs")
     );
     register_running(&db, "native", runtime(600), 0).unwrap();
-    assert!(admit(&mut db, "native", false, 5).unwrap());
+    assert_eq!(
+        admit(&mut db, "native", false, 5).unwrap(),
+        ToolBudget::Native
+    );
 }

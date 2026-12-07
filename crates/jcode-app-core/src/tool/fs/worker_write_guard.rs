@@ -8,9 +8,9 @@ pub(super) async fn gate(
     tool: &str,
     input: &Value,
     ctx: &ToolContext,
-    native_budget: bool,
+    budget: jcode_base::worker_budget::ToolBudget,
 ) -> Result<Option<GateOutcome>> {
-    if !native_budget && !crate::hooks::hook_configured("pre_tool") {
+    if !budget.protects_store() && !crate::hooks::hook_configured("pre_tool") {
         return Ok(None);
     }
     let cwd = ctx
@@ -22,10 +22,10 @@ pub(super) async fn gate(
         cwd.as_deref(),
         tool,
         &input.to_string(),
-        native_budget,
+        budget,
     )
     .await;
-    if native_budget && !matches!(outcome.decision, GateDecision::Block { .. }) {
+    if budget.protects_store() && !matches!(outcome.decision, GateDecision::Block { .. }) {
         block_protected_write(tool, input, ctx, &mut outcome)?;
     }
     Ok(Some(outcome))

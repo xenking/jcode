@@ -251,7 +251,9 @@ async fn legacy_runtime_limits_move_to_the_native_meter_on_resume() {
             assert!(tools.unwrap_err().to_string().contains("runtime_secs"));
         } else {
             // Not governed for tool calls: the tool-budget hook keeps those.
-            assert!(!tools.unwrap());
+            let tools = tools.unwrap();
+            assert!(!tools.owns_tool_calls());
+            assert!(tools.protects_store());
         }
         let restored = crate::session::Session::load_startup_stub(&id).unwrap();
         assert_eq!(restored.spawn_usage().stopped_by, None);
