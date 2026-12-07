@@ -145,6 +145,62 @@ pub(super) struct Page {
     pub before: Option<String>,
 }
 
+/// Presentation only. The source records remain available through raw paging.
+pub(super) fn compact_error_runs(rows: &[String]) -> Vec<String> {
+    let mut output = Vec::new();
+    let mut index = 0;
+    while index < rows.len() {
+        let mut end = index + 1;
+        while end < rows.len() && rows[end] == rows[index] {
+            end += 1;
+        }
+        if end - index > 1
+            && let Ok(mut row) = serde_json::from_str::<serde_json::Value>(&rows[index])
+            && row["message"]["role"] == "error"
+            && row["images"].as_array().is_some_and(Vec::is_empty)
+            && let Some(content) = row["message"]["content"].as_str()
+        {
+            row["message"]["content"] = format!(
+                "{content}\n\n[Repeated {} times. View raw history for individual events.]",
+                end - index
+            )
+            .into();
+            output.push(row.to_string());
+        } else {
+            output.extend(rows[index..end].iter().cloned());
+        }
+        index = end;
+    }
+    output
+}
+
+pub(super) fn projected_page(
+    rows: &[String],
+    before: Option<&str>,
+    limit: usize,
+    compact: bool,
+) -> Result<Page, String> {
+    let before = if compact {
+        before
+            .map(|value| {
+                value
+                    .strip_prefix("compact:")
+                    .ok_or("cursor presentation mismatch")
+            })
+            .transpose()?
+    } else {
+        if before.is_some_and(|value| value.starts_with("compact:")) {
+            return Err("cursor presentation mismatch".into());
+        }
+        before
+    };
+    let mut page = page_records(rows, before, limit)?;
+    if compact {
+        page.before = page.before.map(|cursor| format!("compact:{cursor}"));
+    }
+    Ok(page)
+}
+
 fn fingerprint(s: &str) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     s.hash(&mut h);

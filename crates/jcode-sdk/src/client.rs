@@ -1168,7 +1168,18 @@ impl JcodeClient {
         session_id: &str,
         before: Option<String>,
     ) -> Result<crate::HistoryPage> {
-        crate::bounded_history::page(self, session_id, before)
+        crate::bounded_history::page(self, session_id, before, false)
+    }
+
+    /// Fetch a page with consecutive identical error rows summarized. Cursors
+    /// from this method must only be used with this method. Use
+    /// `get_history_page` for the individual rows.
+    pub fn get_history_page_compact_errors(
+        &self,
+        session_id: &str,
+        before: Option<String>,
+    ) -> Result<crate::HistoryPage> {
+        crate::bounded_history::page(self, session_id, before, true)
     }
 
     /// Fetch a lazy history image in bounded chunks.

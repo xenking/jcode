@@ -465,6 +465,8 @@ pub enum Request {
         id: u64,
         before: Option<String>,
         limit: usize,
+        #[serde(default)]
+        compact_error_runs: bool,
     },
 
     /// A bounded slice of a lazily loaded history image (base64 bytes).

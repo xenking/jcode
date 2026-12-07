@@ -333,7 +333,12 @@ impl ClientConnection {
                 record_available_models(&self.agent, &mut self.last_available_models_snapshot)
                     .await;
             }
-            Request::GetHistoryPage { id, before, limit } => {
+            Request::GetHistoryPage {
+                id,
+                before,
+                limit,
+                compact_error_runs,
+            } => {
                 if handle_history_page(
                     id,
                     &self.client_session_id,
@@ -341,6 +346,7 @@ impl ClientConnection {
                     &self.writer,
                     before,
                     limit,
+                    compact_error_runs,
                 )
                 .await
                 .is_err()

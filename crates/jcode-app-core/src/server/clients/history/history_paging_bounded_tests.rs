@@ -1,5 +1,53 @@
 use super::bounded::page_records;
 
+#[test]
+fn compact_error_runs_keep_raw_history_and_separate_cursors() {
+    let row = |role: &str, content: &str| {
+        serde_json::json!({"message": {"role": role, "content": content}, "images": [], "prompt_offset": 0}).to_string()
+    };
+    let raw = vec![
+        row("user", "hello"),
+        row("error", "paused"),
+        row("error", "paused"),
+        row("error", "other"),
+        row("assistant", "done"),
+    ];
+    let compact = super::bounded::compact_error_runs(&raw);
+    assert_eq!(raw.len(), 5);
+    assert_eq!(compact.len(), 4);
+    let grouped: serde_json::Value = serde_json::from_str(&compact[1]).unwrap();
+    assert!(
+        grouped["message"]["content"]
+            .as_str()
+            .unwrap()
+            .contains('2')
+    );
+    assert_eq!(grouped["message"]["role"], "error");
+    assert_eq!(compact[2], raw[3]);
+    assert_eq!(compact[3], raw[4]);
+    let raw_page = super::bounded::projected_page(&raw, None, 1, false).unwrap();
+    assert!(super::bounded::projected_page(&compact, raw_page.before.as_deref(), 1, true).is_err());
+    let page = super::bounded::projected_page(&compact, None, 1, true).unwrap();
+    let cursor = page.before.unwrap();
+    assert!(super::bounded::projected_page(&raw, Some(&cursor), 1, false).is_err());
+    assert!(super::bounded::projected_page(&compact, Some(&cursor), 1, true).is_ok());
+}
+
+#[test]
+fn compact_projection_preserves_distinct_and_non_error_rows() {
+    let row = |role: &str, content: &str| {
+        serde_json::json!({"message": {"role": role, "content": content}, "images": [], "prompt_offset": 0}).to_string()
+    };
+    let raw = vec![
+        row("system", "same"),
+        row("system", "same"),
+        row("error", "a"),
+        row("error", "b"),
+        row("error", "a"),
+    ];
+    assert_eq!(super::bounded::compact_error_runs(&raw), raw);
+}
+
 #[tokio::test]
 #[expect(
     clippy::await_holding_lock,
@@ -84,7 +132,7 @@ async fn journal_tail_pages_from_live_to_busy_with_snapshot_replay_events() {
         let (stream, peer) = crate::transport::stream_pair().unwrap();
         let (_, write) = stream.into_split();
         let writer = Arc::new(Mutex::new(write));
-        handle_history_page(1, id, agent, &writer, before, 1)
+        handle_history_page(1, id, agent, &writer, before, 1, false)
             .await
             .unwrap();
         let mut reader = tokio::io::BufReader::new(peer);
@@ -195,7 +243,7 @@ async fn initial_history_page_replays_context_occupancy_but_scrollback_does_not(
         let (stream, peer) = crate::transport::stream_pair().unwrap();
         let (_, write) = stream.into_split();
         let writer = Arc::new(Mutex::new(write));
-        handle_history_page(1, id, agent, &writer, before, 1)
+        handle_history_page(1, id, agent, &writer, before, 1, false)
             .await
             .unwrap();
         drop(writer);

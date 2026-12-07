@@ -910,12 +910,16 @@ export class JcodeClient extends EventEmitter {
     return messages;
   }
 
-  async getHistoryPage(sessionId: string, before: string | null = null): Promise<{ messages: HistoryMessage[]; images: RenderedImage[]; before: string | null }> {
+  async getHistoryPageCompactErrors(sessionId: string, before: string | null = null): Promise<{ messages: HistoryMessage[]; images: RenderedImage[]; before: string | null }> {
+    return this.getHistoryPage(sessionId, before, true);
+  }
+
+  async getHistoryPage(sessionId: string, before: string | null = null, compactErrorRuns = false): Promise<{ messages: HistoryMessage[]; images: RenderedImage[]; before: string | null }> {
     let cursor = before;
     const rows: string[] = [];
     let partial: { index: number; start: number; total: number; pieces: string[] } | undefined;
     do {
-      const frame = await this.expectReply({ req: "get_history_page", session_id: sessionId, before: cursor, limit: 128 }, "history_page");
+      const frame = await this.expectReply({ req: "get_history_page", session_id: sessionId, before: cursor, limit: 128, compact_error_runs: compactErrorRuns }, "history_page");
       if (!frame.fragments.length && frame.before !== null) throw new HarnessError("protocol", "Empty history page with cursor");
       for (const fragment of frame.fragments) {
         const end = fragment.start + Buffer.byteLength(fragment.text, "utf8");

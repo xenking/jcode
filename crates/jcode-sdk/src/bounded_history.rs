@@ -37,6 +37,7 @@ pub(crate) fn page(
     client: &JcodeClient,
     session_id: &str,
     before: Option<String>,
+    compact_error_runs: bool,
 ) -> Result<HistoryPage> {
     let mut cursor = before;
     let mut rows: Vec<String> = Vec::new();
@@ -46,6 +47,7 @@ pub(crate) fn page(
             session_id: session_id.into(),
             before: cursor.clone(),
             limit: 128,
+            compact_error_runs,
         })?;
         let (fragments, next) = match frame.event {
             ApiEvent::HistoryPage {

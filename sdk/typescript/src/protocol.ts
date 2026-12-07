@@ -733,7 +733,7 @@ export type ApiRequest =
   | { req: "reorder_queued_prompts"; session_id: string; client_id: string; order: string[] }
   | { req: "get_history"; session_id: string }
   | { req: "get_compacted_history"; session_id: string; visible_messages: number }
-  | { req: "get_history_page"; session_id: string; before: string | null; limit: number }
+  | { req: "get_history_page"; session_id: string; before: string | null; limit: number; compact_error_runs?: boolean }
   | { req: "get_history_image_chunk"; session_id: string; key: string; offset: number }
   | { req: "list_session_images"; session_id: string }
   | { req: "get_session_image"; session_id: string; image_id: string; offset: number }

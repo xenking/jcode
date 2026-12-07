@@ -403,6 +403,8 @@ pub enum ApiRequest {
         session_id: String,
         before: Option<String>,
         limit: usize,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        compact_error_runs: bool,
     },
 
     GetHistoryImageChunk {

@@ -14,6 +14,7 @@ pub(in crate::server) async fn handle_history_page(
     writer: &Arc<Mutex<WriteHalf>>,
     before: Option<String>,
     limit: usize,
+    compact_error_runs: bool,
 ) -> Result<()> {
     let (rows, context_occupancy) = if let Ok(guard) = agent.try_lock() {
         Agent::read_session(&guard, |session| {
@@ -35,7 +36,14 @@ pub(in crate::server) async fn handle_history_page(
             .unwrap_or_else(|error| (Err(error), None))
     };
     let page = rows
-        .and_then(|rows| bounded::page_records(&rows, before.as_deref(), limit))
+        .and_then(|rows| {
+            let rows = if compact_error_runs {
+                bounded::compact_error_runs(&rows)
+            } else {
+                rows
+            };
+            bounded::projected_page(&rows, before.as_deref(), limit, compact_error_runs)
+        })
         .and_then(|page| {
             let fragments = page
                 .fragments

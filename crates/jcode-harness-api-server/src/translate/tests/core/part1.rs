@@ -190,6 +190,24 @@ fn bounded_desktop_attach_suppresses_unpaged_bootstrap_only_when_negotiated() {
 }
 
 #[test]
+fn history_page_forwards_compact_error_runs_and_defaults_to_raw() {
+    let mut state = state_with_session();
+    for (input, expected) in [
+        (json!({}), false),
+        (json!({"compact_error_runs": true}), true),
+    ] {
+        let mut request =
+            json!({"req":"get_history_page", "id":72, "session_id":"s1", "limit":128});
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(input.as_object().unwrap().clone());
+        let out = state.api_request_to_legacy(&request);
+        assert_eq!(legacy_out(&out)["compact_error_runs"], expected);
+    }
+}
+
+#[test]
 fn bounded_history_errors_resolve_only_their_request() {
     let mut state = state_with_session();
     let out = state.api_request_to_legacy(&json!({"req":"get_history_page", "id":72, "session_id":"s1", "before":"stale", "limit":128}));

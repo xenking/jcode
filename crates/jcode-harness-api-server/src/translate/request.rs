@@ -598,7 +598,7 @@ impl BridgeState {
                 self.pending_simple
                     .push((id, api_id, SimpleKind::HistoryPage));
                 vec![Outbound::Legacy(
-                    json!({"type":"get_history_page", "id":id, "before":request["before"], "limit":request["limit"]}),
+                    json!({"type":"get_history_page", "id":id, "before":request["before"], "limit":request["limit"], "compact_error_runs":request["compact_error_runs"].as_bool().unwrap_or(false)}),
                 )]
             }
             "get_history_image_chunk" => {
