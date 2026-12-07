@@ -7,6 +7,15 @@ impl Server {
         &self,
     ) -> recovery_owner::RecoveryPass {
         let recovery = recovery_owner::RecoveryOwner::for_socket(&self.handles, &self.socket_path);
+        match jcode_base::worker_budget::reset_after_restart() {
+            Ok(0) => {}
+            Ok(count) => crate::logging::info(&format!(
+                "Stopped the runtime meter of {count} worker(s) the previous daemon left running"
+            )),
+            Err(error) => {
+                crate::logging::warn(&format!("Could not reset worker runtime meters: {error:#}"))
+            }
+        }
         // Migrate legacy snapshots into the same durable owner. An existing
         // record, including Stop/superseded tombstones, is authoritative.
         let Some(current_reload_id) = recent_reload_state(Duration::from_secs(600))

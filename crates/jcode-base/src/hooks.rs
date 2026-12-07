@@ -587,9 +587,32 @@ pub async fn run_pre_tool_gate(
     tool_name: &str,
     tool_input_json: &str,
 ) -> GateOutcome {
+    run_pre_tool_gate_with_budget(
+        session_id,
+        working_dir,
+        tool_name,
+        tool_input_json,
+        crate::worker_budget::ToolBudget::Legacy,
+    )
+    .await
+}
+
+pub async fn run_pre_tool_gate_with_budget(
+    session_id: &str,
+    working_dir: Option<&str>,
+    tool_name: &str,
+    tool_input_json: &str,
+    budget: crate::worker_budget::ToolBudget,
+) -> GateOutcome {
     let mut outcome = GateOutcome::allow();
     let mut current_input = tool_input_json.to_string();
     for command_line in hook_commands("pre_tool", Some(tool_name)) {
+        // Avoid enforcing the retired per-worker budget twice during rollout.
+        if budget.owns_tool_calls()
+            && command_line.trim() == concat!("~/.", "jcode", "/hooks/worker-budget")
+        {
+            continue;
+        }
         let mut event = HookEvent::new("pre_tool")
             .session_id(session_id)
             .field("TOOL_NAME", tool_name)

@@ -19,8 +19,10 @@ fn set_in(
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut resolved = None;
     if let Some((initial, started_at)) = worker {
-        register(&tx, session, initial, started_at)?;
+        register(&tx, session, initial, started_at, now)?;
         let mut budget = load(&tx, session)?.context("worker budget ledger unavailable")?;
+        // The wait for a pending decision ends with this edit and does not count.
+        budget.settle(now);
         if budget.pending.is_some() && budget.pending_baseline.is_none() {
             budget.pending_baseline = Some(budget.remaining(now));
         }
@@ -40,7 +42,6 @@ fn set_in(
                 && let Some(request) = budget.pending.take()
             {
                 budget.pending_baseline = None;
-                budget.resume(now);
                 budget.usage.warned = false;
                 budget.denial = None;
                 let outcome = BudgetDecision::Grant {
@@ -105,7 +106,7 @@ mod tests {
             runtime_secs: Some(10),
             ..Default::default()
         };
-        register(&db, "worker", limits, 5).unwrap();
+        register_running(&db, "worker", limits, 5).unwrap();
         let request = BudgetRequest {
             id: "request".into(),
             worker: "worker".into(),
@@ -138,7 +139,6 @@ mod tests {
         );
         let unchanged = load(&db, "worker").unwrap().unwrap();
         assert_eq!(unchanged.pending.as_ref(), Some(&request));
-        assert_eq!(unchanged.paused_since, Some(15));
 
         assert_eq!(unchanged.remaining(20).tool_calls, 5);
         edit.runtime_secs = Some(40);
@@ -148,7 +148,6 @@ mod tests {
         );
         let resumed = load(&db, "worker").unwrap().unwrap();
         assert!(resumed.pending.is_none());
-        assert_eq!(resumed.paused_since, None);
         assert_eq!(resumed.remaining(30).runtime_secs, 30);
         assert_eq!(resumed.remaining(30).tool_calls, 5);
     }
@@ -162,7 +161,7 @@ mod tests {
             tool_calls: Some(80),
             ..Default::default()
         };
-        register(&db, "worker", initial, 5).unwrap();
+        register_running(&db, "worker", initial, 5).unwrap();
         let mut budget = load(&db, "worker").unwrap().unwrap();
         budget.usage.tool_calls = 9;
         store(&db, "worker", &budget).unwrap();

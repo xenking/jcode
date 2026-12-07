@@ -676,7 +676,11 @@ class H(BaseHTTPRequestHandler):
                 tool_calls = [{"id": "call_worker_reload_step", "type": "function", "function": {
                     "name": "edit", "arguments": json.dumps({
                         "intent": "Append one marker in the isolated workspace to detect duplicate execution",
-                        "file_path": "worker-reload-step.txt",
+                        # Workers that run side by side each own a file, or the
+                        # swarm's file-activity notices would interrupt their turns.
+                        "file_path": (f"worker-step-{token}.txt"
+                                      if token.startswith("verify_daemon_kill_")
+                                      else "worker-reload-step.txt"),
                         "old_string": "worker-step-anchor\n",
                         "new_string": f"worker-step-anchor\n{token}\n",
                     })}}]

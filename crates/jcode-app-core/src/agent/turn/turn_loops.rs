@@ -1724,7 +1724,6 @@ impl Agent {
             }
         }
 
-        worker_budget.runtime_ended(&mut self.session)?;
         Ok(final_text)
     }
 }

@@ -77,6 +77,15 @@ impl Session {
         self.save()
     }
 
+    /// Lift a stop for `reason`, once the limit that caused it has been raised.
+    pub fn resume_spawn_budget(&mut self, reason: SpawnLimitKind) -> Result<()> {
+        if self.spawn_usage.stopped_by == Some(reason) {
+            self.spawn_usage.stopped_by = None;
+            self.save()?;
+        }
+        Ok(())
+    }
+
     pub fn stop_spawn_budget(&mut self, reason: SpawnLimitKind) -> Result<()> {
         if self.spawn_usage.stopped_by.is_none() {
             self.spawn_usage.stopped_by = Some(reason);

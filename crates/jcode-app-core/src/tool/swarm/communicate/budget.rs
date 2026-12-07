@@ -96,7 +96,11 @@ mod tests {
         };
         for worker in ["visible-worker", "other-worker"] {
             worker_budget::register_spawn(worker, Some(&grant)).unwrap();
-            assert!(worker_budget::admit_tool(worker, false).unwrap());
+            assert!(
+                worker_budget::admit_tool(worker, false)
+                    .unwrap()
+                    .owns_tool_calls()
+            );
             worker_budget::submit(BudgetRequest {
                 id: format!("budget-{worker}"),
                 worker: worker.into(),

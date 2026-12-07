@@ -8,29 +8,47 @@ use std::time::Duration;
 use tokio_util::task::AbortOnDropHandle;
 
 const CLOSING_REQUESTS: u64 = 5;
-const RUNTIME_CLOSING_GRACE: Duration = Duration::from_secs(5);
 
-struct LegacyRuntime {
-    limit: u64,
-    _watchdog: AbortOnDropHandle<()>,
+/// Counts the turn's running time against the worker's native runtime meter.
+///
+/// While it lives the meter advances, and a heartbeat persists the tick that
+/// bounds what a kill or a host sleep can cost. The ledger enforces the limit
+/// at tool admission, where the worker can still ask for more time.
+struct RuntimeMeter {
+    session_id: String,
+    _heartbeat: AbortOnDropHandle<()>,
 }
 
-impl LegacyRuntime {
-    fn new(session: &Session, limit: u64) -> Self {
-        let session_id = session.id().to_owned();
-        let wait = Duration::from_secs(at_finish(limit).saturating_sub(age_secs(session)));
-        let watchdog = tokio::spawn(async move {
-            tokio::time::sleep(wait).await;
-            turn_cancel_registry::request_finish(&session_id, &Limit::Runtime.to_string());
-            tokio::time::sleep(RUNTIME_CLOSING_GRACE).await;
-            turn_cancel_registry::mark_interruption(&session_id, TurnInterruptionReason::Cancel);
-            for signal in turn_cancel_registry::active_turn_signals(&session_id) {
-                signal.fire();
+impl RuntimeMeter {
+    fn start(session_id: &str) -> Result<Self> {
+        worker_budget::begin_active(session_id)?;
+        let id = session_id.to_owned();
+        let heartbeat = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(worker_budget::HEARTBEAT).await;
+                match worker_budget::heartbeat(&id) {
+                    Ok(Some(_)) => {}
+                    Ok(None) => return,
+                    Err(error) => crate::logging::warn(&format!(
+                        "Runtime heartbeat failed for {id}: {error:#}"
+                    )),
+                }
             }
         });
-        Self {
-            limit,
-            _watchdog: AbortOnDropHandle::new(watchdog),
+        Ok(Self {
+            session_id: session_id.to_owned(),
+            _heartbeat: AbortOnDropHandle::new(heartbeat),
+        })
+    }
+}
+
+impl Drop for RuntimeMeter {
+    fn drop(&mut self) {
+        if let Err(error) = worker_budget::end_active(&self.session_id) {
+            crate::logging::warn(&format!(
+                "Could not stop the runtime meter for {}: {error:#}",
+                self.session_id
+            ));
         }
     }
 }
@@ -39,7 +57,7 @@ pub(super) struct WorkerBudget<'turn> {
     cancel: &'turn ActiveTurnGuard,
     noticed: Option<Limit>,
     closing: Option<(Limit, u64)>,
-    legacy_runtime: Option<LegacyRuntime>,
+    _runtime: Option<RuntimeMeter>,
     native_requests: bool,
     /// How the current dispatch answers its provider's replay requests.
     replay_verdicts: Option<ReplayVerdicts>,
@@ -67,18 +85,34 @@ impl<'turn> WorkerBudget<'turn> {
             cancel,
             noticed: None,
             closing: None,
-            legacy_runtime: None,
+            _runtime: None,
             native_requests: false,
             replay_verdicts: None,
         };
         if let Some(limits) = session.spawn_limits()
             && (limits.requests.is_some() || limits.runtime_secs.is_some())
         {
-            if let Some(native) = worker_budget::effective_limits(session.id())? {
-                budget.native_requests = native.requests.is_some();
-            } else if let Some(limit) = limits.runtime_secs {
-                budget.legacy_runtime = Some(LegacyRuntime::new(session, limit));
+            let native = worker_budget::effective_limits(session.id())?;
+            budget.native_requests = native
+                .as_ref()
+                .is_some_and(|native| native.requests.is_some());
+            // One meter governs runtime. A session from before the ledger
+            // joins it with the time it has already spent.
+            if native.is_none()
+                && let Some(limit) = limits.runtime_secs
+            {
+                worker_budget::adopt_runtime(
+                    session.id(),
+                    limit,
+                    session.created_at().timestamp(),
+                )?;
             }
+        }
+        // A worker with only a default budget carries no limits on its session,
+        // so the ledger alone says whether this turn is on a runtime meter. An
+        // unlimited worker is metered too: the owner can add a limit mid-turn.
+        if worker_budget::effective_limits(session.id())?.is_some() {
+            budget._runtime = Some(RuntimeMeter::start(session.id())?);
         }
         Ok(budget)
     }
@@ -126,6 +160,9 @@ impl<'turn> WorkerBudget<'turn> {
         if self.native_requests {
             limits.requests = None;
         }
+        // The ledger enforces runtime at tool admission, where a worker can
+        // still ask for more. A runtime stop recorded by an older build ends here.
+        session.resume_spawn_budget(Limit::Runtime)?;
         let usage = session.spawn_usage();
         // An incomplete cost total fails closed, including in the closing window.
         if usage.has_unaccounted_cost() && limits.cost_usd_milli.is_some() {
@@ -151,17 +188,12 @@ impl<'turn> WorkerBudget<'turn> {
             return Ok(None);
         }
         if let Some(reason) = usage.stopped_by.filter(|reason| match reason {
-            Limit::Runtime => self.legacy_runtime.is_some(),
             Limit::Requests => !self.native_requests,
             _ => true,
         }) {
             bail!(reason);
         }
-        let runtime = self
-            .legacy_runtime
-            .as_ref()
-            .map(|legacy| (age_secs(session), legacy.limit));
-        let checks = measurements(limits, usage, runtime);
+        let checks = measurements(limits, usage);
         if let Some((reason, _, max)) = checks
             .iter()
             .flatten()
@@ -244,39 +276,17 @@ impl<'turn> WorkerBudget<'turn> {
             .context("could not persist worker request reservation")?;
         Ok(true)
     }
-
-    pub(super) fn runtime_ended(&self, session: &mut Session) -> Result<()> {
-        if let Some(legacy) = &self.legacy_runtime
-            && age_secs(session) >= at_finish(legacy.limit)
-        {
-            session.stop_spawn_budget(Limit::Runtime)?;
-        }
-        Ok(())
-    }
-}
-
-fn age_secs(session: &Session) -> u64 {
-    chrono::Utc::now()
-        .signed_duration_since(session.created_at())
-        .num_seconds()
-        .max(0)
-        .unsigned_abs()
 }
 
 fn at_finish(limit: u64) -> u64 {
     limit.saturating_add(limit.div_ceil(2))
 }
 
-fn measurements(
-    limits: SpawnLimits,
-    usage: SpawnUsage,
-    legacy_runtime: Option<(u64, u64)>,
-) -> [Option<(Limit, u64, u64)>; 3] {
+fn measurements(limits: SpawnLimits, usage: SpawnUsage) -> [Option<(Limit, u64, u64)>; 2] {
     [
         limits
             .requests
             .map(|max| (Limit::Requests, usage.requests, u64::from(max))),
-        legacy_runtime.map(|(age, max)| (Limit::Runtime, age, max)),
         limits.cost_usd_milli.map(|max| {
             (
                 Limit::Cost,
@@ -304,16 +314,19 @@ mod tests {
             known_cost_usd_micros: 500,
             ..Default::default()
         };
+        // Runtime is the ledger's, so it has no slot here.
         assert_eq!(
-            measurements(limits, usage, Some((4, 10))),
+            measurements(limits, usage),
             [
                 Some((Limit::Requests, 2, 3)),
-                Some((Limit::Runtime, 4, 10)),
                 Some((Limit::Cost, 500, 7000))
             ]
         );
-        assert_eq!(measurements(limits, usage, None)[1], None);
         assert_eq!(at_finish(3), 5);
         assert_eq!(at_finish(u64::MAX), u64::MAX);
     }
 }
+
+#[cfg(test)]
+#[path = "spawn_budget_runtime_tests.rs"]
+mod runtime_tests;

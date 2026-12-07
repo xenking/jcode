@@ -8,19 +8,24 @@ pub(super) async fn gate(
     tool: &str,
     input: &Value,
     ctx: &ToolContext,
-    native_budget: bool,
+    budget: jcode_base::worker_budget::ToolBudget,
 ) -> Result<Option<GateOutcome>> {
-    if !native_budget && !crate::hooks::hook_configured("pre_tool", Some(tool)) {
+    if !budget.protects_store() && !crate::hooks::hook_configured("pre_tool", Some(tool)) {
         return Ok(None);
     }
     let cwd = ctx
         .working_dir
         .as_ref()
         .map(|dir| dir.display().to_string());
-    let mut outcome =
-        crate::hooks::run_pre_tool_gate(&ctx.session_id, cwd.as_deref(), tool, &input.to_string())
-            .await;
-    if native_budget && !matches!(outcome.decision, GateDecision::Block { .. }) {
+    let mut outcome = crate::hooks::run_pre_tool_gate_with_budget(
+        &ctx.session_id,
+        cwd.as_deref(),
+        tool,
+        &input.to_string(),
+        budget,
+    )
+    .await;
+    if budget.protects_store() && !matches!(outcome.decision, GateDecision::Block { .. }) {
         block_protected_write(tool, input, ctx, &mut outcome)?;
     }
     Ok(Some(outcome))
