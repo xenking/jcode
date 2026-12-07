@@ -588,7 +588,6 @@ impl Drop for BenchState {
 }
 
 fn session_to_display_messages(session: &Session, max_messages: usize) -> Vec<DisplayMessage> {
-    use StoredDisplayRole::{FileActivity, Swarm, System};
     let start = session.message_count().saturating_sub(max_messages);
     let mut out = Vec::new();
 
@@ -602,8 +601,8 @@ fn session_to_display_messages(session: &Session, max_messages: usize) -> Vec<Di
                 DisplayMessage::system(format!("{}\n\n{text}", kinds.label()))
             }
             Some(StoredDisplayRole::JarvisUser) => DisplayMessage::jarvis_user(text),
-            Some(System | Swarm | FileActivity) => DisplayMessage::system(text),
             Some(StoredDisplayRole::BackgroundTask) => DisplayMessage::background_task(text),
+            Some(role) if role.is_context() => DisplayMessage::system(text),
             None => match message.role {
                 Role::User => DisplayMessage::user(text),
                 Role::Assistant => DisplayMessage::assistant(text),

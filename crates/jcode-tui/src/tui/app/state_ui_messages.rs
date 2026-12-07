@@ -48,22 +48,20 @@ fn display_message_from_stored_message(
                 .or_else(|| Some(DisplayMessage::system(text)))
         }
         Some(
-            crate::session::StoredDisplayRole::System | crate::session::StoredDisplayRole::Swarm,
+            crate::session::StoredDisplayRole::System
+            | crate::session::StoredDisplayRole::Swarm
+            | crate::session::StoredDisplayRole::InterruptionNotice,
         ) => Some(DisplayMessage::system(text)),
-        Some(crate::session::StoredDisplayRole::InterruptionNotice) => {
-            Some(DisplayMessage::system(text))
-        }
         Some(crate::session::StoredDisplayRole::BackgroundTask) => {
             Some(DisplayMessage::background_task(text))
         }
         None => match message.role {
             Role::User => {
-                if crate::session::is_scheduled_task_message(message) {
-                    return Some(DisplayMessage::system(text));
-                }
-                // Sessions stored before the typed display role kept this
-                // notice as plain user text.
-                if jcode_session_types::parse_interruption_notice(&text).is_some() {
+                // Scheduled wakes and legacy interruption notices are
+                // model-facing context, not human prompts.
+                if crate::session::is_scheduled_task_message(message)
+                    || jcode_session_types::parse_interruption_notice(&text).is_some()
+                {
                     return Some(DisplayMessage::system(text));
                 }
                 // Synthetic auto-poke continuations are persisted as user

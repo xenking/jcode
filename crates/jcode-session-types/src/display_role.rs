@@ -41,6 +41,55 @@ impl StoredDisplayRole {
         }
         .into()
     }
+
+    /// The role clients receive in rendered history. Wake turns carry their
+    /// reasons, so callers handle `AutomaticWake` before this method.
+    pub fn rendered_role(self) -> &'static str {
+        match self {
+            Self::AutomaticWake(_) | Self::System | Self::Swarm => "system",
+            Self::JarvisUser => "jarvis_user",
+            Self::BackgroundTask => "background_task",
+            Self::FileActivity => "file_activity",
+            Self::InterruptionNotice => "interruption_notice",
+        }
+    }
+
+    /// The short label session search shows for this role.
+    pub fn search_label(self) -> &'static str {
+        match self {
+            Self::JarvisUser => "user",
+            Self::AutomaticWake(_) | Self::System | Self::Swarm | Self::InterruptionNotice => {
+                "system"
+            }
+            Self::BackgroundTask => "background",
+            Self::FileActivity => "file_activity",
+        }
+    }
+}
+
+/// The model-facing notice written when an interruption skips remaining tools.
+/// The model reads it as user text, so its wording is fixed; clients match the
+/// parsed count rather than the string.
+pub fn interruption_notice_text(skipped_tools: usize) -> String {
+    format!("[User interrupted: {skipped_tools} remaining tool(s) skipped]")
+}
+
+/// Parse a notice written by [`interruption_notice_text`]. Sessions created
+/// before the typed display role stored the same line as plain user text, so
+/// this also recognizes those records.
+#[allow(
+    clippy::manual_ok,
+    reason = "the swallowed-error ratchet rejects .ok() in production code"
+)]
+pub fn parse_interruption_notice(text: &str) -> Option<u32> {
+    let inner = text
+        .trim()
+        .strip_prefix("[User interrupted: ")?
+        .strip_suffix(" remaining tool(s) skipped]")?;
+    match inner.trim().parse() {
+        Ok(skipped) => Some(skipped),
+        Err(_) => None,
+    }
 }
 
 pub mod wire {
@@ -199,5 +248,20 @@ mod tests {
         assert_eq!(base.display_role, Some(BaseDisplayRole::System));
         let restored: StoredMessage = serde_json::from_str(&encoded).unwrap();
         assert_eq!(restored.display_role, stored.display_role);
+    }
+
+    #[test]
+    fn interruption_notice_text_roundtrips_and_ignores_other_rows() {
+        let text = interruption_notice_text(3);
+        assert_eq!(parse_interruption_notice(&text), Some(3));
+        assert_eq!(
+            parse_interruption_notice("  [User interrupted: 1 remaining tool(s) skipped]  "),
+            Some(1)
+        );
+        assert_eq!(
+            parse_interruption_notice("[User interrupted: many remaining tool(s) skipped]"),
+            None
+        );
+        assert_eq!(parse_interruption_notice("plain prompt"), None);
     }
 }
