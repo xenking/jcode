@@ -40,7 +40,7 @@ mod cache_session_affinity;
 #[path = "agent_tests/cache/cache_keepalive.rs"]
 mod cache_keepalive;
 
-#[path = "agent_tests/native_compaction_wire.rs"]
+#[path = "agent_tests/cache/native_compaction_wire.rs"]
 mod native_compaction_wire;
 #[path = "agent_tests/request_only_recall_wire.rs"]
 mod request_only_recall_wire;
