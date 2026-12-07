@@ -827,7 +827,13 @@ fn serverless_page_lines(
             ));
         }
         Step::EnterCode { email } => {
-            lines.push(text(format!("We sent a 6-digit code to {email}"), accent));
+            lines.push(text(
+                truncate_cells(
+                    &format!("We sent a 6-digit code to {email}"),
+                    usize::from(width),
+                ),
+                accent,
+            ));
             let mut code: String = view.input.clone();
             while code.chars().count() < 6 {
                 code.push('_');
@@ -934,6 +940,47 @@ mod serverless_allowance_tests {
         assert!(rendered.contains("50 serverless session hours per user per month"));
         assert!(rendered.contains("Local sessions remain unrestricted."));
         assert!(!rendered.to_lowercase().contains("token"));
+    }
+
+    #[test]
+    fn serverless_code_step_status_row_fits_the_available_width() {
+        use unicode_width::UnicodeWidthStr;
+        let email = "someone.with.a.very.long.address@example-company.com";
+        let view = crate::tui::ServerlessView {
+            step: crate::tui::ServerlessViewStep::EnterCode {
+                email: email.to_string(),
+            },
+            options: Vec::new(),
+            cursor: 0,
+            input: String::new(),
+            busy: false,
+            error: None,
+            free_hours: 50,
+        };
+        for width in [12u16, 24, 40, 80] {
+            let row = serverless_page_lines(&view, width, Alignment::Center)
+                .iter()
+                .map(|line| {
+                    line.spans
+                        .iter()
+                        .map(|span| span.content.as_ref())
+                        .collect::<String>()
+                })
+                .find(|row| row.contains("We sent"))
+                .unwrap_or_else(|| panic!("width {width}: the status row is missing"));
+            let shown = row.trim();
+            assert!(
+                shown.width() <= usize::from(width),
+                "width {width}: {shown:?} is {} cells",
+                shown.width()
+            );
+            if usize::from(width) < format!("We sent a 6-digit code to {email}").width() {
+                assert!(
+                    shown.ends_with('…'),
+                    "width {width}: omitted text must be marked: {shown:?}"
+                );
+            }
+        }
     }
 
     #[test]
