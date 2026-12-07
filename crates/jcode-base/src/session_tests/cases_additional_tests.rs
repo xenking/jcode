@@ -36,7 +36,8 @@ fn repeated_shakes_preserve_stored_provenance_text() -> Result<()> {
         ));
         let (elided, unchanged) = session.messages.split_last().unwrap();
         assert_eq!(serde_json::to_vec(unchanged)?, before);
-        assert!(elided.content_preview().starts_with("[elided "));
+        assert!(matches!(&elided.content[0], ContentBlock::Text { text, .. }
+            if text.starts_with("```\n[elided code block ") && !text.contains("large output line")));
         let projected = &session.provider_messages()[0].content[0];
         assert!(matches!(projected, ContentBlock::Text { text, .. }
             if text == "[Automation review, not human input]\nRun the checks.\n"));
