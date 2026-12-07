@@ -3,7 +3,7 @@
   "tracked_files": {
     "crates/jcode-app-core/src/agent.rs": 1897,
     "crates/jcode-app-core/src/agent/recovery/response_recovery.rs": 1298,
-    "crates/jcode-app-core/src/agent/session/provider.rs": 1547,
+    "crates/jcode-app-core/src/agent/session/provider.rs": 1476,
     "crates/jcode-app-core/src/agent/turn/turn_loops.rs": 1722,
     "crates/jcode-app-core/src/agent/turn/turn_streaming_mpsc.rs": 1934,
     "crates/jcode-app-core/src/ambient_runner.rs": 1202,
