@@ -164,11 +164,20 @@ worker budget ledger. An approved worker continues with the same session and
 history. A tool allowlist that excludes `swarm` prevents explicit budget tool
 calls, not the daemon's notice that it has stopped at a provider request cap.
 
-The daemon skips the standard `worker-budget` pre-tool entry only for workers
-with a native ledger. Keep the hook configured while older workers are still
-running or while you need to roll back to a build without native budgets.
-Workers without a native ledger also keep the runtime limits in their original
+Budgets live only in the daemon's native ledger. A legacy `worker-budget`
+`pre_tool` hook gets no special treatment: if one is still configured it runs
+like any other hook, so remove it from `[hooks]`.
+Workers without a native ledger keep the runtime limits in their original
 spawn grant.
+
+A worker with a native ledger may not write the ledger, `$JCODE_HOME/hooks/`
+or `$JCODE_HOME/config.toml`. The guard reads where a call writes, not what
+it says: `edit`, `write` and `apply_patch` are checked by resolved target
+path, and `bash` by its redirect destinations and the operands of programs
+that may write (`cp`, `tee`, `sed -i`, `sqlite3`, ...), after a literal `cd`.
+A report, commit message or heredoc that only names these files is allowed.
+This is a guard against mistakes, not a sandbox: a script that computes the
+path at runtime is not seen.
 
 The spawn/parent edge is encoded by `report_back_to_session_id`: a child spawned
 by `P` reports back to `P`. Walking that chain reconstructs ancestry and depth,

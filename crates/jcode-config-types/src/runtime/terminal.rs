@@ -60,24 +60,89 @@ pub struct TerminalConfig {
 /// failures only logged. `pre_tool` is a gate: jcode waits for it and exit
 /// code 2 blocks the tool call (stderr becomes the error shown to the model);
 /// exit 0 allows; anything else fails open.
+///
+/// Each entry is a command string or a table `{ command = "...", tools =
+/// ["bash"] }`. For tool events (`pre_tool_transform`, `pre_tool`,
+/// `post_tool`, `post_tool_feedback`) a `tools` list limits the hook to the
+/// tools it names, so it is not spawned for any other call. Other events
+/// ignore it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HookCommands(Vec<String>);
+pub struct HookCommands(Vec<HookCommand>);
+
+/// One hook command and the tools it runs for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HookCommand {
+    pub command: String,
+    /// Tool names this hook runs for. Absent means every tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<String>>,
+}
+
+impl HookCommand {
+    /// Whether this hook runs for `tool`. A call that is not about a tool
+    /// (`None`) runs every hook.
+    pub fn runs_for(&self, tool: Option<&str>) -> bool {
+        match (&self.tools, tool) {
+            (Some(tools), Some(tool)) => tools.iter().any(|name| name.trim() == tool),
+            _ => true,
+        }
+    }
+}
+
+impl From<String> for HookCommand {
+    fn from(command: String) -> Self {
+        Self {
+            command,
+            tools: None,
+        }
+    }
+}
 
 impl HookCommands {
     pub fn one(command: impl Into<String>) -> Self {
-        Self(vec![command.into()])
+        Self(vec![HookCommand::from(command.into())])
     }
 
     pub fn many(commands: Vec<String>) -> Self {
-        Self(commands)
+        Self(commands.into_iter().map(HookCommand::from).collect())
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = &str> {
-        self.0.iter().map(String::as_str)
+    /// The command lines that run for `tool`, in declaration order.
+    pub fn for_tool<'a>(&'a self, tool: Option<&'a str>) -> impl Iterator<Item = &'a str> {
+        self.0
+            .iter()
+            .filter(move |hook| hook.runs_for(tool))
+            .map(|hook| hook.command.as_str())
     }
 
     pub fn first(&self) -> Option<&str> {
-        self.0.first().map(String::as_str)
+        self.0.first().map(|hook| hook.command.as_str())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum HookEntry {
+    Plain(String),
+    Matched(HookCommand),
+}
+
+impl From<HookEntry> for HookCommand {
+    fn from(entry: HookEntry) -> Self {
+        match entry {
+            HookEntry::Plain(command) => command.into(),
+            HookEntry::Matched(hook) => hook,
+        }
+    }
+}
+
+impl From<&HookCommand> for HookEntry {
+    fn from(hook: &HookCommand) -> Self {
+        match hook.tools {
+            None => Self::Plain(hook.command.clone()),
+            Some(_) => Self::Matched(hook.clone()),
+        }
     }
 }
 
@@ -87,9 +152,13 @@ impl Serialize for HookCommands {
         S: serde::Serializer,
     {
         if let [command] = self.0.as_slice() {
-            command.serialize(serializer)
+            HookEntry::from(command).serialize(serializer)
         } else {
-            self.0.serialize(serializer)
+            self.0
+                .iter()
+                .map(HookEntry::from)
+                .collect::<Vec<_>>()
+                .serialize(serializer)
         }
     }
 }
@@ -102,14 +171,14 @@ impl<'de> Deserialize<'de> for HookCommands {
         #[derive(Deserialize)]
         #[serde(untagged)]
         enum OneOrMany {
-            One(String),
-            Many(Vec<String>),
+            One(HookEntry),
+            Many(Vec<HookEntry>),
         }
 
-        Ok(match OneOrMany::deserialize(deserializer)? {
-            OneOrMany::One(command) => Self::one(command),
-            OneOrMany::Many(commands) => Self::many(commands),
-        })
+        Ok(Self(match OneOrMany::deserialize(deserializer)? {
+            OneOrMany::One(entry) => vec![entry.into()],
+            OneOrMany::Many(entries) => entries.into_iter().map(Into::into).collect(),
+        }))
     }
 }
 

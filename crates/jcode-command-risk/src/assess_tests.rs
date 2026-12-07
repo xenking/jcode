@@ -59,8 +59,7 @@ fn ctx() -> RiskContext {
     RiskContext {
         working_dir: Some(PathBuf::from("/home/u/proj")),
         home_dir: Some(PathBuf::from("/home/u")),
-        scratch_dir: None,
-        temp_dir: None,
+        ..Default::default()
     }
 }
 
@@ -72,6 +71,7 @@ fn ctx_with_scratch() -> RiskContext {
         home_dir: Some(PathBuf::from("/home/u")),
         scratch_dir: Some(PathBuf::from("/home/u/.jcode/scratch")),
         temp_dir: Some(PathBuf::from("/var/folders/xy/T")),
+        ..Default::default()
     }
 }
 
@@ -997,6 +997,15 @@ fn irreversible_git_operations_require_justification() {
         "git push -f",
         "git push --force-with-lease origin main",
         "git clean -fdx",
+        "git branch -D feature",
+        "git branch --delete --force feature",
+        "git -C /home/u/proj branch -D feature",
+        "git checkout -- .",
+        "git checkout .",
+        "git checkout HEAD -- .",
+        "git restore .",
+        "git restore --worktree .",
+        "git restore --staged --worktree .",
     ] {
         assert!(level(command) >= RiskLevel::Confirm, "{command}");
     }
@@ -1006,6 +1015,15 @@ fn irreversible_git_operations_require_justification() {
         "git reset HEAD file.txt",
         "git reset --soft HEAD~1",
         "git log --oneline -3",
+        "git branch -d merged",
+        "git branch --delete merged",
+        "git branch -m old new",
+        "git checkout main",
+        "git checkout -b feature",
+        "git checkout -- src/lib.rs",
+        "git restore src/lib.rs",
+        "git restore --staged .",
+        "git commit -m 'git checkout . and git restore . in prose'",
     ] {
         assert!(
             level(command).runs_immediately(),

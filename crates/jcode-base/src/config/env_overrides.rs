@@ -274,7 +274,7 @@ impl Config {
                 let trimmed = v.trim();
                 *slot = if trimmed.is_empty() {
                     None
-                } else if trimmed.starts_with('[') {
+                } else if trimmed.starts_with(['[', '{']) {
                     #[derive(serde::Deserialize)]
                     struct HookOverride {
                         commands: HookCommands,

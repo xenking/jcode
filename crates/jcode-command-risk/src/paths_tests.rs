@@ -12,6 +12,7 @@ fn ctx() -> RiskContext {
         working_dir: Some(PathBuf::from("/home/u/proj")),
         home_dir: Some(PathBuf::from("/home/u")),
         temp_dir: Some(PathBuf::from("/var/folders/xy/T")),
+        ..Default::default()
     }
 }
 
@@ -183,7 +184,7 @@ fn missing_home_context_does_not_panic_or_misfire() {
         scratch_dir: Some(PathBuf::from("/home/u/.jcode/scratch")),
         working_dir: Some(PathBuf::from("/srv/app")),
         home_dir: None,
-        temp_dir: None,
+        ..Default::default()
     };
     assert!(is_catastrophic_target(Path::new("/"), &ctx));
     assert!(!is_catastrophic_target(Path::new("/srv/app/tmp"), &ctx));

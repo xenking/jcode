@@ -641,7 +641,7 @@ impl Agent {
     /// submission and the first tool call. No-op (without building the payload)
     /// when the hook is not configured.
     pub(super) fn fire_turn_start_hook(&self, source: &str) {
-        if !crate::hooks::hook_configured("turn_start") {
+        if !crate::hooks::hook_configured("turn_start", None) {
             return;
         }
         let mut event = crate::hooks::HookEvent::new("turn_start")
@@ -664,7 +664,7 @@ impl Agent {
         start_unknown_spend: jcode_session_types::UnknownSpendTotals,
     ) {
         self.spawn_advisor_auto_review(result.is_ok(), start_message_index);
-        if !crate::hooks::hook_configured("turn_end") {
+        if !crate::hooks::hook_configured("turn_end", None) {
             return;
         }
         let status = if result.is_ok() { "ok" } else { "error" };

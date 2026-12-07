@@ -10,27 +10,26 @@ pub(super) async fn gate(
     ctx: &ToolContext,
     native_budget: bool,
 ) -> Result<Option<GateOutcome>> {
-    if !native_budget && !crate::hooks::hook_configured("pre_tool") {
+    if !native_budget && !crate::hooks::hook_configured("pre_tool", Some(tool)) {
         return Ok(None);
     }
     let cwd = ctx
         .working_dir
         .as_ref()
         .map(|dir| dir.display().to_string());
-    let mut outcome = crate::hooks::run_pre_tool_gate_with_budget(
-        &ctx.session_id,
-        cwd.as_deref(),
-        tool,
-        &input.to_string(),
-        native_budget,
-    )
-    .await;
+    let mut outcome =
+        crate::hooks::run_pre_tool_gate(&ctx.session_id, cwd.as_deref(), tool, &input.to_string())
+            .await;
     if native_budget && !matches!(outcome.decision, GateDecision::Block { .. }) {
         block_protected_write(tool, input, ctx, &mut outcome)?;
     }
     Ok(Some(outcome))
 }
 
+/// Refuse a worker file call whose explicit destination is the daemon's budget
+/// ledger, a hook, or the Jcode config. Only the destination counts. Shell
+/// commands are not parsed here: the bash gate guards the ledger and the push
+/// freeze through `RiskContext::protected_files`.
 fn block_protected_write(
     tool: &str,
     input: &Value,
@@ -62,6 +61,7 @@ fn block_protected_write(
     let ledger = home.join(jcode_base::worker_budget::LEDGER_FILENAME);
     let protected_files = [
         home.join("config.toml"),
+        home.join("push-freeze"),
         ledger.with_extension("sqlite3-wal"),
         ledger.with_extension("sqlite3-shm"),
         ledger.with_extension("sqlite3-journal"),

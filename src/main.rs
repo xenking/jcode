@@ -117,6 +117,14 @@ fn run_main() -> Result<()> {
     configure_system_allocator();
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new(jcode::tool::git_push_hook::ARG))
+    {
+        std::process::exit(jcode::tool::git_push_hook::run(
+            std::env::args_os().skip(2).collect(),
+        ));
+    }
+
     #[cfg(unix)]
     {
         use jcode::tool::{background_worker, detached_jobs};
