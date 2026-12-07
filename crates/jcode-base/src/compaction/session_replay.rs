@@ -27,7 +27,7 @@ impl CompactionManager {
             accepts_native,
             retained,
         );
-        self.project_session_plan(session, retained_len, &mut projection);
+        self.project_session_plan(session, retained_len, accepts_native, &mut projection);
         CompactionReplay {
             messages: projection.messages,
             checkpoint_changed,
@@ -60,7 +60,7 @@ impl CompactionManager {
             self.append_plan_update(session, message);
             projection.messages.push(message.clone());
         }
-        self.project_session_plan(session, retained_len, &mut projection);
+        self.project_session_plan(session, retained_len, accepts_native, &mut projection);
         CompactionReplay {
             messages: projection.messages,
             checkpoint_changed,
@@ -70,8 +70,6 @@ impl CompactionManager {
     }
 
     fn append_plan_update(&mut self, session: &mut crate::session::Session, message: &mut Message) {
-        // Retain the update for the transcript and restart. The provider view
-        // projects only the latest of these rows outside the stable prefix.
         session.add_message_with_display_role(
             Role::User,
             message.content.clone(),
@@ -96,7 +94,7 @@ impl CompactionManager {
         let retained_len = retained.len();
         let mut projection =
             self.project_messages(all_messages, supports_image_input, accepts_native, retained);
-        self.project_session_plan(session, retained_len, &mut projection);
+        self.project_session_plan(session, retained_len, accepts_native, &mut projection);
         projection
     }
 
@@ -104,8 +102,14 @@ impl CompactionManager {
         &self,
         session: &crate::session::Session,
         retained_len: usize,
+        openai_responses: bool,
         projection: &mut CompactionProjection,
     ) {
+        // Responses continuation matches the entire prior input. Keep the
+        // checkpoint and each persisted update in place until compaction.
+        if openai_responses {
+            return;
+        }
         let checkpoint_index = (self.active_summary.is_some()
             && self
                 .plan_context

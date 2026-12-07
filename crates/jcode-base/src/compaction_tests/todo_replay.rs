@@ -120,7 +120,7 @@ fn compacted_replay_preserves_and_refreshes_phased_todo_plan() {
         [ContentBlock::OpenAICompaction { .. }]
     ));
     assert!(text(native.last().unwrap()).contains("[>]"));
-    assert!(!native.iter().any(|message| text(message).contains("[x]")));
+    assert!(native.iter().any(|message| text(message).contains("[x]")));
 
     crate::todo::save_todos(&session_id, &[]).unwrap();
     let cleared = manager
@@ -130,7 +130,7 @@ fn compacted_replay_preserves_and_refreshes_phased_todo_plan() {
 }
 
 #[test]
-fn compacted_todo_update_stays_after_the_stable_responses_prefix() {
+fn compacted_todo_updates_extend_the_full_responses_prefix() {
     let _guard = crate::storage::lock_test_env();
     let mut session = crate::session::Session::create(None, None);
     let mut manager = CompactionManager::new();
@@ -152,31 +152,18 @@ fn compacted_todo_update_stays_after_the_stable_responses_prefix() {
         ..Default::default()
     };
     crate::todo::save_todos(session.id(), std::slice::from_ref(&todo)).unwrap();
-    let request =
-        |manager: &mut CompactionManager, session: &mut crate::session::Session, nudge: bool| {
-            let mut messages = manager
-                .messages_for_api_session(session, false, true)
-                .messages;
-            assert!(messages.last().is_some_and(Message::is_request_only));
-            if nudge {
-                messages.push(Message::user("Request-only test nudge").into_request_only());
-            }
-            let wire = jcode_provider_openai::request::build_responses_input(
-                &Message::with_timestamps(&messages),
-            );
-            assert_eq!(
-                wire.iter()
-                    .filter(|item| {
-                        item["content"][0]["text"].as_str().is_some_and(|text| {
-                            text.contains("## Current todo plan")
-                                || text.contains("## Plan status at the compaction checkpoint")
-                        })
-                    })
-                    .count(),
-                1
-            );
-            wire
-        };
+    let request = |manager: &mut CompactionManager,
+                   session: &mut crate::session::Session,
+                   nudge: bool| {
+        let mut messages = manager
+            .messages_for_api_session(session, false, true)
+            .messages;
+        assert!(messages.iter().all(|message| !message.is_request_only()));
+        if nudge {
+            messages.push(Message::user("Request-only test nudge").into_request_only());
+        }
+        jcode_provider_openai::request::build_responses_input(&Message::with_timestamps(&messages))
+    };
     let first = request(&mut manager, &mut session, false);
     assert!(
         first.last().unwrap()["content"][0]["text"]
@@ -211,18 +198,14 @@ fn compacted_todo_update_stays_after_the_stable_responses_prefix() {
         }],
     );
     let second = request(&mut manager, &mut session, false);
-    assert!(
-        second.starts_with(&first[..first.len() - 1]),
-        "stable history changed"
-    );
+    assert!(second.starts_with(&first), "previous wire input changed");
     assert_eq!(
-        second[first.len() - 1..second.len() - 1]
+        second[first.len()..]
             .iter()
             .map(|item| item["type"].as_str().unwrap())
             .collect::<Vec<_>>(),
         ["reasoning", "function_call", "function_call_output"],
     );
-    assert_eq!(first.last(), second.last());
 
     session.save().unwrap();
     let mut session = crate::session::Session::load(session.id()).unwrap();
@@ -239,8 +222,8 @@ fn compacted_todo_update_stays_after_the_stable_responses_prefix() {
     todo.status = "completed".into();
     crate::todo::save_todos(session.id(), &[todo]).unwrap();
     let completed = request(&mut manager, &mut session, false);
-    assert!(completed.starts_with(&second[..second.len() - 1]));
-    assert_eq!(completed.len(), second.len());
+    assert!(completed.starts_with(&second));
+    assert_eq!(completed.len(), second.len() + 1);
     assert!(
         completed.last().unwrap()["content"][0]["text"]
             .as_str()
@@ -250,8 +233,8 @@ fn compacted_todo_update_stays_after_the_stable_responses_prefix() {
 
     crate::todo::save_todos(session.id(), &[]).unwrap();
     let cleared = request(&mut manager, &mut session, false);
-    assert!(cleared.starts_with(&completed[..completed.len() - 1]));
-    assert_eq!(cleared.len(), completed.len());
+    assert!(cleared.starts_with(&completed));
+    assert_eq!(cleared.len(), completed.len() + 1);
     assert!(
         cleared.last().unwrap()["content"][0]["text"]
             .as_str()
@@ -270,9 +253,9 @@ fn compacted_todo_update_stays_after_the_stable_responses_prefix() {
         }],
     )
     .unwrap();
-    // Compaction can leave an older plan update in its active suffix.
     let new_checkpoint = crate::session::StoredCompactionState {
         plan_context: None,
+        compacted_count: session.message_count(),
         ..checkpoint
     };
     manager.restore_persisted_state(&new_checkpoint, session.message_count());
@@ -283,5 +266,10 @@ fn compacted_todo_update_stays_after_the_stable_responses_prefix() {
             .unwrap()
             .contains("[ ] Verify the balance")
     );
+    assert!(!after_compaction.iter().any(|item| {
+        item["content"][0]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("Audit the ledger"))
+    }));
     assert_eq!(request(&mut manager, &mut session, false), after_compaction);
 }

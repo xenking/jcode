@@ -11,7 +11,30 @@ const RECALL: &str = "The fixture notebook is blue.";
 const TOOL: &str = "fixture_lookup";
 const CALL: &str = "call_fixture_lookup";
 
-struct Lookup(bool);
+#[derive(Clone, Copy)]
+enum WireFixture {
+    Recall {
+        index: usize,
+        image: bool,
+        persist: bool,
+    },
+    CompactedPlan,
+}
+
+fn save_plan(session_id: &str, status: &str) {
+    crate::todo::save_todos(
+        session_id,
+        &[crate::todo::TodoItem {
+            id: "lookup".into(),
+            content: "Look up the record".into(),
+            status: status.into(),
+            ..Default::default()
+        }],
+    )
+    .unwrap();
+}
+
+struct Lookup(WireFixture);
 
 #[async_trait]
 impl Tool for Lookup {
@@ -24,17 +47,22 @@ impl Tool for Lookup {
     fn parameters_schema(&self) -> Value {
         json!({"type": "object"})
     }
-    async fn execute(&self, _input: Value, _context: ToolContext) -> Result<ToolOutput> {
+    async fn execute(&self, _input: Value, context: ToolContext) -> Result<ToolOutput> {
+        if matches!(self.0, WireFixture::CompactedPlan) {
+            save_plan(&context.session_id, "completed");
+        }
         let output = ToolOutput::new("fixture result");
-        Ok(if self.0 {
-            output.with_labeled_image(
+        Ok(
+            if matches!(self.0, WireFixture::Recall { image: true, .. }) {
+                output.with_labeled_image(
                 "image/png",
                 "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jGD0AAAAASUVORK5CYII=",
                 "fixture.png",
             )
-        } else {
-            output
-        })
+            } else {
+                output
+            },
+        )
     }
 }
 
@@ -117,7 +145,8 @@ struct Exchange {
     stored_recall_count: usize,
 }
 
-async fn exercise(index: usize, image: bool, persist: bool) -> Exchange {
+async fn exercise(fixture: WireFixture) -> Exchange {
+    let persist = matches!(fixture, WireFixture::Recall { persist: true, .. });
     let home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -177,34 +206,54 @@ async fn exercise(index: usize, image: bool, persist: bool) -> Exchange {
     });
     session.set_system_prompt(Some("Synthetic Responses wire fixture".into()));
     session.ensure_initial_session_context_message();
-    let existing =
-        crate::provider::openai_request::build_responses_input(session.provider_messages()).len();
-    for n in 0..index - existing - 1 {
-        let message = Message::user(&format!(
-            "Synthetic history item {n:03}: {}",
-            "abcdefgh ".repeat(16)
-        ));
-        session.add_message(message.role, message.content);
+    match fixture {
+        WireFixture::Recall { index, .. } => {
+            let existing =
+                crate::provider::openai_request::build_responses_input(session.provider_messages())
+                    .len();
+            for n in 0..index - existing - 1 {
+                let message = Message::user(&format!(
+                    "Synthetic history item {n:03}: {}",
+                    "abcdefgh ".repeat(16)
+                ));
+                session.add_message(message.role, message.content);
+            }
+        }
+        WireFixture::CompactedPlan => {
+            session.adopt_compaction(Some(crate::session::StoredCompactionState {
+                summary_text: "Earlier conversation".into(),
+                plan_context: Some(String::new()),
+                openai_encrypted_content: None,
+                snapcompact: None,
+                covers_up_to_turn: 0,
+                original_turn_count: 0,
+                compacted_count: 0,
+            }));
+            save_plan(session.id(), "in_progress");
+        }
     }
     let session_id = session.id().to_owned();
     let registry = Registry::empty();
     registry
-        .register(TOOL.into(), Arc::new(Lookup(image)))
+        .register(TOOL.into(), Arc::new(Lookup(fixture)))
         .await;
     let mut agent = Agent::new_with_session(provider, registry, session, None);
-    agent.memory_enabled = true;
-    let entry = crate::memory::MemoryEntry::new(crate::memory::MemoryCategory::Fact, RECALL);
-    let manager = crate::memory::MemoryManager::new().with_project_dir(project.path());
-    manager.remember_project(entry.clone()).unwrap();
-    let prompt = crate::memory::format_relevant_prompt(std::slice::from_ref(&entry), 1).unwrap();
-    crate::memory::set_pending_memory_for_project(
-        &session_id,
-        prompt,
-        1,
-        vec![entry.id],
-        None,
-        project.path().to_str(),
-    );
+    if matches!(fixture, WireFixture::Recall { .. }) {
+        agent.memory_enabled = true;
+        let entry = crate::memory::MemoryEntry::new(crate::memory::MemoryCategory::Fact, RECALL);
+        let manager = crate::memory::MemoryManager::new().with_project_dir(project.path());
+        manager.remember_project(entry.clone()).unwrap();
+        let prompt =
+            crate::memory::format_relevant_prompt(std::slice::from_ref(&entry), 1).unwrap();
+        crate::memory::set_pending_memory_for_project(
+            &session_id,
+            prompt,
+            1,
+            vec![entry.id],
+            None,
+            project.path().to_str(),
+        );
+    }
     let (tx, mut rx) = tokio_mpsc::unbounded_channel();
     let result = tokio::time::timeout(Duration::from_secs(15), async {
         agent
@@ -226,8 +275,8 @@ async fn exercise(index: usize, image: bool, persist: bool) -> Exchange {
     let mut saved = crate::session::Session::load(&session_id).unwrap();
     assert_eq!(
         saved.memory_injections().len(),
-        1,
-        "recall card survives either policy"
+        usize::from(matches!(fixture, WireFixture::Recall { .. })),
+        "only recall fixtures record a recall card"
     );
     let replay = crate::provider::openai_request::build_responses_input(saved.provider_messages());
     crate::config::invalidate_config_cache();
@@ -254,8 +303,18 @@ fn print_counts(index: usize, mode: &str, frames: &[Request]) {
 
 async fn recall_wire_incident(index: usize, image: bool) {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let baseline = exercise(index, image, false).await;
-    let durable = exercise(index, image, true).await;
+    let baseline = exercise(WireFixture::Recall {
+        index,
+        image,
+        persist: false,
+    })
+    .await;
+    let durable = exercise(WireFixture::Recall {
+        index,
+        image,
+        persist: true,
+    })
+    .await;
     print_counts(index, "opt-out", &baseline.frames);
     print_counts(index, "durable-control", &durable.frames);
     let [first, callback] = &baseline.frames;
@@ -303,4 +362,35 @@ async fn request_only_recall_wire_item_158() {
 #[tokio::test]
 async fn request_only_recall_wire_item_218_with_image() {
     recall_wire_incident(218, true).await;
+}
+
+#[tokio::test]
+async fn compacted_todo_plan_keeps_openai_websocket_chain_and_tool_result() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let exchange = exercise(WireFixture::CompactedPlan).await;
+    let [first, callback] = &exchange.frames;
+    assert!(first.input().iter().any(|item| {
+        item["content"][0]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("[>] Look up the record"))
+    }));
+    assert_eq!(callback.previous(), Some("resp_fixture_lookup"));
+    assert!(exchange.reused_socket);
+    assert_eq!(callback.input().len(), 2);
+    let result = &callback.input()[0];
+    assert_eq!(result["type"], "function_call_output");
+    assert_eq!(result["call_id"], CALL);
+    let output = result["output"].as_str().unwrap();
+    assert_eq!(
+        output
+            .strip_prefix("[tool timing:")
+            .and_then(|timed| timed.split_once("] "))
+            .map_or(output, |(_, body)| body),
+        "fixture result"
+    );
+    assert!(
+        callback.input()[1]["content"][0]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("[x] Look up the record"))
+    );
 }
