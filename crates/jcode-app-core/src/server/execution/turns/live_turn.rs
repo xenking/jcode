@@ -201,6 +201,11 @@ pub(super) async fn spawn_live_turn(
     let Ok(_admission) = crate::runtime_activity::global().try_enter_session(session_id) else {
         return false;
     };
+    // A queued report may retry until it obtains a delivery receipt. Do
+    // not publish a failed turn (and another worker report) on each retry.
+    if !matches!(agent.cache_pause_status(), Ok(None)) {
+        return false;
+    }
     let Ok(turn_lease) = agent.claim_server_turn() else {
         return false;
     };

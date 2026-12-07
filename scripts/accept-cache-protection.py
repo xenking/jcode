@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Prove that the real daemon stops paid cache misses. All HTTP stays on loopback."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -150,12 +151,18 @@ def exercise(binary, root, provider, *, atomic=False):
                 assert command(client, 7, "resume") == {"resumed": True}
                 time.sleep(0.5)
             assert provider.hits == 3, provider.hits
+            # The UI may have no locally owned task when a worker report is about to wake it.
+            client.send(type="cancel", id=77)
+            client.until(lambda e: e.get("type") == "interrupted")
+            stop_file = history / "stopped-sessions" / (hashlib.sha256(session.encode()).hexdigest() + ".json")
+            assert stop_file.exists(), "Stop left the next worker wake admissible"
             trace = []
             try:
                 finished = message(client, 8, "Read after explicit resume.", trace,
                                    **({"resume_cache_pause": True} if atomic else {}))
                 assert finished["type"] == "done", finished
                 assert provider.hits == 4, provider.hits
+                assert not stop_file.exists(), "explicit Send did not reopen the session"
             except Exception:
                 print("Final message event trace:", json.dumps(trace), file=sys.stderr)
                 print("Daemon log:", (root / "daemon.log").read_text(), file=sys.stderr)

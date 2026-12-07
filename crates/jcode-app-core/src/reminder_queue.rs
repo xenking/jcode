@@ -417,7 +417,9 @@ impl PendingReminders {
     pub(crate) fn needs_turn(&self) -> bool {
         // Plan maintenance may ride along with actionable news. It is not by
         // itself a reason to reopen an idle session and spend another request.
-        self.snapshots.keys().any(|subject| subject != "todo-review")
+        self.snapshots
+            .keys()
+            .any(|subject| subject != "todo-review")
     }
 
     pub(crate) fn message_if_due(

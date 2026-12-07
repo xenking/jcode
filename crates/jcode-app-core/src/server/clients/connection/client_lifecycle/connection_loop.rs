@@ -274,6 +274,15 @@ impl ClientConnection {
                 );
                 continue;
             }
+            // A Stop from the owner also fences the next automatic turn. A queue
+            // edit can interrupt a turn too, but must not install this fence.
+            if self.client_subscribed
+                && (matches!(&request, Request::Cancel { .. })
+                    || matches!(&request, Request::ForceStopTurn { session_id, .. } if session_id == &self.client_session_id))
+                && let Err(error) = crate::turn_activity::global().stop(&self.client_session_id)
+            {
+                crate::logging::warn(&format!("Cannot fence automatic turns after Stop: {error}"));
+            }
             if let Request::ForceStopTurn { id, session_id } = &request {
                 if !self.client_subscribed || session_id != &self.client_session_id {
                     send_client_event_best_effort(
