@@ -250,6 +250,7 @@ fn test_usage_report_updates_display_only_card_without_system_message() {
     let provider_messages_before = app.materialized_provider_messages().len();
     app.handle_usage_report(vec![crate::usage::ProviderUsage {
         provider_name: "OpenAI (ChatGPT)".to_string(),
+        models: None,
         limits: vec![crate::usage::UsageLimit {
             name: "5h".to_string(),
             usage_percent: 82.0,
@@ -292,6 +293,7 @@ fn test_usage_progress_updates_card_incrementally() {
     app.handle_usage_report_progress(crate::usage::ProviderUsageProgress {
         results: vec![crate::usage::ProviderUsage {
             provider_name: "Anthropic (Claude)".to_string(),
+            models: None,
             limits: vec![crate::usage::UsageLimit {
                 name: "5-hour window".to_string(),
                 usage_percent: 41.0,
