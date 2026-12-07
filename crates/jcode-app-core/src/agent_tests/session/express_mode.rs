@@ -205,8 +205,11 @@ async fn spawn_grant_request_budget_notices_then_closes_and_stays_closed() {
     assert!(fx.capture.sent.lock().unwrap().is_empty());
 }
 
+/// A session from before the ledger joins the native runtime meter on resume.
+/// It is no longer refused outright: at its limit it can still report or ask for
+/// more time, and the ledger refuses its tools.
 #[tokio::test]
-async fn legacy_runtime_limits_survive_worker_resume_without_a_native_ledger() {
+async fn legacy_runtime_limits_move_to_the_native_meter_on_resume() {
     use jcode_session_types::{SpawnGrant, SpawnLimitKind, SpawnLimits};
 
     let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
@@ -224,6 +227,7 @@ async fn legacy_runtime_limits_survive_worker_resume_without_a_native_ledger() {
         )
         .await;
         if stopped {
+            // The hard stop an older build recorded for runtime.
             fx.agent
                 .session
                 .stop_spawn_budget(SpawnLimitKind::Runtime)
@@ -237,8 +241,20 @@ async fn legacy_runtime_limits_survive_worker_resume_without_a_native_ledger() {
                 .is_none()
         );
         let outcome = fx.agent.run_once_capture("resume legacy worker").await;
-        assert_eq!(fx.capture.sent.lock().unwrap().len(), 0, "{outcome:?}");
-        assert!(outcome.unwrap_err().to_string().contains("limit: runtime"));
+        assert!(outcome.is_ok(), "{outcome:?}");
+        let adopted = jcode_base::worker_budget::effective_limits(&id)
+            .unwrap()
+            .expect("the resumed turn adopted the session");
+        assert_eq!(adopted.runtime_secs, Some(runtime_secs));
+        let tools = jcode_base::worker_budget::admit_tool(&id, false);
+        if runtime_secs == 0 {
+            assert!(tools.unwrap_err().to_string().contains("runtime_secs"));
+        } else {
+            // Not governed for tool calls: the tool-budget hook keeps those.
+            assert!(!tools.unwrap());
+        }
+        let restored = crate::session::Session::load_startup_stub(&id).unwrap();
+        assert_eq!(restored.spawn_usage().stopped_by, None);
     }
 }
 
