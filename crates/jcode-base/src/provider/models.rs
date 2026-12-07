@@ -512,12 +512,10 @@ pub fn get_best_available_openai_model() -> Option<String> {
 }
 
 pub fn get_best_available_openai_model_for_scope(scope: &str) -> Option<String> {
-    if !OPENAI_MODEL_CATALOG_SERVICE.is_fresh(scope) {
-        return None;
-    }
+    // A stale last-good disk snapshot stays usable while a refresh is pending or
+    // offline, so there is no freshness gate here.
     let config = crate::config::Config::load().provider;
-    let models: Vec<String> = OPENAI_MODEL_CATALOG_SERVICE
-        .model_ids(scope)?
+    let models: Vec<String> = cached_openai_model_ids_for_scope(scope)?
         .into_iter()
         .filter(|model| {
             runtime_model_unavailability(scope, model).is_none()
