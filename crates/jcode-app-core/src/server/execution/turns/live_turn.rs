@@ -422,27 +422,40 @@ pub(super) async fn accept_live_wake(
     run_or_defer_wake(session_id, input, sessions, swarm, delivery_id).await
 }
 
-/// Queue an image DM for a worker that could not start a wake turn, usually
+/// A wake that could not start its own turn because the target's turn is
+/// running or closing, and so waits in the target's soft-interrupt queue.
+pub(super) struct QueuedWake {
+    pub input: LiveTurnInput,
+    pub source: jcode_agent_runtime::SoftInterruptSource,
+    pub urgent: bool,
+    pub delivery_id: String,
+}
+
+/// Queue a wake for a worker that could not start a wake turn, usually
 /// because its turn is running. The next safe point of that turn injects it,
 /// as with every busy wake. A turn that is already closing has no safe point
-/// left, and the DM would wait for some unrelated later turn. So once the
+/// left, and the wake would wait for some unrelated later turn. So once the
 /// agent is released, a message that is still queued runs its own wake turn.
 /// Both paths hold the agent through the transcript commit and acknowledge
 /// the queue entry only after that commit.
-pub(super) async fn queue_image_wake(
+pub(super) async fn queue_wake_with_follow_up(
     session_id: &str,
-    message: &str,
-    system_reminder: Option<String>,
+    wake: QueuedWake,
     queues: &super::SessionInterruptQueues,
     sessions: &SessionAgents,
     swarm: LiveTurnSwarmContext,
 ) -> bool {
-    let delivery_id = crate::id::new_id("wake");
+    let QueuedWake {
+        input,
+        source,
+        urgent,
+        delivery_id,
+    } = wake;
     let queued = super::session_control::steering_message(
-        message.to_owned(),
+        input.message.clone(),
         Vec::new(),
-        false,
-        jcode_agent_runtime::SoftInterruptSource::SwarmImages,
+        urgent,
+        source,
         Some(delivery_id.clone()),
     );
     if !super::session_control::queue_message_for_session(session_id, queued, queues, sessions)
@@ -450,8 +463,6 @@ pub(super) async fn queue_image_wake(
     {
         return false;
     }
-    let mut input = wake_input(message, system_reminder);
-    input.display_role = Some(crate::session::StoredDisplayRole::Swarm);
     let session_id = session_id.to_owned();
     let sessions = Arc::clone(sessions);
     tokio::spawn(async move {
