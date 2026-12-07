@@ -28,6 +28,7 @@ mod exhaustion_deadline;
 mod flight;
 mod local_activity;
 mod model;
+mod model_window;
 mod openai_helpers;
 mod openai_response;
 mod openai_seat;
@@ -93,6 +94,7 @@ pub use jcode_usage_types::{
 };
 pub use jcode_usage_types::{BankedGrant, BankedGrantStatus};
 pub use model::*;
+pub use model_window::{ModelWindowReading, model_window_reading};
 pub use openai_reset::{
     OpenAiUsageResetOutcome, PendingOpenAiUsageReset, consume_openai_usage_reset,
     invalidate_openai_usage_cache, invalidate_openai_usage_reset_state, prepare_openai_usage_reset,
@@ -386,6 +388,7 @@ fn usage_data_from_response(data: &UsageResponse) -> UsageData {
             .or_else(|| weekly.and_then(|limit| limit.resets_at.clone())),
         seven_day_opus: flat(&data.seven_day_opus).map(usage_percent_to_ratio),
         model_scoped,
+        carried_model_windows: Vec::new(),
         extra_usage_enabled: data
             .extra_usage
             .as_ref()
