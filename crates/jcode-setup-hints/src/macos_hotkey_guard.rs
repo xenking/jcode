@@ -43,39 +43,8 @@ pub(super) fn with_macos_hotkey_authorization<T>(
 
 #[cfg(target_os = "macos")]
 pub(super) fn real_macos_home() -> Result<PathBuf> {
-    use std::ffi::{CStr, OsStr};
-    use std::os::unix::ffi::OsStrExt;
-
-    let mut buffer = vec![0u8; 16384];
-    loop {
-        let mut entry = std::mem::MaybeUninit::<libc::passwd>::uninit();
-        let mut result = std::ptr::null_mut();
-        // SAFETY: getpwuid_r initializes entry and result within the provided buffer.
-        let status = unsafe {
-            libc::getpwuid_r(
-                libc::getuid(),
-                entry.as_mut_ptr(),
-                buffer.as_mut_ptr().cast(),
-                buffer.len(),
-                &mut result,
-            )
-        };
-        if status == libc::ERANGE && buffer.len() < 1024 * 1024 {
-            buffer.resize(buffer.len() * 2, 0);
-            continue;
-        }
-        anyhow::ensure!(
-            status == 0 && !result.is_null(),
-            "cannot determine real user home from passwd"
-        );
-        // SAFETY: successful getpwuid_r initializes the passwd entry.
-        let dir_ptr = unsafe { (*result).pw_dir };
-        anyhow::ensure!(!dir_ptr.is_null(), "missing user home in passwd");
-        // SAFETY: pw_dir is a NUL-terminated string in the live buffer.
-        let dir = unsafe { CStr::from_ptr(dir_ptr) };
-        anyhow::ensure!(!dir.to_bytes().is_empty(), "empty user home in passwd");
-        return Ok(PathBuf::from(OsStr::from_bytes(dir.to_bytes())));
-    }
+    jcode_sys::passwd_home_dir(jcode_sys::getuid())
+        .context("cannot determine real user home from passwd")
 }
 
 #[cfg(target_os = "macos")]
@@ -84,7 +53,7 @@ pub(super) fn with_current_macos_hotkey_authorization<T>(
 ) -> Result<T> {
     let home = real_macos_home()?;
     let plist = mac_hotkey_launch_agent_path()?;
-    let data = std::env::var_os("JCODE_HOME").map(PathBuf::from);
+    let data = jcode_env::var_os("JCODE_HOME").map(PathBuf::from);
     let executable = std::env::current_exe()?;
     with_macos_hotkey_authorization(
         &home,
@@ -97,7 +66,7 @@ pub(super) fn with_current_macos_hotkey_authorization<T>(
 
 #[cfg(target_os = "macos")]
 pub(super) fn mac_hotkey_launch_agent_path() -> Result<PathBuf> {
-    let home = dirs::home_dir().context("Could not find home directory")?;
+    let home = jcode_env::home_dir().context("Could not find home directory")?;
     Ok(home
         .join("Library")
         .join("LaunchAgents")

@@ -70,7 +70,7 @@ fn configure_system_allocator() {
 /// to `default` when unset, unparsable, or non-positive.
 #[cfg(all(target_os = "linux", target_env = "gnu", not(feature = "jemalloc")))]
 fn parse_alloc_tuning_env(var: &str, default: i32) -> i32 {
-    parse_alloc_tuning(std::env::var(var).ok().as_deref(), default)
+    parse_alloc_tuning(jcode_env::var(var).ok().as_deref(), default)
 }
 
 /// Pure parsing core of [`parse_alloc_tuning_env`], separated for unit tests.
@@ -116,6 +116,14 @@ fn main() -> Result<()> {
 fn run_main() -> Result<()> {
     configure_system_allocator();
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new(jcode::tool::git_push_hook::ARG))
+    {
+        std::process::exit(jcode::tool::git_push_hook::run(
+            std::env::args_os().skip(2).collect(),
+        ));
+    }
 
     #[cfg(unix)]
     {

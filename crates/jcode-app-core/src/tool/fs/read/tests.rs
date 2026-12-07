@@ -181,7 +181,7 @@ async fn reads_session_image_by_stable_id_and_ordinal() {
         }
     }
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     let mut session = crate::session::Session::create(None, None);
     session.add_message(

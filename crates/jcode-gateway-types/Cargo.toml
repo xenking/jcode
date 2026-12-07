@@ -12,3 +12,6 @@ serde = { version = "1", features = ["derive"] }
 futures-util = { version = "0.3", features = ["sink"], optional = true }
 tokio = { version = "1", features = ["io-util", "macros", "rt", "sync", "time"], optional = true }
 tokio-tungstenite = { version = "0.24", default-features = false, optional = true }
+
+[lints]
+workspace = true

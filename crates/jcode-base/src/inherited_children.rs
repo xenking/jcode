@@ -133,10 +133,8 @@ mod imp {
     /// Reap whatever has exited. Returns the PIDs still alive.
     fn reap(pids: &mut HashSet<i32>) {
         pids.retain(|&pid| {
-            let mut status = 0;
-            // SAFETY: plain syscall on a PID we inherited and nobody else owns.
-            let rc = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
-            rc == 0
+            // A PID we inherited and nobody else owns. Errors mean it is gone.
+            matches!(jcode_sys::waitpid_nohang(pid), Ok(None))
         });
     }
 
@@ -151,10 +149,8 @@ mod imp {
                 // MCP children run in their own process group (see mcp client),
                 // so this also stops `npx` wrappers' node grandchildren.
                 // SAFETY: signalling a process group we created.
-                unsafe {
-                    libc::kill(-pid, libc::SIGKILL);
-                    libc::kill(pid, libc::SIGKILL);
-                }
+                let _ = jcode_sys::kill(-pid, libc::SIGKILL);
+                let _ = jcode_sys::kill(pid, libc::SIGKILL);
                 killed += 1;
             }
         }
@@ -184,7 +180,7 @@ mod imp {
     mod tests {
         #[test]
         fn reaps_exited_inherited_child() {
-            let child = std::process::Command::new("true").spawn().unwrap();
+            let child = jcode_env::command("true").spawn().unwrap();
             let pid = child.id() as i32;
             std::mem::forget(child);
             std::thread::sleep(std::time::Duration::from_millis(200));
@@ -196,15 +192,12 @@ mod imp {
 
         #[test]
         fn detects_mcp_marker() {
-            let mut child = std::process::Command::new("sleep")
+            let mut child = jcode_env::command("sleep")
                 .arg("5")
                 .env(super::super::MCP_CHILD_MARKER_ENV, "x")
                 .spawn()
                 .unwrap();
-            let mut plain = std::process::Command::new("sleep")
-                .arg("5")
-                .spawn()
-                .unwrap();
+            let mut plain = jcode_env::command("sleep").arg("5").spawn().unwrap();
             // Some process launchers return before the final image's environ is
             // visible through procfs. Wait for the observable marker, not a
             // fixed startup delay, and retain diagnostics on a real failure.
@@ -304,13 +297,15 @@ mod exec_tests {
     #[test]
     #[ignore = "run in a dedicated process by the exec regression"]
     fn exec_with_exited_child() {
-        let phase = std::env::var(PHASE).expect("exec probe phase");
+        let phase = jcode_env::var(PHASE).expect("exec probe phase");
         if phase == "spawn" {
             #[allow(clippy::zombie_processes)] // The next image must reap this child.
             let child = Command::new("/usr/bin/true").spawn().unwrap();
             let pid = child.id();
             // Wait for exit without reaping the child before exec.
             let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
+            // SAFETY: waitid writes a siginfo_t to this valid pointer, and
+            // WNOWAIT leaves the child for the next image to reap.
             let rc = unsafe {
                 libc::waitid(
                     libc::P_PID,
@@ -329,6 +324,7 @@ mod exec_tests {
 
         let pid = phase.parse::<libc::pid_t>().unwrap();
         super::start();
+        // SAFETY: a null status pointer is allowed and WNOHANG never blocks.
         let result = unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) };
         assert_eq!(result, -1, "inherited child was not reaped at startup");
         assert_eq!(

@@ -14,7 +14,7 @@ pub(super) struct TestHomeGuard {
 
 impl TestHomeGuard {
     pub(super) fn new(path: &std::path::Path) -> Self {
-        let previous = std::env::var_os("JCODE_HOME");
+        let previous = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", path);
         Self { previous }
     }
@@ -502,7 +502,7 @@ async fn registry_execute_pre_tool_hook_blocks_and_allows() {
     std::fs::set_permissions(&policy, std::fs::Permissions::from_mode(0o755))
         .expect("chmod policy");
 
-    let prev = std::env::var_os("JCODE_HOOK_PRE_TOOL");
+    let prev = jcode_env::var_os("JCODE_HOOK_PRE_TOOL");
     crate::env::set_var("JCODE_HOOK_PRE_TOOL", policy.to_string_lossy().to_string());
     // jcode-base is compiled without cfg(test) here, so the config cache only
     // re-checks env every 500ms; force a reload so the hook is visible now.
@@ -1348,7 +1348,7 @@ struct HookEnvGuard {
 }
 
 fn set_hook_env(name: &'static str, value: impl AsRef<std::ffi::OsStr>) -> HookEnvGuard {
-    let previous = std::env::var_os(name);
+    let previous = jcode_env::var_os(name);
     crate::env::set_var(name, value);
     crate::config::invalidate_config_cache();
     HookEnvGuard { name, previous }
@@ -1377,7 +1377,7 @@ fn hook_env_override_applies_after_config_is_already_loaded() {
     let _allow_hooks = jcode_base::hooks::TestHooksGuard::allow();
     // Load config before the override exists, as any earlier test would.
     let _ = crate::config::config();
-    let baseline = jcode_base::hooks::hook_commands("post_tool_feedback");
+    let baseline = jcode_base::hooks::hook_commands("post_tool_feedback", None);
 
     let dir = tempfile::tempdir().expect("temp dir");
     let script = dir.path().join("hook.sh");
@@ -1387,14 +1387,14 @@ fn hook_env_override_applies_after_config_is_already_loaded() {
     {
         let _env = set_hook_env("JCODE_HOOK_POST_TOOL_FEEDBACK", &script);
         assert_eq!(
-            jcode_base::hooks::hook_commands("post_tool_feedback"),
+            jcode_base::hooks::hook_commands("post_tool_feedback", None),
             vec![expected],
             "an env override must take effect on an already-loaded config"
         );
     }
 
     assert_eq!(
-        jcode_base::hooks::hook_commands("post_tool_feedback"),
+        jcode_base::hooks::hook_commands("post_tool_feedback", None),
         baseline,
         "dropping the guard restores the previous hook list"
     );

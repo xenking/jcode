@@ -65,9 +65,9 @@ pub const AVAILABLE_MODELS: &[&str] = jcode_provider_core::ALL_CLAUDE_MODELS;
 pub const ANTHROPIC_MESSAGES_URL: &str = "https://api.anthropic.com/v1/messages";
 
 pub fn direct_api_url() -> String {
-    let base = std::env::var("JCODE_ANTHROPIC_API_BASE")
+    let base = jcode_env::var("JCODE_ANTHROPIC_API_BASE")
         .ok()
-        .or_else(|| std::env::var("ANTHROPIC_BASE_URL").ok())
+        .or_else(|| jcode_env::var("ANTHROPIC_BASE_URL").ok())
         .map(|value| value.trim().trim_end_matches('/').to_string())
         .filter(|value| !value.is_empty());
     match base {
@@ -78,11 +78,11 @@ pub fn direct_api_url() -> String {
 }
 
 pub fn direct_auth_mode() -> String {
-    std::env::var("JCODE_ANTHROPIC_AUTH")
+    jcode_env::var("JCODE_ANTHROPIC_AUTH")
         .ok()
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| {
-            if std::env::var("ANTHROPIC_AUTH_TOKEN")
+            if jcode_env::var("ANTHROPIC_AUTH_TOKEN")
                 .ok()
                 .is_some_and(|value| !value.trim().is_empty())
             {
@@ -98,7 +98,7 @@ pub fn direct_auth_mode() -> String {
 pub fn native_fast_api_configured() -> bool {
     direct_api_url() == ANTHROPIC_MESSAGES_URL
         && direct_auth_mode() == "header"
-        && std::env::var("JCODE_ANTHROPIC_AUTH_HEADER")
+        && jcode_env::var("JCODE_ANTHROPIC_AUTH_HEADER")
             .as_deref()
             .unwrap_or("x-api-key")
             .eq_ignore_ascii_case("x-api-key")

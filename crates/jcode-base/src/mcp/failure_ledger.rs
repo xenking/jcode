@@ -249,9 +249,9 @@ mod tests {
     #[test]
     fn backoff_is_shared_through_the_home_file_with_private_permissions() {
         let _guard = crate::storage::lock_test_env();
-        let previous = std::env::var_os("JCODE_HOME");
+        let previous = jcode_env::var_os("JCODE_HOME");
         let home = tempfile::tempdir().expect("tempdir");
-        unsafe { std::env::set_var("JCODE_HOME", home.path()) };
+        jcode_env::set_var("JCODE_HOME", home.path());
         record_failure("shared-file-test", "boom");
         // A different process sees the same state: nothing but the file is shared.
         let file = home.path().join(FILE);
@@ -265,11 +265,9 @@ mod tests {
                 .mode();
             assert_eq!(mode & 0o077, 0);
         }
-        unsafe {
-            match previous {
-                Some(home) => std::env::set_var("JCODE_HOME", home),
-                None => std::env::remove_var("JCODE_HOME"),
-            }
+        match previous {
+            Some(home) => jcode_env::set_var("JCODE_HOME", home),
+            None => jcode_env::remove_var("JCODE_HOME"),
         }
     }
 

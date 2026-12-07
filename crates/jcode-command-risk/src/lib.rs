@@ -55,6 +55,13 @@
 //! only when its existing ancestors stay inside the disposable directory.
 //! The filesystem check is a snapshot, not an execution sandbox.
 
+//! This is defense in depth, not a sandbox. A determined or unlucky
+//! `sh -c "$(printf ...)"` can defeat any static parser, which is exactly why
+//! [`RiskLevel::Confirm`] is a reflection prompt rather than a hard block, and
+//! why the catastrophic tier is a small, absolute, path-based deny that does
+//! not depend on parsing the command correctly.
+#![deny(unsafe_code)]
+
 mod assign;
 mod checkout;
 mod functions;
@@ -63,6 +70,7 @@ mod grammar;
 mod lookup;
 mod mutations;
 mod paths;
+mod push_policy;
 mod shell;
 mod tokenize;
 mod unchecked_mktemp;
@@ -72,6 +80,7 @@ mod word_ops;
 pub use gate::{GateOutcome, Justification, gate};
 pub use grammar::in_closed_grammar;
 pub use paths::{ProtectedPaths, is_catastrophic_target};
+pub use push_policy::GitPushPolicy;
 pub use tokenize::{Token, tokenize};
 
 /// How dangerous a command looks, and therefore how much scrutiny it earns.
@@ -85,8 +94,9 @@ pub enum RiskLevel {
     /// Destructive target cannot be determined statically. Requires the model
     /// to re-justify against the user's actual request before running.
     Confirm,
-    /// Would destroy the user's home, root, or credentials. Never runs, and no
-    /// amount of model justification can unlock it.
+    /// Would destroy the user's home, root, or credentials, or breaks the
+    /// owner's [`GitPushPolicy`]. Never runs, and no amount of model
+    /// justification can unlock it.
     Catastrophic,
 }
 
@@ -169,6 +179,11 @@ pub struct RiskContext {
     pub scratch_dir: Option<std::path::PathBuf>,
     /// The session's private temporary directory (`TMPDIR`).
     pub temp_dir: Option<std::path::PathBuf>,
+    /// The owner's push rules. The default restricts nothing.
+    pub git_push: GitPushPolicy,
+    /// Files no deletion, truncation or redirect may touch, such as the push
+    /// freeze flag. Compared after the assessor resolves the target.
+    pub protected_files: Vec<std::path::PathBuf>,
 }
 
 impl RiskContext {
@@ -178,18 +193,20 @@ impl RiskContext {
             home_dir: dirs_home(),
             scratch_dir: env_path("JCODE_SCRATCH_DIR"),
             temp_dir: env_path("TMPDIR"),
+            git_push: GitPushPolicy::default(),
+            protected_files: Vec::new(),
         }
     }
 }
 
 fn env_path(name: &str) -> Option<std::path::PathBuf> {
-    std::env::var_os(name)
+    jcode_env::var_os(name)
         .filter(|value| !value.is_empty())
         .map(std::path::PathBuf::from)
 }
 
 fn dirs_home() -> Option<std::path::PathBuf> {
-    std::env::var_os("HOME")
+    jcode_env::var_os("HOME")
         .filter(|h| !h.is_empty())
         .map(std::path::PathBuf::from)
 }
@@ -480,10 +497,9 @@ fn assess_segment(
         .find(|(name, _)| *name == program_name)
         .map(|(_, flags)| *flags);
 
-    if program_name == "git"
-        && let Some(finding) = irreversible_git_finding(tokens)
-    {
-        findings.push(finding);
+    if program_name == "git" {
+        findings.extend(irreversible_git_finding(tokens));
+        findings.extend(push_policy::finding(tokens, ctx));
     }
 
     let triggered = if is_destructive {
@@ -558,7 +574,7 @@ fn assess_segment(
 /// These are irreversible in the same way `rm -rf` is: the blobs are gone, and
 /// no later command brings them back.
 fn irreversible_git_finding(tokens: &[Token]) -> Option<RiskFinding> {
-    let mut args = tokens.iter().skip(1);
+    let mut args = tokens[1..].iter();
     let subcommand = loop {
         let token = args.next()?;
         if matches!(
@@ -604,8 +620,53 @@ fn irreversible_git_finding(tokens: &[Token]) -> Option<RiskFinding> {
             reason: "`git worktree remove --force` can discard uncommitted work; inspect the worktree first instead".into(),
             target: Some("git worktree remove".into()),
         }),
+        "branch" if force_deletes_branch(args.as_slice()) => Some(RiskFinding {
+            level: RiskLevel::Confirm,
+            reason: "`git branch -D` deletes a branch even when its commits are merged nowhere; \
+                     use `git branch -d`, which refuses to drop unmerged work"
+                .into(),
+            target: Some("git branch -D".into()),
+        }),
+        "checkout" | "restore" if discards_whole_tree(&subcommand.text, args.as_slice()) => {
+            Some(RiskFinding {
+                level: RiskLevel::Confirm,
+                reason: format!(
+                    "`git {} .` discards every uncommitted change in the tree irreversibly; \
+                     commit or stash first, or name the files to restore",
+                    subcommand.text
+                ),
+                target: Some(format!("git {} .", subcommand.text)),
+            })
+        }
         _ => None,
     }
+}
+
+/// `branch -D`, or `--delete` combined with `--force` in any spelling.
+fn force_deletes_branch(args: &[Token]) -> bool {
+    let short = |letter: char| {
+        args.iter().any(|t| {
+            t.text.starts_with('-') && !t.text.starts_with("--") && t.text[1..].contains(letter)
+        })
+    };
+    let long = |name: &str| args.iter().any(|t| t.text == name);
+    short('D') || ((short('d') || long("--delete")) && (short('f') || long("--force")))
+}
+
+/// `checkout .` / `checkout -- .` / `restore .` overwrite the whole working
+/// tree from the index or a commit. `restore --staged .` alone only unstages.
+fn discards_whole_tree(subcommand: &str, args: &[Token]) -> bool {
+    let whole_tree = args
+        .iter()
+        .any(|t| matches!(t.text.as_str(), "." | "./" | ":/"));
+    if !whole_tree {
+        return false;
+    }
+    if subcommand == "checkout" {
+        return true;
+    }
+    let has = |names: &[&str]| args.iter().any(|t| names.contains(&t.text.as_str()));
+    !has(&["--staged", "-S"]) || has(&["--worktree", "-W"])
 }
 
 fn is_force_push_token(text: &str) -> bool {

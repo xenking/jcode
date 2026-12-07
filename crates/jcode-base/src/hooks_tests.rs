@@ -49,11 +49,11 @@ fn gate_test_config(hook: &str, timeout_ms: u64) -> impl Drop + use<> {
     let reset = EnvReset(vec![
         (
             "JCODE_HOOK_PRE_TOOL",
-            std::env::var_os("JCODE_HOOK_PRE_TOOL"),
+            jcode_env::var_os("JCODE_HOOK_PRE_TOOL"),
         ),
         (
             "JCODE_HOOK_PRE_TOOL_TIMEOUT_MS",
-            std::env::var_os("JCODE_HOOK_PRE_TOOL_TIMEOUT_MS"),
+            jcode_env::var_os("JCODE_HOOK_PRE_TOOL_TIMEOUT_MS"),
         ),
     ]);
     crate::env::set_var("JCODE_HOOK_PRE_TOOL", hook);
@@ -77,11 +77,11 @@ fn transform_test_config(hook: &str, timeout_ms: u64) -> impl Drop + use<> {
     let reset = EnvReset(vec![
         (
             "JCODE_HOOK_PRE_TOOL_TRANSFORM",
-            std::env::var_os("JCODE_HOOK_PRE_TOOL_TRANSFORM"),
+            jcode_env::var_os("JCODE_HOOK_PRE_TOOL_TRANSFORM"),
         ),
         (
             "JCODE_HOOK_PRE_TOOL_TRANSFORM_TIMEOUT_MS",
-            std::env::var_os("JCODE_HOOK_PRE_TOOL_TRANSFORM_TIMEOUT_MS"),
+            jcode_env::var_os("JCODE_HOOK_PRE_TOOL_TRANSFORM_TIMEOUT_MS"),
         ),
     ]);
     crate::env::set_var("JCODE_HOOK_PRE_TOOL_TRANSFORM", hook);
@@ -206,6 +206,85 @@ async fn pre_tool_gate_allows_on_exit_zero_and_blocks_on_exit_two() {
             .decision;
         assert_eq!(decision, GateDecision::Allow);
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_tool_matcher_spawns_the_hook_only_for_the_tools_it_names() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let marker = temp.path().join("calls");
+    let hook = write_executable_script(
+        temp.path(),
+        "bash-only.sh",
+        &format!(
+            "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$JCODE_HOOK_TOOL_NAME\" >> {}\nexit 0\n",
+            crate::terminal_launch::sh_escape(&marker.to_string_lossy())
+        ),
+    );
+    let everywhere = write_executable_script(temp.path(), "all.sh", "#!/bin/sh\nexit 0\n");
+    let config = format!(
+        r#"[{{ command = "{}", tools = ["bash"] }}, "{}"]"#,
+        hook.display(),
+        everywhere.display()
+    );
+    let _env = gate_test_config(&config, 5000);
+
+    assert_eq!(
+        hook_commands("pre_tool", Some("read")),
+        [everywhere.display().to_string()]
+    );
+    assert_eq!(hook_commands("pre_tool", Some("bash")).len(), 2);
+    assert!(hook_configured("pre_tool", None));
+    run_pre_tool_gate("ses_matcher", None, "read", "{}").await;
+    run_pre_tool_gate("ses_matcher", None, "bash", "{}").await;
+    assert_eq!(
+        std::fs::read_to_string(&marker).unwrap_or_default(),
+        "bash\n"
+    );
+}
+
+#[test]
+fn hook_entries_accept_plain_strings_and_tool_tables() {
+    let config: jcode_config_types::HooksConfig = toml::from_str(
+        r#"
+pre_tool = "plain-gate"
+post_tool_feedback = ["lint-all", { command = "lint-prose", tools = ["write", "edit"] }]
+post_tool = { command = "log-bash", tools = ["bash"] }
+"#,
+    )
+    .expect("parse hooks");
+    fn commands<'a>(
+        slot: &'a Option<jcode_config_types::HookCommands>,
+        tool: Option<&'a str>,
+    ) -> Vec<&'a str> {
+        slot.as_ref()
+            .map(|commands| commands.for_tool(tool).collect())
+            .unwrap_or_default()
+    }
+    assert_eq!(commands(&config.pre_tool, Some("read")), ["plain-gate"]);
+    assert_eq!(
+        commands(&config.post_tool_feedback, Some("edit")),
+        ["lint-all", "lint-prose"]
+    );
+    assert_eq!(
+        commands(&config.post_tool_feedback, Some("read")),
+        ["lint-all"]
+    );
+    assert!(commands(&config.post_tool, Some("read")).is_empty());
+
+    let round_trip: jcode_config_types::HooksConfig =
+        toml::from_str(&toml::to_string(&config).expect("serialize hooks")).expect("reparse hooks");
+    assert_eq!(round_trip.pre_tool, config.pre_tool);
+    assert_eq!(round_trip.post_tool, config.post_tool);
+    assert_eq!(round_trip.post_tool_feedback, config.post_tool_feedback);
+    assert!(
+        toml::from_str::<jcode_config_types::HooksConfig>(
+            r#"pre_tool = { command = "x", tool = ["bash"] }"#
+        )
+        .is_err(),
+        "a misspelled matcher must not silently run the hook for every tool"
+    );
 }
 
 #[cfg(unix)]
@@ -475,7 +554,7 @@ fn observer_dispatch_runs_hook_with_event_env() {
         ),
     );
 
-    let prev = std::env::var_os("JCODE_HOOK_TURN_END");
+    let prev = jcode_env::var_os("JCODE_HOOK_TURN_END");
     crate::env::set_var("JCODE_HOOK_TURN_END", script.to_string_lossy().to_string());
 
     dispatch_observer(
@@ -516,7 +595,7 @@ fn observer_dispatch_reaps_completed_hook() {
         ),
     );
 
-    let previous = std::env::var_os("JCODE_HOOK_TURN_END");
+    let previous = jcode_env::var_os("JCODE_HOOK_TURN_END");
     crate::env::set_var("JCODE_HOOK_TURN_END", script.to_string_lossy().to_string());
     dispatch_observer(HookEvent::new("turn_end").session_id("ses_reap"));
 
@@ -557,7 +636,7 @@ fn observer_does_not_leave_a_background_child_after_the_hook_exits() {
         "background.sh",
         "#!/bin/sh\n/bin/sleep 30 &\nchild=$!\nprintf '%s\n' \"$child\" > \"${0%/*}/child\"\n",
     );
-    let previous = std::env::var_os("JCODE_HOOK_TURN_END");
+    let previous = jcode_env::var_os("JCODE_HOOK_TURN_END");
     crate::env::set_var("JCODE_HOOK_TURN_END", &script);
     dispatch_observer(HookEvent::new("turn_end"));
     match previous {
@@ -604,7 +683,7 @@ fn observer_dispatch_runs_each_configured_command() {
             crate::terminal_launch::sh_escape(&second_record.to_string_lossy())
         ),
     );
-    let previous = std::env::var_os("JCODE_HOOK_SESSION_START");
+    let previous = jcode_env::var_os("JCODE_HOOK_SESSION_START");
     crate::env::set_var(
         "JCODE_HOOK_SESSION_START",
         format!(
@@ -665,8 +744,8 @@ async fn hook_process_replaces_daemon_terminal_env_with_client_snapshot() {
         "env.sh",
         "#!/bin/sh\nprintf '%s|%s|%s|%s' \"$TMUX_PANE\" \"$HERDR_PANE_ID\" \"$JCODE_CLIENT_TMUX_PANE\" \"$JCODE_CLIENT_HERDR_PANE_ID\"\n",
     );
-    let previous_tmux = std::env::var_os("TMUX_PANE");
-    let previous_herdr = std::env::var_os("HERDR_PANE_ID");
+    let previous_tmux = jcode_env::var_os("TMUX_PANE");
+    let previous_herdr = jcode_env::var_os("HERDR_PANE_ID");
     crate::env::set_var("TMUX_PANE", "daemon-pane");
     crate::env::set_var("HERDR_PANE_ID", "daemon-herdr");
 

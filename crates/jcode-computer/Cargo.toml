@@ -10,6 +10,7 @@ base64 = "0.22"
 core-foundation = "0.9"
 core-graphics = { version = "0.23", features = ["highsierra"] }
 jcode-base = { path = "../jcode-base", default-features = false }
+jcode-env = { path = "../jcode-env" }
 jcode-tool-types = { path = "../jcode-tool-types" }
 libc = "0.2"
 objc2 = "0.6"
@@ -23,3 +24,6 @@ uuid = { version = "1", features = ["v4"] }
 [dev-dependencies]
 jcode-base = { path = "../jcode-base", default-features = false, features = ["test-support"] }
 tokio = { version = "1", features = ["macros", "rt"] }
+
+[lints]
+workspace = true

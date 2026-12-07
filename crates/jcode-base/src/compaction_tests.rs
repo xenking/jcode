@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 #[ignore = "requires JCODE_SNAPCOMPACT_FIXTURE pointing to a copied session"]
 async fn snapcompact_copied_session_pipeline_benchmark() {
     crate::logging::init();
-    let fixture = std::env::var("JCODE_SNAPCOMPACT_FIXTURE").unwrap();
+    let fixture = jcode_env::var("JCODE_SNAPCOMPACT_FIXTURE").unwrap();
     let session: crate::session::Session =
         serde_json::from_slice(&std::fs::read(fixture).unwrap()).unwrap();
     let messages: Vec<_> = session.iter_messages().map(|m| m.to_message()).collect();
@@ -51,7 +51,7 @@ async fn snapcompact_copied_session_pipeline_benchmark() {
 #[ignore = "requires JCODE_SNAPCOMPACT_FIXTURE pointing to a copied session"]
 async fn snapcompact_copied_session_incremental_benchmark() {
     crate::logging::init();
-    let fixture = std::env::var("JCODE_SNAPCOMPACT_FIXTURE").unwrap();
+    let fixture = jcode_env::var("JCODE_SNAPCOMPACT_FIXTURE").unwrap();
     let session: crate::session::Session =
         serde_json::from_slice(&std::fs::read(fixture).unwrap()).unwrap();
     let messages: Vec<_> = session.iter_messages().map(|m| m.to_message()).collect();
@@ -293,7 +293,7 @@ async fn copied_session_compaction_request_budget() {
         messages: Vec<crate::session::StoredMessage>,
         compaction: crate::session::StoredCompactionState,
     }
-    let path = std::env::var("JCODE_COMPACTION_FIXTURE").expect("isolated fixture path");
+    let path = jcode_env::var("JCODE_COMPACTION_FIXTURE").expect("isolated fixture path");
     let fixture: Fixture = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     let messages: Vec<_> = fixture.messages.iter().map(|m| m.to_message()).collect();
     let mut manager = CompactionManager::new().with_budget(500_000);
@@ -1709,7 +1709,7 @@ fn max_context_tokens_applies_at_construction_and_reloads_before_requests() {
         }
     }
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     let mut cfg = crate::config::Config::default();
     cfg.compaction.max_context_tokens = 50_000;
@@ -2940,4 +2940,54 @@ fn context_is_the_reported_count_plus_only_what_was_added_since() {
         50_000 + added_tokens,
         "reported base plus the estimated delta, not max(estimate, report)"
     );
+}
+
+#[tokio::test]
+async fn context_cap_is_soft_and_hard_compact_waits_for_model_window() {
+    let mut manager = CompactionManager::new().with_budget(10_000);
+    manager.set_context_cap_override(Some(1_000));
+    assert_eq!(manager.token_budget(), 1_000);
+    let mut messages = Vec::new();
+    for i in 0..20 {
+        messages.push(make_text_message(
+            Role::User,
+            &format!("message {} with padding {}", i, "x".repeat(50)),
+        ));
+        manager.notify_message_added();
+    }
+    let provider: Arc<dyn Provider> = Arc::new(MockSummaryProvider);
+
+    // Past the 1K cap but far below the 10K model window: background only.
+    manager.update_observed_input_tokens(990);
+    let action = manager.ensure_context_fits(&messages, provider.clone());
+    assert!(
+        !matches!(action, CompactionAction::HardCompacted(_)),
+        "a soft cap must not trigger emergency compaction"
+    );
+    assert_eq!(
+        manager.compacted_count, 0,
+        "no history dropped below the model window"
+    );
+
+    // Near the real model window: synchronous hard compact. Fresh manager so
+    // the background task started above does not make this wait for it.
+    let mut manager = CompactionManager::new().with_budget(10_000);
+    manager.set_context_cap_override(Some(1_000));
+    for _ in &messages {
+        manager.notify_message_added();
+    }
+    manager.update_observed_input_tokens(9_700);
+    let action = manager.ensure_context_fits(&messages, provider);
+    assert!(matches!(action, CompactionAction::HardCompacted(_)));
+}
+
+#[test]
+fn observed_count_does_not_reweight_unreported_prefix() {
+    let mut manager = CompactionManager::new().with_budget(200_000);
+    let messages = vec![make_text_message(Role::User, "content")];
+    let raw = manager.token_estimate_with(&messages);
+    manager.update_observed_input_tokens((raw * 2) as u64);
+    assert_eq!(manager.effective_token_count_with(&messages), raw * 2);
+    manager.observed_input_tokens = None;
+    assert_eq!(manager.token_estimate_with(&messages), raw);
 }

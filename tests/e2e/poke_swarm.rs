@@ -208,7 +208,7 @@ impl RawClient {
 async fn run_scenario(assign_todo_to_worker: bool, await_worker: bool) -> Result<()> {
     let _env = setup_test_env()?;
     // The shortest reminder interval, so the batched todo reminder is observed.
-    let home = std::env::var("JCODE_HOME")?;
+    let home = jcode_env::var("JCODE_HOME")?;
     std::fs::write(
         std::path::Path::new(&home).join("config.toml"),
         "[server]\nreminder_interval_minutes = 1\n",

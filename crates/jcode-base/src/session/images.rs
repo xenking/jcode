@@ -503,7 +503,7 @@ mod archive_tests {
                 }
             }
         }
-        let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+        let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
         crate::env::set_var("JCODE_HOME", temp.path());
         let id = image_id("archive-read-error", "message", 0);
         let path = archive_path(&id).unwrap();

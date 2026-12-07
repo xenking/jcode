@@ -67,7 +67,7 @@ static REPORTER: OnceLock<Option<Mutex<Reporter>>> = OnceLock::new();
 
 pub(crate) fn sync(state: AgentState) {
     let Some(reporter) = REPORTER.get_or_init(|| {
-        Reporter::from_block(std::env::var("REX_BLOCK").ok().as_deref()).map(Mutex::new)
+        Reporter::from_block(jcode_env::var("REX_BLOCK").ok().as_deref()).map(Mutex::new)
     }) else {
         return;
     };

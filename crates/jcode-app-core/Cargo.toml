@@ -16,6 +16,8 @@ path = "src/lib.rs"
 
 [dependencies]
 jcode-usage-types = { path = "../jcode-usage-types" }
+jcode-env = { path = "../jcode-env" }
+jcode-sys = { path = "../jcode-sys" }
 # NOTE: the jemalloc allocator stats live in `jcode-base` (process_memory) and
 # local embeddings live in `jcode-base` (embedding); this crate forwards those
 # features to jcode-base rather than depending on the backing crates directly.
@@ -45,7 +47,6 @@ toml = "0.8"
 similar = "2"            # diffing for edits
 
 # Utilities
-dirs = "5"               # home directory
 anyhow = "1"
 libc = "0.2"             # Unix system calls (flock)
 chrono = { version = "0.4", features = ["serde"] }
@@ -141,6 +142,7 @@ jcode-provider-anthropic-runtime = { path = "../jcode-provider-anthropic-runtime
 jcode-provider-anthropic = { path = "../jcode-provider-anthropic" }
 jcode-provider-openai-runtime = { path = "../jcode-provider-openai-runtime" }
 jcode-provider-openrouter-runtime = { path = "../jcode-provider-openrouter-runtime" }
+jcode-alloc-counter = { path = "../jcode-alloc-counter" }
 # The application consumes a corpus registered by the executable. Only its
 # own documentation tests need to embed the real corpus directly.
 jcode-docs-data = { path = "../jcode-docs-data" }
@@ -163,3 +165,6 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_
 [target.'cfg(target_os = "macos")'.dependencies]
 global-hotkey = "0.7"
 jcode-computer = { path = "../jcode-computer" }
+
+[lints]
+workspace = true

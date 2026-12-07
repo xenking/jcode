@@ -218,6 +218,22 @@ fn is_telemetry_subcommand_invocation(
 /// registration in this one function so the composition-root wiring stays
 /// discoverable as more providers move out of the base crate.
 pub fn register_external_provider_runtimes() {
+    crate::provider::external::register_tenant_native_factory(
+        crate::provider::external::OPENAI_RUNTIME,
+        |spec| {
+            Ok(std::sync::Arc::new(
+                jcode_provider_openai_runtime::TenantOpenAIProvider::new(spec)?,
+            ))
+        },
+    );
+    crate::provider::external::register_tenant_native_factory(
+        crate::provider::external::ANTHROPIC_RUNTIME,
+        |spec| {
+            Ok(std::sync::Arc::new(
+                jcode_provider_anthropic_runtime::AnthropicProvider::new_tenant(spec)?,
+            ))
+        },
+    );
     crate::provider::external::register_external_provider(
         crate::provider::external::GROK_BUILD_RUNTIME,
         || std::sync::Arc::new(jcode_provider_grok_build_runtime::GrokBuildProvider::new()),
@@ -287,7 +303,7 @@ pub fn register_external_provider_runtimes() {
             let provider = std::sync::Arc::new(
                 jcode_provider_copilot_runtime::CopilotApiProvider::new().ok()?,
             );
-            let eager_tier_detection = std::env::var("JCODE_NON_INTERACTIVE").is_err();
+            let eager_tier_detection = jcode_env::var("JCODE_NON_INTERACTIVE").is_err();
             if eager_tier_detection && tokio::runtime::Handle::try_current().is_ok() {
                 let p_clone = std::sync::Arc::clone(&provider);
                 tokio::spawn(async move {
@@ -367,7 +383,7 @@ fn remote_working_dir_is_absolute(path: &str) -> bool {
 fn spawn_background_update_check(args: &Args) {
     // JCODE_NO_AUTO_UPDATE disables the whole background check (release and source builds).
     let check_updates = should_spawn_background_update_check(args)
-        && std::env::var_os("JCODE_NO_AUTO_UPDATE").is_none();
+        && jcode_env::var_os("JCODE_NO_AUTO_UPDATE").is_none();
     let auto_update = should_auto_install_update(args);
 
     if !check_updates {

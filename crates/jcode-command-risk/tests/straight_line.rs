@@ -247,7 +247,7 @@ fn run(script: &str, fixture: &Fixture, bin: &Path, log: &Path) -> Vec<String> {
     let path = format!(
         "{}:{}",
         bin.display(),
-        std::env::var("PATH").unwrap_or_default()
+        jcode_env::var("PATH").unwrap_or_default()
     );
     Command::new("bash")
         .arg("-c")

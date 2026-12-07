@@ -216,6 +216,14 @@ impl HookEvent {
         self.fields.push((key, value.into()));
         self
     }
+
+    /// The tool a tool event is about, which selects the hooks that run.
+    pub fn tool_name(&self) -> Option<&str> {
+        self.fields
+            .iter()
+            .find(|(key, _)| *key == "TOOL_NAME")
+            .map(|(_, value)| value.as_str())
+    }
 }
 
 /// Run `future` with the terminal identity of the client that initiated it.
@@ -229,8 +237,10 @@ where
     CLIENT_TERMINAL_ENV.scope(env, future).await
 }
 
-/// The configured commands for `event`, in declaration order.
-pub fn hook_commands(event: &str) -> Vec<String> {
+/// The configured commands for `event` that run for `tool`, in declaration
+/// order. `tool` is the resolved tool name for tool events and `None` for the
+/// rest; a hook limited to other tools is left out, so it never spawns.
+pub fn hook_commands(event: &str, tool: Option<&str>) -> Vec<String> {
     if hooks_suppressed() {
         return Vec::new();
     }
@@ -240,28 +250,24 @@ pub fn hook_commands(event: &str) -> Vec<String> {
         "turn_end" => hooks.turn_end.as_ref(),
         "session_start" => hooks.session_start.as_ref(),
         "session_end" => hooks.session_end.as_ref(),
+        "pre_tool_transform" => hooks.pre_tool_transform.as_ref(),
         "pre_tool" => hooks.pre_tool.as_ref(),
         "post_tool" => hooks.post_tool.as_ref(),
         "post_tool_feedback" => hooks.post_tool_feedback.as_ref(),
         _ => None,
     };
     raw.into_iter()
-        .flat_map(|commands| commands.iter())
+        .flat_map(|commands| commands.for_tool(tool))
         .map(str::trim)
         .filter(|command| !command.is_empty())
         .map(str::to_owned)
         .collect()
 }
 
-/// The first configured command for `event`, retained for scalar callers.
-pub fn hook_command(event: &str) -> Option<String> {
-    hook_commands(event).into_iter().next()
-}
-
-/// Whether a hook is configured for `event`. Cheap; used by hot paths to
-/// skip payload construction entirely when no hook is set.
-pub fn hook_configured(event: &str) -> bool {
-    !hook_commands(event).is_empty()
+/// Whether a hook for `event` runs for `tool`. Cheap; used by hot paths to
+/// skip payload construction entirely when no hook would run.
+pub fn hook_configured(event: &str, tool: Option<&str>) -> bool {
+    !hook_commands(event, tool).is_empty()
 }
 
 mod process;
@@ -279,16 +285,7 @@ pub async fn transform_tool_input(
     if hooks_suppressed() {
         return input;
     }
-    let commands: Vec<String> = crate::config::config()
-        .hooks
-        .pre_tool_transform
-        .as_ref()
-        .into_iter()
-        .flat_map(|commands| commands.iter())
-        .map(str::trim)
-        .filter(|command| !command.is_empty())
-        .map(str::to_owned)
-        .collect();
+    let commands = hook_commands("pre_tool_transform", Some(tool_name));
     if commands.is_empty() {
         return input;
     }
@@ -359,7 +356,7 @@ const ALLOW_HOOKS_IN_TEST_ENV: &str = "JCODE_TEST_ALLOW_HOOKS";
 /// this crate's dev-dependency in jcode-app-core; a test that asserts hook
 /// behavior opts back in with [`TestHooksGuard::allow`].
 fn hooks_suppressed() -> bool {
-    if std::env::var_os(HOOKS_DISABLED_ENV).is_some() {
+    if jcode_env::var_os(HOOKS_DISABLED_ENV).is_some() {
         return true;
     }
     // `cfg(test)` keeps this crate's own unit tests working: their subject *is* a
@@ -367,7 +364,7 @@ fn hooks_suppressed() -> bool {
     // target, and those must not run the machine's hooks.
     cfg!(feature = "test-isolated-hooks")
         && !cfg!(test)
-        && std::env::var_os(ALLOW_HOOKS_IN_TEST_ENV).is_none()
+        && jcode_env::var_os(ALLOW_HOOKS_IN_TEST_ENV).is_none()
 }
 
 /// Lets one test run the machine's real hooks, for tests whose subject *is* a
@@ -381,7 +378,7 @@ pub struct TestHooksGuard {
 impl TestHooksGuard {
     #[doc(hidden)]
     pub fn allow() -> Self {
-        let previous = std::env::var_os(ALLOW_HOOKS_IN_TEST_ENV);
+        let previous = jcode_env::var_os(ALLOW_HOOKS_IN_TEST_ENV);
         crate::env::set_var(ALLOW_HOOKS_IN_TEST_ENV, "1");
         Self { previous }
     }
@@ -398,7 +395,7 @@ impl Drop for TestHooksGuard {
 
 fn expand_home(program: &str) -> PathBuf {
     if let Some(rest) = program.strip_prefix("~/")
-        && let Some(home) = dirs::home_dir()
+        && let Some(home) = jcode_env::home_dir()
     {
         return home.join(rest);
     }
@@ -528,7 +525,7 @@ fn build_hook_process(
     let (program, args) = parts
         .split_first()
         .expect("parse_hook_command guarantees at least one part");
-    let mut cmd = std::process::Command::new(expand_home(program));
+    let mut cmd = jcode_env::command(expand_home(program));
     cmd.args(args);
     if let Some(cwd) = event.cwd.as_deref().filter(|cwd| !cwd.is_empty())
         && std::path::Path::new(cwd).is_dir()
@@ -560,7 +557,7 @@ fn build_hook_process(
 /// Detached and fire-and-forget: failures are logged, never propagated, and
 /// the hook process cannot block the agent.
 pub fn dispatch_observer(event: HookEvent) {
-    let command_lines = hook_commands(event.event);
+    let command_lines = hook_commands(event.event, event.tool_name());
     if command_lines.is_empty() {
         return;
     }
@@ -584,30 +581,15 @@ pub fn dispatch_observer(event: HookEvent) {
 ///   (see [`parse_gate_stdout`]) that can deny, rewrite input, or add context
 /// - exit 2: block it; stderr becomes the error shown to the model
 /// - anything else (other exits, timeout, spawn failure): fail open
-#[cfg(test)]
 pub async fn run_pre_tool_gate(
     session_id: &str,
     working_dir: Option<&str>,
     tool_name: &str,
     tool_input_json: &str,
 ) -> GateOutcome {
-    run_pre_tool_gate_with_budget(session_id, working_dir, tool_name, tool_input_json, false).await
-}
-
-pub async fn run_pre_tool_gate_with_budget(
-    session_id: &str,
-    working_dir: Option<&str>,
-    tool_name: &str,
-    tool_input_json: &str,
-    native_budget: bool,
-) -> GateOutcome {
     let mut outcome = GateOutcome::allow();
     let mut current_input = tool_input_json.to_string();
-    for command_line in hook_commands("pre_tool") {
-        // Avoid enforcing the retired per-worker budget twice during rollout.
-        if native_budget && command_line.trim() == concat!("~/.", "jcode", "/hooks/worker-budget") {
-            continue;
-        }
+    for command_line in hook_commands("pre_tool", Some(tool_name)) {
         let mut event = HookEvent::new("pre_tool")
             .session_id(session_id)
             .field("TOOL_NAME", tool_name)
@@ -650,14 +632,6 @@ pub async fn run_pre_tool_gate_with_budget(
         if let Some(context) = verdict.context {
             outcome.additional_context.push(context);
         }
-    }
-    if native_budget
-        && !matches!(outcome.decision, GateDecision::Block { .. })
-        && crate::worker_budget::mentions_budget_store(tool_name, &current_input)
-    {
-        outcome.decision = GateDecision::Block {
-            reason: "Workers may not change their budget, hooks or Jcode config".into(),
-        };
     }
     if matches!(outcome.decision, GateDecision::Block { .. }) {
         outcome.updated_input = None;
@@ -734,7 +708,7 @@ async fn run_pre_tool_command(
 /// exit code, because linters conventionally exit non-zero when they report
 /// findings. Timeouts, spawn failures, and empty stdout contribute nothing.
 pub async fn run_post_tool_feedback(event: &HookEvent, tool_input_json: &str) -> Option<String> {
-    let command_lines = hook_commands("post_tool_feedback");
+    let command_lines = hook_commands("post_tool_feedback", event.tool_name());
     if command_lines.is_empty() {
         return None;
     }

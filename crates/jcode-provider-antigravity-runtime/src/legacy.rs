@@ -118,7 +118,7 @@ impl LegacyAntigravityProvider {
 
     pub fn new() -> Self {
         let model =
-            std::env::var("JCODE_ANTIGRAVITY_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.into());
+            jcode_env::var("JCODE_ANTIGRAVITY_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.into());
 
         let provider = Self {
             client: jcode_provider_core::shared_http_client(),

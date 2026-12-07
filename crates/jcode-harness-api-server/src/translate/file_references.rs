@@ -249,8 +249,8 @@ impl SessionFiles {
         let root = BridgeState::session_root(session_id).map_err(|(code, _)| {
             (code, "The session working directory is unavailable. Reopen the session or ask the agent for the file's location.".into())
         })?;
-        let home =
-            std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
+        let home = jcode_env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+            .map(PathBuf::from);
         let touched = if let Some(record) = BridgeState::session_record_path(session_id) {
             TouchedPaths::load(&record, home.as_deref())
         } else {

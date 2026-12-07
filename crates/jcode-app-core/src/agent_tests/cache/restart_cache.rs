@@ -126,7 +126,7 @@ async fn registry(deferred_online: bool) -> Registry {
 async fn restore_wire(dialect: Dialect, case: &str) {
     let _guard = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let _home = super::cold_cache::TestHome(std::env::var_os("JCODE_HOME"), home);
+    let _home = super::cold_cache::TestHome(jcode_env::var_os("JCODE_HOME"), home);
     crate::env::set_var("JCODE_HOME", _home.1.path());
     crate::config::Config::invalidate_cache();
     let project = _home.1.path();
@@ -284,7 +284,7 @@ async fn restart_cache_anthropic() {
 async fn desktop_attach_after_restart_preserves_provider_tool_hash() {
     let _guard = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let _home = super::cold_cache::TestHome(std::env::var_os("JCODE_HOME"), home);
+    let _home = super::cold_cache::TestHome(jcode_env::var_os("JCODE_HOME"), home);
     crate::env::set_var("JCODE_HOME", _home.1.path());
     crate::config::Config::invalidate_cache();
 
@@ -603,8 +603,10 @@ async fn compaction_in_process_makes_one_expected_rewrite_then_a_stable_prefix()
 #[tokio::test]
 async fn restart_cache_monitor_reports_first_changed_canonical_item() {
     let _guard = crate::storage::lock_test_env();
-    let home =
-        super::cold_cache::TestHome(std::env::var_os("JCODE_HOME"), tempfile::tempdir().unwrap());
+    let home = super::cold_cache::TestHome(
+        jcode_env::var_os("JCODE_HOME"),
+        tempfile::tempdir().unwrap(),
+    );
     crate::env::set_var("JCODE_HOME", home.1.path());
     crate::config::Config::invalidate_cache();
     let event = super::super::cache_request::kv_cache_request_event(
@@ -681,8 +683,10 @@ async fn restart_cache_monitor_reports_first_changed_canonical_item() {
 #[tokio::test]
 async fn reload_factory_reuses_the_tool_surface_and_reports_the_first_cache_loss() {
     let _guard = crate::storage::lock_test_env();
-    let home =
-        super::cold_cache::TestHome(std::env::var_os("JCODE_HOME"), tempfile::tempdir().unwrap());
+    let home = super::cold_cache::TestHome(
+        jcode_env::var_os("JCODE_HOME"),
+        tempfile::tempdir().unwrap(),
+    );
     crate::env::set_var("JCODE_HOME", home.1.path());
     crate::config::Config::invalidate_cache();
 

@@ -46,10 +46,12 @@ unsafe extern "C" {
 }
 
 pub(crate) fn capture_trusted() -> bool {
+    // SAFETY: takes no arguments and only reads the process's TCC state.
     unsafe { CGPreflightScreenCaptureAccess() }
 }
 
 pub(crate) fn trusted() -> bool {
+    // SAFETY: takes no arguments and only reads the process's TCC state.
     unsafe { AXIsProcessTrusted() != 0 }
 }
 
@@ -105,10 +107,12 @@ pub(super) struct Element(CFType);
 
 // AXUIElement is a retained, opaque client-side reference. It has no AppKit
 // thread affinity. A session serializes all access to its retained references.
+// SAFETY: see above. The wrapped CFType keeps its own retain count.
 unsafe impl Send for Element {}
 
 impl Element {
     fn from_cf(value: CFType) -> Result<Option<Self>> {
+        // SAFETY: takes no arguments and returns a constant type id.
         if value.type_of() != unsafe { AXUIElementGetTypeID() } {
             return Ok(None);
         }
@@ -117,15 +121,18 @@ impl Element {
 
     fn timed(value: CFType) -> Result<Self> {
         let element = Self(value);
+        // SAFETY: the element holds a live retained AXUIElement reference.
         success(unsafe { AXUIElementSetMessagingTimeout(element.raw(), 0.25) })?;
         Ok(element)
     }
 
     pub(super) fn application(pid: i32) -> Result<Self> {
+        // SAFETY: takes a plain pid and returns a retained reference or null.
         let ptr = unsafe { AXUIElementCreateApplication(pid) };
         if ptr.is_null() {
             return Err(AxError(-25202));
         }
+        // SAFETY: ptr is a non-null reference from a Create call, owned here.
         Self::timed(unsafe { CFType::wrap_under_create_rule(ptr) })
     }
 
@@ -191,6 +198,7 @@ impl Element {
         let attr = CFString::new(attr);
         let key = attr.as_concrete_TypeRef();
         let mut list = ptr::null();
+        // SAFETY: the element and key are live, and list is writable.
         let code = unsafe {
             AXUIElementCopyAttributeValues(self.raw(), key, 0, limit as CFIndex, &mut list)
         };
@@ -198,6 +206,7 @@ impl Element {
             // A range starting at zero is invalid for a supported empty array.
             if err.0 == -25201 {
                 let mut count = -1;
+                // SAFETY: the element and key are live, and count is writable.
                 let count_status =
                     unsafe { AXUIElementGetAttributeValueCount(self.raw(), key, &mut count) };
                 if count_status == 0 && count == 0 {
@@ -213,14 +222,17 @@ impl Element {
         if list.is_null() {
             return Ok(Vec::new());
         }
+        // SAFETY: a successful Copy returned a non-null retained array.
         let list: CFArray = unsafe { TCFType::wrap_under_create_rule(list) };
         list.iter()
+            // SAFETY: array items are live CF references the array retains.
             .filter_map(|p| Self::from_cf(unsafe { CFType::wrap_under_get_rule(*p) }).transpose())
             .collect()
     }
 
     pub(super) fn actions(&self) -> Result<Vec<String>> {
         let mut list = ptr::null();
+        // SAFETY: the element is live and list is writable.
         if let Err(err) = success(unsafe { AXUIElementCopyActionNames(self.raw(), &mut list) }) {
             return if err.optional() {
                 Ok(Vec::new())
@@ -231,11 +243,13 @@ impl Element {
         if list.is_null() {
             return Ok(Vec::new());
         }
+        // SAFETY: a successful Copy returned a non-null retained array of strings.
         let list: CFArray<CFString> = unsafe { TCFType::wrap_under_create_rule(list) };
         Ok(list.iter().take(12).map(|s| s.to_string()).collect())
     }
 
     pub(super) fn press(&self) -> Result<()> {
+        // SAFETY: the element is live and the action string outlives the call.
         success(unsafe {
             AXUIElementPerformAction(self.raw(), CFString::new("AXPress").as_concrete_TypeRef())
         })
@@ -244,6 +258,7 @@ impl Element {
     pub(super) fn settable(&self, attr: &str) -> Result<bool> {
         let mut settable = 0;
         let attr = CFString::new(attr);
+        // SAFETY: the element and attribute are live, and settable is writable.
         match success(unsafe {
             AXUIElementIsAttributeSettable(self.raw(), attr.as_concrete_TypeRef(), &mut settable)
         }) {
@@ -256,6 +271,7 @@ impl Element {
     pub(super) fn select_row(&self, row: &Self) -> Result<()> {
         let attr = CFString::new("AXSelectedRows");
         let rows = CFArray::from_CFTypes(std::slice::from_ref(&row.0));
+        // SAFETY: the element, attribute and value are live for the call.
         success(unsafe {
             AXUIElementSetAttributeValue(
                 self.raw(),
@@ -268,6 +284,7 @@ impl Element {
     pub(super) fn set(&self, attr: &str, text: &str) -> Result<()> {
         let attr = CFString::new(attr);
         let value = CFString::new(text);
+        // SAFETY: the element, attribute and value are live for the call.
         success(unsafe {
             AXUIElementSetAttributeValue(
                 self.raw(),
@@ -281,9 +298,12 @@ impl Element {
         let Some(value) = self.attr(attr)? else {
             return Ok(None);
         };
+        // SAFETY: takes no arguments and returns a constant type id.
         if value.type_of() != unsafe { AXValueGetTypeID() } {
             return Ok(None);
         }
+        // SAFETY: value is a live AXValue, and callers pair each kind with its
+        // matching out type (CFRange, CGPoint, CGSize).
         let present = unsafe { AXValueGetValue(value.as_CFTypeRef(), kind, (&raw mut out).cast()) };
         Ok((present != 0).then_some(out))
     }
@@ -318,6 +338,7 @@ impl Process {
     pub(super) fn own(pid: i32) -> Option<Self> {
         let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
         let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+        // SAFETY: info is a writable buffer of exactly `size` bytes.
         let read = unsafe {
             libc::proc_pidinfo(
                 pid,
@@ -330,8 +351,11 @@ impl Process {
         if read != size {
             return None;
         }
+        // SAFETY: proc_pidinfo filled all `size` bytes, checked above.
         let info = unsafe { info.assume_init() };
-        (info.pbi_uid == unsafe { libc::geteuid() }).then_some(Self {
+        // SAFETY: geteuid takes no arguments and always succeeds.
+        let euid = unsafe { libc::geteuid() };
+        (info.pbi_uid == euid).then_some(Self {
             pid,
             start: (info.pbi_start_tvsec, info.pbi_start_tvusec),
         })
@@ -354,6 +378,7 @@ pub(super) fn windows() -> Option<Vec<WindowInfo>> {
     Some(
         list.iter()
             .filter_map(|ptr| {
+                // SAFETY: window info items are live dictionaries the array retains.
                 let dict: CFDictionary<CFString, CFType> =
                     unsafe { TCFType::wrap_under_get_rule((*ptr).cast()) };
                 let number = |key: &str| {
@@ -366,6 +391,7 @@ pub(super) fn windows() -> Option<Vec<WindowInfo>> {
                 }
                 let bounds = dict.find(CFString::new("kCGWindowBounds"))?;
                 let mut rect = CGRect::new(&CGPoint::new(0.0, 0.0), &CGSize::new(0.0, 0.0));
+                // SAFETY: bounds is a live dictionary and rect is writable.
                 if !unsafe {
                     CGRectMakeWithDictionaryRepresentation(bounds.as_CFTypeRef().cast(), &mut rect)
                 } {

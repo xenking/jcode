@@ -41,7 +41,7 @@ impl EnvGuard {
         let saved = keys
             .into_iter()
             .map(|key| {
-                let value = std::env::var(key).ok();
+                let value = jcode_env::var(key).ok();
                 jcode::env::remove_var(key);
                 (key, value)
             })
@@ -236,6 +236,80 @@ async fn model_list_respects_the_gateway_capability_before_discovery() -> anyhow
             );
             assert_eq!(*requests.lock().unwrap(), ["/v1/me"]);
         }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn usage_json_reports_gateway_models_capability() -> anyhow::Result<()> {
+    use std::{net::Ipv4Addr, process::Stdio, time::Duration};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    for models in [Some(false), Some(true), None] {
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let base = format!("http://{}/v1", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let mut stream = BufReader::new(stream);
+                let mut line = String::new();
+                stream.read_line(&mut line).await.unwrap();
+                let is_me = line.split_whitespace().nth(1) == Some("/v1/me");
+                loop {
+                    line.clear();
+                    stream.read_line(&mut line).await.unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                }
+                let (status, body) = if is_me && models.is_some() {
+                    ("200 OK", serde_json::json!({
+                        "account_id": "fixture", "email": "", "tier": "none", "status": "active",
+                        "capabilities": {"models": models.unwrap()}
+                    }).to_string())
+                } else {
+                    ("503 Service Unavailable", "{}".to_string())
+                };
+                stream.get_mut().write_all(format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()
+                ).as_bytes()).await.unwrap();
+            }
+        });
+        let home = tempfile::TempDir::new()?;
+        let output = tokio::time::timeout(
+            Duration::from_secs(30),
+            tokio::process::Command::new(env!("CARGO_BIN_EXE_jcode"))
+                .args(["usage", "--json"])
+                .env_clear()
+                .env("HOME", home.path())
+                .env("USERPROFILE", home.path())
+                .env("JCODE_HOME", home.path())
+                .env("JCODE_TEST_SESSION", "1")
+                .env("JCODE_DISABLE_PRICING_REFRESH", "1")
+                .env("JCODE_API_BASE", base)
+                .env("JCODE_API_KEY", "fixture-key")
+                .stdin(Stdio::null())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await??;
+        server.abort();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+        let provider = report["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["provider_name"] == "Jcode Subscription")
+            .unwrap();
+        assert_eq!(
+            provider.get("models").and_then(|value| value.as_bool()),
+            models
+        );
+        assert_eq!(provider["error"].is_null(), models.is_some());
     }
     Ok(())
 }

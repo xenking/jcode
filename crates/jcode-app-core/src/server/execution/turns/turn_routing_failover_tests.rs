@@ -131,7 +131,7 @@ fn a_spent_login_moves_the_session_once_and_every_later_request_follows() {
         .expect("test runtime")
         .block_on(async {
             let home = tempfile::tempdir().unwrap();
-            let prev_home = std::env::var_os("JCODE_HOME");
+            let prev_home = jcode_env::var_os("JCODE_HOME");
             crate::env::set_var("JCODE_HOME", home.path());
             std::fs::write(
                 home.path().join("config.toml"),

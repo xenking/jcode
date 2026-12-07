@@ -376,7 +376,7 @@ mod durable_error_tests {
     impl TestHome {
         fn new() -> Self {
             let home = tempfile::tempdir().unwrap();
-            let old = std::env::var_os("JCODE_HOME");
+            let old = jcode_env::var_os("JCODE_HOME");
             crate::env::set_var("JCODE_HOME", home.path());
             Self {
                 previous: old,

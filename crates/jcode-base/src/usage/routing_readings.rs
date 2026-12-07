@@ -232,7 +232,8 @@ fn seat_monthly_reading(usage: &OpenAIUsageData, aged: bool, now: i64) -> Option
 /// unlimited one and an empty one are no pool. A balance only shrinks or is
 /// topped up, so a sample older than the polling interval no longer says how
 /// much is left. `pays_past_limits` is the provider's own statement, taken at
-/// fetch time, that credits fund requests once the plan window is spent.
+/// fetch time, that credits fund requests, before or after the plan window is
+/// spent.
 pub(crate) fn openai_balances(usage: &OpenAIUsageData) -> Vec<Balance> {
     if usage.last_error.is_some()
         || usage

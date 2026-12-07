@@ -13,7 +13,7 @@ fn image_identity_survives_shake_and_snapcompact_persistence() -> anyhow::Result
             }
         }
     }
-    let _home = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _home = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     let mut session = Session::create_with_id("image_snapcompact_test".into(), None, None);
     session.add_message(
@@ -99,7 +99,7 @@ fn screenshot_lookup_survives_reload_decay() -> anyhow::Result<()> {
             }
         }
     }
-    let _home = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _home = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     let mut session = Session::create_with_id("image_decay_test".into(), None, None);
     for i in 0..20 {
@@ -149,7 +149,7 @@ fn image_lookup_survives_request_size_recovery() -> anyhow::Result<()> {
             }
         }
     }
-    let _home = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _home = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     let mut session = Session::create_with_id("image_strip_test".into(), None, None);
     session.add_message(

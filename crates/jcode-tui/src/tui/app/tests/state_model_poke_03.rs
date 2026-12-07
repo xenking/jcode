@@ -1647,7 +1647,7 @@ impl AzureLoginEnvGuard {
     fn save(keys: &[&'static str]) -> Self {
         let saved = keys
             .iter()
-            .map(|key| (*key, std::env::var(key).ok()))
+            .map(|key| (*key, jcode_env::var(key).ok()))
             .collect();
         for key in keys {
             crate::env::remove_var(key);
@@ -1741,7 +1741,7 @@ fn test_azure_login_completion_switches_local_model_without_completion() {
     assert_eq!(auth_changed.load(Ordering::SeqCst), 1);
     assert_eq!(complete_calls.load(Ordering::SeqCst), 0);
     assert_eq!(
-        std::env::var("JCODE_RUNTIME_PROVIDER").as_deref(),
+        jcode_env::var("JCODE_RUNTIME_PROVIDER").as_deref(),
         Ok("azure-openai")
     );
     assert_eq!(
@@ -1917,7 +1917,7 @@ GPT:
 #[test]
 fn test_login_smoke_model_picker_renders_unstacked_provider_rows() {
     const CHILD_ENV: &str = "JCODE_LOGIN_SMOKE_PICKER_CHILD";
-    if std::env::var_os(CHILD_ENV).is_none() {
+    if jcode_env::var_os(CHILD_ENV).is_none() {
         let home = tempfile::tempdir().expect("isolated model picker home");
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("tui::app::tests::test_login_smoke_model_picker_renders_unstacked_provider_rows")

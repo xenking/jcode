@@ -13,7 +13,7 @@ struct Env {
 impl Env {
     fn new() -> Self {
         let lock = crate::storage::lock_test_env();
-        let previous = std::env::var_os("JCODE_HOME");
+        let previous = jcode_env::var_os("JCODE_HOME");
         let home = tempfile::tempdir().unwrap();
         crate::env::set_var("JCODE_HOME", home.path());
         Self {

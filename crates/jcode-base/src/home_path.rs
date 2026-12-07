@@ -6,7 +6,7 @@ use std::path::PathBuf;
 /// Expand a leading `~/` to the home directory.
 pub fn expand_home(path: &str) -> PathBuf {
     if let Some(rest) = path.strip_prefix("~/")
-        && let Some(home) = dirs::home_dir()
+        && let Some(home) = jcode_env::home_dir()
     {
         return home.join(rest);
     }

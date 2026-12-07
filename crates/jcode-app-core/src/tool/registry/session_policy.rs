@@ -5,17 +5,6 @@ use std::sync::{LazyLock, RwLock as StdRwLock};
 
 use super::*;
 
-pub(super) fn tool_hooks_configured() -> bool {
-    crate::config::config()
-        .hooks
-        .pre_tool_transform
-        .as_ref()
-        .is_some_and(|v| v.iter().any(|s| !s.trim().is_empty()))
-        || ["pre_tool", "post_tool", "post_tool_feedback"]
-            .iter()
-            .any(|event| crate::hooks::hook_configured(event))
-}
-
 pub(super) fn budget_reporting_call(name: &str, input: &Value) -> bool {
     name == "todo"
         || (name == "swarm"
@@ -416,5 +405,85 @@ mod read_only_tests {
             .await
             .unwrap();
         assert!(output.output.contains("test result"));
+    }
+
+    /// A configured `pre_tool` hook still gates every call, but it no longer
+    /// hides what a call does: dispatch classifies the input the gate let
+    /// through, so a read-only worker reads, plans and reads in parallel.
+    #[cfg(unix)]
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_configured_hook_keeps_tool_effects_and_read_only_workers_working() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _env = crate::storage::lock_test_env();
+        let _hooks = jcode_base::hooks::TestHooksGuard::allow();
+        let home = tempfile::tempdir().unwrap();
+        let _home = TestHomeGuard::new(home.path());
+        let hook = home.path().join("gate.sh");
+        std::fs::write(
+            &hook,
+            "#!/bin/sh\ninput=$(cat)\nprintf '%s\\n' \"$JCODE_HOOK_TOOL_NAME\" >> \"${0%/*}/calls\"\ncase \"$input\" in *forbidden*) echo 'no forbidden reads' >&2; exit 2 ;; esac\nexit 0\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let previous = jcode_env::var_os("JCODE_HOOK_PRE_TOOL");
+        crate::env::set_var("JCODE_HOOK_PRE_TOOL", &hook);
+        crate::config::invalidate_config_cache();
+
+        let registry = Registry::new(Arc::new(MockProvider)).await;
+        let mut ctx = mcp_test_context(home.path());
+        ctx.session_id = "read-only-hooked".into();
+        let _policy = register_granted_tool_policy(
+            &ctx.session_id,
+            None,
+            HashSet::new(),
+            true,
+            jcode_session_types::WorkerIsolation::ReadOnly,
+        );
+        std::fs::write(home.path().join("notes.txt"), "worker notes\n").unwrap();
+        std::fs::write(home.path().join("forbidden.txt"), "secret\n").unwrap();
+        let read = |name: &str| {
+            serde_json::json!({
+                "intent": "Read a file",
+                "file_path": home.path().join(name).display().to_string(),
+            })
+        };
+
+        let effect = registry.effect("read", &read("notes.txt"), &ctx).await;
+        let direct = registry
+            .execute("read", read("notes.txt"), ctx.clone())
+            .await;
+        let parallel = registry
+            .execute_parallel_read("read", read("notes.txt"), ctx.clone())
+            .await;
+        let planned = registry
+            .execute(
+                "todo",
+                serde_json::json!({"intent": "Show the plan"}),
+                ctx.clone(),
+            )
+            .await;
+        let gated = registry
+            .execute_parallel_read("read", read("forbidden.txt"), ctx)
+            .await;
+        let calls = std::fs::read_to_string(home.path().join("calls")).unwrap_or_default();
+
+        match previous {
+            Some(value) => crate::env::set_var("JCODE_HOOK_PRE_TOOL", value),
+            None => crate::env::remove_var("JCODE_HOOK_PRE_TOOL"),
+        }
+        crate::config::invalidate_config_cache();
+
+        assert!(effect.parallel_safe(), "{effect:?}");
+        assert!(direct.unwrap().output.contains("worker notes"));
+        assert!(parallel.unwrap().output.contains("worker notes"));
+        planned.unwrap();
+        let error = gated.unwrap_err().to_string();
+        assert!(error.contains("no forbidden reads"), "{error}");
+        assert_eq!(
+            calls.lines().collect::<Vec<_>>(),
+            ["read", "read", "todo", "read"]
+        );
     }
 }

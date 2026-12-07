@@ -85,11 +85,10 @@ fn owner_alive(pid: u32) -> Result<bool> {
     if pid <= 0 {
         bail!("rollout generation evidence has no valid owner PID")
     }
-    // SAFETY: signal zero only checks existence/permissions, it sends no signal.
-    if unsafe { libc::kill(pid, 0) } == 0 {
-        return Ok(true);
-    }
-    let error = std::io::Error::last_os_error();
+    let error = match jcode_sys::kill(pid, 0) {
+        Ok(()) => return Ok(true),
+        Err(error) => error,
+    };
     match error.raw_os_error() {
         Some(libc::ESRCH) => Ok(false),
         Some(libc::EPERM) => Ok(true),

@@ -12,7 +12,7 @@ async fn journal_tail_pages_from_live_to_busy_with_snapshot_replay_events() {
     use crate::tool::Registry;
     let _env = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let old_home = std::env::var_os("JCODE_HOME");
+    let old_home = jcode_env::var_os("JCODE_HOME");
     struct Restore(Option<std::ffi::OsString>);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -122,7 +122,7 @@ async fn initial_history_page_replays_context_occupancy_but_scrollback_does_not(
     use crate::tool::Registry;
     let _env = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let old_home = std::env::var_os("JCODE_HOME");
+    let old_home = jcode_env::var_os("JCODE_HOME");
     struct Restore(Option<std::ffi::OsString>);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -558,7 +558,7 @@ fn complete_rows_are_returned_before_a_large_older_row() {
 fn generate_large_runtime_fixture() {
     use crate::message::{ContentBlock, Role};
     use crate::session::{Session, StoredCompactionState};
-    let home = std::env::var("JCODE_HOME").expect("isolated JCODE_HOME required");
+    let home = jcode_env::var("JCODE_HOME").expect("isolated JCODE_HOME required");
     assert!(home.contains("hmb2"), "refuse non-scratch JCODE_HOME");
     let mut session = Session::create_with_id(
         "session_bounded_fixture".into(),

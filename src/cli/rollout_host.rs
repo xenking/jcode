@@ -94,15 +94,15 @@ pub struct MacHost {
 
 impl MacHost {
     pub fn new() -> Result<Self> {
-        let home = dirs::home_dir().context("no home directory")?;
+        let home = jcode_env::home_dir().context("no home directory")?;
         let jcode_home = std::path::absolute(crate::storage::jcode_dir()?)?;
-        let projects = std::env::var_os("JCODE_ROLLOUT_PROJECTS")
+        let projects = jcode_env::var_os("JCODE_ROLLOUT_PROJECTS")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join("Projects/github.com/xenking"));
         let worktrees = jcode_home.join("wt/rollout");
         let jcode_worktree = worktrees.join("jcode");
         let desktop_worktree = worktrees.join("jcode-desktop");
-        let (cli_target_dir, desktop_target_dir) = match std::env::var_os("CARGO_TARGET_DIR") {
+        let (cli_target_dir, desktop_target_dir) = match jcode_env::var_os("CARGO_TARGET_DIR") {
             Some(path) if !path.is_empty() => {
                 let path = std::path::absolute(path)?;
                 (path.clone(), path)
@@ -114,7 +114,7 @@ impl MacHost {
         };
         let toolchain = toolchain::Toolchain::detect();
         let runtime_dir = rollout_runtime_dir()?;
-        let daemon_socket = std::env::var_os("JCODE_SOCKET")
+        let daemon_socket = jcode_env::var_os("JCODE_SOCKET")
             .map(PathBuf::from)
             .unwrap_or_else(|| runtime_dir.join("jcode.sock"));
         Ok(Self {
@@ -136,7 +136,7 @@ impl MacHost {
             },
             developer_dir: toolchain.developer_dir,
             jcode_home,
-            own_session: std::env::var_os("JCODE_SESSION_ID")
+            own_session: jcode_env::var_os("JCODE_SESSION_ID")
                 .map(|value| {
                     value
                         .into_string()
@@ -308,7 +308,7 @@ impl MacHost {
             .arg(&self.layout.dist_dir)
             .arg("--path")
             .arg(
-                std::env::var_os("SPARKLE_ROOT")
+                jcode_env::var_os("SPARKLE_ROOT")
                     .filter(|path| !path.is_empty())
                     .map(PathBuf::from)
                     .unwrap_or_else(|| self.layout.dist_dir.join("sparkle")),
@@ -869,7 +869,7 @@ fn daemon_members(
 }
 
 fn rollout_runtime_dir() -> Result<PathBuf> {
-    if let Some(dir) = std::env::var_os("JCODE_RUNTIME_DIR") {
+    if let Some(dir) = jcode_env::var_os("JCODE_RUNTIME_DIR") {
         return Ok(PathBuf::from(dir));
     }
     user_runtime_dir()
@@ -878,24 +878,7 @@ fn rollout_runtime_dir() -> Result<PathBuf> {
 fn user_runtime_dir() -> Result<PathBuf> {
     #[cfg(target_os = "macos")]
     {
-        let len = unsafe { libc::confstr(libc::_CS_DARWIN_USER_TEMP_DIR, std::ptr::null_mut(), 0) };
-        if len == 0 {
-            bail!("cannot determine macOS user runtime directory");
-        }
-        let mut buf = vec![0u8; len];
-        let written = unsafe {
-            libc::confstr(
-                libc::_CS_DARWIN_USER_TEMP_DIR,
-                buf.as_mut_ptr().cast(),
-                buf.len(),
-            )
-        };
-        if written == 0 || written > buf.len() {
-            bail!("cannot read macOS user runtime directory");
-        }
-        use std::os::unix::ffi::OsStringExt;
-        buf.truncate(written - 1);
-        Ok(PathBuf::from(std::ffi::OsString::from_vec(buf)))
+        jcode_sys::user_temp_dir().context("cannot determine macOS user runtime directory")
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -941,19 +924,7 @@ fn output(command: &mut Command) -> Result<String> {
 /// The executable a process runs, from the kernel rather than its argv.
 #[cfg(all(test, target_os = "macos"))]
 fn executable_of(pid: u32) -> Option<PathBuf> {
-    let mut buffer = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    let length = unsafe {
-        libc::proc_pidpath(
-            pid as libc::c_int,
-            buffer.as_mut_ptr().cast(),
-            buffer.len() as u32,
-        )
-    };
-    if length <= 0 {
-        return None;
-    }
-    buffer.truncate(length as usize);
-    Some(PathBuf::from(String::from_utf8(buffer).ok()?))
+    jcode_sys::proc_pidpath(pid as i32).ok()
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -1288,7 +1259,7 @@ mod tests {
     #[test]
     fn runtime_dir_ignores_agent_tmpdir() {
         const CHILD: &str = "JCODE_ROLLOUT_RUNTIME_TEST_CHILD";
-        if std::env::var_os(CHILD).is_some() {
+        if jcode_env::var_os(CHILD).is_some() {
             let expected = output(Command::new("getconf").arg("DARWIN_USER_TEMP_DIR")).unwrap();
             let actual = rollout_runtime_dir().unwrap();
             assert_eq!(actual, PathBuf::from(expected.trim()));
@@ -1312,7 +1283,7 @@ mod tests {
     #[test]
     fn legacy_daemon_without_identity_stays_unknown_across_hardlink_aliases() {
         const CHILD: &str = "JCODE_ROLLOUT_HARDLINK_TEST_SOCKET";
-        if let Some(socket) = std::env::var_os(CHILD) {
+        if let Some(socket) = jcode_env::var_os(CHILD) {
             let listener = UnixListener::bind(socket).unwrap();
             let (mut stream, _) = listener.accept().unwrap();
             let mut request = String::new();

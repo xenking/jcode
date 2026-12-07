@@ -774,7 +774,7 @@ fn full_text_index_backs_the_query_it_claims_to() {
 #[test]
 #[ignore = "needs JCODE_SEARCH_PERF_DIR pointing at a copy of a real sessions dir"]
 fn backfill_and_query_latency() {
-    let Ok(root) = std::env::var("JCODE_SEARCH_PERF_DIR") else {
+    let Ok(root) = jcode_env::var("JCODE_SEARCH_PERF_DIR") else {
         eprintln!("set JCODE_SEARCH_PERF_DIR to a copy of a sessions directory");
         return;
     };

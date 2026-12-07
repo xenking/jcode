@@ -99,6 +99,8 @@ pub mod background_worker;
 #[path = "jobs/detached_jobs.rs"]
 pub mod detached_jobs;
 pub mod env;
+#[path = "jobs/git_push_hook.rs"]
+pub mod git_push_hook;
 #[path = "ui/hook_approval.rs"]
 mod hook_approval;
 #[path = "mcp/mcp.rs"]
@@ -177,9 +179,7 @@ pub(crate) use session_policy::{
     SessionToolPolicyRegistration, register_granted_tool_policy, session_allows_tool,
     session_delegable_tool_selection, session_mcp_alias_is_allowed,
 };
-use session_policy::{
-    budget_reporting_call, ensure_mcp_action_allowed, session_tool_policy, tool_hooks_configured,
-};
+use session_policy::{budget_reporting_call, ensure_mcp_action_allowed, session_tool_policy};
 #[cfg(test)]
 pub(crate) use session_policy::{
     clear_session_tool_policy, register_session_tool_policy, session_mcp_dispatch_is_allowed,
@@ -327,7 +327,7 @@ enum Dispatch<'a> {
 }
 
 fn dispatched_effect(tool: &dyn Tool, name: &str, input: &Value, ctx: &ToolContext) -> ToolEffect {
-    if remote_exec::routes(name, &ctx.session_id) || tool_hooks_configured() {
+    if remote_exec::routes(name, &ctx.session_id) {
         ToolEffect::Unknown
     } else {
         tool.effect(input, ctx)
@@ -561,13 +561,13 @@ impl Registry {
         input: &Value,
         ctx: ToolContext,
     ) -> Option<mcp_approval::PreparedApproval> {
+        let resolved = Self::resolve_tool_name_for_session(&ctx.session_id, name);
         // Hooks can depend on previous tools and rewrite the actual arguments.
-        if crate::hooks::hook_configured("pre_tool")
-            || crate::config::config().hooks.pre_tool_transform.is_some()
+        if crate::hooks::hook_configured("pre_tool", Some(resolved))
+            || crate::hooks::hook_configured("pre_tool_transform", Some(resolved))
         {
             return None;
         }
-        let resolved = Self::resolve_tool_name_for_session(&ctx.session_id, name);
         if let Some(policy) = session_tool_policy(&ctx.session_id)
             && (policy
                 .allowed_tools
@@ -865,28 +865,6 @@ impl Registry {
             return rejected;
         }
 
-        let mut read_guard = None;
-        let mut write_guard = None;
-        match dispatch {
-            Dispatch::Direct => {}
-            Dispatch::ParallelRead => anyhow::ensure!(
-                dispatched_effect(tool.as_ref(), resolved_name, &input, &ctx).parallel_safe(),
-                "Parallel read eligibility changed before execution"
-            ),
-            Dispatch::Replay => anyhow::ensure!(
-                dispatched_effect(tool.as_ref(), resolved_name, &input, &ctx).replay_safe(),
-                "Replay eligibility changed before execution"
-            ),
-            Dispatch::Group(group) => {
-                if dispatched_effect(tool.as_ref(), resolved_name, &input, &ctx).group_exclusive() {
-                    write_guard = Some(group.write().await);
-                } else {
-                    read_guard = Some(group.read().await);
-                }
-            }
-        }
-        let _dispatch_guards = (read_guard, write_guard);
-
         let working_dir = ctx
             .working_dir
             .as_ref()
@@ -951,6 +929,28 @@ impl Registry {
                 hook_approval::require(&ctx, command, &reason, justification).await?;
             }
         }
+
+        let mut read_guard = None;
+        let mut write_guard = None;
+        match dispatch {
+            Dispatch::Direct => {}
+            Dispatch::ParallelRead => anyhow::ensure!(
+                dispatched_effect(tool.as_ref(), resolved_name, &input, &ctx).parallel_safe(),
+                "Parallel read eligibility changed before execution"
+            ),
+            Dispatch::Replay => anyhow::ensure!(
+                dispatched_effect(tool.as_ref(), resolved_name, &input, &ctx).replay_safe(),
+                "Replay eligibility changed before execution"
+            ),
+            Dispatch::Group(group) => {
+                if dispatched_effect(tool.as_ref(), resolved_name, &input, &ctx).group_exclusive() {
+                    write_guard = Some(group.write().await);
+                } else {
+                    read_guard = Some(group.read().await);
+                }
+            }
+        }
+        let _dispatch_guards = (read_guard, write_guard);
 
         if !is_custom && tool.mcp_identity().is_none() {
             validation::normalize_optional_nulls(&mut input, &schema);

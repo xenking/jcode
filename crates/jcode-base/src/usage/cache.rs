@@ -216,7 +216,7 @@ mod account_snapshot_tests {
                 }
             }
         }
-        let _restore = Restore(std::env::var_os("JCODE_HOME"));
+        let _restore = Restore(jcode_env::var_os("JCODE_HOME"));
         crate::env::set_var("JCODE_HOME", dir.path());
         for (label, reset) in [
             ("hydrate-future", "2999-01-01T00:00:00Z"),
@@ -805,6 +805,7 @@ pub(super) fn provider_report_from_usage_data(
         provider_name: display_name,
         limits,
         extra_info,
+        models: None,
         hard_limit_reached: false,
         openai_credit_overage: false,
         openai_reset_credits: None,
@@ -946,6 +947,7 @@ pub(super) fn provider_report_from_openai_usage_data(
         provider_name: display_name,
         limits,
         extra_info: Vec::new(),
+        models: None,
         hard_limit_reached: data.hard_limit_reached,
         openai_credit_overage: data.credit_overage,
         openai_reset_credits: data.openai_reset_credits.clone(),

@@ -31,7 +31,7 @@ pub(super) fn record_auto_reload_attempt() {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let prev = std::env::var(AUTO_RELOAD_LOOP_GUARD_ENV).ok();
+    let prev = jcode_env::var(AUTO_RELOAD_LOOP_GUARD_ENV).ok();
     let next = format_next_auto_reload_loop_guard(prev.as_deref(), now_secs);
     crate::env::set_var(AUTO_RELOAD_LOOP_GUARD_ENV, next);
 }
@@ -41,12 +41,12 @@ pub(super) fn auto_reload_loop_guard_tripped() -> bool {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let raw = std::env::var(AUTO_RELOAD_LOOP_GUARD_ENV).ok();
+    let raw = jcode_env::var(AUTO_RELOAD_LOOP_GUARD_ENV).ok();
     auto_reload_loop_guard_tripped_at(raw.as_deref(), now_secs)
 }
 
 pub(super) fn clear_auto_reload_loop_guard() {
-    if std::env::var_os(AUTO_RELOAD_LOOP_GUARD_ENV).is_some() {
+    if jcode_env::var_os(AUTO_RELOAD_LOOP_GUARD_ENV).is_some() {
         crate::env::remove_var(AUTO_RELOAD_LOOP_GUARD_ENV);
     }
 }

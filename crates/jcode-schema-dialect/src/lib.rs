@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 //! Provider JSON Schema compatibility, as a system rather than a patch queue.
 //!
 //! # The recurring bug
@@ -35,6 +36,11 @@ pub mod keyword;
 pub mod quirks;
 pub mod registry;
 pub mod rejection;
+
+// Production builds read the quirk-store path through jcode_env. Test builds use a
+// per-thread redirect instead, so name the dependency there to keep it counted.
+#[cfg(any(test, feature = "test-support"))]
+use jcode_env as _;
 
 pub use conformance::{
     ConformanceError, must_not_contain_unsupported_constructs, must_preserve_meaning,

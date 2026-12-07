@@ -272,7 +272,7 @@ pub struct OpenAIUsageData {
     pub seven_day: Option<OpenAIUsageWindow>,
     pub spark: Option<OpenAIUsageWindow>,
     pub hard_limit_reached: bool,
-    /// Paid credits keep serving after the plan window is spent.
+    /// Paid credits fund requests, before or after the plan window is spent.
     pub credit_overage: bool,
     pub openai_reset_credits: Option<jcode_usage_types::OpenAiResetCredits>,
     /// Credits the account is paid in, such as a workspace seat's monthly cap.
@@ -322,9 +322,9 @@ impl OpenAIUsageData {
     }
 
     pub fn exhausted(&self) -> bool {
-        // A spent plan window funded by paid credits still serves requests
-        // (the Codex CLI keeps using it). Live usage_limit_reached errors
-        // stay authoritative for blocking.
+        // A plan window funded by paid credits still serves requests, before
+        // or after it is spent (the Codex CLI keeps using it). Live
+        // usage_limit_reached errors stay authoritative for blocking.
         if self.credit_overage {
             return false;
         }

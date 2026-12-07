@@ -23,6 +23,8 @@
 //! cancellation reaches the in-flight provider stream no matter which handle
 //! instance received the request.
 
+pub mod remote;
+
 use jcode_agent_runtime::InterruptSignal;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -329,6 +331,7 @@ pub fn active_session_ids() -> Vec<String> {
 /// "Interrupting..." and the model keeps generating (issue #732, regression of
 /// issue #428).
 pub fn rename_active_turns(old_session_id: &str, new_session_id: &str) {
+    remote::rename(old_session_id, new_session_id);
     if old_session_id == new_session_id {
         return;
     }
@@ -414,7 +417,7 @@ mod tests {
     #[test]
     fn poisoned_turn_registry_preserves_live_cancellation_and_cleanup() {
         const CHILD: &str = "JCODE_TEST_POISONED_TURN_REGISTRY";
-        if std::env::var_os(CHILD).is_none() {
+        if jcode_env::var_os(CHILD).is_none() {
             let home = tempfile::tempdir().unwrap();
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "turn_cancel_registry::tests::poisoned_turn_registry_preserves_live_cancellation_and_cleanup", "--test-threads=1"])

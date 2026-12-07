@@ -19,7 +19,7 @@ impl Peer {
     pub(super) fn of(stream: &Stream) -> Self {
         if !stream
             .peer_cred()
-            .is_ok_and(|cred| cred.uid() == unsafe { libc::geteuid() })
+            .is_ok_and(|cred| cred.uid() == jcode_sys::geteuid())
         {
             return Self::Unverified;
         }

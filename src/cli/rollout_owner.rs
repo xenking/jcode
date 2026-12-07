@@ -24,13 +24,9 @@ impl Lease {
         let fd = self.lock.as_raw_fd();
         // A killed CLI must not let another prep in while cargo/package still
         // uses the shared inputs. Clear CLOEXEC only in the mutating child.
+        // SAFETY: the hook only calls fcntl, which is async-signal-safe.
         unsafe {
-            command.pre_exec(move || {
-                if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
+            command.pre_exec(move || jcode_sys::set_cloexec_raw(fd, false));
         }
     }
 }

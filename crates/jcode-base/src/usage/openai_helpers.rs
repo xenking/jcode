@@ -12,7 +12,7 @@ pub(super) struct ParsedOpenAIUsageReport {
     pub(super) hard_limit_reached: bool,
     pub(super) available_reset_count: Option<u64>,
     pub(super) ordinary_usage_allowed: Option<bool>,
-    /// Paid credits fund requests past the spent plan window.
+    /// Paid credits fund requests, before or after the plan window is spent.
     pub(super) credit_overage: bool,
     /// Credit balance and spend, when the account is paid in credits.
     pub(super) credits: Option<jcode_usage_types::CreditsReport>,
@@ -262,16 +262,13 @@ pub(super) fn parse_openai_hard_limit_reached(json: &serde_json::Value) -> bool 
         == Some(false)
 }
 
-/// Whether paid credits keep a spent plan window usable. `/wham/usage` only
-/// describes the plan allowance; Codex CLI keeps serving from the credit
-/// balance once it is spent, so a funded account must not be parked until the
-/// weekly reset (the Codex CLI makes the same call). Only plan
-/// exhaustion qualifies: a refusal for any other reason is not something a
-/// balance can pay for.
-fn parse_openai_credit_overage(json: &serde_json::Value, plan_limit_reached: bool) -> bool {
-    if !plan_limit_reached {
-        return false;
-    }
+/// Whether paid credits fund requests. `/wham/usage` only describes the plan
+/// allowance; Codex CLI keeps serving from the credit balance once it is
+/// spent, and jcode steers away from the plan before the provider's own wall.
+/// The provider's standing permission is the same in both cases: credits
+/// exist and neither the overage limit nor spend control blocks them. The
+/// current plan usage does not change it.
+fn parse_openai_credits_usable(json: &serde_json::Value) -> bool {
     let Some(credits) = json.get("credits").and_then(serde_json::Value::as_object) else {
         return false;
     };
@@ -380,7 +377,7 @@ pub(super) fn parse_openai_usage_payload(json: &serde_json::Value) -> ParsedOpen
     let hard_limit_reached = parse_openai_hard_limit_reached(json);
     let mut parsed = ParsedOpenAIUsageReport {
         hard_limit_reached,
-        credit_overage: parse_openai_credit_overage(json, hard_limit_reached),
+        credit_overage: parse_openai_credits_usable(json),
         credits: super::credits::openai_credits(json),
         available_reset_count: json
             .get("rate_limit_reset_credits")

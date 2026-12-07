@@ -213,6 +213,22 @@ pub(super) fn apply_failover_target(
     target: &FailoverTarget,
     event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) -> anyhow::Result<()> {
+    if let Some(reason) = (jcode_provider_core::AutomaticFailoverEligibility {
+        automatic_consent: crate::config::Config::load()
+            .provider
+            .cross_provider_failover
+            == crate::config::CrossProviderFailoverMode::Countdown,
+        source_pool_member: super::provider_control::automatic_failover_source_is_pool_member(
+            agent,
+        ),
+        target_pool_approved: crate::provider::MultiProvider::is_failover_route_pool_approved(
+            &target.spec,
+        ),
+    })
+    .denial_reason()
+    {
+        anyhow::bail!("Auto-switch canceled: {reason}.");
+    }
     match target.selection.as_ref() {
         Some(selection) => agent.set_route_selection(selection)?,
         None => agent.set_model(&target.spec)?,
@@ -1147,6 +1163,10 @@ pub(super) async fn retry_turn_with_server_failover(
 #[cfg(test)]
 #[path = "turn_failover_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "turn_failover_membership_tests.rs"]
+mod membership_tests;
 
 #[cfg(test)]
 #[path = "turn_routing_failover_tests.rs"]

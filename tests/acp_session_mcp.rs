@@ -143,11 +143,11 @@ async fn acp_installs_tools_on_new_and_load_without_sharing_or_persisting_server
     std::fs::write(home.join("config.toml"), "[tools]\nmcp_tools = 'eager'\n").unwrap();
     let port_file = root.join("port");
     let fake_script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/fake_openai_server.py");
-    let path = std::env::var_os("PATH").unwrap();
+    let path = jcode_env::var_os("PATH").unwrap();
     let _provider = Command::new("python3")
         .arg(fake_script)
         .arg(
-            std::env::var("JCODE_ACP_TEST_PORT")
+            jcode_env::var("JCODE_ACP_TEST_PORT")
                 .as_deref()
                 .unwrap_or("0"),
         )

@@ -50,7 +50,7 @@ fn sources(project_dir: Option<&Path>) -> Vec<(PathBuf, Kind)> {
     if let Ok(dir) = crate::storage::jcode_dir() {
         sources.push((dir.join("mcp.json"), Kind::Plain));
     }
-    if std::env::var_os("JCODE_DISABLE_CLAUDE_MCP").is_none() {
+    if jcode_env::var_os("JCODE_DISABLE_CLAUDE_MCP").is_none() {
         if let Ok(path) = crate::storage::user_home_path(".claude.json") {
             sources.push((path, Kind::ClaudeJson));
         }
