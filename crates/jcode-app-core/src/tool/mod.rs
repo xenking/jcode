@@ -930,8 +930,6 @@ impl Registry {
             }
         }
 
-        // Classify the input the gates let through. A hook may have rewritten
-        // it, and dispatch must describe the call that actually runs.
         let mut read_guard = None;
         let mut write_guard = None;
         match dispatch {
