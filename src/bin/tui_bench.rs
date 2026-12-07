@@ -603,6 +603,7 @@ fn session_to_display_messages(session: &Session, max_messages: usize) -> Vec<Di
             Some(StoredDisplayRole::JarvisUser) => DisplayMessage::jarvis_user(text),
             Some(StoredDisplayRole::BackgroundTask) => DisplayMessage::background_task(text),
             Some(role) if role.is_context() => DisplayMessage::system(text),
+            Some(_) => DisplayMessage::system(text),
             None => match message.role {
                 Role::User => DisplayMessage::user(text),
                 Role::Assistant => DisplayMessage::assistant(text),

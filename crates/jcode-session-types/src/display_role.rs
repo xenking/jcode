@@ -78,7 +78,7 @@ pub fn interruption_notice_text(skipped_tools: usize) -> String {
 /// before the typed display role stored the same line as plain user text, so
 /// this also recognizes those records.
 #[allow(
-    clippy::manual_ok,
+    clippy::manual_ok_err,
     reason = "the swallowed-error ratchet rejects .ok() in production code"
 )]
 pub fn parse_interruption_notice(text: &str) -> Option<u32> {
