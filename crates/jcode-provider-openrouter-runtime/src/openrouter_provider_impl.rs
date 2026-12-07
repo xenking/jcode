@@ -408,6 +408,10 @@ impl Provider for OpenRouterProvider {
     }
 
     fn set_model(&self, model: &str) -> Result<()> {
+        anyhow::ensure!(
+            !jcode_provider_core::models::is_retired_deepseek_pro(model),
+            "DeepSeek Pro is not selectable"
+        );
         // OpenRouter accepts any model ID - validation happens at API call time
         // This allows using any model without needing to pre-fetch the list
         let trimmed = model.trim();
@@ -562,7 +566,10 @@ impl Provider for OpenRouterProvider {
         if subscription && jcode_base::subscription_catalog::models_served() != Some(true) {
             return Vec::new();
         }
-        let finalize = |models: Vec<String>| self.filter_profile_chat_supported_models(models);
+        let finalize = |mut models: Vec<String>| {
+            models.retain(|model| !jcode_provider_core::models::is_retired_deepseek_pro(model));
+            self.filter_profile_chat_supported_models(models)
+        };
         let with_current_model = |mut models: Vec<String>| {
             let current = self.model();
             if !current.trim().is_empty() && !models.iter().any(|model| model == &current) {

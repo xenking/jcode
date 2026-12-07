@@ -157,9 +157,42 @@ pub fn provider_key_from_hint(provider_hint: Option<&str>) -> Option<&'static st
     }
 }
 
+/// Legacy IDs remain valid for history and metadata, not active selection.
+pub fn is_retired_deepseek_pro(model: &str) -> bool {
+    model.split(['/', ':', '@']).any(|part| {
+        let mut words = part.trim().split(|c: char| !c.is_ascii_alphanumeric());
+        words
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case("deepseek"))
+            && words.any(|word| word.eq_ignore_ascii_case("pro"))
+    })
+}
+
 pub fn is_listable_model_name(model: &str) -> bool {
     let trimmed = model.trim();
-    !trimmed.is_empty() && !matches!(trimmed, "copilot models" | "openrouter models")
+    !trimmed.is_empty()
+        && !is_retired_deepseek_pro(trimmed)
+        && !matches!(trimmed, "copilot models" | "openrouter models")
+}
+
+#[cfg(test)]
+#[test]
+fn deepseek_pro_aliases_are_not_listable() {
+    for model in [
+        "deepseek-v4-pro",
+        "deepseek-ai/DeepSeek-V4-Pro",
+        "openrouter:deepseek/deepseek-v4-pro-0813:free",
+        "opencode-go:deepseek-v4-pro-together",
+    ] {
+        assert!(!is_listable_model_name(model), "{model}");
+    }
+    for model in [
+        "deepseek-flash",
+        "deepseek/deepseek-v4-flash",
+        "custom/vendor-pro",
+    ] {
+        assert!(is_listable_model_name(model), "{model}");
+    }
 }
 
 fn model_id_for_capability_lookup(model: &str, provider: Option<&str>) -> (String, bool) {

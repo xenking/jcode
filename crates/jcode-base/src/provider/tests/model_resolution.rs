@@ -996,7 +996,7 @@ fn test_configured_direct_compatible_profiles_are_listed_without_openrouter_key(
                         && route.api_method == "openai-compatible:deepseek"
                         && route.available
                 }));
-                assert!(routes.iter().any(|route| {
+                assert!(!routes.iter().any(|route| {
                     route.model == "deepseek-v4-pro"
                         && route.provider == "DeepSeek"
                         && route.api_method == "openai-compatible:deepseek"
@@ -1157,10 +1157,10 @@ fn test_config_default_provider_deepseek_applies_without_openrouter_key() {
             };
 
             provider
-                .set_config_default_model("deepseek-v4-pro", Some("deepseek"))
+                .set_config_default_model("deepseek-v4-flash", Some("deepseek"))
                 .expect("configured DeepSeek default must bind the profile runtime");
             assert_eq!(provider.active_provider(), ActiveProvider::OpenRouter);
-            assert_eq!(provider.model(), "deepseek-v4-pro");
+            assert_eq!(provider.model(), "deepseek-v4-flash");
             assert_eq!(provider.display_name(), "DeepSeek");
         })
     });
@@ -1192,10 +1192,10 @@ fn test_profile_prefixed_model_switch_reinitializes_direct_compatible_runtime() 
                 };
 
                 provider
-                    .set_model("deepseek:deepseek-v4-pro")
+                    .set_model("deepseek:deepseek-v4-flash")
                     .expect("DeepSeek profile-prefixed model should initialize direct provider");
                 assert_eq!(provider.active_provider(), ActiveProvider::OpenRouter);
-                assert_eq!(provider.model(), "deepseek-v4-pro");
+                assert_eq!(provider.model(), "deepseek-v4-flash");
                 // `display_name` resolves through the active execution runtime
                 // (registry), which is the production display path since the
                 // compat-profile/OpenRouter slot split.
@@ -1730,7 +1730,7 @@ fn test_deepseek_direct_profile_supports_reasoning_effort_via_multi_provider() {
             };
 
             provider
-                .set_model("deepseek:deepseek-v4-pro")
+                .set_model("deepseek:deepseek-v4-flash")
                 .expect("DeepSeek profile-prefixed model should initialize direct provider");
 
             assert_eq!(

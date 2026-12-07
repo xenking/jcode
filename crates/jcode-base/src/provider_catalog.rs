@@ -388,7 +388,6 @@ pub fn openai_compatible_profile_static_models(profile: OpenAiCompatibleProfile)
             push("openai/gpt-oss-120b");
             push("moonshotai/Kimi-K2.6");
             push("moonshotai/Kimi-K2.5");
-            push("deepseek-ai/DeepSeek-V4-Pro");
         }
         "conifer" => {
             push("claude-fable-5");
@@ -422,8 +421,6 @@ pub fn openai_compatible_profile_static_models(profile: OpenAiCompatibleProfile)
             push("kimi-k2.7-code-nebius");
             push("kimi-k2.6");
             push("kimi-k2.6-fireworks");
-            push("deepseek-v4-pro");
-            push("deepseek-v4-pro-together");
             push("deepseek-v4-flash");
             push("deepseek-v4-flash-0731");
             push("deepseek-v4-flash-vision");
@@ -504,7 +501,6 @@ pub fn openai_compatible_profile_static_models(profile: OpenAiCompatibleProfile)
         // provider is configured.
         "deepseek" => {
             push("deepseek-v4-flash");
-            push("deepseek-v4-pro");
         }
         "comtegra" => {
             push("gpt-oss-120b");
@@ -601,7 +597,6 @@ pub fn openai_compatible_profile_static_models(profile: OpenAiCompatibleProfile)
             push("zai-org/glm-5.3");
             push("zai-org/glm-5.3-flash");
             push("moonshotai/kimi-k3");
-            push("deepseek/deepseek-v4-pro-0813");
         }
         // Belvedir's router accepts `auto`, but does not expose `/models` at
         // its OpenAI-compatible inference base.

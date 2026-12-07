@@ -1618,6 +1618,10 @@ impl MultiProvider {
         default_provider: Option<&str>,
     ) -> Result<()> {
         let model = model.trim();
+        anyhow::ensure!(
+            !jcode_provider_core::models::is_retired_deepseek_pro(model),
+            "DeepSeek Pro is not selectable"
+        );
         if model.is_empty() {
             anyhow::bail!("Model cannot be empty");
         }
@@ -2229,6 +2233,10 @@ impl Provider for MultiProvider {
         self.invalidate_routes_memo();
 
         let requested_model = model.trim();
+        anyhow::ensure!(
+            !jcode_provider_core::models::is_retired_deepseek_pro(requested_model),
+            "DeepSeek Pro is not selectable"
+        );
         if requested_model.is_empty() {
             anyhow::bail!("Model cannot be empty");
         }
@@ -2401,6 +2409,10 @@ impl Provider for MultiProvider {
     }
 
     fn set_route_selection(&self, selection: &RouteSelection) -> Result<()> {
+        anyhow::ensure!(
+            !jcode_provider_core::models::is_retired_deepseek_pro(&selection.model),
+            "DeepSeek Pro is not selectable"
+        );
         if selection.model.trim().is_empty() {
             anyhow::bail!("Model cannot be empty");
         }
