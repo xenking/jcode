@@ -67,6 +67,10 @@ struct ActiveClock {
     /// A turn is running. A daemon that exits leaves this set, so the next
     /// daemon clears it with [`reset_after_restart`].
     running: bool,
+    /// The daemon process running that turn. Daemons on other sockets share
+    /// this ledger, and a restart must not stop the clocks of a live one.
+    #[serde(default)]
+    owner: Option<u32>,
     /// The last moment `active_ms` was brought up to date.
     tick_ms: i64,
 }
@@ -82,6 +86,7 @@ impl ActiveClock {
         Self {
             active_ms,
             running: false,
+            owner: None,
             tick_ms: now_ms,
         }
     }
@@ -278,7 +283,10 @@ pub fn runtime_use(worker: &str) -> Result<Option<RuntimeUse>> {
 
 /// A turn of `worker` started: its runtime advances until [`end_active`].
 pub fn begin_active(worker: &str) -> Result<Option<RuntimeUse>> {
-    update_clock(worker, |clock| clock.running = true)
+    update_clock(worker, |clock| {
+        clock.running = true;
+        clock.owner = Some(std::process::id());
+    })
 }
 
 /// A turn of `worker` is still running. Persists the tick that bounds what a
@@ -288,7 +296,10 @@ pub fn heartbeat(worker: &str) -> Result<Option<RuntimeUse>> {
 }
 
 pub fn end_active(worker: &str) -> Result<Option<RuntimeUse>> {
-    update_clock(worker, |clock| clock.running = false)
+    update_clock(worker, |clock| {
+        clock.running = false;
+        clock.owner = None;
+    })
 }
 
 fn update_clock(worker: &str, change: impl FnOnce(&mut ActiveClock)) -> Result<Option<RuntimeUse>> {
@@ -319,15 +330,26 @@ fn update_clock_in(
 
 /// A new daemon starts with no turn running. The previous one may have died
 /// mid-turn, so clear what it left set. The time since its last tick is
-/// dropped, not counted: that is the bounded error a kill costs.
+/// dropped, not counted: that is the bounded error a kill costs. A clock owned
+/// by another daemon that is still alive, on another socket, is left running.
 pub fn reset_after_restart() -> Result<usize> {
     let Some(mut db) = open(false)? else {
         return Ok(0);
     };
-    reset_after_restart_in(&mut db, Utc::now().timestamp_millis())
+    reset_after_restart_in(
+        &mut db,
+        Utc::now().timestamp_millis(),
+        std::process::id(),
+        crate::platform::is_process_running,
+    )
 }
 
-fn reset_after_restart_in(db: &mut Connection, now_ms: i64) -> Result<usize> {
+fn reset_after_restart_in(
+    db: &mut Connection,
+    now_ms: i64,
+    this_daemon: u32,
+    is_alive: impl Fn(u32) -> bool,
+) -> Result<usize> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let workers = {
         let mut statement = tx.prepare("SELECT session FROM worker_budgets")?;
@@ -342,8 +364,12 @@ fn reset_after_restart_in(db: &mut Connection, now_ms: i64) -> Result<usize> {
         };
         if let Some(clock) = budget.clock.as_mut()
             && clock.running
+            && !clock
+                .owner
+                .is_some_and(|owner| owner != this_daemon && is_alive(owner))
         {
             clock.running = false;
+            clock.owner = None;
             clock.tick_ms = now_ms;
             store(&tx, &worker, &budget)?;
             reset += 1;

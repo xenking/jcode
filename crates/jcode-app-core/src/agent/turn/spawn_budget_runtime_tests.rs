@@ -158,3 +158,34 @@ async fn a_worker_with_only_a_default_budget_is_metered() {
     );
     assert!(!worker_budget::runtime_use(&id).unwrap().unwrap().running);
 }
+
+/// The owner can add a runtime limit while a turn runs, so a worker whose
+/// runtime is unlimited when the turn starts is metered from the start.
+#[tokio::test]
+async fn a_worker_with_unlimited_runtime_is_metered_for_a_later_limit() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let provider = ObservingProvider::default();
+    let tool_calls_only = SpawnGrant {
+        limits: SpawnLimits {
+            tool_calls: Some(50),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let (mut worker, id) = worker_with(&provider, None).await;
+    worker_budget::register_spawn(&id, Some(&tool_calls_only)).unwrap();
+    assert_eq!(
+        worker_budget::runtime_use(&id).unwrap().unwrap().limit_secs,
+        None
+    );
+
+    worker.run_once_capture("go").await.unwrap();
+
+    let seen = provider.seen.lock().unwrap().clone();
+    assert!(
+        !seen.is_empty()
+            && seen
+                .iter()
+                .all(|runtime| runtime.is_some_and(|r| r.running))
+    );
+}

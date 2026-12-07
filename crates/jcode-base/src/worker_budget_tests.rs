@@ -516,7 +516,10 @@ fn a_killed_daemon_costs_the_worker_at_most_the_last_tick() {
     update_clock_in(&mut db, "worker", 20_000, |_| {}).unwrap();
     // The daemon is killed 7 s after its last heartbeat. A new one starts 8 h on.
     let restart_ms = 8 * 3600 * 1000;
-    assert_eq!(reset_after_restart_in(&mut db, restart_ms).unwrap(), 1);
+    assert_eq!(
+        reset_after_restart_in(&mut db, restart_ms, 1, |_| false).unwrap(),
+        1
+    );
     assert_eq!(used_secs(&db, "worker", restart_ms / 1000 + 60), 20);
     // The resumed turn counts from the restart, not from the old tick.
     update_clock_in(&mut db, "worker", restart_ms + 1_000, |clock| {
@@ -528,11 +531,11 @@ fn a_killed_daemon_costs_the_worker_at_most_the_last_tick() {
         .unwrap();
     assert_eq!(in_use.used_secs, 25);
     assert_eq!(
-        reset_after_restart_in(&mut db, restart_ms + 7_000).unwrap(),
+        reset_after_restart_in(&mut db, restart_ms + 7_000, 1, |_| false).unwrap(),
         1
     );
     assert_eq!(
-        reset_after_restart_in(&mut db, restart_ms + 8_000).unwrap(),
+        reset_after_restart_in(&mut db, restart_ms + 8_000, 1, |_| false).unwrap(),
         0
     );
 }
@@ -608,4 +611,23 @@ fn a_turn_ending_within_the_second_it_started_counts_only_its_own_milliseconds()
     update_clock_in(&mut db, "worker", 11_300, |_| {}).unwrap();
     let state = load(&db, "worker").unwrap().unwrap().clock.unwrap();
     assert_eq!(state.active_ms, 10_900 + 300);
+}
+
+/// Daemons on other sockets share the ledger. A restart clears the clocks of
+/// daemons that are gone, never those of a live one.
+#[test]
+fn a_restart_leaves_the_clocks_of_another_live_daemon_running() {
+    let mut db = db();
+    register_running(&db, "mine", runtime(600), 0).unwrap();
+    register_running(&db, "alive", runtime(600), 0).unwrap();
+    register_running(&db, "dead", runtime(600), 0).unwrap();
+    for (worker, owner) in [("mine", 10), ("alive", 20), ("dead", 30)] {
+        update_clock_in(&mut db, worker, 5_000, |clock| clock.owner = Some(owner)).unwrap();
+    }
+    let reset = reset_after_restart_in(&mut db, 9_000, 10, |pid| pid == 20).unwrap();
+    assert_eq!(reset, 2);
+    let running = |worker| load(&db, worker).unwrap().unwrap().clock.unwrap().running;
+    assert!(!running("mine"), "this daemon's own earlier image is over");
+    assert!(running("alive"), "another live daemon keeps its clock");
+    assert!(!running("dead"));
 }

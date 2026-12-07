@@ -109,10 +109,9 @@ impl<'turn> WorkerBudget<'turn> {
             }
         }
         // A worker with only a default budget carries no limits on its session,
-        // so the ledger alone says whether this turn is on a runtime meter.
-        if worker_budget::effective_limits(session.id())?
-            .is_some_and(|native| native.runtime_secs.is_some())
-        {
+        // so the ledger alone says whether this turn is on a runtime meter. An
+        // unlimited worker is metered too: the owner can add a limit mid-turn.
+        if worker_budget::effective_limits(session.id())?.is_some() {
             budget._runtime = Some(RuntimeMeter::start(session.id())?);
         }
         Ok(budget)
