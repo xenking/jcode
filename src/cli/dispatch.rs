@@ -557,6 +557,19 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         }) => {
             commands::run_usage_command(json, requests, dump_redacted).await?;
         }
+        Some(Command::Stats {
+            json,
+            days,
+            sessions,
+            by_session,
+            socket,
+            ..
+        }) => {
+            tokio::task::spawn_blocking(move || {
+                super::stats::run(json, days, sessions, by_session, socket)
+            })
+            .await??;
+        }
         Some(Command::Titles { action }) => {
             commands::run_titles_command(action).await?;
         }

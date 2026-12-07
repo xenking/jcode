@@ -23,6 +23,7 @@ pub enum RuntimeCommand {
     Subscription,
     Overnight,
     Productivity,
+    UsageStats,
     Initiatives,
     Premium,
     ProviderTestCoverage,

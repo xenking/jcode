@@ -106,6 +106,27 @@ pub(super) async fn execute(
         RuntimeCommand::Logout => logout(args),
         RuntimeCommand::Remote => remote(args),
         RuntimeCommand::Overnight => overnight(agent, args).await,
+        RuntimeCommand::UsageStats => {
+            status_args(args)?;
+            let stats = tokio::task::spawn_blocking(|| {
+                jcode_base::request_usage::stats(&Default::default())
+            })
+            .await??;
+            let mut message = if stats.total.requests == 0 {
+                "No provider usage recorded yet.".to_string()
+            } else {
+                format!("# Usage stats (all time)\n\nTotal: {}", stats.total)
+            };
+            for row in &stats.by_model {
+                use std::fmt::Write as _;
+                let _ = write!(
+                    message,
+                    "\n\n{}/{}: {}",
+                    row.provider, row.model, row.totals
+                );
+            }
+            Ok((serde_json::to_value(stats)?, message))
+        }
         RuntimeCommand::Productivity => {
             status_args(args)?;
             let output = tokio::task::spawn_blocking(jcode_productivity_core::generate).await??;

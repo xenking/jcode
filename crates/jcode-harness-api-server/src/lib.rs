@@ -34,6 +34,7 @@ pub mod search_index;
 pub mod timing;
 mod transcribe;
 pub mod translate;
+mod usage_stats;
 pub use transcribe::{AudioTranscriber, TranscribeError, install_audio_transcriber};
 
 #[cfg(test)]
@@ -712,6 +713,16 @@ where
                 if request["req"] == "get_account_usage" {
                     let id = request["id"].as_u64().unwrap_or(0);
                     let event = daemon_account_usage(&legacy_socket).await;
+                    write_json_line(&mut write_half, &ServerFrame::reply(id, event)).await?;
+                    continue;
+                }
+                if request["req"] == "get_usage_stats" {
+                    let id = request["id"].as_u64().unwrap_or(0);
+                    let event = if daemon.usage_stats() {
+                        usage_stats::query(&legacy_socket, request).await
+                    } else {
+                        ApiEvent::Error { code: ErrorCode::UnknownRequest, message: "This runtime does not support persisted usage stats.".into() }
+                    };
                     write_json_line(&mut write_half, &ServerFrame::reply(id, event)).await?;
                     continue;
                 }

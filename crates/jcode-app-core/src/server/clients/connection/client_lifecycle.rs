@@ -311,6 +311,13 @@ pub(super) async fn handle_client(
 
         match decode_request(&line) {
             Ok(request) => {
+                if let Request::GetUsageStats { id, query } = request {
+                    return write_direct_event(
+                        &writer,
+                        &crate::server::usage_stats_reply(id, query).await,
+                    )
+                    .await;
+                }
                 if let Request::BackgroundTasks {
                     id,
                     session_id,

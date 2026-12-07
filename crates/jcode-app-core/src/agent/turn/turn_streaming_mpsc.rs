@@ -223,6 +223,7 @@ impl Agent {
             let resume_session_id = self.provider_session_id.clone();
             self.last_status_detail = None;
             let request_id = uuid::Uuid::new_v4().to_string();
+            usage_recorder.set_request_id(&request_id);
             let kv_request = self.stream_cache_request_event(
                 send_messages,
                 durable_message_count,
@@ -490,7 +491,9 @@ impl Agent {
                 }
                 let Some(event) = event else {
                     attempt.stop();
-                    self.finish_stream_attempt(&mut usage_recorder, saw_message_end);
+                    if !saw_message_end {
+                        self.finish_stream_attempt(&mut usage_recorder, false);
+                    }
                     Agent::log_agent_provider_stream_lifecycle(
                         if saw_message_end {
                             logging::LogLevel::Debug
@@ -1393,6 +1396,40 @@ impl Agent {
             }
             // The stream is over, so no timer will flush what is still held.
             event_tx.flush();
+            let has_usage = [
+                usage_input,
+                usage_output,
+                usage_cache_read,
+                usage_cache_creation,
+            ]
+            .iter()
+            .any(Option::is_some);
+            let miss = if has_usage && !retry_after_compaction && !retry_after_network_recovery {
+                // Native compaction is applied below. Use evidence from this stream
+                // now so the request row carries the correct cache-miss classification.
+                if openai_native_compaction.is_some() {
+                    self.kv_cache_monitor.note_provider_compaction();
+                }
+                if let Some(input) = canonical_input.take()
+                    && provider.model() == model_at_request_start
+                    && provider.active_resolved_credential() == credential_at_request_start
+                    && provider.serving_oauth_account_label()
+                        == oauth_account_label_at_request_start
+                {
+                    self.kv_cache_monitor.note_canonical_input(input);
+                    if saw_message_end && openai_ws_delta {
+                        self.kv_cache_monitor.note_openai_ws_delta();
+                    }
+                }
+                self.finish_kv_cache_monitor_request(
+                    usage_input.unwrap_or(0),
+                    usage_cache_read,
+                    usage_cache_creation,
+                )
+            } else {
+                None
+            };
+            usage_recorder.note_cache_miss(miss.as_ref());
             self.finish_stream_attempt(&mut usage_recorder, saw_message_end);
             if retry_after_compaction {
                 Agent::log_agent_provider_stream_lifecycle(
@@ -1453,11 +1490,7 @@ impl Agent {
                 });
             }
 
-            if usage_input.is_some()
-                || usage_output.is_some()
-                || usage_cache_read.is_some()
-                || usage_cache_creation.is_some()
-            {
+            if has_usage {
                 crate::telemetry::record_token_usage(
                     usage_input.unwrap_or(0),
                     usage_output.unwrap_or(0),
@@ -1479,11 +1512,7 @@ impl Agent {
 
             // The compaction rewrite is expected: cache protection must not count it.
             let mut expected_rewrite = false;
-            if usage_input.is_some()
-                || usage_output.is_some()
-                || usage_cache_read.is_some()
-                || usage_cache_creation.is_some()
-            {
+            if has_usage {
                 let _ = event_tx.send(ServerEvent::TokenUsage {
                     input: usage_input.unwrap_or(0),
                     output: usage_output.unwrap_or(0),
@@ -1494,42 +1523,6 @@ impl Agent {
                     cache_creation_input: usage_cache_creation,
                     effective_budget: Some(self.effective_context_budget().await),
                 });
-                // Native compaction is applied and announced below, after
-                // usage. Attribute this response's cache refresh now using
-                // evidence from the completed stream, not the later event or
-                // a heuristic based on a smaller prompt. RetryRollback clears
-                // this item, so discarded attempts cannot explain a real miss.
-                if openai_native_compaction.is_some() {
-                    self.kv_cache_monitor.note_provider_compaction();
-                }
-                if let Some(input) = canonical_input.take()
-                    && provider.model() == model_at_request_start
-                    && provider.active_resolved_credential() == credential_at_request_start
-                    && provider.serving_oauth_account_label()
-                        == oauth_account_label_at_request_start
-                {
-                    self.kv_cache_monitor.note_canonical_input(input);
-                    if saw_message_end && openai_ws_delta {
-                        self.kv_cache_monitor.note_openai_ws_delta();
-                    }
-                }
-                let miss = self.finish_kv_cache_monitor_request(
-                    usage_input.unwrap_or(0),
-                    usage_cache_read,
-                    usage_cache_creation,
-                );
-                if saw_message_end {
-                    self.record_request_usage(
-                        &request_id,
-                        (
-                            usage_input,
-                            usage_output,
-                            usage_cache_read,
-                            usage_cache_creation,
-                        ),
-                        miss.as_ref(),
-                    );
-                }
                 expected_rewrite = matches!(&miss, Some(ServerEvent::KvCacheMiss { reason, .. })
                     if crate::kv_cache_monitor::MissReason::id_is_expected_rewrite(reason));
                 if let Some(miss) = miss {

@@ -178,6 +178,10 @@ pub(crate) const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
         "Generate a shareable usage report + dashboard image",
     ),
     RegisteredCommand::public("/wrapped", "Alias for /productivity"),
+    RegisteredCommand::public(
+        "/stats",
+        "Show persisted provider usage and prompt-cache stats",
+    ),
     RegisteredCommand::public("/feedback", "Send feedback about jcode"),
     RegisteredCommand::public("/telemetry", "Show or change what jcode sends"),
     RegisteredCommand::public("/support", "Email support with diagnostics prefilled"),

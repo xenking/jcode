@@ -344,6 +344,12 @@ impl ClientConnection {
             Request::AccountUsage { id } => {
                 super::super::account_usage::request(id, self.client_event_tx.clone());
             }
+            Request::GetUsageStats { id, query } => {
+                let tx = self.client_event_tx.clone();
+                tokio::spawn(async move {
+                    let _ = tx.send(crate::server::usage_stats_reply(id, query).await);
+                });
+            }
             Request::ProviderUsage { id } => {
                 super::super::account_usage::request_providers(id, self.client_event_tx.clone());
             }

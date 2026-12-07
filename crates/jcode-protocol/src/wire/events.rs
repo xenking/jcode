@@ -51,6 +51,10 @@ pub enum ServerEvent {
         #[serde(default, skip_serializing_if = "is_false")]
         pushes: bool,
     },
+    UsageStats {
+        id: u64,
+        stats: jcode_usage_types::UsageStats,
+    },
     #[serde(rename = "account_usage")]
     AccountUsage {
         id: u64,

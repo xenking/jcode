@@ -411,6 +411,27 @@ pub(crate) enum Command {
         #[arg(long, value_name = "PATH", conflicts_with_all = ["json", "requests"])]
         dump_redacted: Option<std::path::PathBuf>,
     },
+    /// Show the daemon's persisted token, prompt-cache and usage cost statistics
+    Stats {
+        /// Print a terminal summary (the default)
+        #[arg(long, conflicts_with = "json")]
+        summary: bool,
+        /// Print the statistics as JSON
+        #[arg(long)]
+        json: bool,
+        /// Limit the report to the last N days (default: all time)
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=36500))]
+        days: Option<u32>,
+        /// Filter by session ID; repeat to include more than one session
+        #[arg(long = "session")]
+        sessions: Vec<String>,
+        /// Include per-session totals
+        #[arg(long)]
+        by_session: bool,
+        /// Harness API socket to query
+        #[arg(long)]
+        socket: Option<std::path::PathBuf>,
+    },
 
     /// Inspect and steer account routing: policy, holds, paid accounts, acknowledgements
     Routing {

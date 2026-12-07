@@ -1910,6 +1910,14 @@ impl JcodeClient {
         self.request_ok(ApiRequest::Ping).map(drop)
     }
 
+    /// Read persisted provider usage from this server, including over SSH.
+    pub fn usage_stats(&self, query: crate::UsageStatsQuery) -> Result<crate::UsageStats> {
+        match self.request_ok(ApiRequest::GetUsageStats { query })?.event {
+            ApiEvent::UsageStats { stats } => Ok(stats),
+            other => Err(unexpected("usage stats", &other)),
+        }
+    }
+
     /// Send a message and collect the assistant reply until the turn ends.
     ///
     /// The convenience path for scripts: one call in, the text and tool calls

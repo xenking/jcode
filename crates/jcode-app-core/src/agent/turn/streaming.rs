@@ -338,6 +338,21 @@ pub(super) struct StreamUsageRecorder<
     rate: AttemptRateDetails,
     emit: F,
     attempt: Option<AttemptAccounting>,
+    ledger: Option<LedgerAttempt>,
+}
+
+struct LedgerAttempt {
+    request_id: String,
+    miss: Option<(String, u64)>,
+}
+
+impl LedgerAttempt {
+    fn new() -> Self {
+        Self {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            miss: None,
+        }
+    }
 }
 
 impl StreamUsageRecorder {
@@ -384,6 +399,7 @@ impl StreamUsageRecorder {
             resolved_model: None,
             rate: AttemptRateDetails::default(),
             emit: record_partial_stream_usage,
+            ledger: (!session.is_debug() && !session.is_ephemeral()).then(LedgerAttempt::new),
             attempt: Some(AttemptAccounting {
                 provider: provider.name().to_owned(),
                 model,
@@ -423,18 +439,19 @@ impl StreamUsageRecorder {
 
     /// Closes the attempt. Returns the spend to book when it ended without usage.
     pub(super) fn end_attempt(&mut self, end: AttemptEnd) -> Option<UnknownSpend> {
+        let reported = self.observed.is_some();
+        let resolved_model = self.resolved_model.clone();
+        self.finish();
         let attempt = self.attempt.take()?;
-        let unknown = match (&self.observed, end) {
-            (None, AttemptEnd::Unreported(reason)) => Some(UnknownSpend {
+        match (reported, end) {
+            (false, AttemptEnd::Unreported(reason)) => Some(UnknownSpend {
                 estimated_input_tokens: attempt.estimated_input_tokens,
                 attempt,
                 reason,
-                resolved_model: self.resolved_model.clone(),
+                resolved_model,
             }),
             _ => None,
-        };
-        self.finish();
-        unknown
+        }
     }
 
     /// Closes an attempt the provider rolled back and opens the retry.
@@ -451,7 +468,28 @@ impl StreamUsageRecorder {
             UnknownSpendReason::StreamInterrupted,
         ));
         self.attempt = retry;
+        if self.ledger.is_some() {
+            self.ledger = Some(LedgerAttempt::new());
+        }
         unknown
+    }
+
+    pub(super) fn set_request_id(&mut self, id: &str) {
+        if let Some(ledger) = &mut self.ledger {
+            id.clone_into(&mut ledger.request_id);
+        }
+    }
+
+    pub(super) fn note_cache_miss(&mut self, event: Option<&ServerEvent>) {
+        if let Some(ledger) = &mut self.ledger
+            && let Some(ServerEvent::KvCacheMiss {
+                reason,
+                missed_tokens,
+                ..
+            }) = event
+        {
+            ledger.miss = Some((reason.clone(), *missed_tokens));
+        }
     }
 }
 
@@ -535,8 +573,17 @@ impl<F: FnMut(&str, &str, &str, Option<&str>, [Option<u64>; 4])> StreamUsageReco
 
     pub(super) fn finish(&mut self) {
         let resolved_model = self.resolved_model.take();
-        self.rate = AttemptRateDetails::default();
+        let rate = std::mem::take(&mut self.rate);
         if let Some(usage) = self.observed.take() {
+            if let (Some(attempt), Some(ledger)) = (&self.attempt, &self.ledger) {
+                usage.write_ledger(
+                    attempt,
+                    ledger,
+                    &self.session_id,
+                    resolved_model.as_deref(),
+                    &rate,
+                );
+            }
             (self.emit)(
                 &self.session_id,
                 &usage.provider,
@@ -544,6 +591,58 @@ impl<F: FnMut(&str, &str, &str, Option<&str>, [Option<u64>; 4])> StreamUsageReco
                 resolved_model.as_deref(),
                 usage.counters,
             );
+        }
+    }
+}
+
+impl ObservedStreamUsage {
+    fn write_ledger(
+        &self,
+        attempt: &AttemptAccounting,
+        ledger: &LedgerAttempt,
+        session_id: &str,
+        resolved_model: Option<&str>,
+        rate: &AttemptRateDetails,
+    ) {
+        use jcode_session_types::SpawnAttemptCost;
+
+        let [_, output, cache_read, cache_write] = self.counters;
+        let (prompt, _, cost) = self.price(attempt, resolved_model, rate);
+        let cached_input = cache_read.unwrap_or(0);
+        let (cost_micros, estimated_cost) = match cost {
+            SpawnAttemptCost::Metered(micros) => (Some(micros), false),
+            SpawnAttemptCost::ApiEquivalent(micros) => (Some(micros), true),
+            _ => (None, false),
+        };
+        // Partial responses may report a cache write before reporting input.
+        let uncached_input = prompt
+            .saturating_sub(cached_input)
+            .max(cache_write.unwrap_or(0));
+        let record = jcode_base::request_usage::RequestRecord {
+            request_id: ledger.request_id.clone(),
+            session_id: session_id.to_string(),
+            provider: self.provider.clone(),
+            model: resolved_model.unwrap_or(&self.model).to_string(),
+            api_method: attempt.api_method.clone(),
+            cached_input,
+            uncached_input,
+            cache_write,
+            output: output.unwrap_or(0),
+            cost_micros,
+            estimated_cost,
+            miss_reason: ledger.miss.as_ref().map(|(reason, _)| reason.clone()),
+            missed_tokens: ledger.miss.as_ref().map_or(0, |(_, missed)| *missed),
+        };
+        let write = || jcode_base::request_usage::record(&record);
+        let result = if tokio::runtime::Handle::try_current().is_ok_and(|handle| {
+            handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
+        }) {
+            tokio::task::block_in_place(write)
+        } else {
+            write()
+        };
+        if let Err(error) = result {
+            crate::logging::warn(&format!("Cannot record request usage: {error:#}"));
         }
     }
 }
@@ -811,6 +910,7 @@ mod usage_capture_tests {
                 resolved_model: None,
                 rate: AttemptRateDetails::default(),
                 attempt: None,
+                ledger: None,
                 emit: |_: &str, _: &str, requested: &str, resolved: Option<&str>, counts| {
                     reports.push((requested.to_string(), resolved.map(str::to_string), counts));
                 },
@@ -847,6 +947,7 @@ mod usage_capture_tests {
             resolved_model: None,
             rate: AttemptRateDetails::default(),
             attempt: None,
+            ledger: None,
             emit: |_: &str, _: &str, _: &str, _: Option<&str>, _| panic!("metadata is not usage"),
         };
         recorder.resolve_model("actual-model".into());
@@ -862,6 +963,7 @@ mod usage_capture_tests {
                 resolved_model: None,
                 rate: AttemptRateDetails::default(),
                 attempt: None,
+                ledger: None,
                 emit: |session: &str, provider: &str, model: &str, _: Option<&str>, counts| {
                     reports.push((
                         session.to_string(),
@@ -896,6 +998,7 @@ mod usage_capture_tests {
                 resolved_model: None,
                 rate: AttemptRateDetails::default(),
                 attempt: None,
+                ledger: None,
                 emit: |_: &str, _: &str, _: &str, _: Option<&str>, counts| reports.push(counts),
             };
             recorder.observe("anthropic", "model", [None, None, None, Some(20)]);
@@ -910,6 +1013,7 @@ mod usage_capture_tests {
                 resolved_model: None,
                 rate: AttemptRateDetails::default(),
                 attempt: None,
+                ledger: None,
                 emit: |_: &str, _: &str, _: &str, _: Option<&str>, _| {
                     panic!("invented unreported usage")
                 },
@@ -929,6 +1033,7 @@ mod usage_capture_tests {
                 resolved_model: None,
                 rate: AttemptRateDetails::default(),
                 attempt: None,
+                ledger: None,
                 emit: move |_: &str, _: &str, _: &str, _: Option<&str>, counts| {
                     captured.lock().unwrap().push(counts)
                 },

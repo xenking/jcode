@@ -218,6 +218,11 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             return Ok(());
         }
 
+        if trimmed == "/stats" {
+            remote.request_usage_stats().await?;
+            app.set_status_notice("Requested usage stats");
+            return Ok(());
+        }
         if app_mod::auth::handle_ssh_usage_command_remote(app, trimmed, remote).await? {
             return Ok(());
         }

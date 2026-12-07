@@ -28,6 +28,7 @@ pub(crate) fn initial_title(args: &Args) -> String {
         #[cfg(unix)]
         Some(Command::Rollout { .. }) => "jcode rollout".to_string(),
         Some(Command::Usage { .. }) => "jcode usage".to_string(),
+        Some(Command::Stats { .. }) => "jcode stats".to_string(),
         Some(Command::Routing { .. }) => "jcode routing".to_string(),
         Some(Command::Titles { .. }) => "jcode titles".to_string(),
         Some(Command::Telemetry(_)) => "jcode telemetry".to_string(),

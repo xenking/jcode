@@ -411,6 +411,7 @@ pub(super) async fn execute(
         }
         RuntimeCommand::Overnight
         | RuntimeCommand::Productivity
+        | RuntimeCommand::UsageStats
         | RuntimeCommand::Initiatives
         | RuntimeCommand::Premium
         | RuntimeCommand::Remote

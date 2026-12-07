@@ -83,6 +83,10 @@ pub use jcode_side_panel_types::{
     SidePanelPage, SidePanelPageFormat, SidePanelPageSource, SidePanelSnapshot,
 };
 pub use jcode_usage_types::{ModelUsage, compare_model_usage};
+pub use jcode_usage_types::{
+    ModelUsageStats, SessionUsageStats, USAGE_STATS_CAPABILITY, UsageStats, UsageStatsQuery,
+    UsageTotals,
+};
 pub use requests::*;
 pub use sockets::{api_socket_path, legacy_socket_path, runtime_dir};
 pub use swarm_metadata::{
@@ -109,7 +113,7 @@ mod routing_tests;
 /// Protocol major version. Breaking changes only.
 pub const API_VERSION_MAJOR: u32 = 1;
 /// Protocol minor version. Additive changes.
-pub const API_VERSION_MINOR: u32 = 27;
+pub const API_VERSION_MINOR: u32 = 28;
 
 pub use jcode_background_types::{
     BACKGROUND_TASKS_CAPABILITY, BackgroundTaskOutput, BackgroundTaskStatus, BackgroundTaskSummary,

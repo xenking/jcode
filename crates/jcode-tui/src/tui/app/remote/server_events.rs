@@ -1329,6 +1329,19 @@ fn handle_server_event_inner(
             true
         }
         event @ ServerEvent::ModelChanged { .. } => handle_model_changed_event(app, event, remote),
+        ServerEvent::UsageStats { stats, .. } => {
+            let mut text = if stats.total.requests == 0 {
+                "No provider usage recorded yet.".to_string()
+            } else {
+                format!("Usage stats (all time)\n\nTotal: {}", stats.total)
+            };
+            for row in stats.by_model {
+                use std::fmt::Write as _;
+                let _ = write!(text, "\n{}/{}: {}", row.provider, row.model, row.totals);
+            }
+            app.push_display_message(DisplayMessage::system(text));
+            true
+        }
         ServerEvent::AccountUsage {
             anthropic, openai, ..
         } => {

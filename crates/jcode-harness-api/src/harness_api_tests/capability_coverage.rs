@@ -72,6 +72,7 @@ const LEDGER: &[(&str, Disposition)] = &[
     // Create/attach session bootstrap requests state through the API bridge.
     ("GetState", Covered),
     ("GetTodos", Covered),
+    ("GetUsageStats", Covered),
     ("InputShell", ClientInternal),
     ("InterruptQueuedPrompt", Covered),
     ("InvalidateAnthropicUsage", Covered),

@@ -59,6 +59,9 @@ pub struct WorkerMeta {
     pub cache_read_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_creation_tokens: Option<u64>,
+    /// Durable statistics from the provider request ledger, when queried.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_stats: Option<crate::UsageTotals>,
     /// What the newest message says the session is doing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phase: Option<WorkerPhase>,

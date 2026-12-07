@@ -1,5 +1,27 @@
 #[path = "server/catalog/providers/account_usage.rs"]
 mod account_usage;
+
+async fn usage_stats_reply(
+    id: u64,
+    query: jcode_usage_types::UsageStatsQuery,
+) -> crate::protocol::ServerEvent {
+    use crate::protocol::ServerEvent;
+    match tokio::task::spawn_blocking(move || jcode_base::request_usage::stats(&query)).await {
+        Ok(Ok(stats)) => ServerEvent::UsageStats { id, stats },
+        error => {
+            let message = match error {
+                Ok(Err(error)) => error.to_string(),
+                Err(error) => error.to_string(),
+                Ok(Ok(_)) => unreachable!(),
+            };
+            ServerEvent::Error {
+                id,
+                message,
+                retry_after_secs: None,
+            }
+        }
+    }
+}
 pub(crate) use crate::attachment;
 #[path = "server/catalog/providers/available_models_cache.rs"]
 mod available_models_cache;
