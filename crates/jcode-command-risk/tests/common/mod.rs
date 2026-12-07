@@ -26,6 +26,7 @@ impl Fixture {
             home_dir: Some(home.clone()),
             scratch_dir: Some("/tmp/rebinding-fixture/scratch".into()),
             temp_dir: Some("/tmp/rebinding-fixture/temp".into()),
+            ..Default::default()
         };
         Self {
             _root: root,

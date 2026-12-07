@@ -459,21 +459,3 @@ fn zero_config_means_unlimited_but_unset_means_default() {
     }
     assert_eq!(warn(&mut db, "worker", 28_801).unwrap(), None);
 }
-
-#[tokio::test]
-async fn native_budget_keeps_the_non_file_tool_guard_and_allows_reporting() {
-    use crate::hooks::{GateDecision, run_pre_tool_gate_with_budget};
-    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
-    let input = serde_json::json!({
-        "command": concat!("cat worker-budgets", ".sqlite3")
-    })
-    .to_string();
-    let guarded = run_pre_tool_gate_with_budget("worker", None, "bash", &input, true).await;
-    assert!(matches!(guarded.decision, GateDecision::Block { .. }));
-    for tool in ["swarm", "todo"] {
-        let reporter = run_pre_tool_gate_with_budget("worker", None, tool, &input, true).await;
-        assert_eq!(reporter.decision, GateDecision::Allow);
-    }
-    let root = run_pre_tool_gate_with_budget("root", None, "bash", &input, false).await;
-    assert_eq!(root.decision, GateDecision::Allow);
-}

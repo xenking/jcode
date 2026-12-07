@@ -32,6 +32,26 @@ turn_end = ["~/bin/jcode-turn-notify", "~/bin/jcode-event-log"]
 pre_tool = ["~/bin/jcode-tool-policy", "~/bin/jcode-audit-policy"]
 ```
 
+For the tool events (`pre_tool_transform`, `pre_tool`, `post_tool`,
+`post_tool_feedback`) an entry may be a table that names the tools it runs
+for. jcode then spawns that hook only for those tools, by registry name
+(`bash`, `read`, `edit`, `write`, `apply_patch`, ...). A plain string still
+runs for every tool, and both forms mix in one list:
+
+```toml
+[hooks]
+pre_tool = { command = "~/bin/jcode-shell-policy", tools = ["bash"] }
+post_tool_feedback = [
+  "~/bin/jcode-audit",
+  { command = "~/bin/jcode-vale", tools = ["write", "edit", "apply_patch"] },
+]
+```
+
+An unknown key in a table (such as `tool` for `tools`) is a config error, so
+a typo never widens a hook to every tool. Other events ignore `tools`.
+Filtering here instead of inside the script saves a process spawn on every
+unrelated tool call.
+
 Empty or whitespace-only commands are skipped. Observer commands are spawned
 in declaration order but run independently, so completion order is unspecified.
 Gate commands run sequentially in declaration order, even after a block, and
@@ -43,8 +63,9 @@ Env overrides (always win; empty value disables a config hook):
 `JCODE_HOOK_PRE_TOOL`, `JCODE_HOOK_POST_TOOL`, `JCODE_HOOK_PRE_TOOL_TIMEOUT_MS`,
 `JCODE_HOOK_POST_TOOL_FEEDBACK`, `JCODE_HOOK_POST_TOOL_FEEDBACK_TIMEOUT_MS`,
 `JCODE_HOOK_PRE_TOOL_TRANSFORM`, `JCODE_HOOK_PRE_TOOL_TRANSFORM_TIMEOUT_MS`.
-Command overrides accept a command string or a TOML array of strings, for
-example `JCODE_HOOK_TURN_END='["notify-one", "notify-two"]'`.
+Command overrides accept a command string, a TOML array, or a single TOML
+table, for example `JCODE_HOOK_TURN_END='["notify-one", "notify-two"]'` or
+`JCODE_HOOK_PRE_TOOL='{ command = "policy", tools = ["bash"] }'`.
 
 ## Common contract
 
@@ -136,7 +157,8 @@ and can add text to the result the model sees. It gets the same env fields as
   add nothing and are logged.
 - Multiple hooks run in declaration order and their outputs are concatenated.
 
-Keep it fast and filter early: it runs on every tool call, including reads.
+Keep it fast. It runs on every successful tool call unless the entry names
+its `tools`, so limit a prose linter to the file tools as shown above.
 
 ```bash
 #!/usr/bin/env bash
@@ -199,6 +221,38 @@ ignored, so plain exit-code scripts keep working. Recognized fields:
 Fail-open is deliberate: a broken policy script should degrade to "no policy"
 rather than brick every session. If you need fail-closed semantics, make the
 hook itself robust (it is your trust boundary, not jcode).
+
+### Prefer the built-in bash gate for shell policy
+
+Every `bash` call passes jcode's own command gate
+(`crates/jcode-command-risk`), hooks or not. Irreversible commands (`rm -rf`
+outside the checkout, `git reset --hard`, force pushes, `git clean`,
+`git branch -D`, `git checkout .`, `git restore .`) are refused until the agent
+re-issues the call with a `justification`. Git push policy is typed config, not
+a hook:
+
+```toml
+[safety]
+# Remotes a push may target, matched as host/path; `*` matches anything.
+# Empty (the default) allows every remote.
+git_push_allowed_remotes = ["github.com/your-name/*"]
+```
+
+Git decides where a push goes, not a parse of the command. Every tool process
+starts with a `pre-push` hook injected through `GIT_CONFIG_COUNT`
+(`core.hooksPath`). Git hands the hook the URL it is really about to push to,
+after `pushurl`, `insteadOf`, aliases, `GIT_DIR` and its default-remote rules.
+A push to a remote outside the list is refused, naming the remote and the rule,
+and no justification unlocks it. While `$JCODE_HOME/push-freeze` exists, every
+push is refused. The repository's own `pre-push` hook still runs after the
+check. The bash gate also refuses the plain spellings that switch the hook off
+(`--no-verify`, `-c core.hooksPath=...`), a literal foreign URL operand, and any
+`rm`, redirect or truncate aimed at the freeze flag, the injected hook or the
+worker-budget ledger.
+
+Threat model: this prevents mistakes by a cooperating agent. An agent that
+deliberately unsets the injected environment is out of scope. Write a
+`pre_tool` hook only for policy the built-in gate does not express.
 
 ## Tool-input transformers: `pre_tool_transform`
 

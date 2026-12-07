@@ -1223,7 +1223,7 @@ impl BashTool {
 
         let mut command = build_shell_command(&params.command);
         command.envs(cloud_command_environment(ctx.working_dir.as_deref())?);
-        command.envs(crate::session_env::session_env(&ctx.session_id));
+        command.envs(super::git_push_hook::session_env(&ctx.session_id));
         command
             .env("JCODE_SESSION_ID", &ctx.session_id)
             .kill_on_drop(true)
@@ -1432,7 +1432,7 @@ impl BashTool {
             params,
             ctx,
             &info,
-            crate::session_env::session_env(&ctx.session_id),
+            super::git_push_hook::session_env(&ctx.session_id),
             execution_timeout,
         )?;
         let pid = child.id();
@@ -1557,7 +1557,7 @@ impl BashTool {
         let timeout_ms = background_timeout_ms(params.timeout);
         #[cfg(unix)]
         let info = {
-            let session_environment = crate::session_env::session_env(&ctx.session_id);
+            let session_environment = super::git_push_hook::session_env(&ctx.session_id);
             #[cfg(all(test, not(windows)))]
             tests::wait_for_session_env_launch_gate(&ctx.session_id).await;
             let info = manager.reserve_task_info();
@@ -1595,7 +1595,7 @@ impl BashTool {
             let session_id_env = ctx.session_id.clone();
             // Capture before handing work to the manager. Its closure can start
             // after a caller has already replaced or cleared these overrides.
-            let session_environment = crate::session_env::session_env(&ctx.session_id);
+            let session_environment = super::git_push_hook::session_env(&ctx.session_id);
             let timeout_duration = timeout_ms.map(Duration::from_millis);
 
             self.manager()
