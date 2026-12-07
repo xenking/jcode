@@ -696,7 +696,11 @@ pub(super) async fn persist_reload_recovery_intents(
 pub(super) async fn persist_shutdown_recovery_intents(
     swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
 ) {
-    let shutdown_id = format!("shutdown-{}", uuid::Uuid::new_v4());
+    let shutdown_id = format!(
+        "{}{}",
+        super::owner_stop::SHUTDOWN_RELOAD_ID_PREFIX,
+        uuid::Uuid::new_v4()
+    );
     persist_reload_recovery_intents(&shutdown_id, swarm_members, None).await;
 }
 

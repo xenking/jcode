@@ -13,11 +13,12 @@ impl Server {
             .filter(|state| state.pid == std::process::id())
             .map(|state| state.request_id)
         else {
-            // Only a reload or rollout exec keeps the daemon's pid. Anything
-            // else (SIGTERM, SIGKILL, a crash, a plain stop/start) means the
-            // owner or the OS ended those turns, so nothing resumes by itself.
-            self.discard_unattended_recovery(&recovery).await;
-            return recovery.reconcile_once().await;
+            // A reload or rollout exec keeps the daemon's pid. Any other start
+            // follows a stop, a kill or a crash, and the owner's recorded
+            // intent says which: an owner stop ends those turns for good, while
+            // a kill from anything else (logout, OS force-quit) leaves the turns
+            // its SIGTERM handler recorded to continue without a client.
+            return self.recover_after_unattended_exit(&recovery).await;
         };
         if let Some(delay) = startup_headless_recovery_test_delay() {
             tokio::time::sleep(delay).await;
@@ -113,17 +114,41 @@ impl Server {
         recovery.reconcile_once().await
     }
 
-    async fn discard_unattended_recovery(&self, recovery: &recovery_owner::RecoveryOwner) {
-        match reload_recovery::cancel_all_pending("daemon restarted without a reload handoff") {
+    async fn recover_after_unattended_exit(
+        &self,
+        recovery: &recovery_owner::RecoveryOwner,
+    ) -> recovery_owner::RecoveryPass {
+        let owner_stopped = match owner_stop::take() {
+            Ok(stop) => stop,
+            Err(error) => {
+                // Cannot tell, so do not restart turns the owner may have ended.
+                crate::logging::warn(&format!("Cannot read the owner stop record: {error:#}"));
+                Some(owner_stop::OwnerStop {
+                    pid: 0,
+                    requested_at: String::new(),
+                    reason: "owner stop record unreadable".into(),
+                })
+            }
+        };
+        let resumable = owner_stopped.is_none();
+        let reason = match &owner_stopped {
+            Some(stop) => format!("owner stopped the daemon ({})", stop.reason),
+            None => "daemon restarted without a reload handoff".into(),
+        };
+        match owner_stop::cancel_pending(&reason, resumable) {
             Ok(0) => {}
             Ok(count) => crate::logging::info(&format!(
-                "Cold start: cancelled {count} recovery intent(s) left by a stopped daemon"
+                "Cold start: cancelled {count} recovery intent(s) left by a stopped daemon ({reason})"
             )),
             Err(error) => {
                 crate::logging::warn(&format!("Cannot cancel stale recovery intents: {error:#}"))
             }
         }
         for session_id in &self.running_before_restart {
+            // A turn the terminated daemon recorded is admitted below.
+            if reload_recovery::has_pending_for_session(session_id) {
+                continue;
+            }
             recovery
                 .finish_unstarted_headless(
                     session_id,
@@ -132,5 +157,6 @@ impl Server {
                 )
                 .await;
         }
+        recovery.reconcile_once().await
     }
 }

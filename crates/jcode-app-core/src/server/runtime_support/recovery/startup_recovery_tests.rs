@@ -1041,22 +1041,10 @@ async fn startup_recovery_blocks_intent_for_unsaved_session() -> Result<()> {
     Ok(())
 }
 
-/// A killed or stopped daemon leaves running members and unadmitted intents
-/// behind. Only a reload exec may turn them back on.
-#[tokio::test]
-#[allow(
-    clippy::await_holding_lock,
-    reason = "test intentionally serializes process-wide JCODE_HOME/env state across async recovery assertions"
-)]
-async fn cold_start_does_not_resume_turns_left_by_a_killed_daemon() -> Result<()> {
-    let _storage_guard = crate::storage::lock_test_env();
-    let temp = tempfile::TempDir::new()?;
-    let _env = configure_test_env(&temp);
-    let provider = Arc::new(StreamingMockProvider::default());
-    provider.queue_response(vec![
-        StreamEvent::TextDelta("resumed by itself".to_string()),
-        StreamEvent::MessageEnd { stop_reason: None },
-    ]);
+/// What a daemon leaves behind when it is ended while a worker is mid-tool: a
+/// saved transcript whose last turn needs continuing, a swarm snapshot that
+/// says "running", and the intent its SIGTERM handler recorded.
+fn leave_running_worker_behind(reload_id: &str) -> Result<String> {
     let mut worker = crate::session::Session::create(None, Some("killed worker".to_string()));
     worker.add_message(
         Role::User,
@@ -1080,7 +1068,7 @@ async fn cold_start_does_not_resume_turns_left_by_a_killed_daemon() -> Result<()
         )],
     );
     super::super::reload_recovery::persist_intent(
-        "shutdown-before-kill",
+        reload_id,
         worker.id(),
         super::super::reload_recovery::ReloadRecoveryRole::Headless,
         crate::tool::selfdev::ReloadRecoveryDirective {
@@ -1089,21 +1077,117 @@ async fn cold_start_does_not_resume_turns_left_by_a_killed_daemon() -> Result<()
         },
         "headless session running during shutdown",
     )?;
+    Ok(worker.id().to_string())
+}
 
-    let server = Server::new(provider);
-    server.recover_headless_sessions_on_startup().await;
+async fn assert_not_resumed(server: &Server, session_id: &str) -> Result<()> {
     tokio::time::sleep(Duration::from_millis(300)).await;
-
     assert!(
-        !server.handles.sessions.contains(worker.id()).await,
-        "a plain daemon start must not start a turn by itself"
+        !server.handles.sessions.contains(session_id).await,
+        "a start that follows an owner stop must not start a turn by itself"
     );
-    let record = super::super::reload_recovery::peek_for_session(worker.id())?.expect("record");
+    let record = super::super::reload_recovery::peek_for_session(session_id)?.expect("record");
     assert_eq!(
         record.status,
         super::super::reload_recovery::ReloadRecoveryStatus::Cancelled
     );
     let members = server.handles.swarm_state.members.read().await;
-    assert_eq!(members[worker.id()].status, "stopped");
+    assert_eq!(members[session_id].status, "stopped");
+    Ok(())
+}
+
+/// An owner stop, or a kill the owner asked for, ends turns for good even
+/// though the daemon's SIGTERM handler recorded them first.
+#[tokio::test]
+#[allow(
+    clippy::await_holding_lock,
+    reason = "test intentionally serializes process-wide JCODE_HOME/env state across async recovery assertions"
+)]
+async fn cold_start_after_an_owner_stop_does_not_resume_turns() -> Result<()> {
+    let _storage_guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new()?;
+    let _env = configure_test_env(&temp);
+    let provider = Arc::new(StreamingMockProvider::default());
+    provider.queue_response(vec![
+        StreamEvent::TextDelta("resumed by itself".to_string()),
+        StreamEvent::MessageEnd { stop_reason: None },
+    ]);
+    let worker = leave_running_worker_behind("shutdown-before-owner-stop")?;
+    crate::server::owner_stop::record(1234, "jcode server stop")?;
+
+    let server = Server::new(provider);
+    server.recover_headless_sessions_on_startup().await;
+    assert_not_resumed(&server, &worker).await?;
+    assert_eq!(
+        crate::server::owner_stop::peek()?,
+        None,
+        "the start that honoured the stop consumes it"
+    );
+    Ok(())
+}
+
+/// A daemon ended by something other than its owner (logout, OS force-quit)
+/// comes back and continues its recorded turns with no client attached.
+#[tokio::test]
+#[allow(
+    clippy::await_holding_lock,
+    reason = "test intentionally serializes process-wide JCODE_HOME/env state across async recovery assertions"
+)]
+async fn cold_start_after_an_external_kill_resumes_recorded_turns() -> Result<()> {
+    let _storage_guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new()?;
+    let _env = configure_test_env(&temp);
+    let provider = Arc::new(StreamingMockProvider::default());
+    provider.queue_response(vec![
+        StreamEvent::TextDelta("resumed by itself".to_string()),
+        StreamEvent::MessageEnd { stop_reason: None },
+    ]);
+    let worker = leave_running_worker_behind("shutdown-before-kill")?;
+
+    let server = Server::new(provider);
+    server.recover_headless_sessions_on_startup().await;
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let agent = server.handles.sessions.get(&worker).await;
+            if let Some(agent) = agent
+                && agent.lock().await.iter_messages().any(|message| {
+                    message.role == Role::Assistant
+                        && message.content_preview().contains("resumed by itself")
+                })
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("a worker the killed daemon recorded must continue");
+    let members = server.handles.swarm_state.members.read().await;
+    assert_ne!(members[&worker].status, "stopped");
+    Ok(())
+}
+
+/// Only SIGTERM shutdown intents survive a start with no owner stop. A reload
+/// intent left by a daemon that then crashed, and a worker that was running
+/// without any intent, are still ended.
+#[tokio::test]
+#[allow(
+    clippy::await_holding_lock,
+    reason = "test intentionally serializes process-wide JCODE_HOME/env state across async recovery assertions"
+)]
+async fn cold_start_without_a_shutdown_intent_does_not_resume_turns() -> Result<()> {
+    let _storage_guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new()?;
+    let _env = configure_test_env(&temp);
+    let provider = Arc::new(StreamingMockProvider::default());
+    provider.queue_response(vec![
+        StreamEvent::TextDelta("resumed by itself".to_string()),
+        StreamEvent::MessageEnd { stop_reason: None },
+    ]);
+    let worker = leave_running_worker_behind("reload-that-never-exec-ed")?;
+
+    let server = Server::new(provider);
+    server.recover_headless_sessions_on_startup().await;
+    assert_not_resumed(&server, &worker).await?;
     Ok(())
 }

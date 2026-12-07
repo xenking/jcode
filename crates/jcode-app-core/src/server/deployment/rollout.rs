@@ -140,13 +140,10 @@ pub(super) async fn prepare_serve_replacement(
             "The listener on {} changed before replacement",
             path.display()
         );
-        // Do not signal a process group or escalate on a cached PID.
-        if unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) } != 0 {
-            let error = std::io::Error::last_os_error();
-            if error.raw_os_error() != Some(libc::ESRCH) {
-                return Err(error).context(format!("Could not stop daemon pid {pid}"));
-            }
-        }
+        // Replacing the daemon is the owner's choice, so the stop is recorded
+        // first. Do not signal a process group or escalate on a cached PID.
+        crate::server::owner_stop::stop(pid, "serve --replace", false)
+            .context(format!("Could not stop daemon pid {pid}"))?;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {
             match serve_listener(path).await? {
