@@ -173,14 +173,19 @@ pub(super) async fn start_next_queued_prompt(
     // the durable queue: the release re-triggers this dispatch, and a new daemon
     // finds them after the client reconnects.
     let activity = crate::turn_activity::global();
-    let _start_reservation = activity.admit_turn(session_id);
+    // Admission is the only gate that keeps a Stop or a runtime hold from
+    // turning a preserved queued prompt into a provider call. Never claim the
+    // prompt before it succeeds: a refused dispatch must leave the user's input
+    // in the durable queue for an explicit send to run later.
+    let start_reservation = activity.admit_turn(session_id);
     let queued = control
         .queued_user_prompts()
         .map_or(0, |queued| queued.len());
-    if queued > 0
-        && let Some(announce) = activity.defer_if_held(session_id, queued)
-    {
-        if announce {
+    if start_reservation.is_err() {
+        if queued > 0
+            && let Some(announce) = activity.defer_if_held(session_id, queued)
+            && announce
+        {
             send_client_event_best_effort(
                 event_tx,
                 held_for_update_notice(),
@@ -189,6 +194,7 @@ pub(super) async fn start_next_queued_prompt(
         }
         return;
     }
+    let _start_reservation = start_reservation;
     if activity.admissions_closed() {
         return;
     }
