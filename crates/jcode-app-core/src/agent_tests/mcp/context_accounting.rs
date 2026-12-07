@@ -79,6 +79,14 @@ struct Observed {
 }
 
 async fn observe(mode: crate::config::McpToolsMode, referenced: bool) -> Observed {
+    observe_with_snapshot(mode, referenced, false).await
+}
+
+async fn observe_with_snapshot(
+    mode: crate::config::McpToolsMode,
+    referenced: bool,
+    snapshot: bool,
+) -> Observed {
     let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let (base, rx) = fake_endpoint();
     let _env = EnvGuard::set(&[
@@ -107,7 +115,19 @@ async fn observe(mode: crate::config::McpToolsMode, referenced: bool) -> Observe
     let mut agent = Agent::new(provider, registry);
     agent.tool_lock.set_mcp_mode(mode);
     if referenced {
-        for (role, content) in reference_exchange() {
+        for (role, mut content) in reference_exchange() {
+            if snapshot && role == Role::User {
+                let tool = ToolDefinition::new(
+                    TOOL,
+                    "Look up one fixture record.",
+                    serde_json::json!({
+                        "type": "object",
+                        "properties": {MARKER: {"type": "string", "description": "x".repeat(400)}},
+                    }),
+                )
+                .deferred();
+                crate::provider::openai_request::freeze_deferred_tools(&mut content, &[tool]);
+            }
             agent.add_message(role, content);
         }
     }
@@ -124,6 +144,20 @@ async fn observe(mode: crate::config::McpToolsMode, referenced: bool) -> Observe
     };
     crate::config::invalidate_config_cache();
     observed
+}
+
+#[tokio::test]
+async fn frozen_schema_is_not_also_counted_as_conversation() {
+    let frozen = observe_with_snapshot(crate::config::McpToolsMode::Auto, true, true).await;
+    assert!(frozen.input_on_wire);
+    let conversation = frozen.breakdown.conversation.as_ref().unwrap();
+    assert!(
+        conversation
+            .parts
+            .iter()
+            .all(|part| part.kind != jcode_message_types::ConversationPart::ProviderNative)
+    );
+    assert!(dynamic_tokens(&frozen.breakdown).is_some_and(|tokens| tokens >= 100));
 }
 
 /// Native deferral keeps the schema off the wire until a reference loads it.
