@@ -943,6 +943,15 @@ fn default_prompt_points_owner_decisions_at_the_ask_tool() {
 }
 
 #[test]
+fn native_ui_guidance_follows_the_session_tool_surface() {
+    let native = "macos_computer_use";
+    let shown = render_tool_gated(DEFAULT_SYSTEM_PROMPT, &|name| name == native);
+    let hidden = render_tool_gated(DEFAULT_SYSTEM_PROMPT, &|name| name != native);
+    assert!(shown.contains("`macos_computer_use`"));
+    assert!(!hidden.contains("`macos_computer_use`"));
+}
+
+#[test]
 fn model_prompt_replaces_base_and_appends_with_tool_gating() {
     let dir = tempfile::tempdir().expect("tempdir");
     let sources =
