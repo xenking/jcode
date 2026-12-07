@@ -262,5 +262,71 @@ class ToolchainTests(unittest.TestCase):
         self.assertNotIn("--features", without)
 
 
+class DesktopLaunchGuardTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.scratch = Path(directory.name)
+
+    def fake_verify(self, *, disclaimed=True, responsible_pid=None):
+        processes = []
+
+        class Launcher:
+            SUPPORTED = True
+
+            @staticmethod
+            def responsible_pid(pid):
+                return responsible_pid if responsible_pid is not None else pid
+
+        class Process:
+            def __init__(self):
+                self.pid = 4242
+                self.stopped = False
+
+            def terminate(self):
+                self.stopped = True
+
+            def wait(self, timeout=None):
+                self.stopped = True
+                return 0
+
+        def spawn(argv, env, cwd, log):
+            process = Process()
+            processes.append(process)
+            return process
+
+        verify = type("Verify", (), {})
+        verify.desktop_launch = Launcher
+        verify.spawn_desktop_process = spawn
+        if disclaimed:
+            verify.DESKTOP_LAUNCH_DISCLAIMED = True
+        self.processes = processes
+        return verify
+
+    def test_refuses_a_verify_module_without_the_disclaimed_launcher(self):
+        verify = self.fake_verify(disclaimed=False)
+        with self.assertRaises(SMOKE.Blocked):
+            SMOKE.require_desktop_launch(verify, self.scratch)
+        self.assertEqual(self.processes, [])
+
+    def test_refuses_a_verify_module_without_the_launcher_module(self):
+        verify = self.fake_verify()
+        del verify.desktop_launch
+        with self.assertRaises(SMOKE.Blocked):
+            SMOKE.require_desktop_launch(verify, self.scratch)
+
+    def test_refuses_a_preflight_that_stays_in_the_callers_group(self):
+        verify = self.fake_verify(responsible_pid=1)
+        with self.assertRaises(SMOKE.Blocked):
+            SMOKE.require_desktop_launch(verify, self.scratch)
+        self.assertTrue(self.processes[0].stopped)
+
+    def test_probes_the_launcher_and_stops_the_probe(self):
+        verify = self.fake_verify()
+        self.assertEqual(SMOKE.require_desktop_launch(verify, self.scratch), 4242)
+        self.assertTrue(self.processes[0].stopped)
+        self.assertTrue((self.scratch / "launch-probe.log").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
