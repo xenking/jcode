@@ -1,5 +1,5 @@
 use super::names;
-use crate::todo::{TodoGoal, TodoItem, TodoPlan, is_incomplete_todo};
+use crate::todo::{TodoGoal, TodoGoalChange, TodoItem, TodoPlan, is_incomplete_todo};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -109,7 +109,8 @@ pub(super) fn render(input: Receipt<'_>) -> Result<Option<String>> {
         .iter()
         .filter(|row| seen_public.contains_key(row.id.as_str()))
         .map(|row| &row.id);
-    let mut fields = json!({"changed":changed,"removed":removed,"plan_changed":seen_plan != after.plan});
+    let mut fields =
+        json!({"changed":changed,"removed":removed,"plan_changed":seen_plan != after.plan});
     if !other_lanes.is_empty() {
         fields["other_lanes"] = json!(other_lanes);
     }
@@ -124,7 +125,8 @@ pub(super) fn render(input: Receipt<'_>) -> Result<Option<String>> {
         .filter(|row| own.contains(row.id.as_str()) && is_incomplete_todo(row))
         .collect();
     // Work in progress comes first, then the rest in plan order.
-    open_rows.sort_by_key(|row| crate::todo::canonical_todo_status(&row.status) != Some("in_progress"));
+    open_rows
+        .sort_by_key(|row| crate::todo::canonical_todo_status(&row.status) != Some("in_progress"));
     let open_total = after
         .rows
         .iter()
@@ -167,6 +169,26 @@ pub(super) fn render(input: Receipt<'_>) -> Result<Option<String>> {
     let descriptor = crate::tool::result_artifact::save(session, &snapshot.to_string(), None)?;
     fields["snapshot"] = descriptor["handle"].clone();
     Ok(Some(receipt(&fields)))
+}
+
+/// Goal groups a receipt may echo: those this call reassessed, plus those the
+/// model passed in. Every other assessment was already sent or is unchanged.
+pub(super) fn goal_echo(
+    changes: &[TodoGoalChange],
+    incoming: Option<&[TodoGoal]>,
+) -> HashSet<Option<String>> {
+    let mut groups = HashSet::new();
+    for change in changes {
+        if let Some(after) = change.after.as_ref() {
+            groups.insert(super::todo_telemetry::goal_group_key(
+                after.group.as_deref(),
+            ));
+        }
+    }
+    for goal in incoming.unwrap_or_default() {
+        groups.insert(super::todo_telemetry::goal_group_key(goal.group.as_deref()));
+    }
+    groups
 }
 
 fn public_map(rows: &[TodoItem]) -> Result<HashMap<&str, Value>> {

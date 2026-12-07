@@ -248,10 +248,12 @@ fn compacted_todo_update_stays_after_the_stable_responses_prefix() {
             .unwrap()
             .contains("1 completed (not listed)")
     );
-    assert!(!completed.last().unwrap()["content"][0]["text"]
-        .as_str()
-        .unwrap()
-        .contains("Audit the ledger"));
+    assert!(
+        !completed.last().unwrap()["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Audit the ledger")
+    );
 
     crate::todo::save_todos(session.id(), &[]).unwrap();
     let cleared = request(&mut manager, &mut session, false);

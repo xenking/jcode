@@ -33,7 +33,10 @@ pub fn format_compaction_plan(session_id: &str) -> anyhow::Result<String> {
     // otherwise spend the whole reminder budget on rows no reader may redo.
     let mut completed = 0usize;
     let mut cancelled = 0usize;
-    for todo in todos.iter().filter(|item| !crate::todo::is_incomplete_todo(item)) {
+    for todo in todos
+        .iter()
+        .filter(|item| !crate::todo::is_incomplete_todo(item))
+    {
         if crate::todo::todo_status_is_cancelled(&todo.status) {
             cancelled += 1;
         } else {
@@ -47,10 +50,14 @@ pub fn format_compaction_plan(session_id: &str) -> anyhow::Result<String> {
     if cancelled > 0 {
         closed.push(format!("{cancelled} cancelled"));
     }
-    let closed_line = (!closed.is_empty()).then(|| format!("- {} (not listed)\n", closed.join(", ")));
+    let closed_line =
+        (!closed.is_empty()).then(|| format!("- {} (not listed)\n", closed.join(", ")));
     let closed_len = closed_line.as_ref().map_or(0, String::len);
     // Preserve open work first if the plan exceeds the checkpoint budget.
-    for todo in todos.iter().filter(|item| crate::todo::is_incomplete_todo(item)) {
+    for todo in todos
+        .iter()
+        .filter(|item| crate::todo::is_incomplete_todo(item))
+    {
         let status = match todo.status.as_str() {
             "in_progress" => "[>]",
             _ => "[ ]",

@@ -12,7 +12,7 @@ use anyhow::{Result, bail};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 pub struct TodoTool;
 
@@ -906,24 +906,6 @@ fn goal_changes(before: &[TodoGoal], after: &[TodoGoal]) -> Vec<TodoGoalChange> 
     changes
 }
 
-/// Goal groups a receipt may echo: those this call reassessed, plus those the
-/// model passed in. Every other assessment was already sent or is unchanged.
-fn echoed_goal_groups(
-    changes: &[TodoGoalChange],
-    incoming: Option<&[TodoGoal]>,
-) -> HashSet<Option<String>> {
-    let mut groups = HashSet::new();
-    for change in changes {
-        if let Some(after) = change.after.as_ref() {
-            groups.insert(goal_group_key(after.group.as_deref()));
-        }
-    }
-    for goal in incoming.unwrap_or_default() {
-        groups.insert(goal_group_key(goal.group.as_deref()));
-    }
-    groups
-}
-
 /// Record the points this write would previously have interrupted on, and
 /// return the rare continuation that is still worth sending immediately.
 ///
@@ -1478,9 +1460,8 @@ impl Tool for TodoTool {
                 let assessment_only = todos == previous;
                 let goal_changes = goal_changes(&stored_goals, &goals);
                 let concise_goal_changes = assessment_only.then(|| goal_changes.clone());
-                // A receipt echoes only the goal groups this call touched. The
-                // rest of the assessments stay reachable through the snapshot.
-                let echoed_goal_groups = echoed_goal_groups(&goal_changes, incoming_goals.as_deref());
+                // Echo only the goal groups this call touched; the rest stay in the snapshot.
+                let goal_echo = receipt::goal_echo(&goal_changes, incoming_goals.as_deref());
                 let concise_plan_change = assessment_only
                     .then(|| plan_change(&stored_plan, &plan))
                     .flatten();
@@ -1523,18 +1504,17 @@ impl Tool for TodoTool {
                 if let Some(seen) = receipt_base.as_ref() {
                     // The write is already durable. If the full snapshot cannot
                     // be recorded, return the ordinary output, not a false error.
-                    let output_state = receipt::Snapshot {
-                        rows: &todos,
-                        plan: &plan,
-                        goals: &goals,
-                    };
                     match receipt::render(receipt::Receipt {
                         session: &ctx.session_id,
                         seen: &seen.todos,
                         before: &previous,
                         seen_plan: &seen.plan,
-                        goal_groups: &echoed_goal_groups,
-                        after: output_state,
+                        goal_groups: &goal_echo,
+                        after: receipt::Snapshot {
+                            rows: &todos,
+                            plan: &plan,
+                            goals: &goals,
+                        },
                         full: &output.output,
                     }) {
                         Ok(Some(text)) => output.output = text,

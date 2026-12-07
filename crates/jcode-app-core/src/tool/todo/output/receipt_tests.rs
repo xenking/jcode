@@ -411,7 +411,11 @@ async fn receipt_echoes_only_changed_goal_groups() {
         .await
         .unwrap();
     let recovered: Value = serde_json::from_str(&recovered.output).unwrap();
-    assert_eq!(recovered["items"].as_array().unwrap().len(), 2, "{recovered}");
+    assert_eq!(
+        recovered["items"].as_array().unwrap().len(),
+        2,
+        "{recovered}"
+    );
 
     // Reassessing one group echoes only that group.
     let reassess = tool
@@ -422,8 +426,16 @@ async fn receipt_echoes_only_changed_goal_groups() {
         )
         .await
         .unwrap();
-    assert!(reassess.output.contains("alpha check again"), "{}", reassess.output);
-    assert!(!reassess.output.contains("beta check"), "{}", reassess.output);
+    assert!(
+        reassess.output.contains("alpha check again"),
+        "{}",
+        reassess.output
+    );
+    assert!(
+        !reassess.output.contains("beta check"),
+        "{}",
+        reassess.output
+    );
     assert!(
         reassess.output.contains("1 other goal unchanged"),
         "{}",
@@ -440,7 +452,11 @@ async fn receipt_echoes_only_changed_goal_groups() {
         .await
         .unwrap();
     assert!(passed.output.contains("beta check"), "{}", passed.output);
-    assert!(!passed.output.contains("alpha check again"), "{}", passed.output);
+    assert!(
+        !passed.output.contains("alpha check again"),
+        "{}",
+        passed.output
+    );
 }
 
 /// A plan shaped like a long coordinator session: most rows closed, a handful
@@ -498,7 +514,10 @@ fn long_session_fixture() -> (
             } else {
                 FeedbackLoopState::Strong
             }),
-            closed_feedback_loop_history: vec![FeedbackLoopState::Usable, FeedbackLoopState::Closed],
+            closed_feedback_loop_history: vec![
+                FeedbackLoopState::Usable,
+                FeedbackLoopState::Closed,
+            ],
             feedback_loop: Some(format!(
                 "read the {lane} acceptance receipt and compare it with the recorded state"
             )),
@@ -584,7 +603,10 @@ async fn todo_output_diet_bytes_on_a_long_session_plan() {
     println!("[diet] model read echo: {} bytes", seeded.output.len());
     println!("[diet] one-item update: {} bytes", one_item.output.len());
     println!("[diet] waiting_on update: {} bytes", waiting.output.len());
-    println!("[diet] goals-only update: {} bytes", goals_only.output.len());
+    println!(
+        "[diet] goals-only update: {} bytes",
+        goals_only.output.len()
+    );
     println!("[diet] plan reminder: {} bytes", reminder.len());
     println!("[diet] one-item delta: {one_receipt}");
 
@@ -614,13 +636,20 @@ async fn todo_output_diet_bytes_on_a_long_session_plan() {
     );
     assert!(!one_item.output.contains("lane-0 acceptance receipt"));
     assert!(waiting.output.contains("9 other goals unchanged"));
-    assert!(goals_only.output.contains("read the lane-3 acceptance receipt again"));
+    assert!(
+        goals_only
+            .output
+            .contains("read the lane-3 acceptance receipt again")
+    );
     assert!(!goals_only.output.contains("lane-4 acceptance receipt"));
     assert!(goals_only.output.contains("8 other goals unchanged"));
     // The reminder lists open work and counts the closed rows.
     assert!(reminder.contains("task 876"), "{reminder}");
     assert!(!reminder.contains("task 000"), "{reminder}");
-    assert!(reminder.contains("885 completed (not listed)"), "{reminder}");
+    assert!(
+        reminder.contains("885 completed (not listed)"),
+        "{reminder}"
+    );
     assert!(reminder.len() <= 4 * 1024, "{} bytes", reminder.len());
     // The diet does not trade detail for bytes: the snapshot still has every
     // row and every assessment.
@@ -632,5 +661,9 @@ async fn todo_output_diet_bytes_on_a_long_session_plan() {
         .await
         .unwrap();
     let recovered: Value = serde_json::from_str(&recovered.output).unwrap();
-    assert_eq!(recovered["items"].as_array().unwrap().len(), 9, "{recovered}");
+    assert_eq!(
+        recovered["items"].as_array().unwrap().len(),
+        9,
+        "{recovered}"
+    );
 }
