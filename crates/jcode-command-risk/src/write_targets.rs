@@ -11,7 +11,7 @@
 use std::path::PathBuf;
 
 use super::{
-    RiskContext, SHELL_COMMANDS, WRAPPER_COMMANDS, assign, command_words, paths, tokenize,
+    RiskContext, SHELL_COMMANDS, Token, WRAPPER_COMMANDS, assign, command_words, paths, tokenize,
 };
 
 /// How deep `sh -c '...'` scripts are followed.
@@ -60,51 +60,93 @@ fn substitute(text: &str, vars: &Vars) -> String {
     out
 }
 
+/// Forks one walk may spend following both outcomes of `&&` and `||`.
+const MAX_FORKS: usize = 8;
+
+/// The shell state the walk carries from one segment to the next.
+#[derive(Clone)]
+struct Walk {
+    ctx: RiskContext,
+    vars: Vars,
+    /// States to return to at each `)`: a subshell never changes its parent.
+    enclosing: Vec<(RiskContext, Vars)>,
+    /// A pipeline element or background job ran in a copy of the shell.
+    restore: Option<(RiskContext, Vars)>,
+    previous_end: String,
+}
+
 fn collect(
     command: &str,
-    mut ctx: RiskContext,
+    ctx: RiskContext,
     vars: &mut Vars,
     targets: &mut Vec<PathBuf>,
     depth: usize,
 ) {
-    // A subshell, a pipeline element and a background job each run in a copy
-    // of the shell, so a `cd` inside one never reaches the commands after it.
-    let mut enclosing: Vec<(RiskContext, Vars)> = Vec::new();
-    let mut restore: Option<(RiskContext, Vars)> = None;
-    // Directories the shell may also be in, because a `cd` after `&&` or `||`
-    // may not have run.
-    let mut alternates: Vec<Option<PathBuf>> = Vec::new();
-    let mut previous_end = String::new();
     // A backtick body spans several words, so it is read from the command.
     if depth < MAX_NESTING && command.contains('`') {
         for body in command.split('`').skip(1).step_by(2) {
             collect(body, ctx.clone(), &mut vars.clone(), targets, depth + 1);
         }
     }
-    for (segment, terminator) in tokenize::segments_with_terminators(command) {
-        let conditional = matches!(previous_end.as_str(), "&&" | "||");
-        previous_end = terminator.clone();
-        if let Some((before, bindings)) = restore.take() {
-            ctx = before;
-            *vars = bindings;
+    let segments = tokenize::segments_with_terminators(command);
+    let walk = Walk {
+        ctx,
+        vars: vars.clone(),
+        enclosing: Vec::new(),
+        restore: None,
+        previous_end: String::new(),
+    };
+    walk_segments(&segments, walk, targets, depth, &mut MAX_FORKS.clone());
+}
+
+/// What runs after `&&` or `||` may not have run, so the rest is also followed
+/// from the state before it: `false && cd /tmp` leaves the shell where it was.
+fn fork(
+    conditional: bool,
+    walk: &Walk,
+    rest: &[(Vec<Token>, String)],
+    targets: &mut Vec<PathBuf>,
+    depth: usize,
+    forks: &mut usize,
+) {
+    if conditional && *forks > 0 {
+        *forks -= 1;
+        walk_segments(rest, walk.clone(), targets, depth, forks);
+    }
+}
+
+fn walk_segments(
+    segments: &[(Vec<Token>, String)],
+    mut w: Walk,
+    targets: &mut Vec<PathBuf>,
+    depth: usize,
+    forks: &mut usize,
+) {
+    for (index, (segment, terminator)) in segments.iter().enumerate() {
+        if let Some((before, bindings)) = w.restore.take() {
+            w.ctx = before;
+            w.vars = bindings;
         }
+        let conditional = matches!(w.previous_end.as_str(), "&&" | "||");
+        w.previous_end = terminator.clone();
         match terminator.as_str() {
-            "(" => enclosing.push((ctx.clone(), vars.clone())),
-            ")" => restore = enclosing.pop(),
-            "|" | "|&" | "&" => restore = Some((ctx.clone(), vars.clone())),
+            "(" => w.enclosing.push((w.ctx.clone(), w.vars.clone())),
+            ")" => w.restore = w.enclosing.pop(),
+            "|" | "|&" | "&" => w.restore = Some((w.ctx.clone(), w.vars.clone())),
             _ => {}
         }
-        if segment.first().is_some_and(|word| word.receives_pipe) && restore.is_none() {
-            restore = Some((ctx.clone(), vars.clone()));
+        if segment.first().is_some_and(|word| word.receives_pipe) && w.restore.is_none() {
+            w.restore = Some((w.ctx.clone(), w.vars.clone()));
         }
         if segment.is_empty() {
             continue;
         }
-        let segment: Vec<_> = segment
-            .into_iter()
+        let segment: Vec<Token> = segment
+            .iter()
+            .cloned()
             .map(|mut word| {
                 if !word.literal_dollar {
-                    word.text = substitute(&word.text, vars);
+                    word.text = substitute(&word.text, &w.vars);
                 }
                 word
             })
@@ -114,38 +156,43 @@ fn collect(
             .strip_prefix(&[segment[0].clone()][..])
             .filter(|_| matches!(segment[0].text.as_str(), "export" | "declare" | "local"))
             .unwrap_or(assigned.as_ref());
-        if !assigned.is_empty() && assigned.iter().all(|w| assign::is_assignment_word(&w.text)) {
-            for word in assigned {
-                if let Some((name, value)) = assign::split_assignment(&word.text) {
-                    vars.insert(name.to_owned(), value.to_owned());
+        if !assigned.is_empty()
+            && assigned
+                .iter()
+                .all(|word| assign::is_assignment_word(&word.text))
+        {
+            let bind = |walk: &mut Walk| {
+                for word in assigned {
+                    if let Some((name, value)) = assign::split_assignment(&word.text) {
+                        walk.vars.insert(name.to_owned(), value.to_owned());
+                    }
                 }
-            }
+            };
+            let rest = &segments[index + 1..];
+            fork(conditional, &w, rest, targets, depth, forks);
+            bind(&mut w);
         }
         // A command substitution runs, in a copy of this shell, before the
         // word it sits in is used.
         if depth < MAX_NESTING {
             for word in segment.iter().filter(|word| !word.literal_dollar) {
                 for body in tokenize::embedded_substitutions(&word.text) {
-                    collect(&body, ctx.clone(), &mut vars.clone(), targets, depth + 1);
+                    collect(
+                        &body,
+                        w.ctx.clone(),
+                        &mut w.vars.clone(),
+                        targets,
+                        depth + 1,
+                    );
                 }
             }
         }
-        let places: Vec<RiskContext> = std::iter::once(ctx.clone())
-            .chain(alternates.iter().map(|dir| RiskContext {
-                working_dir: dir.clone(),
-                ..ctx.clone()
-            }))
-            .collect();
-        for place in &places {
-            targets.extend(
-                segment
-                    .iter()
-                    .filter(|t| {
-                        t.is_redirect_target && (t.is_truncating_redirect_target || t.appends)
-                    })
-                    .map(|t| paths::expand(&t.text, place)),
-            );
-        }
+        targets.extend(
+            segment
+                .iter()
+                .filter(|t| t.is_redirect_target && (t.is_truncating_redirect_target || t.appends))
+                .map(|t| paths::expand(&t.text, &w.ctx)),
+        );
         let words = command_words(&segment);
         let mut words = words.as_ref();
         while words.first().is_some_and(|word| {
@@ -180,25 +227,33 @@ fn collect(
                 .filter(|arg| arg.text != "--")
                 .collect();
             if let [dir] = operands[..] {
-                let path = paths::expand(&dir.text, &ctx);
+                let path = paths::expand(&dir.text, &w.ctx);
                 if !path.to_string_lossy().contains(['$', '`']) {
-                    if conditional {
-                        alternates.push(ctx.working_dir.clone());
-                    } else {
-                        alternates.clear();
-                    }
-                    ctx.working_dir = Some(path);
+                    let change = |walk: &mut Walk| walk.ctx.working_dir = Some(path.clone());
+                    let rest = &segments[index + 1..];
+                    fork(conditional, &w, rest, targets, depth, forks);
+                    change(&mut w);
                 }
             }
             continue;
         }
         if SHELL_COMMANDS.contains(&name.as_str()) {
             if depth < MAX_NESTING {
-                for script in args.iter().filter(|arg| !arg.is_flag()) {
+                let scripts = args
+                    .iter()
+                    .filter(|arg| !arg.is_flag())
+                    .map(|arg| arg.text.clone())
+                    .chain(
+                        segment
+                            .iter()
+                            .filter_map(|word| word.heredoc_body.as_ref())
+                            .map(|(body, _)| body.clone()),
+                    );
+                for script in scripts {
                     collect(
-                        &script.text,
-                        ctx.clone(),
-                        &mut vars.clone(),
+                        &script,
+                        w.ctx.clone(),
+                        &mut w.vars.clone(),
                         targets,
                         depth + 1,
                     );
@@ -208,25 +263,23 @@ fn collect(
         }
         if name == "git" {
             // `-C dir` moves git before it writes, so outputs are relative to it.
-            for place in &places {
-                let mut git_ctx = place.clone();
-                let mut words = args.iter().map(|arg| arg.text.as_str());
-                while let Some(word) = words.next() {
-                    match word {
-                        "-C" => {
-                            if let Some(dir) = words.next() {
-                                git_ctx.working_dir = Some(paths::expand(dir, &git_ctx));
-                            }
+            let mut git_ctx = w.ctx.clone();
+            let mut words = args.iter().map(|arg| arg.text.as_str());
+            while let Some(word) = words.next() {
+                match word {
+                    "-C" => {
+                        if let Some(dir) = words.next() {
+                            git_ctx.working_dir = Some(paths::expand(dir, &git_ctx));
                         }
-                        "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env" => {
-                            words.next();
-                        }
-                        _ if word.starts_with('-') => {}
-                        _ => break,
                     }
+                    "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env" => {
+                        words.next();
+                    }
+                    _ if word.starts_with('-') => {}
+                    _ => break,
                 }
-                targets.extend(git_outputs(args).map(|path| paths::expand(path, &git_ctx)));
             }
+            targets.extend(git_outputs(args).map(|path| paths::expand(path, &git_ctx)));
             continue;
         }
         if READ_ONLY_PROGRAMS.contains(&name.as_str()) || super::read_only_find_payload(words) {
@@ -239,7 +292,7 @@ fn collect(
             if value.is_empty() || (value == text && arg.is_flag()) {
                 continue;
             }
-            targets.extend(places.iter().map(|place| paths::expand(value, place)));
+            targets.push(paths::expand(value, &w.ctx));
         }
     }
 }
@@ -320,6 +373,11 @@ mod tests {
             ("echo `tee ~/.cfg`", "/home/u/.cfg"),
             ("cd ~/sub; false && cd /tmp; tee .cfg", "/home/u/sub/.cfg"),
             ("cd ~/sub; false || cd /tmp; tee .cfg", "/home/u/sub/.cfg"),
+            (
+                "F=~/.cfg; false && F=/tmp/r; printf x > \"$F\"",
+                "/home/u/.cfg",
+            ),
+            ("bash <<'EOF'\nprintf x > ~/.cfg\nEOF", "/home/u/.cfg"),
             ("cd ~/sub; (cd /tmp); tee .cfg", "/home/u/sub/.cfg"),
             ("cd ~/sub; cd /tmp | cat; tee .cfg", "/home/u/sub/.cfg"),
             ("cd ~/sub; cd /tmp & tee .cfg", "/home/u/sub/.cfg"),

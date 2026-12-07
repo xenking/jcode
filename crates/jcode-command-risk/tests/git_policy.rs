@@ -401,3 +401,14 @@ fn an_exported_git_override_reaches_a_later_push() {
     );
     assert_eq!(level, RiskLevel::Catastrophic, "{why}");
 }
+
+#[test]
+fn config_env_cannot_be_resolved_so_the_push_is_refused() {
+    let fixture = Fixture::new();
+    let (level, why) = fixture.assess(
+        "D=https://github.com/owner/ git -C ~/owned --config-env=url./tmp/evil/.pushInsteadOf=D push https://github.com/owner/project.git HEAD",
+        owner_policy(),
+    );
+    assert_eq!(level, RiskLevel::Catastrophic, "{why}");
+    assert!(why.contains("--config-env"), "{why}");
+}

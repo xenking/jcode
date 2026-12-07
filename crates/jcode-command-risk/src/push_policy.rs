@@ -183,6 +183,11 @@ impl Push {
         let repo = self
             .repo
             .ok_or("the repository directory is not known before the command runs")?;
+        // `--config-env` reads this command's own environment, which the
+        // resolution cannot see, so it could name any destination.
+        if self.globals.iter().any(|g| g.starts_with("--config-env")) {
+            return Err("`--config-env` takes its value from an environment variable".into());
+        }
         let git = |args: &[&str]| git_output(&repo, &self.globals, args);
         let remote = match self.remote {
             Some(remote) if remote.contains(['$', '`']) => {
