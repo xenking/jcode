@@ -95,7 +95,11 @@ pub fn guarded_files() -> Vec<PathBuf> {
 /// The session's environment plus the hook environment, for one tool process.
 pub fn session_env(session_id: &str) -> std::collections::HashMap<String, String> {
     let mut environment_pairs = crate::session_env::session_env(session_id);
-    environment_pairs.extend(environment());
+    // Settings the session itself supplies come first; the hook is appended.
+    let session_count = environment_pairs
+        .get("GIT_CONFIG_COUNT")
+        .map(|count| count.parse().unwrap_or(0));
+    environment_pairs.extend(environment_after(session_count));
     environment_pairs
 }
 
@@ -103,20 +107,26 @@ pub fn session_env(session_id: &str) -> std::collections::HashMap<String, String
 /// Empty when the hook cannot be installed, in which case the command gate's
 /// literal checks are all that remains.
 pub fn environment() -> Vec<(String, String)> {
-    build_environment().unwrap_or_else(|error| {
+    environment_after(None)
+}
+
+fn environment_after(session_count: Option<usize>) -> Vec<(String, String)> {
+    build_environment(session_count).unwrap_or_else(|error| {
         crate::logging::warn(&format!("git push hook not injected: {error:#}"));
         Vec::new()
     })
 }
 
-fn build_environment() -> anyhow::Result<Vec<(String, String)>> {
+fn build_environment(session_count: Option<usize>) -> anyhow::Result<Vec<(String, String)>> {
     let dir = install_script(&crate::storage::jcode_dir()?)?;
     let binary = std::env::current_exe()?;
     // A nested jcode inherits an injected environment: keep the first count so
     // the hook's own restore never points back at itself.
-    let original: usize = std::env::var(ORIGINAL_COUNT_ENV)
-        .or_else(|_| std::env::var("GIT_CONFIG_COUNT"))
-        .map_or(0, |count| count.parse().unwrap_or(0));
+    let original: usize = session_count.unwrap_or_else(|| {
+        std::env::var(ORIGINAL_COUNT_ENV)
+            .or_else(|_| std::env::var("GIT_CONFIG_COUNT"))
+            .map_or(0, |count| count.parse().unwrap_or(0))
+    });
     let mut pairs: Vec<(String, String)> = policy()
         .to_env()
         .into_iter()
