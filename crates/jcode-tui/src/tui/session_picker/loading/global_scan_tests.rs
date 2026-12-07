@@ -12,6 +12,7 @@ fn load_sessions_caps_saved_sessions_within_global_scan_limit() {
     );
     saved_session.mark_saved(Some("Pinned Session".to_string()));
     saved_session.append_stored_message(crate::session::StoredMessage {
+        author: None,
         memory: None,
         codemode: None,
         ask: None,
@@ -37,6 +38,7 @@ fn load_sessions_caps_saved_sessions_within_global_scan_limit() {
             Some(format!("Newer Unsaved {idx:03}")),
         );
         session.append_stored_message(crate::session::StoredMessage {
+            author: None,
             memory: None,
             codemode: None,
             ask: None,
