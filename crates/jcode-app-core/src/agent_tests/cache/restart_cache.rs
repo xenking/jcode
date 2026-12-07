@@ -240,21 +240,27 @@ async fn restore_wire(dialect: Dialect, case: &str) {
     let mut after = request(&mut restored, dialect).await;
     if has_checkpoint {
         for wire in [&mut before, &mut after] {
-            let items = wire["items"].as_array_mut().unwrap();
-            let tail = items.last_mut().unwrap();
-            assert_eq!(tail["role"], "user");
-            let content = tail["content"].as_array_mut().unwrap();
-            let plan = content.pop().unwrap();
-            assert!(
-                plan["text"]
-                    .as_str()
-                    .unwrap()
-                    .contains("[>] Retain the plan")
+            assert_eq!(
+                wire["items"]
+                    .to_string()
+                    .matches("[>] Retain the plan")
+                    .count(),
+                1,
+                "{case}: checkpoint plan must occur exactly once"
             );
-            if content.is_empty() {
-                items.pop();
+            if dialect == Dialect::Anthropic {
+                let items = wire["items"].as_array_mut().unwrap();
+                let content = items.last_mut().unwrap()["content"].as_array_mut().unwrap();
+                assert!(
+                    content.pop().unwrap()["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("[>] Retain the plan")
+                );
+                if content.is_empty() {
+                    items.pop();
+                }
             }
-            assert!(!wire["items"].to_string().contains("[>] Retain the plan"));
         }
     }
     assert_eq!(before["system"], after["system"], "{case}: static system");

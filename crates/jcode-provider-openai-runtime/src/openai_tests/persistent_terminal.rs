@@ -150,6 +150,91 @@ async fn oauth_close_and_full_retry_keep_turn_affinity() {
     .expect("loopback requests did not complete");
 }
 
+#[tokio::test]
+async fn oauth_effort_change_sends_new_effort_without_configuration_update() {
+    let _lock = jcode_base::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set_path("JCODE_HOME", home.path());
+    let _test = EnvVarGuard::set("JCODE_TEST_SESSION", "1");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let _base = EnvVarGuard::set("JCODE_TEST_OPENAI_OAUTH_BASE", &base);
+    let credentials = oauth_creds();
+    let scope = OpenAIProvider::catalog_scope_for(&credentials);
+    jcode_base::provider::populate_account_models_for_scope(&scope, vec!["gpt-6.2-sol".into()]);
+    let provider = OpenAIProvider::new(credentials);
+    provider.set_model("gpt-6.2-sol").unwrap();
+    provider.set_transport("websocket").unwrap();
+    provider.set_session_id("effort-fixture");
+    provider.set_reasoning_effort("low").unwrap();
+
+    let mut server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut first = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let original = prefix_test_request(&mut first).await;
+        assert_eq!(original["reasoning"]["effort"], "low");
+        prefix_test_response(&mut first, "first").await;
+        let frame = first.next().await;
+        let (updated, mut socket) = match frame {
+            Some(Ok(WsMessage::Text(text))) => {
+                (serde_json::from_str::<Value>(&text).unwrap(), first)
+            }
+            Some(Ok(WsMessage::Close(_))) | Some(Err(_)) | None => {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut fresh = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                let request = prefix_test_request(&mut fresh).await;
+                (request, fresh)
+            }
+            other => panic!("unexpected WebSocket frame: {other:?}"),
+        };
+        assert_eq!(updated["reasoning"]["effort"], "high");
+        if let Some(previous) = updated.get("previous_response_id") {
+            assert_eq!(previous, "first");
+        }
+        assert_eq!(updated["prompt_cache_key"], original["prompt_cache_key"]);
+        assert!(
+            !updated["input"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["type"] == "configuration_update")
+        );
+        prefix_test_response(&mut socket, "second").await;
+    });
+    let first = ChatMessage::user("first user turn");
+    let next = [
+        first.clone(),
+        ChatMessage::assistant_text("first"),
+        ChatMessage::user("next user turn"),
+    ];
+    let result = tokio::time::timeout(Duration::from_secs(8), async {
+        for (messages, expected) in [(&[first][..], "first"), (&next[..], "second")] {
+            if expected == "second" {
+                provider.set_reasoning_effort("high").unwrap();
+            }
+            let mut stream = provider
+                .complete(messages, &[], "prefix fixture", None)
+                .await
+                .unwrap();
+            let mut text = String::new();
+            while let Some(event) = stream.next().await {
+                match event.unwrap() {
+                    StreamEvent::TextDelta(delta) => text.push_str(&delta),
+                    StreamEvent::Error { message, .. } => panic!("{message}"),
+                    _ => {}
+                }
+            }
+            assert_eq!(text, expected);
+        }
+    })
+    .await;
+    if result.is_err() {
+        server.abort();
+    }
+    (&mut server).await.expect("OAuth effort wire assertions");
+    result.expect("OAuth effort fixture timed out");
+}
+
 async fn assert_delta_wire_excludes_saved_response_output(empty_completion: bool, oauth: bool) {
     let _env_lock = jcode_base::storage::lock_test_env();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
