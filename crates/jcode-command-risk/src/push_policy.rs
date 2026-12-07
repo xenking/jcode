@@ -95,7 +95,7 @@ impl GitPushPolicy {
 
     /// The policy a pre-push hook reads back from its environment.
     pub fn from_env() -> Self {
-        let allowed = std::env::var(ALLOWED_REMOTES_ENV).unwrap_or_default();
+        let allowed = std::env::var(ALLOWED_REMOTES_ENV).unwrap_or_else(|_| String::new());
         Self {
             allowed_remotes: allowed
                 .lines()

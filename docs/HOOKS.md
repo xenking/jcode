@@ -225,12 +225,11 @@ hook itself robust (it is your trust boundary, not jcode).
 ### Prefer the built-in bash gate for shell policy
 
 Every `bash` call passes jcode's own command gate
-(`crates/jcode-command-risk`), hooks or not. It parses the command with
-a shell tokenizer, follows `cd`, `git -C` and same-command variables, and does
-not fail open. Irreversible commands (`rm -rf` outside the checkout,
-`git reset --hard`, force pushes, `git clean`, `git branch -D`,
-`git checkout .`, `git restore .`) are refused until the agent re-issues the
-call with a `justification`. Git push policy is typed config, not a hook:
+(`crates/jcode-command-risk`), hooks or not. Irreversible commands (`rm -rf`
+outside the checkout, `git reset --hard`, force pushes, `git clean`,
+`git branch -D`, `git checkout .`, `git restore .`) are refused until the agent
+re-issues the call with a `justification`. Git push policy is typed config, not
+a hook:
 
 ```toml
 [safety]
@@ -239,11 +238,21 @@ call with a `justification`. Git push policy is typed config, not a hook:
 git_push_allowed_remotes = ["github.com/your-name/*"]
 ```
 
-A push to any other remote is refused outright, naming the remote and the
-rule, and no justification unlocks it. While `$JCODE_HOME/push-freeze` exists,
-every push is refused. When a push names no remote, jcode asks git in the
-directory the push runs in, as `git push` would. Write a `pre_tool` hook only
-for policy the built-in gate does not express.
+Git decides where a push goes, not a parse of the command. Every tool process
+starts with a `pre-push` hook injected through `GIT_CONFIG_COUNT`
+(`core.hooksPath`). Git hands the hook the URL it is really about to push to,
+after `pushurl`, `insteadOf`, aliases, `GIT_DIR` and its default-remote rules.
+A push to a remote outside the list is refused, naming the remote and the rule,
+and no justification unlocks it. While `$JCODE_HOME/push-freeze` exists, every
+push is refused. The repository's own `pre-push` hook still runs after the
+check. The bash gate also refuses the plain spellings that switch the hook off
+(`--no-verify`, `-c core.hooksPath=...`), a literal foreign URL operand, and any
+`rm`, redirect or truncate aimed at the freeze flag, the injected hook or the
+worker-budget ledger.
+
+Threat model: this prevents mistakes by a cooperating agent. An agent that
+deliberately unsets the injected environment is out of scope. Write a
+`pre_tool` hook only for policy the built-in gate does not express.
 
 ## Tool-input transformers: `pre_tool_transform`
 

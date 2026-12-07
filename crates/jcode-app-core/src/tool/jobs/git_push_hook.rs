@@ -37,9 +37,10 @@ pub fn policy() -> GitPushPolicy {
             .safety
             .git_push_allowed_remotes
             .clone(),
-        freeze: crate::storage::jcode_dir()
-            .ok()
-            .map(|home| home.join(PUSH_FREEZE_FILE)),
+        freeze: match crate::storage::jcode_dir() {
+            Ok(home) => Some(home.join(PUSH_FREEZE_FILE)),
+            Err(_) => None,
+        },
     }
 }
 
@@ -64,26 +65,32 @@ pub fn guarded_files() -> Vec<PathBuf> {
     files
 }
 
+/// `session_environment` plus the hook environment, for one tool process.
+pub fn inject(
+    mut session_environment: std::collections::HashMap<String, String>,
+) -> std::collections::HashMap<String, String> {
+    session_environment.extend(environment());
+    session_environment
+}
+
 /// Environment for a tool process so that any `git push` runs the hook.
 /// Empty when the hook cannot be installed, in which case the command gate's
 /// literal checks are all that remains.
 pub fn environment() -> Vec<(String, String)> {
-    let Ok(home) = crate::storage::jcode_dir() else {
-        return Vec::new();
-    };
-    let Ok(binary) = std::env::current_exe() else {
-        return Vec::new();
-    };
-    let Some(dir) = install_script(&home) else {
-        return Vec::new();
-    };
+    build_environment().unwrap_or_else(|error| {
+        crate::logging::warn(&format!("git push hook not injected: {error:#}"));
+        Vec::new()
+    })
+}
+
+fn build_environment() -> anyhow::Result<Vec<(String, String)>> {
+    let dir = install_script(&crate::storage::jcode_dir()?)?;
+    let binary = std::env::current_exe()?;
     // A nested jcode inherits an injected environment: keep the first count so
     // the hook's own restore never points back at itself.
     let original: usize = std::env::var(ORIGINAL_COUNT_ENV)
-        .ok()
-        .or_else(|| std::env::var("GIT_CONFIG_COUNT").ok())
-        .and_then(|count| count.parse().ok())
-        .unwrap_or(0);
+        .or_else(|_| std::env::var("GIT_CONFIG_COUNT"))
+        .map_or(0, |count| count.parse().unwrap_or(0));
     let mut pairs: Vec<(String, String)> = policy()
         .to_env()
         .into_iter()
@@ -102,24 +109,24 @@ pub fn environment() -> Vec<(String, String)> {
             dir.display().to_string(),
         ),
     ]);
-    pairs
+    Ok(pairs)
 }
 
 /// Write the hook script when it is missing or stale; return its directory.
-fn install_script(home: &Path) -> Option<PathBuf> {
+fn install_script(home: &Path) -> anyhow::Result<PathBuf> {
     let dir = home.join(HOOK_DIR);
     let script = dir.join("pre-push");
     if std::fs::read_to_string(&script).is_ok_and(|current| current == HOOK_SCRIPT) {
-        return Some(dir);
+        return Ok(dir);
     }
-    std::fs::create_dir_all(&dir).ok()?;
-    std::fs::write(&script, HOOK_SCRIPT).ok()?;
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(&script, HOOK_SCRIPT)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).ok()?;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
     }
-    Some(dir)
+    Ok(dir)
 }
 
 /// The hook itself. git runs `pre-push <remote> <url>` with the refs on
@@ -135,17 +142,18 @@ pub fn run(args: Vec<OsString>) -> i32 {
         return 1;
     }
     let mut refs = Vec::new();
-    let _ = std::io::stdin().read_to_end(&mut refs);
+    if let Err(error) = std::io::stdin().read_to_end(&mut refs) {
+        eprintln!("error: could not read the pushed refs: {error}");
+        return 1;
+    }
     chain_repository_hook(&args, &refs)
 }
 
 /// Injecting `core.hooksPath` hides the repository's own `pre-push`, so run it
 /// here with the configuration git would have used without the injection.
 fn chain_repository_hook(args: &[OsString], refs: &[u8]) -> i32 {
-    let original: usize = std::env::var(ORIGINAL_COUNT_ENV)
-        .ok()
-        .and_then(|count| count.parse().ok())
-        .unwrap_or(0);
+    let original: usize =
+        std::env::var(ORIGINAL_COUNT_ENV).map_or(0, |count| count.parse().unwrap_or(0));
     let restore = |command: &mut Command| {
         command.env_remove(format!("GIT_CONFIG_KEY_{original}"));
         command.env_remove(format!("GIT_CONFIG_VALUE_{original}"));
@@ -159,8 +167,12 @@ fn chain_repository_hook(args: &[OsString], refs: &[u8]) -> i32 {
     let mut locate = Command::new("git");
     locate.args(["rev-parse", "--git-path", "hooks/pre-push"]);
     restore(&mut locate);
-    let Ok(output) = locate.stderr(Stdio::null()).output() else {
-        return 0;
+    let output = match locate.stderr(Stdio::null()).output() {
+        Ok(output) => output,
+        Err(error) => {
+            eprintln!("error: could not look for the repository pre-push hook: {error}");
+            return 1;
+        }
     };
     let path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
     if !output.status.success() || !path.is_file() {
@@ -176,8 +188,11 @@ fn chain_repository_hook(args: &[OsString], refs: &[u8]) -> i32 {
         );
         return 1;
     };
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(refs);
+    if let Some(mut stdin) = child.stdin.take()
+        && let Err(error) = stdin.write_all(refs)
+    {
+        eprintln!("error: could not pass the pushed refs to the repository hook: {error}");
+        return 1;
     }
     child.wait().map_or(1, |status| status.code().unwrap_or(1))
 }
