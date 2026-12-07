@@ -59,6 +59,11 @@ pub(crate) fn withdraw_worker(session_id: &str) {
 }
 
 pub(super) async fn attached_owner_available(members: &SwarmMembers, session_id: &str) {
+    // A stopped owner is not woken by a client looking at it, and its
+    // descendants' interrupted asks have nowhere to be shown.
+    if crate::turn_activity::session_is_stopped(session_id) {
+        return;
+    }
     super::reload_recovery::ask_owner_available(session_id);
     let workers = {
         let members = members.read().await;

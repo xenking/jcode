@@ -1457,10 +1457,7 @@ impl Agent {
     pub(crate) fn seal_ended_turn_tools(&mut self) {
         if !self.is_graceful_shutdown() {
             self.reset_tool_output_tracking();
-            self.repair_missing_tool_outputs_with(
-                "[Tool did not finish before the turn ended]",
-                false,
-            );
+            self.repair_missing_tool_outputs_with(&runtime_recovery::ended_turn_tool_text, false);
         }
     }
 
@@ -1493,13 +1490,19 @@ impl Agent {
             .collect();
         self.reset_tool_output_tracking();
         self.tool_output_scan_index = start_index.min(self.session.message_count());
-        if self.repair_missing_tool_outputs_with("[Tool stopped by user]", false) == 0 {
+        if self.repair_missing_tool_outputs_with(&|_| "[Tool stopped by user]".to_string(), false)
+            == 0
+        {
             self.persist_session_best_effort("force-stopped turn");
         }
         pending
     }
 
-    fn repair_missing_tool_outputs_with(&mut self, text: &str, skip_inflight: bool) -> usize {
+    fn repair_missing_tool_outputs_with(
+        &mut self,
+        text_for: &dyn Fn(&str) -> String,
+        skip_inflight: bool,
+    ) -> usize {
         if self.tool_output_scan_index > self.session.message_count() {
             self.reset_tool_output_tracking();
         }
@@ -1568,7 +1571,7 @@ impl Agent {
             for (offset, id) in missing_for_message.iter().enumerate() {
                 let tool_block = ContentBlock::ToolResult {
                     tool_use_id: id.clone(),
-                    content: text.to_string(),
+                    content: text_for(id),
                     is_error: Some(true),
                 };
                 let stored_message = StoredMessage {

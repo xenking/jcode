@@ -335,26 +335,34 @@ fn presentation_sessions<'a>(
 /// The nearest session up the chain with a client that may answer, and those
 /// clients.
 fn reachable(state: &State, pending: &Pending) -> Option<(String, Vec<Target>)> {
-    pending.sessions().find_map(|session| {
-        let mut targets: Vec<Target> = state
-            .clients
-            .get(session)
-            .into_iter()
-            .flatten()
-            .filter(|client| client.live() && client.can_answer(pending.kind))
-            .map(|client| (Some(client.id), client.target.clone()))
-            .collect();
-        if targets.is_empty() && session == pending.requester && !pending.kind.is_owner_approval() {
-            targets.extend(
-                pending
-                    .direct
-                    .clone()
-                    .filter(|tx| !tx.is_closed())
-                    .map(|tx| (None, tx)),
-            );
-        }
-        (!targets.is_empty()).then(|| (session.to_owned(), targets))
-    })
+    // A stopped session is not woken or asked on behalf of its descendants: the
+    // stop marker outlives restarts, so a card never lands on it again.
+    pending
+        .sessions()
+        .filter(|session| !crate::turn_activity::session_is_stopped(session))
+        .find_map(|session| {
+            let mut targets: Vec<Target> = state
+                .clients
+                .get(session)
+                .into_iter()
+                .flatten()
+                .filter(|client| client.live() && client.can_answer(pending.kind))
+                .map(|client| (Some(client.id), client.target.clone()))
+                .collect();
+            if targets.is_empty()
+                && session == pending.requester
+                && !pending.kind.is_owner_approval()
+            {
+                targets.extend(
+                    pending
+                        .direct
+                        .clone()
+                        .filter(|tx| !tx.is_closed())
+                        .map(|tx| (None, tx)),
+                );
+            }
+            (!targets.is_empty()).then(|| (session.to_owned(), targets))
+        })
 }
 
 fn client_by_id(state: &State, id: u64) -> Option<&Client> {
@@ -832,6 +840,17 @@ pub(crate) fn withdraw(session_id: &str) {
         for pending in &withdrawn {
             announce_closed(&state, pending, &pending.withdrawal("session"), None);
         }
+        // Cards a descendant still has open on this session move on to the
+        // next reachable one. The stopped session is skipped, so they wait
+        // unshown rather than land on a session that must not wake.
+        for id in by_generation(&state, |pending| {
+            pending.presented_to.as_deref() == Some(session_id)
+        }) {
+            if let Some(pending) = state.pending.get_mut(&id) {
+                pending.presented_to = None;
+            }
+            present(&mut state, &id);
+        }
         withdrawn
     };
     for pending in withdrawn {
@@ -1026,7 +1045,9 @@ pub(crate) fn attach_connection(
         };
         match pending.presented_to.as_deref() {
             Some(session) if session == session_id => {
-                if owner_ui || !pending.kind.is_owner_approval() {
+                if (owner_ui || !pending.kind.is_owner_approval())
+                    && !crate::turn_activity::session_is_stopped(session_id)
+                {
                     show(
                         &mut state,
                         &request_id,

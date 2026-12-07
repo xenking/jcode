@@ -988,3 +988,132 @@ async fn a_stopped_session_drops_its_client_asks_so_the_opener_hears_session_gon
     assert!(opened.answer.unwrap().await.is_err());
     assert!(list_client(session).is_empty());
 }
+
+struct StopHome {
+    previous: Option<std::ffi::OsString>,
+    _temp: tempfile::TempDir,
+}
+
+impl StopHome {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let previous = jcode_env::var_os("JCODE_HOME");
+        crate::env::set_var("JCODE_HOME", temp.path());
+        Self {
+            previous,
+            _temp: temp,
+        }
+    }
+}
+
+impl Drop for StopHome {
+    fn drop(&mut self) {
+        match self.previous.take() {
+            Some(value) => crate::env::set_var("JCODE_HOME", value),
+            None => crate::env::remove_var("JCODE_HOME"),
+        }
+    }
+}
+
+fn stop_marker(session: &str) {
+    drop(crate::turn_activity::global().stop(session).unwrap());
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn a_workers_approval_is_never_shown_on_a_stopped_parent() {
+    let _env = crate::storage::lock_test_env();
+    let _home = StopHome::new();
+    let (parent, worker) = ("stopped-parent-live", "stopped-parent-worker");
+    stop_marker(parent);
+    let (_owner, mut shown) = client(parent, true);
+    let waiter = spawn_ask(AskRequest {
+        attach_wait: Some(Duration::from_millis(100)),
+        ..chained(worker, "hook-after-stop", &[parent])
+    });
+    quiet(&mut shown).await;
+    assert!(matches!(waiter.await.unwrap(), Err(AskFailure::NoClient)));
+    // A client that looks at the stopped session later is not shown it either.
+    let (_reattached, mut again) = client(parent, true);
+    quiet(&mut again).await;
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn a_stop_moves_open_cards_off_the_stopped_session_and_a_restart_does_not_bring_them_back() {
+    let _env = crate::storage::lock_test_env();
+    let _home = StopHome::new();
+    let (parent, worker) = ("stop-then-restart-parent", "stop-then-restart-worker");
+    let (owner, mut shown) = client(parent, true);
+    let waiter = spawn_ask(chained(worker, "approve-before-stop", &[parent]));
+    next(&mut shown).await;
+
+    stop_marker(parent);
+    withdraw(parent);
+    // The restart drops every client; the owner then reconnects to the stopped parent.
+    drop(owner);
+    let (_reconnected, mut after_restart) = client(parent, true);
+    quiet(&mut after_restart).await;
+    assert!(
+        !waiter.is_finished(),
+        "the worker's ask stays open, unanswered"
+    );
+
+    // The owner resumes the parent on purpose: only then is the card shown again.
+    crate::turn_activity::global().resume(parent).unwrap();
+    let (_resumed, mut resumed) = client(parent, true);
+    next(&mut resumed).await;
+    withdraw(worker);
+    assert!(matches!(waiter.await.unwrap(), Err(AskFailure::Withdrawn)));
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn an_open_card_of_a_session_stopped_before_restart_is_not_restored() {
+    let _env = crate::storage::lock_test_env();
+    let _home = StopHome::new();
+    let (stopped, live) = ("restart-open-stopped", "restart-open-live");
+    let mut ids = Vec::new();
+    for session in [stopped, live] {
+        let request = AskRequest {
+            call: format!("open-{session}"),
+            ..request(session, "unused")
+        };
+        let (entry, receiver) = ask::register(request, None, true, None, None, None)
+            .await
+            .unwrap();
+        ids.push(entry.request_id.clone());
+        // The owner decision outlives the handoff; only the card is under test.
+        std::mem::forget((entry, receiver));
+    }
+    let reload_id = "restart-open-cards";
+    let staged = crate::storage::jcode_dir()
+        .unwrap()
+        .join("open-card-handoff")
+        .join(format!("{reload_id}.json"));
+    let copy = staged.with_extension("copy");
+    let error = exec_with_open_cards(reload_id, true, || {
+        std::fs::copy(&staged, &copy).unwrap();
+        std::io::Error::other("exec replaced by the test")
+    })
+    .unwrap();
+    assert_eq!(error.to_string(), "exec replaced by the test");
+
+    // The daemon restarts: nothing is in memory, and the owner stopped one session first.
+    withdraw(stopped);
+    withdraw(live);
+    stop_marker(stopped);
+    std::fs::rename(&copy, &staged).unwrap();
+    restore_open_cards(reload_id).unwrap();
+
+    let state = state();
+    assert!(
+        !state.pending.contains_key(&ids[0]),
+        "a stopped session's card is not restored"
+    );
+    assert!(
+        state.pending.contains_key(&ids[1]),
+        "a live session's card is restored"
+    );
+    assert!(!staged.exists(), "the handoff is consumed");
+}

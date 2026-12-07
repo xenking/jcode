@@ -278,7 +278,16 @@ impl RecoveryOwner {
             return Ok(RecoveryAdmission::Deferred);
         }
         let session_id = &record.session_id;
-        if crate::turn_activity::session_is_stopped(session_id) {
+        // A stop marks the whole spawn tree, but a restart can restore a swarm
+        // snapshot that predates it. A worker whose spawner was stopped is
+        // therefore stopped too and must not be revived under it.
+        let spawner_stopped = {
+            let members = self.swarm.members.read().await;
+            crate::server::swarm_ancestry::swarm_ancestors(&members, session_id)
+                .iter()
+                .any(|ancestor| crate::turn_activity::session_is_stopped(ancestor))
+        };
+        if spawner_stopped || crate::turn_activity::session_is_stopped(session_id) {
             cancel(session_id)?;
             return Ok(RecoveryAdmission::Deferred);
         }

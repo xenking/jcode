@@ -141,6 +141,12 @@ pub(crate) fn restore_open_cards(reload_id: &str) -> Result<()> {
             }
         };
         let Some(card) = card else { continue };
+        // The owner stopped this session before the restart. Its old card is not
+        // a pending question anymore: nothing may answer it or run on its behalf.
+        if crate::turn_activity::session_is_stopped(&card.requester) {
+            state.parked.remove(&card.request_id);
+            continue;
+        }
         let (answer, receiver) = oneshot::channel();
         let request_id = card.request_id;
         if !blocking {

@@ -21,8 +21,46 @@
 //! execution via an RAII guard, so entries can never leak past a panic,
 //! cancellation, or early return.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{LazyLock, Mutex};
+
+/// How many started tool call ids the ledger remembers.
+const STARTED_CAPACITY: usize = 8192;
+
+/// Tool calls this process has begun executing, oldest first.
+///
+/// A turn that ends with a `tool_use` but no `tool_result` can mean the tool
+/// never started or that it was cut off mid-run. Only this ledger can tell the
+/// two apart, so the placeholder result never claims more than is known.
+#[derive(Default)]
+struct StartedLedger {
+    order: VecDeque<String>,
+    seen: HashSet<String>,
+}
+
+impl StartedLedger {
+    fn record(&mut self, id: &str) {
+        if !self.seen.insert(id.to_string()) {
+            return;
+        }
+        self.order.push_back(id.to_string());
+        while self.order.len() > STARTED_CAPACITY {
+            if let Some(oldest) = self.order.pop_front() {
+                self.seen.remove(&oldest);
+            }
+        }
+    }
+}
+
+static STARTED: LazyLock<Mutex<StartedLedger>> = LazyLock::new(Mutex::default);
+
+/// True when this process began executing `tool_call_id`.
+pub fn was_tool_started(tool_call_id: &str) -> bool {
+    STARTED
+        .lock()
+        .map(|ledger| ledger.seen.contains(tool_call_id))
+        .unwrap_or(false)
+}
 
 /// Reference counts per tool_call_id. A count (rather than a set) keeps the
 /// registry correct if the same id is somehow executed concurrently, e.g. a
@@ -54,6 +92,9 @@ impl Drop for InFlightToolGuard {
 pub fn mark_tool_in_flight(tool_call_id: &str) -> Option<InFlightToolGuard> {
     if tool_call_id.is_empty() {
         return None;
+    }
+    if let Ok(mut ledger) = STARTED.lock() {
+        ledger.record(tool_call_id);
     }
     let mut map = IN_FLIGHT.lock().ok()?;
     *map.entry(tool_call_id.to_string()).or_insert(0) += 1;
@@ -100,6 +141,26 @@ mod tests {
         assert!(is_tool_in_flight(id), "one registration still outstanding");
         drop(outer);
         assert!(!is_tool_in_flight(id));
+    }
+
+    #[test]
+    fn started_calls_stay_known_after_they_finish() {
+        let id = "toolu_inflight_test_started";
+        assert!(!was_tool_started(id));
+        drop(mark_tool_in_flight(id).expect("guard"));
+        assert!(was_tool_started(id), "a finished call was still started");
+        assert!(!is_tool_in_flight(id));
+    }
+
+    #[test]
+    fn started_ledger_forgets_the_oldest_ids_first() {
+        let mut ledger = StartedLedger::default();
+        for n in 0..=STARTED_CAPACITY {
+            ledger.record(&format!("call-{n}"));
+        }
+        assert!(!ledger.seen.contains("call-0"));
+        assert!(ledger.seen.contains("call-1"));
+        assert_eq!(ledger.seen.len(), STARTED_CAPACITY);
     }
 
     #[test]
