@@ -1,8 +1,8 @@
 {
-  "total": 4290,
+  "total": 4285,
   "totals_by_pattern": {
-    "dot_ok": 1756,
-    "let_underscore": 1477,
+    "dot_ok": 1754,
+    "let_underscore": 1474,
     "unwrap_or_default": 1057
   },
   "tracked_files": {
@@ -278,7 +278,7 @@
     },
     "crates/jcode-app-core/src/server/catalog/providers/provider_control.rs": {
       "dot_ok": 0,
-      "let_underscore": 36,
+      "let_underscore": 33,
       "unwrap_or_default": 0
     },
     "crates/jcode-app-core/src/server/catalog/providers/provider_control/pending_model_switch.rs": {
@@ -2217,12 +2217,12 @@
       "unwrap_or_default": 4
     },
     "crates/jcode-harness-api-server/src/translate/event.rs": {
-      "dot_ok": 7,
+      "dot_ok": 6,
       "let_underscore": 0,
       "unwrap_or_default": 16
     },
     "crates/jcode-harness-api-server/src/translate/request.rs": {
-      "dot_ok": 3,
+      "dot_ok": 2,
       "let_underscore": 0,
       "unwrap_or_default": 1
     },
