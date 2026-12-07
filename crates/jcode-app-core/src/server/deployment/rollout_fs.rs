@@ -105,6 +105,8 @@ pub fn exchange_paths(left: &Path, right: &Path) -> Result<()> {
         #[cfg(target_os = "linux")]
         // The raw syscall: glibc gained the `renameat2` wrapper in 2.28, and
         // the portable Linux release links against 2.17.
+        // SAFETY: both paths are NUL-terminated CStrings that outlive the call,
+        // and the syscall only reads them.
         let result = unsafe {
             libc::syscall(
                 libc::SYS_renameat2,

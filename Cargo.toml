@@ -172,7 +172,6 @@ jcode-sdk = { path = "crates/jcode-sdk" }
 # File operations
 
 # Utilities
-dirs = "5"               # home directory
 anyhow = "1"
 libc = "0.2"             # Unix system calls (flock)
 chrono = { version = "0.4", features = ["serde"] }
