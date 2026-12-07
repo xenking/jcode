@@ -71,7 +71,19 @@ fn collect(
     // of the shell, so a `cd` inside one never reaches the commands after it.
     let mut enclosing: Vec<(RiskContext, Vars)> = Vec::new();
     let mut restore: Option<(RiskContext, Vars)> = None;
+    // Directories the shell may also be in, because a `cd` after `&&` or `||`
+    // may not have run.
+    let mut alternates: Vec<Option<PathBuf>> = Vec::new();
+    let mut previous_end = String::new();
+    // A backtick body spans several words, so it is read from the command.
+    if depth < MAX_NESTING && command.contains('`') {
+        for body in command.split('`').skip(1).step_by(2) {
+            collect(body, ctx.clone(), &mut vars.clone(), targets, depth + 1);
+        }
+    }
     for (segment, terminator) in tokenize::segments_with_terminators(command) {
+        let conditional = matches!(previous_end.as_str(), "&&" | "||");
+        previous_end = terminator.clone();
         if let Some((before, bindings)) = restore.take() {
             ctx = before;
             *vars = bindings;
@@ -109,12 +121,31 @@ fn collect(
                 }
             }
         }
-        targets.extend(
-            segment
-                .iter()
-                .filter(|t| t.is_redirect_target && (t.is_truncating_redirect_target || t.appends))
-                .map(|t| paths::expand(&t.text, &ctx)),
-        );
+        // A command substitution runs, in a copy of this shell, before the
+        // word it sits in is used.
+        if depth < MAX_NESTING {
+            for word in segment.iter().filter(|word| !word.literal_dollar) {
+                for body in tokenize::embedded_substitutions(&word.text) {
+                    collect(&body, ctx.clone(), &mut vars.clone(), targets, depth + 1);
+                }
+            }
+        }
+        let places: Vec<RiskContext> = std::iter::once(ctx.clone())
+            .chain(alternates.iter().map(|dir| RiskContext {
+                working_dir: dir.clone(),
+                ..ctx.clone()
+            }))
+            .collect();
+        for place in &places {
+            targets.extend(
+                segment
+                    .iter()
+                    .filter(|t| {
+                        t.is_redirect_target && (t.is_truncating_redirect_target || t.appends)
+                    })
+                    .map(|t| paths::expand(&t.text, place)),
+            );
+        }
         let words = command_words(&segment);
         let mut words = words.as_ref();
         while words.first().is_some_and(|word| {
@@ -151,6 +182,11 @@ fn collect(
             if let [dir] = operands[..] {
                 let path = paths::expand(&dir.text, &ctx);
                 if !path.to_string_lossy().contains(['$', '`']) {
+                    if conditional {
+                        alternates.push(ctx.working_dir.clone());
+                    } else {
+                        alternates.clear();
+                    }
                     ctx.working_dir = Some(path);
                 }
             }
@@ -172,23 +208,25 @@ fn collect(
         }
         if name == "git" {
             // `-C dir` moves git before it writes, so outputs are relative to it.
-            let mut git_ctx = ctx.clone();
-            let mut words = args.iter().map(|arg| arg.text.as_str());
-            while let Some(word) = words.next() {
-                match word {
-                    "-C" => {
-                        if let Some(dir) = words.next() {
-                            git_ctx.working_dir = Some(paths::expand(dir, &git_ctx));
+            for place in &places {
+                let mut git_ctx = place.clone();
+                let mut words = args.iter().map(|arg| arg.text.as_str());
+                while let Some(word) = words.next() {
+                    match word {
+                        "-C" => {
+                            if let Some(dir) = words.next() {
+                                git_ctx.working_dir = Some(paths::expand(dir, &git_ctx));
+                            }
                         }
+                        "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env" => {
+                            words.next();
+                        }
+                        _ if word.starts_with('-') => {}
+                        _ => break,
                     }
-                    "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env" => {
-                        words.next();
-                    }
-                    _ if word.starts_with('-') => {}
-                    _ => break,
                 }
+                targets.extend(git_outputs(args).map(|path| paths::expand(path, &git_ctx)));
             }
-            targets.extend(git_outputs(args).map(|path| paths::expand(path, &git_ctx)));
             continue;
         }
         if READ_ONLY_PROGRAMS.contains(&name.as_str()) || super::read_only_find_payload(words) {
@@ -201,7 +239,7 @@ fn collect(
             if value.is_empty() || (value == text && arg.is_flag()) {
                 continue;
             }
-            targets.push(paths::expand(value, &ctx));
+            targets.extend(places.iter().map(|place| paths::expand(value, place)));
         }
     }
 }
@@ -278,6 +316,10 @@ mod tests {
             ("export D=~/sub; cd $D && tee .cfg", "/home/u/sub/.cfg"),
             ("A=$HOME; B=$A/.cfg; tee ${B}", "/home/u/.cfg"),
             ("F=~/.cfg; (F=/tmp/r); tee $F", "/home/u/.cfg"),
+            ("printf %s \"$(printf x > ~/.cfg)\"", "/home/u/.cfg"),
+            ("echo `tee ~/.cfg`", "/home/u/.cfg"),
+            ("cd ~/sub; false && cd /tmp; tee .cfg", "/home/u/sub/.cfg"),
+            ("cd ~/sub; false || cd /tmp; tee .cfg", "/home/u/sub/.cfg"),
             ("cd ~/sub; (cd /tmp); tee .cfg", "/home/u/sub/.cfg"),
             ("cd ~/sub; cd /tmp | cat; tee .cfg", "/home/u/sub/.cfg"),
             ("cd ~/sub; cd /tmp & tee .cfg", "/home/u/sub/.cfg"),
