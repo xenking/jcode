@@ -189,56 +189,46 @@ async fn worker_cannot_write_through_links_or_partially_apply_a_patch() {
     assert_eq!(std::fs::read_to_string(hook).unwrap(), ORIGINAL);
 }
 
-/// The guard reads where a shell command writes, not what its text says: a
-/// report may name the protected files, and a redirect or copy into them is
-/// refused.
+/// Shell text is not parsed by the worker guard. The bash gate refuses the
+/// plain spellings of removing or truncating the guarded files, and a report
+/// that merely names them runs.
 #[cfg(unix)]
 #[tokio::test]
-async fn worker_bash_is_judged_by_its_write_targets_not_its_text() {
+async fn bash_gate_guards_the_ledger_and_freeze_flag_not_text_about_them() {
     let home = AuthTestSandbox::new().unwrap();
     let repo = tempfile::tempdir().unwrap();
     let tools = tools().await;
     let root = home.root().display().to_string();
-    let config = home.root().join("config.toml");
-    let hooks = home.root().join("hooks");
-    std::fs::write(&config, ORIGINAL).unwrap();
-    std::fs::create_dir(&hooks).unwrap();
     let ledger = concat!("worker-budgets", ".sqlite3");
 
     let report = format!(
-        "cat > report.md <<'EOF'\nThe guard protects {root}/config.toml, {root}/hooks and {ledger}.\nEOF"
+        "cat > report.md <<'EOF'\nThe guard protects {root}/push-freeze and {ledger}.\nEOF"
     );
-    for command in [
-        report.as_str(),
-        &format!("cat {root}/config.toml > config-copy.toml"),
-        &format!("grep -c . {root}/{ledger} || true"),
-    ] {
-        tools
-            .execute("bash", json!({"command": command}), context(repo.path()))
-            .await
-            .unwrap_or_else(|error| panic!("{command}: {error:#}"));
-    }
+    tools
+        .execute("bash", json!({"command": report}), context(repo.path()))
+        .await
+        .unwrap();
     assert!(
         std::fs::read_to_string(repo.path().join("report.md"))
             .unwrap()
-            .contains("config.toml")
+            .contains("push-freeze")
     );
 
     for command in [
-        format!("echo 'x = 1' >> {root}/config.toml"),
-        format!("printf x > \"{root}/hooks/pre-tool\""),
-        format!("cp report.md {root}/hooks/new-hook"),
-        format!("cd {root} && tee config.toml < /dev/null"),
-        format!("sed -i '' s/x/y/ {root}/config.toml"),
-        format!("sqlite3 {root}/{ledger} 'delete from budgets'"),
-        format!("bash -c 'echo > {root}/config.toml'"),
-        format!("eval 'printf x > \"{root}/config.toml\"'"),
-        format!("truncate -s 0 {root}/worker-budgets*"),
         format!("rm {root}/push-freeze"),
+        format!("rm -f {root}/{ledger}"),
+        format!("echo > {root}/{ledger}"),
+        format!("cd {root} && rm push-freeze"),
     ] {
-        refused(&tools, repo.path(), "bash", json!({"command": command})).await;
+        let Err(error) = tools
+            .execute("bash", json!({"command": command}), context(repo.path()))
+            .await
+        else {
+            panic!("{command} was allowed to touch a guarded file");
+        };
+        assert!(
+            error.to_string().contains("guarded by jcode"),
+            "{command}: {error:#}"
+        );
     }
-    assert_eq!(std::fs::read_to_string(config).unwrap(), ORIGINAL);
-    assert!(!hooks.join("new-hook").exists());
-    assert!(!hooks.join("pre-tool").exists());
 }

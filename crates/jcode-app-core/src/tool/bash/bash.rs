@@ -884,6 +884,7 @@ fn launch_detached_bash(
     if let Some(dir) = tool_scratch_dir() {
         cmd.env("TMPDIR", &dir).env("JCODE_SCRATCH_DIR", dir);
     }
+    cmd.envs(super::git_push_hook::environment());
     cmd.env("JCODE_SESSION_ID", &ctx.session_id);
     let stdout = OpenOptions::new()
         .create_new(true)
@@ -1224,6 +1225,7 @@ impl BashTool {
         let mut command = build_shell_command(&params.command);
         command.envs(cloud_command_environment(ctx.working_dir.as_deref())?);
         command.envs(crate::session_env::session_env(&ctx.session_id));
+        command.envs(super::git_push_hook::environment());
         command
             .env("JCODE_SESSION_ID", &ctx.session_id)
             .kill_on_drop(true)

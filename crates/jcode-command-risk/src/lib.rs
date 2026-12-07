@@ -69,14 +69,12 @@ mod tokenize;
 mod unchecked_mktemp;
 mod vars;
 mod word_ops;
-mod write_targets;
 
 pub use gate::{GateOutcome, Justification, gate};
 pub use grammar::in_closed_grammar;
 pub use paths::{ProtectedPaths, is_catastrophic_target};
 pub use push_policy::GitPushPolicy;
 pub use tokenize::{Token, tokenize};
-pub use write_targets::write_targets;
 
 /// How dangerous a command looks, and therefore how much scrutiny it earns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -176,11 +174,9 @@ pub struct RiskContext {
     pub temp_dir: Option<std::path::PathBuf>,
     /// The owner's push rules. The default restricts nothing.
     pub git_push: GitPushPolicy,
-    /// Set by [`assess`] when the command sets a `GIT_DIR`-like variable
-    /// anywhere, which moves git to a repository this process cannot see
-    /// from its own environment. Leave it `false`.
-    #[doc(hidden)]
-    pub git_env_overridden: bool,
+    /// Files no deletion, truncation or redirect may touch, such as the push
+    /// freeze flag. Compared after the assessor resolves the target.
+    pub protected_files: Vec<std::path::PathBuf>,
 }
 
 impl RiskContext {
@@ -191,7 +187,7 @@ impl RiskContext {
             scratch_dir: env_path("JCODE_SCRATCH_DIR"),
             temp_dir: env_path("TMPDIR"),
             git_push: GitPushPolicy::default(),
-            git_env_overridden: false,
+            protected_files: Vec::new(),
         }
     }
 }
@@ -264,29 +260,6 @@ const CONDITIONALLY_DESTRUCTIVE: &[(&str, &[&str])] =
 /// including garbage, produces an assessment rather than an error.
 pub fn assess(command: &str, ctx: &RiskContext) -> RiskAssessment {
     let mut findings = Vec::new();
-    // The command moves git elsewhere or rewrites a remote before it pushes,
-    // so the repository on disk is not the one the push will use.
-    let lowered = command.to_lowercase();
-    let overridden = [
-        "git_dir=",
-        "git_work_tree=",
-        "git_common_dir=",
-        "git_config",
-        "set-url",
-        "remote add",
-        "remote rename",
-        "remote remove",
-        "remote rm",
-        "pushurl",
-        "alias.",
-        "insteadof",
-    ]
-    .iter()
-    .any(|name| lowered.contains(name));
-    let ctx = &RiskContext {
-        git_env_overridden: overridden,
-        ..ctx.clone()
-    };
     shell::collect_findings(command, ctx, &mut findings);
     if findings.is_empty() {
         return RiskAssessment::safe();

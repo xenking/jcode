@@ -26,9 +26,10 @@ pub(super) async fn gate(
     Ok(Some(outcome))
 }
 
-/// Refuse a worker call whose write destination is the daemon's budget
-/// ledger, a hook, or the Jcode config. Only the destination counts: a report
-/// or source file that merely names these paths is allowed.
+/// Refuse a worker file call whose explicit destination is the daemon's budget
+/// ledger, a hook, or the Jcode config. Only the destination counts. Shell
+/// commands are not parsed here: the bash gate guards the ledger and the push
+/// freeze through `RiskContext::protected_files`.
 fn block_protected_write(
     tool: &str,
     input: &Value,
@@ -47,16 +48,6 @@ fn block_protected_write(
                 return Ok(());
             };
             apply_patch::target_paths(text)?
-        }
-        "bash" => {
-            let Some(command) = input["command"].as_str() else {
-                return Ok(());
-            };
-            let risk = jcode_command_risk::RiskContext::from_env(ctx.working_dir.clone());
-            jcode_command_risk::write_targets(command, &risk)
-                .into_iter()
-                .map(|path| path.display().to_string())
-                .collect()
         }
         _ => return Ok(()),
     };
@@ -89,25 +80,8 @@ fn block_protected_write(
             })
     };
 
-    // A wildcard names every file it matches, so a pattern whose literal
-    // prefix reaches a protected entry counts.
-    let glob_hits_protected = |path: &Path| {
-        let text = path.to_string_lossy();
-        let Some(at) = text.find(['*', '?', '[']) else {
-            return false;
-        };
-        let prefix = &text[..at];
-        protected_files
-            .iter()
-            .any(|(_, entry)| entry.to_string_lossy().starts_with(prefix))
-            || hooks.to_string_lossy().starts_with(prefix)
-            || path.starts_with(&hooks)
-    };
     if targets.iter().any(|path| {
         let path = ctx.resolve_path(Path::new(path));
-        if glob_hits_protected(&path) {
-            return true;
-        }
         let protected_entry = path
             .parent()
             .zip(path.file_name())

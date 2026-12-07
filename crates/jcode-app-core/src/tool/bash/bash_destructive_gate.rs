@@ -16,7 +16,8 @@ pub(super) fn destructive_command_refusal(
     working_dir: Option<std::path::PathBuf>,
 ) -> Option<String> {
     let mut risk_ctx = jcode_command_risk::RiskContext::from_env(working_dir);
-    risk_ctx.git_push = git_push_policy();
+    risk_ctx.git_push = super::super::git_push_hook::policy();
+    risk_ctx.protected_files = super::super::git_push_hook::guarded_files();
     // Assess the same scratch path that the child shell actually receives.
     #[cfg(not(windows))]
     {
@@ -47,25 +48,6 @@ pub(super) fn destructive_command_refusal(
         }
     }
 }
-
-/// The owner's push rules: `[safety] git_push_allowed_remotes`, and a freeze
-/// while `$JCODE_HOME/push-freeze` exists.
-fn git_push_policy() -> jcode_command_risk::GitPushPolicy {
-    let freeze = match crate::storage::jcode_dir() {
-        Ok(home) => Some(home.join(PUSH_FREEZE_FILE)).filter(|flag| flag.exists()),
-        Err(_) => None,
-    };
-    jcode_command_risk::GitPushPolicy {
-        allowed_remotes: crate::config::config()
-            .safety
-            .git_push_allowed_remotes
-            .clone(),
-        freeze,
-    }
-}
-
-/// The flag file whose existence freezes every push.
-const PUSH_FREEZE_FILE: &str = "push-freeze";
 
 /// The `bash` tool's JSON schema, including the `justification` field the
 /// destructive-command gate consumes.

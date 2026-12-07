@@ -5,18 +5,17 @@
 //! any push while the freeze flag exists, is denied, and no justification
 //! unlocks it.
 //!
-//! The repository a push runs in comes from the assessor's own directory
-//! tracking (`cd DIR && git push`, `git -C DIR push`), so quoted and
-//! same-command variable spellings resolve like the shell resolves them. The
-//! remote is read from the command when it is spelled out, and otherwise git
-//! is asked in that directory, exactly as `git push` itself would decide it.
-//! Anything that still cannot be resolved is refused, because the rule cannot
-//! be checked.
+//! The authority is git itself: jcode injects a `pre-push` hook into every
+//! tool process, git hands that hook the URL it is really about to push to
+//! (after `pushurl`, `insteadOf`, aliases, `GIT_DIR` and its own default
+//! remote rules), and the hook asks [`GitPushPolicy::refusal`]. This module
+//! never tries to work out where a command would push. Its command check is
+//! an early, friendlier refusal for the three spellings that need no git: a
+//! freeze, a literal URL operand, and the flags that switch the hook off.
 
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::PathBuf;
 
-use super::{RiskContext, RiskFinding, RiskLevel, Token, paths};
+use super::{RiskContext, RiskFinding, RiskLevel, Token};
 
 /// The owner's push rules. The default restricts nothing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -24,7 +23,7 @@ pub struct GitPushPolicy {
     /// Remote patterns a push may target, such as `github.com/owner/*`. Empty
     /// allows every remote. See [`GitPushPolicy::allows`] for the matching.
     pub allowed_remotes: Vec<String>,
-    /// The freeze flag file, set only while it exists. Every push is refused.
+    /// The freeze flag file. Every push is refused while it exists.
     pub freeze: Option<PathBuf>,
 }
 
@@ -47,130 +46,137 @@ impl GitPushPolicy {
             .iter()
             .any(|pattern| glob_matches(&normalize_remote(pattern), &url))
     }
+
+    /// Why a push must not run, or `None` when the policy lets it through.
+    /// `remote` and `url` are what git resolved for one destination; a push
+    /// with no destination yet (`url` is `None`) is judged by the freeze only.
+    pub fn refusal(&self, remote: Option<&str>, url: Option<&str>) -> Option<String> {
+        if let Some(flag) = self.freeze.as_ref().filter(|flag| flag.exists()) {
+            return Some(format!(
+                "pushes are frozen while `{}` exists (the user said stop); commit locally, \
+                 only the user removes the freeze",
+                flag.display()
+            ));
+        }
+        let url = url?;
+        if self.allowed_remotes.is_empty() || self.allows(url) {
+            return None;
+        }
+        Some(format!(
+            "`git push` targets {}{url}, outside the allowed remotes (`[safety] \
+             git_push_allowed_remotes` = {}); never push to someone else's repository, \
+             fork it to an allowed owner and push there",
+            remote.map_or(String::new(), |remote| format!("remote `{remote}` at ")),
+            self.allowed_remotes.join(", ")
+        ))
+    }
 }
 
-/// The finding for one `git` invocation, when the policy refuses it.
+/// Environment variable carrying the allowed remote patterns to the hook, one
+/// per line.
+pub const ALLOWED_REMOTES_ENV: &str = "JCODE_GIT_PUSH_ALLOWED_REMOTES";
+/// Environment variable carrying the freeze flag path to the hook.
+pub const FREEZE_ENV: &str = "JCODE_GIT_PUSH_FREEZE";
+
+impl GitPushPolicy {
+    /// Whether any rule is set, so a tool process needs the hook at all.
+    pub fn is_active(&self) -> bool {
+        self.restricts()
+    }
+
+    /// The policy as environment pairs for a tool process and its pre-push hook.
+    pub fn to_env(&self) -> Vec<(&'static str, String)> {
+        let mut pairs = vec![(ALLOWED_REMOTES_ENV, self.allowed_remotes.join("\n"))];
+        if let Some(flag) = &self.freeze {
+            pairs.push((FREEZE_ENV, flag.display().to_string()));
+        }
+        pairs
+    }
+
+    /// The policy a pre-push hook reads back from its environment.
+    pub fn from_env() -> Self {
+        let allowed = std::env::var(ALLOWED_REMOTES_ENV).unwrap_or_default();
+        Self {
+            allowed_remotes: allowed
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .map(str::to_owned)
+                .collect(),
+            freeze: std::env::var_os(FREEZE_ENV)
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from),
+        }
+    }
+}
+
+/// The early finding for one `git` invocation, when the policy refuses it
+/// without asking git.
 pub(crate) fn finding(tokens: &[Token], ctx: &RiskContext) -> Option<RiskFinding> {
     let policy = &ctx.git_push;
     if !policy.restricts() {
         return None;
     }
-    let push = Push::parse(tokens, ctx)?;
-    if let Some(flag) = &policy.freeze {
-        return Some(refusal(
-            format!(
-                "pushes are frozen while `{}` exists (the user said stop); commit locally, \
-                 only the user removes the freeze",
-                flag.display()
-            ),
-            None,
-        ));
-    }
-    if policy.allowed_remotes.is_empty() {
-        return None;
-    }
-    let patterns = policy.allowed_remotes.join(", ");
-    let resolved = if ctx.git_env_overridden {
-        Err("this command sets a `GIT_*` variable or rewrites a remote, so the repository git pushes to is not the one on disk".into())
+    let push = Push::parse(tokens)?;
+    let reason = if push.skips_hooks {
+        Some(
+            "`git push` is run with `--no-verify` or its own `core.hooksPath`, which switches \
+             off the check of the push policy; push without it"
+                .to_owned(),
+        )
     } else {
-        push.resolve()
+        policy.refusal(None, push.url.as_deref())
     };
-    match resolved {
-        Ok(target) => {
-            let foreign = target.urls.iter().find(|url| !policy.allows(url))?;
-            Some(refusal(
-                format!(
-                    "`git push` targets remote `{}` ({foreign}) in {}, outside the allowed \
-                     remotes (`[safety] git_push_allowed_remotes` = {patterns}); never push to \
-                     someone else's repository, fork it to an allowed owner and push there",
-                    target.remote,
-                    target.repo.display()
-                ),
-                Some(foreign.clone()),
-            ))
-        }
-        Err(why) => Some(refusal(
-            format!(
-                "the `git push` target could not be resolved ({why}), so the allowed remotes \
-                 (`[safety] git_push_allowed_remotes` = {patterns}) cannot be checked; run it as \
-                 `cd <literal path> && git push ...` or `git -C <literal path> push ...`"
-            ),
-            None,
-        )),
-    }
-}
-
-fn refusal(reason: String, target: Option<String>) -> RiskFinding {
-    RiskFinding {
+    reason.map(|reason| RiskFinding {
         level: RiskLevel::Catastrophic,
         reason,
-        target,
-    }
+        target: push.url,
+    })
 }
 
 /// A parsed `git [globals] push [options] [remote]`.
 struct Push {
-    /// The repository directory, `None` when it cannot be known statically.
-    repo: Option<PathBuf>,
-    /// Global options git must see again when asked about this repository.
-    globals: Vec<String>,
-    /// The remote as spelled, `None` for git's default push remote.
-    remote: Option<String>,
-}
-
-/// Where a push goes. Git pushes to every push URL of a remote.
-struct Target {
-    repo: PathBuf,
-    remote: String,
-    urls: Vec<String>,
+    /// The remote when it is spelled as a URL or path. A bare name is left to
+    /// git, which knows what it means.
+    url: Option<String>,
+    /// The command switches the pre-push hook off.
+    skips_hooks: bool,
 }
 
 impl Push {
-    fn parse(tokens: &[Token], ctx: &RiskContext) -> Option<Self> {
+    fn parse(tokens: &[Token]) -> Option<Self> {
         let mut words = tokens[1..]
             .iter()
             .filter(|t| !t.is_operator && !t.is_redirect_target)
             .map(|t| t.text.as_str());
-        let mut repo = ctx.working_dir.clone();
-        let mut globals = Vec::new();
-        let mut aliases: Vec<String> = Vec::new();
+        let mut skips_hooks = false;
         loop {
             let word = words.next()?;
             match word {
-                "-C" => {
-                    let dir = words.next()?;
-                    repo = change_dir(repo, dir, ctx);
+                "-c" => {
+                    let setting = words.next()?.to_lowercase();
+                    skips_hooks |= setting.starts_with("core.hookspath");
                 }
-                "-c" | "--config-env" | "--git-dir" | "--work-tree" | "--namespace" => {
-                    globals.push(word.to_owned());
-                    let value = words.next()?.to_owned();
-                    // `-c alias.publish=push` makes `publish` a push.
-                    if let Some(alias) = value
-                        .strip_prefix("alias.")
-                        .and_then(|rest| rest.split_once('='))
-                        && alias.1.split_whitespace().next() == Some("push")
-                    {
-                        aliases.push(alias.0.to_owned());
-                    }
-                    globals.push(value);
+                "--config-env" => {
+                    skips_hooks |= words.next()?.to_lowercase().starts_with("core.hookspath");
                 }
-                _ if word.starts_with("--config-env=")
-                    || word.starts_with("--git-dir=")
-                    || word.starts_with("--work-tree=")
-                    || word.starts_with("--namespace=") =>
+                "-C" | "--git-dir" | "--work-tree" | "--namespace" => {
+                    words.next()?;
+                }
+                _ if word
+                    .to_lowercase()
+                    .starts_with("--config-env=core.hookspath") =>
                 {
-                    globals.push(word.to_owned());
+                    skips_hooks = true;
                 }
                 _ if word.starts_with('-') => {}
                 "push" => break,
-                _ if aliases.iter().any(|alias| alias == word) => break,
                 _ => return None,
             }
         }
-        // A positional repository wins over `--repo`, whatever their order.
-        let (mut remote, mut positional) = (None, None);
+        let mut remote = None;
         while let Some(word) = words.next() {
             match word {
+                "--no-verify" => skips_hooks = true,
                 "--repo" => remote = words.next().map(str::to_owned),
                 "-o" | "--push-option" | "--receive-pack" | "--exec" => {
                     words.next();
@@ -178,135 +184,17 @@ impl Push {
                 _ if word.starts_with("--repo=") => remote = Some(word["--repo=".len()..].into()),
                 _ if word.starts_with('-') => {}
                 _ => {
-                    positional = Some(word.to_owned());
+                    remote.get_or_insert_with(|| word.to_owned());
                     break;
                 }
             }
         }
+        words.for_each(|word| skips_hooks |= word == "--no-verify");
         Some(Self {
-            repo,
-            globals,
-            remote: positional.or(remote),
+            url: remote.filter(|remote| remote.contains([':', '/'])),
+            skips_hooks,
         })
     }
-
-    fn resolve(self) -> Result<Target, String> {
-        let repo = self
-            .repo
-            .ok_or("the repository directory is not known before the command runs")?;
-        // `--config-env` reads this command's own environment, which the
-        // resolution cannot see, so it could name any destination.
-        if self.globals.iter().any(|g| g.starts_with("--config-env")) {
-            return Err("`--config-env` takes its value from an environment variable".into());
-        }
-        let git = |args: &[&str]| git_output(&repo, &self.globals, args);
-        let remote = match self.remote {
-            Some(remote) if remote.contains(['$', '`']) => {
-                return Err(format!("the remote `{remote}` is computed at runtime"));
-            }
-            Some(remote) => remote,
-            None => default_push_remote(&git),
-        };
-        // A configured remote wins over a URL reading, whatever it is named.
-        let configured = git(&["remote", "get-url", "--push", "--all", &remote]);
-        let urls = match configured {
-            Some(urls) => urls.lines().map(str::to_owned).collect(),
-            None if remote.contains([':', '/']) => vec![rewrite_push_url(&remote, &git)],
-            None => {
-                return Err(format!(
-                    "git has no remote `{remote}` in {}",
-                    repo.display()
-                ));
-            }
-        };
-        Ok(Target { repo, remote, urls })
-    }
-}
-
-fn change_dir(base: Option<PathBuf>, dir: &str, ctx: &RiskContext) -> Option<PathBuf> {
-    if dir.contains(['$', '`', '*', '?']) {
-        return None;
-    }
-    let local = RiskContext {
-        working_dir: base,
-        ..ctx.clone()
-    };
-    let path = paths::expand(dir, &local);
-    path.is_absolute().then_some(path)
-}
-
-/// The URL git pushes to when the command spells one out. A remote name gets
-/// this from `git remote get-url --push`, but a spelled URL is rewritten by
-/// the `url.<base>.pushInsteadOf` rules, or else `insteadOf`, with the longest
-/// matching prefix winning, so the literal text is not where the push goes.
-fn rewrite_push_url(url: &str, git: &dyn Fn(&[&str]) -> Option<String>) -> String {
-    let Some(config) = git(&[
-        "config",
-        "-z",
-        "--get-regexp",
-        r"^url\..*\.(insteadof|pushinsteadof)$",
-    ]) else {
-        return url.to_owned();
-    };
-    let (mut push, mut plain): (Vec<_>, Vec<_>) = (Vec::new(), Vec::new());
-    for entry in config.split('\0') {
-        let Some((key, prefix)) = entry.split_once('\n') else {
-            continue;
-        };
-        let Some((base, variable)) = key.strip_prefix("url.").and_then(|k| k.rsplit_once('.'))
-        else {
-            continue;
-        };
-        let rules = if variable == "pushinsteadof" {
-            &mut push
-        } else {
-            &mut plain
-        };
-        rules.push((prefix, base));
-    }
-    let longest = |rules: &[(&str, &str)]| {
-        rules
-            .iter()
-            .filter(|(prefix, _)| !prefix.is_empty() && url.starts_with(prefix))
-            .max_by_key(|(prefix, _)| prefix.len())
-            .map(|(prefix, base)| format!("{base}{}", &url[prefix.len()..]))
-    };
-    longest(&push)
-        .or_else(|| longest(&plain))
-        .unwrap_or_else(|| url.to_owned())
-}
-
-/// The remote a bare `git push` uses, in git's own order of precedence. A
-/// repository whose only remote is not called `origin` pushes to that one.
-fn default_push_remote(git: &dyn Fn(&[&str]) -> Option<String>) -> String {
-    let branch = git(&["symbolic-ref", "--short", "-q", "HEAD"]);
-    let branch_key = |key: &str| {
-        branch
-            .as_deref()
-            .and_then(|branch| git(&["config", &format!("branch.{branch}.{key}")]))
-    };
-    branch_key("pushRemote")
-        .or_else(|| git(&["config", "remote.pushDefault"]))
-        .or_else(|| branch_key("remote"))
-        .or_else(|| git(&["remote"]).filter(|remotes| remotes.lines().count() == 1))
-        .unwrap_or_else(|| "origin".into())
-}
-
-fn git_output(repo: &Path, globals: &[String], args: &[&str]) -> Option<String> {
-    let Ok(output) = Command::new("git")
-        .current_dir(repo)
-        .args(globals)
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-    else {
-        return None;
-    };
-    let text = String::from_utf8_lossy(&output.stdout);
-    let text = text.trim();
-    (output.status.success() && !text.is_empty()).then(|| text.to_owned())
 }
 
 /// Reduce a remote URL or pattern to lowercase `host/path`.
@@ -396,6 +284,17 @@ mod tests {
         ] {
             assert!(!policy.allows(url), "{url}");
         }
+    }
+
+    #[test]
+    fn the_policy_round_trips_through_the_environment() {
+        let policy = GitPushPolicy {
+            allowed_remotes: vec!["github.com/owner/*".into(), "gitlab.com/g/*".into()],
+            freeze: Some(PathBuf::from("/h/push-freeze")),
+        };
+        let pairs = policy.to_env();
+        assert_eq!(pairs[0].1, "github.com/owner/*\ngitlab.com/g/*");
+        assert_eq!(pairs[1], (FREEZE_ENV, "/h/push-freeze".to_owned()));
     }
 
     #[test]

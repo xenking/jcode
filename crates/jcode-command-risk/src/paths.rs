@@ -247,6 +247,17 @@ pub fn classify_target(
             target: Some(raw.to_string()),
         });
     }
+    if ctx.protected_files.iter().any(|file| file == expanded) {
+        return Some(RiskFinding {
+            level: RiskLevel::Catastrophic,
+            reason: format!(
+                "`{}` is guarded by jcode and must not be changed by an agent; ask the user \
+                 to change it",
+                expanded.display()
+            ),
+            target: Some(expanded.display().to_string()),
+        });
+    }
     let disposable = disposable_containment(&unnormalized(raw, ctx), ctx);
     if disposable == Some(false) && !is_catastrophic_target(expanded, ctx) {
         return Some(RiskFinding {

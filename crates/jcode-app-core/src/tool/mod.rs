@@ -99,6 +99,8 @@ pub mod background_worker;
 #[path = "jobs/detached_jobs.rs"]
 pub mod detached_jobs;
 pub mod env;
+#[path = "jobs/git_push_hook.rs"]
+pub mod git_push_hook;
 #[path = "ui/hook_approval.rs"]
 mod hook_approval;
 #[path = "mcp/mcp.rs"]
