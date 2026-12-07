@@ -707,6 +707,7 @@ impl RemoteConnection {
 
         let id = self.next_request_id;
         let request = Request::Message {
+            resume_cache_pause: false,
             id,
             jarvis_voice,
             content,

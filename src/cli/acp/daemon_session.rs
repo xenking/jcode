@@ -344,6 +344,7 @@ impl DaemonSession {
             attachments: Vec::new(),
             id,
             jarvis_voice: false,
+            resume_cache_pause: false,
             content,
             images,
             system_reminder: None,

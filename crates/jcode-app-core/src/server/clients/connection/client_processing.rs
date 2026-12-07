@@ -241,6 +241,7 @@ pub(super) async fn start_next_queued_prompt(
     start_processing_message(
         ProcessingMessage {
             jarvis_voice: false,
+            resume_cache_pause: false,
             attachment_data: None,
             id: QUEUED_TURN_REQUEST_ID,
             queued_client_id: Some(client_ids),
@@ -335,6 +336,7 @@ pub(super) async fn start_processing_message(
     let ProcessingMessage {
         attachment_data,
         jarvis_voice,
+        resume_cache_pause,
         id,
         queued_client_id,
         content,
@@ -439,7 +441,10 @@ pub(super) async fn start_processing_message(
         return;
     }
     let mut agent_guard = agent.lock().await;
-    if let Err(error) = agent_guard.ensure_cache_protection_allows_request() {
+    let explicit_resume = resume_cache_pause
+        && queued_client_id.is_none()
+        && (!content.trim().is_empty() || !images.is_empty() || attachment_data.is_some());
+    if !explicit_resume && let Err(error) = agent_guard.ensure_cache_protection_allows_request() {
         send_client_event_best_effort(
             client_event_tx,
             ServerEvent::Error {
@@ -476,6 +481,19 @@ pub(super) async fn start_processing_message(
                 retry_after_secs: None,
             },
             "client_processing: Error",
+        );
+        return;
+    }
+
+    if explicit_resume && let Err(error) = agent_guard.resume_cache_protection_if_paused() {
+        send_client_event_best_effort(
+            client_event_tx,
+            ServerEvent::Error {
+                id,
+                message: error.to_string(),
+                retry_after_secs: None,
+            },
+            "client_processing: cache resume",
         );
         return;
     }

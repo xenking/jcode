@@ -574,6 +574,7 @@ fn test_message_request_roundtrip_preserves_images_and_system_reminder() -> Resu
     let req = Request::Message {
         id: 88,
         jarvis_voice: false,
+        resume_cache_pause: false,
         content: "inspect this".to_string(),
         images: vec![
             ("image/png".to_string(), "AAA".to_string()),
@@ -589,6 +590,7 @@ fn test_message_request_roundtrip_preserves_images_and_system_reminder() -> Resu
     let Request::Message {
         id,
         jarvis_voice: false,
+        resume_cache_pause: false,
         content,
         images,
         system_reminder,

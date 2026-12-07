@@ -230,6 +230,13 @@ impl Agent {
         Ok(paused)
     }
 
+    pub(crate) fn resume_cache_protection_if_paused(&mut self) -> anyhow::Result<()> {
+        if self.cache_pause_status()?.is_some() {
+            self.resume_cache_protection()?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn ensure_cache_protection_allows_request(&self) -> anyhow::Result<()> {
         if let Some(pause) = self.cache_pause_status()? {
             anyhow::bail!(pause.message());

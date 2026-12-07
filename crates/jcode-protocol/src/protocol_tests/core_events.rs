@@ -145,6 +145,7 @@ fn test_request_roundtrip() -> Result<()> {
     let req = Request::Message {
         id: 1,
         jarvis_voice: false,
+        resume_cache_pause: false,
         content: "hello".to_string(),
         images: vec![],
         attachments: vec![],

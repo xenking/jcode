@@ -146,6 +146,7 @@ impl ClientConnection {
                             start_processing_message(
                                 ProcessingMessage {
                                     jarvis_voice: false,
+                                    resume_cache_pause: false,
                                     attachment_data: None,
                                     id,
                                     queued_client_id: None,

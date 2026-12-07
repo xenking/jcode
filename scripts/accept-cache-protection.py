@@ -49,7 +49,7 @@ class Anthropic(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
-def exercise(binary, root, provider):
+def exercise(binary, root, provider, *, atomic=False):
     home, runtime, history = (root / name for name in ("home", "run", "history"))
     for path in (home, runtime, history):
         path.mkdir()
@@ -117,8 +117,8 @@ def exercise(binary, root, provider):
             time.sleep(0.1)
         raise AssertionError(f"cache {arg} remained busy: {event}")
 
-    def message(client, identifier, text, trace=None):
-        client.send(type="message", id=identifier, content=text)
+    def message(client, identifier, text, trace=None, **options):
+        client.send(type="message", id=identifier, content=text, **options)
         def terminal(event):
             if trace is not None:
                 trace.append(event)
@@ -146,12 +146,14 @@ def exercise(binary, root, provider):
         try:
             rejected(message(client, 5, "Try after restart."))
             assert command(client, 6, "status")["cache_pause"] == pause
-            assert command(client, 7, "resume") == {"resumed": True}
-            time.sleep(0.5)
+            if not atomic:
+                assert command(client, 7, "resume") == {"resumed": True}
+                time.sleep(0.5)
             assert provider.hits == 3, provider.hits
             trace = []
             try:
-                finished = message(client, 8, "Read after explicit resume.", trace)
+                finished = message(client, 8, "Read after explicit resume.", trace,
+                                   **({"resume_cache_pause": True} if atomic else {}))
                 assert finished["type"] == "done", finished
                 assert provider.hits == 4, provider.hits
             except Exception:
@@ -172,8 +174,10 @@ if __name__ == "__main__":
         provider.hits_lock = threading.Lock()
         threading.Thread(target=provider.serve_forever, daemon=True).start()
         try:
-            with tempfile.TemporaryDirectory(prefix="jc-cache-", dir="/tmp") as temp:
-                exercise(sys.argv[1], Path(temp).resolve(), provider)
+            for atomic in (False, True):
+                provider.hits = 0
+                with tempfile.TemporaryDirectory(prefix="jc-cache-", dir="/tmp") as temp:
+                    exercise(sys.argv[1], Path(temp).resolve(), provider, atomic=atomic)
         finally:
             provider.shutdown()
-    print("PASS: real daemon stopped after 3 costly Anthropic requests, persisted the block, and sent the fourth only after explicit resume and message")
+    print("PASS: real daemon blocked unattended requests after restart; separate resume sent nothing; explicit resume-and-send made exactly one provider request")

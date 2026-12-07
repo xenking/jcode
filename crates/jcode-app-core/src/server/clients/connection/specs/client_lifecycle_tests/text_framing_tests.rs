@@ -59,6 +59,7 @@ async fn text_framing_keeps_order_across_active_attachments_and_journal_replay()
             attachment_data: None,
             queued_client_id: None,
             jarvis_voice: false,
+            resume_cache_pause: false,
             id: 479,
             content: "stream to every attachment".to_string(),
             images: Vec::new(),

@@ -356,6 +356,7 @@ async fn run_scenario(assign_todo_to_worker: bool, await_worker: bool) -> Result
         client
             .send(serde_json::to_value(Request::Message {
                 jarvis_voice: false,
+                resume_cache_pause: false,
                 attachments: Vec::new(),
                 id: 3,
                 content: "Coordinate the lane.".into(),

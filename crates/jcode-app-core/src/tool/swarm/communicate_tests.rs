@@ -572,6 +572,7 @@ impl RawClient {
         self.send_request(Request::Message {
             id,
             jarvis_voice: false,
+            resume_cache_pause: false,
             content: content.to_string(),
             images: vec![],
             attachments: vec![],

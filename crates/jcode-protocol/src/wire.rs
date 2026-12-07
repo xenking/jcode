@@ -155,6 +155,9 @@ pub enum Request {
     Message {
         id: u64,
         content: String,
+        /// Resume a cache pause only as part of this explicit submission.
+        #[serde(default, skip_serializing_if = "is_false")]
+        resume_cache_pause: bool,
         /// Out-of-band client provenance for rendering. Never part of provider input.
         #[serde(default, skip_serializing_if = "is_false")]
         jarvis_voice: bool,

@@ -180,6 +180,7 @@ impl ClientConnection {
         match request {
             Request::Message {
                 jarvis_voice,
+                resume_cache_pause,
                 id,
                 mut content,
                 mut images,
@@ -367,6 +368,7 @@ impl ClientConnection {
                     ProcessingMessage {
                         attachment_data,
                         jarvis_voice,
+                        resume_cache_pause,
                         id,
                         queued_client_id: None,
                         content,
@@ -576,6 +578,7 @@ impl ClientConnection {
                         ProcessingMessage {
                             attachment_data: None,
                             jarvis_voice,
+                            resume_cache_pause: false,
                             id,
                             queued_client_id: None,
                             content,

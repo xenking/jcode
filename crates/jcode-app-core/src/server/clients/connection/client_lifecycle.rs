@@ -147,6 +147,7 @@ use subscribe_context::*;
 struct ProcessingMessage {
     attachment_data: Option<jcode_session_types::MessageAttachments>,
     jarvis_voice: bool,
+    resume_cache_pause: bool,
     id: u64,
     queued_client_id: Option<Vec<String>>,
     content: String,
