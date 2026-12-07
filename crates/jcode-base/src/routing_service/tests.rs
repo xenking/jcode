@@ -815,6 +815,54 @@ async fn a_subagent_is_blocked_instead_of_gated() {
     assert!(events.try_recv().is_err(), "no gate event for a subagent");
 }
 
+/// A provider refusal names no window. The card shows what the meters last
+/// measured for this exact account and model, and no ceiling the policy never set.
+#[tokio::test]
+async fn a_refusal_gate_shows_the_last_measured_window_of_that_model() {
+    let env = FakeEnv::new(RoutingMode::Auto, &[("claude:a", 1)]);
+    env.on_limit("claude:a", OnLimit::Ask);
+    let a = account("claude:a");
+    let window = |class: Option<&str>, used: f64| Reading {
+        window: Window::days(7),
+        unit: Unit::Percent,
+        used,
+        limit: None,
+        resets_at: Some(NOW + 3_600),
+        model_class: class.map(str::to_owned),
+    };
+    lock(&env.readings).insert(
+        a.clone(),
+        vec![window(None, 6.0), window(Some("fable"), 61.0)],
+    );
+    let service = RoutingService::new(env.clone());
+    service.record_failure(&a, "usage limit reached");
+    let gate_limit = |model: &str| {
+        let service = &service;
+        let turn = TurnInput {
+            model: model.into(),
+            ..input("claude:a", Seam::Warm, Role::Interactive)
+        };
+        async move {
+            match service.plan(&turn).await {
+                Plan::Gate(request) => request.limit,
+                other => panic!("the refused only account should gate: {other:?}"),
+            }
+        }
+    };
+
+    let fable = gate_limit("claude-fable-5-2").await.unwrap();
+    assert_eq!(fable.window.as_deref(), Some("1w"));
+    assert_eq!(fable.used_percent, Some(61.0));
+    assert_eq!(fable.threshold_percent, None, "no ceiling is invented");
+
+    let opus = gate_limit("claude-opus-5-5").await.unwrap();
+    assert_eq!(
+        (opus.window, opus.used_percent),
+        (None, None),
+        "another model's refusal is not given Fable's window"
+    );
+}
+
 #[tokio::test]
 async fn a_definitive_failure_evicts_and_the_next_decision_moves_off() {
     let env = FakeEnv::new(RoutingMode::Auto, &[("claude:a", 1), ("claude:b", 2)]);
