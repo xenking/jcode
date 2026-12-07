@@ -348,6 +348,26 @@ fn walk_segments(
                 }
             }
         }
+        // `find ROOT -name NAME -delete` mutates ROOT/.../NAME, so pair every
+        // root with every name pattern.
+        if name == "find" {
+            let roots: Vec<&str> = args
+                .iter()
+                .take_while(|arg| !arg.text.starts_with(['-', '!', '(']))
+                .map(|arg| arg.text.as_str())
+                .collect();
+            for pair in args.windows(2) {
+                if matches!(
+                    pair[0].text.as_str(),
+                    "-name" | "-iname" | "-path" | "-ipath"
+                ) {
+                    for root in &roots {
+                        let joined = format!("{}/{}", root.trim_end_matches('/'), pair[1].text);
+                        targets.push(paths::expand(&joined, &w.ctx));
+                    }
+                }
+            }
+        }
         for arg in args.iter().filter(|arg| !arg.is_operator) {
             let text = arg.text.as_str();
             // `--output=FILE` and `dd of=FILE` hide the path behind a key.
@@ -447,6 +467,7 @@ mod tests {
             ),
             ("node -e \"fs.writeFileSync('~/.cfg','x')\"", "/home/u/.cfg"),
             ("eval 'printf x > \"$HOME/.cfg\"'", "/home/u/.cfg"),
+            ("find ~ -name .cfg -delete", "/home/u/.cfg"),
             ("cd /tmp; cd; tee .cfg", "/home/u/.cfg"),
             ("cd ~/sub; (cd /tmp); tee .cfg", "/home/u/sub/.cfg"),
             ("cd ~/sub; cd /tmp | cat; tee .cfg", "/home/u/sub/.cfg"),
