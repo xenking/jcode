@@ -54,7 +54,7 @@ fn requests_resume_only_after_a_grant_and_stay_granted_across_reopen() {
     let path = dir.path().join("ledger.sqlite3");
     let mut db = Connection::open(&path).unwrap();
     initialize(&db).unwrap();
-    register(&db, "worker", requests(1), 0).unwrap();
+    register_running(&db, "worker", requests(1), 0).unwrap();
     assert_eq!(
         reserve_in(&mut db, "worker", 0).unwrap(),
         ProviderRequest::Allowed
@@ -94,7 +94,7 @@ fn requests_resume_only_after_a_grant_and_stay_granted_across_reopen() {
 #[test]
 fn denied_requests_do_not_dispatch_or_request_again() {
     let mut db = db();
-    register(&db, "worker", requests(1), 0).unwrap();
+    register_running(&db, "worker", requests(1), 0).unwrap();
     // A worker already at its limit before upgrading still needs a grant.
     assert_eq!(
         reserve_in(&mut db, "worker", 1).unwrap(),
@@ -125,7 +125,7 @@ fn denied_requests_do_not_dispatch_or_request_again() {
 #[test]
 fn a_coordinator_cannot_widen_its_request_ceiling_or_spend_delegated_requests() {
     let mut db = db();
-    register(&db, "parent", requests(2), 0).unwrap();
+    register_running(&db, "parent", requests(2), 0).unwrap();
     assert_eq!(
         reserve_in(&mut db, "parent", 0).unwrap(),
         ProviderRequest::Allowed
@@ -133,7 +133,7 @@ fn a_coordinator_cannot_widen_its_request_ceiling_or_spend_delegated_requests() 
     let extra = more_requests(1);
     let grant = BudgetDecision::Grant { extra };
     for (child, cap) in [("at-ceiling", 2), ("first", 1), ("second", 1)] {
-        register(&db, child, requests(cap), 0).unwrap();
+        register_running(&db, child, requests(cap), 0).unwrap();
         submit_in(&mut db, request(child, "parent", extra), 1).unwrap();
     }
     assert!(
@@ -165,7 +165,7 @@ fn a_coordinator_cannot_widen_its_request_ceiling_or_spend_delegated_requests() 
 #[test]
 fn warn_once_at_eighty_percent_and_refuse_the_first_extra_call() {
     let mut db = db();
-    register(&db, "worker", calls(5), 0).unwrap();
+    register_running(&db, "worker", calls(5), 0).unwrap();
     for _ in 0..3 {
         assert!(admit(&mut db, "worker", false, 0).unwrap());
     }
@@ -205,7 +205,7 @@ fn warn_once_at_eighty_percent_and_refuse_the_first_extra_call() {
 #[test]
 fn denial_remains_blocked_and_one_approved_extension_reopens_immediately() {
     let mut db = db();
-    register(&db, "worker", calls(1), 0).unwrap();
+    register_running(&db, "worker", calls(1), 0).unwrap();
     admit(&mut db, "worker", false, 0).unwrap();
     let requested = request("worker", "root", delta(1, 0));
     submit_in(&mut db, requested.clone(), 1).unwrap();
@@ -264,10 +264,10 @@ fn denial_remains_blocked_and_one_approved_extension_reopens_immediately() {
 #[test]
 fn nested_extensions_debit_the_parents_remaining_budget_across_children() {
     let mut db = db();
-    register(&db, "parent", calls(3), 0).unwrap();
+    register_running(&db, "parent", calls(3), 0).unwrap();
     admit(&mut db, "parent", false, 0).unwrap();
     for child in ["first", "second"] {
-        register(&db, child, calls(1), 0).unwrap();
+        register_running(&db, child, calls(1), 0).unwrap();
         submit_in(&mut db, request(child, "parent", delta(2, 0)), 1).unwrap();
     }
     let grant = BudgetDecision::Grant { extra: delta(2, 0) };
@@ -289,7 +289,7 @@ fn nested_extensions_debit_the_parents_remaining_budget_across_children() {
 fn rerouting_pending_budget_revokes_the_old_coordinator_and_request() {
     let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let db = open(true).unwrap().unwrap();
-    register(&db, "worker", calls(1), Utc::now().timestamp()).unwrap();
+    register_running(&db, "worker", calls(1), Utc::now().timestamp()).unwrap();
     drop(db);
     admit_tool("worker", false).unwrap();
 
@@ -324,7 +324,7 @@ fn rerouting_pending_budget_revokes_the_old_coordinator_and_request() {
 #[test]
 fn unchanged_request_does_not_notify_again_and_replacement_revokes_old_id() {
     let mut db = db();
-    register(&db, "worker", calls(1), 0).unwrap();
+    register_running(&db, "worker", calls(1), 0).unwrap();
     let original = request("worker", "root", delta(1, 0));
     assert!(submit_in(&mut db, original.clone(), 1).unwrap().notify);
     let duplicate = submit_in(
@@ -363,7 +363,7 @@ fn reload_preserves_runtime_usage_request_and_approved_limit() {
         runtime_secs: Some(10),
         ..calls(2)
     };
-    register(&db, "worker", limits, 0).unwrap();
+    register_running(&db, "worker", limits, 0).unwrap();
     admit(&mut db, "worker", false, 1).unwrap();
     assert!(
         warn(&mut db, "worker", 8)
@@ -393,7 +393,7 @@ fn reload_preserves_runtime_usage_request_and_approved_limit() {
     assert_eq!(decided, requested);
     drop(db);
     let mut db = Connection::open(path).unwrap();
-    register(&db, "worker", limits, 0).unwrap();
+    register_running(&db, "worker", limits, 0).unwrap();
     assert_eq!(warn(&mut db, "worker", 12).unwrap(), None);
     assert!(admit(&mut db, "worker", false, 12).unwrap());
     assert!(
@@ -407,7 +407,7 @@ fn reload_preserves_runtime_usage_request_and_approved_limit() {
 #[test]
 fn time_grant_adds_usable_time_even_after_an_overdue_request_and_wait() {
     let mut db = db();
-    register(
+    register_running(
         &db,
         "worker",
         SpawnLimits {
@@ -453,7 +453,7 @@ fn zero_config_means_unlimited_but_unset_means_default() {
     )
     .unwrap();
     let mut db = db();
-    register(&db, "worker", unlimited.initial(), 0).unwrap();
+    register_running(&db, "worker", unlimited.initial(), 0).unwrap();
     for _ in 0..601 {
         assert!(admit(&mut db, "worker", false, 28_801).unwrap());
     }
@@ -476,4 +476,112 @@ async fn native_budget_keeps_the_non_file_tool_guard_and_allows_reporting() {
     }
     let root = run_pre_tool_gate_with_budget("root", None, "bash", &input, false).await;
     assert_eq!(root.decision, GateDecision::Allow);
+}
+
+fn runtime(secs: u64) -> SpawnLimits {
+    SpawnLimits {
+        runtime_secs: Some(secs),
+        ..Default::default()
+    }
+}
+
+fn used_secs(db: &Connection, worker: &str, now: i64) -> u64 {
+    load(db, worker).unwrap().unwrap().active_secs(now)
+}
+
+/// The same check the ledger failed before the active clock: a daemon that was
+/// down for hours leaves its worker's runtime where it was.
+#[test]
+fn a_worker_whose_daemon_was_down_for_hours_is_not_out_of_runtime() {
+    let mut db = db();
+    register_running(&db, "worker", runtime(600), 0).unwrap();
+    assert!(admit(&mut db, "worker", false, 8 * 3600).unwrap());
+}
+
+/// Eight hours of daemon downtime, or a host asleep, are not worker runtime.
+#[test]
+fn a_gap_with_no_heartbeat_adds_at_most_one_tick() {
+    let mut db = db();
+    register_running(&db, "worker", runtime(600), 0).unwrap();
+    assert!(admit(&mut db, "worker", false, 8 * 3600).unwrap());
+    assert_eq!(used_secs(&db, "worker", 8 * 3600), 30);
+    assert!(admit(&mut db, "worker", false, 8 * 3600 + 1).unwrap());
+}
+
+#[test]
+fn a_killed_daemon_costs_the_worker_at_most_the_last_tick() {
+    let mut db = db();
+    register_running(&db, "worker", runtime(600), 0).unwrap();
+    update_clock_in(&mut db, "worker", 10_000, |_| {}).unwrap();
+    update_clock_in(&mut db, "worker", 20_000, |_| {}).unwrap();
+    // The daemon is killed 7 s after its last heartbeat. A new one starts 8 h on.
+    let restart_ms = 8 * 3600 * 1000;
+    assert_eq!(reset_after_restart_in(&mut db, restart_ms).unwrap(), 1);
+    assert_eq!(used_secs(&db, "worker", restart_ms / 1000 + 60), 20);
+    // The resumed turn counts from the restart, not from the old tick.
+    update_clock_in(&mut db, "worker", restart_ms + 1_000, |clock| {
+        clock.running = true;
+    })
+    .unwrap();
+    let in_use = update_clock_in(&mut db, "worker", restart_ms + 6_000, |_| {})
+        .unwrap()
+        .unwrap();
+    assert_eq!(in_use.used_secs, 25);
+    assert_eq!(
+        reset_after_restart_in(&mut db, restart_ms + 7_000).unwrap(),
+        1
+    );
+    assert_eq!(
+        reset_after_restart_in(&mut db, restart_ms + 8_000).unwrap(),
+        0
+    );
+}
+
+#[test]
+fn time_between_turns_is_not_runtime() {
+    let mut db = db();
+    register_running(&db, "worker", runtime(600), 0).unwrap();
+    update_clock_in(&mut db, "worker", 20_000, |clock| clock.running = false).unwrap();
+    update_clock_in(&mut db, "worker", 3 * 3600 * 1000, |clock| {
+        clock.running = true
+    })
+    .unwrap();
+    update_clock_in(&mut db, "worker", 3 * 3600 * 1000 + 5_000, |clock| {
+        clock.running = false;
+    })
+    .unwrap();
+    assert_eq!(used_secs(&db, "worker", 4 * 3600), 25);
+}
+
+/// A coordinator that takes hours to decide does not spend the worker's time.
+#[test]
+fn waiting_for_a_budget_decision_is_not_runtime() {
+    let mut db = db();
+    register_running(&db, "worker", runtime(100), 0).unwrap();
+    submit_in(&mut db, request("worker", "root", delta(0, 50)), 20).unwrap();
+    assert_eq!(used_secs(&db, "worker", 20 + 6 * 3600), 20);
+    decide_in(
+        &mut db,
+        "worker",
+        "root",
+        "request-worker",
+        &BudgetDecision::Grant {
+            extra: delta(0, 50),
+        },
+        20 + 6 * 3600,
+    )
+    .unwrap();
+    assert_eq!(used_secs(&db, "worker", 20 + 6 * 3600), 20);
+    assert!(admit(&mut db, "worker", false, 20 + 6 * 3600 + 5).unwrap());
+    assert_eq!(used_secs(&db, "worker", 20 + 6 * 3600 + 5), 25);
+}
+
+#[test]
+fn a_row_written_before_the_clock_keeps_the_time_it_measured() {
+    let db = db();
+    register_running(&db, "worker", runtime(600), 0).unwrap();
+    let mut budget = load(&db, "worker").unwrap().unwrap();
+    budget.clock = None;
+    store(&db, "worker", &budget).unwrap();
+    assert_eq!(used_secs(&db, "worker", 100), 100);
 }

@@ -44,11 +44,55 @@ struct Budget {
     pending_baseline: Option<BudgetDelta>,
     #[serde(default)]
     notice: Notice,
-    #[serde(default)]
+    /// Only read to migrate a row written before `clock`: it froze wall time.
+    #[serde(default, skip_serializing)]
     paused_since: Option<i64>,
+    /// Active running time. See [`ActiveClock`].
+    #[serde(default)]
+    clock: Option<ActiveClock>,
     denial: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     request_denial: Option<String>,
+}
+
+/// Time a worker spent working, as opposed to time that merely passed.
+///
+/// The clock advances only while a turn runs and no budget decision is
+/// pending, and a persisted tick bounds what any gap can add. A daemon that was
+/// down, a host that slept, and a turn waiting for a coordinator therefore
+/// cost nothing beyond one tick, however long they lasted.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+struct ActiveClock {
+    active_ms: u64,
+    /// A turn is running. A daemon that exits leaves this set, so the next
+    /// daemon clears it with [`reset_after_restart`].
+    running: bool,
+    /// The last moment `active_ms` was brought up to date.
+    tick_ms: i64,
+}
+
+/// The most one observation adds. Heartbeats arrive well inside this, so a
+/// larger gap means the process was dead or the host asleep.
+const MAX_TICK_MS: i64 = 30_000;
+/// How often a running turn persists its tick.
+pub const HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(10);
+
+impl ActiveClock {
+    fn idle_at(now_ms: i64, active_ms: u64) -> Self {
+        Self {
+            active_ms,
+            running: false,
+            tick_ms: now_ms,
+        }
+    }
+
+    fn accrue(&mut self, now_ms: i64, counting: bool) {
+        if self.running && counting {
+            let gap = now_ms.saturating_sub(self.tick_ms).clamp(0, MAX_TICK_MS);
+            self.active_ms = self.active_ms.saturating_add(gap.unsigned_abs());
+        }
+        self.tick_ms = now_ms;
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -124,7 +168,26 @@ fn audit(
     Ok(())
 }
 
-fn register(db: &Connection, id: &str, limits: SpawnLimits, started_at: i64) -> Result<()> {
+/// A worker whose turn is running from `started_at`, for tests that move `now`.
+#[cfg(test)]
+fn register_running(db: &Connection, id: &str, limits: SpawnLimits, started_at: i64) -> Result<()> {
+    register(db, id, limits, started_at, started_at)?;
+    let mut budget = load(db, id)?.context("registered worker")?;
+    if let Some(clock) = budget.clock.as_mut() {
+        clock.running = true;
+    }
+    store(db, id, &budget)
+}
+
+/// A worker's meter starts with the time it already spent since `started_at`.
+fn register(
+    db: &Connection,
+    id: &str,
+    limits: SpawnLimits,
+    started_at: i64,
+    now: i64,
+) -> Result<()> {
+    let spent_ms = now.saturating_sub(started_at).max(0).unsigned_abs() * 1000;
     let budget = Budget {
         limits,
         started_at,
@@ -133,6 +196,7 @@ fn register(db: &Connection, id: &str, limits: SpawnLimits, started_at: i64) -> 
         pending_baseline: None,
         notice: Notice::default(),
         paused_since: None,
+        clock: Some(ActiveClock::idle_at(now.saturating_mul(1000), spent_ms)),
         denial: None,
         request_denial: None,
     };
@@ -146,7 +210,8 @@ fn register(db: &Connection, id: &str, limits: SpawnLimits, started_at: i64) -> 
 pub fn register_spawn(id: &str, grant: Option<&SpawnGrant>) -> Result<Option<SpawnGrant>> {
     let Some(grant) = grant else { return Ok(None) };
     let db = open(true)?.context("worker budget ledger unavailable")?;
-    register(&db, id, grant.limits, Utc::now().timestamp())?;
+    let now = Utc::now().timestamp();
+    register(&db, id, grant.limits, now, now)?;
     Ok(grant.persisted_policy())
 }
 
@@ -157,14 +222,162 @@ pub fn effective_limits(worker: &str) -> Result<Option<SpawnLimits>> {
     Ok(load(&db, worker)?.map(|budget| budget.limits))
 }
 
+/// A worker's runtime measure at one moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RuntimeUse {
+    pub used_secs: u64,
+    /// None when the worker has no runtime limit.
+    pub limit_secs: Option<u64>,
+    /// A budget decision is pending, so the runtime does not advance.
+    pub paused: bool,
+    /// A turn is running and the runtime advances with it.
+    pub running: bool,
+}
+
 impl Budget {
+    fn runtime_use(&self, now: i64) -> RuntimeUse {
+        RuntimeUse {
+            used_secs: self
+                .active_secs(now)
+                .saturating_add(self.usage.delegated.runtime_secs),
+            limit_secs: self.limits.runtime_secs,
+            paused: self.pending.is_some(),
+            running: self.clock_at(now).running,
+        }
+    }
+}
+
+/// Give a session that predates the ledger a native runtime meter. It starts
+/// with the time since `started_at`, which is all the old measure knew, up to
+/// the limit.
+/// Requests and tool calls stay with their older owners.
+pub fn adopt_runtime(worker: &str, limit_secs: u64, started_at: i64) -> Result<()> {
+    let db = open(true)?.context("worker budget ledger unavailable")?;
+    let limits = SpawnLimits {
+        runtime_secs: Some(limit_secs),
+        ..SpawnLimits::default()
+    };
+    // Wall time since creation includes every hour the session sat idle or the
+    // daemon was down. Never start past the limit, so an old worker can still
+    // ask for more time instead of being refused for good.
+    let now = Utc::now().timestamp();
+    let started_at =
+        started_at.max(now.saturating_sub(i64::try_from(limit_secs).unwrap_or(i64::MAX)));
+    register(&db, worker, limits, started_at, now)
+}
+
+/// The worker's runtime, if the ledger governs it.
+pub fn runtime_use(worker: &str) -> Result<Option<RuntimeUse>> {
+    let Some(db) = open(false)? else {
+        return Ok(None);
+    };
+    Ok(load(&db, worker)?.map(|budget| budget.runtime_use(Utc::now().timestamp())))
+}
+
+/// A turn of `worker` started: its runtime advances until [`end_active`].
+pub fn begin_active(worker: &str) -> Result<Option<RuntimeUse>> {
+    update_clock(worker, |clock| clock.running = true)
+}
+
+/// A turn of `worker` is still running. Persists the tick that bounds what a
+/// kill or a sleep can cost, and reports the runtime so far.
+pub fn heartbeat(worker: &str) -> Result<Option<RuntimeUse>> {
+    update_clock(worker, |_| {})
+}
+
+pub fn end_active(worker: &str) -> Result<Option<RuntimeUse>> {
+    update_clock(worker, |clock| clock.running = false)
+}
+
+fn update_clock(worker: &str, change: impl FnOnce(&mut ActiveClock)) -> Result<Option<RuntimeUse>> {
+    let Some(mut db) = open(false)? else {
+        return Ok(None);
+    };
+    update_clock_in(&mut db, worker, Utc::now().timestamp_millis(), change)
+}
+
+fn update_clock_in(
+    db: &mut Connection,
+    worker: &str,
+    now_ms: i64,
+    change: impl FnOnce(&mut ActiveClock),
+) -> Result<Option<RuntimeUse>> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let Some(mut budget) = load(&tx, worker)? else {
+        return Ok(None);
+    };
+    let mut clock = budget.clock_at(now_ms.div_euclid(1000));
+    clock.accrue(now_ms, budget.pending.is_none());
+    change(&mut clock);
+    budget.clock = Some(clock);
+    store(&tx, worker, &budget)?;
+    tx.commit()?;
+    Ok(Some(budget.runtime_use(now_ms.div_euclid(1000))))
+}
+
+/// A new daemon starts with no turn running. The previous one may have died
+/// mid-turn, so clear what it left set. The time since its last tick is
+/// dropped, not counted: that is the bounded error a kill costs.
+pub fn reset_after_restart() -> Result<usize> {
+    let Some(mut db) = open(false)? else {
+        return Ok(0);
+    };
+    reset_after_restart_in(&mut db, Utc::now().timestamp_millis())
+}
+
+fn reset_after_restart_in(db: &mut Connection, now_ms: i64) -> Result<usize> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let workers = {
+        let mut statement = tx.prepare("SELECT session FROM worker_budgets")?;
+        statement
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    let mut reset = 0;
+    for worker in workers {
+        let Some(mut budget) = load(&tx, &worker)? else {
+            continue;
+        };
+        if let Some(clock) = budget.clock.as_mut()
+            && clock.running
+        {
+            clock.running = false;
+            clock.tick_ms = now_ms;
+            store(&tx, &worker, &budget)?;
+            reset += 1;
+        }
+    }
+    tx.commit()?;
+    Ok(reset)
+}
+
+impl Budget {
+    /// The clock as of `now`. A row written before the clock existed derives
+    /// it from the wall time it measured then.
+    fn clock_at(&self, now: i64) -> ActiveClock {
+        let now_ms = now.saturating_mul(1000);
+        let mut clock = self.clock.unwrap_or_else(|| {
+            let end = self.paused_since.unwrap_or(now);
+            ActiveClock::idle_at(
+                now_ms,
+                end.saturating_sub(self.started_at).max(0).unsigned_abs() * 1000,
+            )
+        });
+        clock.accrue(now_ms, self.pending.is_none());
+        clock
+    }
+
+    fn active_secs(&self, now: i64) -> u64 {
+        self.clock_at(now).active_ms / 1000
+    }
+
+    /// Bring the stored clock up to `now`. Call it before a change that
+    /// starts or stops the pause, so the change is not back-dated.
+    fn settle(&mut self, now: i64) {
+        self.clock = Some(self.clock_at(now));
+    }
+
     fn measurements(&self, now: i64) -> [(&'static str, u64, Option<u64>); 2] {
-        let age = self
-            .paused_since
-            .unwrap_or(now)
-            .saturating_sub(self.started_at)
-            .max(0)
-            .unsigned_abs();
         [
             (
                 "tool_calls",
@@ -175,18 +388,11 @@ impl Budget {
             ),
             (
                 "runtime_secs",
-                age.saturating_add(self.usage.delegated.runtime_secs),
+                self.active_secs(now)
+                    .saturating_add(self.usage.delegated.runtime_secs),
                 self.limits.runtime_secs,
             ),
         ]
-    }
-
-    fn resume(&mut self, now: i64) {
-        if let Some(since) = self.paused_since.take() {
-            self.started_at = self
-                .started_at
-                .saturating_add(now.saturating_sub(since).max(0));
-        }
     }
 
     fn remaining(&self, now: i64) -> BudgetDelta {
@@ -322,6 +528,8 @@ fn decide_in(
     ensure!(worker != actor, "a worker cannot decide its own budget");
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut budget = load(&tx, worker)?.context("target worker has no budget")?;
+    // The wait for this decision ends here and does not count.
+    budget.settle(now);
     let pending = budget
         .pending
         .take()
@@ -332,7 +540,6 @@ fn decide_in(
     );
     ensure!(pending.id == request_id, "budget request has changed");
     budget.pending_baseline = None;
-    budget.resume(now);
     match decision {
         BudgetDecision::Grant { extra } => {
             ensure!(
