@@ -894,6 +894,14 @@ export interface ContextMeter {
   long_context_pricing_above_input_tokens?: number;
 }
 
+/** Counts and one local estimate. Never names, descriptions or schemas. */
+export interface ContextOnDemandTools {
+  mcp_tools: number;
+  other_tools: number;
+  /** Local estimate of the size if all were loaded. Not part of any category or the occupancy. */
+  estimated_tokens: number;
+}
+
 export type ContextBreakdownKind =
   | "system_prompt"
   | "builtin_tools"
@@ -1036,6 +1044,8 @@ export type ApiEvent =
       meter?: ContextMeter;
       /** Occupancy minus estimated categories. A signed discrepancy, not a category. */
       residual_tokens?: number;
+      /** Tool definitions reachable on demand but not in the request now. Counts only. Absent means unknown. */
+      on_demand_tools?: ContextOnDemandTools;
       /** Sub-rows of the Conversation category; absent on older payloads. */
       conversation?: ContextConversationBreakdown;
     }

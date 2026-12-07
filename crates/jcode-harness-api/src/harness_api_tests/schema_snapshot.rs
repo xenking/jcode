@@ -766,6 +766,11 @@ fn typescript_context_breakdown_matches_flattened_wire_payload() {
                 ..Default::default()
             }),
             residual_tokens: Some(-1_000),
+            on_demand_tools: Some(ContextOnDemandTools {
+                mcp_tools: 3,
+                other_tools: 1,
+                estimated_tokens: 900,
+            }),
             session_id: None,
             model: None,
             total_tokens: None,

@@ -12,7 +12,7 @@ use jcode_session_types::{
     ContextActionForecast, ContextActionMeasurement, ContextActionSavings, ContextActionStatus,
     ContextBreakdown, ContextBreakdownCategory, ContextBreakdownKind as Kind,
     ContextConversationBreakdown, ContextConversationPart, ContextConversationTool, ContextMeter,
-    ContextMeterState as State, ContextOccupancySource as Source,
+    ContextMeterState as State, ContextOccupancySource as Source, ContextOnDemandTools,
 };
 use std::path::Path;
 
@@ -90,7 +90,8 @@ impl Agent {
         };
         counts.prompt(&prompt, skills_chars);
         counts.messages(&self.session, &projection, true);
-        counts.tools(&tools, &projection.messages, |name| {
+        let hidden_mcp = self.hidden_mcp_definitions(&tools).await;
+        counts.tools(&tools, &hidden_mcp, true, &projection.messages, |name| {
             crate::tool::sdk::custom(self.session_id(), name)
         });
         ContextBreakdownSnapshot {
@@ -296,7 +297,7 @@ pub(crate) fn inspect_saved(
     );
     counts.messages(session, &projection, snapcompact_known);
     if let Some(tools) = super::tool_replay::saved_context_tools(session) {
-        counts.tools(&tools, &projection.messages, |_| false);
+        counts.tools(&tools, &[], false, &projection.messages, |_| false);
     }
     counts.finish(
         Some(session.id().to_owned()),
@@ -354,7 +355,7 @@ pub(crate) async fn inspect_draft(
         ..Counts::default()
     };
     counts.prompt(&prompt, Some(skills_chars));
-    counts.tools(&tools, &[], |_| false);
+    counts.tools(&tools, &[], false, &[], |_| false);
     // The draft has a local baseline, not a discovered per-session tool surface.
     counts.forget_dynamic_tools();
     let mut meter = ContextMeter {
@@ -383,6 +384,7 @@ fn meter_only(
         categories: Vec::new(),
         meter: Some(meter),
         residual_tokens: None,
+        on_demand_tools: None,
         action_forecast: None,
         conversation: None,
     }
@@ -504,6 +506,7 @@ struct Counts {
     skill_tokens: Option<usize>,
     builtin_tokens: Option<usize>,
     dynamic_tokens: Option<usize>,
+    on_demand: Option<ContextOnDemandTools>,
     agent_tokens: Option<usize>,
     conversation_tokens: Option<usize>,
     conversation_parts: [usize; ConversationPart::ALL.len()],
@@ -517,6 +520,7 @@ struct Counts {
 impl Counts {
     fn forget_dynamic_tools(&mut self) {
         self.dynamic_tokens = None;
+        self.on_demand = None;
     }
 
     fn prompt(&mut self, prompt: &SplitSystemPrompt, skills_chars: Option<usize>) {
@@ -668,9 +672,14 @@ impl Counts {
         self.conversation_tokens = Some(tokens);
     }
 
+    /// `complete` says `tools` plus `hidden_mcp` is every definition the
+    /// session can reach. A saved sidecar is not: it cannot show tools the
+    /// fixed `mcp` surface kept out of the list.
     fn tools(
         &mut self,
         tools: &[ToolDefinition],
+        hidden_mcp: &[ToolDefinition],
+        complete: bool,
         messages: &[Message],
         custom: impl Fn(&str) -> bool,
     ) {
@@ -683,10 +692,23 @@ impl Counts {
             })
             .collect();
         let (mut builtin, mut dynamic, mut agents) = (0, 0, 0);
-        for tool in tools
+        let mut on_demand = ContextOnDemandTools::default();
+        // A deferred definition costs nothing until a transcript reference
+        // loads it, which is exactly when the provider wire starts carrying it.
+        let (sent, waiting): (Vec<_>, Vec<_>) = tools
             .iter()
-            .filter(|tool| !tool.defer_loading || references.contains(tool.name.as_str()))
-        {
+            .partition(|tool| !tool.defer_loading || references.contains(tool.name.as_str()));
+        for tool in waiting.into_iter().chain(hidden_mcp) {
+            if tool.name.starts_with("mcp__") {
+                on_demand.mcp_tools += 1;
+            } else {
+                on_demand.other_tools += 1;
+            }
+            on_demand.estimated_tokens += tool.prompt_token_estimate(self.family) as u64;
+        }
+        let total = on_demand.mcp_tools + on_demand.other_tools;
+        self.on_demand = (complete || total > 0).then_some(on_demand);
+        for tool in sent {
             let tokens = tool.prompt_token_estimate(self.family);
             if tool.name.starts_with("mcp__") || custom(&tool.name) {
                 dynamic += tokens;
@@ -825,6 +847,7 @@ impl Counts {
             }),
             meter: Some(meter),
             residual_tokens,
+            on_demand_tools: self.on_demand,
             conversation,
         }
     }
@@ -851,6 +874,17 @@ fn reminder_kind(text: &str) -> Option<Reminder> {
 }
 
 impl Agent {
+    /// MCP definitions the registry holds but the provider-visible list omits,
+    /// because the fixed `mcp` search surface stands in for them. Native
+    /// deferred loading keeps them in the list, so this is empty there.
+    async fn hidden_mcp_definitions(&self, listed: &[ToolDefinition]) -> Vec<ToolDefinition> {
+        let mut hidden = self.build_filtered_tool_definitions_raw().await;
+        let listed: HashSet<_> = listed.iter().map(|tool| tool.name.as_str()).collect();
+        hidden
+            .retain(|tool| tool.name.starts_with("mcp__") && !listed.contains(tool.name.as_str()));
+        hidden
+    }
+
     pub(super) async fn inspect_tool_definitions(
         &self,
         messages: &[Message],

@@ -64,8 +64,9 @@ pub use jcode_session_types::{
     ContextActionForecast, ContextActionMeasurement, ContextActionSavings, ContextActionStatus,
     ContextBreakdown, ContextBreakdownCategory, ContextBreakdownKind, ContextConversationBreakdown,
     ContextConversationPart, ContextConversationTool, ContextMeter, ContextMeterState,
-    ContextOccupancySource, SHAKE_TOOLS_CAPABILITY, SessionCatalogActivity, SessionCatalogContext,
-    SessionOrigin, ShakeToolsAction, ShakeToolsResult, ShakeToolsStats, ToolApproval,
+    ContextOccupancySource, ContextOnDemandTools, SHAKE_TOOLS_CAPABILITY, SessionCatalogActivity,
+    SessionCatalogContext, SessionOrigin, ShakeToolsAction, ShakeToolsResult, ShakeToolsStats,
+    ToolApproval,
 };
 pub use jcode_session_types::{AskOpener, ClientAskResolution, OpenClientAsk};
 pub use jcode_session_types::{

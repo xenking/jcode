@@ -21,6 +21,10 @@ pub struct ContextBreakdown {
     /// category or an estimate of how much unknown content exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub residual_tokens: Option<i64>,
+    /// Tool definitions the model can reach on demand that are not part of the
+    /// request now. Absent means unknown, which is not the same as none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_demand_tools: Option<ContextOnDemandTools>,
     /// Read-only plans from the same live snapshot as the breakdown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action_forecast: Option<ContextActionForecast>,
@@ -29,6 +33,19 @@ pub struct ContextBreakdown {
     /// total.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<ContextConversationBreakdown>,
+}
+
+/// Tool definitions that stay out of the request until the model asks for
+/// them (deferred MCP tools, the fixed `mcp` search surface, deferred
+/// built-ins). Counts and one local size estimate only: never names,
+/// descriptions or schemas.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextOnDemandTools {
+    pub mcp_tools: u32,
+    pub other_tools: u32,
+    /// Local estimate of what loading all of them would add. It is not part
+    /// of any category or of the occupancy.
+    pub estimated_tokens: u64,
 }
 
 /// The parts of the Conversation category. Counts only, plus tool names for

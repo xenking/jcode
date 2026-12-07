@@ -17,6 +17,7 @@ pub use context_breakdown::{
     ContextActionSavings, ContextActionStatus, ContextBreakdown, ContextBreakdownCategory,
     ContextBreakdownKind, ContextConversationBreakdown, ContextConversationPart,
     ContextConversationTool, ContextMeter, ContextMeterState, ContextOccupancySource,
+    ContextOnDemandTools,
 };
 pub mod desktop_state;
 mod memory;
