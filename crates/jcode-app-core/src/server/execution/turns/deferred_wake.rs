@@ -1,3 +1,4 @@
+use super::worker_report::{self, Settled};
 use super::{LiveTurnInput, LiveTurnSwarmContext, idle_live_agent, spawn_live_turn};
 use crate::server::{ServerHandles, SessionAgents};
 use crate::wake_store::{DeferredWake, directory, remove, wake_path};
@@ -19,12 +20,21 @@ pub(super) async fn run_or_defer_wake(
         return Ok(true);
     }
     if !fenced() {
-        if let Some(agent) = idle_live_agent(session_id, sessions, &swarm.members).await {
+        if let Some(mut agent) = idle_live_agent(session_id, sessions, &swarm.members).await {
             let delivered = match delivery_id.as_deref() {
                 Some(id) => has_receipt(agent.iter_messages(), id)?,
                 None => false,
             };
+            let settled = !delivered
+                && worker_report::is_report(&input)
+                && worker_report::settle_live(
+                    &mut agent,
+                    session_id,
+                    delivery_id.as_deref().unwrap_or(&crate::id::new_id("wake")),
+                    &input,
+                )?;
             if delivered
+                || settled
                 || spawn_live_turn(
                     session_id,
                     agent,
@@ -39,11 +49,7 @@ pub(super) async fn run_or_defer_wake(
         }
         // A worker report must open its own turn if the recipient is detached
         // or the current turn has already passed its last input drain.
-        let worker_report = input.display_role
-            == Some(crate::session::StoredDisplayRole::AutomaticWake(
-                jcode_session_types::WakeKind::WorkerReported.into(),
-            ));
-        if !fenced() && !worker_report {
+        if !fenced() && !worker_report::is_report(&input) {
             return Ok(false);
         }
     }
@@ -206,6 +212,16 @@ async fn deliver(
         == Some(crate::session::StoredDisplayRole::AutomaticWake(
             jcode_session_types::WakeKind::DecisionAnswered.into(),
         ));
+    // A busy owner takes these at the next safe point of its running turn.
+    // Leaving them for a wake after that turn is what turned reports finished
+    // during a long turn into a line of turns after its final answer.
+    let kind = if decision {
+        Some(jcode_session_types::WakeKind::DecisionAnswered)
+    } else if worker_report::is_report(&wake.input) {
+        Some(jcode_session_types::WakeKind::WorkerReported)
+    } else {
+        None
+    };
     let mut queued = false;
     loop {
         activity.wait_new_turns_open(session_id).await;
@@ -218,21 +234,36 @@ async fn deliver(
         if !activity.admissions_closed()
             && !super::super::reload_recovery::has_pending_for_session(session_id)
         {
-            if let Some(agent) = idle_live_agent(session_id, sessions, &swarm.members).await {
+            if let Some(mut agent) = idle_live_agent(session_id, sessions, &swarm.members).await {
                 if has_receipt(agent.iter_messages(), delivery_id)? {
                     return remove(&path);
                 }
+                let input = if worker_report::is_report(&wake.input) {
+                    match worker_report::settle_deferred(
+                        &mut agent,
+                        &path,
+                        session_id,
+                        delivery_id,
+                        &wake.input,
+                    )? {
+                        Settled::Retired => return Ok(()),
+                        Settled::Turn(input) => input,
+                    }
+                } else {
+                    wake.input.clone()
+                };
                 spawn_live_turn(
                     session_id,
                     agent,
-                    wake.input.clone(),
+                    input,
                     swarm.clone(),
                     Some(delivery_id.to_owned()),
                 )
                 .await;
                 queued = true;
-            } else if decision
+            } else if let Some(kind) = kind
                 && !queued
+                && (decision || worker_report::needs_model(session_id, &wake.input))
                 && crate::turn_cancel_registry::has_active_turn(session_id)
                 && let Ok(_delivery) = activity.admit_queue_delivery(session_id)
                 && let Some(queue) = crate::incoming_message::bound_queue(session_id)
@@ -250,7 +281,7 @@ async fn deliver(
                 {
                     return remove(&path);
                 }
-                enqueue_decision(&mut queue, delivery_id, &wake.input.message);
+                enqueue_wake(&mut queue, delivery_id, &wake.input.message, kind);
                 queued = true;
             }
         }
@@ -258,10 +289,11 @@ async fn deliver(
     }
 }
 
-fn enqueue_decision(
+fn enqueue_wake(
     queue: &mut Vec<jcode_agent_runtime::SoftInterruptMessage>,
     delivery_id: &str,
     message: &str,
+    kind: jcode_session_types::WakeKind,
 ) {
     if queue
         .iter()
@@ -273,9 +305,7 @@ fn enqueue_decision(
         message.to_owned(),
         Vec::new(),
         false,
-        jcode_agent_runtime::SoftInterruptSource::AutomaticWake(
-            jcode_session_types::WakeKind::DecisionAnswered,
-        ),
+        jcode_agent_runtime::SoftInterruptSource::AutomaticWake(kind),
         Some(delivery_id.to_owned()),
     ));
 }
@@ -284,16 +314,18 @@ fn enqueue_decision(
 mod tests {
     use super::*;
 
+    const DECISION: jcode_session_types::WakeKind = jcode_session_types::WakeKind::DecisionAnswered;
+
     #[test]
     fn recovered_decision_reuses_the_queued_copy() {
         let _env = crate::storage::lock_test_env();
         let session_id = &crate::id::new_id("session");
         let mut queue = Vec::new();
-        enqueue_decision(&mut queue, "first", "original answer");
-        enqueue_decision(&mut queue, "second", "another decision");
+        enqueue_wake(&mut queue, "first", "original answer", DECISION);
+        enqueue_wake(&mut queue, "second", "another decision", DECISION);
         crate::soft_interrupt_store::overwrite(session_id, &queue).unwrap();
         let mut queue = crate::soft_interrupt_store::load(session_id).unwrap();
-        enqueue_decision(&mut queue, "first", "recovered answer");
+        enqueue_wake(&mut queue, "first", "recovered answer", DECISION);
         let messages: Vec<_> = queue.iter().map(|item| item.content.as_str()).collect();
         assert_eq!(messages, ["original answer", "another decision"]);
         crate::soft_interrupt_store::clear(session_id).unwrap();
