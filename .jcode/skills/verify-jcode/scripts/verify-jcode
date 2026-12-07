@@ -412,7 +412,10 @@ class Harness:
             case = token + "_" + choice
             prompt = f"[e2e:premium-spawn:{case}]"
             self.send(prompt)
-            wait_for(lambda: "Allow this worker" in self.pane(), "fresh owner approval modal", 12)
+            # The lane names the case, so a stale card from the previous case never
+            # counts as this case's modal.
+            wait_for(lambda: "Allow this worker" in self.pane() and f"lane::premium-{case}" in self.pane(),
+                     "fresh owner approval modal", 12)
             text = self.frame(f"{label}-{choice}-modal")
             require(model in text and "effort high" in text, "Modal did not show the capped model and effort")
             require(workers() == initial_workers and not premium_requests(), "Worker started before approval")
@@ -420,6 +423,7 @@ class Harness:
             self.tmux("send-keys", "-t", "verify", *keys)
             self.idle()
             self.persisted(sid, prompt)
+            wait_for(lambda: f"lane::premium-{case}" not in self.pane(), "answered approval card closed", 12)
             if choice == "deny":
                 require(workers() == initial_workers and not premium_requests(), "Deny allocated a premium worker")
         wait_for(premium_requests, "approved request at the fake provider")

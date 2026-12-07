@@ -996,8 +996,7 @@ impl BridgeState {
                 if !threshold.is_null()
                     && threshold
                         .as_u64()
-                        .and_then(|n| usize::try_from(n).ok())
-                        .is_none()
+                        .is_none_or(|n| usize::try_from(n).is_err())
                 {
                     return Self::error_reply(
                         api_id,

@@ -557,6 +557,7 @@ pub(super) fn submit(intent: Intent) -> Result<Journal> {
     }
     if let Some(bundle) = intent.bundle.as_deref() {
         super::rollout_desktop::validate_bundle_replacement(bundle, &intent.app, intent.reviewed)?;
+        super::rollout_desktop::refuse_foreign_desktops(&intent.app)?;
     }
     validate_label(&intent.cli)?;
     if let Some(sha) = &intent.cli_sha
@@ -811,6 +812,10 @@ async fn execute(
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         preflight(&journal.staged_binary, &journal.intent.cli).await?;
+        if journal.intent.bundle.is_some() {
+            // A Desktop may have started while the rollout drained.
+            super::rollout_desktop::refuse_foreign_desktops(&journal.intent.app)?;
+        }
         if same_commit(jcode_build_meta::git_hash(), &journal.intent.cli)
             && !(journal.intent.reviewed && journal.intent.now)
         {
@@ -1023,6 +1028,7 @@ async fn desktop_swap(store: &Store, journal: &mut Journal) -> Result<()> {
         journal.backup_ready = true;
         store.after(journal, "previous bundle durable; installed app untouched")?;
     }
+    super::rollout_desktop::refuse_foreign_desktops(&journal.intent.app)?;
     let pids = super::rollout_desktop::stage_windows(&journal.intent.app, &handoff)?;
     store.before(journal, "quit_desktop")?;
     super::rollout_desktop::quit(&journal.intent.app, &pids).await?;
