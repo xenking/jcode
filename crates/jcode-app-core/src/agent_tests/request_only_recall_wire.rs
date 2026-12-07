@@ -146,9 +146,18 @@ struct Exchange {
     frames: [Request; 2],
     reused_socket: bool,
     stored_recall_count: usize,
+    injections: usize,
+    pending_left: bool,
 }
 
 async fn exercise(fixture: WireFixture) -> Exchange {
+    exercise_turn(fixture, None).await
+}
+
+async fn exercise_turn(
+    fixture: WireFixture,
+    role: Option<crate::session::StoredDisplayRole>,
+) -> Exchange {
     let persist = matches!(fixture, WireFixture::Recall { persist: true, .. });
     let home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -235,6 +244,11 @@ async fn exercise(fixture: WireFixture) -> Exchange {
             save_plan(session.id(), "in_progress");
         }
     }
+    if role.is_some() {
+        // A notification wakes the model after it answered the last human turn.
+        let answer = Message::assistant_text("Synthetic answer");
+        session.add_message(answer.role, answer.content);
+    }
     let session_id = session.id().to_owned();
     let registry = Registry::empty();
     registry
@@ -260,7 +274,13 @@ async fn exercise(fixture: WireFixture) -> Exchange {
     let (tx, mut rx) = tokio_mpsc::unbounded_channel();
     let result = tokio::time::timeout(Duration::from_secs(15), async {
         agent
-            .run_once_streaming_mpsc("Look up the fixture record", vec![], None, tx)
+            .run_once_streaming_mpsc_with_display_role(
+                "Look up the fixture record",
+                vec![],
+                None,
+                tx,
+                role,
+            )
             .await
             .unwrap();
         (&mut server).await.unwrap()
@@ -273,20 +293,24 @@ async fn exercise(fixture: WireFixture) -> Exchange {
     assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|event| {
         matches!(event, crate::protocol::ServerEvent::TextDelta { text, .. } if text.contains("fixture complete"))
     }));
+    let pending_left =
+        crate::memory::take_pending_memory_for_project(&session_id, project.path().to_str())
+            .is_some();
     drop(agent);
 
     let mut saved = crate::session::Session::load(&session_id).unwrap();
-    assert_eq!(
-        saved.memory_injections().len(),
-        usize::from(matches!(fixture, WireFixture::Recall { .. })),
-        "only recall fixtures record a recall card"
-    );
+    let injections = saved.memory_injections().len();
+    if matches!(fixture, WireFixture::CompactedPlan) {
+        assert_eq!(injections, 0, "a plan update is not a memory recall");
+    }
     let replay = crate::provider::openai_request::build_responses_input(saved.provider_messages());
     crate::config::invalidate_config_cache();
     Exchange {
         frames,
         reused_socket,
         stored_recall_count: replay.iter().filter(|item| recall_item(item)).count(),
+        injections,
+        pending_left,
     }
 }
 
@@ -320,6 +344,8 @@ async fn recall_wire_incident(index: usize, image: bool) {
     .await;
     print_counts(index, "opt-out", &baseline.frames);
     print_counts(index, "durable-control", &durable.frames);
+    assert_eq!(baseline.injections, 1, "recall card survives either policy");
+    assert_eq!(durable.injections, 1, "recall card survives either policy");
     let [first, callback] = &baseline.frames;
     assert_eq!(first.previous(), None);
     assert_eq!(callback.previous(), None, "item {index}: recall expired");
@@ -395,4 +421,89 @@ async fn compacted_todo_plan_keeps_openai_websocket_chain_and_tool_result() {
     assert!(todo_update.contains("## Todo plan changes"));
     assert!(todo_update.contains("\n+- [x] Look up the record\n"));
     assert!(!todo_update.contains("Previously completed lookup"));
+}
+
+fn housekeeping_roles() -> Vec<(&'static str, crate::session::StoredDisplayRole)> {
+    use crate::session::StoredDisplayRole::{AutomaticWake, BackgroundTask, System};
+    use jcode_session_types::{WakeKind, WakeKinds};
+    let mut batch = WakeKinds::default();
+    batch.insert(WakeKind::BackgroundFinished);
+    batch.insert(WakeKind::TodoReminder);
+    vec![
+        ("worker failure notice", System),
+        ("background completion", BackgroundTask),
+        (
+            "worker reported",
+            AutomaticWake(WakeKind::WorkerReported.into()),
+        ),
+        (
+            "todo reminder",
+            AutomaticWake(WakeKind::TodoReminder.into()),
+        ),
+        ("batched wake", AutomaticWake(batch)),
+    ]
+}
+
+/// The 2026-12-07 incident: a worker notice or a background completion woke
+/// the model, consumed pending recall as a request-only tail item, and the
+/// next request replayed the whole history on a new socket.
+#[tokio::test]
+async fn housekeeping_turns_keep_recall_pending_and_continue_the_chain() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    for (name, role) in housekeeping_roles() {
+        let turn = exercise_turn(
+            WireFixture::Recall {
+                index: 24,
+                image: false,
+                persist: false,
+            },
+            Some(role),
+        )
+        .await;
+        let [first, callback] = &turn.frames;
+        assert!(
+            !first.input().iter().any(recall_item),
+            "{name}: recall must not ride a housekeeping turn"
+        );
+        assert_eq!(turn.injections, 0, "{name}: no recall card");
+        assert!(turn.pending_left, "{name}: recall waits for a human turn");
+        assert_eq!(
+            callback.previous(),
+            Some("resp_fixture_lookup"),
+            "{name}: the response chain continues"
+        );
+        assert!(turn.reused_socket, "{name}: same socket");
+        assert_eq!(callback.input().len(), 1, "{name}: delta only");
+    }
+}
+
+/// Controls: a human prompt, and a Jarvis-relayed human prompt, still recall.
+#[tokio::test]
+async fn human_turns_still_receive_recall() {
+    use crate::session::StoredDisplayRole::JarvisUser;
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    for (name, role) in [("prompt", None), ("jarvis prompt", Some(JarvisUser))] {
+        let turn = exercise_turn(
+            WireFixture::Recall {
+                index: 24,
+                image: false,
+                persist: false,
+            },
+            role,
+        )
+        .await;
+        let [first, callback] = &turn.frames;
+        assert_eq!(
+            first
+                .input()
+                .iter()
+                .filter(|item| recall_item(item))
+                .count(),
+            1,
+            "{name}"
+        );
+        assert_eq!(turn.injections, 1, "{name}");
+        assert!(!turn.pending_left, "{name}: recall was consumed");
+        assert_eq!(callback.previous(), None, "{name}: request-only policy");
+    }
 }

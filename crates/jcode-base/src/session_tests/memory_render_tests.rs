@@ -167,3 +167,68 @@ fn injections_hidden_behind_the_compacted_window_are_not_resurrected() {
         "a window that starts after the injection must not show it: {limited:?}"
     );
 }
+
+/// Recall belongs to a human turn. Typed notification rows wake the model
+/// without one, whatever their text says.
+#[test]
+fn only_typed_notification_rows_make_a_turn_notification_only() {
+    use jcode_session_types::{StoredDisplayRole as Role_, WakeKind};
+
+    let notice = |session: &mut Session, role: Role_, text: &str| {
+        session.add_message_with_display_role(Role::User, user(text), Some(role));
+    };
+    let mut session = Session::create_with_id("session_notification_turn".to_string(), None, None);
+    assert!(!session.ends_with_notification_only_turn(), "empty");
+    notice(&mut session, Role_::System, "initial context");
+    assert!(
+        !session.ends_with_notification_only_turn(),
+        "no model reply yet: nothing woke the model"
+    );
+
+    session.add_message(Role::User, user("human prompt"));
+    assert!(!session.ends_with_notification_only_turn(), "human prompt");
+
+    session.add_message(Role::Assistant, user("done"));
+    for role in [
+        Role_::System,
+        Role_::BackgroundTask,
+        Role_::FileActivity,
+        Role_::AutomaticWake(WakeKind::WorkerReported.into()),
+        Role_::AutomaticWake(WakeKind::TodoReminder.into()),
+    ] {
+        notice(
+            &mut session,
+            role,
+            "<system-reminder>\nuntyped text\n</system-reminder>",
+        );
+        assert!(session.ends_with_notification_only_turn(), "{role:?}");
+    }
+
+    // The same words typed as a human row are a human turn.
+    session.add_message(
+        Role::User,
+        user("Agent sauropod finished with status failed."),
+    );
+    assert!(!session.ends_with_notification_only_turn(), "human text");
+
+    // A human row bundled with notifications keeps the turn human, in either order.
+    session.add_message(Role::Assistant, user("ack"));
+    notice(&mut session, Role_::System, "notice");
+    session.add_message(Role::User, user("decide: ship it"));
+    assert!(
+        !session.ends_with_notification_only_turn(),
+        "notice then human"
+    );
+    session.add_message(Role::Assistant, user("ack"));
+    session.add_message(Role::User, user("decide: ship it"));
+    notice(&mut session, Role_::System, "notice");
+    assert!(
+        !session.ends_with_notification_only_turn(),
+        "human then notice"
+    );
+
+    // A relayed human prompt is not a notification.
+    session.add_message(Role::Assistant, user("ack"));
+    notice(&mut session, Role_::JarvisUser, "relayed prompt");
+    assert!(!session.ends_with_notification_only_turn(), "jarvis user");
+}

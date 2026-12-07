@@ -104,7 +104,10 @@ impl App {
         }
 
         // Take pending memory if available (computed in background during last turn)
-        let fresh_user_turn = crate::message::ends_with_fresh_user_turn(messages);
+        // Typed notifications wake the model without a human turn, so they
+        // neither take pending recall nor start a lookup.
+        let fresh_user_turn = crate::message::ends_with_fresh_user_turn(messages)
+            && !self.session.ends_with_notification_only_turn();
         let pending = if fresh_user_turn {
             crate::memory::take_pending_memory_for_project(
                 self.session.id(),

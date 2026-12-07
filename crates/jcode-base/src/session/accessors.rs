@@ -197,6 +197,23 @@ impl Session {
         self.messages.last()
     }
 
+    /// Whether typed notifications (worker reports, background completions,
+    /// reminders, file activity) woke the model after it last spoke, with no
+    /// human row among the user rows that follow. A human row in that run,
+    /// bundled with notifications in either order, keeps the turn human. A
+    /// transcript with no model reply has no wake to classify.
+    pub fn ends_with_notification_only_turn(&self) -> bool {
+        let Some(reply) = self
+            .messages
+            .iter()
+            .rposition(|row| row.role != crate::message::Role::User)
+        else {
+            return false;
+        };
+        let wake = &self.messages[reply + 1..];
+        !wake.is_empty() && wake.iter().all(StoredMessage::has_context_display_role)
+    }
+
     /// The oldest `end` messages, or all of them when fewer exist.
     pub fn iter_messages_before(&self, end: usize) -> std::slice::Iter<'_, StoredMessage> {
         self.messages[..end.min(self.messages.len())].iter()

@@ -23,3 +23,11 @@ The durable control is a different user policy, not an optimization under the ba
 ```sh
 justrust test --local='Responses loopback only' -p jcode-app-core --lib --no-default-features request_only_recall_wire_item -- --nocapture
 ```
+
+## Housekeeping wakes take no recall
+
+A worker report, a background completion or a reminder wakes the model without a human turn. A third trace showed these notices consuming pending recall: four of five Responses resets in one session followed a notice turn, and the recall item they carried was gone from the next request. Recall is now taken, and the semantic lookup started, only when the user rows after the model's last reply include a human row. The test is the typed `display_role` of the stored rows, not message text. Pending recall stays queued for the next human turn. `persist_memory_injections` is unchanged.
+
+```sh
+justrust test --local='Responses loopback only' -p jcode-app-core --lib --no-default-features housekeeping_turns_keep_recall
+```

@@ -173,7 +173,12 @@ impl Agent {
 
         let session_id = self.session.id();
 
-        let fresh_user_turn = crate::message::ends_with_fresh_user_turn(&messages);
+        // Typed notifications (worker reports, background completions,
+        // reminders) wake the model without a human turn. They neither consume
+        // pending recall nor start a lookup: a request-only recall item would
+        // vanish on the next request and force a full Responses replay.
+        let fresh_user_turn = crate::message::ends_with_fresh_user_turn(&messages)
+            && !self.session.ends_with_notification_only_turn();
         let pending = if fresh_user_turn {
             crate::memory::take_pending_memory_for_project(session_id, self.session.working_dir())
         } else {
