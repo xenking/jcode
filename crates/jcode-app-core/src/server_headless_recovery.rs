@@ -6,18 +6,19 @@ impl Server {
     pub(super) async fn recover_headless_sessions_on_startup(
         &self,
     ) -> recovery_owner::RecoveryPass {
-        let recovery = recovery_owner::RecoveryOwner::new(&self.handles);
+        let recovery = recovery_owner::RecoveryOwner::for_socket(&self.handles, &self.socket_path);
         // Migrate legacy snapshots into the same durable owner. An existing
         // record, including Stop/superseded tombstones, is authoritative.
         let Some(current_reload_id) = recent_reload_state(Duration::from_secs(600))
             .filter(|state| state.pid == std::process::id())
             .map(|state| state.request_id)
         else {
-            // Only a reload or rollout exec keeps the daemon's pid. Anything
-            // else (SIGTERM, SIGKILL, a crash, a plain stop/start) means the
-            // owner or the OS ended those turns, so nothing resumes by itself.
-            self.discard_unattended_recovery(&recovery).await;
-            return recovery.reconcile_once().await;
+            // A reload or rollout exec keeps the daemon's pid. Any other start
+            // follows a stop, a kill or a crash, and the owner's recorded
+            // intent says which: an owner stop ends those turns for good, while
+            // a kill from anything else (logout, OS force-quit) leaves the turns
+            // its SIGTERM handler recorded to continue without a client.
+            return self.recover_after_unattended_exit(&recovery).await;
         };
         if let Some(delay) = startup_headless_recovery_test_delay() {
             tokio::time::sleep(delay).await;
@@ -113,17 +114,50 @@ impl Server {
         recovery.reconcile_once().await
     }
 
-    async fn discard_unattended_recovery(&self, recovery: &recovery_owner::RecoveryOwner) {
-        match reload_recovery::cancel_all_pending("daemon restarted without a reload handoff") {
-            Ok(0) => {}
-            Ok(count) => crate::logging::info(&format!(
-                "Cold start: cancelled {count} recovery intent(s) left by a stopped daemon"
-            )),
+    async fn recover_after_unattended_exit(
+        &self,
+        recovery: &recovery_owner::RecoveryOwner,
+    ) -> recovery_owner::RecoveryPass {
+        let (may_resume, reason, consume_stop) = match owner_stop::peek(&self.socket_path) {
+            Ok(None) => (
+                true,
+                "daemon restarted without a reload handoff".to_owned(),
+                false,
+            ),
+            Ok(Some(stop)) => (
+                false,
+                format!("owner stopped the daemon ({})", stop.reason),
+                true,
+            ),
+            Err(error) => {
+                // Cannot tell, so do not restart turns the owner may have ended.
+                crate::logging::warn(&format!("Cannot read the owner stop record: {error:#}"));
+                (false, "owner stop record unreadable".to_owned(), false)
+            }
+        };
+        match owner_stop::cancel_pending(&self.socket_path, &reason, may_resume) {
+            Ok(count) => {
+                if count > 0 {
+                    crate::logging::info(&format!(
+                        "Cold start: cancelled {count} recovery intent(s) ({reason})"
+                    ));
+                }
+                // A failed journal update must never lift the stop fence.
+                if consume_stop && let Err(error) = owner_stop::clear(&self.socket_path) {
+                    crate::logging::warn(&format!(
+                        "Cannot retire the owner stop record: {error:#}"
+                    ));
+                }
+            }
             Err(error) => {
                 crate::logging::warn(&format!("Cannot cancel stale recovery intents: {error:#}"))
             }
         }
         for session_id in &self.running_before_restart {
+            // A turn the terminated daemon recorded is admitted below.
+            if reload_recovery::has_pending_for_session(session_id) {
+                continue;
+            }
             recovery
                 .finish_unstarted_headless(
                     session_id,
@@ -132,5 +166,6 @@ impl Server {
                 )
                 .await;
         }
+        recovery.reconcile_once().await
     }
 }

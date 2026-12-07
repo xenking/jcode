@@ -13,6 +13,9 @@ use std::sync::{LazyLock, Mutex as StdMutex};
 use std::time::{Duration, SystemTime};
 use tokio::sync::Notify;
 
+#[path = "owner_stop.rs"]
+pub mod owner_stop;
+
 static STORE_LOCK: LazyLock<StdMutex<()>> = LazyLock::new(|| StdMutex::new(()));
 static CHANGED_PATHS: LazyLock<StdMutex<HashSet<PathBuf>>> =
     LazyLock::new(|| StdMutex::new(HashSet::new()));
@@ -543,27 +546,6 @@ fn write_outcome(
 /// The same lock fences admission, so a late task cannot resurrect user Stop.
 pub(crate) fn cancel(session_id: &str) -> Result<()> {
     finish_pending(session_id, ReloadRecoveryStatus::Cancelled, "user Stop")
-}
-
-/// Do not resume pending turns after a cold start rather than an exec reload.
-pub(super) fn cancel_all_pending(reason: &str) -> Result<usize> {
-    let dir = recovery_dir()?;
-    if !dir.exists() {
-        return Ok(0);
-    }
-    let _guard = lock_store()?;
-    let mut cancelled = 0;
-    for entry in fs::read_dir(&dir)? {
-        let path = entry?.path();
-        if path.extension().and_then(|extension| extension.to_str()) == Some("json")
-            && let Some(mut record) = read_record_at(&path)?
-            && record.status.needs_admission()
-        {
-            write_outcome(&mut record, ReloadRecoveryStatus::Cancelled, reason)?;
-            cancelled += 1;
-        }
-    }
-    Ok(cancelled)
 }
 
 pub(super) fn supersede(session_id: &str) -> Result<()> {

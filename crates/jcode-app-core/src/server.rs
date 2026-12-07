@@ -135,11 +135,11 @@ pub(crate) mod reload_recovery;
 mod reload_transcript;
 #[path = "server/execution/routing/routing_view_request.rs"]
 mod routing_view_request;
+pub use reload_recovery::owner_stop;
 pub use reload_recovery::{ReloadRecoverySummary, recovery_summary as reload_recovery_summary};
 #[path = "server/coordination/workers/ask_chain.rs"]
 pub(crate) mod ask_chain;
-use crate::reload_state;
-use crate::reload_trace;
+use crate::{reload_state, reload_trace};
 #[path = "server/deployment/rollout.rs"]
 pub mod rollout;
 #[path = "server/deployment/rollout_desktop.rs"]
@@ -1042,7 +1042,7 @@ impl Server {
         // Startup recovery can be expensive in multi-session reloads. Run it
         // only after the replacement daemon is already accepting reconnects.
         let recovery = self.recover_headless_sessions_on_startup().await;
-        recovery_owner::RecoveryOwner::new(&self.handles)
+        recovery_owner::RecoveryOwner::for_socket(&self.handles, &self.socket_path)
             .spawn(runtime.cancellation_token(), recovery);
         reminders::start(&self.handles, runtime.cancellation_token());
         live_turn::deferred_wake::resume_deferred_wakes(&self.handles);

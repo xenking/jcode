@@ -320,7 +320,7 @@ fn shutdown_capture_records_running_turns_without_a_client() {
             "shutdown-idle".into(),
             member("shutdown-idle", "ready"),
         )])));
-        persist_shutdown_recovery_intents(&roster).await;
+        persist_shutdown_recovery_intents(&roster, &crate::server::socket_path()).await;
         assert!(
             crate::server::reload_recovery::pending_directive_for_session("shutdown-busy")
                 .unwrap()

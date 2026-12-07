@@ -8,12 +8,17 @@ use super::reload_recovery::{
 };
 use anyhow::Result;
 use futures::{StreamExt, stream::FuturesUnordered};
-use std::{collections::HashSet, path::PathBuf, sync::Arc};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
-/// The owner has no transport dependency. Losing every client, a History page,
+/// The owner has no client transport dependency. Losing every client, a History page,
 /// or a one-shot client event cannot remove its obligation to retry admission.
 #[derive(Clone)]
 pub(super) struct RecoveryOwner {
+    socket: PathBuf,
     provider: Arc<dyn crate::provider::Provider>,
     sessions: super::SessionAgents,
     mcp_pool: Arc<tokio::sync::OnceCell<Arc<crate::mcp::SharedMcpPool>>>,
@@ -49,9 +54,15 @@ enum RecoveryAdmission {
 }
 
 impl RecoveryOwner {
+    #[cfg(test)]
     pub(super) fn new(handles: &super::ServerHandles) -> Self {
+        Self::for_socket(handles, &super::socket_path())
+    }
+
+    pub(super) fn for_socket(handles: &super::ServerHandles, socket: &Path) -> Self {
         super::reload_recovery::install_recovery_gate();
         Self {
+            socket: socket.to_owned(),
             provider: Arc::clone(&handles.provider),
             sessions: Arc::clone(&handles.sessions),
             mcp_pool: Arc::clone(&handles.mcp_pool),
@@ -168,6 +179,12 @@ impl RecoveryOwner {
         if paths.is_empty() {
             return;
         }
+        if !matches!(super::owner_stop::peek(&self.socket), Ok(None)) {
+            // The cold-start pass must cancel the pending records before it
+            // clears the stop marker. Do not open a turn if either step failed.
+            work.pending.clear();
+            return;
+        }
         let records = {
             let _guard = match lock_store() {
                 Ok(guard) => guard,
@@ -183,7 +200,10 @@ impl RecoveryOwner {
             for path in paths {
                 work.pending.remove(&path);
                 match read_record_at(&path) {
-                    Ok(Some(record)) if record.status.needs_admission() => {
+                    Ok(Some(record))
+                        if record.status.needs_admission()
+                            && super::owner_stop::allows_admission(&record, &self.socket) =>
+                    {
                         work.pending.insert(path.clone());
                         records.push((path, record));
                     }

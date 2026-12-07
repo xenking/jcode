@@ -695,8 +695,9 @@ pub(super) async fn persist_reload_recovery_intents(
 /// daemon admits these intents at startup without any client attaching.
 pub(super) async fn persist_shutdown_recovery_intents(
     swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+    socket: &std::path::Path,
 ) {
-    let shutdown_id = format!("shutdown-{}", uuid::Uuid::new_v4());
+    let shutdown_id = super::owner_stop::shutdown_id(socket, std::process::id());
     persist_reload_recovery_intents(&shutdown_id, swarm_members, None).await;
 }
 

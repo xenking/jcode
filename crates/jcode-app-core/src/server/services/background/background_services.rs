@@ -84,6 +84,7 @@ impl Server {
         {
             let sigterm_server_name = self.handles.identity.name.clone();
             let sigterm_swarm_state = self.handles.swarm_state.clone();
+            let sigterm_socket = self.socket_path.clone();
             tokio::spawn(async move {
                 use tokio::signal::unix::{SignalKind, signal};
                 if let Ok(mut sigterm) = signal(SignalKind::terminate()) {
@@ -95,8 +96,11 @@ impl Server {
                     // Bounded: a wedged registry must not keep a terminated
                     // daemon alive. Restore still recovers what this misses.
                     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-                        reload::persist_shutdown_recovery_intents(&sigterm_swarm_state.members)
-                            .await;
+                        reload::persist_shutdown_recovery_intents(
+                            &sigterm_swarm_state.members,
+                            &sigterm_socket,
+                        )
+                        .await;
                         checkpoint_swarm_workers_for_restart(&sigterm_swarm_state).await;
                     })
                     .await;
