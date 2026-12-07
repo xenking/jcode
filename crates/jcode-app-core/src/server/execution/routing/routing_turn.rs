@@ -198,19 +198,6 @@ fn bind(
     }
 }
 
-/// The policy stopped the turn before any provider attempt. This error is not
-/// another failure to feed into account health or the failover loop.
-#[derive(Debug)]
-pub(super) struct BeforeTurnBlocked(String);
-
-impl std::fmt::Display for BeforeTurnBlocked {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Routing blocked this turn: {}", self.0)
-    }
-}
-
-impl std::error::Error for BeforeTurnBlocked {}
-
 pub(super) enum RoutingAdmission {
     Ready,
     Cancelled,
@@ -270,14 +257,15 @@ pub(super) async fn before_turn(
             },
         )
         .await
-        .map_err(BeforeTurnBlocked)?;
+        .map_err(|error| anyhow::Error::new(error).context("Routing blocked this turn"))?;
     let owns_the_account = matches!(
         plan,
         Plan::Stay(_) | Plan::Move(_) | Plan::CompactThenMove(_) | Plan::GateSwitch { .. }
     );
-    apply(agent, plan, event_tx)
-        .await
-        .map_err(|error| BeforeTurnBlocked(error.to_string()))?;
+    apply(agent, plan, event_tx).await.map_err(|error| {
+        anyhow::Error::new(routing_service::RouteError::Blocked(error.to_string()))
+            .context("Routing blocked this turn")
+    })?;
     if owns_the_account && let Some(account) = current_account(agent) {
         agent.record_routed_account(&account);
     }

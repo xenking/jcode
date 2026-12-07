@@ -689,6 +689,12 @@ async fn retry_turn_with_model_fallbacks(
     };
     let mut failure = crate::util::format_error_chain(&first_error);
     if fallbacks.is_empty()
+        || first_error.chain().any(|cause| {
+            matches!(
+                cause.downcast_ref::<jcode_base::routing_service::RouteError>(),
+                Some(jcode_base::routing_service::RouteError::Cancelled)
+            )
+        })
         || is_policy_rejection(&failure)
         || jcode_base::egress::RequiredProxyUnavailable::from_error(&first_error).is_some()
         || attempt_produced_reply(agent, attempt_start)
@@ -1085,7 +1091,7 @@ pub(super) async fn retry_turn_with_server_failover(
     let mut attempts = 0;
     while let Err(error) = &result {
         if attempts >= MAX_SERVER_FAILOVERS
-            || error.is::<super::routing_turn::BeforeTurnBlocked>()
+            || error.is::<jcode_base::routing_service::RouteError>()
             || jcode_base::egress::RequiredProxyUnavailable::from_error(error).is_some()
         {
             break;

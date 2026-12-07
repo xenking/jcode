@@ -129,7 +129,7 @@ impl RoutingService {
         input: &TurnInput,
         request: GateRequest,
         sink: &dyn GateSink,
-    ) -> Result<Answer, String> {
+    ) -> Result<Answer, super::RouteError> {
         let (registered, mut answers) = self.gates.register(input.session_id.clone(), sink);
         let send_gate = |wait| {
             sink.send(ServerEvent::RoutingGate {
@@ -160,7 +160,7 @@ impl RoutingService {
                         Applied::Decided => return Ok(Answer::Decided),
                         Applied::Redeem { account, expires_at } => return Ok(Answer::Redeem { account, expires_at }),
                         Applied::CompactSwitch { account } => return Ok(Answer::CompactSwitch { account }),
-                        Applied::Cancelled => return Err("turn cancelled at the routing gate".into()),
+                        Applied::Cancelled => return Err(super::RouteError::Cancelled),
                         Applied::Ignored => {}
                         Applied::Waiting { until_unix } => {
                             let wait = *waiting.get_or_insert_with(|| {

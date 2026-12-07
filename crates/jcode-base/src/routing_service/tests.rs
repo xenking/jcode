@@ -683,7 +683,7 @@ async fn an_explicit_switch_moves_a_warm_session_immediately() {
 
 async fn gate_scenario(
     answer: RoutingGateChoice,
-) -> (Result<Plan, String>, Vec<ServerEvent>, Arc<FakeEnv>) {
+) -> (Result<Plan, RouteError>, Vec<ServerEvent>, Arc<FakeEnv>) {
     let env = FakeEnv::new(RoutingMode::Auto, &[("claude:a", 1), ("claude:b", 2)]);
     env.on_limit("claude:a", OnLimit::Ask);
     env.set_used("claude:a", 99.0);
@@ -764,7 +764,7 @@ async fn gate_ack_answer_keeps_spending_on_the_current_account() {
 async fn gate_cancel_fails_the_turn() {
     let (result, _, _) = gate_scenario(RoutingGateChoice::Cancel).await;
 
-    assert!(result.unwrap_err().contains("cancelled"));
+    assert_eq!(result.unwrap_err(), RouteError::Cancelled);
 }
 
 #[tokio::test]
@@ -811,7 +811,9 @@ async fn a_subagent_is_blocked_instead_of_gated() {
         .route(&input("claude:a", Seam::Warm, Role::Subagent), &Sink(tx))
         .await;
 
-    assert!(result.unwrap_err().contains("claude:a"));
+    assert!(
+        matches!(result.unwrap_err(), RouteError::Blocked(reason) if reason.contains("claude:a"))
+    );
     assert!(events.try_recv().is_err(), "no gate event for a subagent");
 }
 
@@ -930,7 +932,11 @@ async fn a_reloaded_exhausted_pool_reports_the_window_without_retaining_the_erro
         model: "zai-org/GLM-5.1".into(),
         ..input("deepinfra:b", Seam::Cold, Role::Interactive)
     };
-    let error = reloaded.route(&turn, &Sink(tx)).await.unwrap_err();
+    let error = reloaded
+        .route(&turn, &Sink(tx))
+        .await
+        .unwrap_err()
+        .to_string();
     assert!(
         error.contains("deepinfra:b monthly usage limit reached"),
         "{error}"

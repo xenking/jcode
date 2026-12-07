@@ -102,6 +102,35 @@ pub struct GateRequest {
     routes: Vec<gate_routes::OfferedRoute>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RouteError {
+    Cancelled,
+    Blocked(String),
+}
+
+impl std::fmt::Display for RouteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cancelled => f.write_str("turn cancelled at the routing gate"),
+            Self::Blocked(reason) => f.write_str(reason),
+        }
+    }
+}
+
+impl std::error::Error for RouteError {}
+
+impl From<String> for RouteError {
+    fn from(reason: String) -> Self {
+        Self::Blocked(reason)
+    }
+}
+
+impl From<&str> for RouteError {
+    fn from(reason: &str) -> Self {
+        Self::Blocked(reason.to_owned())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Plan {
     /// Routing has nothing to say: mode off, or no routing account for this
@@ -525,7 +554,7 @@ impl RoutingService {
     /// Decides, resolving gates with the human through `sink` and redeeming
     /// reset grants, until the turn can run or must fail. `Err` carries the
     /// reason to fail the turn with.
-    pub async fn route(&self, input: &TurnInput, sink: &dyn GateSink) -> Result<Plan, String> {
+    pub async fn route(&self, input: &TurnInput, sink: &dyn GateSink) -> Result<Plan, RouteError> {
         for _ in 0..MAX_GATE_ROUNDS {
             match self.plan_with_catalog(input, Some(sink)).await {
                 Plan::Gate(mut request) => {
@@ -533,7 +562,7 @@ impl RoutingService {
                         self.add_gate_routes(input, &mut request, routes).await;
                     }
                     if request.options.is_empty() {
-                        return Err(self.block_reason(input, request.reason));
+                        return Err(self.block_reason(input, request.reason).into());
                     }
                     match self.ask(input, request, sink).await? {
                         gate::Answer::Decided => {}
@@ -585,7 +614,7 @@ impl RoutingService {
                 } => {
                     self.redeem(&account, expires_at, ResetMode::AtWall).await;
                 }
-                Plan::Block { reason } => return Err(self.block_reason(input, reason)),
+                Plan::Block { reason } => return Err(self.block_reason(input, reason).into()),
                 other => return Ok(other),
             }
         }

@@ -129,15 +129,56 @@ pub(super) async fn record_processing_completion(
 struct QueuedPromptClaimGuard {
     queue: jcode_agent_runtime::SoftInterruptQueue,
     client_ids: Vec<String>,
+    session_id: String,
+}
+
+fn explicit_routing_cancel(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<jcode_base::routing_service::RouteError>(),
+            Some(jcode_base::routing_service::RouteError::Cancelled)
+        )
+    })
+}
+
+impl QueuedPromptClaimGuard {
+    fn cancel(&self) -> anyhow::Result<()> {
+        if self.client_ids.is_empty() {
+            return Ok(());
+        }
+        let mut queue = self
+            .queue
+            .lock()
+            .map_err(|_| anyhow::anyhow!("queue lock poisoned"))?;
+        let before = queue.clone();
+        queue.retain(|item| {
+            !(item.source == jcode_agent_runtime::SoftInterruptSource::User
+                && item.mode.is_in_flight()
+                && item
+                    .client_id
+                    .as_ref()
+                    .is_some_and(|id| self.client_ids.contains(id)))
+        });
+        if queue.len() == before.len() {
+            return Ok(());
+        }
+        if let Err(error) = crate::soft_interrupt_store::overwrite(&self.session_id, &queue) {
+            *queue = before;
+            return Err(error);
+        }
+        Ok(())
+    }
 }
 
 impl Drop for QueuedPromptClaimGuard {
     fn drop(&mut self) {
         if let Ok(mut queue) = self.queue.lock() {
             for item in queue.iter_mut().filter(|item| {
-                item.client_id
-                    .as_ref()
-                    .is_some_and(|id| self.client_ids.contains(id))
+                item.source == jcode_agent_runtime::SoftInterruptSource::User
+                    && item
+                        .client_id
+                        .as_ref()
+                        .is_some_and(|id| self.client_ids.contains(id))
                     && item.mode.is_in_flight()
             }) {
                 item.mode = if item.mode == jcode_agent_runtime::QueuedMessageMode::InFlightQueue {
@@ -589,13 +630,14 @@ pub(super) async fn start_processing_message(
     let queued_claim = QueuedPromptClaimGuard {
         queue: pending_queue.clone(),
         client_ids: queued_client_id.clone().unwrap_or_default(),
+        session_id: client_session_id.to_owned(),
     };
     let (force_handle, force_registration) = futures::future::AbortHandle::new_pair();
     let force_guard =
         crate::turn_cancel_registry::register_force_stop(client_session_id, force_handle);
     *state.task = crate::runtime_activity::spawn_session(client_session_id, async move {
         let _force_guard = force_guard;
-        let _queued_claim = queued_claim;
+        let queued_claim = queued_claim;
         let event_tx = tx.clone();
         let mut stop_reason = crate::protocol::TurnStopReason::Failure;
         let outcome = std::panic::AssertUnwindSafe(futures::future::Abortable::new(
@@ -618,7 +660,7 @@ pub(super) async fn start_processing_message(
         ))
         .catch_unwind()
         .await;
-        let result = match outcome {
+        let mut result = match outcome {
             Ok(Ok(result)) => result,
             Ok(Err(_aborted)) => {
                 let stopped_tools = report_agent
@@ -660,6 +702,13 @@ pub(super) async fn start_processing_message(
                 Err(anyhow::anyhow!("Processing task panicked: {}", msg))
             }
         };
+        if result.as_ref().err().is_some_and(explicit_routing_cancel)
+            && let Err(error) = queued_claim.cancel()
+        {
+            result = Err(error.context(
+                "Could not remove the cancelled prompt from the queue; it remains queued",
+            ));
+        }
         match &result {
             Ok(()) => crate::logging::info(&format!(
                 "Processing task completed OK for message id={}",
@@ -1202,5 +1251,128 @@ mod delivered_replay_tests {
             0
         ));
         assert!(!delivered_replay_is_reminder_only("", 1));
+    }
+}
+
+#[cfg(test)]
+mod queued_claim_tests {
+    use super::{QueuedPromptClaimGuard, explicit_routing_cancel};
+    use jcode_agent_runtime::{
+        QueuedMessageMode as Mode, SoftInterruptMessage, SoftInterruptSource,
+    };
+    use std::sync::{Arc, Mutex};
+
+    struct RestoreHome(Option<std::ffi::OsString>);
+
+    impl Drop for RestoreHome {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(value) => jcode_base::env::set_var("JCODE_HOME", value),
+                None => jcode_base::env::remove_var("JCODE_HOME"),
+            }
+        }
+    }
+
+    fn message(id: &str, mode: Mode, source: SoftInterruptSource) -> SoftInterruptMessage {
+        SoftInterruptMessage {
+            attachments: vec![],
+            content: id.into(),
+            system_reminder: None,
+            active_skill: None,
+            images: vec![],
+            urgent: false,
+            source,
+            mode,
+            client_id: Some(id.into()),
+            editing_by: None,
+        }
+    }
+
+    #[test]
+    fn only_typed_cancel_is_treated_as_a_cancel() {
+        use jcode_base::routing_service::RouteError;
+        let cancelled = anyhow::Error::new(RouteError::Cancelled).context("routing");
+        let blocked = anyhow::Error::new(RouteError::Blocked(
+            "turn cancelled at the routing gate".into(),
+        ))
+        .context("routing");
+        assert!(explicit_routing_cancel(&cancelled));
+        assert!(!explicit_routing_cancel(&blocked));
+    }
+
+    #[test]
+    fn cancelled_claim_removes_only_its_in_flight_user_entries_and_persists_others() {
+        let _lock = jcode_base::storage::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let _restore = RestoreHome(jcode_base::env::var_os("JCODE_HOME"));
+        jcode_base::env::set_var("JCODE_HOME", home.path());
+        let queue = Arc::new(Mutex::new(vec![
+            message("cancelled", Mode::InFlightQueue, SoftInterruptSource::User),
+            message("other", Mode::Queue, SoftInterruptSource::User),
+            message("other-flight", Mode::InFlight, SoftInterruptSource::User),
+            message("cancelled", Mode::InFlight, SoftInterruptSource::System),
+        ]));
+        let guard = QueuedPromptClaimGuard {
+            queue: Arc::clone(&queue),
+            client_ids: vec!["cancelled".into()],
+            session_id: "routing-cancel-test".into(),
+        };
+        guard.cancel().unwrap();
+        drop(guard);
+        let remaining = queue.lock().unwrap();
+        assert_eq!(remaining.len(), 3);
+        assert_eq!(remaining[0].content, "other");
+        assert_eq!(remaining[1].content, "other-flight");
+        assert_eq!(remaining[2].source, SoftInterruptSource::System);
+        assert_eq!(remaining[2].mode, Mode::InFlight);
+        let persisted = crate::soft_interrupt_store::load("routing-cancel-test").unwrap();
+        assert_eq!(persisted.len(), 3);
+        assert_eq!(persisted[0].content, "other");
+        assert_eq!(persisted[1].content, "other-flight");
+    }
+
+    #[test]
+    fn dropping_an_uncancelled_claim_restores_only_its_message() {
+        let queue = Arc::new(Mutex::new(vec![
+            message("held", Mode::InFlightQueue, SoftInterruptSource::User),
+            message("other", Mode::InFlight, SoftInterruptSource::User),
+        ]));
+        drop(QueuedPromptClaimGuard {
+            queue: Arc::clone(&queue),
+            client_ids: vec!["held".into()],
+            session_id: "unused".into(),
+        });
+        let remaining = queue.lock().unwrap();
+        assert_eq!(remaining[0].mode, Mode::Queue);
+        assert_eq!(remaining[1].mode, Mode::InFlight);
+    }
+
+    #[test]
+    fn failed_persistence_keeps_cancelled_and_other_prompts() {
+        let _lock = jcode_base::storage::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let _restore = RestoreHome(jcode_base::env::var_os("JCODE_HOME"));
+        jcode_base::env::set_var("JCODE_HOME", home.path());
+        std::fs::write(
+            home.path().join("pending-soft-interrupts"),
+            "not a directory",
+        )
+        .unwrap();
+        let queue = Arc::new(Mutex::new(vec![
+            message("held", Mode::InFlightQueue, SoftInterruptSource::User),
+            message("other", Mode::Queue, SoftInterruptSource::User),
+        ]));
+        let guard = QueuedPromptClaimGuard {
+            queue: Arc::clone(&queue),
+            client_ids: vec!["held".into()],
+            session_id: "routing-cancel-test".into(),
+        };
+        assert!(guard.cancel().is_err());
+        drop(guard);
+        let remaining = queue.lock().unwrap();
+        assert_eq!(remaining.len(), 2);
+        assert_eq!(remaining[0].content, "held");
+        assert_eq!(remaining[0].mode, Mode::Queue);
+        assert_eq!(remaining[1].content, "other");
     }
 }
