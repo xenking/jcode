@@ -9,11 +9,12 @@ const OPENAI: &str = "openai:gpt-6.1-terra";
 
 /// One provider process. Selecting the OpenAI model starts its runtime, which
 /// reports its own configured default (`[provider] openai_reasoning_effort`)
-/// instead of the effort the worker carried on Claude.
+/// instead of the effort the worker carried on Claude. The fork shares the
+/// effort state, like Copilot's provider does.
 struct SwitchingProvider {
     name: Mutex<&'static str>,
     model: Mutex<String>,
-    effort: Mutex<Option<String>>,
+    effort: Arc<Mutex<Option<String>>>,
 }
 
 impl SwitchingProvider {
@@ -21,7 +22,7 @@ impl SwitchingProvider {
         Self {
             name: Mutex::new("Anthropic"),
             model: Mutex::new(CLAUDE.into()),
-            effort: Mutex::new(None),
+            effort: Arc::default(),
         }
     }
 
@@ -94,7 +95,7 @@ impl Provider for SwitchingProvider {
         Arc::new(Self {
             name: Mutex::new(*self.name.lock().unwrap()),
             model: Mutex::new(self.model()),
-            effort: Mutex::new(self.effort.lock().unwrap().clone()),
+            effort: Arc::clone(&self.effort),
         })
     }
 }
@@ -107,11 +108,15 @@ impl Drop for RestoreConfig {
     }
 }
 
-/// The worker ran at `high` on Claude. The owner retuned it to an OpenAI model
-/// without naming an effort, and the new runtime's own default (`low`) must not
-/// silently replace the worker effort policy.
-#[tokio::test]
-async fn silent_retune_keeps_worker_effort_across_providers() {
+struct Fixture {
+    _sandbox: crate::auth::test_sandbox::AuthTestSandbox,
+    _restore: RestoreConfig,
+    agent: Agent,
+}
+
+/// A worker at `high` on Claude, with config that lets the owner retune it to
+/// the OpenAI model.
+fn worker_fixture() -> Fixture {
     let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     std::fs::write(
         sandbox.root().join("config.toml"),
@@ -127,7 +132,7 @@ openai_reasoning_effort = "low"
     )
     .unwrap();
     crate::config::Config::invalidate_cache();
-    let _restore = RestoreConfig;
+    let restore = RestoreConfig;
     assert_eq!(
         crate::config::config().agents.swarm_model_allowlist,
         vec![OPENAI.to_string()],
@@ -136,19 +141,50 @@ openai_reasoning_effort = "low"
     );
     assert!(crate::config::config().agents.swarm_model_selection);
 
-    let provider = Arc::new(SwitchingProvider::new());
-    let mut agent = Agent::new(provider, Registry::empty());
+    let mut agent = Agent::new(Arc::new(SwitchingProvider::new()), Registry::empty());
     agent.mark_swarm_worker().unwrap();
     agent.set_reasoning_effort("high").unwrap();
-    assert_eq!(agent.provider_reasoning_effort().as_deref(), Some("high"));
+    Fixture {
+        _sandbox: sandbox,
+        _restore: restore,
+        agent,
+    }
+}
 
-    agent.apply_worker_model(OPENAI, None).unwrap();
-
-    assert_eq!(agent.provider_name(), "OpenAI");
+/// The owner retuned the worker to an OpenAI model without naming an effort,
+/// and the new runtime's own default (`low`) must not silently replace the
+/// worker effort policy.
+#[tokio::test]
+async fn silent_retune_keeps_worker_effort_across_providers() {
+    let mut fx = worker_fixture();
     assert_eq!(
-        agent.provider_reasoning_effort().as_deref(),
+        fx.agent.provider_reasoning_effort().as_deref(),
+        Some("high")
+    );
+
+    fx.agent.apply_worker_model(OPENAI, None).unwrap();
+
+    assert_eq!(fx.agent.provider_name(), "OpenAI");
+    assert_eq!(
+        fx.agent.provider_reasoning_effort().as_deref(),
         Some("high"),
         "the silent retune must keep the worker effort"
     );
-    assert_eq!(agent.session.reasoning_effort(), Some("high"));
+    assert_eq!(fx.agent.session.reasoning_effort(), Some("high"));
+}
+
+/// Some providers' forks share effort state with the live runtime. Previewing
+/// a silent retune must not change the worker before the switch is accepted.
+#[tokio::test]
+async fn silent_retune_preview_leaves_the_live_effort_alone() {
+    let fx = worker_fixture();
+
+    let expected = fx.agent.preview_swarm_retune(OPENAI, None).unwrap();
+
+    assert_eq!(expected.as_deref(), Some("high"));
+    assert_eq!(
+        fx.agent.provider_reasoning_effort().as_deref(),
+        Some("high"),
+        "preview must not mutate the live worker"
+    );
 }

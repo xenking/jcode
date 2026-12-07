@@ -103,7 +103,7 @@ impl Agent {
             provider_key.as_deref().unwrap_or_else(|| candidate.name()),
             &candidate_model,
         )?;
-        let applied = match effort.map(str::trim).filter(|effort| !effort.is_empty()) {
+        let (applied, expected) = match effort.map(str::trim).filter(|effort| !effort.is_empty()) {
             Some(requested) => {
                 let capped = Self::worker_effort_for_provider(
                     candidate.as_ref(),
@@ -111,9 +111,14 @@ impl Agent {
                     requested,
                 )?;
                 candidate.set_reasoning_effort(&capped)?;
-                Some(capped)
+                // The provider may normalize what it stores.
+                let stored = candidate.reasoning_effort();
+                (Some(capped), stored)
             }
-            None => self.apply_kept_retune_effort(candidate.as_ref(), provider_key.as_deref())?,
+            None => {
+                let kept = self.kept_retune_effort(candidate.as_ref(), provider_key.as_deref())?;
+                (kept.clone(), kept)
+            }
         };
         let candidate_model = candidate.model();
         if let Some(choice) = &speed {
@@ -133,30 +138,30 @@ impl Agent {
             provider_key.as_deref().unwrap_or_else(|| candidate.name()),
             &candidate_model,
         )?;
-        self.validate_granted_worker_effort(candidate.reasoning_effort().as_deref())?;
+        self.validate_granted_worker_effort(expected.as_deref())?;
         anyhow::ensure!(
             (speed.is_none()
                 && !crate::session::WorkerModelApproval::required_for(&candidate_model))
                 || self.session.is_worker_model_approved(
                     &candidate_model,
                     candidate.name(),
-                    candidate.reasoning_effort().as_deref(),
+                    expected.as_deref(),
                 ),
             "This model and effort require matching owner approval for this worker"
         );
         Ok(applied)
     }
 
-    /// Effort a silent retune keeps on `candidate`, and applies to it. `None`
-    /// when the target cannot carry an effort, leaving the provider's own state.
-    fn apply_kept_retune_effort(
+    /// Effort a silent retune keeps. `None` when the target advertises no
+    /// effort ladder, leaving the provider's own state. Never mutates the
+    /// candidate: some providers' forks share effort state with the live one.
+    fn kept_retune_effort(
         &self,
         candidate: &dyn crate::provider::Provider,
         provider_key: Option<&str>,
     ) -> Result<Option<String>> {
-        let supports_effort =
-            candidate.reasoning_effort().is_some() || !candidate.available_efforts().is_empty();
-        if !supports_effort {
+        let available = candidate.available_efforts();
+        if available.is_empty() {
             return Ok(None);
         }
         let agents = &crate::config::config().agents;
@@ -171,9 +176,7 @@ impl Agent {
             return Ok(None);
         };
         let capped = Self::worker_effort_for_provider(candidate, provider_key, &wanted)?;
-        let fitted = nearest_supported_effort(&candidate.available_efforts(), &capped);
-        candidate.set_reasoning_effort(&fitted)?;
-        Ok(Some(fitted))
+        Ok(Some(nearest_supported_effort(&available, &capped)))
     }
 }
 
@@ -185,8 +188,9 @@ fn nearest_supported_effort(available: &[&str], requested: &str) -> String {
     if available.is_empty() || available.contains(&requested) {
         return requested.to_string();
     }
+    // Swarm sentinels are not rungs; their policy is the root swarm effort.
+    let requested = crate::prompt::swarm_root_reasoning_effort(requested).unwrap_or(requested);
     let Some(wanted) = jcode_provider_core::reasoning_effort_rank(requested) else {
-        // Swarm sentinels are accepted by name, not by rank.
         return requested.to_string();
     };
     let ranked = || {
