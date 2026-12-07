@@ -66,6 +66,11 @@ impl Owner {
     }
 }
 
+/// Whether the owner's model must read this report, judged from typed facts.
+pub(super) fn needs_model(session_id: &str, input: &LiveTurnInput) -> bool {
+    Owner::of(session_id).verdict(input.report.as_ref()) == Verdict::Turn
+}
+
 /// A report arriving at an idle owner. `true` means it needs no turn.
 pub(super) fn settle_live(
     agent: &mut Agent,

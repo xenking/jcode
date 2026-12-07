@@ -651,6 +651,135 @@ async fn closed_plan_still_answers_a_report_with_findings_but_not_a_status_ping(
     assert_eq!((crashed.replies, crashed.rows.len()), (1, 1));
 }
 
+/// The frog incident: eleven different, non-empty reports from three workers,
+/// each finished long before the owner's final answer, sat in the wake queue
+/// while the owner worked one long turn. They must reach that turn at its safe
+/// points, in generation order, and leave nothing to answer after its final.
+#[tokio::test]
+async fn reports_finished_during_a_long_turn_join_that_turn_instead_of_following_it() {
+    let _env_lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().expect("create temporary JCODE_HOME");
+    let _home_guard = ScopedEnvVar::set("JCODE_HOME", home.path());
+    let provider = Arc::new(StreamingMockProvider::default());
+    for _ in 0..11 {
+        provider.queue_response(vec![
+            StreamEvent::TextDelta("Duplicate answer.".into()),
+            StreamEvent::MessageEnd { stop_reason: None },
+        ]);
+    }
+    let agent = test_agent(provider).await;
+    let (session_id, queue) = {
+        let guard = agent.lock().await;
+        (guard.session_id().to_string(), guard.soft_interrupt_queue())
+    };
+    crate::todo::save_todos(&session_id, &[todo_with_status("in_progress")]).unwrap();
+    let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
+        HashMap::from([(session_id.clone(), agent.clone())]),
+    ));
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let members = Arc::new(RwLock::new(HashMap::from([(
+        session_id.clone(),
+        attached_swarm_member(&session_id, tx),
+    )])));
+    let (swarms, history, counter, events) = empty_swarm_status_state();
+    // (worker, finished at, length of its final response), as in the incident.
+    let finished = [
+        ("fox", 1, 905),
+        ("fox", 2, 200),
+        ("fox", 3, 408),
+        ("hamster", 4, 154),
+        ("fox", 5, 244),
+        ("hamster", 6, 567),
+        ("hamster", 7, 511),
+        ("hamster", 8, 375),
+        ("fish", 9, 300),
+        ("fish", 10, 401),
+        ("fish", 11, 26),
+    ];
+    let reports: Vec<_> = finished
+        .iter()
+        .map(|(worker, at, len)| ready_report(worker, *at, &"x".repeat(*len)))
+        .collect();
+    for (meta, message) in &reports {
+        crate::wake_store::DeferredWake {
+            session_id: session_id.clone(),
+            input: crate::wake_store::WakeInput {
+                message: message.clone(),
+                images: Vec::new(),
+                system_reminder: Some(crate::comm_format::WORKER_REPORTED_GUIDANCE.into()),
+                display_role: Some(crate::session::StoredDisplayRole::AutomaticWake(
+                    jcode_session_types::WakeKind::WorkerReported.into(),
+                )),
+                status_detail: None,
+                report: Some(meta.clone()),
+            },
+        }
+        .persist(&meta.delivery_id())
+        .unwrap();
+    }
+    // The owner is mid-turn: the agent is reserved and its queue is bound.
+    let turn = agent.clone().lock_owned().await;
+    let _active = crate::turn_cancel_registry::register_active_turn(
+        &session_id,
+        jcode_agent_runtime::InterruptSignal::new(),
+    );
+    crate::incoming_message::bind(&session_id, &queue);
+    for (meta, _) in &reports {
+        super::live_turn::deferred_wake::resume_wake(
+            &meta.delivery_id(),
+            &sessions,
+            super::live_turn::LiveTurnSwarmContext::new(
+                &members, &swarms, &history, &counter, &events,
+            ),
+        )
+        .unwrap();
+    }
+    timeout(Duration::from_secs(10), async {
+        while queue.lock().unwrap().len() < reports.len() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("every finished report must be offered to the running turn");
+    {
+        let queued = queue.lock().unwrap();
+        for (meta, message) in &reports {
+            let id = meta.delivery_id();
+            let item = queued
+                .iter()
+                .find(|item| item.client_id.as_deref() == Some(id.as_str()))
+                .expect("queued under its report identity");
+            assert_eq!(&item.content, message);
+        }
+    }
+    // The turn drains its safe points, writing each report with its receipt,
+    // then ends with its final answer.
+    let mut turn = turn;
+    for (meta, message) in &reports {
+        turn.record_worker_report(message, &meta.delivery_id())
+            .unwrap();
+    }
+    queue.lock().unwrap().clear();
+    drop(turn);
+    timeout(Duration::from_secs(10), async {
+        while reports.iter().any(|(meta, _)| {
+            crate::wake_store::wake_path(&meta.delivery_id())
+                .unwrap()
+                .exists()
+        }) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("consumed reports must retire their wake files");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        count_replies(&agent).await,
+        0,
+        "nothing finished before the final answer may start another turn"
+    );
+}
+
 #[tokio::test]
 async fn swarm_worker_report_does_not_revive_cancelled_root() {
     let _env_lock = crate::storage::lock_test_env();
