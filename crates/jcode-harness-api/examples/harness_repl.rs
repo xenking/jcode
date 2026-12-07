@@ -65,6 +65,7 @@ fn run_session<R: BufRead, W: Write>(mut client: HarnessClient<R, W>, message: &
             images: vec![],
             system_reminder: None,
             no_reply: false,
+            resume_cache_pause: false,
         })
         .expect("send message");
 

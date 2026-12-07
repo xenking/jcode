@@ -705,9 +705,10 @@ export type ApiRequest =
       images?: ImageAttachment[];
       attachments?: Attachment[];
       no_reply?: boolean;
+      resume_cache_pause?: boolean;
       system_reminder?: string;
     }
-  | { req: "send_skill_message"; session_id: string; content: string; active_skill: string; system_reminder?: string; images?: ImageAttachment[]; attachments?: Attachment[] }
+  | { req: "send_skill_message"; session_id: string; content: string; active_skill: string; system_reminder?: string; images?: ImageAttachment[]; attachments?: Attachment[]; resume_cache_pause?: boolean }
   | { req: "cancel"; session_id: string }
   | { req: "retry_egress"; session_id: string }
   | { req: "force_stop_turn"; session_id: string }

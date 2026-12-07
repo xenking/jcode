@@ -291,6 +291,7 @@ fn client_frame_wire_shape() {
             attachments: vec![],
             system_reminder: None,
             no_reply: false,
+            resume_cache_pause: false,
         },
     );
     let json = serde_json::to_string(&frame).unwrap();
@@ -311,6 +312,7 @@ fn send_message_no_reply_wire_shape_and_legacy_default() {
             attachments: vec![],
             system_reminder: None,
             no_reply: true,
+            resume_cache_pause: false,
         },
     );
     let json = serde_json::to_string(&frame).unwrap();
@@ -328,6 +330,7 @@ fn send_message_no_reply_wire_shape_and_legacy_default() {
         ApiRequest::SendMessage {
             system_reminder: None,
             no_reply: false,
+            resume_cache_pause: false,
             ..
         }
     ));
@@ -1041,6 +1044,7 @@ fn hidden_system_reminder_wire_shape_and_legacy_default() {
             images: vec![],
             attachments: vec![],
             no_reply: false,
+            resume_cache_pause: false,
         },
     );
     let wire = serde_json::to_value(&frame).unwrap();

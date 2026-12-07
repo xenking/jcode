@@ -481,6 +481,8 @@ impl BridgeState {
                 });
                 if no_reply {
                     message["no_reply"] = json!(true);
+                } else if request["resume_cache_pause"].as_bool() == Some(true) {
+                    message["resume_cache_pause"] = json!(true);
                 }
                 if let Some(reminder) = request["system_reminder"].as_str() {
                     message["system_reminder"] = json!(reminder);

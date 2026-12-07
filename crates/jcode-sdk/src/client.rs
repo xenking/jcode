@@ -976,6 +976,7 @@ impl JcodeClient {
             images: Vec::new(),
             attachments: Vec::new(),
             no_reply: false,
+            resume_cache_pause: false,
         })
     }
 
@@ -1012,6 +1013,7 @@ impl JcodeClient {
             system_reminder: system_reminder.map(str::to_owned),
             images,
             attachments: Vec::new(),
+            resume_cache_pause: false,
         })
     }
 
@@ -1076,6 +1078,7 @@ impl JcodeClient {
             images,
             attachments,
             no_reply: false,
+            resume_cache_pause: false,
         })?;
         if let (Some(stream), Some(timeout)) = (stream, wait_for_accept) {
             let deadline = std::time::Instant::now() + timeout;

@@ -256,6 +256,9 @@ pub enum ApiRequest {
         /// Persist the message as context without starting a model turn.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         no_reply: bool,
+        /// Clear cache protection only as part of admitting this explicit user turn.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        resume_cache_pause: bool,
     },
 
     /// Send a user message with a daemon-resolved skill, preserving TUI journal semantics.
@@ -269,6 +272,8 @@ pub enum ApiRequest {
         images: Vec<(String, String)>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<jcode_session_types::Attachment>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        resume_cache_pause: bool,
     },
 
     /// Replace the attached session's tool configuration.

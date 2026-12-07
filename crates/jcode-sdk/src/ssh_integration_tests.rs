@@ -201,6 +201,7 @@ fn localhost_native_harness() {
             images: vec![],
             system_reminder: None,
             no_reply: true,
+            resume_cache_pause: false,
         })
         .unwrap();
     assert!(matches!(stored.event, crate::ApiEvent::Ok));
