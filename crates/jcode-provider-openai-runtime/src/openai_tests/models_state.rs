@@ -508,6 +508,38 @@ fn responses_url_ignores_override_in_chatgpt_mode() {
     );
 }
 
+#[cfg(feature = "loopback-fixture")]
+#[test]
+fn oauth_fixture_endpoint_rejects_non_loopback_and_fails_closed() {
+    let _guard = jcode_base::storage::lock_test_env();
+    let _session = EnvVarGuard::set("JCODE_TEST_SESSION", "1");
+    let creds = oauth_creds();
+    {
+        let _url = EnvVarGuard::set("JCODE_TEST_OPENAI_OAUTH_BASE", "http://127.0.0.1:1234/v1");
+        assert_eq!(
+            OpenAIProvider::responses_url(&creds),
+            "http://127.0.0.1:1234/v1/responses"
+        );
+    }
+    for invalid in [
+        "https://127.0.0.1:1234/v1",
+        "http://127.0.0.1:1234@example.com/v1",
+        "http://example.com:1234/v1",
+        "http://127.0.0.1:1234/v1?x=y",
+    ] {
+        let _url = EnvVarGuard::set("JCODE_TEST_OPENAI_OAUTH_BASE", invalid);
+        assert_eq!(
+            OpenAIProvider::responses_url(&creds),
+            "http://127.0.0.1:1/responses"
+        );
+    }
+    let _unset = EnvVarGuard::remove("JCODE_TEST_OPENAI_OAUTH_BASE");
+    assert_eq!(
+        OpenAIProvider::responses_url(&creds),
+        "http://127.0.0.1:1/responses"
+    );
+}
+
 #[test]
 fn resolve_api_base_precedence_and_validation() {
     let _guard = jcode_base::storage::lock_test_env();

@@ -1406,12 +1406,25 @@ impl OpenAIProvider {
     }
 
     fn responses_url(credentials: &CodexCredentials) -> String {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "loopback-fixture"))]
         if Self::is_chatgpt_mode(credentials)
+            && (cfg!(test) || jcode_env::var("JCODE_TEST_SESSION").as_deref() == Ok("1"))
             && let Ok(base) = jcode_env::var("JCODE_TEST_OPENAI_OAUTH_BASE")
-            && base.starts_with("http://127.0.0.1:")
+            && let Ok(url) = reqwest::Url::parse(&base)
+            && url.scheme() == "http"
+            && url.host_str() == Some("127.0.0.1")
+            && url.port().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
         {
             return format!("{}/{RESPONSES_PATH}", base.trim_end_matches('/'));
+        }
+        #[cfg(feature = "loopback-fixture")]
+        if Self::is_chatgpt_mode(credentials) {
+            // A fixture daemon must fail closed, never contact the live service.
+            return format!("http://127.0.0.1:1/{RESPONSES_PATH}");
         }
         let base = if Self::is_chatgpt_mode(credentials) {
             // ChatGPT/Codex OAuth backend is fixed; a custom base only applies

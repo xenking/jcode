@@ -8,6 +8,9 @@ description = "OpenAI provider runtime (Codex OAuth + API key, Responses API ove
 name = "jcode_provider_openai_runtime"
 path = "src/lib.rs"
 
+[features]
+loopback-fixture = ["jcode-base/test-support"]
+
 [dependencies]
 jcode-env = { path = "../jcode-env" }
 anyhow = "1"
