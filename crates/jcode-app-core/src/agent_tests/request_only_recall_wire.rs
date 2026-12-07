@@ -151,12 +151,13 @@ struct Exchange {
 }
 
 async fn exercise(fixture: WireFixture) -> Exchange {
-    exercise_turn(fixture, None).await
+    exercise_turn(fixture, None, false).await
 }
 
 async fn exercise_turn(
     fixture: WireFixture,
     role: Option<crate::session::StoredDisplayRole>,
+    after_tool: bool,
 ) -> Exchange {
     let persist = matches!(fixture, WireFixture::Recall { persist: true, .. });
     let home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
@@ -244,7 +245,24 @@ async fn exercise_turn(
             save_plan(session.id(), "in_progress");
         }
     }
-    if role.is_some() {
+    if role.is_some() && after_tool {
+        // The 06:57 shape: a notice injected right after a tool result.
+        let call = Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::ToolUse {
+                id: "call_prior".to_string(),
+                name: TOOL.to_string(),
+                input: json!({}),
+                thought_signature: None,
+            }]
+            .into(),
+            timestamp: None,
+            tool_duration_ms: None,
+        };
+        let result = Message::tool_result("call_prior", "prior result", false);
+        session.add_message(call.role, call.content);
+        session.add_message(result.role, result.content);
+    } else if role.is_some() {
         // A notification wakes the model after it answered the last human turn.
         let answer = Message::assistant_text("Synthetic answer");
         session.add_message(answer.role, answer.content);
@@ -458,6 +476,7 @@ async fn housekeeping_turns_keep_recall_pending_and_continue_the_chain() {
                 persist: false,
             },
             Some(role),
+            false,
         )
         .await;
         let [first, callback] = &turn.frames;
@@ -477,6 +496,30 @@ async fn housekeeping_turns_keep_recall_pending_and_continue_the_chain() {
     }
 }
 
+/// The 17:57 incident shape: the notice follows a tool result inside a tool
+/// loop, so the previous user row is a result, not a human prompt.
+#[tokio::test]
+async fn notice_after_a_tool_result_takes_no_recall() {
+    use crate::session::StoredDisplayRole::BackgroundTask;
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let turn = exercise_turn(
+        WireFixture::Recall {
+            index: 24,
+            image: false,
+            persist: false,
+        },
+        Some(BackgroundTask),
+        true,
+    )
+    .await;
+    let [first, callback] = &turn.frames;
+    assert!(!first.input().iter().any(recall_item));
+    assert_eq!(turn.injections, 0);
+    assert!(turn.pending_left);
+    assert_eq!(callback.previous(), Some("resp_fixture_lookup"));
+    assert!(turn.reused_socket);
+}
+
 /// Controls: a human prompt, and a Jarvis-relayed human prompt, still recall.
 #[tokio::test]
 async fn human_turns_still_receive_recall() {
@@ -490,6 +533,7 @@ async fn human_turns_still_receive_recall() {
                 persist: false,
             },
             role,
+            false,
         )
         .await;
         let [first, callback] = &turn.frames;

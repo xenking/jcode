@@ -227,6 +227,36 @@ fn only_typed_notification_rows_make_a_turn_notification_only() {
         "human then notice"
     );
 
+    // A notice injected after a tool result (the 06:57 background completion)
+    // is still a wake: the result row carries no human text.
+    session.add_message(Role::Assistant, user("ack"));
+    session.add_message(
+        Role::User,
+        vec![ContentBlock::ToolResult {
+            tool_use_id: "call_1".to_string(),
+            content: "ok".to_string(),
+            is_error: None,
+        }],
+    );
+    assert!(
+        !session.ends_with_notification_only_turn(),
+        "bare tool result"
+    );
+    notice(
+        &mut session,
+        Role_::BackgroundTask,
+        "**Background task** done",
+    );
+    assert!(
+        session.ends_with_notification_only_turn(),
+        "notice after tool result"
+    );
+    session.add_message(Role::User, user("decide: ship it"));
+    assert!(
+        !session.ends_with_notification_only_turn(),
+        "human after tool result"
+    );
+
     // A relayed human prompt is not a notification.
     session.add_message(Role::Assistant, user("ack"));
     notice(&mut session, Role_::JarvisUser, "relayed prompt");
