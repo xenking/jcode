@@ -42,7 +42,7 @@ class Provider(BaseHTTPRequestHandler):
         if self.server.native and index == 1:
             events.append({"type": "response.output_item.done", "item": compact})
         miss_start = 4 if self.server.native else 3
-        if index < miss_start + 3:
+        if index < miss_start + 3 or (self.server.snap and index <= 10):
             events.append({"type": "response.output_item.done", "item": call})
             output = ([compact] if self.server.native and index == 1 else []) + [call]
         else:
@@ -89,6 +89,7 @@ def main(binary, native, snap):
         with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as provider:
             provider.fixture = fixture
             provider.native = native
+            provider.snap = snap
             provider.requests = []
             provider.errors = []
             provider.lock = threading.Lock()
@@ -180,15 +181,27 @@ def main(binary, native, snap):
                     assert blocked["type"] == "error" and "Paused by cache protection" in blocked["message"], blocked
                     assert len(provider.requests) == expected
                     result = message(client, 7, "Continue explicitly.", resume_cache_pause=True)
-                    assert result["type"] == "done", result
-                    assert len(provider.requests) == expected + 1
+                    if snap:
+                        assert result["type"] == "error" and "Paused by cache protection" in result["message"], result
+                        assert 3 <= len(provider.requests) - expected <= 5
+                        after_snap = len(provider.requests)
+                        second_pause = command(client, 9, "status")["cache_pause"]
+                        assert second_pause["requests"] == 3, second_pause
+                        blocked_again = message(client, 10, "Blocked after SnapCompact miss.")
+                        assert blocked_again["type"] == "error" and "Paused by cache protection" in blocked_again["message"], blocked_again
+                        assert len(provider.requests) == after_snap
+                    else:
+                        assert result["type"] == "done", result
+                        assert len(provider.requests) == expected + 1
                     assert not provider.errors, provider.errors
                     if native:
                         for request in [provider.requests[1], provider.requests[-1]]:
                             assert any(item.get("type") == "compaction" and item.get("encrypted_content") == "opaque-synthetic-native-checkpoint" for item in request["input"]), request["input"]
                     if snap:
-                        assert "input_image" in json.dumps(provider.requests[-1]["input"]), "SnapCompact archive missing after restart"
-                    print(json.dumps({"result": "PASS", "native": native, "snapcompact": snap, "synthetic_cache_hit_request": 3 if native else 2, "requests_before_resume": expected, "requests_after_resume": expected + 1, "synthetic_uncached_input": pause["uncached_input"]}))
+                        for request in provider.requests[expected:]:
+                            assert "input_image" in json.dumps(request["input"]), "SnapCompact archive missing after restart"
+                        assert all(any(item.get("type") == "function_call_output" for item in request["input"]) for request in provider.requests[expected + 1:])
+                    print(json.dumps({"result": "PASS", "native": native, "snapcompact": snap, "synthetic_cache_hit_request": 3 if native else 2, "requests_before_resume": expected, "requests_after_resume": len(provider.requests), "synthetic_uncached_input": pause["uncached_input"]}))
                 finally:
                     client.close()
             except Exception:
