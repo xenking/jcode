@@ -33,6 +33,24 @@ class Provider(BaseHTTPRequestHandler):
             self.send_error(403)
             return
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if "LOCAL_OAUTH_WORKER_FIXTURE" in json.dumps(request.get("input", [])):
+            self.server.worker_started.set()
+            if not self.server.release_worker.wait(timeout=30):
+                self.server.errors.append("worker fixture timed out")
+                self.send_error(500)
+                return
+            events = [
+                {"type": "response.created", "response": {"id": "resp_worker"}},
+                {"type": "response.output_text.delta", "delta": "Synthetic worker report."},
+                {"type": "response.completed", "response": {"id": "resp_worker", "status": "completed", "output": [], "usage": {"input_tokens": 100, "input_tokens_details": {"cached_tokens": 0}, "output_tokens": 4}}},
+            ]
+            body = "".join("data: " + json.dumps(e) + "\n\n" for e in events).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         with self.server.lock:
             self.server.requests.append(request)
             index = len(self.server.requests)
@@ -92,6 +110,8 @@ def main(binary, native, snap):
             provider.snap = snap
             provider.requests = []
             provider.errors = []
+            provider.worker_started = threading.Event()
+            provider.release_worker = threading.Event()
             provider.lock = threading.Lock()
             threading.Thread(target=provider.serve_forever, daemon=True).start()
             env = dict(RUST_MIN_STACK="33554432", PATH=os.environ.get("PATH", "/usr/bin:/bin"), HOME=str(home), USER="test", TMPDIR=str(runtime), XDG_RUNTIME_DIR=str(runtime), JCODE_RUNTIME_DIR=str(runtime), JCODE_HOME=str(history), JCODE_SOCKET=sock, JCODE_TEST_SESSION="1", JCODE_NO_TELEMETRY="1", JCODE_NO_AUTO_UPDATE="1", JCODE_TEST_OPENAI_OAUTH_BASE=f"http://127.0.0.1:{provider.server_port}/v1", JCODE_OPENAI_TRANSPORT="https", JCODE_OPENAI_PREWARM="0", HTTPS_PROXY="http://127.0.0.1:1", HTTP_PROXY="http://127.0.0.1:1", ALL_PROXY="http://127.0.0.1:1", NO_PROXY="127.0.0.1,localhost")
@@ -149,6 +169,12 @@ def main(binary, native, snap):
                 client = start()
                 try:
                     session = attach(client)
+                    if snap:
+                        client.send(type="comm_spawn", id=11, session_id=session, working_dir=str(root), label="synthetic-cache-worker", spawn_mode="headless", initial_message="LOCAL_OAUTH_WORKER_FIXTURE")
+                        spawned = client.until(lambda e: e.get("id") == 11 and e.get("type") in ("comm_spawn_response", "error"))
+                        assert spawned["type"] == "comm_spawn_response", spawned
+                        worker = spawned["new_session_id"]
+                        assert provider.worker_started.wait(timeout=20), "worker never reached fixture"
                     prompt = "Read fixture.txt and continue." + (" synthetic-archived-evidence-abcdefghijklmnopqrstuvwxyz-0123456789" * 5000 if snap else "")
                     result = message(client, 2, prompt)
                     assert result["type"] == "error" and "Paused by cache protection" in result["message"], result
@@ -168,11 +194,19 @@ def main(binary, native, snap):
                         compacted = client.until(lambda e: e.get("type") == "compaction")
                         assert compacted.get("method") == "snapcompact", compacted
                         client.socket.settimeout(20)
+                        provider.release_worker.set()
+                        client.send(type="comm_await_members", id=12, session_id=session, session_ids=[worker], mode="all", target_status=["ready"], timeout_secs=15, background=False, notify=True, wake=True)
+                        awaited = client.until(lambda e: e.get("id") == 12 and e.get("type") in ("comm_await_members_response", "error"))
+                        assert awaited["type"] == "comm_await_members_response", awaited
+                        assert "Synthetic worker report." in json.dumps(awaited), awaited
+                        assert command(client, 13, "status")["cache_pause"] == pause
+                        assert len(provider.requests) == expected, "worker callback bypassed cache protection"
                     client.send(type="cancel", id=4)
                     client.until(lambda e: e.get("type") == "interrupted")
                 finally:
                     client.close()
                 stop()
+                assert len(provider.requests) == expected, "worker wake sent a request before restart"
                 client = start()
                 try:
                     attach(client, session)
@@ -210,6 +244,7 @@ def main(binary, native, snap):
                     print(path.read_text()[-12000:], file=sys.stderr)
                 raise
             finally:
+                provider.release_worker.set()
                 stop()
                 provider.shutdown()
 
