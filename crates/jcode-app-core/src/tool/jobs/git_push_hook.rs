@@ -13,7 +13,6 @@
 //! spellings (`--no-verify`, `-c core.hooksPath=...`) as a courtesy.
 
 use std::ffi::OsString;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -22,12 +21,40 @@ use jcode_command_risk::GitPushPolicy;
 /// The flag file whose existence freezes every push.
 pub const PUSH_FREEZE_FILE: &str = "push-freeze";
 /// Argument that turns the jcode binary into the hook.
-pub const ARG: &str = "__git-pre-push";
+pub const ARG: &str = "__git-hook";
 
 const HOOK_BIN_ENV: &str = "JCODE_GIT_HOOK_BIN";
 const ORIGINAL_COUNT_ENV: &str = "JCODE_GIT_HOOK_ORIG_COUNT";
 const HOOK_DIR: &str = "git-hooks";
-const HOOK_SCRIPT: &str = "#!/bin/sh\n[ -n \"$JCODE_GIT_HOOK_BIN\" ] || exit 0\nexec \"$JCODE_GIT_HOOK_BIN\" __git-pre-push \"$@\"\n";
+/// Every shim runs the jcode binary with its own hook name.
+const HOOK_SCRIPT: &str = "#!/bin/sh\n[ -n \"$JCODE_GIT_HOOK_BIN\" ] || exit 0\nexec \"$JCODE_GIT_HOOK_BIN\" __git-hook \"${0##*/}\" \"$@\"\n";
+/// Git hooks. `core.hooksPath` replaces the whole hooks directory, so each
+/// one gets a shim that chains to the repository's own hook of that name.
+const HOOK_NAMES: &[&str] = &[
+    "applypatch-msg",
+    "pre-applypatch",
+    "post-applypatch",
+    "pre-commit",
+    "pre-merge-commit",
+    "prepare-commit-msg",
+    "commit-msg",
+    "post-commit",
+    "pre-rebase",
+    "post-checkout",
+    "post-merge",
+    "pre-push",
+    "pre-auto-gc",
+    "post-rewrite",
+    "reference-transaction",
+    "push-to-checkout",
+    "post-index-change",
+    "sendemail-validate",
+    "pre-receive",
+    "update",
+    "post-receive",
+    "post-update",
+    "proc-receive",
+];
 
 /// The owner's push rules: `[safety] git_push_allowed_remotes`, and a freeze
 /// while `$JCODE_HOME/push-freeze` exists.
@@ -65,12 +92,11 @@ pub fn guarded_files() -> Vec<PathBuf> {
     files
 }
 
-/// `session_environment` plus the hook environment, for one tool process.
-pub fn inject(
-    mut session_environment: std::collections::HashMap<String, String>,
-) -> std::collections::HashMap<String, String> {
-    session_environment.extend(environment());
-    session_environment
+/// The session's environment plus the hook environment, for one tool process.
+pub fn session_env(session_id: &str) -> std::collections::HashMap<String, String> {
+    let mut environment_pairs = crate::session_env::session_env(session_id);
+    environment_pairs.extend(environment());
+    environment_pairs
 }
 
 /// Environment for a tool process so that any `git push` runs the hook.
@@ -112,46 +138,67 @@ fn build_environment() -> anyhow::Result<Vec<(String, String)>> {
     Ok(pairs)
 }
 
-/// Write the hook script when it is missing or stale; return its directory.
+/// Write the shims when they are missing or stale; return their directory.
 fn install_script(home: &Path) -> anyhow::Result<PathBuf> {
     let dir = home.join(HOOK_DIR);
-    let script = dir.join("pre-push");
-    if std::fs::read_to_string(&script).is_ok_and(|current| current == HOOK_SCRIPT) {
+    if std::fs::read_to_string(dir.join("pre-push")).is_ok_and(|current| current == HOOK_SCRIPT)
+        && HOOK_NAMES.iter().all(|name| dir.join(name).is_file())
+    {
         return Ok(dir);
     }
     std::fs::create_dir_all(&dir)?;
-    std::fs::write(&script, HOOK_SCRIPT)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+    for name in HOOK_NAMES {
+        let script = dir.join(name);
+        std::fs::write(&script, HOOK_SCRIPT)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+        }
     }
     Ok(dir)
 }
 
-/// The hook itself. git runs `pre-push <remote> <url>` with the refs on
-/// stdin, once per destination URL. Returns the process exit code.
+/// The hook itself: `__git-hook <name> <hook args...>`. Only `pre-push`
+/// consults the policy; git hands it `<remote> <url>`, once per destination.
+/// Returns the process exit code.
 pub fn run(args: Vec<OsString>) -> i32 {
     let text = |index: usize| {
         args.get(index)
             .map(|arg| arg.to_string_lossy().into_owned())
     };
-    let (remote, url) = (text(0), text(1));
-    if let Some(reason) = GitPushPolicy::from_env().refusal(remote.as_deref(), url.as_deref()) {
+    let Some(name) = text(0) else {
+        return 0;
+    };
+    if name == "pre-push"
+        && let Some(reason) =
+            GitPushPolicy::from_env().refusal(text(1).as_deref(), text(2).as_deref())
+    {
         eprintln!("error: This push is blocked and cannot be confirmed.\n\n- {reason}");
         return 1;
     }
-    let mut refs = Vec::new();
-    if let Err(error) = std::io::stdin().read_to_end(&mut refs) {
-        eprintln!("error: could not read the pushed refs: {error}");
-        return 1;
-    }
-    chain_repository_hook(&args, &refs)
+    chain_repository_hook(&name, &args[1.min(args.len())..])
 }
 
-/// Injecting `core.hooksPath` hides the repository's own `pre-push`, so run it
-/// here with the configuration git would have used without the injection.
-fn chain_repository_hook(args: &[OsString], refs: &[u8]) -> i32 {
+/// Whether git would run `path` as a hook: a file with an execute bit.
+fn is_runnable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
+
+/// Injecting `core.hooksPath` hides the repository's own hooks, so run the one
+/// of this name here with the configuration git would have used without the
+/// injection. Git ignores a hook that is not executable, and so does this.
+/// Stdin and stdout pass straight through.
+fn chain_repository_hook(name: &str, args: &[OsString]) -> i32 {
     let original: usize =
         std::env::var(ORIGINAL_COUNT_ENV).map_or(0, |count| count.parse().unwrap_or(0));
     let restore = |command: &mut Command| {
@@ -165,34 +212,30 @@ fn chain_repository_hook(args: &[OsString], refs: &[u8]) -> i32 {
         command.env_remove(HOOK_BIN_ENV);
     };
     let mut locate = Command::new("git");
-    locate.args(["rev-parse", "--git-path", "hooks/pre-push"]);
+    locate.args(["rev-parse", "--git-path", &format!("hooks/{name}")]);
     restore(&mut locate);
     let output = match locate.stderr(Stdio::null()).output() {
         Ok(output) => output,
         Err(error) => {
-            eprintln!("error: could not look for the repository pre-push hook: {error}");
+            eprintln!("error: could not look for the repository {name} hook: {error}");
             return 1;
         }
     };
     let path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
-    if !output.status.success() || !path.is_file() {
+    if !output.status.success() || !is_runnable(&path) {
         return 0;
     }
     let mut hook = Command::new(&path);
-    hook.args(args).stdin(Stdio::piped());
+    hook.args(args);
     restore(&mut hook);
-    let Ok(mut child) = hook.spawn() else {
-        eprintln!(
-            "error: could not run the repository pre-push hook {}",
-            path.display()
-        );
-        return 1;
-    };
-    if let Some(mut stdin) = child.stdin.take()
-        && let Err(error) = stdin.write_all(refs)
-    {
-        eprintln!("error: could not pass the pushed refs to the repository hook: {error}");
-        return 1;
+    match hook.status() {
+        Ok(status) => status.code().unwrap_or(1),
+        Err(error) => {
+            eprintln!(
+                "error: could not run the repository {name} hook {}: {error}",
+                path.display()
+            );
+            1
+        }
     }
-    child.wait().map_or(1, |status| status.code().unwrap_or(1))
 }
