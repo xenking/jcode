@@ -24,6 +24,9 @@ mod steering;
 #[path = "agent_tests/session/session_restore.rs"]
 mod session_restore;
 
+#[path = "agent_tests/session/worker_retune_effort.rs"]
+mod worker_retune_effort;
+
 #[path = "agent_tests/compaction.rs"]
 mod compaction;
 

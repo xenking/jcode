@@ -1,5 +1,11 @@
 use crate::config::SwarmSpawnMode;
 
+/// Spawn effort policy is owned by the agent layer (`provider::spawn_model_policy`)
+/// because a swarm worker retune resolves effort through the same chain.
+pub(in crate::server) use crate::agent::provider::spawn_model_policy::{
+    DEFAULT_SWARM_WORKER_EFFORT, resolve_swarm_spawn_effort,
+};
+
 pub(super) fn stopped_spawn_message(worker: &str) -> Option<String> {
     crate::turn_activity::session_is_stopped(worker).then(|| stopped_spawn_detail(worker))
 }
@@ -9,25 +15,6 @@ pub(super) fn stopped_spawn_detail(worker: &str) -> String {
         "Worker '{worker}' for this spawn is stopped. Resume it explicitly to keep its context, or use a new lane label."
     )
 }
-
-pub(in crate::server) fn resolve_swarm_spawn_effort(
-    requested_effort: Option<&str>,
-    configured_swarm_effort: Option<&str>,
-) -> Option<String> {
-    let clean = |effort: Option<&str>| {
-        effort
-            .map(str::trim)
-            .filter(|effort| !effort.is_empty())
-            .map(str::to_string)
-    };
-    clean(requested_effort)
-        .or_else(|| clean(configured_swarm_effort))
-        .or_else(|| Some(DEFAULT_SWARM_WORKER_EFFORT.to_string()))
-}
-
-/// Reasoning effort for spawned swarm workers when neither the request nor
-/// `agents.swarm_effort` sets one.
-pub(in crate::server) const DEFAULT_SWARM_WORKER_EFFORT: &str = "low";
 
 /// Spawn mode for one swarm spawn. An explicit per-call mode wins, except
 /// `auto`: a model passing `auto` expresses no preference, so the user's
