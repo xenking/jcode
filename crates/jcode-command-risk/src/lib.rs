@@ -264,14 +264,24 @@ const CONDITIONALLY_DESTRUCTIVE: &[(&str, &[&str])] =
 /// including garbage, produces an assessment rather than an error.
 pub fn assess(command: &str, ctx: &RiskContext) -> RiskAssessment {
     let mut findings = Vec::new();
+    // The command moves git elsewhere or rewrites a remote before it pushes,
+    // so the repository on disk is not the one the push will use.
+    let lowered = command.to_lowercase();
     let overridden = [
-        "GIT_DIR=",
-        "GIT_WORK_TREE=",
-        "GIT_COMMON_DIR=",
-        "GIT_CONFIG",
+        "git_dir=",
+        "git_work_tree=",
+        "git_common_dir=",
+        "git_config",
+        "set-url",
+        "remote add",
+        "remote rename",
+        "remote remove",
+        "remote rm",
+        "pushurl",
+        "insteadof",
     ]
     .iter()
-    .any(|name| command.contains(name));
+    .any(|name| lowered.contains(name));
     let ctx = &RiskContext {
         git_env_overridden: overridden,
         ..ctx.clone()

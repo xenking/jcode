@@ -226,7 +226,20 @@ fn walk_segments(
                 .skip_while(|arg| matches!(arg.text.as_str(), "-L" | "-P" | "-e" | "-@"))
                 .filter(|arg| arg.text != "--")
                 .collect();
-            if let [dir] = operands[..] {
+            if operands.is_empty()
+                && let Some(home) = w.ctx.home_dir.clone()
+            {
+                // A bare `cd` goes home.
+                fork(
+                    conditional,
+                    &w,
+                    &segments[index + 1..],
+                    targets,
+                    depth,
+                    forks,
+                );
+                w.ctx.working_dir = Some(home);
+            } else if let [dir] = operands[..] {
                 let path = paths::expand(&dir.text, &w.ctx);
                 if !path.to_string_lossy().contains(['$', '`']) {
                     let change = |walk: &mut Walk| walk.ctx.working_dir = Some(path.clone());
@@ -378,6 +391,7 @@ mod tests {
                 "/home/u/.cfg",
             ),
             ("bash <<'EOF'\nprintf x > ~/.cfg\nEOF", "/home/u/.cfg"),
+            ("cd /tmp; cd; tee .cfg", "/home/u/.cfg"),
             ("cd ~/sub; (cd /tmp); tee .cfg", "/home/u/sub/.cfg"),
             ("cd ~/sub; cd /tmp | cat; tee .cfg", "/home/u/sub/.cfg"),
             ("cd ~/sub; cd /tmp & tee .cfg", "/home/u/sub/.cfg"),

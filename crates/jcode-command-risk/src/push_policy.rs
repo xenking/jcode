@@ -71,7 +71,7 @@ pub(crate) fn finding(tokens: &[Token], ctx: &RiskContext) -> Option<RiskFinding
     }
     let patterns = policy.allowed_remotes.join(", ");
     let resolved = if ctx.git_env_overridden {
-        Err("a `GIT_*` variable set in this command changes which repository git uses".into())
+        Err("this command sets a `GIT_*` variable or rewrites a remote, so the repository git pushes to is not the one on disk".into())
     } else {
         push.resolve()
     };
