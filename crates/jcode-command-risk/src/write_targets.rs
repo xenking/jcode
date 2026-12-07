@@ -27,11 +27,46 @@ const READ_ONLY_PROGRAMS: &[&str] = &["less", "more", "diff", "cmp", "realpath"]
 /// Operands with an unknown variable stay unexpanded.
 pub fn write_targets(command: &str, ctx: &RiskContext) -> Vec<PathBuf> {
     let mut targets = Vec::new();
-    collect(command, ctx.clone(), &mut targets, 0);
+    collect(command, ctx.clone(), &mut Vars::new(), &mut targets, 0);
     targets
 }
 
-fn collect(command: &str, mut ctx: RiskContext, targets: &mut Vec<PathBuf>, depth: usize) {
+/// Variables a command assigned on the way, by name.
+type Vars = std::collections::HashMap<String, String>;
+
+/// `$NAME` and `${NAME}` replaced by what the command assigned earlier. A
+/// name never assigned stays as written.
+fn substitute(text: &str, vars: &Vars) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('$') {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at + 1..];
+        let (name, after) = if let Some(braced) = tail.strip_prefix('{') {
+            braced.split_once('}').unwrap_or(("", tail))
+        } else {
+            let end = tail
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(tail.len());
+            tail.split_at(end)
+        };
+        match vars.get(name) {
+            Some(value) if !name.is_empty() => out.push_str(value),
+            _ => out.push_str(&rest[at..rest.len() - after.len()]),
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+fn collect(
+    command: &str,
+    mut ctx: RiskContext,
+    vars: &mut Vars,
+    targets: &mut Vec<PathBuf>,
+    depth: usize,
+) {
     // A subshell, a pipeline element and a background job each run in a copy
     // of the shell, so a `cd` inside one never reaches the commands after it.
     let mut enclosing: Vec<RiskContext> = Vec::new();
@@ -51,6 +86,27 @@ fn collect(command: &str, mut ctx: RiskContext, targets: &mut Vec<PathBuf>, dept
         }
         if segment.is_empty() {
             continue;
+        }
+        let segment: Vec<_> = segment
+            .into_iter()
+            .map(|mut word| {
+                if !word.literal_dollar {
+                    word.text = substitute(&word.text, vars);
+                }
+                word
+            })
+            .collect();
+        let assigned = command_words(&segment);
+        let assigned = assigned
+            .strip_prefix(&[segment[0].clone()][..])
+            .filter(|_| matches!(segment[0].text.as_str(), "export" | "declare" | "local"))
+            .unwrap_or(assigned.as_ref());
+        if !assigned.is_empty() && assigned.iter().all(|w| assign::is_assignment_word(&w.text)) {
+            for word in assigned {
+                if let Some((name, value)) = assign::split_assignment(&word.text) {
+                    vars.insert(name.to_owned(), value.to_owned());
+                }
+            }
         }
         targets.extend(
             segment
@@ -102,7 +158,13 @@ fn collect(command: &str, mut ctx: RiskContext, targets: &mut Vec<PathBuf>, dept
         if SHELL_COMMANDS.contains(&name.as_str()) {
             if depth < MAX_NESTING {
                 for script in args.iter().filter(|arg| !arg.is_flag()) {
-                    collect(&script.text, ctx.clone(), targets, depth + 1);
+                    collect(
+                        &script.text,
+                        ctx.clone(),
+                        &mut vars.clone(),
+                        targets,
+                        depth + 1,
+                    );
                 }
             }
             continue;
@@ -211,6 +273,9 @@ mod tests {
             ("cd ${HOME}/sub && tee .cfg", "/home/u/sub/.cfg"),
             ("cd -P \"$HOME/sub\" && printf x > .cfg", "/home/u/sub/.cfg"),
             ("cd -L -- ~/sub && tee .cfg", "/home/u/sub/.cfg"),
+            ("F=\"$HOME/.cfg\"; printf x > \"$F\"", "/home/u/.cfg"),
+            ("export D=~/sub; cd $D && tee .cfg", "/home/u/sub/.cfg"),
+            ("A=$HOME; B=$A/.cfg; tee ${B}", "/home/u/.cfg"),
             ("cd ~/sub; (cd /tmp); tee .cfg", "/home/u/sub/.cfg"),
             ("cd ~/sub; cd /tmp | cat; tee .cfg", "/home/u/sub/.cfg"),
             ("cd ~/sub; cd /tmp & tee .cfg", "/home/u/sub/.cfg"),

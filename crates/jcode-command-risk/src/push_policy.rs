@@ -191,14 +191,17 @@ impl Push {
             Some(remote) => remote,
             None => default_push_remote(&git),
         };
-        let urls = if remote.contains([':', '/']) {
-            vec![rewrite_push_url(&remote, &git)]
-        } else {
-            git(&["remote", "get-url", "--push", "--all", &remote])
-                .ok_or_else(|| format!("git has no remote `{remote}` in {}", repo.display()))?
-                .lines()
-                .map(str::to_owned)
-                .collect()
+        // A configured remote wins over a URL reading, whatever it is named.
+        let configured = git(&["remote", "get-url", "--push", "--all", &remote]);
+        let urls = match configured {
+            Some(urls) => urls.lines().map(str::to_owned).collect(),
+            None if remote.contains([':', '/']) => vec![rewrite_push_url(&remote, &git)],
+            None => {
+                return Err(format!(
+                    "git has no remote `{remote}` in {}",
+                    repo.display()
+                ));
+            }
         };
         Ok(Target { repo, remote, urls })
     }

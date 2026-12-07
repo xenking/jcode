@@ -375,3 +375,19 @@ fn command_scoped_git_environment_is_not_resolved_in_the_wrong_repository() {
     );
     assert!(level.runs_immediately(), "{why}");
 }
+
+#[test]
+fn a_remote_named_like_a_url_is_resolved_as_a_remote() {
+    let fixture = Fixture::new();
+    let owned = fixture.home.join("owned");
+    git(
+        &owned,
+        &["remote", "add", "github.com/owner/project", FOREIGN],
+    );
+    let (level, why) = fixture.assess(
+        "cd ~/owned && git push github.com/owner/project HEAD",
+        owner_policy(),
+    );
+    assert_eq!(level, RiskLevel::Catastrophic, "{why}");
+    assert!(why.contains("someone-else/project"), "{why}");
+}
