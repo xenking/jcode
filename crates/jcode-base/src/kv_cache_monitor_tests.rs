@@ -202,3 +202,34 @@ async fn identifies_drift_in_actual_responses_input_despite_stable_agent_prefix(
         }
     }
 }
+
+/// Real incident (2026-12-07 16:48, gpt-6.2-sol): a chained request reported
+/// 195,025 input tokens; the request-only recall item then expired, so the next
+/// request sent the whole prompt as a fresh frame (166,684 tokens) and read
+/// back only 18,560. The request was smaller than the baseline, but 148K of the
+/// prefix it still carried was re-billed. A shrink may not excuse that.
+#[test]
+fn a_smaller_replayed_prompt_that_reads_only_its_head_is_a_cache_miss() {
+    let route = RequestRoute {
+        provider: "openai".into(),
+        model: "fixture".into(),
+        ..RequestRoute::default()
+    };
+    let mut monitor = KvCacheMonitor::new();
+    monitor.begin_request(route.clone(), sig(&[10]));
+    assert!(monitor.finish_request(195_025, Some(194_176)).is_none());
+
+    monitor.begin_request(route, sig(&[10, 11]));
+    let miss = monitor
+        .finish_request_with_prefix(195_025, Some(166_684), Some(18_560))
+        .expect("the carried prefix was read at 11%, so the rest was re-billed");
+    assert_eq!(miss.reason, MissReason::LowRead);
+    assert_eq!((miss.expected_tokens, miss.read_tokens), (166_684, 18_560));
+    assert_eq!(miss.missed_tokens, 148_124);
+    assert!(
+        miss.detail
+            .contains("carried 166684 of the previous 195025"),
+        "{}",
+        miss.detail
+    );
+}

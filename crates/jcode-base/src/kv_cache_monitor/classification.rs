@@ -79,21 +79,37 @@ pub(super) fn classify(
     // A request cannot read back more cache than the content it carried. Known
     // causes above stay actionable (a routing or system-prompt change is real
     // even when the request also shrank). Only for an otherwise unexplained low
-    // read does the request's own size decide: when this request is materially
-    // smaller than the baseline, the unread tokens were never part of it, so
-    // nothing was lost.
-    if matches!(
-        reason,
-        MissReason::LowRead | MissReason::ZeroRead | MissReason::ProviderCachePartial
-    ) && let Some(prefix_tokens) = prefix_tokens
+    // read does the request's own size decide: tokens this request no longer
+    // carries were never part of it, so they cannot have been lost. The tokens
+    // it does carry still have to be read: a full replay of an unchanged
+    // history that reads back only its head is a real re-bill, however much
+    // smaller the frame became.
+    let mut shrink_note = None;
+    let (expected, missed) = if low_read
+        && let Some(prefix_tokens) = prefix_tokens
         && prefix_tokens.saturating_add(SHRINK_NOISE_TOKENS) < expected
     {
+        let carried_missed = prefix_tokens.saturating_sub(read_tokens);
+        if carried_missed < min_missed_tokens_for_provider(&pending.route.provider)
+            || read_tokens.saturating_add(prefix_tokens / 20) >= prefix_tokens
+        {
+            crate::logging::info(&format!(
+                "KV_CACHE_SHRINK expected={} prefix={} read={}; this request is smaller than the previous one (content dropped or the previous report overstated the prefix), and it read back the prefix it carried",
+                expected, prefix_tokens, read_tokens,
+            ));
+            return None;
+        }
         crate::logging::info(&format!(
-            "KV_CACHE_SHRINK expected={} prefix={} read={}; this request is smaller than the previous one (content dropped or the previous report overstated the prefix), not a miss",
-            expected, prefix_tokens, read_tokens,
+            "KV_CACHE_SHRINK_PARTIAL expected={} prefix={} read={} missed={}; this request carried less than the previous one but did not read back the prefix it still carried",
+            expected, prefix_tokens, read_tokens, carried_missed,
         ));
-        return None;
-    }
+        shrink_note = Some(format!(
+            "; this request carried {prefix_tokens} of the previous {expected} prompt tokens, and {carried_missed} of the carried prefix were not read"
+        ));
+        (prefix_tokens, carried_missed)
+    } else {
+        (expected, missed)
+    };
     let documented_cause = if reason == MissReason::Compaction {
         let cause = if pending.provider_compaction {
             "provider_auto_compaction"
@@ -139,6 +155,9 @@ pub(super) fn classify(
             }),
         },
     );
+    if let Some(note) = shrink_note {
+        detail.push_str(&note);
+    }
     if reason == MissReason::PrefixChanged
         && let Some(CanonicalChange::Item(index)) = canonical_change
     {
