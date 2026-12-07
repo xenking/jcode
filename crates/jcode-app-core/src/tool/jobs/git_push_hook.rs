@@ -123,8 +123,8 @@ fn build_environment(session_count: Option<usize>) -> anyhow::Result<Vec<(String
     // A nested jcode inherits an injected environment: keep the first count so
     // the hook's own restore never points back at itself.
     let original: usize = session_count.unwrap_or_else(|| {
-        std::env::var(ORIGINAL_COUNT_ENV)
-            .or_else(|_| std::env::var("GIT_CONFIG_COUNT"))
+        jcode_env::var(ORIGINAL_COUNT_ENV)
+            .or_else(|_| jcode_env::var("GIT_CONFIG_COUNT"))
             .map_or(0, |count| count.parse().unwrap_or(0))
     });
     let mut pairs: Vec<(String, String)> = policy()
@@ -210,7 +210,7 @@ fn is_runnable(path: &Path) -> bool {
 /// Stdin and stdout pass straight through.
 fn chain_repository_hook(name: &str, args: &[OsString]) -> i32 {
     let original: usize =
-        std::env::var(ORIGINAL_COUNT_ENV).map_or(0, |count| count.parse().unwrap_or(0));
+        jcode_env::var(ORIGINAL_COUNT_ENV).map_or(0, |count| count.parse().unwrap_or(0));
     let restore = |command: &mut Command| {
         command.env_remove(format!("GIT_CONFIG_KEY_{original}"));
         command.env_remove(format!("GIT_CONFIG_VALUE_{original}"));
