@@ -50,6 +50,10 @@ struct Budget {
     /// Active running time. See [`ActiveClock`].
     #[serde(default)]
     clock: Option<ActiveClock>,
+    /// Adopted from a session that predates the ledger. Only its runtime is
+    /// native, so its tool calls stay with the hook that governed them before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    runtime_only: bool,
     denial: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     request_denial: Option<String>,
@@ -228,6 +232,7 @@ fn register(
         notice: Notice::default(),
         paused_since: None,
         clock: Some(ActiveClock::idle_at(now.saturating_mul(1000), spent_ms)),
+        runtime_only: false,
         denial: None,
         request_denial: None,
     };
@@ -294,7 +299,13 @@ pub fn adopt_runtime(worker: &str, limit_secs: u64, started_at: i64) -> Result<(
     let now = Utc::now().timestamp();
     let started_at =
         started_at.max(now.saturating_sub(i64::try_from(limit_secs).unwrap_or(i64::MAX)));
-    register(&db, worker, limits, started_at, now)
+    if load(&db, worker)?.is_some() {
+        return Ok(());
+    }
+    register(&db, worker, limits, started_at, now)?;
+    let mut budget = load(&db, worker)?.context("adopted worker budget disappeared")?;
+    budget.runtime_only = true;
+    store(&db, worker, &budget)
 }
 
 /// The worker's runtime, if the ledger governs it.
@@ -486,11 +497,11 @@ pub fn admit_tool(worker: &str, reporting: bool) -> Result<bool> {
 }
 
 fn admit(db: &mut Connection, worker: &str, reporting: bool, now: i64) -> Result<bool> {
-    if load(db, worker)?.is_none() {
+    let Some(governed) = load(db, worker)? else {
         return Ok(false);
-    }
+    };
     if reporting {
-        return Ok(true);
+        return Ok(!governed.runtime_only);
     }
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut budget = load(&tx, worker)?.context("worker budget disappeared")?;
@@ -510,7 +521,8 @@ fn admit(db: &mut Connection, worker: &str, reporting: bool, now: i64) -> Result
     budget.usage.tool_calls = budget.usage.tool_calls.saturating_add(1);
     store(&tx, worker, &budget)?;
     tx.commit()?;
-    Ok(true)
+    // A runtime-only row leaves tool calls to the hook that governed them.
+    Ok(!budget.runtime_only)
 }
 
 pub fn take_warning(worker: &str) -> Result<Option<String>> {

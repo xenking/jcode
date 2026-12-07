@@ -650,3 +650,28 @@ fn a_restart_clears_only_the_clocks_of_images_that_are_gone() {
     assert!(running("alive"), "another live daemon keeps its clock");
     assert!(!running("dead"));
 }
+
+/// A session adopted for its runtime keeps its tool calls with the hook that
+/// governed them, so the gate must still run that hook.
+#[test]
+fn a_runtime_only_row_does_not_take_over_tool_call_admission() {
+    let mut db = db();
+    register_running(&db, "adopted", runtime(600), 0).unwrap();
+    let mut budget = load(&db, "adopted").unwrap().unwrap();
+    budget.runtime_only = true;
+    store(&db, "adopted", &budget).unwrap();
+    assert!(!admit(&mut db, "adopted", false, 5).unwrap());
+    assert!(!admit(&mut db, "adopted", true, 5).unwrap());
+    // The runtime limit is still the ledger's.
+    let mut spent = load(&db, "adopted").unwrap().unwrap();
+    spent.clock.as_mut().unwrap().active_ms = 601_000;
+    store(&db, "adopted", &spent).unwrap();
+    assert!(
+        admit(&mut db, "adopted", false, 5)
+            .unwrap_err()
+            .to_string()
+            .contains("runtime_secs")
+    );
+    register_running(&db, "native", runtime(600), 0).unwrap();
+    assert!(admit(&mut db, "native", false, 5).unwrap());
+}
