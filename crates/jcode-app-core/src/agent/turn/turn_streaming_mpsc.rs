@@ -1679,22 +1679,15 @@ impl Agent {
                     .or(provider_context_before_request)
                     .or(estimated_pre_tokens);
                 let post_tokens = estimated_post_tokens;
-                let _ = event_tx.send(crate::compaction::compaction_server_event(
-                    &crate::compaction::CompactionEvent {
-                        trigger: native_trigger,
-                        method: Some("native".to_string()),
-                        pre_tokens,
-                        post_tokens,
-                        tokens_saved: pre_tokens
-                            .zip(post_tokens)
-                            .map(|(pre, post)| pre.saturating_sub(post)),
-                        duration_ms: None,
-                        messages_dropped: None,
-                        messages_compacted: Some(compacted_count),
-                        summary_chars: None,
-                        active_messages: None,
-                    },
-                ));
+                let event = Self::native_compaction_event(
+                    native_trigger,
+                    pre_tokens,
+                    post_tokens,
+                    compacted_count,
+                );
+                self.record_compaction_divider(&event);
+                self.persist_session_best_effort("native compaction divider");
+                let _ = event_tx.send(crate::compaction::compaction_server_event(&event));
                 // The last usage report described the transcript that was just
                 // replaced; publish the new size so clients stop showing the
                 // pre-compaction context percentage.

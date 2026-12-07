@@ -1,6 +1,140 @@
 //! Context breakdown and compaction as seen through the provider request.
 
 use super::*;
+use async_trait::async_trait;
+
+struct HomeGuard(Option<std::ffi::OsString>);
+
+impl HomeGuard {
+    fn new() -> (Self, tempfile::TempDir) {
+        let previous = std::env::var_os("JCODE_HOME");
+        let home = tempfile::tempdir().unwrap();
+        crate::env::set_var("JCODE_HOME", home.path());
+        crate::config::Config::invalidate_cache();
+        (Self(previous), home)
+    }
+}
+
+impl Drop for HomeGuard {
+    fn drop(&mut self) {
+        if let Some(previous) = &self.0 {
+            crate::env::set_var("JCODE_HOME", previous);
+        } else {
+            crate::env::remove_var("JCODE_HOME");
+        }
+        crate::config::Config::invalidate_cache();
+    }
+}
+
+#[derive(Clone)]
+struct NativeCompactionOccupancyProvider;
+
+#[async_trait]
+impl Provider for NativeCompactionOccupancyProvider {
+    async fn complete(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _system: &str,
+        _resume_session_id: Option<&str>,
+    ) -> Result<EventStream> {
+        Ok(Box::pin(futures::stream::iter(vec![
+            Ok(StreamEvent::TokenUsage {
+                input_tokens: Some(402_000),
+                output_tokens: Some(5),
+                cache_read_input_tokens: Some(0),
+                cache_creation_input_tokens: None,
+            }),
+            Ok(StreamEvent::Compaction {
+                trigger: "openai_native".into(),
+                pre_tokens: Some(402_000),
+                openai_encrypted_content: Some("enc_restart_occupancy".into()),
+            }),
+            Ok(StreamEvent::TextDelta("answer".into())),
+            Ok(StreamEvent::MessageEnd {
+                stop_reason: Some("end_turn".into()),
+            }),
+        ])))
+    }
+
+    fn name(&self) -> &str {
+        "openai"
+    }
+
+    fn supports_compaction(&self) -> bool {
+        true
+    }
+
+    fn uses_jcode_compaction(&self) -> bool {
+        false
+    }
+
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(self.clone())
+    }
+}
+
+/// A native compaction at 402k→25k must leave a stored replay event. Without
+/// it a cold restart replays the pre-compaction prompt usage, and clients show
+/// 402k until the next provider call.
+#[tokio::test]
+async fn a_cold_restart_keeps_the_native_post_compaction_occupancy() {
+    let _lock = crate::storage::lock_test_env();
+    let (_home, _dir) = HomeGuard::new();
+    let provider: Arc<dyn Provider> = Arc::new(NativeCompactionOccupancyProvider);
+    let registry = Registry::new(provider.clone()).await;
+    let mut agent = Agent::new(provider, registry);
+    let session_id = agent.session_id().to_string();
+    for turn in 0..8 {
+        agent.add_message(
+            Role::User,
+            vec![ContentBlock::Text {
+                text: format!("turn {turn} {}", "x".repeat(200)),
+                cache_control: None,
+            }],
+        );
+        agent.add_message(
+            Role::Assistant,
+            vec![ContentBlock::Text {
+                text: format!("reply {turn}"),
+                cache_control: None,
+            }],
+        );
+    }
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    agent.run_turn_streaming_mpsc(tx).await.unwrap();
+    let mut post_tokens = None;
+    while let Ok(event) = rx.try_recv() {
+        if let ServerEvent::Compaction {
+            post_tokens: post, ..
+        } = event
+        {
+            post_tokens = post;
+        }
+    }
+    let post_tokens = post_tokens.expect("native compaction reports a post size");
+    assert!(post_tokens < 402_000, "fixture must shrink: {post_tokens}");
+
+    // A cold restart: only the saved session is available.
+    drop(agent);
+    let saved = Session::load(&session_id).expect("session reload");
+    assert_eq!(
+        saved.context_occupancy_tokens(),
+        Some(post_tokens),
+        "the replayed occupancy must describe the compacted prompt"
+    );
+    assert!(
+        saved.replay_events().iter().any(|event| matches!(
+            &event.kind,
+            crate::session::StoredReplayEventKind::Compaction {
+                post_tokens: Some(stored),
+                ..
+            } if *stored == post_tokens
+        )),
+        "the native compaction divider must be part of the saved replay log"
+    );
+}
 
 #[tokio::test]
 async fn context_breakdown_counts_only_outbound_snapcompact_checkpoint() {

@@ -839,6 +839,33 @@ impl Agent {
             .record_compaction_event(event, event.method.as_deref(), summary.as_deref());
     }
 
+    /// Build the client-facing divider for a provider-native compaction.
+    ///
+    /// The same event is written to the replay log and sent to attached
+    /// clients, so a reloaded transcript keeps the post-compaction size instead
+    /// of the prompt usage the compaction replaced.
+    fn native_compaction_event(
+        trigger: String,
+        pre_tokens: Option<u64>,
+        post_tokens: Option<u64>,
+        compacted_count: usize,
+    ) -> crate::compaction::CompactionEvent {
+        crate::compaction::CompactionEvent {
+            trigger,
+            method: Some("native".to_string()),
+            pre_tokens,
+            post_tokens,
+            tokens_saved: pre_tokens
+                .zip(post_tokens)
+                .map(|(pre, post)| pre.saturating_sub(post)),
+            duration_ms: None,
+            messages_dropped: None,
+            messages_compacted: Some(compacted_count),
+            summary_chars: None,
+            active_messages: None,
+        }
+    }
+
     fn apply_openai_native_compaction(
         &mut self,
         encrypted_content: String,

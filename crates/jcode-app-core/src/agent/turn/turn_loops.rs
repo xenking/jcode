@@ -384,7 +384,7 @@ impl Agent {
             // Track tool results from provider (already executed by Claude Code CLI)
             let mut sdk_tool_results: std::collections::HashMap<String, (String, bool)> =
                 std::collections::HashMap::new();
-            let mut openai_native_compaction: Option<(String, usize)> = None;
+            let mut openai_native_compaction: Option<(String, usize, Option<u64>, String)> = None;
 
             let mut retry_after_compaction = false;
             let mut retry_after_network_recovery = false;
@@ -870,8 +870,12 @@ impl Agent {
                         openai_encrypted_content,
                     } => {
                         if let Some(encrypted_content) = openai_encrypted_content {
-                            openai_native_compaction
-                                .get_or_insert((encrypted_content, self.session.message_count()));
+                            openai_native_compaction.get_or_insert((
+                                encrypted_content,
+                                self.session.message_count(),
+                                pre_tokens,
+                                trigger.clone(),
+                            ));
                         }
                         if print_output {
                             let tokens_str = pre_tokens
@@ -1228,8 +1232,19 @@ impl Agent {
 
             let cache_breaker_invalidated =
                 tools_forbidden || !saw_message_end || openai_native_compaction.is_some();
-            if let Some((encrypted_content, compacted_count)) = openai_native_compaction.take() {
-                let _ = self.apply_openai_native_compaction(encrypted_content, compacted_count)?;
+            if let Some((encrypted_content, compacted_count, native_pre_tokens, native_trigger)) =
+                openai_native_compaction.take()
+            {
+                let (estimated_pre_tokens, post_tokens) =
+                    self.apply_openai_native_compaction(encrypted_content, compacted_count)?;
+                let event = Self::native_compaction_event(
+                    native_trigger,
+                    native_pre_tokens.or(estimated_pre_tokens),
+                    post_tokens,
+                    compacted_count,
+                );
+                self.record_compaction_divider(&event);
+                self.persist_session_best_effort("native compaction divider");
             }
 
             self.observe_cache_protection(cache_breaker_route, cache_breaker_invalidated)?;
