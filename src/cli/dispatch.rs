@@ -154,6 +154,14 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             {
                 server::configure_private_server(owner_pid, temp_idle_timeout_secs);
             }
+            // A launchd KeepAlive agent sets this. It restarts the process on
+            // every exit, so the start waits instead of fighting a daemon a
+            // client started or undoing an owner stop.
+            if std::env::var("JCODE_SERVE_SUPERVISED").as_deref() == Ok("1")
+                && !(replace || temporary_server)
+            {
+                server_lifecycle::await_supervised_turn().await;
+            }
             // Desktop can start the daemon without launching a TUI. The helper
             // checks the sandbox and temporary scope set above.
             commands::ensure_menubar_helper_running();

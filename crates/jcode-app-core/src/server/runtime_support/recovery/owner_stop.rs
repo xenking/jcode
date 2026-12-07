@@ -5,6 +5,7 @@
 //! The next start reads it: with the record the owner ended those turns on
 //! purpose and nothing resumes. Without it the daemon was ended by something
 //! else (a logout, an OS force-quit, a crash) and its recorded turns continue.
+//! A supervisor reads it too, so an automatic restart never undoes a stop.
 
 use super::{
     ReloadRecoveryRecord, ReloadRecoveryStatus, lock_store, read_record_at, recovery_dir,
@@ -24,6 +25,33 @@ pub struct OwnerStop {
 
 fn path() -> Result<PathBuf> {
     Ok(crate::storage::jcode_dir()?.join("owner-stop.json"))
+}
+
+/// What a supervised daemon start does, decided from the socket and the owner's
+/// recorded intent alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SupervisedTurn {
+    /// The socket is free and the owner did not stop the daemon: be the daemon.
+    Serve,
+    /// Another daemon owns the socket. Leave it alone and watch for its exit.
+    WaitForDaemon,
+    /// The owner stopped the daemon. Stay down until a client starts one.
+    WaitForClient,
+}
+
+/// A record that cannot be read counts as a stop: restarting a daemon the owner
+/// stopped is the worse mistake, and any client start recovers from a hold.
+pub fn supervised_turn(
+    listener_live: bool,
+    owner_stop: &Result<Option<OwnerStop>>,
+) -> SupervisedTurn {
+    if listener_live {
+        SupervisedTurn::WaitForDaemon
+    } else if !matches!(owner_stop, Ok(None)) {
+        SupervisedTurn::WaitForClient
+    } else {
+        SupervisedTurn::Serve
+    }
 }
 
 /// Prefix of the reload id a terminated daemon stamps on the intents it records
@@ -156,4 +184,46 @@ fn remove(path: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stop() -> Result<Option<OwnerStop>> {
+        Ok(Some(OwnerStop {
+            pid: 1,
+            requested_at: String::new(),
+            reason: "jcode server stop".into(),
+        }))
+    }
+
+    #[test]
+    fn a_free_socket_with_no_owner_stop_is_served() {
+        assert_eq!(supervised_turn(false, &Ok(None)), SupervisedTurn::Serve);
+    }
+
+    #[test]
+    fn a_daemon_a_client_started_is_never_fought() {
+        assert_eq!(
+            supervised_turn(true, &Ok(None)),
+            SupervisedTurn::WaitForDaemon
+        );
+        assert_eq!(
+            supervised_turn(true, &stop()),
+            SupervisedTurn::WaitForDaemon
+        );
+    }
+
+    #[test]
+    fn an_owner_stop_is_not_undone_by_a_restart() {
+        assert_eq!(
+            supervised_turn(false, &stop()),
+            SupervisedTurn::WaitForClient
+        );
+        assert_eq!(
+            supervised_turn(false, &Err(anyhow::anyhow!("unreadable"))),
+            SupervisedTurn::WaitForClient
+        );
+    }
 }

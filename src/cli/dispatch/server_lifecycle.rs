@@ -27,6 +27,34 @@ pub(crate) async fn server_is_running() -> bool {
     server_is_running_at(&server::socket_path()).await
 }
 
+/// How often a supervised start looks again while it waits.
+const SUPERVISED_POLL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Block a supervised `jcode serve` until it is its turn to be the daemon.
+///
+/// A service manager restarts this process whenever it exits, so what it does
+/// at start decides whether the restart is safe: another daemon on the socket
+/// (started by Desktop or a CLI client) is left alone, and an owner stop is not
+/// undone. The wait ends when the socket is free and no stop is recorded, for
+/// instance because the daemon that held it was killed by something other than
+/// its owner.
+pub(super) async fn await_supervised_turn() {
+    let socket = server::socket_path();
+    let mut last = None;
+    loop {
+        let listener_live = server::has_live_listener(&socket).await;
+        let turn = server::owner_stop::supervised_turn(listener_live, &server::owner_stop::peek());
+        if last != Some(turn) {
+            crate::logging::info(&format!("Supervised start: {turn:?}"));
+            last = Some(turn);
+        }
+        if turn == server::owner_stop::SupervisedTurn::Serve {
+            return;
+        }
+        tokio::time::sleep(SUPERVISED_POLL).await;
+    }
+}
+
 pub(super) async fn wait_for_existing_reload_server(context: &str) -> bool {
     if let Some(state) = server::recent_reload_state(std::time::Duration::from_secs(30)) {
         match state.phase {
