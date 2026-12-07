@@ -175,9 +175,9 @@ impl Agent {
             return Ok(false);
         }
         self.mark_swarm_worker()?;
-        self.preview_swarm_retune(model, effort)?;
+        let effort = self.preview_swarm_retune(model, effort)?;
         self.switch_session_model(model)?;
-        if let Some(effort) = effort {
+        if let Some(effort) = effort.as_deref() {
             self.set_reasoning_effort(effort)?;
         }
         self.enforce_worker_request()?;

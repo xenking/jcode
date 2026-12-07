@@ -70,6 +70,173 @@ impl Agent {
         );
         Ok(())
     }
+
+    /// Validate a swarm worker retune before the live provider switches, and
+    /// return the effort to apply afterwards. A retune that names no effort
+    /// keeps the worker's policy: its current effort, else the spawn chain
+    /// (profile, `agents.swarm_effort`, default), fitted to the target model's
+    /// effort ladder and clamped by its caps and pool rules.
+    pub(crate) fn preview_swarm_retune(
+        &self,
+        model: &str,
+        effort: Option<&str>,
+    ) -> Result<Option<String>> {
+        use jcode_provider_core::SpeedMode;
+        let candidate = self.provider.fork();
+        crate::provider::set_model_with_auth_refresh(candidate.as_ref(), model)?;
+        let speed = self.session.speed_state().selection.filter(|choice| {
+            choice.mode != SpeedMode::Standard
+                && choice.model == candidate.model()
+                && candidate.speed_route_identity().as_deref() == Some(choice.route.as_str())
+        });
+        let candidate_model = candidate.model();
+        let candidate_model = candidate
+            .explicit_provider_pin_for_current_model()
+            .map(|pin| format!("{candidate_model}@{pin}"))
+            .unwrap_or(candidate_model);
+        let provider_key = crate::provider::MultiProvider::session_provider_key_after_model_switch(
+            model,
+            candidate.name(),
+            self.session.provider_key(),
+        );
+        self.validate_granted_worker_route(
+            provider_key.as_deref().unwrap_or_else(|| candidate.name()),
+            &candidate_model,
+        )?;
+        let (applied, expected) = match effort.map(str::trim).filter(|effort| !effort.is_empty()) {
+            Some(requested) => {
+                let capped = Self::worker_effort_for_provider(
+                    candidate.as_ref(),
+                    provider_key.as_deref(),
+                    requested,
+                )?;
+                candidate.set_reasoning_effort(&capped)?;
+                // The provider may normalize what it stores.
+                let stored = candidate.reasoning_effort();
+                (Some(capped), stored)
+            }
+            None => {
+                let kept = self.kept_retune_effort(candidate.as_ref(), provider_key.as_deref())?;
+                // The provider may normalize the effort and can even change
+                // models with it, so validate what the candidate now reports.
+                let expected = candidate.reasoning_effort();
+                (kept, expected)
+            }
+        };
+        let candidate_model = candidate.model();
+        if let Some(choice) = &speed {
+            anyhow::ensure!(
+                choice.model == candidate_model
+                    && candidate.speed_route_identity().as_deref() == Some(choice.route.as_str())
+                    && Self::cap_worker_speed(
+                        candidate.as_ref(),
+                        provider_key.as_deref(),
+                        choice.mode
+                    ) == choice.mode
+                    && self.session.is_worker_speed_approved(choice),
+                "This retune would invalidate the worker's approved speed. Select Standard before retuning."
+            );
+        }
+        self.validate_granted_worker_route(
+            provider_key.as_deref().unwrap_or_else(|| candidate.name()),
+            &candidate_model,
+        )?;
+        self.validate_granted_worker_effort(expected.as_deref())?;
+        anyhow::ensure!(
+            (speed.is_none()
+                && !crate::session::WorkerModelApproval::required_for(&candidate_model))
+                || self.session.is_worker_model_approved(
+                    &candidate_model,
+                    candidate.name(),
+                    expected.as_deref(),
+                ),
+            "This model and effort require matching owner approval for this worker"
+        );
+        Ok(applied)
+    }
+
+    /// Effort a silent retune keeps, applied to the candidate. `None` when the
+    /// target advertises no effort ladder, leaving the provider's own state.
+    fn kept_retune_effort(
+        &self,
+        candidate: &dyn crate::provider::Provider,
+        provider_key: Option<&str>,
+    ) -> Result<Option<String>> {
+        let available = candidate.available_efforts();
+        if available.is_empty() {
+            return Ok(None);
+        }
+        let agents = &crate::config::config().agents;
+        let wanted = self.provider.reasoning_effort().or_else(|| {
+            let profile_effort = self.agent_profile().and_then(|name| {
+                match crate::agent_profile::resolve_profile(name, agents) {
+                    Ok(profile) => profile.effort,
+                    Err(error) => {
+                        crate::logging::warn(&format!(
+                            "[agent_profile] silent retune uses the spawn effort fallback: {error}"
+                        ));
+                        None
+                    }
+                }
+            });
+            resolve_swarm_spawn_effort(profile_effort.as_deref(), agents.swarm_effort.as_deref())
+        });
+        let Some(wanted) = wanted else {
+            return Ok(None);
+        };
+        let capped = Self::worker_effort_for_provider(candidate, provider_key, &wanted)?;
+        let fitted = nearest_supported_effort(&available, &capped);
+        candidate.set_reasoning_effort(&fitted)?;
+        Ok(Some(fitted))
+    }
+}
+
+/// Nearest level `available` can express at or below `requested`: the request
+/// itself, else the closest lower level, else the lowest available. Keeps a
+/// retuned worker's policy on a model with a shorter effort ladder instead of
+/// failing the switch.
+fn nearest_supported_effort(available: &[&str], requested: &str) -> String {
+    if available.is_empty() || available.contains(&requested) {
+        return requested.to_string();
+    }
+    // Swarm sentinels are not rungs; their policy is the root swarm effort.
+    let requested = crate::prompt::swarm_root_reasoning_effort(requested).unwrap_or(requested);
+    let Some(wanted) = jcode_provider_core::reasoning_effort_rank(requested) else {
+        return requested.to_string();
+    };
+    let ranked = || {
+        available.iter().filter_map(|level| {
+            jcode_provider_core::reasoning_effort_rank(level).map(|rank| (rank, *level))
+        })
+    };
+    ranked()
+        .filter(|(rank, _)| *rank <= wanted)
+        .max_by_key(|(rank, _)| *rank)
+        .or_else(|| ranked().min_by_key(|(rank, _)| *rank))
+        .map(|(_, level)| level.to_string())
+        .unwrap_or_else(|| requested.to_string())
+}
+
+/// Reasoning effort for spawned swarm workers when neither the request nor
+/// `agents.swarm_effort` sets one.
+pub(crate) const DEFAULT_SWARM_WORKER_EFFORT: &str = "low";
+
+/// Reasoning effort for a swarm worker when the request, the profile, and
+/// `agents.swarm_effort` are all silent. Spawns pass their requested effort
+/// first; a retune passes the worker's current effort.
+pub(crate) fn resolve_swarm_spawn_effort(
+    requested_effort: Option<&str>,
+    configured_swarm_effort: Option<&str>,
+) -> Option<String> {
+    let clean = |effort: Option<&str>| {
+        effort
+            .map(str::trim)
+            .filter(|effort| !effort.is_empty())
+            .map(str::to_string)
+    };
+    clean(requested_effort)
+        .or_else(|| clean(configured_swarm_effort))
+        .or_else(|| Some(DEFAULT_SWARM_WORKER_EFFORT.to_string()))
 }
 
 pub(crate) fn narrow<const N: usize>(
