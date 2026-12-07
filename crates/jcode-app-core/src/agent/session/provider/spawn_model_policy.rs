@@ -117,7 +117,10 @@ impl Agent {
             }
             None => {
                 let kept = self.kept_retune_effort(candidate.as_ref(), provider_key.as_deref())?;
-                (kept.clone(), kept)
+                // Without an override the provider's own effort stays in force,
+                // so a grant cap must check that value.
+                let expected = kept.clone().or_else(|| candidate.reasoning_effort());
+                (kept, expected)
             }
         };
         let candidate_model = candidate.model();
