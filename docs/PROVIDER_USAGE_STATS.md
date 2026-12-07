@@ -2,7 +2,7 @@
 
 One request row contains a request ID, session ID, UTC time, provider, served model, route, fresh input, output, cache reads and writes, and optional cost in USD micros. The daemon records the last usage snapshot for each reported upstream attempt, including a retry that reported usage before being abandoned. It keeps older cache-miss diagnostics and extends the existing SQLite ledger without changing the table used by older writers.
 
-`omp stats` 19.4.0 reads request usage from session JSONL into SQLite, indexes it by time, and uses hourly rollups for its dashboard. It offers `--summary` and `--json`. Its cache-rate denominator is fresh input plus cache reads, excluding writes. Jcode uses the same denominator. In Jcode, `input_tokens`, `cache_read_tokens`, and `cache_write_tokens` are disjoint for new rows. Older ledger rows count known prompt and output tokens, but do not disclose the write split or cost. Coverage counts distinguish that history from reported zeroes and distinguish API-equivalent estimates from metered amounts.
+Cache hit rate is cache reads divided by fresh input plus cache reads, excluding writes. `input_tokens`, `cache_read_tokens`, and `cache_write_tokens` are disjoint for new rows. Older ledger rows count known prompt and output tokens, but do not disclose the write split or cost. Coverage counts distinguish that history from reported zeroes and distinguish API-equivalent estimates from metered amounts.
 
 ```sh
 jcode stats --summary --days 7

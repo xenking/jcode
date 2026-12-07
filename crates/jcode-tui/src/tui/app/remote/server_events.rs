@@ -1336,8 +1336,7 @@ fn handle_server_event_inner(
                 format!("Usage stats (all time)\n\nTotal: {}", stats.total)
             };
             for row in stats.by_model {
-                use std::fmt::Write as _;
-                let _ = write!(text, "\n{}/{}: {}", row.provider, row.model, row.totals);
+                text.push_str(&format!("\n{}/{}: {}", row.provider, row.model, row.totals));
             }
             app.push_display_message(DisplayMessage::system(text));
             true

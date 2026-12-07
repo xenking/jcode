@@ -118,12 +118,10 @@ pub(super) async fn execute(
                 format!("# Usage stats (all time)\n\nTotal: {}", stats.total)
             };
             for row in &stats.by_model {
-                use std::fmt::Write as _;
-                let _ = write!(
-                    message,
+                message.push_str(&format!(
                     "\n\n{}/{}: {}",
                     row.provider, row.model, row.totals
-                );
+                ));
             }
             Ok((serde_json::to_value(stats)?, message))
         }

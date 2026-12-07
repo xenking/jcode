@@ -27,7 +27,7 @@ pub struct UsageTotals {
     pub cost_micros: Option<u64>,
     pub priced_requests: u64,
     pub estimated_cost_requests: u64,
-    /// OMP-compatible: cache reads divided by fresh input plus cache reads.
+    /// Cache reads divided by fresh input plus cache reads, excluding writes.
     pub cache_hit_ratio: Option<f64>,
 }
 

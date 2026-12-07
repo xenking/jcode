@@ -41,3 +41,36 @@ pub(super) fn run(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::cli::args::{Args, Command};
+    use clap::Parser;
+
+    #[test]
+    fn stats_api_socket_does_not_override_the_native_socket_option() {
+        let args = Args::try_parse_from([
+            "jcode",
+            "--socket",
+            "native.sock",
+            "stats",
+            "--json",
+            "--api-socket",
+            "api.sock",
+        ])
+        .unwrap();
+        assert_eq!(args.socket.as_deref(), Some("native.sock"));
+        match args.command {
+            Some(Command::Stats {
+                json, api_socket, ..
+            }) => {
+                assert!(json);
+                assert_eq!(
+                    api_socket.as_deref(),
+                    Some(std::path::Path::new("api.sock"))
+                );
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+}

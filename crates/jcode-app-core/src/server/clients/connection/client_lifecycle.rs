@@ -314,7 +314,7 @@ pub(super) async fn handle_client(
                 if let Request::GetUsageStats { id, query } = request {
                     return write_direct_event(
                         &writer,
-                        &crate::server::usage_stats_reply(id, query).await,
+                        &crate::server::usage_stats::reply(id, query).await,
                     )
                     .await;
                 }
