@@ -256,10 +256,11 @@ async fn gate_rechecks_a_catalog_target_and_switches_only_to_the_chosen_route() 
     let service = Arc::new(RoutingService::new(env.clone()));
     let stale = catalog_route("openai:stale", "model-second");
     let ready = catalog_route("openai:ready", "model-third");
+    let selected = catalog_route("openai:ready", "model-fourth");
     let (tx, mut events) = mpsc::unbounded_channel();
     let sink = CatalogSink {
         events: Sink(tx),
-        routes: vec![stale.clone(), ready.clone()],
+        routes: vec![stale.clone(), ready.clone(), selected.clone()],
     };
     let request = input("claude:a", Seam::Cold, Role::Interactive);
     let turn = tokio::spawn({
@@ -290,6 +291,22 @@ async fn gate_rechecks_a_catalog_target_and_switches_only_to_the_chosen_route() 
         ]
     );
     assert!(!turn.is_finished());
+    let route_id = |options: &[RoutingGateOption], model: &str| {
+        options
+            .iter()
+            .find_map(|option| match option {
+                RoutingGateOption::Switch {
+                    target: Some(target),
+                    ..
+                } => target
+                    .model_choices
+                    .iter()
+                    .find(|choice| choice.model == model)
+                    .map(|choice| choice.route_id),
+                _ => None,
+            })
+            .expect("the exact model should be offered")
+    };
 
     let (routing, egress) = env.routing();
     let policy = Policy::from_config(&routing, &egress).unwrap();
@@ -298,8 +315,8 @@ async fn gate_rechecks_a_catalog_target_and_switches_only_to_the_chosen_route() 
     assert!(service.answer_gate(
         "session-1",
         &gate_id,
-        RoutingGateChoice::Switch {
-            account: stale.account.to_string()
+        RoutingGateChoice::SwitchModel {
+            route_id: route_id(&options, &stale.selection.model)
         }
     ));
     assert!(matches!(
@@ -316,8 +333,8 @@ async fn gate_rechecks_a_catalog_target_and_switches_only_to_the_chosen_route() 
     assert!(service.answer_gate(
         "session-1",
         &gate_id,
-        RoutingGateChoice::Switch {
-            account: ready.account.to_string()
+        RoutingGateChoice::SwitchModel {
+            route_id: route_id(&options, &selected.selection.model)
         }
     ));
     let Plan::GateSwitch {
@@ -330,7 +347,7 @@ async fn gate_rechecks_a_catalog_target_and_switches_only_to_the_chosen_route() 
     };
     assert_eq!(
         (outcome.account, selection),
-        (ready.account, ready.selection)
+        (selected.account, selected.selection)
     );
     assert!(
         env.state().sessions.is_empty(),

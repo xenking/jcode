@@ -31,7 +31,8 @@ use jcode_routing_policy::{
 pub use jcode_routing_policy::{CacheContext, CacheFactors, Seam};
 
 use crate::protocol::{
-    RoutingGateChoice, RoutingGateLimit, RoutingGateOption, RoutingGateTarget, ServerEvent,
+    RoutingGateChoice, RoutingGateLimit, RoutingGateModelChoice, RoutingGateOption,
+    RoutingGateTarget, ServerEvent,
 };
 use crate::usage::ResetMode;
 
@@ -905,7 +906,7 @@ fn role_label(role: Role) -> &'static str {
 }
 
 fn wire_option(option: &GateOption, targets: &[OfferedRoute]) -> RoutingGateOption {
-    let target = |id: &AccountId| {
+    let target = |id: &AccountId, include_choices: bool| {
         targets
             .iter()
             .find(|offered| &offered.route.account == id)
@@ -913,18 +914,34 @@ fn wire_option(option: &GateOption, targets: &[OfferedRoute]) -> RoutingGateOpti
                 model: offered.route.selection.model.clone(),
                 provider: offered.route.selection.provider_label.clone(),
                 paid: offered.paid(),
+                model_choices: if include_choices {
+                    targets
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, offer)| &offer.route.account == id)
+                        .map(|(route_id, offer)| RoutingGateModelChoice {
+                            route_id,
+                            model: offer.route.selection.model.clone(),
+                            provider: offer.route.selection.provider_label.clone(),
+                            api_method: offer.route.selection.api_method.clone(),
+                            paid: offer.paid(),
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                },
             })
     };
     match option {
         GateOption::Switch { account, detail } => RoutingGateOption::Switch {
             account: account.to_string(),
             detail: detail.clone(),
-            target: target(account),
+            target: target(account, true),
         },
         GateOption::CompactSwitch { account, detail } => RoutingGateOption::CompactSwitch {
             account: account.to_string(),
             detail: detail.clone(),
-            target: target(account),
+            target: target(account, false),
         },
         GateOption::RedeemReset {
             account,

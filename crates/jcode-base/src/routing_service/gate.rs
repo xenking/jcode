@@ -197,6 +197,7 @@ impl RoutingService {
         let session = input.session_id.as_str();
         match choice {
             RoutingGateChoice::Cancel => Applied::Cancelled,
+            RoutingGateChoice::SwitchModel { .. } => Applied::Ignored,
             RoutingGateChoice::Wait => request
                 .options
                 .iter()
@@ -282,6 +283,9 @@ impl GateRequest {
         choice: &RoutingGateChoice,
     ) -> Option<(&super::gate_routes::OfferedRoute, bool)> {
         let (account, compact) = match choice {
+            RoutingGateChoice::SwitchModel { route_id } => {
+                return self.routes.get(*route_id).map(|route| (route, false));
+            }
             RoutingGateChoice::Switch { account } => (account, false),
             RoutingGateChoice::CompactSwitch { account } => (account, true),
             _ => return None,

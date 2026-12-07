@@ -79,25 +79,31 @@ pub(super) fn offer_routes(
             || gate
                 .routes
                 .iter()
-                .any(|offered| offered.route.account == route.account)
+                .any(|offered| offered.route.matches(&route))
         {
             continue;
         }
         let Some(eligibility) = route.eligibility(&facts) else {
             continue;
         };
-        let detail = format!(
-            "{} · {} via {}",
-            eligibility.detail, route.selection.model, route.selection.provider_label
-        );
-        gate.options.push(GateOption::Switch {
-            account: route.account.clone(),
-            detail: detail.clone(),
-        });
-        if same_model(&route) && existing.iter().any(|option| {
-            matches!(option, GateOption::CompactSwitch { account, .. } if account == &route.account)
-        }) {
-            gate.options.push(GateOption::CompactSwitch { account: route.account.clone(), detail });
+        if !gate
+            .routes
+            .iter()
+            .any(|offer| offer.route.account == route.account)
+        {
+            let detail = format!(
+                "{} · {} via {}",
+                eligibility.detail, route.selection.model, route.selection.provider_label
+            );
+            gate.options.push(GateOption::Switch {
+                account: route.account.clone(),
+                detail: detail.clone(),
+            });
+            if same_model(&route) && existing.iter().any(|option| {
+                matches!(option, GateOption::CompactSwitch { account, .. } if account == &route.account)
+            }) {
+                gate.options.push(GateOption::CompactSwitch { account: route.account.clone(), detail });
+            }
         }
         gate.routes.push(OfferedRoute {
             route,
