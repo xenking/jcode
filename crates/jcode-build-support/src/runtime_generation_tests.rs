@@ -5,7 +5,7 @@ use super::*;
 fn inherited_identity_rejects_non_utf8_environment() {
     use std::os::unix::ffi::OsStringExt;
     const CHILD: &str = "JCODE_TEST_INVALID_RUNTIME_IDENTITY";
-    if std::env::var_os(CHILD).is_some() {
+    if jcode_env::var_os(CHILD).is_some() {
         assert!(capture_identity("abcdef123").is_err());
         return;
     }
@@ -320,7 +320,7 @@ mod handoff_env {
     /// Runs inside the child spawned by the test above.
     #[test]
     fn child_consume() {
-        if std::env::var_os(CHILD).as_deref() != Some(std::ffi::OsStr::new("consume")) {
+        if jcode_env::var_os(CHILD).as_deref() != Some(std::ffi::OsStr::new("consume")) {
             return;
         }
         let expected = self_target();
@@ -333,7 +333,7 @@ mod handoff_env {
         forget_inherited_handoff_env();
         for key in handoff_keys() {
             assert!(
-                std::env::var_os(key).is_none(),
+                jcode_env::var_os(key).is_none(),
                 "{key} must not survive identity capture"
             );
         }
@@ -368,7 +368,7 @@ mod handoff_env {
 
     #[test]
     fn child_stale() {
-        if std::env::var_os(CHILD).as_deref() != Some(std::ffi::OsStr::new("stale")) {
+        if jcode_env::var_os(CHILD).as_deref() != Some(std::ffi::OsStr::new("stale")) {
             return;
         }
         let identity = capture_identity("abcdef123").expect("a stale target must not be fatal");
@@ -385,7 +385,7 @@ mod handoff_env {
 
         forget_inherited_handoff_env();
         for key in handoff_keys() {
-            assert!(std::env::var_os(key).is_none(), "{key} must be dropped");
+            assert!(jcode_env::var_os(key).is_none(), "{key} must be dropped");
         }
         println!("HANDOFF-CHILD-OK");
     }
@@ -405,7 +405,7 @@ mod handoff_env {
 
     #[test]
     fn child_ignore() {
-        if std::env::var_os(CHILD).as_deref() != Some(std::ffi::OsStr::new("ignore")) {
+        if jcode_env::var_os(CHILD).as_deref() != Some(std::ffi::OsStr::new("ignore")) {
             return;
         }
         forget_inherited_handoff_env();
@@ -443,7 +443,7 @@ mod handoff_env {
 
     #[test]
     fn child_generation() {
-        if std::env::var_os(CHILD).as_deref() != Some(std::ffi::OsStr::new("generation")) {
+        if jcode_env::var_os(CHILD).as_deref() != Some(std::ffi::OsStr::new("generation")) {
             return;
         }
         let identity = capture_identity("abcdef123").expect("identity captured");
@@ -451,7 +451,7 @@ mod handoff_env {
         forget_inherited_handoff_env();
 
         let script = PathBuf::from(
-            std::env::var("JCODE_TEST_HANDOFF_EXEC_BINARY").expect("exec binary path"),
+            jcode_env::var("JCODE_TEST_HANDOFF_EXEC_BINARY").expect("exec binary path"),
         );
         let target = pin_path(&script).unwrap();
         let mut exec = Command::new(&target.binary_path);

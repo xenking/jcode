@@ -55,6 +55,13 @@
 //! only when its existing ancestors stay inside the disposable directory.
 //! The filesystem check is a snapshot, not an execution sandbox.
 
+//! This is defense in depth, not a sandbox. A determined or unlucky
+//! `sh -c "$(printf ...)"` can defeat any static parser, which is exactly why
+//! [`RiskLevel::Confirm`] is a reflection prompt rather than a hard block, and
+//! why the catastrophic tier is a small, absolute, path-based deny that does
+//! not depend on parsing the command correctly.
+#![deny(unsafe_code)]
+
 mod assign;
 mod checkout;
 mod functions;
@@ -193,13 +200,13 @@ impl RiskContext {
 }
 
 fn env_path(name: &str) -> Option<std::path::PathBuf> {
-    std::env::var_os(name)
+    jcode_env::var_os(name)
         .filter(|value| !value.is_empty())
         .map(std::path::PathBuf::from)
 }
 
 fn dirs_home() -> Option<std::path::PathBuf> {
-    std::env::var_os("HOME")
+    jcode_env::var_os("HOME")
         .filter(|h| !h.is_empty())
         .map(std::path::PathBuf::from)
 }

@@ -41,7 +41,7 @@ fn buffer_rows(terminal: &Terminal<TestBackend>) -> Vec<String> {
 }
 
 fn fact_test_state(input: String, scheduled: bool) -> TestState {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/test".to_string());
+    let home = jcode_env::var("HOME").unwrap_or_else(|_| "/home/test".to_string());
     let ambient_info = scheduled.then(|| info_widget::AmbientWidgetData {
         show_widget: false,
         status: crate::ambient::AmbientStatus::Idle,
@@ -383,7 +383,7 @@ fn overscroll_line_row(state: &TestState, width: u16) -> String {
 fn overscroll_badge_uses_runtime_kind_not_ssh_hostname() {
     const CHILD: &str = "JCODE_TEST_OVERSCROLL_REMOTE_KIND";
     const HOST: &str = "serverless-build";
-    if let Ok(scenario) = std::env::var(CHILD) {
+    if let Ok(scenario) = jcode_env::var(CHILD) {
         let app = crate::tui::app::App::new_for_remote_with_options(None, true);
         let mut terminal = Terminal::new(TestBackend::new(200, 1)).expect("test terminal");
         terminal

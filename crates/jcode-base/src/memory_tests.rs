@@ -29,7 +29,7 @@ async fn recall_skips_empty_queries_and_zero_limits() {
 fn manager_scope_active_filter_and_storage_failures() {
     let _guard = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let old = std::env::var_os("JCODE_HOME");
+    let old = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", home.path());
     let result = std::panic::catch_unwind(|| {
         let manager = MemoryManager::new_test().with_skills(false);
@@ -106,7 +106,7 @@ async fn extracted_memory_uses_decisions_and_falls_back_when_offline() {
     }
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let old = std::env::var_os("JCODE_HOME");
+    let old = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", home.path());
     let manager = MemoryManager::new().with_project_dir("/memory-decision-test");
     let id = manager
@@ -225,7 +225,7 @@ where
     F: FnOnce(&Path) -> T,
 {
     let _guard = crate::storage::lock_test_env();
-    let old = std::env::var("JCODE_HOME").ok();
+    let old = jcode_env::var("JCODE_HOME").ok();
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("time went backwards")

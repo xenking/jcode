@@ -1023,6 +1023,21 @@ fn jcode_me(memory_used: u64, upgrade: bool) -> crate::subscription_api::Subscri
 }
 
 #[test]
+fn jcode_usage_exposes_advertised_model_capability() {
+    for models in [true, false] {
+        let mut me = jcode_me(100, true);
+        me.capabilities.models = models;
+        let report = jcode_usage_report(&me);
+        assert_eq!(report.models, Some(models));
+        assert!(report.error.is_none());
+        assert!(!report.limits.is_empty(), "account features remain visible");
+    }
+    // Older gateways omit models, which their existing /me contract defines as false.
+    assert_eq!(jcode_usage_report(&jcode_me(100, true)).models, Some(false));
+    assert_eq!(ProviderUsage::default().models, None);
+}
+
+#[test]
 fn jcode_usage_shows_monthly_inference_spending_and_remaining() {
     let mut me = jcode_me(100, true);
     me.usage.used_usd = 12.5;
@@ -1231,8 +1246,8 @@ fn cursor_plan_usage_report_builds_named_limits() {
 async fn a_cursor_login_without_usage_does_not_ask_for_an_api_key() {
     let _guard = crate::storage::lock_test_env();
     let home = tempfile::TempDir::new().unwrap();
-    let previous_home = std::env::var_os("JCODE_HOME");
-    let previous_key = std::env::var_os("CURSOR_API_KEY");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
+    let previous_key = jcode_env::var_os("CURSOR_API_KEY");
     crate::env::set_var("JCODE_HOME", home.path());
     crate::env::remove_var("CURSOR_API_KEY");
     let tokens = crate::auth::cursor::CursorDirectTokens {

@@ -15,7 +15,7 @@ impl IsolatedTelemetryEnv {
             "JCODE_HOOK_SESSION_END",
         ]
         .into_iter()
-        .map(|key| (key, std::env::var_os(key)))
+        .map(|key| (key, jcode_env::var_os(key)))
         .collect();
         crate::env::set_var("JCODE_HOME", home.path());
         crate::env::set_var("JCODE_NO_TELEMETRY", "1");

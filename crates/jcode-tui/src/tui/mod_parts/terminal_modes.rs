@@ -95,7 +95,7 @@ pub fn adopt_keyboard_enhancement_ownership() {
 }
 
 pub(super) fn inside_tmux() -> bool {
-    std::env::var_os("TMUX").is_some_and(|value| !value.is_empty())
+    jcode_env::var_os("TMUX").is_some_and(|value| !value.is_empty())
 }
 
 pub(super) fn enable_keyboard_enhancement_to(

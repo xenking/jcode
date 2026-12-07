@@ -39,7 +39,7 @@ const ATTACH_WAIT_ENV: &str = "JCODE_MCP_APPROVAL_ATTACH_WAIT_SECS";
 const DEFAULT_ATTACH_WAIT: Duration = Duration::from_secs(30);
 
 fn attach_wait() -> Duration {
-    match std::env::var(ATTACH_WAIT_ENV) {
+    match jcode_env::var(ATTACH_WAIT_ENV) {
         Ok(raw) => match raw.trim().parse() {
             Ok(secs) => Duration::from_secs(secs),
             Err(_) => DEFAULT_ATTACH_WAIT,

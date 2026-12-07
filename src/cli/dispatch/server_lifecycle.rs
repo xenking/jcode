@@ -162,6 +162,8 @@ pub(super) fn try_acquire_spawn_lock(path: &std::path::Path) -> Result<Option<Sp
         .truncate(false)
         .open(path)?;
     let fd = file.as_raw_fd();
+    // SAFETY: `fd` belongs to `file`, which stays open for this call and then moves
+    // into the guard. flock only takes an advisory lock and touches no memory.
     let ret = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
     if ret == 0 {
         Ok(Some(SpawnLockGuard {
@@ -218,7 +220,7 @@ pub(crate) async fn maybe_prompt_server_bootstrap_login(
     // legacy headless CLI bootstrap flow. On Windows those reads may trigger
     // expensive security-product inspection even when credentials are already
     // configured, delaying every cold launch before the server is spawned.
-    let cli_bootstrap_requested = std::env::var_os("JCODE_CLI_BOOTSTRAP_LOGIN").is_some();
+    let cli_bootstrap_requested = jcode_env::var_os("JCODE_CLI_BOOTSTRAP_LOGIN").is_some();
     if !should_detect_cli_bootstrap_credentials(provider_choice, cli_bootstrap_requested) {
         startup_profile::mark("cred_check_done");
         return Ok(());
@@ -280,7 +282,7 @@ pub(super) async fn detect_bootstrap_credentials() -> BootstrapCredentialState {
     let has_openai = has_openai.unwrap_or(false);
     let has_openrouter = crate::auth::openrouter::has_credentials();
     let has_copilot = auth::copilot::has_copilot_credentials();
-    let has_api_key = std::env::var("ANTHROPIC_API_KEY").is_ok();
+    let has_api_key = jcode_env::var("ANTHROPIC_API_KEY").is_ok();
 
     BootstrapCredentialState {
         has_any: has_claude || has_openai || has_openrouter || has_copilot || has_api_key,
@@ -425,9 +427,21 @@ pub(super) async fn spawn_server_with_lifetime(
         .unwrap_or_else(std::env::current_exe)
         .context("Could not determine executable path for server spawn")?;
     let target = crate::build::runtime_generation::pin_path(&exe)?;
-    let mut cmd = ProcessCommand::new(&target.binary_path);
+    let mut cmd = jcode_env::command(&target.binary_path);
     crate::build::runtime_generation::prepare_launch(&mut cmd, &target)?;
     cmd.env_remove(selfdev::CLIENT_SELFDEV_ENV);
+    // The shared daemon outlives whichever client happened to start it, and it
+    // is the process that creates sessions — so a serverless client's inherited
+    // `JCODE_SERVERLESS_*` would pin *every* later session on that daemon to
+    // serverless, including ones that asked for `--no-serverless`. An owned
+    // server is different: a serverless run spawns it on its own per-pid socket
+    // and it needs the grant to reach the gateway, so only the shared daemon is
+    // sanitised.
+    if lifetime == ServerLifetime::Shared {
+        for key in crate::serverless_client::SERVERLESS_SESSION_ENV {
+            cmd.env_remove(key);
+        }
+    }
     if client_requested_selfdev {
         cmd.env("JCODE_DEBUG_CONTROL", "1");
     }

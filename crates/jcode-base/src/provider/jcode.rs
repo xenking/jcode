@@ -297,7 +297,7 @@ mod tests {
         // An isolated JCODE_HOME keeps a credential file on the machine running
         // the tests from supplying a base.
         let temp = tempfile::tempdir().expect("temp home");
-        let saved_home = std::env::var_os("JCODE_HOME");
+        let saved_home = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", temp.path());
         crate::subscription_catalog::clear_runtime_env();
         crate::env::remove_var(crate::subscription_catalog::JCODE_API_BASE_ENV);

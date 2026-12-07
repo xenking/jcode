@@ -190,7 +190,7 @@ mod tests {
 
     impl HomeGuard {
         fn set(path: &std::path::Path) -> Self {
-            let old = Self(std::env::var_os("JCODE_HOME"));
+            let old = Self(jcode_env::var_os("JCODE_HOME"));
             crate::env::set_var("JCODE_HOME", path);
             old
         }

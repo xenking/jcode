@@ -134,7 +134,7 @@ fn source_build_repo_dir() -> Result<PathBuf> {
 
 pub fn should_auto_update() -> bool {
     should_auto_update_with(
-        std::env::var("JCODE_NO_AUTO_UPDATE").is_ok(),
+        jcode_env::var("JCODE_NO_AUTO_UPDATE").is_ok(),
         is_release_build(),
         || std::env::current_exe().ok(),
         crate::logging::info,
@@ -162,7 +162,7 @@ fn should_auto_update_with(
 }
 
 pub fn run_git_pull_ff_only(repo_dir: &Path, quiet: bool) -> Result<()> {
-    let mut cmd = std::process::Command::new("git");
+    let mut cmd = jcode_env::command("git");
     cmd.arg("pull").arg("--ff-only");
     if quiet {
         cmd.arg("-q");
@@ -211,7 +211,7 @@ pub const UPDATE_RELEASE_URL_OVERRIDE_ENV: &str = "JCODE_UPDATE_RELEASE_URL";
 /// variable can never redirect a real install to an arbitrary download.
 fn release_url_override() -> Option<String> {
     release_url_override_with(
-        std::env::var(UPDATE_RELEASE_URL_OVERRIDE_ENV).ok(),
+        jcode_env::var(UPDATE_RELEASE_URL_OVERRIDE_ENV).ok(),
         storage::running_with_sandboxed_home(),
     )
 }
@@ -740,7 +740,7 @@ fn main_source_build_allowed() -> bool {
 
 /// Check if cargo is available on the system
 fn has_cargo() -> bool {
-    std::process::Command::new("cargo")
+    jcode_env::command("cargo")
         .arg("--version")
         .output()
         .map(|o| o.status.success())

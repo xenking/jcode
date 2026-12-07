@@ -271,7 +271,7 @@ mod tests {
                 }
             }
         }
-        let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+        let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
         crate::env::set_var("JCODE_HOME", dir.path());
         let session = "corrupt-todo-state";
         assert!(load_todos(session).unwrap().is_empty());
@@ -306,7 +306,7 @@ mod tests {
     #[test]
     fn gate_observations_round_trip_and_clear() {
         let _guard = crate::storage::lock_test_env();
-        let previous_home = std::env::var_os("JCODE_HOME");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
         let dir = tempfile::TempDir::new().expect("tempdir");
         crate::env::set_var("JCODE_HOME", dir.path());
 
@@ -351,7 +351,7 @@ mod tests {
     #[test]
     fn gate_observation_log_is_capped() {
         let _guard = crate::storage::lock_test_env();
-        let previous_home = std::env::var_os("JCODE_HOME");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
         let dir = tempfile::TempDir::new().expect("tempdir");
         crate::env::set_var("JCODE_HOME", dir.path());
 
@@ -398,7 +398,7 @@ mod tests {
     #[test]
     fn long_session_review_is_private_durable_and_one_shot() {
         let _guard = storage::lock_test_env();
-        let previous_home = std::env::var_os("JCODE_HOME");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
         let dir = tempfile::TempDir::new().expect("tempdir");
         crate::env::set_var("JCODE_HOME", dir.path());
         let session = "long-review-one-shot";
@@ -437,7 +437,7 @@ mod tests {
     #[test]
     fn plan_intent_fields_round_trip_through_storage() {
         let _guard = crate::storage::lock_test_env();
-        let previous_home = std::env::var_os("JCODE_HOME");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
         let dir = tempfile::TempDir::new().expect("tempdir");
         crate::env::set_var("JCODE_HOME", dir.path());
 
@@ -697,7 +697,7 @@ mod lane_sync_tests {
     #[test]
     fn launched_lane_mirrors_both_ways_through_real_todo_files() {
         let _guard = crate::storage::lock_test_env();
-        let previous_home = std::env::var_os("JCODE_HOME");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
         let dir = tempfile::tempdir().unwrap();
         crate::env::set_var("JCODE_HOME", dir.path());
 
@@ -798,7 +798,7 @@ mod lane_sync_tests {
     fn orchestrator_manages_local_lanes_without_copying_them_upstream() {
         let _guard = crate::storage::lock_test_env();
         let home = tempfile::tempdir().unwrap();
-        let saved = std::env::var_os("JCODE_HOME");
+        let saved = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", home.path());
 
         let assigned = laned("integrate", 1, "orchestrator");
@@ -835,7 +835,7 @@ mod lane_sync_tests {
     #[test]
     fn worker_replacement_save_persists_assigned_lane_and_phase_on_both_sides() {
         let _guard = crate::storage::lock_test_env();
-        let previous_home = std::env::var_os("JCODE_HOME");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
         let dir = tempfile::tempdir().unwrap();
         crate::env::set_var("JCODE_HOME", dir.path());
 

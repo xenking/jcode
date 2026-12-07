@@ -20,7 +20,7 @@ mod btw_start_tests {
 }
 
 fn report_reload_interaction_gap() {
-    let Ok(started) = std::env::var("JCODE_RELOAD_GAP_STARTED_MS") else {
+    let Ok(started) = jcode_env::var("JCODE_RELOAD_GAP_STARTED_MS") else {
         return;
     };
     crate::env::remove_var("JCODE_RELOAD_GAP_STARTED_MS");

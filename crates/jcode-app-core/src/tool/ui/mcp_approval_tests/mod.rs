@@ -151,7 +151,7 @@ impl Fixture {
         let mut disk = None;
         if on_disk {
             let lock = crate::storage::lock_test_env();
-            let previous = std::env::var_os("JCODE_HOME");
+            let previous = jcode_env::var_os("JCODE_HOME");
             crate::env::set_var("JCODE_HOME", home.path());
             std::fs::write(
                 home.path().join("mcp.json"),

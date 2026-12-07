@@ -163,7 +163,7 @@ async fn answers(
 fn attaching_a_session_names_its_own_provider_and_account_while_another_session_is_active() {
     let _guard = crate::storage::lock_test_env();
     let home = tempfile::TempDir::new().unwrap();
-    let previous = std::env::var_os("JCODE_HOME");
+    let previous = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", home.path());
     tokio::runtime::Builder::new_current_thread()
         .enable_all()

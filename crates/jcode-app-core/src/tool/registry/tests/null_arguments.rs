@@ -125,7 +125,7 @@ fn complete_action_fixture(name: &str, path: &str, input: &mut Value) {
 #[test]
 fn all_registered_optional_null_arguments() {
     const CHILD: &str = "JCODE_NULL_MATRIX_CHILD";
-    if std::env::var_os(CHILD).is_some() {
+    if jcode_env::var_os(CHILD).is_some() {
         return tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

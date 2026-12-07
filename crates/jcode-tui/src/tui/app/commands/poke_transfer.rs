@@ -387,7 +387,7 @@ pub(in super::super) fn poll_local_transfer_prepare(app: &mut App) -> bool {
                         .filter(|path| path.is_dir())
                         .or_else(|| std::env::current_dir().ok())
                         .unwrap_or_else(|| std::path::PathBuf::from("."));
-                    let socket = std::env::var("JCODE_SOCKET").ok();
+                    let socket = jcode_env::var("JCODE_SOCKET").ok();
                     match super::super::spawn_in_new_terminal(
                         &exe,
                         &prepared.session_id,

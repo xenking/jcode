@@ -15,11 +15,11 @@ const HOOK_COMMAND_MARKER: &str = "setup-hotkey --notify-cli-launch";
 
 /// `$CLAUDE_CONFIG_DIR/settings.json` and `$CODEX_HOME/hooks.json` (or defaults).
 fn hook_paths() -> Vec<PathBuf> {
-    let Some(home) = dirs::home_dir() else {
+    let Some(home) = jcode_env::home_dir() else {
         return Vec::new();
     };
     let dir = |var: &str, default: &str| {
-        std::env::var_os(var)
+        jcode_env::var_os(var)
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(default))
     };

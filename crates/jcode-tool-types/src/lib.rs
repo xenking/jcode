@@ -1,3 +1,5 @@
+#![deny(unsafe_code)]
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ToolOutput {
     pub output: String,

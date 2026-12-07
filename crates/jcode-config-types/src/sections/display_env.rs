@@ -129,7 +129,7 @@ impl DisplayConfig {
         reason = "Environment override parsing is intentionally explicit and grouped by config area"
     )]
     fn apply_behavior_env(&mut self) {
-        if let Ok(v) = std::env::var("JCODE_DIFF_MODE") {
+        if let Ok(v) = jcode_env::var("JCODE_DIFF_MODE") {
             match v.to_lowercase().as_str() {
                 "off" | "none" | "0" | "false" => self.diff_mode = DiffDisplayMode::Off,
                 "inline" | "on" | "1" | "true" => self.diff_mode = DiffDisplayMode::Inline,
@@ -140,7 +140,7 @@ impl DisplayConfig {
                 "file" => self.diff_mode = DiffDisplayMode::File,
                 _ => {}
             }
-        } else if let Ok(v) = std::env::var("JCODE_SHOW_DIFFS")
+        } else if let Ok(v) = jcode_env::var("JCODE_SHOW_DIFFS")
             && let Some(parsed) = parse_env_bool(&v)
         {
             self.diff_mode = if parsed {
@@ -149,42 +149,42 @@ impl DisplayConfig {
                 DiffDisplayMode::Off
             };
         }
-        if let Ok(v) = std::env::var("JCODE_PIN_IMAGES")
+        if let Ok(v) = jcode_env::var("JCODE_PIN_IMAGES")
             && let Some(parsed) = parse_env_bool(&v)
         {
             self.pin_images = parsed;
         }
-        if let Ok(v) = std::env::var("JCODE_PIN_TODOS")
+        if let Ok(v) = jcode_env::var("JCODE_PIN_TODOS")
             && let Some(parsed) = parse_env_bool(&v)
         {
             self.pin_todos = parsed;
         }
-        if let Ok(v) = std::env::var("JCODE_DISPLAY_CENTERED") {
+        if let Ok(v) = jcode_env::var("JCODE_DISPLAY_CENTERED") {
             if let Some(parsed) = parse_env_bool(&v) {
                 self.centered = parsed;
             }
         }
-        if let Ok(v) = std::env::var("JCODE_QUEUE_MODE") {
+        if let Ok(v) = jcode_env::var("JCODE_QUEUE_MODE") {
             if let Some(parsed) = parse_env_bool(&v) {
                 self.queue_mode = parsed;
             }
         }
-        if let Ok(v) = std::env::var("JCODE_AUTO_SERVER_RELOAD") {
+        if let Ok(v) = jcode_env::var("JCODE_AUTO_SERVER_RELOAD") {
             if let Some(parsed) = parse_env_bool(&v) {
                 self.auto_server_reload = parsed;
             }
         }
-        if let Ok(v) = std::env::var("JCODE_MOUSE_CAPTURE") {
+        if let Ok(v) = jcode_env::var("JCODE_MOUSE_CAPTURE") {
             if let Some(parsed) = parse_env_bool(&v) {
                 self.mouse_capture = parsed;
             }
         }
-        if let Ok(v) = std::env::var("JCODE_DEBUG_SOCKET") {
+        if let Ok(v) = jcode_env::var("JCODE_DEBUG_SOCKET") {
             if let Some(parsed) = parse_env_bool(&v) {
                 self.debug_socket = parsed;
             }
         }
-        if let Ok(v) = std::env::var("JCODE_NO_EMOJI")
+        if let Ok(v) = jcode_env::var("JCODE_NO_EMOJI")
             && let Some(parsed) = parse_env_bool(&v)
         {
             self.emoji = !parsed;
@@ -197,12 +197,12 @@ impl DisplayConfig {
         reason = "Environment override parsing is intentionally explicit and grouped by config area"
     )]
     fn apply_reasoning_env(&mut self) {
-        if let Ok(v) = std::env::var("JCODE_SHOW_THINKING") {
+        if let Ok(v) = jcode_env::var("JCODE_SHOW_THINKING") {
             if let Some(parsed) = parse_env_bool(&v) {
                 self.show_thinking = parsed;
             }
         }
-        if let Ok(v) = std::env::var("JCODE_REASONING_DISPLAY") {
+        if let Ok(v) = jcode_env::var("JCODE_REASONING_DISPLAY") {
             if let Some(mode) = ReasoningDisplayMode::parse(&v) {
                 self.set_reasoning_display(mode);
             }
@@ -211,12 +211,12 @@ impl DisplayConfig {
         // explicit choice. The desktop uses this so its transcript shows live
         // thinking out of the box without silently overriding config.
         if !self.has_explicit_reasoning_display()
-            && let Ok(v) = std::env::var("JCODE_DEFAULT_REASONING_DISPLAY")
+            && let Ok(v) = jcode_env::var("JCODE_DEFAULT_REASONING_DISPLAY")
             && let Some(mode) = ReasoningDisplayMode::parse(&v)
         {
             self.set_reasoning_display(mode);
         }
-        if let Ok(v) = std::env::var("JCODE_MARKDOWN_SPACING") {
+        if let Ok(v) = jcode_env::var("JCODE_MARKDOWN_SPACING") {
             match v.trim().to_lowercase().as_str() {
                 "compact" => self.markdown_spacing = MarkdownSpacingMode::Compact,
                 "document" | "doc" => {
@@ -233,17 +233,17 @@ impl DisplayConfig {
         reason = "Environment override parsing is intentionally explicit and grouped by config area"
     )]
     fn apply_animation_env(&mut self) {
-        if let Ok(v) = std::env::var("JCODE_IDLE_ANIMATION") {
+        if let Ok(v) = jcode_env::var("JCODE_IDLE_ANIMATION") {
             if let Some(parsed) = parse_env_bool(&v) {
                 self.idle_animation = parsed;
             }
         }
-        if let Ok(v) = std::env::var("JCODE_PROMPT_ENTRY_ANIMATION") {
+        if let Ok(v) = jcode_env::var("JCODE_PROMPT_ENTRY_ANIMATION") {
             if let Some(parsed) = parse_env_bool(&v) {
                 self.prompt_entry_animation = parsed;
             }
         }
-        if let Ok(v) = std::env::var("JCODE_DISABLED_ANIMATIONS") {
+        if let Ok(v) = jcode_env::var("JCODE_DISABLED_ANIMATIONS") {
             self.disabled_animations = parse_env_list(&v);
         }
     }
@@ -254,27 +254,27 @@ impl DisplayConfig {
         reason = "Environment override parsing is intentionally explicit and grouped by config area"
     )]
     fn apply_sessions_env(&mut self) {
-        if let Ok(v) = std::env::var("JCODE_ACTIVE_SESSIONS_MANAGER") {
+        if let Ok(v) = jcode_env::var("JCODE_ACTIVE_SESSIONS_MANAGER") {
             if let Some(parsed) = parse_env_bool(&v) {
                 self.active_sessions_manager = parsed;
             }
         }
-        if let Ok(v) = std::env::var("JCODE_EXTERNAL_SESSIONS") {
+        if let Ok(v) = jcode_env::var("JCODE_EXTERNAL_SESSIONS") {
             if let Some(parsed) = parse_env_bool(&v) {
                 self.external_sessions = parsed;
             }
         }
-        if let Ok(v) = std::env::var("JCODE_RESUME_PROJECT_SCOPE") {
+        if let Ok(v) = jcode_env::var("JCODE_RESUME_PROJECT_SCOPE") {
             if let Some(parsed) = parse_env_bool(&v) {
                 self.resume_project_scope = parsed;
             }
         }
-        if let Ok(v) = std::env::var("JCODE_RESUME_TIME") {
+        if let Ok(v) = jcode_env::var("JCODE_RESUME_TIME") {
             if let Some(parsed) = ResumeTimeMode::parse(&v) {
                 self.resume_time = parsed;
             }
         }
-        if let Ok(v) = std::env::var("JCODE_RESUME_OPEN_ELSEWHERE") {
+        if let Ok(v) = jcode_env::var("JCODE_RESUME_OPEN_ELSEWHERE") {
             if let Some(parsed) = ResumeOpenElsewhere::parse(&v) {
                 self.resume_open_elsewhere = parsed;
             }
@@ -287,56 +287,56 @@ impl DisplayConfig {
         reason = "Environment override parsing is intentionally explicit and grouped by config area"
     )]
     fn apply_rendering_env(&mut self) {
-        if let Ok(v) = std::env::var("JCODE_PERFORMANCE") {
+        if let Ok(v) = jcode_env::var("JCODE_PERFORMANCE") {
             let trimmed = v.trim().to_lowercase();
             if matches!(trimmed.as_str(), "auto" | "full" | "reduced" | "minimal") {
                 self.performance = trimmed;
             }
         }
-        if let Ok(v) = std::env::var("JCODE_ANIMATION_FPS") {
+        if let Ok(v) = jcode_env::var("JCODE_ANIMATION_FPS") {
             if let Ok(fps) = v.trim().parse::<u32>() {
                 self.animation_fps = fps.clamp(1, 120);
             }
         }
-        if let Ok(v) = std::env::var("JCODE_REDRAW_FPS") {
+        if let Ok(v) = jcode_env::var("JCODE_REDRAW_FPS") {
             if let Ok(fps) = v.trim().parse::<u32>() {
                 self.redraw_fps = fps.clamp(1, 120);
             }
         }
-        if let Ok(v) = std::env::var("JCODE_COPY_BADGE_ALT_LABEL") {
+        if let Ok(v) = jcode_env::var("JCODE_COPY_BADGE_ALT_LABEL") {
             self.copy_badge_alt_label = v;
         }
-        if let Ok(v) = std::env::var("JCODE_COMPACT_NOTIFICATIONS") {
+        if let Ok(v) = jcode_env::var("JCODE_COMPACT_NOTIFICATIONS") {
             if let Some(parsed) = parse_env_bool(&v) {
                 self.compact_notifications = parsed;
             }
         }
-        if let Ok(v) = std::env::var("JCODE_SHOW_AGENTGREP_OUTPUT") {
+        if let Ok(v) = jcode_env::var("JCODE_SHOW_AGENTGREP_OUTPUT") {
             if let Some(parsed) = parse_env_bool(&v) {
                 self.show_agentgrep_output = parsed;
             }
         }
-        if let Ok(v) = std::env::var("JCODE_SHOW_BASH_OUTPUT") {
+        if let Ok(v) = jcode_env::var("JCODE_SHOW_BASH_OUTPUT") {
             if let Some(parsed) = parse_env_bool(&v) {
                 self.show_bash_output = parsed;
             }
         }
-        if let Ok(v) = std::env::var("JCODE_TOOL_CALL_DETAILS") {
+        if let Ok(v) = jcode_env::var("JCODE_TOOL_CALL_DETAILS") {
             if let Some(parsed) = parse_env_bool(&v) {
                 self.tool_call_details = parsed;
             }
         }
-        if let Ok(v) = std::env::var("JCODE_LATEX_RENDERING")
+        if let Ok(v) = jcode_env::var("JCODE_LATEX_RENDERING")
             && let Some(mode) = LatexRenderingMode::parse(&v)
         {
             self.latex_rendering = mode;
         }
-        if let Ok(v) = std::env::var("JCODE_CHAT_NATIVE_SCROLLBAR") {
+        if let Ok(v) = jcode_env::var("JCODE_CHAT_NATIVE_SCROLLBAR") {
             if let Some(parsed) = parse_env_bool(&v) {
                 self.native_scrollbars.chat = parsed;
             }
         }
-        if let Ok(v) = std::env::var("JCODE_SIDE_PANEL_NATIVE_SCROLLBAR") {
+        if let Ok(v) = jcode_env::var("JCODE_SIDE_PANEL_NATIVE_SCROLLBAR") {
             if let Some(parsed) = parse_env_bool(&v) {
                 self.native_scrollbars.side_panel = parsed;
             }

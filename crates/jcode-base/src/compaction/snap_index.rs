@@ -372,7 +372,7 @@ fn scan_patterns(
                 .map(|(i, &id)| &patterns[id].as_bytes()[..lengths[i]]),
         );
     #[cfg(test)]
-    if std::env::var_os("JCODE_SNAP_INDEX_PROFILE").is_some() {
+    if jcode_env::var_os("JCODE_SNAP_INDEX_PROFILE").is_some() {
         eprintln!(
             "scan build {:?}, patterns={}, anchor_bytes={}",
             scan_started.elapsed(),
@@ -418,7 +418,7 @@ fn scan_patterns(
         }
     }
     #[cfg(test)]
-    if std::env::var_os("JCODE_SNAP_INDEX_PROFILE").is_some() {
+    if jcode_env::var_os("JCODE_SNAP_INDEX_PROFILE").is_some() {
         eprintln!("scan search {:?}", search_started.elapsed());
     }
 }
@@ -523,7 +523,7 @@ pub(super) fn build_snapcompact_index_with_previous(
         excerpts.push((message, bucket, priority, role, text, id));
     }
     #[cfg(test)]
-    if std::env::var_os("JCODE_SNAP_INDEX_PROFILE").is_some() {
+    if jcode_env::var_os("JCODE_SNAP_INDEX_PROFILE").is_some() {
         eprintln!(
             "gather {:?}, excerpts={}, patterns={}",
             gather_started.elapsed(),

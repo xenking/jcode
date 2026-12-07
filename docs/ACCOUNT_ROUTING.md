@@ -2,6 +2,11 @@
 
 See [ROUTING.md](ROUTING.md) for the authoritative routing design.
 
+These behaviors describe the local router. Serverless uses a tenant-vault
+transport and is not yet functionally identical. See
+[the serverless parity audit](audits/SERVERLESS_ROUTING_PARITY_2026_12_05.md)
+for shared policy coverage, remaining gaps and rollout requirements.
+
 Fresh sessions select a ready account from the highest available priority tier in
 the automatic account pool. A saved default model is preferred on that account
 when supported. It does not pin new sessions to the last-used login. Explicit

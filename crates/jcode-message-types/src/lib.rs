@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(unsafe_code))]
+
 pub mod ask;
 pub mod content_capacity;
 mod conversation_part;

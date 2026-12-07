@@ -92,7 +92,7 @@ impl OpenRouterTransportState {
         }
 
         if Self::runtime_provider_is_direct_compatible(runtime_provider.as_deref())
-            || std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_some()
+            || jcode_env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_some()
         {
             return Self::DirectApiKey;
         }
@@ -106,7 +106,7 @@ impl OpenRouterTransportState {
     }
 
     fn from_env_marker() -> Option<Self> {
-        let raw = std::env::var(OPENROUTER_TRANSPORT_STATE_ENV).ok()?;
+        let raw = jcode_env::var(OPENROUTER_TRANSPORT_STATE_ENV).ok()?;
         let value = raw.trim().to_ascii_lowercase();
         if value.is_empty() {
             return None;

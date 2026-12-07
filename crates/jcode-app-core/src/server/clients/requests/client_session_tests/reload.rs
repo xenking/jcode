@@ -222,7 +222,7 @@ fn ignores_normal_tool_errors() {
 fn mark_remote_reload_started_writes_starting_marker() -> Result<()> {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().map_err(|e| anyhow!(e))?;
-    let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+    let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
 
     mark_remote_reload_started("reload-test");
@@ -245,7 +245,7 @@ fn mark_remote_reload_started_writes_starting_marker() -> Result<()> {
 fn handle_reload_queues_signal_for_canary_session() -> Result<()> {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().map_err(|e| anyhow!(e))?;
-    let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+    let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
 
     let rt = tokio::runtime::Runtime::new().map_err(|e| anyhow!(e))?;
@@ -361,7 +361,7 @@ fn handle_reload_queues_signal_for_canary_session() -> Result<()> {
 async fn handle_reload_marker_carries_the_id_the_new_daemon_confirms() -> Result<()> {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().map_err(|e| anyhow!(e))?;
-    let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+    let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
     let mut rx = crate::server::subscribe_reload_signal_for_tests();
 
@@ -397,7 +397,7 @@ async fn handle_reload_marker_carries_the_id_the_new_daemon_confirms() -> Result
 async fn handle_reload_does_not_wait_for_busy_agent_lock() -> Result<()> {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().map_err(|e| anyhow!(e))?;
-    let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+    let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
     let mut rx = crate::server::subscribe_reload_signal_for_tests();
 

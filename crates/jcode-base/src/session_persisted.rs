@@ -46,6 +46,10 @@ pub(crate) fn has_pending() -> bool {
         .is_empty()
 }
 
+pub(crate) fn wake_sync() {
+    PERSISTED.notify_one();
+}
+
 pub(crate) fn wait_for_save() -> tokio::sync::futures::Notified<'static> {
     PERSISTED.notified()
 }

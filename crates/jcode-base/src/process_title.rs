@@ -108,13 +108,7 @@ pub fn set_title(title: impl AsRef<str>) {
 
 fn set_killall_process_name() {
     #[cfg(target_os = "linux")]
-    unsafe {
-        let mut name = [0u8; 16];
-        let bytes = KILLALL_PROCESS_NAME.as_bytes();
-        let len = bytes.len().min(name.len().saturating_sub(1));
-        name[..len].copy_from_slice(&bytes[..len]);
-        let _ = libc::prctl(libc::PR_SET_NAME, name.as_ptr(), 0, 0, 0);
-    }
+    jcode_sys::set_thread_name(KILLALL_PROCESS_NAME);
 }
 
 pub fn set_server_title(server_name: &str) {
@@ -192,7 +186,7 @@ mod tests {
     #[test]
     fn terminal_session_label_for_id_reads_custom_title_from_session() {
         let _guard = lock_test_env();
-        let previous_home = std::env::var_os("JCODE_HOME");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
         let temp = tempfile::tempdir().expect("temp dir");
         crate::env::set_var("JCODE_HOME", temp.path());
 
@@ -219,7 +213,7 @@ mod tests {
     #[test]
     fn terminal_session_label_for_id_prefers_generated_title_over_todo_lane_label() {
         let _guard = lock_test_env();
-        let previous_home = std::env::var_os("JCODE_HOME");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
         let temp = tempfile::tempdir().expect("temp dir");
         crate::env::set_var("JCODE_HOME", temp.path());
 

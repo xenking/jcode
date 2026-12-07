@@ -191,7 +191,7 @@ fn normalize_dir(dir: &str) -> String {
 }
 
 fn dir_is_home(dir: &str) -> bool {
-    dirs::home_dir().is_some_and(|home| normalize_dir(&home.to_string_lossy()) == dir)
+    jcode_env::home_dir().is_some_and(|home| normalize_dir(&home.to_string_lossy()) == dir)
 }
 
 /// Shared `.git` directory of the repository containing `dir`, resolving

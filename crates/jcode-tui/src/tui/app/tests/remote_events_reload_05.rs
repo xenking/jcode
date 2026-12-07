@@ -899,6 +899,7 @@ fn test_save_input_for_reload_removes_stale_file_when_state_is_empty() {
                 },
             ];
             let c_path = std::ffi::CString::new(path.to_str().expect("utf8 path")).expect("c path");
+            // SAFETY: c_path is NUL-terminated and times holds two timespecs.
             let rc = unsafe { libc::utimensat(libc::AT_FDCWD, c_path.as_ptr(), times.as_ptr(), 0) };
             assert_eq!(rc, 0, "backdating the reload file mtime should succeed");
 

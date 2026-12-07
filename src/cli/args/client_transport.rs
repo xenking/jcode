@@ -1,4 +1,4 @@
-use super::Args;
+use super::{Args, Command};
 
 pub(in crate::cli) enum ServerlessTarget<'a> {
     ExistingSocket,
@@ -7,6 +7,18 @@ pub(in crate::cli) enum ServerlessTarget<'a> {
 }
 
 impl Args {
+    pub(in crate::cli) fn explicit_serverless(&self) -> bool {
+        self.serverless && !self.no_serverless
+    }
+
+    pub(in crate::cli) fn force_local_runtime(&self) -> bool {
+        self.no_serverless
+    }
+
+    pub(in crate::cli) fn has_socket_override(&self) -> bool {
+        self.socket.is_some()
+    }
+
     pub(in crate::cli) fn apply_socket_override(&self) {
         if let Some(socket) = &self.socket {
             crate::server::set_socket_path(socket);
@@ -21,13 +33,22 @@ impl Args {
             .serverless_url
             .as_deref()
             .filter(|url| !url.trim().is_empty());
+        if self.no_serverless {
+            return None;
+        }
         if !self.serverless
-            && (self.no_serverless
-                || self.command.is_some()
-                || self.socket.is_some()
-                || !default_enabled(url.is_some()))
+            && !crate::session_policy::should_default_to_serverless(
+                self.serverless,
+                self.no_serverless,
+                self.command.is_some(),
+                self.socket.is_some(),
+                || default_enabled(url.is_some()),
+            )
         {
             return None;
+        }
+        if matches!(self.command, Some(Command::Run { .. })) {
+            return Some(ServerlessTarget::Gateway(url));
         }
         if self.socket.is_some() {
             return Some(ServerlessTarget::ExistingSocket);

@@ -408,7 +408,7 @@ async fn only_oversize_or_inactive_entries_do_not_send_requests() {
 #[ignore = "requires JCODE_MEMORY_JEV_LIVE_TEST=1 and live Jev credentials"]
 async fn live_synthetic_relevance_acceptance() -> Result<()> {
     ensure!(
-        std::env::var("JCODE_MEMORY_JEV_LIVE_TEST").as_deref() == Ok("1"),
+        jcode_env::var("JCODE_MEMORY_JEV_LIVE_TEST").as_deref() == Ok("1"),
         "Live Jev acceptance not run: set JCODE_MEMORY_JEV_LIVE_TEST=1 explicitly"
     );
     ensure!(

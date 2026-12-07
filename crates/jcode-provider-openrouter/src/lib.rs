@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 pub mod request;
 pub mod stream;
 
@@ -340,7 +341,7 @@ fn sanitize_cache_namespace(raw: &str) -> String {
 }
 
 fn configured_cache_namespace() -> String {
-    let raw = std::env::var("JCODE_OPENROUTER_CACHE_NAMESPACE")
+    let raw = jcode_env::var("JCODE_OPENROUTER_CACHE_NAMESPACE")
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
@@ -356,7 +357,7 @@ fn configured_cache_namespace() -> String {
 fn cache_dir() -> PathBuf {
     jcode_storage::jcode_dir()
         .unwrap_or_else(|_| {
-            dirs::home_dir()
+            jcode_env::home_dir()
                 .unwrap_or_else(|| PathBuf::from("."))
                 .join(".jcode")
         })
@@ -702,7 +703,7 @@ impl ProviderRouting {
 pub fn parse_provider_routing_from_env() -> ProviderRouting {
     let mut routing = ProviderRouting::default();
 
-    if let Ok(providers) = std::env::var("JCODE_OPENROUTER_PROVIDER") {
+    if let Ok(providers) = jcode_env::var("JCODE_OPENROUTER_PROVIDER") {
         let order: Vec<String> = providers
             .split(',')
             .map(|s| s.trim().to_string())
@@ -713,7 +714,7 @@ pub fn parse_provider_routing_from_env() -> ProviderRouting {
         }
     }
 
-    if std::env::var("JCODE_OPENROUTER_NO_FALLBACK").is_ok() {
+    if jcode_env::var("JCODE_OPENROUTER_NO_FALLBACK").is_ok() {
         routing.allow_fallbacks = false;
     }
 
@@ -806,7 +807,7 @@ mod tests {
 
     #[test]
     fn model_and_endpoint_caches_live_in_the_jcode_home_never_the_real_one() {
-        let real = dirs::home_dir().unwrap().join(".jcode");
+        let real = jcode_env::home_dir().unwrap().join(".jcode");
         let models = cache_path_for_namespace("unit-test");
         let endpoints = endpoints_cache_path("vendor/model");
         assert_eq!(models.parent(), endpoints.parent());

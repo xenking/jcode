@@ -131,7 +131,7 @@ fn row_ref<'a>(snapshot: &'a Value, query: &str) -> &'a str {
 #[tokio::test]
 #[ignore = "requires a running Reddy window and Accessibility permission"]
 async fn live_reddy_observe() {
-    let id: u32 = std::env::var("JCODE_REDDY_WINDOW_ID")
+    let id: u32 = jcode_env::var("JCODE_REDDY_WINDOW_ID")
         .unwrap()
         .parse()
         .unwrap();
@@ -161,7 +161,7 @@ async fn live_reddy_observe() {
 #[tokio::test]
 #[ignore = "requires a running target app and Accessibility permission"]
 async fn live_background_row() {
-    let app = std::env::var("JCODE_AX_TARGET_APP").unwrap();
+    let app = jcode_env::var("JCODE_AX_TARGET_APP").unwrap();
     let engine = Engine::default();
     let snapshot = state(
         execute(
@@ -175,7 +175,7 @@ async fn live_background_row() {
         "observe failed: {}",
         snapshot["reason"]
     );
-    let role = std::env::var("JCODE_AX_TARGET_ROLE").unwrap_or_else(|_| "AXRow".into());
+    let role = jcode_env::var("JCODE_AX_TARGET_ROLE").unwrap_or_else(|_| "AXRow".into());
     let (row, row_element) = {
         let slots = engine.snapshots.lock().unwrap();
         let refs = &slots.0.as_ref().unwrap().refs;
@@ -340,6 +340,7 @@ async fn live_native_fixture() {
     row_ref(&image, "pressed-first");
 
     let pid = i32::try_from(fixture.child.id()).unwrap();
+    // SAFETY: kill takes a pid of the fixture child and a signal number.
     assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
     let broken = state(
         execute(
@@ -349,6 +350,7 @@ async fn live_native_fixture() {
         )
         .await,
     );
+    // SAFETY: kill takes a pid of the fixture child and a signal number.
     assert_eq!(unsafe { libc::kill(pid, libc::SIGCONT) }, 0);
     assert_eq!(broken["reason"], "ax_error", "{broken}");
     assert_eq!(fixture.send("close-first"), "closed");

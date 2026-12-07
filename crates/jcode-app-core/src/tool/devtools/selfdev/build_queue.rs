@@ -122,7 +122,6 @@ impl BuildRunner {
     #[cfg(unix)]
     pub(super) fn try_acquire_build_lock(worktree_scope: &str) -> Result<Option<BuildLockGuard>> {
         use std::fs::OpenOptions;
-        use std::os::fd::AsRawFd;
 
         let path = Self::build_lock_path(worktree_scope)?;
         let file = OpenOptions::new()
@@ -130,8 +129,7 @@ impl BuildRunner {
             .write(true)
             .truncate(false)
             .open(&path)?;
-        let ret = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        if ret == 0 {
+        if jcode_sys::flock(&file, libc::LOCK_EX | libc::LOCK_NB).is_ok() {
             Ok(Some(BuildLockGuard {
                 file: Some(file),
                 path,
@@ -244,7 +242,7 @@ export -f cargo
         command: SelfDevBuildCommand,
         output_path: PathBuf,
     ) -> Result<TaskResult> {
-        let mut cmd = tokio::process::Command::new(&command.program);
+        let mut cmd = jcode_env::tokio_command(&command.program);
         cmd.args(&command.args)
             .current_dir(&repo_dir)
             .env(

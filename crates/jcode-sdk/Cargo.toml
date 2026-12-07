@@ -8,6 +8,8 @@ description = "Rust SDK for the jcode harness API: connect, drive sessions, stre
 [dependencies]
 jcode-session-types = { path = "../jcode-session-types" }
 jcode-build-support = { path = "../jcode-build-support" }
+jcode-sys = { path = "../jcode-sys" }
+jcode-env = { path = "../jcode-env" }
 anyhow = "1"
 base64 = "0.22"
 jcode-harness-api = { path = "../jcode-harness-api" }
@@ -48,3 +50,6 @@ cloud = ["dep:ureq", "dep:jcode-logging"]
 ssh-native = ["cloud", "dep:russh", "dep:rand"]
 
 [dev-dependencies]
+
+[lints]
+workspace = true

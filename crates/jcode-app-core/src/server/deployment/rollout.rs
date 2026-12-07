@@ -36,7 +36,7 @@ pub struct Preparation {
 }
 
 pub fn app_path() -> PathBuf {
-    std::env::var_os("JCODE_ROLLOUT_APP")
+    jcode_env::var_os("JCODE_ROLLOUT_APP")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/Applications/Jcode.app"))
 }
@@ -141,11 +141,10 @@ pub(super) async fn prepare_serve_replacement(
             path.display()
         );
         // Do not signal a process group or escalate on a cached PID.
-        if unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) } != 0 {
-            let error = std::io::Error::last_os_error();
-            if error.raw_os_error() != Some(libc::ESRCH) {
-                return Err(error).context(format!("Could not stop daemon pid {pid}"));
-            }
+        if let Err(error) = jcode_sys::kill(pid as libc::pid_t, libc::SIGTERM)
+            && error.raw_os_error() != Some(libc::ESRCH)
+        {
+            return Err(error).context(format!("Could not stop daemon pid {pid}"));
         }
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {
@@ -221,9 +220,7 @@ fn try_inheritable_lock(path: &Path) -> Result<Option<File>> {
         .open(path)?;
     #[cfg(unix)]
     {
-        use std::os::fd::AsRawFd;
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            let error = std::io::Error::last_os_error();
+        if let Err(error) = jcode_sys::flock(&file, libc::LOCK_EX | libc::LOCK_NB) {
             if error.kind() == std::io::ErrorKind::WouldBlock {
                 return Ok(None);
             }
@@ -257,9 +254,11 @@ fn try_process_lock(path: &Path) -> Result<Option<Lock>> {
         if !held.insert(id) {
             return Ok(None);
         }
+        // SAFETY: an all-zero flock struct is a valid C value.
         let mut request: libc::flock = unsafe { std::mem::zeroed() };
         request.l_type = libc::F_WRLCK as _;
         request.l_whence = libc::SEEK_SET as _;
+        // SAFETY: the descriptor is owned by `file` and request outlives the call.
         if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, &request) } != 0 {
             held.remove(&id);
             let error = std::io::Error::last_os_error();

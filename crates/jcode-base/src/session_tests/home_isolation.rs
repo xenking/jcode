@@ -12,7 +12,7 @@ use super::*;
 fn unset_home_never_persists_a_session_into_the_real_home() {
     let _guard = lock_env();
     let _home = EnvVarGuard::remove("JCODE_HOME");
-    let real_sessions = dirs::home_dir()
+    let real_sessions = jcode_env::home_dir()
         .expect("home directory")
         .join(".jcode")
         .join("sessions");
@@ -44,7 +44,9 @@ fn unset_home_never_persists_a_session_into_the_real_home() {
 #[test]
 fn an_explicit_real_home_is_refused_by_a_test_build() {
     let _guard = lock_env();
-    let real_home = dirs::home_dir().expect("home directory").join(".jcode");
+    let real_home = jcode_env::home_dir()
+        .expect("home directory")
+        .join(".jcode");
     let _home = EnvVarGuard::set("JCODE_HOME", &real_home);
 
     let session_id = format!("session_real_home_write_probe_{}", std::process::id());

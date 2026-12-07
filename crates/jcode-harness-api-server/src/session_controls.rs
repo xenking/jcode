@@ -331,7 +331,7 @@ async fn account_usage_forwards_only_typed_daemon_snapshot() {
                     "resets_at":null,"error":null,"unrecognized":"discarded"}], "openai":[]}),
                 "provider_usage" => {
                     serde_json::json!({"type":"provider_usage","id":1,"providers":[{
-                    "provider_name":"Cursor", "limits":[], "account":null,
+                    "provider_name":"Cursor", "models":false, "limits":[], "account":null,
                     "credits":{"state":"known","unit":"usd","balance":12.0}, "error":false}]})
                 }
                 other => panic!("unexpected request {other}"),
@@ -355,9 +355,12 @@ async fn account_usage_forwards_only_typed_daemon_snapshot() {
     assert_eq!(anthropic[0].label, "work");
     assert_eq!(anthropic[0].five_hour_ratio, Some(0.4));
     assert!(openai.is_empty());
+    let providers = providers.unwrap();
+    assert_eq!(providers[0].credits.as_ref().unwrap().balance, Some(12.0));
+    assert_eq!(providers[0].models, Some(false));
     assert_eq!(
-        providers.unwrap()[0].credits.as_ref().unwrap().balance,
-        Some(12.0)
+        serde_json::to_value(&providers[0]).unwrap()["models"],
+        false
     );
     assert!(
         serde_json::to_value(&anthropic[0])

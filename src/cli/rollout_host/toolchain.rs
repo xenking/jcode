@@ -22,7 +22,7 @@ pub(super) struct Toolchain {
 impl Toolchain {
     pub fn detect() -> Self {
         Self::resolve(
-            std::env::var_os("DEVELOPER_DIR"),
+            jcode_env::var_os("DEVELOPER_DIR"),
             Path::new(XCODE),
             Path::new(COMMAND_LINE_TOOLS),
             has_metal,

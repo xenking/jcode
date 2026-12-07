@@ -110,7 +110,7 @@ pub fn openai_compatible_profile_is_configured(profile: OpenAiCompatibleProfile)
 
 fn active_named_provider_profile_is_configured() -> Option<bool> {
     let (key_env, env_file) = active_named_provider_profile_credential_source()?;
-    if std::env::var("JCODE_OPENROUTER_ALLOW_NO_AUTH")
+    if jcode_env::var("JCODE_OPENROUTER_ALLOW_NO_AUTH")
         .map(|v| parse_bool_like(&v))
         .unwrap_or(false)
     {

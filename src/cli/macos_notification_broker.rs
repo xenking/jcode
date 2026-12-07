@@ -163,13 +163,14 @@ mod platform {
                 _ => {}
             }
         });
-        unsafe {
-            let timer =
-                NSTimer::timerWithTimeInterval_repeats_block(POLL_INTERVAL_SECONDS, true, &block);
-            NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
-            // The run loop owns the timer, whose block owns the center.
-            std::mem::forget(timer);
-        }
+        // SAFETY: the timer retains the block, which lives for the process.
+        let timer = unsafe {
+            NSTimer::timerWithTimeInterval_repeats_block(POLL_INTERVAL_SECONDS, true, &block)
+        };
+        // SAFETY: NSRunLoopCommonModes is an immutable AppKit constant.
+        unsafe { NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
+        // The run loop owns the timer, whose block owns the center.
+        std::mem::forget(timer);
     }
 
     fn recover_interrupted_submissions() {
@@ -273,9 +274,12 @@ mod platform {
         let metadata_value = NSString::from_str(&route);
         let metadata =
             NSDictionary::<NSString, NSString>::from_slices(&[&*metadata_key], &[&*metadata_value]);
-        // SAFETY: NSString is a property-list type accepted by UserNotifications,
-        // and both key and value remain retained by the immutable dictionary.
-        unsafe { content.setUserInfo(metadata.cast_unchecked()) };
+        // SAFETY: NSString is a property-list type, so the dictionary is a valid
+        // untyped NSDictionary of property-list objects.
+        let user_info = unsafe { metadata.cast_unchecked() };
+        // SAFETY: UserNotifications accepts property-list userInfo, and both key
+        // and value remain retained by the immutable dictionary.
+        unsafe { content.setUserInfo(user_info) };
         if let Some(sound) = envelope.sound.as_deref() {
             let sound = UNNotificationSound::soundNamed(&NSString::from_str(sound));
             content.setSound(Some(&sound));

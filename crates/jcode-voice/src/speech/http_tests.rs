@@ -189,7 +189,7 @@ fn speech_beginning_during_synthesis_blocks_prepared_audio_until_authorized() {
             options(url),
             Arc::new(move |_| {
                 spawned.send(()).unwrap();
-                Command::new("cat")
+                jcode_env::command("cat")
                     .stdin(Stdio::piped())
                     .stdout(Stdio::null())
                     .spawn()
@@ -291,7 +291,7 @@ fn asynchronous_failure_is_reported_without_secret_or_url() {
 #[test]
 #[ignore = "requires local Piper service and audible output"]
 fn real_local_piper_api_playback() {
-    let endpoint = std::env::var("JCODE_TEST_SPEECH_ENDPOINT").expect("set test speech endpoint");
+    let endpoint = jcode_env::var("JCODE_TEST_SPEECH_ENDPOINT").expect("set test speech endpoint");
     let player = SpeechPlayer::with_http(&endpoint, "piper-jarvis", "jarvis", None).unwrap();
     player
         .enqueue("Jarvis is online. This reply is generated locally through Jcode's speech API.")
@@ -318,7 +318,7 @@ fn http_audio_reaches_fake_player_without_sound() {
     let player = create_with_player(
         options(url),
         Arc::new(move |_| {
-            Command::new("cat")
+            jcode_env::command("cat")
                 .stdin(Stdio::piped())
                 .stdout(file.try_clone().unwrap())
                 .spawn()
