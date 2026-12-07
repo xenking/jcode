@@ -232,6 +232,8 @@ async fn worker_bash_is_judged_by_its_write_targets_not_its_text() {
         format!("sed -i '' s/x/y/ {root}/config.toml"),
         format!("sqlite3 {root}/{ledger} 'delete from budgets'"),
         format!("bash -c 'echo > {root}/config.toml'"),
+        format!("eval 'printf x > \"{root}/config.toml\"'"),
+        format!("truncate -s 0 {root}/worker-budgets*"),
     ] {
         refused(&tools, repo.path(), "bash", json!({"command": command})).await;
     }

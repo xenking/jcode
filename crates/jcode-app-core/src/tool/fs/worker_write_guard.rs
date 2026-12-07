@@ -88,8 +88,25 @@ fn block_protected_write(
             })
     };
 
+    // A wildcard names every file it matches, so a pattern whose literal
+    // prefix reaches a protected entry counts.
+    let glob_hits_protected = |path: &Path| {
+        let text = path.to_string_lossy();
+        let Some(at) = text.find(['*', '?', '[']) else {
+            return false;
+        };
+        let prefix = &text[..at];
+        protected_files
+            .iter()
+            .any(|(_, entry)| entry.to_string_lossy().starts_with(prefix))
+            || hooks.to_string_lossy().starts_with(prefix)
+            || path.starts_with(&hooks)
+    };
     if targets.iter().any(|path| {
         let path = ctx.resolve_path(Path::new(path));
+        if glob_hits_protected(&path) {
+            return true;
+        }
         let protected_entry = path
             .parent()
             .zip(path.file_name())

@@ -223,6 +223,24 @@ fn walk_segments(
         {
             words = &words[1..];
         }
+        // `eval` runs its operands as shell source.
+        if words.first().is_some_and(|word| word.basename() == "eval") {
+            if depth < MAX_NESTING {
+                let script = words[1..]
+                    .iter()
+                    .map(|word| word.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                collect(
+                    &script,
+                    w.ctx.clone(),
+                    &mut w.vars.clone(),
+                    targets,
+                    depth + 1,
+                );
+            }
+            continue;
+        }
         // `sudo tee FILE`: the wrapped program writes, so skip the wrapper and
         // its options. A wrapper's own option values only widen the set.
         while words
@@ -428,6 +446,7 @@ mod tests {
                 "/home/u/.cfg",
             ),
             ("node -e \"fs.writeFileSync('~/.cfg','x')\"", "/home/u/.cfg"),
+            ("eval 'printf x > \"$HOME/.cfg\"'", "/home/u/.cfg"),
             ("cd /tmp; cd; tee .cfg", "/home/u/.cfg"),
             ("cd ~/sub; (cd /tmp); tee .cfg", "/home/u/sub/.cfg"),
             ("cd ~/sub; cd /tmp | cat; tee .cfg", "/home/u/sub/.cfg"),
