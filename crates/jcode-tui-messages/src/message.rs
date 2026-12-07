@@ -1,5 +1,5 @@
 use jcode_message_types::ToolCall;
-use jcode_session_types::{CodemodeSummary, RenderedMessage};
+use jcode_session_types::{CodemodeSummary, MessageAuthor, RenderedMessage};
 
 pub fn format_attachment_chips(
     mut content: String,
@@ -59,6 +59,25 @@ pub struct DisplayMessage {
 }
 
 impl DisplayMessage {
+    pub fn is_non_human_prompt(&self) -> bool {
+        self.role == "non_human_prompt"
+    }
+
+    pub fn with_history_author(mut self, author: Option<&MessageAuthor>) -> Self {
+        if self.role == "user"
+            && matches!(
+                author,
+                Some(MessageAuthor::Agent { .. } | MessageAuthor::Automation { .. })
+            )
+        {
+            self.role = "non_human_prompt".into();
+        }
+        if self.is_non_human_prompt() {
+            self.title = Some("Context notification".into());
+        }
+        self
+    }
+
     /// An ask result records a human decision, even though it is stored as a tool result.
     pub fn is_ask_decision(&self) -> bool {
         self.role == "tool"
@@ -402,7 +421,8 @@ impl DisplayMessage {
             tool_data: item.tool_data,
             codemode: item.codemode,
             ask: item.ask,
-        };
+        }
+        .with_history_author(item.author.as_ref());
         row.normalize_jarvis_role();
         row
     }

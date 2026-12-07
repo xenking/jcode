@@ -423,6 +423,7 @@ fn restored_display_snapshot_normalizes_only_raw_swarm_deliveries() {
 #[test]
 fn reopened_automation_prompt_matches_live_system_context() {
     use crate::message::{ContentBlock, Role};
+    use crate::tui::core::DisplayMessageRoleExt;
     use jcode_session_types::MessageAuthor;
 
     let mut live = create_test_app();
@@ -481,13 +482,18 @@ fn reopened_automation_prompt_matches_live_system_context() {
     messages[0] = authored;
     handle_server_event(&mut reopened, history, &mut remote);
     assert_eq!(reopened.display_messages().last().unwrap().role, "user");
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
     handle_server_event(&mut reopened, reconnect, &mut remote);
     let remote_row = reopened.display_messages().last().unwrap();
 
-    for (view, row) in [("local reopen", &local_row), ("remote reconnect", remote_row)] {
-        assert_eq!(row.role, live_row.role, "{view}");
+    for (view, row) in [
+        ("local reopen", &local_row),
+        ("remote reconnect", remote_row),
+    ] {
+        assert_eq!(row.effective_role(), live_row.effective_role(), "{view}");
         assert_eq!(row.title, live_row.title, "{view}");
         assert_eq!(row.content, live_row.content, "{view}");
+        assert!(row.owns_prompt_image_anchor(), "{view}");
     }
 }
 

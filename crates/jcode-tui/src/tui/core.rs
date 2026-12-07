@@ -58,11 +58,14 @@ pub(crate) trait DisplayMessageRoleExt {
     /// back as plain `user`/`system` markdown. Detect the canonical notification
     /// shape so those messages still render as the rounded background-task card.
     fn effective_role(&self) -> &str;
+    fn owns_prompt_image_anchor(&self) -> bool;
 }
 
 impl DisplayMessageRoleExt for DisplayMessage {
     fn effective_role(&self) -> &str {
-        if self.role != "background_task"
+        if self.is_non_human_prompt() {
+            "system"
+        } else if self.role != "background_task"
             && self.role != "tool"
             && crate::message::is_background_task_notification_content(&self.content)
         {
@@ -70,6 +73,11 @@ impl DisplayMessageRoleExt for DisplayMessage {
         } else {
             self.role.as_str()
         }
+    }
+
+    fn owns_prompt_image_anchor(&self) -> bool {
+        (self.effective_role() == "user" || self.is_non_human_prompt())
+            && !crate::session::is_attached_image_label_text(&self.content)
     }
 }
 

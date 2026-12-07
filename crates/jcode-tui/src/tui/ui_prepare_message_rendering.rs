@@ -96,22 +96,6 @@ pub(in super::super) fn render_message_into(
                 prompt_text,
                 align,
             );
-            if !crate::session::is_attached_image_label_text(&msg.content) {
-                let ordinal = acc.anchor_prompt_ordinal;
-                acc.anchor_prompt_ordinal += 1;
-                if let (Some(app), Some(items)) =
-                    (ctx.app, ctx.anchored_images.by_prompt.get(&ordinal))
-                {
-                    for line in super::super::inline_image_ui::anchored_image_lines(
-                        items,
-                        width,
-                        ctx.inline_images_visible,
-                        &super::super::inline_image_ui::AppExpandLevels(app),
-                    ) {
-                        acc.push_auto(line);
-                    }
-                }
-            }
         }
         "assistant" => {
             let content_width = width.saturating_sub(4);
@@ -473,6 +457,21 @@ pub(in super::super) fn render_message_into(
             }
         }
         _ => {}
+    }
+
+    if msg.owns_prompt_image_anchor() {
+        let ordinal = acc.anchor_prompt_ordinal;
+        acc.anchor_prompt_ordinal += 1;
+        if let (Some(app), Some(items)) = (ctx.app, ctx.anchored_images.by_prompt.get(&ordinal)) {
+            for line in super::super::inline_image_ui::anchored_image_lines(
+                items,
+                width,
+                ctx.inline_images_visible,
+                &super::super::inline_image_ui::AppExpandLevels(app),
+            ) {
+                acc.push_auto(line);
+            }
+        }
     }
 
     acc.segments.push((
