@@ -169,7 +169,7 @@ def main(binary, native, snap):
                 client = start()
                 try:
                     session = attach(client)
-                    if snap:
+                    if snap or native:
                         client.send(type="comm_spawn", id=11, session_id=session, working_dir=str(root), label="synthetic-cache-worker", spawn_mode="headless", initial_message="LOCAL_OAUTH_WORKER_FIXTURE")
                         spawned = client.until(lambda e: e.get("id") == 11 and e.get("type") in ("comm_spawn_response", "error"))
                         assert spawned["type"] == "comm_spawn_response", spawned
@@ -194,6 +194,7 @@ def main(binary, native, snap):
                         compacted = client.until(lambda e: e.get("type") == "compaction")
                         assert compacted.get("method") == "snapcompact", compacted
                         client.socket.settimeout(20)
+                    if snap or native:
                         provider.release_worker.set()
                         client.send(type="comm_await_members", id=12, session_id=session, session_ids=[worker], mode="all", target_status=["ready"], timeout_secs=15, background=False, notify=True, wake=True)
                         awaited = client.until(lambda e: e.get("id") == 12 and e.get("type") in ("comm_await_members_response", "error"))
