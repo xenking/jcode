@@ -86,6 +86,7 @@ async fn failed_uploads_skip_unchanged_reloads_but_retry_changes_deadlines_and_g
             codemode: None,
             ask: None,
             attachment_data: None,
+            author: None,
             id: "backoff-message".into(),
             role: Role::User,
             content: vec![ContentBlock::Text {

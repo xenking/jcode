@@ -132,6 +132,7 @@ fn imported_history_is_bounded_for_fast_initial_render() {
             codemode: None,
             ask: None,
             attachment_data: None,
+            author: None,
             id: format!("message-{index}"),
             role: if index % 2 == 0 {
                 Role::User
@@ -469,6 +470,7 @@ fn cached_imported_session_preserves_existing_history_verbatim() {
         codemode: None,
         ask: None,
         attachment_data: None,
+        author: None,
         id: "assistant-tool".to_string(),
         role: Role::Assistant,
         content: vec![ContentBlock::ToolUse {
@@ -488,6 +490,7 @@ fn cached_imported_session_preserves_existing_history_verbatim() {
         codemode: None,
         ask: None,
         attachment_data: None,
+        author: None,
         id: "user-result".to_string(),
         role: Role::User,
         content: vec![ContentBlock::ToolResult {
@@ -506,6 +509,7 @@ fn cached_imported_session_preserves_existing_history_verbatim() {
         codemode: None,
         ask: None,
         attachment_data: None,
+        author: None,
         id: "jcode-continuation".to_string(),
         role: Role::Assistant,
         content: vec![ContentBlock::Text {
@@ -1051,6 +1055,7 @@ fn test_reimporting_claude_session_preserves_jcode_continuation() {
         codemode: None,
         ask: None,
         attachment_data: None,
+        author: None,
         id: "jcode-continuation".to_string(),
         role: Role::User,
         content: vec![ContentBlock::Text {

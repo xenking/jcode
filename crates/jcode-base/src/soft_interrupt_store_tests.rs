@@ -28,6 +28,7 @@ fn append_take_and_clear_round_trip() {
             source: SoftInterruptSource::System,
             mode: jcode_agent_runtime::QueuedMessageMode::Steer,
             client_id: None,
+            author: None,
             editing_by: None,
         },
     )
@@ -44,6 +45,7 @@ fn append_take_and_clear_round_trip() {
             source: SoftInterruptSource::FileActivity,
             mode: jcode_agent_runtime::QueuedMessageMode::AfterYield,
             client_id: None,
+            author: None,
             editing_by: None,
         },
     )
@@ -80,6 +82,7 @@ fn append_take_and_clear_round_trip() {
             source: SoftInterruptSource::User,
             mode: jcode_agent_runtime::QueuedMessageMode::Steer,
             client_id: None,
+            author: None,
             editing_by: None,
         },
     )
@@ -100,6 +103,7 @@ fn append_take_and_clear_round_trip() {
                 source: SoftInterruptSource::User,
                 mode: jcode_agent_runtime::QueuedMessageMode::Steer,
                 client_id: client_id.map(str::to_string),
+                author: None,
                 editing_by: None,
             },
         )
@@ -133,6 +137,7 @@ fn swarm_image_messages_persist_in_a_form_older_builds_read() {
         source: SoftInterruptSource::SwarmImages,
         mode: jcode_agent_runtime::QueuedMessageMode::Steer,
         client_id: Some("wake_1".to_string()),
+        author: None,
         editing_by: None,
     };
     let json = serde_json::to_value(PersistedSoftInterrupt::from(message)).unwrap();

@@ -111,6 +111,7 @@ mod tests {
             codemode: None,
             ask: None,
             attachment_data: None,
+            author: None,
             id: String::new(),
             role,
             content: vec![ContentBlock::Text {
@@ -141,6 +142,7 @@ mod tests {
             codemode: None,
             ask: None,
             attachments: Vec::new(),
+            author: None,
             role: "assistant".into(),
             content: "answer".into(),
             stored_index: Some(index),
