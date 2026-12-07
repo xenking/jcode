@@ -314,6 +314,24 @@ pub fn strip_reload_interruption_marker(text: &str) -> &str {
     text.strip_suffix(RELOAD_INTERRUPTED_MARKER).unwrap_or(text)
 }
 
+/// The model-facing notice written after an urgent interruption skips the
+/// remaining tools of a round. The model reads it as user text, so the wording
+/// is fixed; clients match the parsed count rather than the string.
+pub fn interruption_notice_text(skipped_tools: usize) -> String {
+    format!("[User interrupted: {skipped_tools} remaining tool(s) skipped]")
+}
+
+/// Parse a notice written by [`interruption_notice_text`]. Sessions created
+/// before the typed display role stored the same line as plain user text, so
+/// this also recognizes those records.
+pub fn parse_interruption_notice(text: &str) -> Option<u32> {
+    let inner = text
+        .trim()
+        .strip_prefix("[User interrupted: ")?
+        .strip_suffix(" remaining tool(s) skipped]")?;
+    inner.trim().parse().ok()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredMessage {
     pub id: String,
@@ -1231,6 +1249,21 @@ mod session_search_tests {
         let fenced = session_search_markdown_code_block("contains ``` fence");
         assert!(fenced.starts_with("````text\n"));
         assert!(fenced.ends_with("\n````"));
+    }
+
+    #[test]
+    fn interruption_notice_text_roundtrips_and_ignores_other_rows() {
+        let text = interruption_notice_text(3);
+        assert_eq!(parse_interruption_notice(&text), Some(3));
+        assert_eq!(
+            parse_interruption_notice("  [User interrupted: 1 remaining tool(s) skipped]  "),
+            Some(1)
+        );
+        assert_eq!(
+            parse_interruption_notice("[User interrupted: many remaining tool(s) skipped]"),
+            None
+        );
+        assert_eq!(parse_interruption_notice("plain prompt"), None);
     }
 }
 

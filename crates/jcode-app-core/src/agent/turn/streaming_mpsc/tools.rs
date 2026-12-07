@@ -199,16 +199,16 @@ impl Agent {
                     {
                         let _ = event_tx.send(event);
                     }
-                    // Add note about skipped tools for the AI
-                    self.add_message(
+                    // Add note about skipped tools for the AI. The provider
+                    // still reads user text; the display role keeps clients
+                    // from presenting a harness notice as a person's prompt.
+                    self.add_message_with_display_role(
                         Role::User,
                         vec![ContentBlock::Text {
-                            text: format!(
-                                "[User interrupted: {} remaining tool(s) skipped]",
-                                tools_remaining
-                            ),
+                            text: jcode_session_types::interruption_notice_text(tools_remaining),
                             cache_control: None,
                         }],
+                        Some(crate::session::StoredDisplayRole::InterruptionNotice),
                     );
                 }
                 self.persist_session_best_effort("streamed tool output");

@@ -1598,6 +1598,7 @@ fn role_label(msg: &StoredMessage) -> &'static str {
     match msg.display_role {
         Some(Display::JarvisUser) => "user",
         Some(Display::System | Display::Swarm | Display::AutomaticWake(_)) => "system",
+        Some(Display::InterruptionNotice) => "system",
         Some(Display::BackgroundTask) => "background",
         Some(Display::FileActivity) => "file_activity",
         None if msg.role == crate::message::Role::User => "user",

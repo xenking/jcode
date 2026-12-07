@@ -4,6 +4,8 @@ mod context_messages;
 #[cfg(test)]
 mod image_context_tests;
 #[cfg(test)]
+mod interruption_notice_tests;
+#[cfg(test)]
 mod prompt_count_tests;
 mod response_stats;
 #[cfg(test)]
@@ -619,6 +621,7 @@ fn render_messages_and_images_internal(
             }
             Some(StoredDisplayRole::JarvisUser) => "jarvis_user",
             Some(StoredDisplayRole::Swarm | StoredDisplayRole::System) => "system",
+            Some(StoredDisplayRole::InterruptionNotice) => "interruption_notice",
             Some(StoredDisplayRole::BackgroundTask) => "background_task",
             Some(StoredDisplayRole::FileActivity) => "file_activity",
             None if is_auto_poke_user_message(msg) => "system",
