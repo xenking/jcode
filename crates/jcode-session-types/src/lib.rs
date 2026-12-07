@@ -329,7 +329,10 @@ pub fn parse_interruption_notice(text: &str) -> Option<u32> {
         .trim()
         .strip_prefix("[User interrupted: ")?
         .strip_suffix(" remaining tool(s) skipped]")?;
-    inner.trim().parse().ok()
+    match inner.trim().parse() {
+        Ok(skipped) => Some(skipped),
+        Err(_) => None,
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
