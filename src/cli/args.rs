@@ -430,7 +430,7 @@ pub(crate) enum Command {
         by_session: bool,
         /// Harness API socket to query
         #[arg(long)]
-        socket: Option<std::path::PathBuf>,
+        api_socket: Option<std::path::PathBuf>,
     },
 
     /// Inspect and steer account routing: policy, holds, paid accounts, acknowledgements

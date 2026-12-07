@@ -562,11 +562,11 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             days,
             sessions,
             by_session,
-            socket,
+            api_socket,
             ..
         }) => {
             tokio::task::spawn_blocking(move || {
-                super::stats::run(json, days, sessions, by_session, socket)
+                super::stats::run(json, days, sessions, by_session, api_socket)
             })
             .await??;
         }

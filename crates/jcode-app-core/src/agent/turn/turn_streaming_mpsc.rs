@@ -1426,10 +1426,11 @@ impl Agent {
                     usage_cache_read,
                     usage_cache_creation,
                 )
+                .map(Box::new)
             } else {
                 None
             };
-            usage_recorder.note_cache_miss(miss.as_ref());
+            usage_recorder.note_cache_miss(miss.as_deref());
             self.finish_stream_attempt(&mut usage_recorder, saw_message_end);
             if retry_after_compaction {
                 Agent::log_agent_provider_stream_lifecycle(
@@ -1523,10 +1524,10 @@ impl Agent {
                     cache_creation_input: usage_cache_creation,
                     effective_budget: Some(self.effective_context_budget().await),
                 });
-                expected_rewrite = matches!(&miss, Some(ServerEvent::KvCacheMiss { reason, .. })
+                expected_rewrite = matches!(miss.as_deref(), Some(ServerEvent::KvCacheMiss { reason, .. })
                     if crate::kv_cache_monitor::MissReason::id_is_expected_rewrite(reason));
                 if let Some(miss) = miss {
-                    let _ = event_tx.send(miss);
+                    let _ = event_tx.send(*miss);
                 }
             }
 

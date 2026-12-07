@@ -338,7 +338,7 @@ pub(super) struct StreamUsageRecorder<
     rate: AttemptRateDetails,
     emit: F,
     attempt: Option<AttemptAccounting>,
-    ledger: Option<LedgerAttempt>,
+    ledger: Option<Box<LedgerAttempt>>,
 }
 
 struct LedgerAttempt {
@@ -399,7 +399,8 @@ impl StreamUsageRecorder {
             resolved_model: None,
             rate: AttemptRateDetails::default(),
             emit: record_partial_stream_usage,
-            ledger: (!session.is_debug() && !session.is_ephemeral()).then(LedgerAttempt::new),
+            ledger: (!session.is_debug() && !session.is_ephemeral())
+                .then(|| Box::new(LedgerAttempt::new())),
             attempt: Some(AttemptAccounting {
                 provider: provider.name().to_owned(),
                 model,
@@ -468,8 +469,8 @@ impl StreamUsageRecorder {
             UnknownSpendReason::StreamInterrupted,
         ));
         self.attempt = retry;
-        if self.ledger.is_some() {
-            self.ledger = Some(LedgerAttempt::new());
+        if let Some(ledger) = &mut self.ledger {
+            **ledger = LedgerAttempt::new();
         }
         unknown
     }
