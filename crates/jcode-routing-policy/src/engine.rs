@@ -582,6 +582,17 @@ pub fn gate_switch(
     account: &AccountId,
     now: i64,
 ) -> Option<GateSwitch> {
+    if let Some(class) = request.model_class
+        && snapshot.accounts.get(account).is_some_and(|state| {
+            state.readings.iter().any(|reading| {
+                reading.model_class.as_deref() == Some(class)
+                    && reading.unit == Unit::Percent
+                    && reading.used >= HARD_LIMIT_PCT
+            })
+        })
+    {
+        return None;
+    }
     let (index, account) = policy
         .accounts
         .iter()

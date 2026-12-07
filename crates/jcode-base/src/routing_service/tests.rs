@@ -241,6 +241,110 @@ fn catalog_route(id: &str, model: &str) -> GateRoute {
     }
 }
 
+fn gate_models(options: &[RoutingGateOption]) -> impl Iterator<Item = &RoutingGateModelChoice> {
+    options
+        .iter()
+        .filter_map(|option| match option {
+            RoutingGateOption::Switch {
+                target: Some(target),
+                ..
+            } => Some(&target.model_choices),
+            _ => None,
+        })
+        .flatten()
+}
+
+#[tokio::test]
+async fn gate_revalidates_fable_aliases_on_a_model_scoped_reset() {
+    let env = FakeEnv::new(
+        RoutingMode::Auto,
+        &[("openai:origin", 1), ("claude:team", 2)],
+    );
+    env.set_used("openai:origin", 100.0);
+    env.set_used("claude:team", 40.0);
+    let service = Arc::new(RoutingService::new(env.clone()));
+    let target = account("claude:team");
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let sink = CatalogSink {
+        events: Sink(tx),
+        routes: ["claude-fable-5", "claude-fable-5-2", "claude-sonnet-5"]
+            .into_iter()
+            .map(|model| GateRoute {
+                account: target.clone(),
+                selection: RouteSelection {
+                    model: model.into(),
+                    runtime_key: jcode_provider_core::RuntimeKey::ClaudeOAuth,
+                    api_method: "claude-oauth@team".into(),
+                    provider_label: "Anthropic".into(),
+                    detail: String::new(),
+                },
+            })
+            .collect(),
+    };
+    let request = TurnInput {
+        provider: "openai".into(),
+        model: "gpt-6.2-sol".into(),
+        ..input("openai:origin", Seam::Cold, Role::Interactive)
+    };
+    let turn = tokio::spawn({
+        let service = service.clone();
+        async move { service.route(&request, &sink).await }
+    });
+    let Some(ServerEvent::RoutingGate {
+        gate_id, options, ..
+    }) = events.recv().await
+    else {
+        panic!("the exhausted origin should raise a gate");
+    };
+    let candidate = gate_models(&options)
+        .find(|model| model.model == "claude-fable-5")
+        .unwrap();
+    assert!(gate_models(&options).any(|model| model.model == "claude-fable-5-2"));
+    lock(&env.readings).get_mut(&target).unwrap().push(Reading {
+        model_class: Some("fable".into()),
+        unit: Unit::Percent,
+        window: Window::days(7),
+        used: 100.0,
+        limit: None,
+        resets_at: Some(NOW + 3600),
+    });
+    assert!(service.answer_gate(
+        "session-1",
+        &gate_id,
+        RoutingGateChoice::SwitchModel {
+            route_id: candidate.route_id
+        }
+    ));
+    assert!(matches!(
+        events.recv().await,
+        Some(ServerEvent::RoutingGateClosed { .. })
+    ));
+    let Some(ServerEvent::RoutingGate {
+        gate_id, options, ..
+    }) = events.recv().await
+    else {
+        panic!("the selected model exhausted its own window before confirmation");
+    };
+    let models = gate_models(&options).collect::<Vec<_>>();
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].model, "claude-sonnet-5");
+    assert!(service.answer_gate(
+        "session-1",
+        &gate_id,
+        RoutingGateChoice::SwitchModel {
+            route_id: models[0].route_id
+        }
+    ));
+    let Plan::GateSwitch {
+        outcome, selection, ..
+    } = turn.await.unwrap().unwrap()
+    else {
+        panic!("the different model on the same account should still serve");
+    };
+    assert_eq!(outcome.account, target);
+    assert_eq!(selection.model, "claude-sonnet-5");
+}
+
 #[tokio::test]
 async fn gate_rechecks_a_catalog_target_and_switches_only_to_the_chosen_route() {
     let env = FakeEnv::new(

@@ -73,6 +73,47 @@ fn interactive(model: &str) -> Request<'_> {
     }
 }
 
+#[test]
+fn routing_gate_does_not_offer_a_model_at_its_own_hard_wall() {
+    let target = id("claude:team");
+    let policy = policy(
+        vec![account(target.as_str(), AccountKind::Subscription, 1)],
+        vec![],
+    );
+    let mut fable = pct(Window::days(7), 100.0);
+    fable.model_class = Some("fable".into());
+    let mut meters = snapshot(vec![(
+        target.as_str(),
+        vec![pct(Window::days(7), 50.0), fable],
+    )]);
+    meters.balances.insert(
+        target.clone(),
+        vec![crate::Balance {
+            unit: Unit::Usd,
+            remaining: 100.0,
+            resets_at: None,
+            pays_past_limits: true,
+        }],
+    );
+    let offered = |model, class| {
+        crate::gate_switch(
+            &policy,
+            &meters,
+            &Intents::default(),
+            Request {
+                model_class: Some(class),
+                ..interactive(model)
+            },
+            &target,
+            NOW,
+        )
+    };
+
+    assert!(offered("claude-fable-5", "fable").is_none());
+    assert!(offered("claude-fable-5-2", "fable").is_none());
+    assert!(offered("claude-sonnet-5", "sonnet").is_some());
+}
+
 fn used(decision: &Decision) -> &str {
     match decision {
         Decision::Use { account, .. } => account.as_str(),
