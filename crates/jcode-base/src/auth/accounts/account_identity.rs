@@ -309,7 +309,7 @@ mod tests {
     fn the_saved_cursor_login_is_named_by_its_masked_email_and_plan() {
         let _guard = crate::storage::lock_test_env();
         let home = tempfile::TempDir::new().unwrap();
-        let previous = std::env::var_os("JCODE_HOME");
+        let previous = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", home.path());
         assert!(cursor_identity(Some("pro")).is_none());
         let tokens = crate::auth::cursor::CursorDirectTokens {

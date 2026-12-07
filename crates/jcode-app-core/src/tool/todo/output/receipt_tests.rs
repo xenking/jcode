@@ -64,7 +64,7 @@ async fn todo_receipt_preserves_the_card_after_session_reload() {
 
     let _guard = crate::storage::lock_test_env();
     let directory = tempfile::TempDir::new().unwrap();
-    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", directory.path());
     let mut session = Session::create(None, None);
     let id = session.id().to_owned();
@@ -173,7 +173,7 @@ async fn todo_receipt_preserves_the_card_after_session_reload() {
 async fn receipt_reports_changes_by_other_writers_since_the_model_last_looked() {
     let _guard = crate::storage::lock_test_env();
     let directory = tempfile::TempDir::new().unwrap();
-    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", directory.path());
     let session = "receipt-other-writer";
     let tool = TodoTool::new();
@@ -216,7 +216,7 @@ async fn receipt_reports_changes_by_other_writers_since_the_model_last_looked() 
 async fn receipt_updates_dependents_when_a_prerequisite_is_renamed() {
     let _guard = crate::storage::lock_test_env();
     let directory = tempfile::TempDir::new().unwrap();
-    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", directory.path());
     let session = "receipt-rename-dependency";
     let tool = TodoTool::new();
@@ -253,7 +253,7 @@ async fn receipt_updates_dependents_when_a_prerequisite_is_renamed() {
 async fn receipt_lists_open_items_by_status() {
     let _guard = crate::storage::lock_test_env();
     let directory = tempfile::TempDir::new().unwrap();
-    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", directory.path());
     let session = "receipt-open-set";
     let tool = TodoTool::new();
@@ -277,7 +277,7 @@ async fn receipt_lists_open_items_by_status() {
 async fn sessions_without_read_result_keep_the_compact_echo() {
     let _guard = crate::storage::lock_test_env();
     let directory = tempfile::TempDir::new().unwrap();
-    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", directory.path());
     let session = "receipt-todo-only";
     crate::tool::set_session_tool_policy(
@@ -305,7 +305,7 @@ async fn sessions_without_read_result_keep_the_compact_echo() {
 async fn receipt_open_items_stay_bounded_on_large_plans() {
     let _guard = crate::storage::lock_test_env();
     let directory = tempfile::TempDir::new().unwrap();
-    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", directory.path());
     let session = "receipt-open-window";
     let tool = TodoTool::new();

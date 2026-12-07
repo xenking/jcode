@@ -555,7 +555,7 @@ impl Agent {
     }
 
     fn should_track_client_cache(&self) -> bool {
-        match std::env::var("JCODE_TRACK_CLIENT_CACHE") {
+        match jcode_env::var("JCODE_TRACK_CLIENT_CACHE") {
             Ok(value) => {
                 let value = value.trim();
                 !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
@@ -1611,6 +1611,10 @@ impl Agent {
         self.tool_output_scan_index = 0;
     }
 
+    pub(crate) fn session_for_history(&self) -> &Session {
+        &self.session
+    }
+
     pub fn session_id(&self) -> &str {
         self.session.id()
     }
@@ -1712,7 +1716,7 @@ impl Agent {
     }
 
     fn fire_session_lifecycle_hook(&self, event_name: &'static str, source: &str) {
-        if !crate::hooks::hook_configured(event_name) {
+        if !crate::hooks::hook_configured(event_name, None) {
             return;
         }
         let mut event = crate::hooks::HookEvent::new(event_name)

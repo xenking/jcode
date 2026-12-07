@@ -8,3 +8,6 @@ publish = false
 jcode-plan = { path = "../jcode-plan" }
 jcode-session-types = { path = "../jcode-session-types" }
 serde = { version = "1", features = ["derive"] }
+
+[lints]
+workspace = true

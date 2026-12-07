@@ -7,7 +7,12 @@ use serde::de::DeserializeOwned;
 use std::path::Path;
 
 #[cfg(any(test, feature = "test-support"))]
-fn real_jcode_home() -> Option<std::path::PathBuf> {
+// This guard must see the developer home even when the test overlays HOME.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "protect the real home, not the overlay"
+)]
+pub(crate) fn real_jcode_home() -> Option<std::path::PathBuf> {
     dirs::home_dir().map(|home| home.join(".jcode"))
 }
 
@@ -112,7 +117,7 @@ pub struct RealSessionSemantics(Option<std::ffi::OsString>);
 #[cfg(any(test, feature = "test-support"))]
 impl RealSessionSemantics {
     pub fn pin() -> Self {
-        let previous = std::env::var_os("JCODE_TEST_SESSION");
+        let previous = jcode_env::var_os("JCODE_TEST_SESSION");
         crate::env::remove_var("JCODE_TEST_SESSION");
         Self(previous)
     }

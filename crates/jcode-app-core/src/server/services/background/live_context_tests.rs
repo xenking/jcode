@@ -50,7 +50,7 @@ async fn silent_stall_batches_but_await_completion_publishes_idle_and_queued_con
             crate::config::Config::invalidate_cache();
         }
     }
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     let mut agent = Agent::new(Arc::new(WakeProvider), Registry::empty());

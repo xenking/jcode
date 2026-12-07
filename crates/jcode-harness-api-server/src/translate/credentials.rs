@@ -143,7 +143,7 @@ impl BridgeState {
         #[cfg(unix)]
         {
             use std::os::unix::fs::{MetadataExt, PermissionsExt};
-            if metadata.uid() != unsafe { libc::geteuid() } {
+            if metadata.uid() != jcode_sys::geteuid() {
                 return Err(format!(
                     "{} is not owned by the current user",
                     path.display()
@@ -170,7 +170,7 @@ impl BridgeState {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            if metadata.uid() != unsafe { libc::geteuid() } {
+            if metadata.uid() != jcode_sys::geteuid() {
                 return Err(format!(
                     "{} is not owned by the current user",
                     path.display()

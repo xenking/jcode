@@ -24,6 +24,7 @@ mod cache;
 mod credits;
 mod disk_cache;
 mod display;
+mod exhaustion_deadline;
 mod flight;
 mod local_activity;
 mod model;
@@ -85,6 +86,7 @@ pub use credits::credits_line;
 pub use disk_cache::{
     export_last_good as export_limits_snapshot, import_last_good as import_limits_snapshot,
 };
+pub use exhaustion_deadline::account_exhaustion_deadline;
 pub use jcode_usage_types::{
     AccountIdentity, CredentialKind, CreditUnit, CreditsReport, CreditsState, OpenAiResetCredits,
     ProviderUsage, ProviderUsageProgress, SpendCap, UsageLimit,

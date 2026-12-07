@@ -39,7 +39,7 @@ impl crate::provider::Provider for ExtractionProvider {
 fn successful_transcript_checkpoint_deduplicates_concurrent_and_restored_managers() {
     // Isolate the process-global active provider from other sidecar tests.
     const CHILD: &str = "JCODE_MEMORY_EXTRACTION_CHECKPOINT_CHILD";
-    if std::env::var_os(CHILD).is_none() {
+    if jcode_env::var_os(CHILD).is_none() {
         let home = tempfile::tempdir().unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([

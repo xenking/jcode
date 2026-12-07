@@ -1135,9 +1135,9 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 }
 
 fn jcode_home() -> Option<PathBuf> {
-    std::env::var_os("JCODE_HOME")
+    jcode_env::var_os("JCODE_HOME")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".jcode")))
+        .or_else(|| jcode_env::var_os("HOME").map(|home| Path::new(&home).join(".jcode")))
 }
 
 static INDEX: OnceLock<Mutex<Option<SearchIndex>>> = OnceLock::new();

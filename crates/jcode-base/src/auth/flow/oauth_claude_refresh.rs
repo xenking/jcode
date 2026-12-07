@@ -34,7 +34,7 @@ impl Drop for ClaudeDaemonRefresh {
 
 fn daemon_can_refresh() -> bool {
     !cfg!(any(test, feature = "test-support"))
-        && std::env::var_os("JCODE_TEST_SESSION").as_deref() != Some(std::ffi::OsStr::new("1"))
+        && jcode_env::var_os("JCODE_TEST_SESSION").as_deref() != Some(std::ffi::OsStr::new("1"))
         && DAEMONS.load(Ordering::Relaxed) != 0
 }
 
@@ -157,7 +157,7 @@ async fn exchange(refresh_token: String, label: String) -> Result<OAuthTokens> {
 
 /// Debug builds only: runtime proofs point refresh at a fake endpoint.
 fn token_url() -> String {
-    match std::env::var("JCODE_CLAUDE_TOKEN_URL") {
+    match jcode_env::var("JCODE_CLAUDE_TOKEN_URL") {
         Ok(url) if cfg!(debug_assertions) => url,
         _ => claude::TOKEN_URL.to_string(),
     }

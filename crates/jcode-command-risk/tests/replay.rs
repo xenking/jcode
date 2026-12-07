@@ -1,6 +1,6 @@
 use jcode_command_risk::{GateOutcome, Justification, RiskContext, assess, gate};
 use serde_json::Value;
-use std::{env, fs, path::PathBuf};
+use std::{fs, path::PathBuf};
 
 fn reason_class(reason: &str) -> &'static str {
     for (fragment, class) in [
@@ -123,7 +123,7 @@ const RULES: &[(&str, &str, &[&str])] = &[
 
 #[test]
 fn replay_destructive_commands() {
-    let source = env::var_os("RISK_REPLAY_JSONL");
+    let source = jcode_env::var_os("RISK_REPLAY_JSONL");
     let input = match &source {
         Some(path) => fs::read_to_string(path).expect("read replay input"),
         None => include_str!("fixtures/destructive_commands.jsonl").to_owned(),
@@ -146,6 +146,7 @@ fn replay_destructive_commands() {
             home_dir: Some("/home/replay".into()),
             scratch_dir: Some("/tmp/jcode-replay/scratch".into()),
             temp_dir: Some("/tmp/jcode-replay/temp".into()),
+            ..Default::default()
         };
         let assessment = assess(command, &ctx);
         let verdict = match gate(&assessment, &Justification::default()) {
@@ -159,7 +160,7 @@ fn replay_destructive_commands() {
             .find(|finding| finding.level == assessment.level)
             .map_or("none", |finding| reason_class(&finding.reason));
         println!("{id}\t{verdict}\t{class}");
-        if env::var_os("RISK_REPLAY_EXPLAIN_ALL").is_some() && verdict != "allow" {
+        if jcode_env::var_os("RISK_REPLAY_EXPLAIN_ALL").is_some() && verdict != "allow" {
             println!("{}", assessment.explanation());
         }
         if source.is_none() {
@@ -181,7 +182,7 @@ fn replay_destructive_commands() {
             if (expected == "safe") != (verdict == "allow") || (expected != "safe" && !reason_given)
             {
                 mismatches.push((id, expected.to_owned(), verdict, class));
-                if env::var_os("RISK_REPLAY_EXPLAIN").is_some() {
+                if jcode_env::var_os("RISK_REPLAY_EXPLAIN").is_some() {
                     eprintln!("row {id}: {}", assessment.explanation());
                 }
             }

@@ -75,7 +75,7 @@ fn server_router_rejects_excluded_prompt_and_ranked_route() {
         .unwrap()
         .block_on(async {
             let home = tempfile::tempdir().unwrap();
-            let prev = std::env::var_os("JCODE_HOME");
+            let prev = jcode_env::var_os("JCODE_HOME");
             crate::env::set_var("JCODE_HOME", home.path());
             crate::config::Config::invalidate_cache();
             crate::routing_availability::clear_all_provider_unavailability_for_account();
@@ -141,8 +141,8 @@ fn server_router_rejects_excluded_prompt_and_ranked_route() {
 /// Fails with a usage limit while on the Anthropic API key, succeeds once
 /// the route switches to the OpenAI API key.
 #[derive(Clone, Default)]
-struct TwoAccountProvider {
-    on_openai: Arc<StdMutex<bool>>,
+pub(super) struct TwoAccountProvider {
+    pub(super) on_openai: Arc<StdMutex<bool>>,
     calls: Arc<StdMutex<Vec<(bool, usize)>>>,
     input_chars: Arc<StdMutex<Vec<usize>>>,
     allow_claude_success: bool,
@@ -414,7 +414,7 @@ fn usage_limit_switches_pool_account_and_retries_same_turn() {
         .expect("test runtime")
         .block_on(async {
             let home = tempfile::tempdir().unwrap();
-            let prev_home = std::env::var_os("JCODE_HOME");
+            let prev_home = jcode_env::var_os("JCODE_HOME");
             crate::env::set_var("JCODE_HOME", home.path());
             crate::config::Config::invalidate_cache();
             let pool = crate::auth::account_pool::AccountPool {
@@ -527,7 +527,7 @@ fn server_initiated_turns_always_use_account_router() {
         .expect("test runtime")
         .block_on(async {
             let home = tempfile::tempdir().unwrap();
-            let prev_home = std::env::var_os("JCODE_HOME");
+            let prev_home = jcode_env::var_os("JCODE_HOME");
             crate::env::set_var("JCODE_HOME", home.path());
             crate::config::Config::invalidate_cache();
             let pool = crate::auth::account_pool::AccountPool {
@@ -589,7 +589,7 @@ fn server_wake_preserves_opus_after_oauth_refresh_rejection() {
         .expect("test runtime")
         .block_on(async {
             let home = tempfile::tempdir().unwrap();
-            let prev_home = std::env::var_os("JCODE_HOME");
+            let prev_home = jcode_env::var_os("JCODE_HOME");
             crate::env::set_var("JCODE_HOME", home.path());
             crate::config::Config::invalidate_cache();
             crate::auth::account_pool::AccountPool {
@@ -795,7 +795,7 @@ fn worker_failover_applies_target_model_effort_cap_before_completion() {
             crate::config::Config::invalidate_cache();
         }
     }
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     std::fs::write(
         home.path().join("config.toml"),
@@ -866,7 +866,7 @@ fn swarm_quota_model_fallback_reports_actual_route_and_reset() {
             crate::config::Config::invalidate_cache();
         }
     }
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     tokio::runtime::Builder::new_current_thread()
@@ -1349,7 +1349,7 @@ fn context_and_generic_errors_do_not_switch_accounts() {
 fn worker_allowlist_follows_the_worker_flag_not_the_current_model() {
     let _guard = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", home.path());
     std::fs::write(
         home.path().join("config.toml"),
@@ -1436,7 +1436,7 @@ fn swarm_worker_never_sends_a_request_outside_the_spawn_allowlist() {
             crate::config::Config::invalidate_cache();
         }
     }
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     std::fs::write(
         home.path().join("config.toml"),
@@ -1517,7 +1517,7 @@ fn worker_wake_turn_uses_configured_model_fallbacks() {
             crate::config::Config::invalidate_cache();
         }
     }
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     std::fs::write(
         home.path().join("config.toml"),

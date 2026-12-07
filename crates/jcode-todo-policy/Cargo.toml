@@ -15,3 +15,7 @@ chrono = { version = "0.4", features = ["serde"] }
 
 [dev-dependencies]
 jcode-message-types = { path = "../jcode-message-types" }
+jcode-core = { path = "../jcode-core" }
+
+[lints]
+workspace = true

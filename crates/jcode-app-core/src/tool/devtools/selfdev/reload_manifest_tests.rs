@@ -19,7 +19,7 @@ async fn synthetic_reload_preserves_manifest(override_home: bool, mode: ToolExec
     } else {
         // Never probe the real production home, not even through a derived path:
         // with JCODE_HOME unset a test build isolates its home away from it.
-        let production = dirs::home_dir().map(|home| home.join(".jcode"));
+        let production = jcode_env::home_dir().map(|home| home.join(".jcode"));
         assert!(
             production
                 .as_ref()

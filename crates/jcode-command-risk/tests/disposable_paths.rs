@@ -25,6 +25,7 @@ fn context() -> RiskContext {
         home_dir: Some(real("/home/risk-fixture").into()),
         scratch_dir: Some("/tmp/risk-fixture/scratch".into()),
         temp_dir: Some("/tmp/risk-fixture/temp".into()),
+        ..Default::default()
     }
 }
 

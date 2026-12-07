@@ -132,6 +132,31 @@ def load_script(path, name):
     return module
 
 
+def require_desktop_launch(verify, scratch):
+    """Refuse to run unless the Desktop checkout starts Desktop outside this run's group.
+
+    loginwindow terminates a dying foreground app's subordinate processes, so a
+    Desktop launched inside the caller's responsibility group can terminate the
+    daemon that launched this smoke. There is no fallback.
+    """
+    launcher = getattr(verify, "desktop_launch", None)
+    if (getattr(verify, "DESKTOP_LAUNCH_DISCLAIMED", None) is not True
+            or launcher is None
+            or not callable(getattr(verify, "spawn_desktop_process", None))):
+        raise Blocked("this Desktop checkout launches Desktop inside the caller's responsibility group, "
+                      "so a Desktop crash could terminate the daemon running this smoke")
+    with (scratch / "launch-probe.log").open("w") as log:
+        probe = verify.spawn_desktop_process(["/bin/sleep", "30"],
+                                             env={"PATH": "/usr/bin:/bin"}, cwd=scratch, log=log)
+    try:
+        if launcher.responsible_pid(probe.pid) != probe.pid:
+            raise Blocked("Desktop launch preflight left the child in the caller's responsibility group")
+    finally:
+        probe.terminate()
+        probe.wait(timeout=5)
+    return probe.pid
+
+
 def stop(_signal, _frame):
     raise KeyboardInterrupt("paired acceptance interrupted")
 
@@ -407,6 +432,7 @@ def smoke(args, run, results):
         stack.callback(sys.path.remove, str(scripts))
         verify = load_script(scripts / "verify-jcode-desktop.py", "verify_desktop")
         verify.require_safe_host()
+        require_desktop_launch(verify, run)
         ask = load_script(cli_repo / "scripts/accept-ask-reload.py", "ask_fixture")
         btw = load_script(scripts / "accept-btw-model.py", "btw_fixture")
         build_env = {k: v for k, v in os.environ.items() if not k.startswith(("JCODE_", "RUSTFLAGS", "CARGO_BUILD_TARGET"))}

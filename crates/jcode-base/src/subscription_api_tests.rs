@@ -50,6 +50,24 @@ fn subscription_me_parses_expected_shape() {
         me.manage_url.as_deref(),
         Some("https://gateway.example/device")
     );
+    assert!(me.serverless.is_none());
+}
+
+#[test]
+fn serverless_allowance_requires_explicit_verified_entitlement() {
+    let mut wire = serde_json::json!({
+        "account_id": "acct_123", "email": "dev@example.com",
+        "tier": "flagship", "status": "active",
+        "usage": {"spend_limit_usd": 10000.0}
+    });
+    let me: SubscriptionMe = serde_json::from_value(wire.clone()).unwrap();
+    assert!(
+        me.serverless.is_none(),
+        "inference spending is not runtime allowance"
+    );
+    wire["serverless"] = serde_json::json!({"limit_seconds": 360000});
+    let me: SubscriptionMe = serde_json::from_value(wire).unwrap();
+    assert_eq!(me.serverless.unwrap().limit_seconds, 360000);
 }
 
 #[test]

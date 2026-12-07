@@ -27,7 +27,7 @@ pub fn running_in_test_harness() -> bool {
 }
 
 pub(crate) fn env_truthy(key: &str) -> bool {
-    std::env::var(key)
+    jcode_env::var(key)
         .ok()
         .map(|value| {
             let trimmed = value.trim();

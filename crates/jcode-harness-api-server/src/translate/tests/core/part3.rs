@@ -833,19 +833,19 @@ fn list_and_attach_expose_swarm_ownership_without_nesting_forks() {
     let home = ScopedJcodeHome::new("swarm-sidebar");
     // Keep the runtime override isolated as well, including under test runners
     // that already set JCODE_RUNTIME_DIR.
-    let previous_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+    let previous_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     struct RuntimeGuard(Option<OsString>);
     impl Drop for RuntimeGuard {
         fn drop(&mut self) {
             match self.0.take() {
-                Some(value) => unsafe { std::env::set_var("JCODE_RUNTIME_DIR", value) },
-                None => unsafe { std::env::remove_var("JCODE_RUNTIME_DIR") },
+                Some(value) => jcode_env::set_var("JCODE_RUNTIME_DIR", value),
+                None => jcode_env::remove_var("JCODE_RUNTIME_DIR"),
             }
         }
     }
     let _runtime = RuntimeGuard(previous_runtime);
     let runtime = home.path.join("runtime");
-    unsafe { std::env::set_var("JCODE_RUNTIME_DIR", &runtime) };
+    jcode_env::set_var("JCODE_RUNTIME_DIR", &runtime);
     let swarm_dir = runtime.join("durable-state/swarm");
     std::fs::create_dir_all(&swarm_dir).unwrap();
     let snapshot_path = swarm_dir.join("swarm.json");
@@ -1725,8 +1725,8 @@ fn todo_state_is_served_from_the_session_home_and_acked() {
         r#"[{"kind":"closed_feedback_loop"}]"#,
     )
     .unwrap();
-    let previous = std::env::var_os("JCODE_HOME");
-    unsafe { std::env::set_var("JCODE_HOME", &home) };
+    let previous = jcode_env::var_os("JCODE_HOME");
+    jcode_env::set_var("JCODE_HOME", &home);
 
     let mut state = state_with_session();
     let event = only_reply_event(state.api_request_to_legacy(&json!({
@@ -1740,7 +1740,7 @@ fn todo_state_is_served_from_the_session_home_and_acked() {
     };
     assert_eq!(snapshot.todos.len(), 1);
     assert_eq!(snapshot.gate_observations.len(), 1);
-    let previous_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+    let previous_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     let runtime = home.join("runtime");
     let awaits = runtime.join("jcode-await-members");
     std::fs::create_dir_all(&awaits).unwrap();
@@ -1753,7 +1753,7 @@ fn todo_state_is_served_from_the_session_home_and_acked() {
         .to_string(),
     )
     .unwrap();
-    unsafe { std::env::set_var("JCODE_RUNTIME_DIR", &runtime) };
+    jcode_env::set_var("JCODE_RUNTIME_DIR", &runtime);
     let snapshot = || json!({"req": "get_todo_state", "id": 93, "session_id": "s1"});
     let pending =
         serde_json::to_value(only_reply_event(state.api_request_to_legacy(&snapshot()))).unwrap();
@@ -1761,8 +1761,8 @@ fn todo_state_is_served_from_the_session_home_and_acked() {
     let settled =
         serde_json::to_value(only_reply_event(state.api_request_to_legacy(&snapshot()))).unwrap();
     match previous_runtime {
-        Some(value) => unsafe { std::env::set_var("JCODE_RUNTIME_DIR", value) },
-        None => unsafe { std::env::remove_var("JCODE_RUNTIME_DIR") },
+        Some(value) => jcode_env::set_var("JCODE_RUNTIME_DIR", value),
+        None => jcode_env::remove_var("JCODE_RUNTIME_DIR"),
     }
 
     let event = only_reply_event(state.api_request_to_legacy(&json!({
@@ -1784,8 +1784,8 @@ fn todo_state_is_served_from_the_session_home_and_acked() {
     ));
 
     match previous {
-        Some(value) => unsafe { std::env::set_var("JCODE_HOME", value) },
-        None => unsafe { std::env::remove_var("JCODE_HOME") },
+        Some(value) => jcode_env::set_var("JCODE_HOME", value),
+        None => jcode_env::remove_var("JCODE_HOME"),
     }
     let _ = std::fs::remove_dir_all(&home);
     assert_eq!(pending["state"]["pending_swarm_await"], true);

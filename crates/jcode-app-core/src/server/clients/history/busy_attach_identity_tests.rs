@@ -10,7 +10,7 @@ fn a_busy_attach_names_the_session_by_its_own_record_not_the_daemons_provider() 
 
 async fn assert_busy_attach_identity() {
     let temp_home = tempfile::TempDir::new().expect("create temp home");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp_home.path());
 
     // The daemon's own provider is the mock ("Mock Profile", login `daemon-work`).

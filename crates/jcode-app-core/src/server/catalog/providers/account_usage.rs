@@ -69,24 +69,43 @@ pub(super) fn request_providers(id: u64, tx: mpsc::UnboundedSender<ServerEvent>)
         let providers = crate::usage::fetch_all_provider_usage()
             .await
             .into_iter()
-            .map(|provider| jcode_usage_types::RemoteProviderUsage {
-                provider_name: provider.provider_name,
-                limits: provider
-                    .limits
-                    .into_iter()
-                    .map(|limit| jcode_usage_types::RemoteUsageLimit {
-                        name: limit.name,
-                        usage_percent: limit.usage_percent,
-                        resets_at: limit.resets_at,
-                    })
-                    .collect(),
-                account: provider.account,
-                credits: provider.credits,
-                error: provider.error.is_some(),
-            })
+            .map(remote_provider_usage)
             .collect();
         let _ = tx.send(ServerEvent::ProviderUsage { id, providers });
     });
+}
+
+fn remote_provider_usage(
+    provider: jcode_usage_types::ProviderUsage,
+) -> jcode_usage_types::RemoteProviderUsage {
+    jcode_usage_types::RemoteProviderUsage {
+        provider_name: provider.provider_name,
+        models: provider.models,
+        limits: provider
+            .limits
+            .into_iter()
+            .map(|limit| jcode_usage_types::RemoteUsageLimit {
+                name: limit.name,
+                usage_percent: limit.usage_percent,
+                resets_at: limit.resets_at,
+            })
+            .collect(),
+        account: provider.account,
+        credits: provider.credits,
+        error: provider.error.is_some(),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn remote_provider_preserves_model_capability() {
+    for models in [Some(true), Some(false), None] {
+        let remote = remote_provider_usage(jcode_usage_types::ProviderUsage {
+            models,
+            ..Default::default()
+        });
+        assert_eq!(remote.models, models);
+    }
 }
 
 /// Re-enumerate freshly saved credentials without clearing endpoint caches or

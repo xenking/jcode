@@ -39,7 +39,7 @@ impl Provider for TestProvider {
 async fn server_run_refuses_live_socket_with_pid_and_remedies() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+    let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
     let socket_path = temp.path().join("jcode.sock");
     let debug_socket_path = temp.path().join("jcode-debug.sock");
@@ -81,7 +81,7 @@ async fn server_run_refuses_live_socket_with_pid_and_remedies() {
 #[test]
 #[ignore = "subprocess fixture for serve replacement"]
 fn serve_replacement_listener_subprocess() {
-    let path = std::env::var_os("JCODE_FIXTURE_SERVE_SOCKET").expect("fixture socket");
+    let path = jcode_env::var_os("JCODE_FIXTURE_SERVE_SOCKET").expect("fixture socket");
     let _listener = std::os::unix::net::UnixListener::bind(path).unwrap();
     loop {
         std::thread::park();

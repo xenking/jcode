@@ -151,6 +151,11 @@ pub struct SafetyConfig {
     pub jade_relay_launch_enabled: bool,
     /// Default working directory for remotely launched headed sessions
     pub jade_relay_launch_working_dir: Option<String>,
+    /// Remote patterns an agent's `git push` may target, e.g.
+    /// `github.com/owner/*`. Empty (the default) allows every remote. A push
+    /// elsewhere is refused and no justification unlocks it. Independently,
+    /// every push is refused while `$JCODE_HOME/push-freeze` exists.
+    pub git_push_allowed_remotes: Vec<String>,
 }
 
 impl Default for SafetyConfig {
@@ -186,6 +191,7 @@ impl Default for SafetyConfig {
             jade_relay_reply_enabled: false,
             jade_relay_launch_enabled: false,
             jade_relay_launch_working_dir: None,
+            git_push_allowed_remotes: Vec::new(),
         }
     }
 }

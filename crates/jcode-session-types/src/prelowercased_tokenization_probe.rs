@@ -2,38 +2,11 @@
 //! justrust test -p jcode-session-types --release tokenization_probe -- --ignored --nocapture
 #[cfg(target_os = "linux")]
 use super::*;
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 #[cfg(target_os = "linux")]
 use std::{hint::black_box, time::Instant};
 
-struct CountingAllocator;
-thread_local! {
-    static COUNTS: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
-}
 #[global_allocator]
-static ALLOCATOR: CountingAllocator = CountingAllocator;
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let _ = COUNTS.try_with(|counts| {
-            if let Some((calls, bytes)) = counts.get() {
-                counts.set(Some((calls + 1, bytes + layout.size())));
-            }
-        });
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, old: Layout, size: usize) -> *mut u8 {
-        let _ = COUNTS.try_with(|counts| {
-            if let Some((calls, bytes)) = counts.get() {
-                counts.set(Some((calls + 1, bytes + size)));
-            }
-        });
-        unsafe { System.realloc(ptr, old, size) }
-    }
-}
+static ALLOCATOR: jcode_alloc_counter::CountingAllocator = jcode_alloc_counter::CountingAllocator;
 
 #[cfg(target_os = "linux")]
 fn optimized(text: &str) -> Vec<String> {
@@ -42,17 +15,9 @@ fn optimized(text: &str) -> Vec<String> {
 
 #[cfg(target_os = "linux")]
 fn thread_cpu_ns() -> u128 {
-    let mut time = std::mem::MaybeUninit::<libc::timespec>::uninit();
-    // SAFETY: clock_gettime initializes the timespec on success, checked below.
-    let result = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, time.as_mut_ptr()) };
-    assert_eq!(
-        result,
-        0,
-        "clock_gettime: {}",
-        std::io::Error::last_os_error()
-    );
-    let time = unsafe { time.assume_init() };
-    time.tv_sec as u128 * 1_000_000_000 + time.tv_nsec as u128
+    jcode_sys::thread_cpu_time()
+        .expect("clock_gettime")
+        .as_nanos()
 }
 
 #[cfg(target_os = "linux")]
@@ -85,9 +50,8 @@ fn tokenization_probe() -> Result<(), &'static str> {
         assert_eq!(legacy(&text), optimized(&text));
         let mut allocations = Vec::new();
         for f in [legacy as fn(&str) -> Vec<String>, optimized] {
-            COUNTS.with(|c| c.set(Some((0, 0))));
-            let result = f(&text);
-            let counts = COUNTS.with(|c| c.replace(None).unwrap());
+            let (result, c) = jcode_alloc_counter::count_thread(|| f(&text));
+            let counts = (c.calls as usize, c.bytes as usize);
             black_box(result);
             allocations.push(counts);
         }

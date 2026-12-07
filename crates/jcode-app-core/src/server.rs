@@ -1348,7 +1348,7 @@ impl Server {
             return;
         }
         let explicit = self.gateway_config_override.is_some()
-            || std::env::var_os("JCODE_GATEWAY_ENABLED").is_some();
+            || jcode_env::var_os("JCODE_GATEWAY_ENABLED").is_some();
         if !gateway_owner(explicit, self::socket::is_shared_socket(&self.socket_path)) {
             crate::logging::debug(
                 "Gateway not started: only the shared-socket daemon binds the configured gateway",

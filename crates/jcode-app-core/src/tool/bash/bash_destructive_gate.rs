@@ -16,6 +16,8 @@ pub(super) fn destructive_command_refusal(
     working_dir: Option<std::path::PathBuf>,
 ) -> Option<String> {
     let mut risk_ctx = jcode_command_risk::RiskContext::from_env(working_dir);
+    risk_ctx.git_push = super::super::git_push_hook::policy();
+    risk_ctx.protected_files = super::super::git_push_hook::guarded_files();
     // Assess the same scratch path that the child shell actually receives.
     #[cfg(not(windows))]
     {

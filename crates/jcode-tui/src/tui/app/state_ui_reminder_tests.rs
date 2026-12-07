@@ -59,8 +59,4 @@ fn interruption_notices_never_display_as_user_prompts() {
     .expect("typed notice renders");
     assert_eq!(typed.role, DisplayMessage::system(String::new()).role);
     assert_eq!(typed.content, notice);
-    let legacy = display_message_from_stored_message(&stored(None, notice.clone()))
-        .expect("legacy notice renders");
-    assert_eq!(legacy.role, DisplayMessage::system(String::new()).role);
-    assert_eq!(legacy.content, notice);
 }

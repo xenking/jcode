@@ -46,7 +46,7 @@ fn owner_catalog_reads_legacy_images_but_never_crosses_tenant_boundaries() -> Re
             }
         }
     }
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
 
     let mut png = Cursor::new(Vec::new());

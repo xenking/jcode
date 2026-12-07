@@ -42,12 +42,12 @@ pub(super) fn prepare(args: &mut Args) -> Result<()> {
         "--worktree starts an interactive session and cannot be used with a subcommand"
     );
     ensure!(
-        std::env::var_os("JCODE_SSH_REMOTE").is_none()
-            && std::env::var_os("JCODE_SOCKET").is_none(),
+        jcode_env::var_os("JCODE_SSH_REMOTE").is_none()
+            && jcode_env::var_os("JCODE_SOCKET").is_none(),
         "--worktree requires a local daemon without a socket override"
     );
     ensure!(
-        std::env::var_os("JCODE_RESUMING").is_none(),
+        jcode_env::var_os("JCODE_RESUMING").is_none(),
         "--worktree cannot resume an existing session"
     );
 

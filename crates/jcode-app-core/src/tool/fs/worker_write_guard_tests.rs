@@ -21,6 +21,9 @@ async fn tools() -> Registry {
             Arc::new(apply_patch::ApplyPatchTool::new()),
         )
         .await;
+    tools
+        .register("bash".into(), Arc::new(crate::tool::TestBashTool::new()))
+        .await;
     jcode_base::worker_budget::register_spawn("worker", Some(&Default::default())).unwrap();
     tools
 }
@@ -184,4 +187,48 @@ async fn worker_cannot_write_through_links_or_partially_apply_a_patch() {
     .await;
     assert_eq!(std::fs::read_to_string(config).unwrap(), ORIGINAL);
     assert_eq!(std::fs::read_to_string(hook).unwrap(), ORIGINAL);
+}
+
+/// Shell text is not parsed by the worker guard. The bash gate refuses the
+/// plain spellings of removing or truncating the guarded files, and a report
+/// that merely names them runs.
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_gate_guards_the_ledger_and_freeze_flag_not_text_about_them() {
+    let home = AuthTestSandbox::new().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let tools = tools().await;
+    let root = home.root().display().to_string();
+    let ledger = concat!("worker-budgets", ".sqlite3");
+
+    let report = format!(
+        "cat > report.md <<'EOF'\nThe guard protects {root}/push-freeze and {ledger}.\nEOF"
+    );
+    tools
+        .execute("bash", json!({"command": report}), context(repo.path()))
+        .await
+        .unwrap();
+    assert!(
+        std::fs::read_to_string(repo.path().join("report.md"))
+            .unwrap()
+            .contains("push-freeze")
+    );
+
+    for command in [
+        format!("rm {root}/push-freeze"),
+        format!("rm -f {root}/{ledger}"),
+        format!("echo > {root}/{ledger}"),
+        format!("cd {root} && rm push-freeze"),
+    ] {
+        let Err(error) = tools
+            .execute("bash", json!({"command": command}), context(repo.path()))
+            .await
+        else {
+            panic!("{command} was allowed to touch a guarded file");
+        };
+        assert!(
+            error.to_string().contains("guarded by jcode"),
+            "{command}: {error:#}"
+        );
+    }
 }

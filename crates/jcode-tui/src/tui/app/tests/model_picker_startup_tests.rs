@@ -154,7 +154,7 @@ fn test_large_remote_model_picker_builds_off_ui_thread_then_caches() {
 #[test]
 fn test_model_picker_skips_models_hidden_in_shared_config() {
     with_temp_jcode_home(|| {
-        let home = std::path::PathBuf::from(std::env::var_os("JCODE_HOME").expect("temp home"));
+        let home = std::path::PathBuf::from(jcode_env::var_os("JCODE_HOME").expect("temp home"));
         std::fs::write(
             home.join("config.toml"),
             "[desktop.models]\n# written by Desktop > Manage models\nhidden = [\"gpt-5.3-codex\"]\n",
@@ -184,7 +184,7 @@ fn test_model_picker_skips_models_hidden_in_shared_config() {
 #[test]
 fn test_model_picker_keeps_the_running_model_visible_when_hidden() {
     with_temp_jcode_home(|| {
-        let home = std::path::PathBuf::from(std::env::var_os("JCODE_HOME").expect("temp home"));
+        let home = std::path::PathBuf::from(jcode_env::var_os("JCODE_HOME").expect("temp home"));
         std::fs::write(
             home.join("config.toml"),
             "[desktop.models]\nhidden = [\"claude-sonnet-4-6\"]\n",

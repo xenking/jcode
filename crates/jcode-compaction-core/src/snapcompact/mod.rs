@@ -1276,7 +1276,7 @@ mod tests {
     #[test]
     #[ignore = "requires JCODE_SNAPCOMPACT_FIXTURE copied session"]
     fn profile_copied_archive_render() {
-        let path = std::env::var("JCODE_SNAPCOMPACT_FIXTURE").unwrap();
+        let path = jcode_env::var("JCODE_SNAPCOMPACT_FIXTURE").unwrap();
         let fixture: serde_json::Value =
             serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         let source = fixture["compaction"]["snapcompact"]["source"]

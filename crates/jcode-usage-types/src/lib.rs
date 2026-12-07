@@ -1,5 +1,6 @@
-use serde::{Deserialize, Serialize};
+#![deny(unsafe_code)]
 
+use serde::{Deserialize, Serialize};
 /// Read-only banked reset metadata from the ChatGPT usage response, pinned to
 /// the login whose usage was fetched. `None` label denotes the default scope.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,11 +190,13 @@ pub enum CreditsState {
 #[derive(Debug, Clone, Default)]
 pub struct ProviderUsage {
     pub provider_name: String,
+    /// Model routes advertised by the provider, or unknown if not reported.
+    pub models: Option<bool>,
     pub limits: Vec<UsageLimit>,
     pub extra_info: Vec<(String, String)>,
     pub hard_limit_reached: bool,
-    /// OpenAI: paid credits fund requests past the spent plan window, so a
-    /// reached plan limit does not make the account unusable.
+    /// OpenAI: paid credits fund requests, before or after the plan window is
+    /// spent, so a reached plan limit does not make the account unusable.
     pub openai_credit_overage: bool,
     pub openai_reset_credits: Option<OpenAiResetCredits>,
     pub anthropic_limit_reset: Option<AnthropicLimitResetOffer>,
@@ -212,6 +215,9 @@ pub struct ProviderUsage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RemoteProviderUsage {
     pub provider_name: String,
+    /// Unknown when omitted by older servers or unavailable from the provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<bool>,
     pub limits: Vec<RemoteUsageLimit>,
     pub account: Option<AccountIdentity>,
     pub credits: Option<CreditsReport>,
@@ -329,6 +335,35 @@ pub fn compare_model_usage(a: Option<&ModelUsage>, b: Option<&ModelUsage>) -> st
 #[cfg(test)]
 mod model_usage_tests {
     use super::*;
+
+    #[test]
+    fn remote_models_are_tristate_and_older_snapshots_are_unknown() {
+        let old = serde_json::json!({
+            "provider_name": "Jcode", "limits": [], "account": null,
+            "credits": null, "error": false
+        });
+        let report: RemoteProviderUsage = serde_json::from_value(old).unwrap();
+        assert_eq!(report.models, None);
+        assert!(
+            serde_json::to_value(&report)
+                .unwrap()
+                .get("models")
+                .is_none()
+        );
+        for value in [true, false] {
+            let mut report = report.clone();
+            report.models = Some(value);
+            let json = serde_json::to_value(&report).unwrap();
+            assert_eq!(json["models"], value);
+            assert_eq!(
+                serde_json::from_value::<RemoteProviderUsage>(json)
+                    .unwrap()
+                    .models,
+                Some(value)
+            );
+        }
+    }
+
     #[test]
     fn observations_are_monotonic_until_a_new_tracking_epoch() {
         let mut usage = ModelUsage {

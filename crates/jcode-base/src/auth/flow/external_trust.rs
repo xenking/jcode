@@ -67,7 +67,7 @@ fn fresh_trust() -> Arc<Config> {
         path,
         metadata.as_ref().and_then(|meta| meta.modified().ok()),
         metadata.as_ref().map(std::fs::Metadata::len),
-        std::env::var("JCODE_TRUSTED_EXTERNAL_AUTH_SOURCES").ok(),
+        jcode_env::var("JCODE_TRUSTED_EXTERNAL_AUTH_SOURCES").ok(),
         crate::config::config_reload_generation(),
     );
     if let Ok(guard) = MEMO.lock()

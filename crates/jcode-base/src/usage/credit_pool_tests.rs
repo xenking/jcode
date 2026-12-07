@@ -140,3 +140,99 @@ fn a_funded_account_with_a_spent_week_serves_after_accounts_with_plan_room() {
         Decision::Use { .. }
     ));
 }
+
+/// A one-account policy whose account serves every model.
+fn otter_policy(paid: jcode_routing_policy::config::PaidMode) -> Policy {
+    let routing = jcode_routing_policy::config::RoutingConfig {
+        paid,
+        accounts: ["openai:otter"]
+            .map(|id| jcode_routing_policy::config::AccountConfig {
+                id: id.into(),
+                ..Default::default()
+            })
+            .into(),
+        ..Default::default()
+    };
+    Policy::from_config(&routing, &Default::default()).unwrap()
+}
+
+/// The owner's 7 Dec case: a fresh session on a weekly window at the soft
+/// ceiling, with `mutate` shaping the credit report.
+fn decision_at_the_ceiling(
+    paid: jcode_routing_policy::config::PaidMode,
+    mutate: impl FnOnce(&mut serde_json::Value),
+) -> Decision {
+    let data = usage_from(|json| {
+        json["rate_limit"]["allowed"] = true.into();
+        json["rate_limit"]["limit_reached"] = false.into();
+        json["rate_limit"]["primary_window"]["used_percent"] = 95.into();
+        mutate(json);
+    });
+    let account = AccountId::parse("openai:otter").unwrap();
+    let mut snapshot = Snapshot::default();
+    snapshot.accounts.insert(
+        account.clone(),
+        AccountState {
+            readings: openai_readings(&data, CAPTURED_AT),
+            ..Default::default()
+        },
+    );
+    snapshot.balances.insert(account, openai_balances(&data));
+    decide(
+        &otter_policy(paid),
+        &snapshot,
+        &Intents::default(),
+        Request {
+            model: "gpt-6",
+            ..Default::default()
+        },
+        CAPTURED_AT,
+    )
+}
+
+#[test]
+fn a_funded_account_at_the_soft_ceiling_runs_on_its_credit_balance() {
+    match decision_at_the_ceiling(jcode_routing_policy::config::PaidMode::Auto, |_| {}) {
+        Decision::Use {
+            account, warnings, ..
+        } => {
+            assert_eq!(account.to_string(), "openai:otter");
+            assert!(
+                warnings
+                    .iter()
+                    .any(|w| w.contains("running on its credit balance")),
+                "{warnings:?}"
+            );
+        }
+        other => panic!("a funded account must serve past the soft ceiling, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_window_at_the_soft_ceiling_without_usable_credits_is_gated() {
+    for mutate in [
+        |json: &mut serde_json::Value| {
+            json["credits"]["has_credits"] = false.into();
+            json["credits"]["unlimited"] = false.into();
+            json["credits"]["balance"] = "0".into();
+        },
+        |json: &mut serde_json::Value| json["credits"]["overage_limit_reached"] = true.into(),
+        |json: &mut serde_json::Value| json["spend_control"]["reached"] = true.into(),
+    ] {
+        let decision =
+            decision_at_the_ceiling(jcode_routing_policy::config::PaidMode::Auto, mutate);
+        assert!(
+            matches!(decision, Decision::Gate { .. }),
+            "expected a gate, got {decision:?}"
+        );
+    }
+}
+
+#[test]
+fn a_funded_account_at_the_soft_ceiling_still_respects_paid_off() {
+    let decision = decision_at_the_ceiling(jcode_routing_policy::config::PaidMode::Off, |_| {});
+    assert!(
+        matches!(decision, Decision::Gate { .. }),
+        "paid off must not spend credits, got {decision:?}"
+    );
+}

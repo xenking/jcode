@@ -58,7 +58,7 @@ impl Machine {
         let env = vec![
             (
                 "PATH",
-                std::env::var("PATH").unwrap_or("/usr/bin:/bin".into()),
+                jcode_env::var("PATH").unwrap_or("/usr/bin:/bin".into()),
             ),
             ("HOME", var(&home)),
             ("USER", "test".into()),
