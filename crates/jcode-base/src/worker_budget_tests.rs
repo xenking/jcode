@@ -517,7 +517,7 @@ fn a_killed_daemon_costs_the_worker_at_most_the_last_tick() {
     // The daemon is killed 7 s after its last heartbeat. A new one starts 8 h on.
     let restart_ms = 8 * 3600 * 1000;
     assert_eq!(
-        reset_after_restart_in(&mut db, restart_ms, 1, |_| false).unwrap(),
+        reset_after_restart_in(&mut db, restart_ms, owner(1, 1), |_| false).unwrap(),
         1
     );
     assert_eq!(used_secs(&db, "worker", restart_ms / 1000 + 60), 20);
@@ -531,11 +531,11 @@ fn a_killed_daemon_costs_the_worker_at_most_the_last_tick() {
         .unwrap();
     assert_eq!(in_use.used_secs, 25);
     assert_eq!(
-        reset_after_restart_in(&mut db, restart_ms + 7_000, 1, |_| false).unwrap(),
+        reset_after_restart_in(&mut db, restart_ms + 7_000, owner(1, 1), |_| false).unwrap(),
         1
     );
     assert_eq!(
-        reset_after_restart_in(&mut db, restart_ms + 8_000, 1, |_| false).unwrap(),
+        reset_after_restart_in(&mut db, restart_ms + 8_000, owner(1, 1), |_| false).unwrap(),
         0
     );
 }
@@ -613,21 +613,40 @@ fn a_turn_ending_within_the_second_it_started_counts_only_its_own_milliseconds()
     assert_eq!(state.active_ms, 10_900 + 300);
 }
 
+fn owner(pid: u32, image: u64) -> ClockOwner {
+    ClockOwner { pid, image }
+}
+
 /// Daemons on other sockets share the ledger. A restart clears the clocks of
-/// daemons that are gone, never those of a live one.
+/// images that are gone, never those of a live daemon or of a turn the new
+/// image already started.
 #[test]
-fn a_restart_leaves_the_clocks_of_another_live_daemon_running() {
+fn a_restart_clears_only_the_clocks_of_images_that_are_gone() {
     let mut db = db();
-    register_running(&db, "mine", runtime(600), 0).unwrap();
-    register_running(&db, "alive", runtime(600), 0).unwrap();
-    register_running(&db, "dead", runtime(600), 0).unwrap();
-    for (worker, owner) in [("mine", 10), ("alive", 20), ("dead", 30)] {
-        update_clock_in(&mut db, worker, 5_000, |clock| clock.owner = Some(owner)).unwrap();
+    for worker in ["previous", "current", "alive", "dead"] {
+        register_running(&db, worker, runtime(600), 0).unwrap();
     }
-    let reset = reset_after_restart_in(&mut db, 9_000, 10, |pid| pid == 20).unwrap();
+    for (worker, who) in [
+        // The same pid, before a reload exec.
+        ("previous", owner(10, 1)),
+        // A turn this image started before the reset ran.
+        ("current", owner(10, 2)),
+        ("alive", owner(20, 7)),
+        ("dead", owner(30, 7)),
+    ] {
+        update_clock_in(&mut db, worker, 5_000, |clock| clock.owner = Some(who)).unwrap();
+    }
+    let reset = reset_after_restart_in(&mut db, 9_000, owner(10, 2), |pid| pid == 20).unwrap();
     assert_eq!(reset, 2);
     let running = |worker| load(&db, worker).unwrap().unwrap().clock.unwrap().running;
-    assert!(!running("mine"), "this daemon's own earlier image is over");
+    assert!(
+        !running("previous"),
+        "the previous image of this pid is over"
+    );
+    assert!(
+        running("current"),
+        "a turn this image started keeps its clock"
+    );
     assert!(running("alive"), "another live daemon keeps its clock");
     assert!(!running("dead"));
 }

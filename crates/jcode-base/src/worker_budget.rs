@@ -67,12 +67,36 @@ struct ActiveClock {
     /// A turn is running. A daemon that exits leaves this set, so the next
     /// daemon clears it with [`reset_after_restart`].
     running: bool,
-    /// The daemon process running that turn. Daemons on other sockets share
-    /// this ledger, and a restart must not stop the clocks of a live one.
+    /// The daemon image running that turn. Daemons on other sockets share this
+    /// ledger, and a restart must not stop the clocks of a live one.
     #[serde(default)]
-    owner: Option<u32>,
+    owner: Option<ClockOwner>,
     /// The last moment `active_ms` was brought up to date.
     tick_ms: i64,
+}
+
+/// One image of a daemon process. A reload execs into the same pid, so the pid
+/// alone cannot tell a turn of the previous image from one this image started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct ClockOwner {
+    pid: u32,
+    image: u64,
+}
+
+impl ClockOwner {
+    fn this_image() -> Self {
+        static IMAGE: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| {
+                    u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX)
+                })
+        });
+        Self {
+            pid: std::process::id(),
+            image: *IMAGE,
+        }
+    }
 }
 
 /// The most one observation adds. Heartbeats arrive well inside this, so a
@@ -285,7 +309,7 @@ pub fn runtime_use(worker: &str) -> Result<Option<RuntimeUse>> {
 pub fn begin_active(worker: &str) -> Result<Option<RuntimeUse>> {
     update_clock(worker, |clock| {
         clock.running = true;
-        clock.owner = Some(std::process::id());
+        clock.owner = Some(ClockOwner::this_image());
     })
 }
 
@@ -330,8 +354,9 @@ fn update_clock_in(
 
 /// A new daemon starts with no turn running. The previous one may have died
 /// mid-turn, so clear what it left set. The time since its last tick is
-/// dropped, not counted: that is the bounded error a kill costs. A clock owned
-/// by another daemon that is still alive, on another socket, is left running.
+/// dropped, not counted: that is the bounded error a kill costs. A clock a turn
+/// of this image started, or one owned by another daemon that is still alive on
+/// another socket, is left running.
 pub fn reset_after_restart() -> Result<usize> {
     let Some(mut db) = open(false)? else {
         return Ok(0);
@@ -339,7 +364,7 @@ pub fn reset_after_restart() -> Result<usize> {
     reset_after_restart_in(
         &mut db,
         Utc::now().timestamp_millis(),
-        std::process::id(),
+        ClockOwner::this_image(),
         crate::platform::is_process_running,
     )
 }
@@ -347,7 +372,7 @@ pub fn reset_after_restart() -> Result<usize> {
 fn reset_after_restart_in(
     db: &mut Connection,
     now_ms: i64,
-    this_daemon: u32,
+    this_image: ClockOwner,
     is_alive: impl Fn(u32) -> bool,
 ) -> Result<usize> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -364,9 +389,9 @@ fn reset_after_restart_in(
         };
         if let Some(clock) = budget.clock.as_mut()
             && clock.running
-            && !clock
-                .owner
-                .is_some_and(|owner| owner != this_daemon && is_alive(owner))
+            && !clock.owner.is_some_and(|owner| {
+                owner == this_image || (owner.pid != this_image.pid && is_alive(owner.pid))
+            })
         {
             clock.running = false;
             clock.owner = None;
