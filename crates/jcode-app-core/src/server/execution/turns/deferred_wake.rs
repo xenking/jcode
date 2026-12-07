@@ -1,3 +1,4 @@
+use super::worker_report::{self, Settled};
 use super::{LiveTurnInput, LiveTurnSwarmContext, idle_live_agent, spawn_live_turn};
 use crate::server::{ServerHandles, SessionAgents};
 use crate::wake_store::{DeferredWake, directory, remove, wake_path};
@@ -19,7 +20,17 @@ pub(super) async fn run_or_defer_wake(
         return Ok(true);
     }
     if !fenced() {
-        if let Some(agent) = idle_live_agent(session_id, sessions, &swarm.members).await {
+        if let Some(mut agent) = idle_live_agent(session_id, sessions, &swarm.members).await {
+            if worker_report::is_report(&input)
+                && worker_report::settle_live(
+                    &mut agent,
+                    session_id,
+                    delivery_id.as_deref().unwrap_or(&crate::id::new_id("wake")),
+                    &input,
+                )?
+            {
+                return Ok(true);
+            }
             let delivered = match delivery_id.as_deref() {
                 Some(id) => has_receipt(agent.iter_messages(), id)?,
                 None => false,
@@ -39,11 +50,7 @@ pub(super) async fn run_or_defer_wake(
         }
         // A worker report must open its own turn if the recipient is detached
         // or the current turn has already passed its last input drain.
-        let worker_report = input.display_role
-            == Some(crate::session::StoredDisplayRole::AutomaticWake(
-                jcode_session_types::WakeKind::WorkerReported.into(),
-            ));
-        if !fenced() && !worker_report {
+        if !fenced() && !worker_report::is_report(&input) {
             return Ok(false);
         }
     }
@@ -218,14 +225,28 @@ async fn deliver(
         if !activity.admissions_closed()
             && !super::super::reload_recovery::has_pending_for_session(session_id)
         {
-            if let Some(agent) = idle_live_agent(session_id, sessions, &swarm.members).await {
+            if let Some(mut agent) = idle_live_agent(session_id, sessions, &swarm.members).await {
                 if has_receipt(agent.iter_messages(), delivery_id)? {
                     return remove(&path);
                 }
+                let input = if worker_report::is_report(&wake.input) {
+                    match worker_report::settle_deferred(
+                        &mut agent,
+                        &path,
+                        session_id,
+                        delivery_id,
+                        &wake.input,
+                    )? {
+                        Settled::Retired => return Ok(()),
+                        Settled::Turn(input) => input,
+                    }
+                } else {
+                    wake.input.clone()
+                };
                 spawn_live_turn(
                     session_id,
                     agent,
-                    wake.input.clone(),
+                    input,
                     swarm.clone(),
                     Some(delivery_id.to_owned()),
                 )

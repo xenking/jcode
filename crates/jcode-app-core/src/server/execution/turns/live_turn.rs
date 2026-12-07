@@ -17,6 +17,8 @@ use super::turn_failover::process_reserved_locked_context_with_server_failover;
 
 #[path = "deferred_wake.rs"]
 pub(super) mod deferred_wake;
+#[path = "worker_report.rs"]
+mod worker_report;
 use super::{
     SwarmEvent, SwarmMember, truncate_detail, update_member_status,
     update_member_status_with_report,

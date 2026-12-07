@@ -531,6 +531,22 @@ impl Agent {
         .map(|_| ())
     }
 
+    /// Record a worker's completion report for the model without starting a
+    /// turn. The input receipt keeps a replayed wake from recording it twice.
+    pub(crate) fn record_worker_report(&mut self, report: &str, delivery_id: &str) -> Result<()> {
+        self.append_user_context_message_with_display_role(
+            report,
+            Vec::new(),
+            Some(crate::session::StoredDisplayRole::AutomaticWake(
+                jcode_session_types::WakeKind::WorkerReported.into(),
+            )),
+            true,
+            Some(&[delivery_id.to_owned()]),
+            None,
+        )
+        .map(|_| ())
+    }
+
     fn append_user_context_message_with_display_role(
         &mut self,
         user_message: &str,
