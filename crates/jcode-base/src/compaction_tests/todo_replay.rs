@@ -273,3 +273,83 @@ fn compacted_todo_updates_extend_the_full_responses_prefix() {
     }));
     assert_eq!(request(&mut manager, &mut session, false), after_compaction);
 }
+
+#[test]
+fn responses_replay_sends_only_a_small_delta_for_a_large_plan_edit() {
+    let _guard = crate::storage::lock_test_env();
+    let mut session = crate::session::Session::create(None, None);
+    session.add_message(
+        Role::User,
+        Message::user("Review the fixture work items.").content,
+    );
+    let mut todos: Vec<_> = (0..913)
+        .map(|i| crate::todo::TodoItem {
+            id: i.to_string(),
+            status: if i < 44 { "pending" } else { "completed" }.into(),
+            content: format!("Work item {i:04}: verify the recorded fixture"),
+            ..Default::default()
+        })
+        .collect();
+    crate::todo::save_todos(session.id(), &todos).unwrap();
+    let full = format_compaction_plan(session.id()).unwrap();
+    assert!((3_900..=4_096).contains(&full.len()));
+    let checkpoint = crate::session::StoredCompactionState {
+        summary_text: "Earlier conversation".into(),
+        plan_context: Some(full),
+        openai_encrypted_content: None,
+        snapcompact: None,
+        covers_up_to_turn: 1,
+        original_turn_count: 1,
+        compacted_count: session.message_count(),
+    };
+    let mut manager = CompactionManager::new();
+    manager.restore_persisted_state(&checkpoint, session.message_count());
+    session.adopt_compaction(Some(checkpoint));
+    let wire = |manager: &mut CompactionManager, session: &mut crate::session::Session| {
+        let replay = manager.messages_for_api_session(session, false, true);
+        jcode_provider_openai::request::build_responses_input(&replay.messages)
+    };
+    let original = wire(&mut manager, &mut session);
+    assert!(
+        original.last().unwrap()["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("[x] Work item 0044")
+    );
+    crate::todo::save_todos(session.id(), &todos).unwrap();
+    let no_op = wire(&mut manager, &mut session);
+    assert_eq!(no_op, original);
+
+    todos[0].content = todos[0].content.replace("recorded", "corrected");
+    crate::todo::save_todos(session.id(), &todos).unwrap();
+    let changed = wire(&mut manager, &mut session);
+    assert!(changed.starts_with(&original));
+    assert_eq!(changed.len(), original.len() + 1);
+    let delta = changed.last().unwrap()["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    println!(
+        "913 tasks: checkpoint={} bytes, no-op=0 new bytes, edit={} bytes",
+        original.last().unwrap()["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .len(),
+        delta.len()
+    );
+    assert!(
+        delta.len() < 512,
+        "single edit re-sent {} bytes",
+        delta.len()
+    );
+    assert!(delta.contains("corrected fixture"));
+    assert!(!delta.contains("Work item 0044"));
+
+    session.save().unwrap();
+    let mut session = crate::session::Session::load(session.id()).unwrap();
+    let mut manager = CompactionManager::new();
+    manager.restore_persisted_state(
+        session.compaction().as_deref().unwrap(),
+        session.message_count(),
+    );
+    assert_eq!(wire(&mut manager, &mut session), changed);
+}

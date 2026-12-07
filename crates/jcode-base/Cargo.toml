@@ -47,6 +47,7 @@ regex = "1"
 pulldown-cmark = "0.12"
 aho-corasick = "1"
 memchr = "2"
+similar = "2"
 rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
 urlencoding = "2"        # URL encoding for web search
 uuid = { version = "1", features = ["v4", "v5"] }

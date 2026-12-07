@@ -1,7 +1,10 @@
 use super::{ContentBlock, Message, Role};
 use crate::session::{StoredDisplayRole, StoredMessage};
 use jcode_compaction_core::truncate_str_boundary;
-use std::{collections::HashSet, fmt::Write};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Write,
+};
 
 const RECENT_USER_TEXT_BYTES: usize = 12 * 1024;
 const PLAN_BYTES: usize = 4 * 1024;
@@ -120,6 +123,53 @@ pub(super) fn stored_plan_update(message: &StoredMessage) -> Option<&str> {
         }
         _ => None,
     }
+}
+
+pub(super) fn project_responses_plan_updates<'a>(
+    messages: &mut [Message],
+    checkpoint: Option<&str>,
+    active: impl Iterator<Item = &'a StoredMessage>,
+) {
+    let updates: HashMap<_, _> = active
+        .filter_map(|row| {
+            let body = stored_plan_update(row)?;
+            Some(((row.timestamp, body), body))
+        })
+        .collect();
+    let mut previous = checkpoint.and_then(|plan| plan.strip_prefix(PLAN_PREFIX));
+    for message in messages {
+        let (Role::User, [ContentBlock::Text { text, .. }]) =
+            (&message.role, message.content.as_ref())
+        else {
+            continue;
+        };
+        let Some(projected) = text.strip_prefix(CURRENT_PLAN_PREFIX) else {
+            continue;
+        };
+        let Some(&stored) = updates.get(&(message.timestamp, projected)) else {
+            continue;
+        };
+        // Derive this row from the checkpoint and earlier stored rows only.
+        // Reloads and later edits must not change a previously sent item.
+        if let Some(delta) = previous.and_then(|old| plan_delta(old, stored, text.len()))
+            && let [ContentBlock::Text { text, .. }] = message.content.as_mut()
+        {
+            *text = delta;
+        }
+        previous = Some(stored);
+    }
+}
+
+fn plan_delta(old: &str, new: &str, full_len: usize) -> Option<String> {
+    const START: &str = "<system-reminder>\n## Todo plan changes\n\nApply this diff to the previous todo plan body.\n";
+    const END: &str = "</system-reminder>";
+    let diff = similar::TextDiff::from_lines(
+        old.strip_suffix(END).unwrap_or(old),
+        new.strip_suffix(END).unwrap_or(new),
+    );
+    let patch = diff.unified_diff().context_radius(0).to_string();
+    (!patch.is_empty() && START.len() + patch.len() + END.len() < full_len)
+        .then(|| format!("{START}{patch}{END}"))
 }
 
 pub(super) fn project_current_plan<'a>(

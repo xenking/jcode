@@ -105,9 +105,14 @@ impl CompactionManager {
         openai_responses: bool,
         projection: &mut CompactionProjection,
     ) {
-        // Responses continuation matches the entire prior input. Keep the
-        // checkpoint and each persisted update in place until compaction.
+        let active = session.iter_messages_from(self.compacted_count);
+        // Responses requires the entire previous input at the same positions.
         if openai_responses {
+            replay::project_responses_plan_updates(
+                &mut projection.messages,
+                self.plan_context.as_deref(),
+                active,
+            );
             return;
         }
         let checkpoint_index = (self.active_summary.is_some()
@@ -116,11 +121,7 @@ impl CompactionManager {
                 .as_ref()
                 .is_some_and(|plan| !plan.is_empty()))
         .then_some(1 + retained_len);
-        replay::project_current_plan(
-            &mut projection.messages,
-            checkpoint_index,
-            session.iter_messages_from(self.compacted_count),
-        );
+        replay::project_current_plan(&mut projection.messages, checkpoint_index, active);
     }
 
     fn prepare_checkpoint(

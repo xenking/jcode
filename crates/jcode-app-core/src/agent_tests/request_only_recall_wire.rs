@@ -22,16 +22,19 @@ enum WireFixture {
 }
 
 fn save_plan(session_id: &str, status: &str) {
-    crate::todo::save_todos(
-        session_id,
-        &[crate::todo::TodoItem {
-            id: "lookup".into(),
-            content: "Look up the record".into(),
-            status: status.into(),
-            ..Default::default()
-        }],
-    )
-    .unwrap();
+    let mut todos = vec![crate::todo::TodoItem {
+        id: "lookup".into(),
+        content: "Look up the record".into(),
+        status: status.into(),
+        ..Default::default()
+    }];
+    todos.extend((0..8).map(|i| crate::todo::TodoItem {
+        id: format!("finished-{i}"),
+        content: format!("Previously completed lookup {i}"),
+        status: "completed".into(),
+        ..Default::default()
+    }));
+    crate::todo::save_todos(session_id, &todos).unwrap();
 }
 
 struct Lookup(WireFixture);
@@ -388,9 +391,8 @@ async fn compacted_todo_plan_keeps_openai_websocket_chain_and_tool_result() {
             .map_or(output, |(_, body)| body),
         "fixture result"
     );
-    assert!(
-        callback.input()[1]["content"][0]["text"]
-            .as_str()
-            .is_some_and(|text| text.contains("[x] Look up the record"))
-    );
+    let todo_update = callback.input()[1]["content"][0]["text"].as_str().unwrap();
+    assert!(todo_update.contains("## Todo plan changes"));
+    assert!(todo_update.contains("\n+- [x] Look up the record\n"));
+    assert!(!todo_update.contains("Previously completed lookup"));
 }
