@@ -1113,13 +1113,12 @@ async fn cold_start_after_an_owner_stop_does_not_resume_turns() -> Result<()> {
         StreamEvent::MessageEnd { stop_reason: None },
     ]);
     let worker = leave_running_worker_behind("shutdown-before-owner-stop")?;
-    crate::server::owner_stop::record(1234, "jcode server stop")?;
-
     let server = Server::new(provider);
+    crate::server::owner_stop::record(&server.socket_path, 1234, "jcode server stop")?;
     server.recover_headless_sessions_on_startup().await;
     assert_not_resumed(&server, &worker).await?;
     assert_eq!(
-        crate::server::owner_stop::peek()?,
+        crate::server::owner_stop::peek(&server.socket_path)?,
         None,
         "the start that honoured the stop consumes it"
     );

@@ -128,7 +128,7 @@ impl Server {
         &self,
         recovery: &recovery_owner::RecoveryOwner,
     ) -> recovery_owner::RecoveryPass {
-        let owner_stopped = match owner_stop::take() {
+        let owner_stopped = match owner_stop::take(&self.socket_path) {
             Ok(stop) => stop,
             Err(error) => {
                 // Cannot tell, so do not restart turns the owner may have ended.

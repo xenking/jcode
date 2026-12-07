@@ -2239,7 +2239,7 @@ Re-run with `--force` if you really want to stop the server.";
             {
                 // The daemon spawns detached with setsid(), so it leads its own
                 // process group. Signal the group so any helper children exit too.
-                match crate::server::owner_stop::stop(pid, "jcode server stop", true) {
+                match crate::server::owner_stop::stop(&socket, pid, "jcode server stop", true) {
                     Ok(()) => {
                         signaled_pid = Some(pid);
                         detail = format!("Sent SIGTERM to jcode server (pid {pid}).");

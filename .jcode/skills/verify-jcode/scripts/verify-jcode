@@ -696,7 +696,7 @@ class Harness:
                     require(not requests(post, tok), f"{tok} resumed after an owner stop")
                     require(workers()[worker_id]["status"] != "running",
                             f"{tok} shows running after an owner stop")
-                require(not (self.root / "data/owner-stop.json").exists(),
+                require(not list((self.root / "data").glob("owner-stop-*.json")),
                         "The start did not consume the owner stop record")
         finally:
             for tok in spawned:

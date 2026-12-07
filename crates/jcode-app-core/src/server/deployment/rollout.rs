@@ -142,7 +142,7 @@ pub(super) async fn prepare_serve_replacement(
         );
         // Replacing the daemon is the owner's choice, so the stop is recorded
         // first. Do not signal a process group or escalate on a cached PID.
-        crate::server::owner_stop::stop(pid, "serve --replace", false)
+        crate::server::owner_stop::stop(path, pid, "serve --replace", false)
             .context(format!("Could not stop daemon pid {pid}"))?;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {

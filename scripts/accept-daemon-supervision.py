@@ -92,10 +92,12 @@ def main():
     h = helper.Harness(args.evidence)
     require, wait_for, alive = helper.require, helper.wait_for, helper.alive
     socket_path = h.root / "app.sock"
-    stop_record = h.root / "data/owner-stop.json"
     serve = [h.binary, "--no-update", "--no-selfdev", "--provider", "openai-compatible",
              "--model", "fake-model", "--debug-socket", "--socket", socket_path, "serve"]
     receipt = {}
+
+    def stop_records():
+        return list((h.root / "data").glob("owner-stop-*.json"))
 
     def server_id():
         try:
@@ -131,7 +133,7 @@ def main():
         supervised_pid = keepalive.child.pid
         receipt["2_restarts_after_an_external_kill"] = {"old": first, "new": second,
                                                           "pid": supervised_pid}
-        require(not stop_record.exists(), "An external kill left an owner stop record")
+        require(not stop_records(), "An external kill left an owner stop record")
 
         # 3. The owner stops it: KeepAlive restarts the process, which stays down.
         starts_before = keepalive.starts
@@ -142,7 +144,7 @@ def main():
         wait_for(lambda: keepalive.starts > starts_before, "KeepAlive restart after the owner stop", 20)
         time.sleep(POLL + 5)
         require(server_id() is None, "The owner's stop was undone by the restart")
-        require(stop_record.exists(), "The held restart consumed the owner stop record")
+        require(stop_records(), "The held restart consumed the owner stop record")
         require(keepalive.child.poll() is None, "The held supervised process exited")
         receipt["3_owner_stop_stays_down"] = {"restarts": keepalive.starts - starts_before,
                                                 "exit_codes": keepalive.exits}
@@ -155,7 +157,7 @@ def main():
         require(keepalive.starts == starts_now and keepalive.child.poll() is None,
                 "The supervised process fought the client's daemon")
         require(server_id() == third, "The daemon changed while the supervised process waited")
-        require(not stop_record.exists(), "The client's start did not consume the owner stop record")
+        require(not stop_records(), "The client's start did not consume the owner stop record")
         receipt["4_one_daemon_with_a_client_start"] = {"daemon": third, "pid": client_daemon.pid}
 
         # 5. That daemon is killed by something else: supervision takes over again.

@@ -120,9 +120,9 @@ case "${1:-}" in
     else
       echo "agent: not installed"
     fi
-    stop_record="$HOME/.jcode/owner-stop.json"
-    if [ -n "${JCODE_HOME:-}" ]; then stop_record="$JCODE_HOME/owner-stop.json"; fi
-    if [ -f "$stop_record" ]; then
+    stop_dir="$HOME/.jcode"
+    if [ -n "${JCODE_HOME:-}" ]; then stop_dir="$JCODE_HOME"; fi
+    if compgen -G "$stop_dir/owner-stop-*.json" >/dev/null; then
       echo "owner stop: recorded, the agent waits until a client starts the daemon"
     else
       echo "owner stop: none"

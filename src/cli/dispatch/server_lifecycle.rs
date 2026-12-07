@@ -43,7 +43,8 @@ pub(super) async fn await_supervised_turn() {
     let mut last = None;
     loop {
         let listener_live = server::has_live_listener(&socket).await;
-        let turn = server::owner_stop::supervised_turn(listener_live, &server::owner_stop::peek());
+        let turn =
+            server::owner_stop::supervised_turn(listener_live, &server::owner_stop::peek(&socket));
         if last != Some(turn) {
             crate::logging::info(&format!("Supervised start: {turn:?}"));
             last = Some(turn);

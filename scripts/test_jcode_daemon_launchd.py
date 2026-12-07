@@ -126,7 +126,7 @@ class DaemonLaunchdScript(unittest.TestCase):
         self.assertIn("owner stop: none", status)
         jcode_home = self.home / ".jcode"
         jcode_home.mkdir(exist_ok=True)
-        (jcode_home / "owner-stop.json").write_text("{}")
+        (jcode_home / "owner-stop-0123456789abcdef.json").write_text("{}")
         self.assertIn("owner stop: recorded", self.run_script("status").stdout)
 
     def test_unknown_command_is_a_usage_error(self):

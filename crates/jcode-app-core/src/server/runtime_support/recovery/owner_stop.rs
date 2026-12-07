@@ -6,6 +6,8 @@
 //! purpose and nothing resumes. Without it the daemon was ended by something
 //! else (a logout, an OS force-quit, a crash) and its recorded turns continue.
 //! A supervisor reads it too, so an automatic restart never undoes a stop.
+//! The record belongs to one socket: daemons on other sockets share the home
+//! and neither honour nor consume it.
 
 use super::{
     ReloadRecoveryRecord, ReloadRecoveryStatus, lock_store, read_record_at, recovery_dir,
@@ -23,8 +25,16 @@ pub struct OwnerStop {
     pub reason: String,
 }
 
-fn path() -> Result<PathBuf> {
-    Ok(crate::storage::jcode_dir()?.join("owner-stop.json"))
+/// One record per socket. FNV-1a keeps the name stable across Rust versions.
+fn path(socket: &Path) -> Result<PathBuf> {
+    let hash = socket
+        .as_os_str()
+        .as_encoded_bytes()
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+    Ok(crate::storage::jcode_dir()?.join(format!("owner-stop-{hash:016x}.json")))
 }
 
 /// What a supervised daemon start does, decided from the socket and the owner's
@@ -92,11 +102,11 @@ pub(in crate::server) fn cancel_pending(
 /// Record the owner's intent, then end the daemon with SIGTERM. A failed signal
 /// withdraws the record, so nothing is stopped on purpose that was not stopped.
 #[cfg(unix)]
-pub fn stop(pid: u32, reason: &str, whole_group: bool) -> std::io::Result<()> {
-    record(pid, reason).map_err(std::io::Error::other)?;
+pub fn stop(socket: &Path, pid: u32, reason: &str, whole_group: bool) -> std::io::Result<()> {
+    record(socket, pid, reason).map_err(std::io::Error::other)?;
     let signalled = signal_term(pid, whole_group);
     if signalled.is_err()
-        && let Err(error) = clear()
+        && let Err(error) = clear(socket)
     {
         crate::logging::warn(&format!("Cannot withdraw the owner stop record: {error:#}"));
     }
@@ -125,9 +135,9 @@ fn signal_term(pid: u32, whole_group: bool) -> std::io::Result<()> {
 
 /// Persist the intent. Call before signalling, so a daemon that dies from the
 /// signal always leaves the record for the next start.
-pub fn record(pid: u32, reason: &str) -> Result<()> {
+pub fn record(socket: &Path, pid: u32, reason: &str) -> Result<()> {
     crate::storage::write_json(
-        &path()?,
+        &path(socket)?,
         &OwnerStop {
             pid,
             requested_at: chrono::Utc::now().to_rfc3339(),
@@ -137,18 +147,18 @@ pub fn record(pid: u32, reason: &str) -> Result<()> {
 }
 
 /// The signal never went out, so nothing was stopped on purpose.
-pub fn clear() -> Result<()> {
-    remove(&path()?)
+pub fn clear(socket: &Path) -> Result<()> {
+    remove(&path(socket)?)
 }
 
-pub fn peek() -> Result<Option<OwnerStop>> {
-    read(&path()?)
+pub fn peek(socket: &Path) -> Result<Option<OwnerStop>> {
+    read(&path(socket)?)
 }
 
 /// Read and retire the record. A start that honoured the stop consumes it, so
 /// a later external kill is not mistaken for another owner stop.
-pub(crate) fn take() -> Result<Option<OwnerStop>> {
-    let path = path()?;
+pub(crate) fn take(socket: &Path) -> Result<Option<OwnerStop>> {
+    let path = path(socket)?;
     let stop = read(&path)?;
     if stop.is_some() {
         remove(&path)?;
@@ -225,5 +235,26 @@ mod tests {
             supervised_turn(false, &Err(anyhow::anyhow!("unreadable"))),
             SupervisedTurn::WaitForClient
         );
+    }
+}
+
+#[cfg(test)]
+mod socket_scope_tests {
+    use super::*;
+
+    #[test]
+    fn a_stop_belongs_to_the_socket_it_was_recorded_for() {
+        let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let shared = Path::new("/run/user/1/jcode.sock");
+        let custom = Path::new("/tmp/custom.sock");
+        record(shared, 7, "jcode server stop").unwrap();
+        assert_eq!(peek(custom).unwrap(), None);
+        assert_eq!(take(custom).unwrap(), None);
+        assert!(
+            peek(shared).unwrap().is_some(),
+            "another socket's start left it"
+        );
+        assert_eq!(take(shared).unwrap().map(|stop| stop.pid), Some(7));
+        assert_eq!(peek(shared).unwrap(), None);
     }
 }
