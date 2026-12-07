@@ -63,7 +63,7 @@ impl Tool for AdvisorTool {
                 .map(|session| {
                     session
                         .iter_messages()
-                        .map(|message| message.to_message())
+                        .map(|message| message.to_provider_message())
                         .collect()
                 })
                 .unwrap_or_default();

@@ -313,7 +313,7 @@ pub(super) fn annotate_message(session_id: &str, stored: &mut super::StoredMessa
 pub(super) fn provider_message(session_id: &str, stored: &super::StoredMessage) -> super::Message {
     let mut message = stored.clone();
     annotate_message(session_id, &mut message);
-    message.to_message()
+    message.to_provider_message()
 }
 
 pub(super) struct IndexedImage {

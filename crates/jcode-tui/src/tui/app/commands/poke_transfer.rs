@@ -295,7 +295,7 @@ pub(super) fn transfer_active_messages(session: &crate::session::Session) -> Vec
         .unwrap_or(0);
     session
         .iter_messages_from(start)
-        .map(crate::session::StoredMessage::to_message)
+        .map(crate::session::StoredMessage::to_provider_message)
         .collect()
 }
 

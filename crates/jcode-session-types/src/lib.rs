@@ -422,28 +422,37 @@ pub struct StoredCompactionState {
 
 impl StoredMessage {
     pub fn to_message(&self) -> Message {
-        let content = if self.role == Role::User {
-            match self.author.as_ref().and_then(MessageAuthor::label) {
-                Some(label) => {
-                    let mut blocks: Vec<ContentBlock> = self.content.iter().cloned().collect();
-                    if let Some(ContentBlock::Text { text, .. }) = blocks.iter_mut().find(|b| matches!(b, ContentBlock::Text { .. })) {
-                        *text = format!("[{label}, not human input]\n{text}");
-                    } else {
-                        blocks.insert(0, ContentBlock::Text { text: format!("[{label}, not human input]"), cache_control: None });
-                    }
-                    blocks.into()
-                }
-                None => self.content.clone(),
-            }
-        } else {
-            self.content.clone()
-        };
         Message {
             role: self.role.clone(),
-            content,
+            content: self.content.clone(),
             timestamp: self.timestamp,
             tool_duration_ms: self.tool_duration_ms,
         }
+    }
+
+    pub fn to_provider_message(&self) -> Message {
+        let mut message = self.to_message();
+        if self.role == Role::User
+            && let Some(label) = self.author.as_ref().and_then(MessageAuthor::label)
+        {
+            let prefix = format!("[{label}, not human input]");
+            if let Some(ContentBlock::Text { text, .. }) = message
+                .content
+                .iter_mut()
+                .find(|block| matches!(block, ContentBlock::Text { .. }))
+            {
+                *text = format!("{prefix}\n{text}");
+            } else {
+                message.content.insert(
+                    0,
+                    ContentBlock::Text {
+                        text: prefix,
+                        cache_control: None,
+                    },
+                );
+            }
+        }
+        message
     }
 
     /// Get a text preview of the message content

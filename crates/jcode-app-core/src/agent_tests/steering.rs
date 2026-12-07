@@ -285,7 +285,7 @@ async fn automation_steering_stays_separate_from_human_input() {
         matches!(&events[2], ServerEvent::SoftInterruptInjected { author: Some(jcode_session_types::MessageAuthor::Agent { session }), content, .. } if session == "peer-session" && content == "peer")
     );
     assert!(
-        matches!(&stored[1].to_message().content[0], ContentBlock::Text { text, .. } if text.contains("not human input"))
+        matches!(&stored[1].to_provider_message().content[0], ContentBlock::Text { text, .. } if text.contains("not human input"))
     );
 }
 

@@ -32,10 +32,18 @@ mod tests {
             "id": "m1", "role": "user",
             "content": [{"type": "text", "text": "go"}],
             "author": {"kind": "automation", "source": "review-hub"}
-        })).unwrap();
-        let projected = stored.to_message();
-        assert!(matches!(&projected.content[0], ContentBlock::Text { text, .. }
-            if text == "[Automation review-hub, not human input]\ngo"));
-        assert_eq!(stored.author, Some(MessageAuthor::Automation { source: "review-hub".into() }));
+        }))
+        .unwrap();
+        let projected = stored.to_provider_message();
+        assert!(
+            matches!(&projected.content[0], ContentBlock::Text { text, .. }
+            if text == "[Automation review-hub, not human input]\ngo")
+        );
+        assert_eq!(
+            stored.author,
+            Some(MessageAuthor::Automation {
+                source: "review-hub".into()
+            })
+        );
     }
 }
