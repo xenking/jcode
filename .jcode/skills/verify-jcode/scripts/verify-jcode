@@ -615,6 +615,110 @@ class Harness:
         return {"session_id": sid, "worker_id": worker_id, "restarts": [first_restart, second_restart],
                 "reload_id": reload_id}
 
+    def daemon_kill(self, label, token, kill):
+        """Two workers are mid-tool when the private daemon goes away.
+
+        `sigterm` is an end the owner did not ask for (a logout, an OS
+        force-quit): the next daemon must continue both turns with no client
+        attached, and the downtime must not count as worker runtime.
+        `owner-stop` runs `jcode server stop --force`: nothing may resume.
+        """
+        import sqlite3
+        down = 35
+        control = self.root / "control"
+        sid = self.observe("state")["remote_session_id"]
+
+        def workers():
+            return {m["session_id"]: m for m in self.debug("swarm:members") if m["is_headless"]}
+
+        def requests(after, tok):
+            return [r for r in self.records()[after:]
+                    if r["agent"] and f"{tok}_running" in json.dumps(r["messages"])]
+
+        def clock(worker_id):
+            path = self.root / "data" / ("worker-budgets" + ".sqlite3")
+            require(path.exists(), "No worker ledger: workers carry no runtime budget")
+            with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as db:
+                row = db.execute("SELECT state FROM worker_budgets WHERE session=?",
+                                 (worker_id,)).fetchone()
+            require(row, f"Worker {worker_id} has no ledger row")
+            return json.loads(row[0]).get("clock")
+
+        spawned = {}
+        for name in ("a", "b"):
+            tok = token + name
+            prior = workers()
+            self.send(f"{tok}_spawn [e2e:worker-spawn:{tok}_original]")
+            created = wait_for(lambda: workers().keys() - prior.keys(), f"spawned worker {name}")
+            require(len(created) == 1, f"Expected one new worker, got {created}")
+            spawned[tok] = created.pop()
+            self.persisted(spawned[tok], tok + "_original Acknowledge.")
+            wait_for(lambda: workers()[spawned[tok]]["status"] == "ready", f"worker {name} ready")
+            self.idle()
+        steps = {tok: self.root / f"workspace/worker-step-{tok}.txt" for tok in spawned}
+        for step in steps.values():
+            step.write_text("worker-step-anchor\n")
+        for tok, worker_id in spawned.items():
+            self.send(f"{tok}_dm [e2e:worker-dm:{worker_id}:{tok}_running]")
+            wait_for((control / (tok + ".held")).exists, f"provider held mid-tool for {tok}")
+            wait_for(lambda: workers()[worker_id]["status"] == "running", f"{tok} running")
+            self.idle()
+        before = {worker_id: clock(worker_id) for worker_id in spawned.values()}
+        for worker_id, state in before.items():
+            require(state and state["running"], f"Clock of a running worker is not running: {state}")
+        post = len(self.records())
+        # No client: close the terminal first so nothing can re-attach.
+        self.tmux("kill-session", "-t", "verify")
+        wait_for(lambda: not alive(self.state["processes"]["tmux"]["pid"]), "terminal shutdown", 10)
+        killed_at = time.time()
+        try:
+            if kill == "sigterm":
+                old_id = self.stop_daemon()
+            else:
+                self.event(action="owner-stop", argv=["server", "stop", "--force"])
+                old_id = self.debug("server:info")["id"]
+                stop = run([self.binary, "--no-update", "--no-selfdev", "--socket",
+                            self.root / "app.sock", "server", "stop", "--force"], env=self.env)
+                dump(self.evidence / f"{label}-owner-stop.json", {"stdout": stop.stdout})
+                wait_for(lambda: not alive(self.state["processes"]["server"]["pid"]),
+                         "owner-stopped daemon exit", 15)
+            time.sleep(max(0, down - (time.time() - killed_at)))
+            self.start_replacement(old_id)
+            if kill == "sigterm":
+                for tok, worker_id in spawned.items():
+                    wait_for(lambda: requests(post, tok),
+                             f"continuation of {tok} on the new daemon with no client attached", 60)
+                    require(workers()[worker_id]["status"] == "running",
+                            f"{tok} is not running after the restart")
+            else:
+                time.sleep(20)
+                for tok, worker_id in spawned.items():
+                    require(not requests(post, tok), f"{tok} resumed after an owner stop")
+                    require(workers()[worker_id]["status"] != "running",
+                            f"{tok} shows running after an owner stop")
+                require(not (self.root / "data/owner-stop.json").exists(),
+                        "The start did not consume the owner stop record")
+        finally:
+            for tok in spawned:
+                (control / (tok + ".release")).write_text("release isolated worker fixture\n")
+        resumed = {}
+        if kill == "sigterm":
+            for tok, worker_id in spawned.items():
+                wait_for(lambda: workers()[worker_id]["status"] == "ready", f"{tok} finished")
+            for worker_id in spawned.values():
+                state = clock(worker_id)
+                spent_ms = state["active_ms"] - before[worker_id]["active_ms"]
+                resumed[worker_id] = spent_ms
+                require(not state["running"], f"Clock still running after the turn: {state}")
+                require(0 <= spent_ms < (down - 5) * 1000,
+                        f"Downtime counted as runtime: {spent_ms} ms for a {down} s outage")
+            for tok, step in steps.items():
+                require(step.read_text().splitlines() == ["worker-step-anchor", tok],
+                        f"{tok} did not run its tool exactly once")
+        dump(self.evidence / f"{label}-clocks.json",
+             {"before": before, "spent_ms": resumed, "downtime_s": down, "kill": kill})
+        return {"session_id": sid, "workers": spawned, "kill": kill, "spent_ms": resumed}
+
     def boundary_reload(self, label, token):
         sid = self.observe("state")["remote_session_id"]
 
@@ -1163,7 +1267,8 @@ class Harness:
         return {"jobs": results, "daemon_pid": daemon_pid, "reload_id": reload_id,
                 "previous_server_id": old_server, "server_id": successor["id"], "session_id": sid}
 
-    def drive(self, feature, mode, text=None, keys=None, expect=None, point=None, card="open"):
+    def drive(self, feature, mode, text=None, keys=None, expect=None, point=None, card="open",
+              kill="sigterm"):
         self.doctor()
         self.state["drive_sequence"] = self.state.get("drive_sequence", 0) + 1
         number = self.state["drive_sequence"]
@@ -1281,6 +1386,10 @@ class Harness:
                 return result
             elif feature == "worker-reload":
                 result.update(self.worker_reload(label, token, start))
+            elif feature == "daemon-kill":
+                result.update(self.daemon_kill(label, token, kill))
+                result["status"] = "passed"
+                return result
             elif feature == "ready-worker":
                 from verify_ready_workers import drive
                 result.update(drive(self, label, token, wait_for=wait_for, require=require, dump=dump))
@@ -1819,8 +1928,10 @@ def main():
         command.add_argument("--evidence", required=True)
         if name == "drive":
             command.add_argument("feature", choices=["cli", "tui", "terminal-journey", "slash", "resume", "restart", "reload-bg", "reload-bg-before-attach", "reload-bg-wait", "reload-selfdev", "reload-ask", "cancel",
-                                                     "side-panel", "file-tools", "line-anchors", "read-overlap", "mode", "mode-set", "draft-models", "worker-budget", "worker-reload", "ready-worker", "boundary-reload", "nested-swarm", "premium-spawn", "input", "keys"])
+                                                     "side-panel", "file-tools", "line-anchors", "read-overlap", "mode", "mode-set", "draft-models", "worker-budget", "worker-reload", "daemon-kill", "ready-worker", "boundary-reload", "nested-swarm", "premium-spawn", "input", "keys"])
             command.add_argument("--mode", choices=["plain", "json", "ndjson"], default="json")
+            command.add_argument("--kill", choices=["sigterm", "owner-stop"], default="sigterm",
+                                 help="How daemon-kill ends the private daemon")
             command.add_argument("--text", help="Text for exploratory input drive")
             command.add_argument("--keys", nargs="+", help="tmux keys, e.g. Escape or C-u")
             command.add_argument("--expect", help="Required visible text for exploratory drives")
@@ -1851,7 +1962,7 @@ def main():
             if args.command == "doctor":
                 result = harness.doctor()
             elif args.command == "drive":
-                result = harness.drive(args.feature, args.mode, args.text, args.keys, args.expect, args.point, args.card)
+                result = harness.drive(args.feature, args.mode, args.text, args.keys, args.expect, args.point, args.card, args.kill)
             elif args.command == "frame":
                 harness.doctor()
                 harness.frame(args.label)
