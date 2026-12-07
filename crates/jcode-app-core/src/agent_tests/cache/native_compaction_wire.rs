@@ -460,8 +460,11 @@ async fn native_compaction_keeps_responses_prefix_across_callbacks_and_fresh_soc
         .expect("changed plan must travel as a bounded delta");
     let plan_text = item_text(plan_delta).unwrap();
     assert!(
-        plan_text.len() < checkpoint_plan.len(),
-        "the plan update must be a delta, not a second full checkpoint"
+        plan_text.len() * 2 < checkpoint_plan.len(),
+        "the plan update must be a bounded delta, not a second full checkpoint \
+         ({} vs {} chars)",
+        plan_text.len(),
+        checkpoint_plan.len()
     );
 
     // ── Phase B: restart on a fresh socket must rebuild the same prefix ────
