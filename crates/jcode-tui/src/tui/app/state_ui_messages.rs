@@ -50,7 +50,11 @@ fn display_message_from_stored_message(
         Some(crate::session::StoredDisplayRole::BackgroundTask) => {
             Some(DisplayMessage::background_task(text))
         }
-        Some(role) if role.is_context() => Some(DisplayMessage::system(text)),
+        Some(
+            crate::session::StoredDisplayRole::Swarm
+            | crate::session::StoredDisplayRole::System
+            | crate::session::StoredDisplayRole::InterruptionNotice,
+        ) => Some(DisplayMessage::system(text)),
         None => match message.role {
             Role::User => {
                 if crate::session::is_scheduled_task_message(message) {
