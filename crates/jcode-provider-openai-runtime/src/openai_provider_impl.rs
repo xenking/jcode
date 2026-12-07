@@ -58,11 +58,13 @@ impl Provider for OpenAIProvider {
             self.canonical_input_cache.clear();
             *self.turn_id.write().unwrap_or_else(|p| p.into_inner()) = None;
             self.reset_active_route_continuation("OpenAI session changed");
+            self.reset_responses_effort_timeline("OpenAI session changed");
         }
     }
 
     fn reset_request_continuation(&self) {
         self.reset_active_route_continuation("active provider changed");
+        self.reset_responses_effort_timeline("active provider changed");
     }
     fn set_oauth_account(&self, label: Option<&str>) -> Result<()> {
         let selected = label
@@ -80,6 +82,7 @@ impl Provider for OpenAIProvider {
             self.browser_only.store(false, AtomicOrdering::Release);
         }
         drop(credentials);
+        self.reset_responses_effort_timeline("OpenAI account changed");
         self.reload_cached_reasoning_efforts();
         Ok(())
     }
@@ -191,7 +194,22 @@ impl Provider for OpenAIProvider {
                 native_web_search::downgrade_web_search_calls(&mut input);
             }
         }
-        let (request, premium_route) = self.response_request(input, tools, system).await?;
+        let (mut request, premium_route) = self.response_request(input, tools, system).await?;
+        let is_chatgpt_mode = Self::is_chatgpt_mode(&*self.credentials.read().await);
+        let effort_plan = self.apply_responses_effort(messages, &mut request, is_chatgpt_mode);
+        if let Some(update) = effort_plan.appended_update.as_ref() {
+            jcode_base::logging::debug(&format!(
+                "OpenAI appended a configuration_update from {} to {}; request-level effort stays {}",
+                update.from.as_deref().unwrap_or("default"),
+                update.to,
+                effort_plan.top_level.as_deref().unwrap_or("default"),
+            ));
+        }
+        if effort_plan.reset_continuation {
+            self.reset_active_route_continuation(
+                "Responses effort timeline rewrote the request prefix",
+            );
+        }
         let request = Arc::new(request);
         let input = request["input"]
             .as_array()
@@ -213,7 +231,6 @@ impl Provider for OpenAIProvider {
             None
         };
         let model_id = openai_request_model(&request);
-        let is_chatgpt_mode = Self::is_chatgpt_mode(&*self.credentials.read().await);
 
         self.finish_pending_continuation_reset().await;
         let persistent_ws = Arc::clone(&self.persistent_ws);
@@ -1072,6 +1089,40 @@ impl Provider for OpenAIProvider {
             .or_else(|| Self::default_reasoning_effort_for_model(&self.model()))
     }
 
+    fn responses_effort_wire_plan(
+        &self,
+        messages: &[ChatMessage],
+    ) -> jcode_provider_core::EffortWirePlan {
+        let model = self.model();
+        let model = model.strip_suffix("[1m]").unwrap_or(&model);
+        let chatgpt = self
+            .credentials
+            .try_read()
+            .map(|credentials| Self::is_chatgpt_mode(&credentials))
+            // Unknown credentials cannot prove the API-key route, so do not
+            // claim a cache-preserving update for them.
+            .unwrap_or(true);
+        let compaction_blocked = self.native_compaction_threshold_for_model(model).is_some()
+            || messages.iter().any(|message| {
+                message.content.iter().any(|block| {
+                    matches!(
+                        block,
+                        jcode_message_types::ContentBlock::OpenAICompaction { .. }
+                    )
+                })
+            });
+        let plan = self.peek_responses_effort(messages, model, chatgpt, compaction_blocked);
+        jcode_provider_core::EffortWirePlan {
+            top_level: plan.top_level,
+            appended_update: plan.appended_update.map(|update| {
+                jcode_provider_core::AppendedEffortUpdate {
+                    from: update.from,
+                    to: update.to,
+                }
+            }),
+        }
+    }
+
     fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
         let requested = effort.trim().to_ascii_lowercase();
         if !requested.is_empty()
@@ -1380,6 +1431,7 @@ impl Provider for OpenAIProvider {
             websocket_failure_streaks: Arc::clone(&self.websocket_failure_streaks),
             persistent_ws: Arc::new(Mutex::new(None)),
             canonical_input_cache: Default::default(),
+            responses_effort_timeline: StdMutex::new(Default::default()),
             prewarm: Arc::new(openai_websocket_prewarm::PrewarmSlot::default()),
             chatgpt_web: Arc::new(chatgpt_web::ChatGptWebState::new()),
             browser_only: Arc::new(AtomicBool::new(self.is_browser_only())),

@@ -400,6 +400,7 @@ include!("openai_tests/persistent_terminal.rs");
 include!("openai_tests/opaque_recovery.rs");
 
 include!("openai_tests/persistent_prefix.rs");
+include!("openai_tests/responses_effort.rs");
 include!("openai_tests/cache_affinity.rs");
 
 include!("openai_tests/persistent_cancellation.rs");

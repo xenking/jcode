@@ -202,7 +202,20 @@ impl Agent {
         })
     }
 
+    #[cfg(test)]
     fn begin_kv_cache_monitor_request(&mut self, event: &ServerEvent, model: &str) {
+        self.begin_kv_cache_monitor_request_for(event, model, &[]);
+    }
+
+    /// Begin cache telemetry for a request whose exact provider messages are
+    /// known. A provider that appends an effort update reports it here; the
+    /// classifier never infers one from the stored transcript.
+    fn begin_kv_cache_monitor_request_for(
+        &mut self,
+        event: &ServerEvent,
+        model: &str,
+        messages: &[Message],
+    ) {
         let ServerEvent::KvCacheRequest {
             system_static_hash,
             tools_hash,
@@ -215,6 +228,7 @@ impl Agent {
         else {
             return;
         };
+        let effort_plan = self.provider.responses_effort_wire_plan(messages);
         let provider = self.kv_cache_provider_identity();
         let route = crate::kv_cache_monitor::RequestRoute {
             // Codex OAuth publishes no retention. The cold-cache estimate lets
@@ -228,8 +242,13 @@ impl Agent {
             model: model.to_string(),
             upstream_provider: self.last_upstream_provider.clone(),
             account: self.kv_cache_account_identity(),
-            reasoning_effort: self.provider.reasoning_effort(),
-            appended_effort_update: None,
+            reasoning_effort: effort_plan.top_level,
+            appended_effort_update: effort_plan.appended_update.map(|update| {
+                jcode_base::kv_cache_monitor::EffortUpdate {
+                    from: update.from.unwrap_or_else(|| "default".to_owned()),
+                    to: update.to,
+                }
+            }),
         };
         let signature = crate::kv_cache_monitor::RequestSignature {
             system_static_hash: *system_static_hash,

@@ -67,6 +67,7 @@ impl OpenAIProvider {
             drop(current);
             if changed {
                 self.revalidate_reasoning_effort();
+                self.reset_responses_effort_timeline("OpenAI model changed");
             }
             Ok(())
         } else {

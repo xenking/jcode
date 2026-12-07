@@ -230,7 +230,11 @@ impl Agent {
                 &tools,
                 &split_prompt,
             );
-            self.begin_kv_cache_monitor_request(&kv_request, &model_at_request_start);
+            self.begin_kv_cache_monitor_request_for(
+                &kv_request,
+                &model_at_request_start,
+                send_messages,
+            );
             if let Err(error) = event_tx.send(kv_request) {
                 logging::debug(&format!("KV request event receiver disconnected: {error}"));
             }

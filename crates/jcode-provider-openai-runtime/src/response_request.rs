@@ -1,6 +1,83 @@
 use super::*;
 
 impl OpenAIProvider {
+    /// The API effort the user configuration selects for `model`, before the
+    /// cache-preserving timeline may hold it at an older baseline.
+    pub(super) fn desired_api_reasoning_effort(&self, model: &str) -> Option<String> {
+        let reasoning_effort = self
+            .reasoning_effort
+            .read()
+            .map(|guard| guard.clone())
+            .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
+            // No explicit user effort: fall back to the model's jcode-side
+            // default (e.g. `low` for GPT-5.6 Sol).
+            .or_else(|| Self::default_reasoning_effort_for_model(model));
+        // Map the `swarm` sentinel (and any future aliases) to the real effort
+        // value the API understands.
+        self.api_reasoning_effort(reasoning_effort.as_deref())
+    }
+
+    /// Plan the cache-preserving effort update for the next request without
+    /// committing it. Cache telemetry uses this before the request reaches the
+    /// wire.
+    pub(super) fn peek_responses_effort(
+        &self,
+        messages: &[jcode_message_types::Message],
+        model: &str,
+        chatgpt: bool,
+        compaction_blocked: bool,
+    ) -> responses_effort::WireEffortPlan {
+        let desired = self.desired_api_reasoning_effort(model);
+        self.responses_effort_timeline
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .peek(responses_effort::EffortPlanContext {
+                messages,
+                model,
+                chatgpt,
+                compaction_blocked,
+                desired: desired.as_deref(),
+            })
+    }
+
+    /// Commit the effort plan for the request being built and rewrite it onto
+    /// the request body.
+    pub(super) fn apply_responses_effort(
+        &self,
+        messages: &[jcode_message_types::Message],
+        request: &mut Value,
+        chatgpt: bool,
+    ) -> responses_effort::WireEffortPlan {
+        let model = openai_request_model(request);
+        let desired = request
+            .get("reasoning")
+            .and_then(|reasoning| reasoning.get("effort"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let compaction_blocked = request.get("context_management").is_some()
+            || request
+                .get("input")
+                .and_then(Value::as_array)
+                .is_some_and(|input| {
+                    input
+                        .iter()
+                        .any(|item| item.get("type").and_then(Value::as_str) == Some("compaction"))
+                });
+        let plan = self
+            .responses_effort_timeline
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .plan(responses_effort::EffortPlanContext {
+                messages,
+                model: &model,
+                chatgpt,
+                compaction_blocked,
+                desired: desired.as_deref(),
+            });
+        responses_effort::apply_to_request(request, messages, &plan);
+        plan
+    }
+
     /// Shared request settings keep speculative warmup and foreground generation
     /// identical even when reasoning, tools, cache policy, or service tier change.
     pub(super) async fn response_request<'a>(
@@ -57,17 +134,7 @@ impl OpenAIProvider {
         let tools = native_web_search::without_local_websearch(tools, &hosted_tools);
         let mut api_tools = build_tools(&tools);
         api_tools.extend(hosted_tools);
-        let reasoning_effort = self
-            .reasoning_effort
-            .read()
-            .map(|guard| guard.clone())
-            .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
-            // No explicit user effort: fall back to the model's jcode-side
-            // default (e.g. `low` for GPT-5.6 Sol).
-            .or_else(|| Self::default_reasoning_effort_for_model(model_id));
-        // Map the `swarm` sentinel (and any future aliases) to the real effort
-        // value the API understands.
-        let api_reasoning_effort = self.api_reasoning_effort(reasoning_effort.as_deref());
+        let api_reasoning_effort = self.desired_api_reasoning_effort(model_id);
         let native_compaction_threshold = self.native_compaction_threshold_for_model(model_id);
         Self::build_response_request(
             model_id,

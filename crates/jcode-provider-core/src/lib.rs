@@ -135,6 +135,26 @@ use std::time::Duration;
 /// Stream of events from a provider.
 pub type EventStream = Pin<Box<dyn Stream<Item = Result<StreamEvent>> + Send>>;
 
+/// A reasoning-effort change the provider delivered as an appended
+/// configuration item instead of changing the request-level effort.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppendedEffortUpdate {
+    /// Effort in force before the update, or `None` for the model default.
+    pub from: Option<String>,
+    /// Effort the request runs at from the appended item onward.
+    pub to: String,
+}
+
+/// Reasoning-effort values the next request will actually send. Cache
+/// telemetry compares `top_level` (the value a provider keys its cache on) and
+/// reports `appended_update` separately, only when the provider proved that the
+/// effort changed through an appended item.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EffortWirePlan {
+    pub top_level: Option<String>,
+    pub appended_update: Option<AppendedEffortUpdate>,
+}
+
 /// Provider trait for LLM backends.
 #[async_trait]
 pub trait Provider: Send + Sync {
@@ -472,6 +492,18 @@ pub trait Provider: Send + Sync {
     /// Get the reasoning effort level (if applicable).
     fn reasoning_effort(&self) -> Option<String> {
         None
+    }
+
+    /// The effort values the next request will put on the wire.
+    ///
+    /// Providers that can change effort without rewriting the cached prefix
+    /// override this. The default reports the request-level value and no
+    /// appended update, so cache telemetry never infers one.
+    fn responses_effort_wire_plan(&self, _messages: &[Message]) -> EffortWirePlan {
+        EffortWirePlan {
+            top_level: self.reasoning_effort(),
+            appended_update: None,
+        }
     }
 
     /// Set the reasoning effort level (if applicable).

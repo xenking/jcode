@@ -43,6 +43,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 mod model_selection;
 mod openai_ws_connect;
 mod response_request;
+mod responses_effort;
 mod speed;
 #[cfg(test)]
 use openai_ws_connect::connect_ws;
@@ -802,6 +803,9 @@ pub struct OpenAIProvider {
     /// Persistent WebSocket connection for incremental continuation
     persistent_ws: Arc<Mutex<Option<PersistentWsState>>>,
     canonical_input_cache: jcode_provider_core::fingerprint::ResponsesFingerprintCache,
+    /// Cache-preserving reasoning-effort updates for the active Responses
+    /// chain. Never written into the stored transcript.
+    responses_effort_timeline: StdMutex<responses_effort::ResponsesEffortTimeline>,
     prewarm: Arc<openai_websocket_prewarm::PrewarmSlot>,
     /// Browser-backed ChatGPT state for web-only models such as GPT-5.6 Pro.
     chatgpt_web: Arc<chatgpt_web::ChatGptWebState>,
@@ -829,6 +833,16 @@ impl OpenAIProvider {
                 .unwrap_or_else(|p| p.into_inner())
                 .clone()
         })
+    }
+
+    /// A new cache domain cannot inherit the previous chain's top-level effort.
+    fn reset_responses_effort_timeline(&self, reason: &str) {
+        let mut timeline = self
+            .responses_effort_timeline
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *timeline = Default::default();
+        jcode_base::logging::debug(&format!("Reset OpenAI Responses effort timeline: {reason}"));
     }
 
     fn effective_prompt_cache_retention<'a>(
@@ -967,6 +981,7 @@ impl OpenAIProvider {
             websocket_failure_streaks: Arc::clone(&WEBSOCKET_FAILURE_STREAKS),
             persistent_ws: Arc::new(Mutex::new(None)),
             canonical_input_cache: Default::default(),
+            responses_effort_timeline: StdMutex::new(Default::default()),
             prewarm: Arc::new(openai_websocket_prewarm::PrewarmSlot::default()),
             chatgpt_web: Arc::new(chatgpt_web::ChatGptWebState::new()),
             browser_only: Arc::new(AtomicBool::new(browser_only)),

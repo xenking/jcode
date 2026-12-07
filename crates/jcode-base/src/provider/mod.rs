@@ -2608,6 +2608,21 @@ impl Provider for MultiProvider {
         }
     }
 
+    fn responses_effort_wire_plan(
+        &self,
+        messages: &[jcode_message_types::Message],
+    ) -> jcode_provider_core::EffortWirePlan {
+        if self.active_provider() == ActiveProvider::OpenAI
+            && let Some(provider) = self.openai_provider()
+        {
+            return provider.responses_effort_wire_plan(messages);
+        }
+        jcode_provider_core::EffortWirePlan {
+            top_level: self.reasoning_effort(),
+            appended_update: None,
+        }
+    }
+
     fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
         // The level of a grouped row is part of the concrete id: switch ids on
         // the runtime that already serves the row, keeping its login and route.
