@@ -437,7 +437,15 @@ async fn compacted_todo_plan_keeps_openai_websocket_chain_and_tool_result() {
     );
     let todo_update = callback.input()[1]["content"][0]["text"].as_str().unwrap();
     assert!(todo_update.contains("## Todo plan changes"));
-    assert!(todo_update.contains("\n+- [x] Look up the record\n"));
+    // Completed work is counted, never listed. A Responses delta therefore
+    // removes the newly completed row and adds only the closed count.
+    assert!(todo_update.contains("+- 9 completed (not listed)\n"));
+    assert!(todo_update.contains("-- [>] Look up the record\n"));
+    assert!(
+        !todo_update
+            .lines()
+            .any(|line| line.starts_with('+') && line.contains("Look up the record"))
+    );
     assert!(!todo_update.contains("Previously completed lookup"));
 }
 
