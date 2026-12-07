@@ -813,7 +813,13 @@ fn serverless_page_lines(
         }
         Step::EnterEmail => {
             lines.push(text("Your email:".into(), accent));
-            lines.push(text(format!("{}▏", view.input), Style::default()));
+            lines.push(text(
+                format!(
+                    "{}▏",
+                    tail_cells(&view.input, usize::from(width).saturating_sub(1))
+                ),
+                Style::default(),
+            ));
             lines.push(Line::from(""));
             lines.push(text(
                 "Enter to send a sign-in code · Esc to go back".into(),
@@ -877,6 +883,29 @@ fn truncate_cells(s: &str, max: usize) -> String {
     out
 }
 
+/// The last `max` cells of `s`, led by `…` when anything was cut. Typed input
+/// grows at its end, so the insertion point must stay in view.
+fn tail_cells(s: &str, max: usize) -> String {
+    use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+    if s.width() <= max {
+        return s.to_string();
+    }
+    let budget = max.saturating_sub(1);
+    let mut kept = Vec::new();
+    let mut w = 0;
+    for ch in s.chars().rev() {
+        let cw = ch.width().unwrap_or(0);
+        if w + cw > budget {
+            break;
+        }
+        kept.push(ch);
+        w += cw;
+    }
+    let mut out = String::from('…');
+    out.extend(kept.into_iter().rev());
+    out
+}
+
 #[cfg(test)]
 mod serverless_allowance_tests {
     use super::*;
@@ -905,6 +934,49 @@ mod serverless_allowance_tests {
         assert!(rendered.contains("50 serverless session hours per user per month"));
         assert!(rendered.contains("Local sessions remain unrestricted."));
         assert!(!rendered.to_lowercase().contains("token"));
+    }
+
+    #[test]
+    fn serverless_email_input_keeps_the_typed_tail_and_cursor_in_view() {
+        use unicode_width::UnicodeWidthStr;
+        let email = "someone.with.a.very.long.address@example-company.com";
+        let view = crate::tui::ServerlessView {
+            step: crate::tui::ServerlessViewStep::EnterEmail,
+            options: Vec::new(),
+            cursor: 0,
+            input: email.to_string(),
+            busy: false,
+            error: None,
+            free_hours: 50,
+        };
+        for width in [12u16, 24, 40, 80] {
+            let row = serverless_page_lines(&view, width, Alignment::Center)
+                .iter()
+                .map(|line| {
+                    line.spans
+                        .iter()
+                        .map(|span| span.content.as_ref())
+                        .collect::<String>()
+                })
+                .find(|row| row.contains('▏'))
+                .unwrap_or_else(|| panic!("width {width}: the cursor row is missing"));
+            let shown = row.trim();
+            assert!(
+                shown.width() <= usize::from(width),
+                "width {width}: {shown:?} is {} cells",
+                shown.width()
+            );
+            assert!(
+                shown.ends_with("com▏"),
+                "width {width}: the newest characters and cursor must stay visible: {shown:?}"
+            );
+            if usize::from(width) < email.width() + 1 {
+                assert!(
+                    shown.starts_with('…'),
+                    "width {width}: omitted text must be marked: {shown:?}"
+                );
+            }
+        }
     }
 
     #[test]
