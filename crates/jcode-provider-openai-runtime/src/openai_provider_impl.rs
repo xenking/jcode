@@ -1279,8 +1279,8 @@ impl Provider for OpenAIProvider {
     }
 
     fn uses_jcode_compaction(&self) -> bool {
-        is_chatgpt_web_model(&self.model())
-            || self.native_compaction_mode != OpenAINativeCompactionMode::Auto
+        self.native_compaction_threshold_for_model(&self.model())
+            .is_none()
     }
 
     fn supports_explicit_native_compaction(&self) -> bool {

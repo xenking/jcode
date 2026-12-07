@@ -1320,6 +1320,11 @@ impl OpenAIProvider {
         let window = self.context_window_for_model(model);
         let config = jcode_base::config::config();
         let policy = config.compaction.resolve(Some(self.name()), Some(model));
+        // Only one compactor may own a response. A server-side threshold can
+        // fire in the response stream before the local SnapCompact scheduler.
+        if policy.snapcompact {
+            return None;
+        }
         let threshold = match policy.reactive_threshold_tokens {
             Some(tokens) => {
                 jcode_base::compaction::absolute_threshold_for_window(&policy, window, tokens)?
