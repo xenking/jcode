@@ -38,6 +38,25 @@ async fn overlapping_reminders_admit_one_provider_turn_and_replay_in_order() {
     )])));
     let (swarms, history, counter, events) = empty_swarm_status_state();
     let swarm = LiveTurnSwarmContext::new(&members, &swarms, &history, &counter, &events);
+    store::register(
+        &session,
+        "todo-review".into(),
+        store::Snapshot::Todo {
+            summary: "review the plan".into(),
+            text: crate::todo::TODO_LONG_SESSION_REVIEW_MESSAGE.into(),
+        },
+    );
+    let review_due = reminders::deadline(&session).unwrap();
+    let pending_review =
+        store::load_for_test(&session)
+            .unwrap()
+            .prepare(&session, review_due, None, |_| false);
+    assert!(
+        !pending_review.needs_turn(),
+        "bookkeeping alone must not wake the model"
+    );
+    assert!(reminders::flush_at(&session, &sessions, &swarm, review_due).await);
+    assert_eq!(calls(), 0);
     let member = |number| store::AwaitMember {
         id: format!("worker-{number}"),
         name: format!("worker-{number}"),
@@ -107,6 +126,11 @@ async fn overlapping_reminders_admit_one_provider_turn_and_replay_in_order() {
             1
         );
     }
+    assert!(
+        digest
+            .content
+            .contains(crate::todo::TODO_LONG_SESSION_REVIEW_MESSAGE)
+    );
     assert!(digest.content.contains("Build · 300s"));
     assert!(digest.content.contains("task_id=\"build\""));
     assert!(!digest.content.contains("stale build output"));
