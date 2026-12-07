@@ -91,7 +91,9 @@ impl ActiveClock {
             let gap = now_ms.saturating_sub(self.tick_ms).clamp(0, MAX_TICK_MS);
             self.active_ms = self.active_ms.saturating_add(gap.unsigned_abs());
         }
-        self.tick_ms = now_ms;
+        // An observation at a coarser clock must not move the tick back, or the
+        // next one would count the same milliseconds again.
+        self.tick_ms = self.tick_ms.max(now_ms);
     }
 }
 

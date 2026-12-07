@@ -585,3 +585,27 @@ fn a_row_written_before_the_clock_keeps_the_time_it_measured() {
     store(&db, "worker", &budget).unwrap();
     assert_eq!(used_secs(&db, "worker", 100), 100);
 }
+
+/// Reads and decisions use whole seconds. They must not make a heartbeat's
+/// milliseconds count twice.
+#[test]
+fn a_turn_ending_within_the_second_it_started_counts_only_its_own_milliseconds() {
+    let mut db = db();
+    register_running(&db, "worker", runtime(600), 0).unwrap();
+    update_clock_in(&mut db, "worker", 10_800, |clock| clock.running = true).unwrap();
+    let ended = update_clock_in(&mut db, "worker", 10_900, |clock| clock.running = false)
+        .unwrap()
+        .unwrap();
+    let state = load(&db, "worker").unwrap().unwrap().clock.unwrap();
+    assert_eq!(ended.used_secs, 10);
+    // 10.8 s from the registration tick, then 100 ms: never 900 on top of that.
+    assert_eq!(state.active_ms, 10_900);
+    // A whole-second decision between two heartbeats adds nothing either.
+    update_clock_in(&mut db, "worker", 11_000, |clock| clock.running = true).unwrap();
+    let mut budget = load(&db, "worker").unwrap().unwrap();
+    budget.settle(11);
+    store(&db, "worker", &budget).unwrap();
+    update_clock_in(&mut db, "worker", 11_300, |_| {}).unwrap();
+    let state = load(&db, "worker").unwrap().unwrap().clock.unwrap();
+    assert_eq!(state.active_ms, 10_900 + 300);
+}
