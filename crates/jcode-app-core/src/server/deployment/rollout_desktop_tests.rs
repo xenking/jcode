@@ -333,6 +333,75 @@ fn census_keeps_a_foreign_bridge_if_a_reinspection_succeeds() {
 }
 
 #[test]
+fn stale_ps_row_for_unreaped_bridge_is_skipped_before_identity_construction() {
+    let mut child = Command::new("/bin/cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let uid = jcode_sys::geteuid();
+    let pid = child.id();
+    let listing = format!("{uid} {pid} {} fixture api-bridge", std::process::id());
+    drop(child.stdin.take());
+    // Observe the exited child without wait()/try_wait(), which reaps it.
+    let mut zombie = false;
+    for _ in 0..100 {
+        let status = output(Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]));
+        if status.is_ok_and(|state| state.trim_start().starts_with('Z')) {
+            zombie = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let unused = Path::new("/fixture/not-used-for-a-dead-pid");
+    let result = listed_user_bridges(&listing, uid, unused, unused, unused);
+    assert!(child.wait().unwrap().success());
+    assert!(zombie, "fixture did not enter the unreaped zombie state");
+    assert!(result.unwrap().is_empty());
+}
+
+#[test]
+fn census_early_inspection_retries_ambiguity_but_not_generation_change() {
+    use bridge_discovery::{Generation, discover_identity_with};
+
+    let start = std::time::UNIX_EPOCH;
+    let replacement = start + Duration::from_secs(1);
+    for (observed, changed, expected_waits) in [
+        (Generation::Zombie(start), false, 1),
+        (Generation::Live(replacement), true, 0),
+        (Generation::Zombie(replacement), true, 0),
+    ] {
+        let waits = std::cell::Cell::new(0);
+        let mut observations = [
+            Ok(Generation::Live(start)),
+            if changed {
+                Ok(observed)
+            } else {
+                Err(anyhow::anyhow!("transitional identity read failure"))
+            },
+            Ok(observed),
+        ]
+        .into_iter();
+        let result = discover_identity_with(
+            77,
+            || observations.next().expect("unexpected identity read"),
+            || bail!("cannot inspect environment or executable"),
+            |_| waits.set(waits.get() + 1),
+        );
+        assert_eq!(waits.get(), expected_waits);
+        if changed {
+            let Err(error) = result else {
+                panic!("a changed generation must block rollout");
+            };
+            assert!(error.to_string().contains("identity changed"));
+        } else {
+            assert!(result.unwrap().is_none());
+        }
+    }
+}
+
+#[test]
 fn failed_identity_never_sends_retirement_or_signal() {
     struct Inconclusive<'a> {
         process: &'a BridgeProcess,

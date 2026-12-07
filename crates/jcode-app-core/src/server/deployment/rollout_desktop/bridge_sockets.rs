@@ -2,7 +2,7 @@
 use super::process_exists;
 use super::{BridgeProcess, output};
 #[cfg(target_os = "macos")]
-use super::{INSPECTION_ATTEMPTS, same_path};
+use super::{INSPECTION_ATTEMPTS, process_environment, same_path};
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -49,6 +49,37 @@ pub(super) fn only_listener(sockets: &UnixSockets, socket: &Path) -> bool {
         && same_path(&sockets.paths[0], socket)
         && sockets.devices.len() == sockets.descriptors
         && sockets.paths.len() + sockets.peers.len() == sockets.descriptors
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn private_seat_bridge(bridge: &BridgeProcess, shared_state: &Path) -> bool {
+    // Desktop starts standalone private OpenRig bridges on a dedicated endpoint.
+    // A different JCODE_HOME alone never exempts a shared listener.
+    let [socket] = bridge.sockets.as_slice() else {
+        return false;
+    };
+    bridge
+        .executable
+        .file_name()
+        .is_some_and(|name| name == "jcode-harness-api-bridge")
+        && socket.file_name().is_some_and(|name| name == "api.sock")
+        && socket
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("jc-seat-"))
+        && process_environment(bridge.pid)
+            .and_then(|env| {
+                env.into_iter()
+                    .find_map(|entry| entry.strip_prefix("JCODE_HOME=").map(PathBuf::from))
+            })
+            .filter(|path| path.is_absolute())
+            .is_some_and(|path| {
+                matches!(
+                    (path.canonicalize(), shared_state.canonicalize()),
+                    (Ok(private), Ok(shared)) if private != shared
+                )
+            })
 }
 
 #[cfg(target_os = "macos")]

@@ -496,11 +496,11 @@ impl BridgeProcess {
 
 #[path = "rollout_desktop/bridge_sockets.rs"]
 mod bridge_sockets;
-#[cfg(target_os = "macos")]
-use bridge_sockets::only_listener;
 use bridge_sockets::{UnixSockets, inspect_bridge_sockets, unix_sockets};
 #[cfg(all(test, target_os = "macos"))]
 use bridge_sockets::{inspect_bridge_sockets_with, parse_unix_sockets};
+#[cfg(target_os = "macos")]
+use bridge_sockets::{only_listener, private_seat_bridge};
 
 fn desktop_bridge_process<'a>(
     peers: &[String],
@@ -901,6 +901,10 @@ fn listens_on(socket: &Path, pid: u32) -> Result<bool> {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[path = "rollout_desktop/bridge_discovery.rs"]
+mod bridge_discovery;
+
 fn user_bridge_processes(home: &Path, runtime: &Path) -> Result<Vec<BridgeProcess>> {
     #[cfg(target_os = "macos")]
     let shared_state = crate::storage::jcode_dir()?;
@@ -922,20 +926,39 @@ fn user_bridge_processes_with_state(
     let uid = jcode_sys::geteuid();
     #[cfg(not(unix))]
     let uid = 0;
-    bridges_from_listing(&listing, uid, std::process::id(), |pid, parent_pid| {
+    listed_user_bridges(
+        &listing,
+        uid,
+        home,
+        runtime,
         #[cfg(target_os = "macos")]
-        let start = match started_at(pid) {
-            Ok(start) => start,
-            Err(_) if !process_exists(pid) => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        if !process_has_user_environment(pid, home, runtime)? {
+        shared_state,
+    )
+}
+
+fn listed_user_bridges(
+    listing: &str,
+    uid: u32,
+    home: &Path,
+    runtime: &Path,
+    #[cfg(target_os = "macos")] shared_state: &Path,
+) -> Result<Vec<BridgeProcess>> {
+    bridges_from_listing(listing, uid, std::process::id(), |pid, parent_pid| {
+        #[cfg(target_os = "macos")]
+        let Some((start, executable)) = bridge_discovery::discover_identity(pid, home, runtime)?
+        else {
             return Ok(None);
-        }
-        let executable = match executable_of(pid) {
-            Some(executable) => executable,
-            None if !process_exists(pid) => return Ok(None),
-            None => bail!("cannot inspect bridge {pid} executable"),
+        };
+        #[cfg(not(target_os = "macos"))]
+        let executable = {
+            if !process_has_user_environment(pid, home, runtime)? {
+                return Ok(None);
+            }
+            match executable_of(pid) {
+                Some(executable) => executable,
+                None if !process_exists(pid) => return Ok(None),
+                None => bail!("cannot inspect bridge {pid} executable"),
+            }
         };
         let mut bridge = BridgeProcess {
             pid,
@@ -971,34 +994,6 @@ fn user_bridge_processes_with_state(
         }
         Ok(Some(bridge))
     })
-}
-
-#[cfg(target_os = "macos")]
-fn private_seat_bridge(bridge: &BridgeProcess, shared_state: &Path) -> bool {
-    // Desktop starts standalone private OpenRig bridges on a dedicated endpoint.
-    // A different JCODE_HOME alone never exempts a shared listener.
-    let [socket] = bridge.sockets.as_slice() else {
-        return false;
-    };
-    bridge
-        .executable
-        .file_name()
-        .is_some_and(|name| name == "jcode-harness-api-bridge")
-        && socket.file_name().is_some_and(|name| name == "api.sock")
-        && socket
-            .parent()
-            .and_then(Path::file_name)
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with("jc-seat-"))
-        && process_environment(bridge.pid)
-            .and_then(|env| {
-                env.into_iter()
-                    .find_map(|entry| entry.strip_prefix("JCODE_HOME=").map(PathBuf::from))
-            })
-            .filter(|path| path.is_absolute())
-            .and_then(|path| path.canonicalize().ok())
-            .zip(shared_state.canonicalize().ok())
-            .is_some_and(|(private, shared)| private != shared)
 }
 
 fn bridges_from_listing(
