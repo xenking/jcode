@@ -24,6 +24,7 @@ fn idle_soft_interrupt_cancel_settles_pre_stream_turn_without_replaying_prompt()
             assert_eq!(app.pending_soft_interrupts, ["correction"]);
             app.handle_server_event(
                 ServerEvent::SoftInterruptInjected {
+                    author: None,
                     timestamp_ms: None,
                     content: "correction".into(),
                     display_role: None,
@@ -128,6 +129,7 @@ fn stranded_soft_interrupt_recovery_requeues_only_what_server_still_queued() {
             if server_accepted {
                 app.handle_server_event(
                     ServerEvent::SoftInterruptInjected {
+                        author: None,
                         timestamp_ms: None,
                         content: "next prompt".into(),
                         display_role: None,
