@@ -81,3 +81,23 @@ pub(crate) fn remove(path: &Path) -> Result<()> {
         Err(error) => Err(error.into()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A wake persisted before upgrade has no `report`. After a rollout the
+    /// new daemon must still read it, or its queued report is lost.
+    #[test]
+    fn wake_written_before_typed_reports_still_loads() {
+        let old = r#"{"session_id":"owner","input":{"message":"Agent fox finished their work and is ready for more.","images":[],"system_reminder":null,"display_role":"system","status_detail":null}}"#;
+        let wake: DeferredWake = serde_json::from_str(old).expect("old wake file");
+        assert!(wake.input.report.is_none());
+        // Without a report the file is byte-compatible with the old shape, so
+        // a rollback daemon reads what this one wrote.
+        assert!(!serde_json::to_string(&wake).unwrap().contains("report"));
+        let again: DeferredWake =
+            serde_json::from_str(&serde_json::to_string(&wake).unwrap()).unwrap();
+        assert_eq!(again.input.message, wake.input.message);
+    }
+}
