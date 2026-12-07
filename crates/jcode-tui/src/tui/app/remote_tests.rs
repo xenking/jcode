@@ -388,6 +388,62 @@ fn submit_prepared_remote_input_defers_until_history_loads() {
 }
 
 #[test]
+fn only_explicit_composer_send_resumes_cache_pause_on_wire() {
+    use std::time::Duration;
+    use tokio::io::AsyncBufReadExt;
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    for explicit in [true, false] {
+        let mut app = create_test_app();
+        app.is_remote = true;
+        app.runtime_mode = crate::tui::app::AppRuntimeMode::RemoteClient;
+        rt.block_on(async {
+            let mut remote = crate::tui::backend::RemoteConnection::dummy();
+            remote.mark_history_loaded();
+            let (reader, _writer) = remote.take_dummy_peer().unwrap().into_split();
+            let mut lines = tokio::io::BufReader::new(reader).lines();
+            let prepared = crate::tui::app::input::PreparedInput {
+                pasted_contents: vec![],
+                raw_input: "new instructions".into(),
+                expanded: "new instructions".into(),
+                images: vec![],
+            };
+            if explicit {
+                super::input_dispatch::submit_explicit_remote_input(
+                    &mut app,
+                    &mut remote,
+                    prepared,
+                )
+                .await
+                .unwrap();
+            } else {
+                super::submit_prepared_remote_input(&mut app, &mut remote, prepared)
+                    .await
+                    .unwrap();
+            }
+            let (content, resume_cache_pause) =
+                tokio::time::timeout(Duration::from_secs(1), async {
+                    while let Some(line) = lines.next_line().await.unwrap() {
+                        if let crate::protocol::Request::Message {
+                            content,
+                            resume_cache_pause,
+                            ..
+                        } = serde_json::from_str(&line).unwrap()
+                        {
+                            return (content, resume_cache_pause);
+                        }
+                    }
+                    panic!("no message frame");
+                })
+                .await
+                .expect("a message frame should be sent locally");
+            assert_eq!(content, "new instructions");
+            assert_eq!(resume_cache_pause, explicit);
+        });
+    }
+}
+
+#[test]
 fn remote_skill_invocation_with_prompt_sends_remote_turn() {
     let mut app = create_test_app();
     app.is_remote = true;

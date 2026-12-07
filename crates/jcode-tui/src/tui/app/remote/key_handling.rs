@@ -268,7 +268,7 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
                 // Local prefix parsers are not a remote skill resolver. In
                 // particular /plan-custom and /improve-custom must not become
                 // client-side loop commands or consult laptop session storage.
-                return submit_prepared_remote_input(app, remote, prepared).await;
+                return input_dispatch::submit_explicit_remote_input(app, remote, prepared).await;
             }
         }
 
@@ -1945,7 +1945,7 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
                 {
                     return Ok(());
                 }
-                return submit_prepared_remote_input(app, remote, prepared).await;
+                return input_dispatch::submit_explicit_remote_input(app, remote, prepared).await;
             }
             submit_remote_slash_input(app, remote, prepared).await?;
             return Ok(());
@@ -1957,7 +1957,9 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
         }
 
         match app.send_action(false) {
-            SendAction::Submit => submit_prepared_remote_input(app, remote, prepared).await?,
+            SendAction::Submit => {
+                input_dispatch::submit_explicit_remote_input(app, remote, prepared).await?;
+            }
             SendAction::Queue => {
                 update::send_prepared_queued_prompt(
                     app,

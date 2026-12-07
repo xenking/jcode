@@ -2,6 +2,7 @@ use super::super::{PendingRemoteMessage, PendingSplitPrompt};
 use super::*;
 #[cfg(test)]
 use crate::tui::app as app_mod;
+use crate::tui::backend::MessageOrigin;
 
 #[expect(
     clippy::too_many_arguments,
@@ -28,7 +29,7 @@ pub(in crate::tui::app) async fn begin_remote_send(
         system_reminder,
         auto_retry,
         retry_attempts,
-        false,
+        MessageOrigin::Runtime,
     )
     .await
 }
@@ -59,7 +60,11 @@ pub(in crate::tui::app) async fn begin_remote_send_with_origin(
         system_reminder,
         auto_retry,
         retry_attempts,
-        jarvis_voice,
+        if jarvis_voice {
+            MessageOrigin::JarvisVoice
+        } else {
+            MessageOrigin::Runtime
+        },
     )
     .await
 }
@@ -79,7 +84,7 @@ async fn begin_remote_send_with_attachments(
     system_reminder: Option<String>,
     auto_retry: bool,
     retry_attempts: u8,
-    jarvis_voice: bool,
+    origin: MessageOrigin,
 ) -> Result<u64> {
     if let Err(error) = app.prepare_local_tools(remote).await {
         crate::logging::info(&format!(
@@ -127,7 +132,7 @@ async fn begin_remote_send_with_attachments(
             attachments,
             system_reminder.clone(),
             app.active_skill.clone(),
-            jarvis_voice,
+            origin,
         )
         .await;
     let msg_id = match msg_id {
@@ -185,7 +190,7 @@ async fn begin_remote_send_with_attachments(
     app.thinking_prefix_emitted = false;
     app.thinking_buffer.clear();
     app.rate_limit_pending_message = Some(PendingRemoteMessage {
-        jarvis_voice,
+        jarvis_voice: matches!(origin, MessageOrigin::JarvisVoice),
         content: retry_content,
         images,
         is_system,
@@ -252,6 +257,23 @@ pub(in crate::tui::app) async fn submit_prepared_remote_input(
     app: &mut App,
     remote: &mut RemoteConnection,
     prepared: input::PreparedInput,
+) -> Result<()> {
+    submit_prepared_input(app, remote, prepared, MessageOrigin::Runtime).await
+}
+
+pub(super) async fn submit_explicit_remote_input(
+    app: &mut App,
+    remote: &mut RemoteConnection,
+    prepared: input::PreparedInput,
+) -> Result<()> {
+    submit_prepared_input(app, remote, prepared, MessageOrigin::Composer).await
+}
+
+async fn submit_prepared_input(
+    app: &mut App,
+    remote: &mut RemoteConnection,
+    prepared: input::PreparedInput,
+    origin: MessageOrigin,
 ) -> Result<()> {
     if app.remote_model_switch_in_flight || app.auth_catalog_refresh_pending {
         crate::logging::info(&format!(
@@ -331,7 +353,7 @@ pub(in crate::tui::app) async fn submit_prepared_remote_input(
         None,
         false,
         0,
-        false,
+        origin,
     )
     .await
     {

@@ -141,6 +141,13 @@ pub struct BackendInfo {
     pub skills: Vec<String>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum MessageOrigin {
+    Runtime,
+    Composer,
+    JarvisVoice,
+}
+
 /// Remote connection to jcode server
 pub struct RemoteConnection {
     reader: BufReader<crate::transport::ReadHalf>,
@@ -686,7 +693,7 @@ impl RemoteConnection {
             attachments,
             system_reminder,
             active_skill,
-            false,
+            MessageOrigin::Runtime,
         )
         .await
     }
@@ -698,7 +705,7 @@ impl RemoteConnection {
         attachments: Vec<jcode_session_types::Attachment>,
         system_reminder: Option<String>,
         active_skill: Option<String>,
-        jarvis_voice: bool,
+        origin: MessageOrigin,
     ) -> Result<u64> {
         // Output token usage snapshots are cumulative within a single API call.
         self.last_keyboard_cancel = None;
@@ -707,9 +714,9 @@ impl RemoteConnection {
 
         let id = self.next_request_id;
         let request = Request::Message {
-            resume_cache_pause: false,
+            resume_cache_pause: matches!(origin, MessageOrigin::Composer),
             id,
-            jarvis_voice,
+            jarvis_voice: matches!(origin, MessageOrigin::JarvisVoice),
             content,
             images,
             attachments,
