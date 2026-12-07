@@ -228,7 +228,18 @@ fn chain_repository_hook(name: &str, args: &[OsString]) -> i32 {
     let mut hook = Command::new(&path);
     hook.args(args);
     restore(&mut hook);
-    match hook.status() {
+    let mut status = hook.status();
+    // Git runs an executable hook that has no shebang through the shell.
+    if status
+        .as_ref()
+        .is_err_and(|error| error.raw_os_error() == Some(8))
+    {
+        let mut shell = Command::new("sh");
+        shell.arg(&path).args(args);
+        restore(&mut shell);
+        status = shell.status();
+    }
+    match status {
         Ok(status) => status.code().unwrap_or(1),
         Err(error) => {
             eprintln!(

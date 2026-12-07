@@ -48,7 +48,7 @@ fn an_empty_policy_restricts_nothing() {
         policy.refusal(Some("o"), Some("https://x.com/any/thing")),
         None
     );
-    let (level, _) = level("git push https://x.com/any/thing HEAD", policy);
+    let (level, _) = level("git push --no-verify origin", policy);
     assert!(level.runs_immediately());
 }
 
@@ -70,20 +70,13 @@ fn a_freeze_refuses_while_the_flag_exists() {
 }
 
 #[test]
-fn a_literal_foreign_url_is_refused_before_git_runs() {
+fn a_url_operand_is_left_to_the_hook() {
+    // `insteadOf` may rewrite any spelling, so only git can judge it.
     for command in [
         "git push https://github.com/someone/p.git HEAD",
-        "cd /tmp && git -C /x push --repo=git@github.com:someone/p.git",
-    ] {
-        let (level, why) = level(command, owner_policy());
-        assert_eq!(level, RiskLevel::Catastrophic, "{command}\n{why}");
-    }
-    for command in [
-        "git push https://github.com/owner/p.git HEAD",
+        "git push gh-owner:project.git HEAD",
         "git push origin master",
-        "git push",
         "git log --grep 'git push'",
-        "echo git push",
     ] {
         let (level, why) = level(command, owner_policy());
         assert!(level.runs_immediately(), "{command}\n{why}");

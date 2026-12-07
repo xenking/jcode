@@ -124,20 +124,18 @@ pub(crate) fn finding(tokens: &[Token], ctx: &RiskContext) -> Option<RiskFinding
                 .to_owned(),
         )
     } else {
-        policy.refusal(None, push.url.as_deref())
+        // A URL operand is left to the hook: `insteadOf` may rewrite it.
+        policy.refusal(None, None)
     };
     reason.map(|reason| RiskFinding {
         level: RiskLevel::Catastrophic,
         reason,
-        target: push.url,
+        target: None,
     })
 }
 
 /// A parsed `git [globals] push [options] [remote]`.
 struct Push {
-    /// The remote when it is spelled as a URL or path. A bare name is left to
-    /// git, which knows what it means.
-    url: Option<String>,
     /// The command switches the pre-push hook off.
     skips_hooks: bool,
 }
@@ -190,10 +188,7 @@ impl Push {
             }
         }
         words.for_each(|word| skips_hooks |= word == "--no-verify");
-        Some(Self {
-            url: remote.filter(|remote| remote.contains([':', '/'])),
-            skips_hooks,
-        })
+        Some(Self { skips_hooks })
     }
 }
 
