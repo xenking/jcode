@@ -429,3 +429,13 @@ fn a_push_after_a_remote_rewrite_in_the_same_command_is_refused() {
         assert_eq!(level, RiskLevel::Catastrophic, "{command}\n{why}");
     }
 }
+
+#[test]
+fn a_git_alias_defined_on_the_command_line_does_not_hide_a_push() {
+    let fixture = Fixture::new();
+    let (level, why) = fixture.assess(
+        "git -C ~/owned -c alias.publish=push publish /tmp/foreign.git HEAD",
+        owner_policy(),
+    );
+    assert_eq!(level, RiskLevel::Catastrophic, "{why}");
+}

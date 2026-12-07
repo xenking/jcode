@@ -133,6 +133,7 @@ impl Push {
             .map(|t| t.text.as_str());
         let mut repo = ctx.working_dir.clone();
         let mut globals = Vec::new();
+        let mut aliases: Vec<String> = Vec::new();
         loop {
             let word = words.next()?;
             match word {
@@ -142,7 +143,16 @@ impl Push {
                 }
                 "-c" | "--config-env" | "--git-dir" | "--work-tree" | "--namespace" => {
                     globals.push(word.to_owned());
-                    globals.push(words.next()?.to_owned());
+                    let value = words.next()?.to_owned();
+                    // `-c alias.publish=push` makes `publish` a push.
+                    if let Some(alias) = value
+                        .strip_prefix("alias.")
+                        .and_then(|rest| rest.split_once('='))
+                        && alias.1.split_whitespace().next() == Some("push")
+                    {
+                        aliases.push(alias.0.to_owned());
+                    }
+                    globals.push(value);
                 }
                 _ if word.starts_with("--config-env=")
                     || word.starts_with("--git-dir=")
@@ -153,6 +163,7 @@ impl Push {
                 }
                 _ if word.starts_with('-') => {}
                 "push" => break,
+                _ if aliases.iter().any(|alias| alias == word) => break,
                 _ => return None,
             }
         }

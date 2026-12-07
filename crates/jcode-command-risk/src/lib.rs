@@ -278,6 +278,7 @@ pub fn assess(command: &str, ctx: &RiskContext) -> RiskAssessment {
         "remote remove",
         "remote rm",
         "pushurl",
+        "alias.",
         "insteadof",
     ]
     .iter()

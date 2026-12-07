@@ -60,6 +60,25 @@ fn substitute(text: &str, vars: &Vars) -> String {
     out
 }
 
+/// Programs that run an inline script whose file accesses cannot be read.
+fn is_interpreter(name: &str) -> bool {
+    [
+        "python",
+        "node",
+        "ruby",
+        "perl",
+        "php",
+        "deno",
+        "bun",
+        "osascript",
+        "lua",
+        "awk",
+        "gawk",
+    ]
+    .iter()
+    .any(|prefix| name.starts_with(prefix))
+}
+
 /// Forks one walk may spend following both outcomes of `&&` and `||`.
 const MAX_FORKS: usize = 8;
 
@@ -298,6 +317,19 @@ fn walk_segments(
         if READ_ONLY_PROGRAMS.contains(&name.as_str()) || super::read_only_find_payload(words) {
             continue;
         }
+        // An interpreter's inline program is opaque: any path it spells may be
+        // written, so every path-like fragment of it counts as a target.
+        if is_interpreter(&name) {
+            for arg in args.iter().filter(|arg| !arg.is_flag() && !arg.is_operator) {
+                for fragment in arg
+                    .text
+                    .split(|c: char| !(c.is_ascii_alphanumeric() || "_./~$-+{}".contains(c)))
+                    .filter(|f| f.contains(['/', '.']))
+                {
+                    targets.push(paths::expand(fragment, &w.ctx));
+                }
+            }
+        }
         for arg in args.iter().filter(|arg| !arg.is_operator) {
             let text = arg.text.as_str();
             // `--output=FILE` and `dd of=FILE` hide the path behind a key.
@@ -391,6 +423,11 @@ mod tests {
                 "/home/u/.cfg",
             ),
             ("bash <<'EOF'\nprintf x > ~/.cfg\nEOF", "/home/u/.cfg"),
+            (
+                "python3 -c 'open(\"/home/u/.cfg\",\"w\").write(\"x\")'",
+                "/home/u/.cfg",
+            ),
+            ("node -e \"fs.writeFileSync('~/.cfg','x')\"", "/home/u/.cfg"),
             ("cd /tmp; cd; tee .cfg", "/home/u/.cfg"),
             ("cd ~/sub; (cd /tmp); tee .cfg", "/home/u/sub/.cfg"),
             ("cd ~/sub; cd /tmp | cat; tee .cfg", "/home/u/sub/.cfg"),
