@@ -29,21 +29,35 @@ pub fn format_compaction_plan(session_id: &str) -> anyhow::Result<String> {
     }
     const OMITTED: &str = "- … (additional todo entries omitted)\n";
     const END: &str = "</system-reminder>";
-    // Preserve active work first if the plan exceeds the checkpoint budget.
-    let active = |status: &str| !matches!(status, "completed" | "cancelled");
-    for todo in todos
-        .iter()
-        .filter(|item| active(&item.status))
-        .chain(todos.iter().filter(|item| !active(&item.status)))
-    {
+    // Closed work is counted, never listed. A long plan's completed items would
+    // otherwise spend the whole reminder budget on rows no reader may redo.
+    let mut completed = 0usize;
+    let mut cancelled = 0usize;
+    for todo in todos.iter().filter(|item| !crate::todo::is_incomplete_todo(item)) {
+        if crate::todo::todo_status_is_cancelled(&todo.status) {
+            cancelled += 1;
+        } else {
+            completed += 1;
+        }
+    }
+    let mut closed = Vec::new();
+    if completed > 0 {
+        closed.push(format!("{completed} completed"));
+    }
+    if cancelled > 0 {
+        closed.push(format!("{cancelled} cancelled"));
+    }
+    let closed_line = (!closed.is_empty()).then(|| format!("- {} (not listed)\n", closed.join(", ")));
+    let closed_len = closed_line.as_ref().map_or(0, String::len);
+    // Preserve open work first if the plan exceeds the checkpoint budget.
+    for todo in todos.iter().filter(|item| crate::todo::is_incomplete_todo(item)) {
         let status = match todo.status.as_str() {
             "in_progress" => "[>]",
-            "completed" => "[x]",
-            "cancelled" => "[-]",
             _ => "[ ]",
         };
         let group = todo.group.as_deref().unwrap_or_default();
-        let remaining = PLAN_BYTES.saturating_sub(text.len() + OMITTED.len() + END.len());
+        let remaining =
+            PLAN_BYTES.saturating_sub(text.len() + OMITTED.len() + END.len() + closed_len);
         if remaining < 32 {
             text.push_str(OMITTED);
             break;
@@ -64,6 +78,9 @@ pub fn format_compaction_plan(session_id: &str) -> anyhow::Result<String> {
             write!(text, "({group}) ")?;
         }
         writeln!(text, "{content}{ellipsis}")?;
+    }
+    if let Some(closed_line) = closed_line {
+        text.push_str(&closed_line);
     }
     let goals = crate::todo::load_goals(session_id).unwrap_or_else(|error| {
         crate::logging::warn(&format!(

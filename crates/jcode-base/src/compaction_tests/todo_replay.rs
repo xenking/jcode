@@ -108,7 +108,8 @@ fn compacted_replay_preserves_and_refreshes_phased_todo_plan() {
         .messages_for_api_session(&mut session, false, false)
         .messages;
     assert!(!refreshed.iter().any(|message| text(message) == snapshot));
-    assert!(text(refreshed.last().unwrap()).contains("[x]"));
+    assert!(text(refreshed.last().unwrap()).contains("1 completed (not listed)"));
+    assert!(!text(refreshed.last().unwrap()).contains("Check receipt against ledger"));
 
     todo.status = "in_progress".into();
     crate::todo::save_todos(&session_id, &[todo]).unwrap();
@@ -245,8 +246,12 @@ fn compacted_todo_update_stays_after_the_stable_responses_prefix() {
         completed.last().unwrap()["content"][0]["text"]
             .as_str()
             .unwrap()
-            .contains("[x] Audit the ledger")
+            .contains("1 completed (not listed)")
     );
+    assert!(!completed.last().unwrap()["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Audit the ledger"));
 
     crate::todo::save_todos(session.id(), &[]).unwrap();
     let cleared = request(&mut manager, &mut session, false);
@@ -284,4 +289,44 @@ fn compacted_todo_update_stays_after_the_stable_responses_prefix() {
             .contains("[ ] Verify the balance")
     );
     assert_eq!(request(&mut manager, &mut session, false), after_compaction);
+}
+
+/// Closed work is counted, never listed, so a long plan cannot fill the
+/// reminder budget with rows no reader may redo.
+#[test]
+fn reminder_lists_open_work_only_and_counts_closed_work() {
+    let _guard = crate::storage::lock_test_env();
+    let session = crate::session::Session::create(None, None);
+    let session_id = session.id().to_owned();
+    let mut todos: Vec<_> = (0..40)
+        .map(|index| crate::todo::TodoItem {
+            id: format!("done-{index}"),
+            content: format!("finished ledger check {index}"),
+            status: "completed".into(),
+            ..Default::default()
+        })
+        .collect();
+    todos.push(crate::todo::TodoItem {
+        id: "open".into(),
+        content: "Audit the ledger".into(),
+        status: "in_progress".into(),
+        group: Some("acceptance".into()),
+        ..Default::default()
+    });
+    todos.push(crate::todo::TodoItem {
+        id: "dropped".into(),
+        content: "Dropped idea".into(),
+        status: "cancelled".into(),
+        ..Default::default()
+    });
+    crate::todo::save_todos(&session_id, &todos).unwrap();
+    let plan = crate::compaction::format_compaction_plan(&session_id).unwrap();
+    assert!(plan.contains("[>] (acceptance) Audit the ledger"), "{plan}");
+    assert!(
+        plan.contains("40 completed, 1 cancelled (not listed)"),
+        "{plan}"
+    );
+    assert!(!plan.contains("finished ledger check"), "{plan}");
+    assert!(!plan.contains("Dropped idea"), "{plan}");
+    assert!(plan.len() <= 4 * 1024, "{} bytes", plan.len());
 }
