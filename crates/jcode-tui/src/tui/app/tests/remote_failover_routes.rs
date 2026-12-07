@@ -778,14 +778,24 @@ fn test_generic_auto_fallback_skips_excluded_preferred_and_checks_source_pool() 
             Some("openai-oauth@openai-fox:gpt-5.4")
         );
         app.pending_provider_failover = None;
+        // Start an independent recovery scenario, not a retry of the target
+        // already proposed above (which the bounded-loop guard must reject).
+        app.automatic_failover_targets.clear();
         pool.members.retain(|key| key != "anthropic-api");
         pool.excluded.push("anthropic-api".into());
         pool.save().unwrap();
-        assert!(app.offer_fallback_after_error_with_payload(USAGE_EXHAUSTED_ERROR, payload));
+        assert!(
+            app.offer_fallback_after_error_with_payload(USAGE_EXHAUSTED_ERROR, payload.clone())
+        );
         assert!(app.pending_provider_failover.is_none());
-        // Unified router: pooled accounts outrank excluded ones even for
-        // the manual offer; the excluded route stays reachable only when no
-        // pooled alternative exists.
+        assert!(app.pending_fallback_offer.take().is_some());
+
+        assert!(app.offer_fallback_after_error_with_payload("401 invalid API key", payload));
+        // A broken source credential cannot serve the turn, so leaving it does
+        // not require pool membership. The only approved target runs another
+        // model, and an auth error never changes the model automatically
+        // (ced4034d2), so the switch is offered rather than started.
+        assert!(app.pending_provider_failover.is_none());
         assert_eq!(
             app.pending_fallback_offer
                 .as_ref()

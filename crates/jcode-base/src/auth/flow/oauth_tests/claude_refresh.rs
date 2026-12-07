@@ -228,7 +228,7 @@ async fn claude_independent_processes_share_one_refresh_transaction() -> Result<
 #[tokio::test]
 #[ignore = "invoked by the cross-process test"]
 async fn claude_refresh_process_helper() -> Result<()> {
-    ensure!(std::env::var_os("JCODE_CLAUDE_TEST_CHILD").is_some());
+    ensure!(jcode_env::var_os("JCODE_CLAUDE_TEST_CHILD").is_some());
     let home = crate::storage::jcode_dir()?;
     let actual = refresh_with(OLD, LABEL, move |token, _| async move {
         assert_eq!(token, OLD);

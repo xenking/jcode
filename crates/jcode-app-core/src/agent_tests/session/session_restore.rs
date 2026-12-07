@@ -197,7 +197,7 @@ async fn build_memory_prompt_nonblocking_defers_pending_memory_during_tool_loop(
         }
     }
     let home = tempfile::tempdir().expect("isolated memory home");
-    let _restore = RestoreMemoryHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreMemoryHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     crate::memory::clear_all_pending_memory();
@@ -271,7 +271,7 @@ async fn build_memory_prompt_nonblocking_defers_pending_memory_during_tool_loop(
 #[tokio::test]
 async fn memory_injection_message_can_opt_out_of_persisting_to_history() {
     let _guard = crate::storage::lock_test_env();
-    let previous = std::env::var_os("JCODE_PERSIST_MEMORY_INJECTIONS");
+    let previous = jcode_env::var_os("JCODE_PERSIST_MEMORY_INJECTIONS");
     crate::env::set_var("JCODE_PERSIST_MEMORY_INJECTIONS", "false");
     crate::config::invalidate_config_cache();
 
@@ -307,7 +307,7 @@ async fn memory_injection_message_can_opt_out_of_persisting_to_history() {
 #[tokio::test]
 async fn memory_injection_message_can_persist_to_history() {
     let _guard = crate::storage::lock_test_env();
-    let previous = std::env::var_os("JCODE_PERSIST_MEMORY_INJECTIONS");
+    let previous = jcode_env::var_os("JCODE_PERSIST_MEMORY_INJECTIONS");
     crate::env::set_var("JCODE_PERSIST_MEMORY_INJECTIONS", "true");
     crate::config::invalidate_config_cache();
 
@@ -349,7 +349,7 @@ async fn memory_injection_message_can_persist_to_history() {
 async fn mark_closed_persists_soft_interrupts_for_restore_after_reload() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("temp dir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);

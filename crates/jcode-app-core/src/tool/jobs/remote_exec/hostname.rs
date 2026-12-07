@@ -1,7 +1,9 @@
 use std::{env, fs, io};
 
 pub(super) fn read() -> Option<String> {
-    resolve(env::var("HOSTNAME"), || fs::read_to_string("/etc/hostname"))
+    resolve(jcode_env::var("HOSTNAME"), || {
+        fs::read_to_string("/etc/hostname")
+    })
 }
 
 fn resolve(

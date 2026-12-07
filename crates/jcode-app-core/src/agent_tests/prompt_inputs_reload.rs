@@ -56,7 +56,10 @@ impl Drop for Home {
 }
 
 fn isolated_home() -> Home {
-    let home = Home(std::env::var_os("JCODE_HOME"), tempfile::tempdir().unwrap());
+    let home = Home(
+        jcode_env::var_os("JCODE_HOME"),
+        tempfile::tempdir().unwrap(),
+    );
     crate::env::set_var("JCODE_HOME", home.1.path());
     crate::config::Config::invalidate_cache();
     home

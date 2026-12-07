@@ -72,7 +72,10 @@ async fn fixture_with_provider(
     provider: Arc<dyn Provider>,
 ) -> (TestHome, Agent, usize) {
     let family = crate::message::TokenFamily::from_model(&provider.model());
-    let home = TestHome(std::env::var_os("JCODE_HOME"), tempfile::tempdir().unwrap());
+    let home = TestHome(
+        jcode_env::var_os("JCODE_HOME"),
+        tempfile::tempdir().unwrap(),
+    );
     crate::env::set_var("JCODE_HOME", home.1.path());
     std::fs::write(
         home.1.path().join("config.toml"),

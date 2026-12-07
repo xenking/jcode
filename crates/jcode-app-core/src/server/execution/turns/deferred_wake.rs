@@ -303,7 +303,7 @@ mod tests {
     fn stopping_a_session_discards_only_its_deferred_wakes() {
         let _guard = crate::storage::lock_test_env();
         let temp = tempfile::TempDir::new().expect("temp dir");
-        let prev_home = std::env::var_os("JCODE_HOME");
+        let prev_home = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", temp.path());
 
         for (id, session) in [("wake_a", "stopped"), ("wake_b", "running")] {

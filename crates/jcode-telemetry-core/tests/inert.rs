@@ -19,8 +19,7 @@ fn thread_count() -> usize {
 #[test]
 fn entry_points_neither_write_files_nor_start_threads() {
     let home = tempfile::tempdir().unwrap();
-    // SAFETY: this is the only test in the binary, so nothing reads the environment concurrently.
-    unsafe { std::env::set_var("JCODE_HOME", home.path()) };
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
     let threads_before = thread_count();
 
     telemetry::record_install_if_first_run();

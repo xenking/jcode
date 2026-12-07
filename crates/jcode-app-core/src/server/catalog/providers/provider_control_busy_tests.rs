@@ -14,7 +14,7 @@ struct IsolatedRuntimeDir {
 impl IsolatedRuntimeDir {
     fn new() -> Self {
         let temp = tempfile::TempDir::new().expect("runtime dir");
-        let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+        let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
         crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
         Self {
             _prev_runtime: prev_runtime,
@@ -139,7 +139,7 @@ async fn worker_effort_caps_apply_to_spawn_control_failover_and_resume() {
             crate::config::Config::invalidate_cache();
         }
     }
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     std::fs::write(
         home.path().join("config.toml"),
@@ -279,7 +279,7 @@ async fn set_compaction_threshold_is_persisted_and_clearable() {
     let _guard = crate::storage::lock_test_env();
     let _runtime = IsolatedRuntimeDir::new();
     let home = tempfile::tempdir().unwrap();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     let (_, agent, tx, mut rx) = test_agent("session_compaction_threshold_control").await;
@@ -353,7 +353,7 @@ async fn set_context_cap_is_deferred_isolated_and_persisted() {
             crate::config::Config::invalidate_cache();
         }
     }
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     let (_, agent, tx, mut rx) = test_agent("session_context_cap_control").await;
@@ -425,7 +425,7 @@ async fn set_context_cap_is_deferred_isolated_and_persisted() {
 async fn set_reasoning_effort_does_not_wait_for_busy_agent_lock() {
     let _guard = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", home.path());
     let _runtime = IsolatedRuntimeDir::new();
 
@@ -491,7 +491,7 @@ async fn set_reasoning_effort_does_not_wait_for_busy_agent_lock() {
 async fn effort_applied_to_a_busy_turn_survives_a_restart_before_it_ends() {
     let _guard = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", home.path());
     let _runtime = IsolatedRuntimeDir::new();
     let session_id = "session_busy_effort_restart";
@@ -553,7 +553,7 @@ async fn effort_applied_to_a_busy_turn_survives_a_restart_before_it_ends() {
 async fn set_reasoning_effort_without_provider_queues_for_next_turn() {
     let _guard = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", home.path());
     let _runtime = IsolatedRuntimeDir::new();
 
@@ -688,7 +688,7 @@ async fn automatic_failover_source_respects_current_api_pool_membership() {
             crate::config::Config::invalidate_cache();
         }
     }
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     struct ApiSource;
     #[async_trait]
@@ -1069,7 +1069,7 @@ async fn set_reasoning_effort_propagates_sibling_model_change() {
             crate::config::Config::invalidate_cache();
         }
     }
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
 

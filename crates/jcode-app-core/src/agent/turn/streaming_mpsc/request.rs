@@ -39,9 +39,19 @@ impl Agent {
         )
     }
 
-    /// ACP owns conversation state and tool execution. Only forward the latest
-    /// visible user input, never harness reminders or a synthesized inference prompt.
+    /// The gateway reconciles the full transcript. ACP takes only visible user input.
     pub(in crate::agent) fn native_agent_messages(&self) -> Vec<Message> {
+        if self.provider.name() == "serverless" {
+            let messages = self.session.messages_for_provider_uncached();
+            return if messages
+                .last()
+                .is_some_and(|message| message.role == Role::User)
+            {
+                messages
+            } else {
+                Vec::new()
+            };
+        }
         let latest = self
             .session
             .visible_conversation_messages()
@@ -51,6 +61,17 @@ impl Agent {
         match latest {
             Some(message) => vec![message.to_message()],
             None => Vec::new(),
+        }
+    }
+
+    pub(in crate::agent) fn native_agent_system_prompt(&self) -> crate::prompt::SplitSystemPrompt {
+        crate::prompt::SplitSystemPrompt {
+            static_part: if self.provider.name() == "serverless" {
+                self.session.system_prompt().unwrap_or_default().to_owned()
+            } else {
+                String::new()
+            },
+            dynamic_part: String::new(),
         }
     }
 
@@ -74,10 +95,7 @@ impl Agent {
         if self.provider.owns_agent_loop() {
             return Ok((
                 Vec::new(),
-                crate::prompt::SplitSystemPrompt {
-                    static_part: String::new(),
-                    dynamic_part: String::new(),
-                },
+                self.native_agent_system_prompt(),
                 self.native_agent_messages(),
             ));
         }

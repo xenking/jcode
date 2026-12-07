@@ -35,6 +35,8 @@ pub(super) struct SessionSummary {
     pub(super) save_label: Option<String>,
     #[serde(default)]
     pub(super) status: SessionStatus,
+    #[serde(default)]
+    pub(super) runtime: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -384,6 +386,8 @@ pub(super) struct SessionJournalSummaryMeta {
     pub(super) status: SessionStatus,
     #[serde(default)]
     pub(super) last_active_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(default)]
+    pub(super) runtime: Option<String>,
 }
 
 #[derive(Deserialize)]

@@ -280,7 +280,7 @@ mod tests {
                 }
             }
         }
-        let _restore = Restore(std::env::var_os("JCODE_HOME"));
+        let _restore = Restore(jcode_env::var_os("JCODE_HOME"));
         crate::env::set_var("JCODE_HOME", dir.path());
 
         let now_unix = Utc::now().timestamp();

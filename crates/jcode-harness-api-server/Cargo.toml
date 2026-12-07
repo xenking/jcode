@@ -6,6 +6,8 @@ publish = false
 description = "Harness API endpoint: bridges versioned API clients onto the internal jcode protocol"
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
+jcode-sys = { path = "../jcode-sys" }
 anyhow = "1"
 base64 = "0.22"
 jcode-build-support = { path = "../jcode-build-support" }
@@ -36,3 +38,6 @@ jcode-background-types = { path = "../jcode-background-types" }
 [[bin]]
 name = "jcode-harness-api-bridge"
 path = "src/bin/bridge.rs"
+
+[lints]
+workspace = true

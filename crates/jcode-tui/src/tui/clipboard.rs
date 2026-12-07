@@ -43,7 +43,7 @@ pub(crate) fn stop_capturing_clipboard_for_tests() {
 /// client to the client-side terminal emulator).
 #[cfg_attr(test, allow(dead_code))]
 fn is_remote_ssh_session() -> bool {
-    std::env::var("SSH_CONNECTION").is_ok() || std::env::var("SSH_TTY").is_ok()
+    jcode_env::var("SSH_CONNECTION").is_ok() || jcode_env::var("SSH_TTY").is_ok()
 }
 
 /// Runs the session-appropriate copy chain and reports its outcome.

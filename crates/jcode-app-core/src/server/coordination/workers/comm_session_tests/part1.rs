@@ -102,7 +102,7 @@ async fn resolve_spawn_working_dir_uses_persisted_session_when_agent_busy() {
 async fn resolve_spawn_working_dir_rejects_corrupt_persisted_parent() {
     let _guard = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let previous = std::env::var_os("JCODE_HOME");
+    let previous = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", home.path());
     let path = crate::session::session_path("corrupt_spawn_cwd").unwrap();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -398,7 +398,7 @@ fn prepare_visible_spawn_session_persists_and_launches_provider_key_for_openrout
 fn visible_selfdev_spawn_inherits_session_model_overrides_before_launch() {
     let _guard = crate::storage::lock_test_env();
     let home = tempfile::TempDir::new().unwrap();
-    let previous = std::env::var_os("JCODE_HOME");
+    let previous = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", home.path());
     let mut parent = crate::session::Session::create_with_id("visible-parent".into(), None, None);
     parent.set_canary("self-dev");
@@ -867,7 +867,7 @@ async fn coordinator_identity_falls_back_to_persisted_session_when_agent_busy() 
 async fn global_agent_model_request_updates_server_config_not_session() {
     let _env = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().unwrap();
-    let previous = std::env::var_os("JCODE_HOME");
+    let previous = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
     let agent = test_agent_with_working_dir("routing_global", "/tmp/coord").await;
     let overrides = crate::server::client_lifecycle::actions::set_global_agent_model(
@@ -936,7 +936,7 @@ async fn swarm_speed_auto_lane_requires_owner_before_first_request() {
 async fn auto_lane_worker_publishes_a_task_label_without_a_spawn_prompt() {
     let _env = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let previous = std::env::var_os("JCODE_HOME");
+    let previous = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", home.path());
     let coordinator = "session_lead_1_test";
     let todo = crate::todo::TodoItem {
@@ -1008,7 +1008,7 @@ async fn auto_lane_worker_publishes_a_task_label_without_a_spawn_prompt() {
 async fn session_agent_models_update_and_spawn_while_coordinator_busy() {
     let _env = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().unwrap();
-    let previous = std::env::var_os("JCODE_HOME");
+    let previous = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
     let agent = test_agent_with_working_dir("routing_busy", "/tmp/coord").await;
     let mut session = crate::session::Session::create_with_id("routing_busy".into(), None, None);

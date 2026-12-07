@@ -8,7 +8,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 /// Shared communication handle for an MCP server.
@@ -311,14 +311,14 @@ impl McpClient {
         // config. The long-lived jcode daemon contains provider credentials in
         // its process environment, and blindly inheriting them exposes those
         // credentials to every configured MCP executable (issue #771).
-        let inherited: HashMap<String, String> = std::env::vars().collect();
+        let inherited: HashMap<String, String> = jcode_env::vars().collect();
         let mut env = mcp_child_env(inherited, &config.env);
         let interactive = INTERACTIVE_CONNECT.try_with(|v| *v).unwrap_or(false);
         if !interactive {
             suppress_browser_launch(&mut env, &config.env);
         }
 
-        let mut command = Command::new(&config.command);
+        let mut command = jcode_env::tokio_command(&config.command);
         command
             .args(&config.args)
             .env_clear()
@@ -852,9 +852,7 @@ fn kill_process_group(child: &Child) {
     #[cfg(unix)]
     if let Some(pid) = child.id() {
         // SAFETY: the child leads its own process group (process_group(0)).
-        unsafe {
-            libc::kill(-(pid as i32), libc::SIGKILL);
-        }
+        let _ = jcode_sys::kill(-(pid as i32), libc::SIGKILL);
     }
     #[cfg(not(unix))]
     let _ = child;
@@ -929,7 +927,7 @@ mod tests {
     #[tokio::test]
     async fn connect_applies_filtered_environment_to_child() {
         const PROBE: &str = "JCODE_TEST_MCP_CHILD_ENV_PROBE";
-        if std::env::var_os(PROBE).is_none() {
+        if jcode_env::var_os(PROBE).is_none() {
             // Re-run this exact test in a process whose inherited environment
             // contains only synthetic values. Never mutate the test runner's env.
             let home = tempfile::tempdir().unwrap();

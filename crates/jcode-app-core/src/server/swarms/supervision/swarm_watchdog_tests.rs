@@ -226,9 +226,9 @@ async fn watchdog_sweep_publishes_and_clears_stall_snapshot() {
     let _lock = WATCHDOG_TEST_LOCK.lock().unwrap();
     let _env = crate::storage::lock_test_env();
     let dir = tempfile::tempdir().unwrap();
-    let old_home = std::env::var_os("JCODE_HOME");
-    let old_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
-    let old_stall = std::env::var_os("JCODE_SWARM_STALL_AFTER_SECS");
+    let old_home = jcode_env::var_os("JCODE_HOME");
+    let old_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
+    let old_stall = jcode_env::var_os("JCODE_SWARM_STALL_AFTER_SECS");
     crate::env::set_var("JCODE_SWARM_STALL_AFTER_SECS", "600");
     crate::env::set_var("JCODE_HOME", dir.path());
     crate::env::set_var("JCODE_RUNTIME_DIR", dir.path());

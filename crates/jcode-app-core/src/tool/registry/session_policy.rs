@@ -427,7 +427,7 @@ mod read_only_tests {
         )
         .unwrap();
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let previous = std::env::var_os("JCODE_HOOK_PRE_TOOL");
+        let previous = jcode_env::var_os("JCODE_HOOK_PRE_TOOL");
         crate::env::set_var("JCODE_HOOK_PRE_TOOL", &hook);
         crate::config::invalidate_config_cache();
 

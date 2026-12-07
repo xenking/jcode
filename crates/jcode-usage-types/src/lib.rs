@@ -1,5 +1,6 @@
-use serde::{Deserialize, Serialize};
+#![deny(unsafe_code)]
 
+use serde::{Deserialize, Serialize};
 /// Read-only banked reset metadata from the ChatGPT usage response, pinned to
 /// the login whose usage was fetched. `None` label denotes the default scope.
 #[derive(Debug, Clone, PartialEq, Eq)]

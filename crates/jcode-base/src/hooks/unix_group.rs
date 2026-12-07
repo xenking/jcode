@@ -72,7 +72,10 @@ fn exited_without_reaping(pid: libc::pid_t) -> io::Result<bool> {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: on success waitid either initialized info or left it zeroed.
-    Ok(unsafe { info.assume_init().si_pid() } == pid)
+    let info = unsafe { info.assume_init() };
+    // SAFETY: waitid with WEXITED fills the child-status union member that
+    // si_pid reads, and a zeroed union reads as PID 0.
+    Ok(unsafe { info.si_pid() } == pid)
 }
 
 impl Drop for ProcessGroup {

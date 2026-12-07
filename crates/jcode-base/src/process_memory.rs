@@ -192,36 +192,20 @@ pub fn snapshot_with_source(source: impl Into<String>) -> ProcessMemorySnapshot 
 
 #[cfg(windows)]
 pub fn snapshot_with_source(source: impl Into<String>) -> ProcessMemorySnapshot {
-    use windows_sys::Win32::System::ProcessStatus::{
-        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
-    };
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
-
     let source = source.into();
-    // SAFETY: This C structure contains only integer fields, so zero is valid.
-    let mut counters: PROCESS_MEMORY_COUNTERS_EX = unsafe { std::mem::zeroed() };
-    counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
-    // SAFETY: GetCurrentProcess returns a borrowed pseudo-handle (do not close it).
-    // The API accepts an EX structure through the base pointer, with its full size.
-    let success = unsafe {
-        GetProcessMemoryInfo(
-            GetCurrentProcess(),
-            (&mut counters as *mut PROCESS_MEMORY_COUNTERS_EX).cast::<PROCESS_MEMORY_COUNTERS>(),
-            counters.cb,
-        )
-    };
-    let snapshot = if success != 0 {
-        windows_memory_snapshot(
-            counters.WorkingSetSize as u64,
-            counters.PeakWorkingSetSize as u64,
-            counters.PrivateUsage as u64,
-        )
-    } else {
-        let error = std::io::Error::last_os_error();
-        logging::warn(&format!(
-            "process memory snapshot source={source} GetProcessMemoryInfo failed: {error}"
-        ));
-        ProcessMemorySnapshot::default()
+    let memory = jcode_sys::windows::current_process_memory();
+    let snapshot = match memory {
+        Ok(counters) => windows_memory_snapshot(
+            counters.working_set_bytes,
+            counters.peak_working_set_bytes,
+            counters.private_bytes,
+        ),
+        Err(error) => {
+            logging::warn(&format!(
+                "process memory snapshot source={source} GetProcessMemoryInfo failed: {error}"
+            ));
+            ProcessMemorySnapshot::default()
+        }
     };
     record_snapshot(source, snapshot.clone());
     snapshot
@@ -274,12 +258,16 @@ pub fn snapshot_with_source(source: impl Into<String>) -> ProcessMemorySnapshot 
     let source = source.into();
     let mut info = TaskVmInfo::default();
     let mut count = REV3_COUNT as libc::mach_msg_type_number_t;
+    #[allow(deprecated)] // libc::mach_task_self is the same borrowed port as mach2's.
+    let task = {
+        // SAFETY: reads the calling task's own port name, which is always valid.
+        unsafe { libc::mach_task_self() }
+    };
     // SAFETY: The self-task port is borrowed. The writable buffer matches the Mach
     // layout and count, and is initialized even if the kernel writes fewer words.
-    #[allow(deprecated)] // libc::mach_task_self is the same borrowed port as mach2's.
     let result = unsafe {
         libc::task_info(
-            libc::mach_task_self(),
+            task,
             TASK_VM_INFO,
             (&mut info as *mut TaskVmInfo).cast(),
             &mut count,
@@ -370,40 +358,7 @@ pub fn allocator_info() -> AllocatorInfo {
 /// this returns `None` and callers already treat stats as unavailable.
 #[cfg(all(target_os = "linux", target_env = "gnu", not(feature = "jemalloc")))]
 fn glibc_malloc_stats() -> Option<AllocatorStats> {
-    // Mirrors glibc's `struct mallinfo2` (all fields `size_t`).
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct Mallinfo2 {
-        arena: libc::size_t,
-        ordblks: libc::size_t,
-        smblks: libc::size_t,
-        hblks: libc::size_t,
-        hblkhd: libc::size_t,
-        usmblks: libc::size_t,
-        fsmblks: libc::size_t,
-        uordblks: libc::size_t,
-        fordblks: libc::size_t,
-        keepcost: libc::size_t,
-    }
-    type Mallinfo2Fn = unsafe extern "C" fn() -> Mallinfo2;
-
-    static MALLINFO2: std::sync::OnceLock<Option<Mallinfo2Fn>> = std::sync::OnceLock::new();
-    let mallinfo2 = (*MALLINFO2.get_or_init(|| {
-        // Safety: dlsym with a NUL-terminated literal; the default namespace
-        // (RTLD_DEFAULT) searches the already-loaded glibc.
-        let sym = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"mallinfo2".as_ptr()) };
-        if sym.is_null() {
-            None
-        } else {
-            // Safety: glibc's mallinfo2 has exactly this signature.
-            Some(unsafe { std::mem::transmute::<*mut libc::c_void, Mallinfo2Fn>(sym) })
-        }
-    }))?;
-
-    // Totals are summed across all arenas by modern glibc.
-    // uordblks: in-use arena bytes; fordblks: freed-but-retained arena bytes;
-    // hblkhd: mmap-backed allocation bytes; arena: total sbrk/mmap arena size.
-    let info = unsafe { mallinfo2() };
+    let info = jcode_sys::mallinfo2()?;
     let live = (info.uordblks as u64).saturating_add(info.hblkhd as u64);
     let mapped = (info.arena as u64).saturating_add(info.hblkhd as u64);
     Some(AllocatorStats {
@@ -479,12 +434,12 @@ pub fn set_allocator_decay_ms(dirty_ms: isize, muzzy_ms: isize) -> Result<Alloca
     ));
     #[cfg(all(feature = "jemalloc", any(target_os = "macos", target_os = "linux")))]
     {
-        unsafe {
-            tikv_jemalloc_ctl::raw::write(b"arenas.dirty_decay_ms\0", dirty_ms)
-                .map_err(|e| anyhow!("failed to update arenas.dirty_decay_ms: {}", e))?;
-            tikv_jemalloc_ctl::raw::write(b"arenas.muzzy_decay_ms\0", muzzy_ms)
-                .map_err(|e| anyhow!("failed to update arenas.muzzy_decay_ms: {}", e))?;
-        }
+        // SAFETY: mallctl names are NUL-terminated and value types match jemalloc's documented types.
+        unsafe { tikv_jemalloc_ctl::raw::write(b"arenas.dirty_decay_ms\0", dirty_ms) }
+            .map_err(|e| anyhow!("failed to update arenas.dirty_decay_ms: {}", e))?;
+        // SAFETY: as above.
+        unsafe { tikv_jemalloc_ctl::raw::write(b"arenas.muzzy_decay_ms\0", muzzy_ms) }
+            .map_err(|e| anyhow!("failed to update arenas.muzzy_decay_ms: {}", e))?;
 
         let arena_count = tikv_jemalloc_ctl::arenas::narenas::read()
             .map_err(|e| anyhow!("failed to read jemalloc arena count: {}", e))?;
@@ -521,6 +476,7 @@ pub fn set_allocator_profiling_active(active: bool) -> Result<()> {
         any(target_os = "macos", target_os = "linux")
     ))]
     {
+        // SAFETY: mallctl names are NUL-terminated and value types match jemalloc's documented types.
         unsafe {
             tikv_jemalloc_ctl::raw::write(b"prof.active\0", active)
                 .map_err(|e| anyhow!("failed to update jemalloc prof.active: {}", e))
@@ -557,6 +513,7 @@ pub fn dump_allocator_profile(path: Option<&Path>) -> Result<PathBuf> {
         let c_path = CString::new(output_path.to_string_lossy().as_bytes())
             .map_err(|_| anyhow!("heap profile path contains NUL byte"))?;
 
+        // SAFETY: mallctl names are NUL-terminated and value types match jemalloc's documented types.
         unsafe {
             tikv_jemalloc_ctl::raw::write(b"prof.dump\0", c_path.as_ptr())
                 .map_err(|e| anyhow!("failed to dump jemalloc heap profile: {}", e))?;
@@ -600,6 +557,8 @@ fn append_macos_heap_mapping(path: &Path) -> Result<()> {
     // for the lifetime of the process. Both supported macOS targets are 64-bit.
     let header = unsafe { libc::_dyld_get_image_header(0) }.cast::<libc::mach_header_64>();
     if header.is_null()
+        // SAFETY: header is the non-null main image header checked above, the
+        // segment name is NUL-terminated, and size is writable.
         || unsafe { getsegmentdata(header, c"__TEXT".as_ptr(), &mut size) }.is_null()
         || size == 0
     {
@@ -626,6 +585,7 @@ pub fn set_allocator_profile_prefix(prefix: &str) -> Result<()> {
     {
         let c_prefix =
             CString::new(prefix).map_err(|_| anyhow!("heap profile prefix contains NUL byte"))?;
+        // SAFETY: mallctl names are NUL-terminated and value types match jemalloc's documented types.
         unsafe {
             tikv_jemalloc_ctl::raw::write(b"prof.prefix\0", c_prefix.as_ptr())
                 .map_err(|e| anyhow!("failed to update jemalloc prof.prefix: {}", e))
@@ -686,13 +646,10 @@ pub fn release_retained_heap(reason: &str) {
 
     #[cfg(all(target_os = "linux", target_env = "gnu", not(feature = "jemalloc")))]
     {
-        unsafe extern "C" {
-            fn malloc_trim(pad: usize) -> i32;
-        }
-        let trimmed = unsafe { malloc_trim(0) };
+        let trimmed = jcode_sys::malloc_trim();
         logging::debug(&format!(
             "malloc_trim ({reason}): {}",
-            if trimmed == 1 {
+            if trimmed {
                 "released pages"
             } else {
                 "no pages to release"
@@ -848,7 +805,7 @@ pub fn release_retained_heap_if_excessive(
 /// `0` disables retention-triggered trimming (returns `u64::MAX`).
 pub fn retention_trim_threshold_bytes() -> u64 {
     parse_retention_trim_threshold(
-        std::env::var("JCODE_HEAP_RETENTION_TRIM_MB")
+        jcode_env::var("JCODE_HEAP_RETENTION_TRIM_MB")
             .ok()
             .as_deref(),
     )
@@ -984,18 +941,23 @@ fn jemalloc_tuning_info() -> Option<AllocatorTuningInfo> {
             .map(|value| value as u64),
         arena_count: Some(arena_count as u64),
         initialized_arenas: Some(initialized_arenas),
+        // SAFETY: mallctl names are NUL-terminated and value types match jemalloc's documented types.
         dirty_decay_ms: unsafe {
             tikv_jemalloc_ctl::raw::read::<isize>(b"arenas.dirty_decay_ms\0")
         }
         .ok()
         .map(|value| value as i64),
+        // SAFETY: mallctl names are NUL-terminated and value types match jemalloc's documented types.
         muzzy_decay_ms: unsafe {
             tikv_jemalloc_ctl::raw::read::<isize>(b"arenas.muzzy_decay_ms\0")
         }
         .ok()
         .map(|value| value as i64),
+        // SAFETY: mallctl names are NUL-terminated and value types match jemalloc's documented types.
         retain: unsafe { tikv_jemalloc_ctl::raw::read::<bool>(b"opt.retain\0") }.ok(),
+        // SAFETY: mallctl names are NUL-terminated and value types match jemalloc's documented types.
         tcache_enabled: unsafe { tikv_jemalloc_ctl::raw::read::<bool>(b"opt.tcache\0") }.ok(),
+        // SAFETY: mallctl names are NUL-terminated and value types match jemalloc's documented types.
         tcache_max_bytes: unsafe { tikv_jemalloc_ctl::raw::read::<usize>(b"arenas.tcache_max\0") }
             .ok()
             .map(|value| value as u64),
@@ -1005,6 +967,7 @@ fn jemalloc_tuning_info() -> Option<AllocatorTuningInfo> {
 #[cfg(all(feature = "jemalloc", any(target_os = "macos", target_os = "linux")))]
 fn jemalloc_read_dynamic<T: Copy>(name: &str) -> Result<T> {
     let c_name = CString::new(name).map_err(|_| anyhow!("mallctl name contains NUL byte"))?;
+    // SAFETY: mallctl names are NUL-terminated and value types match jemalloc's documented types.
     unsafe {
         tikv_jemalloc_ctl::raw::read(c_name.as_bytes_with_nul())
             .map_err(|e| anyhow!("failed to read jemalloc mallctl {}: {}", name, e))
@@ -1014,6 +977,7 @@ fn jemalloc_read_dynamic<T: Copy>(name: &str) -> Result<T> {
 #[cfg(all(feature = "jemalloc", any(target_os = "macos", target_os = "linux")))]
 fn jemalloc_write_dynamic<T>(name: &str, value: T) -> Result<()> {
     let c_name = CString::new(name).map_err(|_| anyhow!("mallctl name contains NUL byte"))?;
+    // SAFETY: mallctl names are NUL-terminated and value types match jemalloc's documented types.
     unsafe {
         tikv_jemalloc_ctl::raw::write(c_name.as_bytes_with_nul(), value)
             .map_err(|e| anyhow!("failed to update jemalloc mallctl {}: {}", name, e))
@@ -1023,6 +987,7 @@ fn jemalloc_write_dynamic<T>(name: &str, value: T) -> Result<()> {
 #[cfg(all(feature = "jemalloc", any(target_os = "macos", target_os = "linux")))]
 fn jemalloc_void_ctl(name: &str) -> Result<()> {
     let c_name = CString::new(name).map_err(|_| anyhow!("mallctl name contains NUL byte"))?;
+    // SAFETY: mallctl names are NUL-terminated and value types match jemalloc's documented types.
     unsafe {
         let err = tikv_jemalloc_sys::mallctl(
             c_name.as_ptr() as *const c_char,
@@ -1068,6 +1033,7 @@ fn jemalloc_profiling_info() -> Option<AllocatorProfilingInfo> {
     Some(AllocatorProfilingInfo {
         available: true,
         enabled: mibs.enabled.read().ok(),
+        // SAFETY: the mallctl name is NUL-terminated and `prof.active` is a bool.
         active: unsafe { tikv_jemalloc_ctl::raw::read::<bool>(b"prof.active\0") }.ok(),
     })
 }

@@ -1,6 +1,10 @@
-use super::{ProviderChoice, ServerlessTarget, ensure_serverless_runtime_tunnel, optional_env};
+use super::{
+    Args, Command, SERVERLESS_SERVER_PENDING, ServerlessTarget, await_serverless_startup,
+    ensure_serverless_runtime_tunnel, optional_env, spawn_owned_server,
+};
 use crate::server;
 use anyhow::{Context, Result};
+use std::sync::atomic::Ordering;
 
 pub(super) fn serverless_default_enabled(has_cli_url: bool) -> bool {
     match optional_env("JCODE_SERVERLESS")
@@ -23,11 +27,9 @@ pub(super) fn serverless_default_enabled(has_cli_url: bool) -> bool {
 
 pub(super) async fn prepare_serverless_transport(
     target: ServerlessTarget<'_>,
-    provider: &ProviderChoice,
+    args: &Args,
 ) -> Result<()> {
-    if optional_env("JCODE_SERVERLESS_RUNTIME").is_none() {
-        crate::env::set_var("JCODE_SERVERLESS_RUNTIME", "serverless");
-    }
+    crate::env::set_var("JCODE_SERVERLESS_RUNTIME", "serverless");
     match target {
         ServerlessTarget::ExistingSocket => {}
         ServerlessTarget::Ssh(host) => {
@@ -39,14 +41,53 @@ pub(super) async fn prepare_serverless_transport(
                 .or(configured.as_deref())
                 .filter(|url| !url.trim().is_empty())
                 .context("--serverless requires --serverless-url or JCODE_SERVERLESS_URL")?;
-            let socket =
-                std::env::temp_dir().join(format!("jcode-serverless-{}.sock", std::process::id()));
-            let socket = socket
-                .to_str()
-                .context("Serverless socket path is not UTF-8")?;
-            crate::serverless_client::bootstrap_serverless_tui_env(url, provider.as_arg_value())
-                .await?;
-            server::set_socket_path(socket);
+            if crate::subscription_catalog::configured_api_key().is_none() {
+                anyhow::bail!(
+                    "No Jcode account token found. Sign in with `jcode login jcode` or set JCODE_API_KEY."
+                );
+            }
+            if !args.has_socket_override() {
+                let socket = std::env::temp_dir()
+                    .join(format!("jcode-serverless-{}.sock", std::process::id()));
+                server::set_socket_path(
+                    socket
+                        .to_str()
+                        .context("Serverless socket path is not UTF-8")?,
+                );
+            }
+            let headless = matches!(args.command, Some(Command::Run { .. }));
+            let provider = args.provider;
+            let model = args.model.clone();
+            let profile = args.provider_profile.clone();
+            let url = url.to_owned();
+            let startup = async move {
+                crate::serverless_client::bootstrap_serverless_tui_env(
+                    &url,
+                    provider.as_arg_value(),
+                )
+                .await
+                .context("serverless grant exchange failed")?;
+                if !headless {
+                    spawn_owned_server(&provider, model.as_deref(), profile.as_deref())
+                        .await
+                        .context("serverless server failed to start")?;
+                }
+                Ok(())
+            };
+            if args.command.is_some() {
+                await_serverless_startup(startup).await?;
+            } else {
+                SERVERLESS_SERVER_PENDING.store(true, Ordering::SeqCst);
+                crate::startup_profile::mark("serverless_exchange_spawned");
+                crate::server_spawn::BACKGROUND_STARTUP.begin();
+                tokio::spawn(async move {
+                    let result = await_serverless_startup(startup).await;
+                    if let Err(error) = &result {
+                        crate::logging::warn(&format!("serverless startup failed: {error:#}"));
+                    }
+                    crate::server_spawn::BACKGROUND_STARTUP.finish(result);
+                });
+            }
         }
     }
     Ok(())

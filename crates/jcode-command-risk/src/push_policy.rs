@@ -95,14 +95,14 @@ impl GitPushPolicy {
 
     /// The policy a pre-push hook reads back from its environment.
     pub fn from_env() -> Self {
-        let allowed = std::env::var(ALLOWED_REMOTES_ENV).unwrap_or_else(|_| String::new());
+        let allowed = jcode_env::var(ALLOWED_REMOTES_ENV).unwrap_or_else(|_| String::new());
         Self {
             allowed_remotes: allowed
                 .lines()
                 .filter(|line| !line.trim().is_empty())
                 .map(str::to_owned)
                 .collect(),
-            freeze: std::env::var_os(FREEZE_ENV)
+            freeze: jcode_env::var_os(FREEZE_ENV)
                 .filter(|path| !path.is_empty())
                 .map(PathBuf::from),
         }

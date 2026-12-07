@@ -306,6 +306,7 @@ fn executor_lock_is_released_with_its_owner_even_while_a_child_is_forking() {
     let child = std::thread::spawn(|| {
         let mut command = std::process::Command::new("true");
         // The child sits between fork and exec, still holding every descriptor.
+        // SAFETY: the hook only sleeps, which is safe between fork and exec.
         unsafe {
             command.pre_exec(|| {
                 std::thread::sleep(std::time::Duration::from_millis(400));

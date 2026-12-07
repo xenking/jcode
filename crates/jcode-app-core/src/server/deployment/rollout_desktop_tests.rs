@@ -921,9 +921,7 @@ int main(int argc, char **argv) {
         .unwrap_or_default()
         .parse::<i32>()
     {
-        unsafe {
-            libc::kill(pid, libc::SIGTERM);
-        }
+        let _ = jcode_sys::kill(pid, libc::SIGTERM);
     } else {
         let _ = parent.kill();
     }

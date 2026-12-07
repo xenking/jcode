@@ -191,17 +191,17 @@ impl Provider for OpenRouterSpecCaptureProvider {
 /// developer's credentials nor a sibling's half-applied env can leak in.
 pub(crate) fn runs_in_isolated_process(test_name: &str) -> bool {
     const CHILD: &str = "JCODE_ISOLATED_TEST_CHILD";
-    if std::env::var(CHILD).as_deref() == Ok(test_name) {
+    if jcode_env::var(CHILD).as_deref() == Ok(test_name) {
         return false;
     }
     let home = tempfile::tempdir().expect("isolated test home");
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
+    let output = jcode_env::command(std::env::current_exe().unwrap())
         .arg(test_name)
         .arg("--exact")
         .arg("--test-threads=1")
         .arg("--nocapture")
         .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("PATH", jcode_env::var_os("PATH").unwrap_or_default())
         .env("HOME", home.path())
         .env("JCODE_HOME", home.path())
         .env(CHILD, test_name)
@@ -449,13 +449,13 @@ fn shared_test_jcode_home() -> &'static std::path::Path {
 }
 
 fn ensure_test_jcode_home_if_unset() {
-    if std::env::var_os("JCODE_HOME").is_some() {
+    if jcode_env::var_os("JCODE_HOME").is_some() {
         return;
     }
     let Some(_env_lock) = crate::storage::try_lock_test_env() else {
         return;
     };
-    if std::env::var_os("JCODE_HOME").is_some() {
+    if jcode_env::var_os("JCODE_HOME").is_some() {
         return;
     }
 
@@ -469,7 +469,7 @@ fn clear_persisted_test_ui_state() {
     // to be set to deleted the ambient queue of a concurrently running test
     // that scoped its own temporary home (#1142). A scoped home starts from an
     // empty tempdir and has no stale ambient state to clear anyway.
-    let home_is_shared = std::env::var_os("JCODE_HOME")
+    let home_is_shared = jcode_env::var_os("JCODE_HOME")
         .is_some_and(|home| std::path::Path::new(&home) == shared_test_jcode_home());
     if home_is_shared {
         let ambient_dir = shared_test_jcode_home().join("ambient");
@@ -488,7 +488,7 @@ impl EnvRestoreGuard {
     fn capture(keys: impl IntoIterator<Item = &'static str>) -> Self {
         Self(
             keys.into_iter()
-                .map(|key| (key, std::env::var_os(key)))
+                .map(|key| (key, jcode_env::var_os(key)))
                 .collect(),
         )
     }
@@ -594,28 +594,28 @@ fn create_jcode_repo_fixture() -> tempfile::TempDir {
 
 fn create_real_git_repo_fixture() -> tempfile::TempDir {
     let temp = tempfile::tempdir().expect("tempdir");
-    std::process::Command::new("git")
+    jcode_env::command("git")
         .args(["init"])
         .current_dir(temp.path())
         .output()
         .expect("git init");
-    std::process::Command::new("git")
+    jcode_env::command("git")
         .args(["config", "user.email", "test@example.com"])
         .current_dir(temp.path())
         .output()
         .expect("git config email");
-    std::process::Command::new("git")
+    jcode_env::command("git")
         .args(["config", "user.name", "Test User"])
         .current_dir(temp.path())
         .output()
         .expect("git config name");
     std::fs::write(temp.path().join("tracked.txt"), "before\n").expect("write tracked file");
-    std::process::Command::new("git")
+    jcode_env::command("git")
         .args(["add", "tracked.txt"])
         .current_dir(temp.path())
         .output()
         .expect("git add");
-    std::process::Command::new("git")
+    jcode_env::command("git")
         .args(["commit", "-m", "init"])
         .current_dir(temp.path())
         .output()

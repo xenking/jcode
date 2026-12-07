@@ -166,7 +166,7 @@ fn named_provider_static_key(config: &NamedProviderConfig) -> Option<String> {
             .filter(|file| !file.is_empty())
         {
             Some(file) => load_api_key_from_env_or_config(name, file),
-            None => std::env::var(name)
+            None => jcode_env::var(name)
                 .ok()
                 .map(|key| key.trim().to_string())
                 .filter(|key| !key.is_empty()),

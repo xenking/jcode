@@ -86,7 +86,9 @@ impl App {
         let automatic = crate::provider::parse_failover_prompt_message(error).is_none()
             && !self.routing_owns_failover
             && (options.credential_failure || failover_decision.should_failover())
-            && source_is_pooled
+            // A broken credential cannot serve the turn, so leaving it needs no
+            // pool opt-in. Quota exhaustion is not one. Targets are still checked.
+            && (source_is_pooled || crate::provider::error_looks_like_credential_failure(error))
             && !crate::tui::is_ssh_remote()
             && crate::config::Config::load()
                 .provider
@@ -815,11 +817,28 @@ impl App {
             // User already started a new prompt; do not overwrite it.
             return;
         }
+        self.restored_failed_input = Some(prompt.clone());
         self.input = prompt;
         self.cursor_pos = self.input.len();
         self.reset_tab_completion();
         self.sync_model_picker_preview_from_input();
         self.set_status_notice("Prompt restored to input after error");
+    }
+
+    /// The server resumed the turn whose prompt was restored after an error
+    /// (e.g. reconnect + "resuming interrupted work"). Withdraw the restored
+    /// copy if the user has not edited it, so it is not sent twice.
+    pub(super) fn withdraw_restored_failed_input_on_resume(&mut self) {
+        let Some(restored) = self.restored_failed_input.take() else {
+            return;
+        };
+        if self.input == restored {
+            self.last_submitted_input = Some(restored);
+            self.input.clear();
+            self.cursor_pos = 0;
+            self.reset_tab_completion();
+            self.sync_model_picker_preview_from_input();
+        }
     }
 
     pub(super) fn handle_turn_error(&mut self, error: impl Into<String>) {

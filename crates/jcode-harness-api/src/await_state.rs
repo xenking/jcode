@@ -64,7 +64,7 @@ fn await_state_dirs() -> Vec<PathBuf> {
             dirs.push(dir);
         }
     };
-    if let Some(runtime) = std::env::var_os("JCODE_RUNTIME_DIR") {
+    if let Some(runtime) = jcode_env::var_os("JCODE_RUNTIME_DIR") {
         push(PathBuf::from(runtime).join(AWAIT_MEMBERS_DIR));
     }
     push(crate::sockets::runtime_dir().join(AWAIT_MEMBERS_DIR));

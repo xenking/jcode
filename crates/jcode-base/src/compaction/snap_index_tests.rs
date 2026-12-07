@@ -316,10 +316,10 @@ fn snap_index_copied_real_session_golden_and_timing() {
         CompactOptions, PreviousArchive, compact, prepare_messages_with,
     };
     use sha2::{Digest, Sha256};
-    let scratch = std::path::PathBuf::from(std::env::var("JCODE_SCRATCH_DIR").unwrap())
+    let scratch = std::path::PathBuf::from(jcode_env::var("JCODE_SCRATCH_DIR").unwrap())
         .canonicalize()
         .unwrap();
-    let fixture = std::path::PathBuf::from(std::env::var("JCODE_SNAPCOMPACT_FIXTURE").unwrap())
+    let fixture = std::path::PathBuf::from(jcode_env::var("JCODE_SNAPCOMPACT_FIXTURE").unwrap())
         .canonicalize()
         .unwrap();
     assert!(
@@ -423,10 +423,10 @@ fn snap_index_copied_real_session_golden_and_timing() {
 #[test]
 #[ignore = "requires JCODE_SNAPCOMPACT_FIXTURE inside JCODE_SCRATCH_DIR"]
 fn snap_index_copied_archive_profile() {
-    let scratch = std::path::PathBuf::from(std::env::var("JCODE_SCRATCH_DIR").unwrap())
+    let scratch = std::path::PathBuf::from(jcode_env::var("JCODE_SCRATCH_DIR").unwrap())
         .canonicalize()
         .unwrap();
-    let fixture = std::path::PathBuf::from(std::env::var("JCODE_SNAPCOMPACT_FIXTURE").unwrap())
+    let fixture = std::path::PathBuf::from(jcode_env::var("JCODE_SNAPCOMPACT_FIXTURE").unwrap())
         .canonicalize()
         .unwrap();
     assert!(fixture.starts_with(scratch));

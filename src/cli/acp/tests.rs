@@ -234,7 +234,7 @@ async fn acp_session_env_is_acknowledged_before_new_or_attach_returns() {
                         panic!("inherit must send session environment immediately after subscription");
                     };
                     assert!(env.keys().all(|key| !key.to_ascii_uppercase().starts_with("JCODE_")));
-                    assert_eq!(env.get("PATH"), std::env::var("PATH").ok().as_ref());
+                    assert_eq!(env.get("PATH"), jcode_env::var("PATH").ok().as_ref());
                     acp_daemon_event(&mut writer, json!({"type": "ack", "id": id})).await;
                     acp_daemon_event(&mut writer, json!({"type": "done", "id": id + 100})).await;
                     acp_daemon_event(&mut writer, json!({"type": "error", "id": id + 100, "message": "unrelated"})).await;
@@ -408,8 +408,8 @@ struct AcpTestHome {
 impl AcpTestHome {
     fn new() -> Self {
         let directory = tempfile::tempdir().expect("ACP test home");
-        let previous_home = std::env::var_os("JCODE_HOME");
-        let previous_runtime_dir = std::env::var_os("JCODE_RUNTIME_DIR");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
+        let previous_runtime_dir = jcode_env::var_os("JCODE_RUNTIME_DIR");
         crate::env::set_var("JCODE_HOME", directory.path());
         crate::env::set_var("JCODE_RUNTIME_DIR", directory.path().join("runtime"));
         Self {

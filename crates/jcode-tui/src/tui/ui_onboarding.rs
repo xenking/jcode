@@ -49,25 +49,25 @@ fn rounded_pill_caps_supported() -> bool {
         if cfg!(test) {
             return true;
         }
-        if let Ok(raw) = std::env::var("JCODE_ROUNDED_PILLS") {
+        if let Ok(raw) = jcode_env::var("JCODE_ROUNDED_PILLS") {
             match raw.trim().to_ascii_lowercase().as_str() {
                 "1" | "true" | "yes" | "on" => return true,
                 "0" | "false" | "no" | "off" => return false,
                 _ => {}
             }
         }
-        if let Ok(tp) = std::env::var("TERM_PROGRAM") {
+        if let Ok(tp) = jcode_env::var("TERM_PROGRAM") {
             let tp = tp.to_ascii_lowercase();
             if tp == "ghostty" || tp == "apple_terminal" || tp == "vscode" {
                 return false;
             }
         }
-        if std::env::var("GHOSTTY_RESOURCES_DIR").is_ok()
-            || std::env::var("GHOSTTY_BIN_DIR").is_ok()
+        if jcode_env::var("GHOSTTY_RESOURCES_DIR").is_ok()
+            || jcode_env::var("GHOSTTY_BIN_DIR").is_ok()
         {
             return false;
         }
-        if let Ok(term) = std::env::var("TERM")
+        if let Ok(term) = jcode_env::var("TERM")
             && term.to_ascii_lowercase().contains("ghostty")
         {
             return false;
@@ -612,6 +612,10 @@ fn welcome_body_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'static>> {
             push_esc_skip_hint(&mut lines, align);
             return lines;
         }
+        OnboardingWelcomeKind::Serverless(view) => {
+            lines.extend(serverless_page_lines(&view, width, align));
+            return lines;
+        }
         OnboardingWelcomeKind::Suggestions => {}
     }
 
@@ -722,4 +726,365 @@ pub(super) fn draw_onboarding_welcome(frame: &mut Frame, app: &dyn TuiState, are
         Paragraph::new(body).alignment(Alignment::Center),
         chunks[idx],
     );
+}
+
+/// The serverless runtime page: what it is, the free hours, and how to create
+/// the Jcode account (detected email, another email, Google, or skip).
+fn serverless_page_lines(
+    view: &crate::tui::ServerlessView,
+    width: u16,
+    align: Alignment,
+) -> Vec<Line<'static>> {
+    use crate::tui::ServerlessViewStep as Step;
+    let accent = Style::default()
+        .fg(welcome_accent())
+        .add_modifier(Modifier::BOLD);
+    let dim = Style::default().fg(dim_color());
+    let text = |s: String, style: Style| Line::from(Span::styled(s, style)).alignment(align);
+    let mut lines = vec![
+        Line::from(""),
+        text("Serverless Jcode runtime".into(), accent),
+        text(
+            "Sessions keep running in the cloud, even when your laptop sleeps.".into(),
+            dim,
+        ),
+        text("Tools still run on this computer by default.".into(), dim),
+        Line::from(""),
+        text(
+            format!(
+                "Free: {} serverless session hours per user per month.",
+                view.free_hours
+            ),
+            Style::default().fg(rgb(120, 200, 140)),
+        ),
+        text("Local sessions remain unrestricted.".into(), dim),
+        Line::from(""),
+    ];
+    match &view.step {
+        Step::Choose => {
+            lines.push(text("Create your free account with:".into(), accent));
+            lines.push(Line::from(""));
+            // Lay the options out as one aligned column: pills share a width
+            // and captions are padded to a shared width, so every centered
+            // row starts at the same column. Both columns fit `width`: labels
+            // are cut first only when they alone overflow, and captions take
+            // what is left or are dropped when too little remains.
+            use unicode_width::UnicodeWidthStr;
+            const MAX_CAPTION: usize = 36;
+            const MIN_CAPTION: usize = 8;
+            // Pill caps and the padding around a label.
+            const PILL_CHROME: usize = 4;
+            const CAPTION_GAP: usize = 2;
+            let width = usize::from(width);
+            let labels: Vec<String> = view
+                .options
+                .iter()
+                .map(|(l, _, _)| truncate_cells(l, width.saturating_sub(PILL_CHROME).max(1)))
+                .collect();
+            let label_w = labels.iter().map(|l| l.width()).max().unwrap_or(0);
+            let caption_budget = width
+                .saturating_sub(label_w + PILL_CHROME + CAPTION_GAP)
+                .min(MAX_CAPTION);
+            let captions: Vec<String> = if caption_budget < MIN_CAPTION {
+                vec![String::new(); view.options.len()]
+            } else {
+                view.options
+                    .iter()
+                    .map(|(_, c, _)| truncate_cells(c, caption_budget))
+                    .collect()
+            };
+            let caption_w = captions.iter().map(|c| c.width()).max().unwrap_or(0);
+            for (i, (label, (_, _, is_skip))) in labels.iter().zip(&view.options).enumerate() {
+                let focused = i == view.cursor;
+                let caption = &captions[i];
+                let padded = format!("{label}{}", " ".repeat(label_w - label.width()));
+                let mut spans = lozenge_pill_spans(&padded, focused);
+                if caption_w > 0 {
+                    spans.push(Span::styled(
+                        format!("  {caption}{}", " ".repeat(caption_w - caption.width())),
+                        dim,
+                    ));
+                }
+                if *is_skip && i > 0 {
+                    lines.push(Line::from(""));
+                }
+                lines.push(Line::from(spans).alignment(align));
+            }
+        }
+        Step::EnterEmail => {
+            lines.push(text("Your email:".into(), accent));
+            lines.push(text(
+                format!(
+                    "{}▏",
+                    tail_cells(&view.input, usize::from(width).saturating_sub(1))
+                ),
+                Style::default(),
+            ));
+            lines.push(Line::from(""));
+            lines.push(text(
+                "Enter to send a sign-in code · Esc to go back".into(),
+                dim,
+            ));
+        }
+        Step::EnterCode { email } => {
+            lines.push(text(
+                truncate_cells(
+                    &format!("We sent a 6-digit code to {email}"),
+                    usize::from(width),
+                ),
+                accent,
+            ));
+            let mut code: String = view.input.clone();
+            while code.chars().count() < 6 {
+                code.push('_');
+            }
+            let spaced: String = code
+                .chars()
+                .map(|c| c.to_string())
+                .collect::<Vec<_>>()
+                .join(" ");
+            lines.push(text(spaced, Style::default().add_modifier(Modifier::BOLD)));
+            lines.push(Line::from(""));
+            lines.push(text("Type the code · Esc to go back".into(), dim));
+        }
+        Step::Browser => {
+            lines.push(text("Continue with Google in your browser…".into(), accent));
+            lines.push(text("Esc to go back".into(), dim));
+        }
+    }
+    if view.busy {
+        lines.push(text("Working…".into(), dim));
+    }
+    if let Some(error) = &view.error {
+        lines.push(Line::from(""));
+        lines.push(text(error.clone(), Style::default().fg(rgb(230, 120, 120))));
+    }
+    if matches!(view.step, Step::Choose) {
+        lines.push(Line::from(""));
+        lines.push(text(
+            "Enter to choose · Esc to skip (not recommended)".into(),
+            dim,
+        ));
+    }
+    lines
+}
+
+/// Truncate to `max` display cells, ending with an ellipsis when cut.
+fn truncate_cells(s: &str, max: usize) -> String {
+    use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+    if s.width() <= max {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    let mut w = 0;
+    for ch in s.chars() {
+        let cw = ch.width().unwrap_or(0);
+        if w + cw + 1 > max {
+            break;
+        }
+        out.push(ch);
+        w += cw;
+    }
+    out.push('…');
+    out
+}
+
+/// The last `max` cells of `s`, led by `…` when anything was cut. Typed input
+/// grows at its end, so the insertion point must stay in view.
+fn tail_cells(s: &str, max: usize) -> String {
+    use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+    if s.width() <= max {
+        return s.to_string();
+    }
+    let budget = max.saturating_sub(1);
+    let mut kept = Vec::new();
+    let mut w = 0;
+    for ch in s.chars().rev() {
+        let cw = ch.width().unwrap_or(0);
+        if w + cw > budget {
+            break;
+        }
+        kept.push(ch);
+        w += cw;
+    }
+    let mut out = String::from('…');
+    out.extend(kept.into_iter().rev());
+    out
+}
+
+#[cfg(test)]
+mod serverless_allowance_tests {
+    use super::*;
+
+    #[test]
+    fn serverless_onboarding_scopes_monthly_allowance_to_serverless_sessions() {
+        let view = crate::tui::ServerlessView {
+            step: crate::tui::ServerlessViewStep::Choose,
+            options: Vec::new(),
+            cursor: 0,
+            input: String::new(),
+            busy: false,
+            error: None,
+            free_hours: 50,
+        };
+        let rendered = serverless_page_lines(&view, 80, Alignment::Left)
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(rendered.contains("50 serverless session hours per user per month"));
+        assert!(rendered.contains("Local sessions remain unrestricted."));
+        assert!(!rendered.to_lowercase().contains("token"));
+    }
+
+    #[test]
+    fn serverless_code_step_status_row_fits_the_available_width() {
+        use unicode_width::UnicodeWidthStr;
+        let email = "someone.with.a.very.long.address@example-company.com";
+        let view = crate::tui::ServerlessView {
+            step: crate::tui::ServerlessViewStep::EnterCode {
+                email: email.to_string(),
+            },
+            options: Vec::new(),
+            cursor: 0,
+            input: String::new(),
+            busy: false,
+            error: None,
+            free_hours: 50,
+        };
+        for width in [12u16, 24, 40, 80] {
+            let row = serverless_page_lines(&view, width, Alignment::Center)
+                .iter()
+                .map(|line| {
+                    line.spans
+                        .iter()
+                        .map(|span| span.content.as_ref())
+                        .collect::<String>()
+                })
+                .find(|row| row.contains("We sent"))
+                .unwrap_or_else(|| panic!("width {width}: the status row is missing"));
+            let shown = row.trim();
+            assert!(
+                shown.width() <= usize::from(width),
+                "width {width}: {shown:?} is {} cells",
+                shown.width()
+            );
+            if usize::from(width) < format!("We sent a 6-digit code to {email}").width() {
+                assert!(
+                    shown.ends_with('…'),
+                    "width {width}: omitted text must be marked: {shown:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn serverless_email_input_keeps_the_typed_tail_and_cursor_in_view() {
+        use unicode_width::UnicodeWidthStr;
+        let email = "someone.with.a.very.long.address@example-company.com";
+        let view = crate::tui::ServerlessView {
+            step: crate::tui::ServerlessViewStep::EnterEmail,
+            options: Vec::new(),
+            cursor: 0,
+            input: email.to_string(),
+            busy: false,
+            error: None,
+            free_hours: 50,
+        };
+        for width in [12u16, 24, 40, 80] {
+            let row = serverless_page_lines(&view, width, Alignment::Center)
+                .iter()
+                .map(|line| {
+                    line.spans
+                        .iter()
+                        .map(|span| span.content.as_ref())
+                        .collect::<String>()
+                })
+                .find(|row| row.contains('▏'))
+                .unwrap_or_else(|| panic!("width {width}: the cursor row is missing"));
+            let shown = row.trim();
+            assert!(
+                shown.width() <= usize::from(width),
+                "width {width}: {shown:?} is {} cells",
+                shown.width()
+            );
+            assert!(
+                shown.ends_with("com▏"),
+                "width {width}: the newest characters and cursor must stay visible: {shown:?}"
+            );
+            if usize::from(width) < email.width() + 1 {
+                assert!(
+                    shown.starts_with('…'),
+                    "width {width}: omitted text must be marked: {shown:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn serverless_account_options_fit_the_available_width() {
+        use unicode_width::UnicodeWidthStr;
+        let email = "someone.with.a.very.long.address@example-company.com";
+        let view = crate::tui::ServerlessView {
+            step: crate::tui::ServerlessViewStep::Choose,
+            options: vec![
+                (
+                    email.to_string(),
+                    "detected on this computer".to_string(),
+                    false,
+                ),
+                (
+                    "Another email".to_string(),
+                    "receive a sign-in code".to_string(),
+                    false,
+                ),
+                ("Skip".to_string(), "stay local".to_string(), true),
+            ],
+            cursor: 0,
+            input: String::new(),
+            busy: false,
+            error: None,
+            free_hours: 50,
+        };
+        for width in [24u16, 40, 60] {
+            let option_rows: Vec<String> = serverless_page_lines(&view, width, Alignment::Center)
+                .iter()
+                .map(|line| {
+                    line.spans
+                        .iter()
+                        .map(|span| span.content.as_ref())
+                        .collect::<String>()
+                })
+                .filter(|row| {
+                    row.contains("Another") || row.contains("Skip") || row.contains("someone")
+                })
+                .collect();
+            assert_eq!(option_rows.len(), 3, "width {width}: {option_rows:?}");
+            for row in &option_rows {
+                assert!(
+                    row.width() <= usize::from(width),
+                    "width {width}: row {row:?} is {} cells",
+                    row.width()
+                );
+            }
+            if usize::from(width) < email.width() + 4 {
+                assert!(
+                    option_rows[0].contains('…'),
+                    "width {width}: the cut email must end with an ellipsis: {:?}",
+                    option_rows[0]
+                );
+            } else {
+                assert!(
+                    option_rows[0].contains(email),
+                    "width {width}: {:?}",
+                    option_rows[0]
+                );
+            }
+        }
+    }
 }

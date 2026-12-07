@@ -232,7 +232,7 @@ fn seed_large_session(session_id: &str) -> Result<()> {
 }
 
 fn write_compaction_config() -> Result<()> {
-    let home = std::env::var("JCODE_HOME").context("JCODE_HOME")?;
+    let home = jcode_env::var("JCODE_HOME").context("JCODE_HOME")?;
     let config = r#"
 [compaction]
 mode = "reactive"

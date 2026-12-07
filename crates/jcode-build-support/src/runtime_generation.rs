@@ -202,7 +202,7 @@ fn parse_generation(value: Option<&str>) -> Result<u64> {
 }
 
 fn optional_identity_env(name: &str) -> Result<Option<String>> {
-    match std::env::var(name) {
+    match jcode_env::var(name) {
         Ok(value) => Ok(Some(value)),
         Err(std::env::VarError::NotPresent) => Ok(None),
         Err(error) => Err(error).with_context(|| format!("inherited {name} is unreadable")),
@@ -210,7 +210,7 @@ fn optional_identity_env(name: &str) -> Result<Option<String>> {
 }
 
 fn inherited_generation() -> Result<u64> {
-    match std::env::var(GENERATION_ENV) {
+    match jcode_env::var(GENERATION_ENV) {
         Ok(value) => parse_generation(Some(&value)),
         Err(std::env::VarError::NotPresent) => parse_generation(None),
         Err(error) => Err(error).context("inherited runtime generation is unreadable"),

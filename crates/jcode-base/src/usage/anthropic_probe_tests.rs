@@ -19,7 +19,7 @@ fn cedar(eligible: bool, next: Option<&str>, grants: Vec<Value>) -> Value {
 fn with_home(f: impl FnOnce(tokio::runtime::Runtime)) {
     let _guard = crate::storage::lock_test_env();
     let dir = tempfile::tempdir().unwrap();
-    let previous = std::env::var_os("JCODE_HOME");
+    let previous = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", dir.path());
     f(tokio::runtime::Builder::new_current_thread()
         .enable_all()

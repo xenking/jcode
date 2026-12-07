@@ -80,6 +80,8 @@ pub(super) struct SessionJournalMeta {
     pub(super) autojudge_enabled: Option<bool>,
     pub(super) is_canary: bool,
     pub(super) testing_build: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) runtime: Option<String>,
     pub(super) working_dir: Option<String>,
     #[serde(default)]
     pub(super) original_working_dir: Option<String>,
@@ -189,6 +191,7 @@ impl Session {
             autojudge_enabled: self.autojudge_enabled,
             is_canary: self.is_canary,
             testing_build: self.testing_build.clone(),
+            runtime: self.runtime.clone(),
             working_dir: self.working_dir.clone(),
             original_working_dir: self.original_working_dir.clone(),
             short_name: self.short_name.clone(),
@@ -261,6 +264,9 @@ impl Session {
         self.autojudge_enabled = meta.autojudge_enabled;
         self.is_canary = meta.is_canary;
         self.testing_build = meta.testing_build;
+        if meta.runtime.is_some() {
+            self.runtime = meta.runtime;
+        }
         self.working_dir = meta.working_dir;
         self.original_working_dir = meta.original_working_dir;
         self.short_name = meta.short_name;
@@ -316,6 +322,7 @@ pub(super) fn metadata_requires_snapshot(
         || prev.autojudge_enabled != current.autojudge_enabled
         || prev.is_canary != current.is_canary
         || prev.testing_build != current.testing_build
+        || prev.runtime != current.runtime
         || prev.working_dir != current.working_dir
         || prev.original_working_dir != current.original_working_dir
         || prev.short_name != current.short_name

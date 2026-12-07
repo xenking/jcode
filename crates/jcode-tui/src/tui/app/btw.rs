@@ -341,7 +341,7 @@ impl App {
             .filter(|path| path.is_dir())
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| std::path::PathBuf::from("."));
-        let socket = match btw_socket(std::env::var_os("JCODE_SOCKET")) {
+        let socket = match btw_socket(jcode_env::var_os("JCODE_SOCKET")) {
             Ok(socket) => socket,
             Err(error) => {
                 self.push_display_message(DisplayMessage::error(format!(

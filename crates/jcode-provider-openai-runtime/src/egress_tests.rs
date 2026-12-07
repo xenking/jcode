@@ -14,7 +14,7 @@ impl Env {
         Self(
             vars.iter()
                 .map(|(key, value)| {
-                    let previous = std::env::var_os(key);
+                    let previous = jcode_env::var_os(key);
                     jcode_base::env::set_var(key, value);
                     (*key, previous)
                 })
