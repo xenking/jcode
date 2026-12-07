@@ -341,8 +341,8 @@ pub struct StoredMessage {
 }
 
 mod display_role;
-pub use display_role::StoredDisplayRole;
 pub use display_role::wire as stored_display_role_wire;
+pub use display_role::{StoredDisplayRole, interruption_notice_text, parse_interruption_notice};
 mod wake;
 pub use wake::{WakeKind, WakeKinds};
 

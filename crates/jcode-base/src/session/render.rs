@@ -4,6 +4,8 @@ mod context_messages;
 #[cfg(test)]
 mod image_context_tests;
 #[cfg(test)]
+mod interruption_notice_tests;
+#[cfg(test)]
 mod prompt_count_tests;
 mod response_stats;
 #[cfg(test)]
@@ -617,10 +619,7 @@ fn render_messages_and_images_internal(
                 wake_role = kinds.display_role();
                 &wake_role
             }
-            Some(StoredDisplayRole::JarvisUser) => "jarvis_user",
-            Some(StoredDisplayRole::Swarm | StoredDisplayRole::System) => "system",
-            Some(StoredDisplayRole::BackgroundTask) => "background_task",
-            Some(StoredDisplayRole::FileActivity) => "file_activity",
+            Some(role) => role.rendered_role(),
             None if is_auto_poke_user_message(msg) => "system",
             None if super::is_scheduled_task_message(msg) => "system",
             None => match msg.role {
