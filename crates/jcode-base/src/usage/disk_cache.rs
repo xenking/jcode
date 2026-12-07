@@ -1133,6 +1133,18 @@ mod tests {
     }
 
     #[test]
+    fn a_redeemed_reset_does_not_bring_back_the_omitted_fable_window() {
+        with_home(|| {
+            let key = "label:fable-redeemed";
+            store_success(key, &with_fable(sample(), 1.0, "2999-01-01T00:00:00Z"));
+            invalidate(|candidate| candidate == key);
+            let after = store_success(key, &sample());
+            assert!(after.model_scoped.is_empty());
+            assert!(after.carried_model_windows.is_empty());
+        });
+    }
+
+    #[test]
     fn response_headers_do_not_erase_the_known_fable_window() {
         with_home(|| {
             let key = "label:headers-fable";
