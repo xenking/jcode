@@ -1,8 +1,13 @@
 //! A swarm retune without an effort keeps the worker's effort policy instead
 //! of letting the new provider's configured default replace it.
 
-use super::*;
-use std::sync::Mutex;
+use crate::agent::Agent;
+use crate::message::{Message, ToolDefinition};
+use crate::provider::{EventStream, Provider};
+use crate::tool::Registry;
+use anyhow::Result;
+use async_trait::async_trait;
+use std::sync::{Arc, Mutex};
 
 const CLAUDE: &str = "claude-sonnet-5-5";
 const OPENAI: &str = "openai:gpt-6.1-terra";

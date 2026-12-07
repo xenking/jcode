@@ -168,10 +168,17 @@ impl Agent {
         }
         let agents = &crate::config::config().agents;
         let wanted = self.provider.reasoning_effort().or_else(|| {
-            let profile_effort = self
-                .agent_profile()
-                .and_then(|name| crate::agent_profile::resolve_profile(name, agents).ok())
-                .and_then(|profile| profile.effort);
+            let profile_effort = self.agent_profile().and_then(|name| {
+                match crate::agent_profile::resolve_profile(name, agents) {
+                    Ok(profile) => profile.effort,
+                    Err(error) => {
+                        crate::logging::warn(&format!(
+                            "[agent_profile] silent retune uses the spawn effort fallback: {error}"
+                        ));
+                        None
+                    }
+                }
+            });
             resolve_swarm_spawn_effort(profile_effort.as_deref(), agents.swarm_effort.as_deref())
         });
         let Some(wanted) = wanted else {

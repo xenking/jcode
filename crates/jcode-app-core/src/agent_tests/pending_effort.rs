@@ -2,6 +2,9 @@ use super::*;
 use serde_json::{Value, json};
 use std::sync::Mutex;
 
+#[path = "session/worker_retune_effort.rs"]
+mod worker_retune_effort;
+
 /// Records the reasoning effort each provider request was sent with. The
 /// first request asks for one tool call, the second ends the turn.
 #[derive(Clone, Default)]
