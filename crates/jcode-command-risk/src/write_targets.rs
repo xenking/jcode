@@ -69,20 +69,21 @@ fn collect(
 ) {
     // A subshell, a pipeline element and a background job each run in a copy
     // of the shell, so a `cd` inside one never reaches the commands after it.
-    let mut enclosing: Vec<RiskContext> = Vec::new();
-    let mut restore: Option<RiskContext> = None;
+    let mut enclosing: Vec<(RiskContext, Vars)> = Vec::new();
+    let mut restore: Option<(RiskContext, Vars)> = None;
     for (segment, terminator) in tokenize::segments_with_terminators(command) {
-        if let Some(before) = restore.take() {
+        if let Some((before, bindings)) = restore.take() {
             ctx = before;
+            *vars = bindings;
         }
         match terminator.as_str() {
-            "(" => enclosing.push(ctx.clone()),
+            "(" => enclosing.push((ctx.clone(), vars.clone())),
             ")" => restore = enclosing.pop(),
-            "|" | "|&" | "&" => restore = Some(ctx.clone()),
+            "|" | "|&" | "&" => restore = Some((ctx.clone(), vars.clone())),
             _ => {}
         }
         if segment.first().is_some_and(|word| word.receives_pipe) && restore.is_none() {
-            restore = Some(ctx.clone());
+            restore = Some((ctx.clone(), vars.clone()));
         }
         if segment.is_empty() {
             continue;
@@ -276,6 +277,7 @@ mod tests {
             ("F=\"$HOME/.cfg\"; printf x > \"$F\"", "/home/u/.cfg"),
             ("export D=~/sub; cd $D && tee .cfg", "/home/u/sub/.cfg"),
             ("A=$HOME; B=$A/.cfg; tee ${B}", "/home/u/.cfg"),
+            ("F=~/.cfg; (F=/tmp/r); tee $F", "/home/u/.cfg"),
             ("cd ~/sub; (cd /tmp); tee .cfg", "/home/u/sub/.cfg"),
             ("cd ~/sub; cd /tmp | cat; tee .cfg", "/home/u/sub/.cfg"),
             ("cd ~/sub; cd /tmp & tee .cfg", "/home/u/sub/.cfg"),

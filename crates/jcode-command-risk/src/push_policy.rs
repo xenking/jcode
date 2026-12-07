@@ -50,7 +50,7 @@ impl GitPushPolicy {
 }
 
 /// The finding for one `git` invocation, when the policy refuses it.
-pub(crate) fn finding(tokens: &[Token], ctx: &RiskContext, git_env: bool) -> Option<RiskFinding> {
+pub(crate) fn finding(tokens: &[Token], ctx: &RiskContext) -> Option<RiskFinding> {
     let policy = &ctx.git_push;
     if !policy.restricts() {
         return None;
@@ -70,8 +70,8 @@ pub(crate) fn finding(tokens: &[Token], ctx: &RiskContext, git_env: bool) -> Opt
         return None;
     }
     let patterns = policy.allowed_remotes.join(", ");
-    let resolved = if git_env {
-        Err("a `GIT_*` variable set on this command changes which repository git uses".into())
+    let resolved = if ctx.git_env_overridden {
+        Err("a `GIT_*` variable set in this command changes which repository git uses".into())
     } else {
         push.resolve()
     };

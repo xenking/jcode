@@ -176,6 +176,11 @@ pub struct RiskContext {
     pub temp_dir: Option<std::path::PathBuf>,
     /// The owner's push rules. The default restricts nothing.
     pub git_push: GitPushPolicy,
+    /// Set by [`assess`] when the command sets a `GIT_DIR`-like variable
+    /// anywhere, which moves git to a repository this process cannot see
+    /// from its own environment. Leave it `false`.
+    #[doc(hidden)]
+    pub git_env_overridden: bool,
 }
 
 impl RiskContext {
@@ -186,6 +191,7 @@ impl RiskContext {
             scratch_dir: env_path("JCODE_SCRATCH_DIR"),
             temp_dir: env_path("TMPDIR"),
             git_push: GitPushPolicy::default(),
+            git_env_overridden: false,
         }
     }
 }
@@ -258,6 +264,18 @@ const CONDITIONALLY_DESTRUCTIVE: &[(&str, &[&str])] =
 /// including garbage, produces an assessment rather than an error.
 pub fn assess(command: &str, ctx: &RiskContext) -> RiskAssessment {
     let mut findings = Vec::new();
+    let overridden = [
+        "GIT_DIR=",
+        "GIT_WORK_TREE=",
+        "GIT_COMMON_DIR=",
+        "GIT_CONFIG",
+    ]
+    .iter()
+    .any(|name| command.contains(name));
+    let ctx = &RiskContext {
+        git_env_overridden: overridden,
+        ..ctx.clone()
+    };
     shell::collect_findings(command, ctx, &mut findings);
     if findings.is_empty() {
         return RiskAssessment::safe();
@@ -290,18 +308,6 @@ fn assess_segment(
     simple: bool,
     findings: &mut Vec<RiskFinding>,
 ) {
-    // `GIT_DIR=... git push` moves git to another repository, which a
-    // resolution run in this process's own environment cannot reproduce.
-    let git_env = tokens.iter().any(|t| {
-        [
-            "GIT_DIR=",
-            "GIT_WORK_TREE=",
-            "GIT_COMMON_DIR=",
-            "GIT_CONFIG",
-        ]
-        .iter()
-        .any(|name| t.text.starts_with(name))
-    });
     // Shell redirects happen even when a wrapper only prints information.
     for target in tokens.iter().filter(|t| t.is_truncating_redirect_target) {
         if !is_safe_redirect_sink(&target.text) {
@@ -502,7 +508,7 @@ fn assess_segment(
 
     if program_name == "git" {
         findings.extend(irreversible_git_finding(tokens));
-        findings.extend(push_policy::finding(tokens, ctx, git_env));
+        findings.extend(push_policy::finding(tokens, ctx));
     }
 
     let triggered = if is_destructive {

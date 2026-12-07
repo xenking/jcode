@@ -391,3 +391,13 @@ fn a_remote_named_like_a_url_is_resolved_as_a_remote() {
     assert_eq!(level, RiskLevel::Catastrophic, "{why}");
     assert!(why.contains("someone-else/project"), "{why}");
 }
+
+#[test]
+fn an_exported_git_override_reaches_a_later_push() {
+    let fixture = Fixture::new();
+    let (level, why) = fixture.assess(
+        "export GIT_DIR=~/foreign/.git; cd ~/owned; git push origin HEAD",
+        owner_policy(),
+    );
+    assert_eq!(level, RiskLevel::Catastrophic, "{why}");
+}
