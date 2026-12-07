@@ -45,21 +45,26 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use crate::cli::args::{Args, Command};
-    use clap::Parser;
+    use clap::{CommandFactory, FromArgMatches};
 
     #[test]
     fn stats_api_socket_does_not_override_the_native_socket_option() {
-        let args = Args::try_parse_from([
-            "jcode",
-            "--socket",
-            "native.sock",
-            "stats",
-            "--json",
-            "--api-socket",
-            "api.sock",
-        ])
-        .unwrap();
-        assert_eq!(args.socket.as_deref(), Some("native.sock"));
+        let matches = Args::command()
+            .try_get_matches_from([
+                "jcode",
+                "--socket",
+                "native.sock",
+                "stats",
+                "--json",
+                "--api-socket",
+                "api.sock",
+            ])
+            .unwrap();
+        assert_eq!(
+            matches.get_one::<String>("socket").map(String::as_str),
+            Some("native.sock")
+        );
+        let args = Args::from_arg_matches(&matches).unwrap();
         match args.command {
             Some(Command::Stats {
                 json, api_socket, ..
