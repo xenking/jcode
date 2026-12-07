@@ -1,9 +1,8 @@
 use crate::protocol::ServerEvent;
-use crate::server::live_turn::{LiveTurnSwarmContext, accept_live_wake};
-use crate::server::{
-    SessionAgents, SessionInterruptQueues, SwarmEvent, SwarmEventType,
-    queue_soft_interrupt_for_session,
+use crate::server::live_turn::{
+    LiveTurnSwarmContext, QueuedWake, accept_live_wake, queue_wake_with_follow_up, wake_input,
 };
+use crate::server::{SessionAgents, SessionInterruptQueues, SwarmEvent, SwarmEventType};
 use anyhow::{Context, Result};
 use jcode_agent_runtime::SoftInterruptSource;
 use jcode_base::worker_budget::{self, BudgetPhase, PendingBudget};
@@ -398,13 +397,19 @@ impl Delivery {
         {
             return Ok(true);
         }
-        Ok(queue_soft_interrupt_for_session(
+        // The target's turn is running or closing. Queue the wake for its next
+        // safe point, and start its own turn if no safe point is left.
+        Ok(queue_wake_with_follow_up(
             target,
-            content,
-            urgent,
-            SoftInterruptSource::System,
+            QueuedWake {
+                input: wake_input(&content, None),
+                source: SoftInterruptSource::System,
+                urgent,
+                delivery_id: id.to_owned(),
+            },
             &self.interrupts,
             &self.sessions,
+            self.swarm.clone(),
         )
         .await)
     }

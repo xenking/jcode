@@ -1,4 +1,6 @@
-use super::live_turn::{LiveTurnSwarmContext, accept_live_wake, queue_image_wake};
+use super::live_turn::{
+    LiveTurnSwarmContext, QueuedWake, accept_live_wake, queue_wake_with_follow_up, wake_input,
+};
 use super::{
     ClientConnectionInfo, SessionInterruptQueues, SwarmEvent, SwarmEventType, SwarmMember,
     fanout_session_event, queue_soft_interrupt_for_session, record_swarm_event, truncate_detail,
@@ -764,15 +766,24 @@ pub(super) async fn handle_comm_message(
                         .await;
 
                         let queued = match accepted {
-                            Ok(false) if forward_images => Ok(queue_image_wake(
-                                session_id,
-                                &notification_msg,
-                                reminder,
-                                soft_interrupt_queues,
-                                sessions,
-                                swarm,
-                            )
-                            .await),
+                            Ok(false) if forward_images => {
+                                let mut input = wake_input(&notification_msg, reminder);
+                                input.display_role = Some(crate::session::StoredDisplayRole::Swarm);
+                                Ok(queue_wake_with_follow_up(
+                                    session_id,
+                                    QueuedWake {
+                                        input,
+                                        source:
+                                            jcode_agent_runtime::SoftInterruptSource::SwarmImages,
+                                        urgent: false,
+                                        delivery_id: crate::id::new_id("wake"),
+                                    },
+                                    soft_interrupt_queues,
+                                    sessions,
+                                    swarm,
+                                )
+                                .await)
+                            }
                             Ok(false) => Ok(queue_soft_interrupt_for_session(
                                 session_id,
                                 notification_msg.clone(),

@@ -1066,6 +1066,9 @@ async fn background_task_progress_notifies_attached_clients() {
 #[path = "runtime_support/recovery/startup_recovery_tests.rs"]
 mod startup_recovery;
 
+#[path = "coordination/workers/worker_budget_resume_tests.rs"]
+mod worker_budget_resume;
+
 #[path = "services/integrations/mobile_local_tests.rs"]
 mod mobile_local;
 
