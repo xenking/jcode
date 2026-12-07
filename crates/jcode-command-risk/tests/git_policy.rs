@@ -356,3 +356,22 @@ fn a_positional_repository_takes_precedence_over_repo() {
     );
     assert!(level.runs_immediately(), "{why}");
 }
+
+#[test]
+fn command_scoped_git_environment_is_not_resolved_in_the_wrong_repository() {
+    let fixture = Fixture::new();
+    for command in [
+        "GIT_DIR=~/foreign/.git git push origin HEAD",
+        "cd ~/owned && GIT_WORK_TREE=~/foreign git push origin HEAD",
+        "env GIT_CONFIG_COUNT=1 git -C ~/owned push origin HEAD",
+    ] {
+        let (level, why) = fixture.assess(command, owner_policy());
+        assert_eq!(level, RiskLevel::Catastrophic, "{command}\n{why}");
+        assert!(why.contains("could not be resolved"), "{why}");
+    }
+    let (level, why) = fixture.assess(
+        "GIT_SSH_COMMAND=ssh git -C ~/owned push origin HEAD",
+        owner_policy(),
+    );
+    assert!(level.runs_immediately(), "{why}");
+}

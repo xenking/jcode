@@ -290,6 +290,18 @@ fn assess_segment(
     simple: bool,
     findings: &mut Vec<RiskFinding>,
 ) {
+    // `GIT_DIR=... git push` moves git to another repository, which a
+    // resolution run in this process's own environment cannot reproduce.
+    let git_env = tokens.iter().any(|t| {
+        [
+            "GIT_DIR=",
+            "GIT_WORK_TREE=",
+            "GIT_COMMON_DIR=",
+            "GIT_CONFIG",
+        ]
+        .iter()
+        .any(|name| t.text.starts_with(name))
+    });
     // Shell redirects happen even when a wrapper only prints information.
     for target in tokens.iter().filter(|t| t.is_truncating_redirect_target) {
         if !is_safe_redirect_sink(&target.text) {
@@ -490,7 +502,7 @@ fn assess_segment(
 
     if program_name == "git" {
         findings.extend(irreversible_git_finding(tokens));
-        findings.extend(push_policy::finding(tokens, ctx));
+        findings.extend(push_policy::finding(tokens, ctx, git_env));
     }
 
     let triggered = if is_destructive {

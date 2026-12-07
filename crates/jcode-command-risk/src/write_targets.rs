@@ -32,7 +32,26 @@ pub fn write_targets(command: &str, ctx: &RiskContext) -> Vec<PathBuf> {
 }
 
 fn collect(command: &str, mut ctx: RiskContext, targets: &mut Vec<PathBuf>, depth: usize) {
-    for segment in tokenize::split_segments(command) {
+    // A subshell, a pipeline element and a background job each run in a copy
+    // of the shell, so a `cd` inside one never reaches the commands after it.
+    let mut enclosing: Vec<RiskContext> = Vec::new();
+    let mut restore: Option<RiskContext> = None;
+    for (segment, terminator) in tokenize::segments_with_terminators(command) {
+        if let Some(before) = restore.take() {
+            ctx = before;
+        }
+        match terminator.as_str() {
+            "(" => enclosing.push(ctx.clone()),
+            ")" => restore = enclosing.pop(),
+            "|" | "|&" | "&" => restore = Some(ctx.clone()),
+            _ => {}
+        }
+        if segment.first().is_some_and(|word| word.receives_pipe) && restore.is_none() {
+            restore = Some(ctx.clone());
+        }
+        if segment.is_empty() {
+            continue;
+        }
         targets.extend(
             segment
                 .iter()
@@ -192,6 +211,10 @@ mod tests {
             ("cd ${HOME}/sub && tee .cfg", "/home/u/sub/.cfg"),
             ("cd -P \"$HOME/sub\" && printf x > .cfg", "/home/u/sub/.cfg"),
             ("cd -L -- ~/sub && tee .cfg", "/home/u/sub/.cfg"),
+            ("cd ~/sub; (cd /tmp); tee .cfg", "/home/u/sub/.cfg"),
+            ("cd ~/sub; cd /tmp | cat; tee .cfg", "/home/u/sub/.cfg"),
+            ("cd ~/sub; cd /tmp & tee .cfg", "/home/u/sub/.cfg"),
+            ("(cd /tmp; tee .cfg)", "/tmp/.cfg"),
             (
                 "git -C \"$HOME/sub\" diff --output=.cfg",
                 "/home/u/sub/.cfg",
