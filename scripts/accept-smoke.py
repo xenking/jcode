@@ -140,9 +140,13 @@ def require_desktop_launch(verify, scratch):
     daemon that launched this smoke. There is no fallback.
     """
     launcher = getattr(verify, "desktop_launch", None)
+    start = getattr(getattr(verify, "Instance", None), "start_desktop", None)
+    start_names = set(getattr(getattr(start, "__code__", None), "co_names", ()))
     if (getattr(verify, "DESKTOP_LAUNCH_DISCLAIMED", None) is not True
             or launcher is None
-            or not callable(getattr(verify, "spawn_desktop_process", None))):
+            or not callable(getattr(verify, "spawn_desktop_process", None))
+            or "spawn_desktop_process" not in start_names
+            or "Popen" in start_names):
         raise Blocked("this Desktop checkout launches Desktop inside the caller's responsibility group, "
                       "so a Desktop crash could terminate the daemon running this smoke")
     with (scratch / "launch-probe.log").open("w") as log:

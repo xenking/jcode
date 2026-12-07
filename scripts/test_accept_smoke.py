@@ -6,8 +6,10 @@ import fcntl
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import signal
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -268,7 +270,7 @@ class DesktopLaunchGuardTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.scratch = Path(directory.name)
 
-    def fake_verify(self, *, disclaimed=True, responsible_pid=None):
+    def fake_verify(self, *, disclaimed=True, responsible_pid=None, start="launcher"):
         processes = []
 
         class Launcher:
@@ -295,9 +297,23 @@ class DesktopLaunchGuardTests(unittest.TestCase):
             processes.append(process)
             return process
 
+        if start == "launcher":
+            class Instance:
+                def start_desktop(self, env, modes, suffix=""):
+                    return spawn_desktop_process(["/bin/sleep", "30"], env=env, cwd="/tmp", log=None)
+        elif start == "popen":
+            class Instance:
+                def start_desktop(self, env, modes, suffix=""):
+                    return subprocess.Popen(["/bin/sleep", "30"])
+        else:
+            class Instance:
+                def start_desktop(self, env, modes, suffix=""):
+                    return os.getpid()
+
         verify = type("Verify", (), {})
         verify.desktop_launch = Launcher
         verify.spawn_desktop_process = spawn
+        verify.Instance = Instance
         if disclaimed:
             verify.DESKTOP_LAUNCH_DISCLAIMED = True
         self.processes = processes
@@ -314,6 +330,18 @@ class DesktopLaunchGuardTests(unittest.TestCase):
         del verify.desktop_launch
         with self.assertRaises(SMOKE.Blocked):
             SMOKE.require_desktop_launch(verify, self.scratch)
+
+    def test_refuses_a_start_desktop_that_still_uses_popen(self):
+        verify = self.fake_verify(start="popen")
+        with self.assertRaises(SMOKE.Blocked):
+            SMOKE.require_desktop_launch(verify, self.scratch)
+        self.assertEqual(self.processes, [])
+
+    def test_refuses_a_start_desktop_that_bypasses_the_launcher(self):
+        verify = self.fake_verify(start="plain")
+        with self.assertRaises(SMOKE.Blocked):
+            SMOKE.require_desktop_launch(verify, self.scratch)
+        self.assertEqual(self.processes, [])
 
     def test_refuses_a_preflight_that_stays_in_the_callers_group(self):
         verify = self.fake_verify(responsible_pid=1)
