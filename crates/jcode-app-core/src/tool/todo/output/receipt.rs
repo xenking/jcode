@@ -16,6 +16,12 @@ pub(super) struct Snapshot<'a> {
     pub goals: &'a [TodoGoal],
 }
 
+impl<'a> Snapshot<'a> {
+    pub(super) fn new(rows: &'a [TodoItem], plan: &'a TodoPlan, goals: &'a [TodoGoal]) -> Self {
+        Self { rows, plan, goals }
+    }
+}
+
 /// Everything a receipt diffs against.
 pub(super) struct Receipt<'a> {
     pub session: &'a str,

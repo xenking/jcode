@@ -1510,11 +1510,7 @@ impl Tool for TodoTool {
                         before: &previous,
                         seen_plan: &seen.plan,
                         goal_groups: &goal_echo,
-                        after: receipt::Snapshot {
-                            rows: &todos,
-                            plan: &plan,
-                            goals: &goals,
-                        },
+                        after: receipt::Snapshot::new(&todos, &plan, &goals),
                         full: &output.output,
                     }) {
                         Ok(Some(text)) => output.output = text,

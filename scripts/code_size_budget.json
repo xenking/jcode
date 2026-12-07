@@ -30,7 +30,7 @@
     "crates/jcode-app-core/src/tool/mod.rs": 1459,
     "crates/jcode-app-core/src/tool/search/session_search.rs": 1633,
     "crates/jcode-app-core/src/tool/swarm/communicate.rs": 1601,
-    "crates/jcode-app-core/src/tool/todo/todo.rs": 1560,
+    "crates/jcode-app-core/src/tool/todo/todo.rs": 1559,
     "crates/jcode-app-core/src/update.rs": 1208,
     "crates/jcode-base/src/auth/accounts/transfer.rs": 1210,
     "crates/jcode-base/src/auth/flow/oauth.rs": 1288,
