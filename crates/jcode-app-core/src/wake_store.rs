@@ -15,6 +15,9 @@ pub(crate) struct WakeInput {
     #[serde(flatten, with = "jcode_session_types::stored_display_role_wire")]
     pub(crate) display_role: Option<crate::session::StoredDisplayRole>,
     pub(crate) status_detail: Option<String>,
+    /// Typed outcome of a worker report wake. Absent for every other wake.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) report: Option<crate::bus::WorkerReportMeta>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -51,6 +54,7 @@ pub(crate) fn persist_decision(
                 jcode_session_types::WakeKind::DecisionAnswered.into(),
             )),
             status_detail: Some("Open decision answered".into()),
+            report: None,
         },
     }
     .persist(&id)?;

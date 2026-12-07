@@ -1,4 +1,4 @@
-use super::live_turn::{LiveTurnSwarmContext, accept_automatic_wake};
+use super::live_turn::{LiveTurnSwarmContext, accept_automatic_wake, accept_worker_report};
 use super::state::SwarmEvent;
 use super::{
     SessionAgents, SessionInterruptQueues, SwarmMember, fanout_session_event,
@@ -400,14 +400,12 @@ pub(super) async fn dispatch_swarm_worker_report(
     {
         return;
     }
-    if let Err(error) = accept_automatic_wake(
+    if let Err(error) = accept_worker_report(
         &event.session_id,
-        WakeKind::WorkerReported,
-        &event.notification,
-        Some(crate::comm_format::WORKER_REPORTED_GUIDANCE.to_string()),
+        event,
+        crate::comm_format::WORKER_REPORTED_GUIDANCE.to_string(),
         sessions,
         swarm,
-        None,
     )
     .await
     {

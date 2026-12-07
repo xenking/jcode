@@ -410,6 +410,7 @@ async fn swarm_worker_report_reaches_idle_busy_and_reattached_root() {
             session_id: session_id.clone(),
             worker_session_id: "finished-worker".into(),
             notification: "Worker finished parser tests and is ready for more.".into(),
+            meta: None,
         };
         let reservation = if busy { Some(agent.lock().await) } else { None };
         super::background_tasks::dispatch_swarm_worker_report(
@@ -451,6 +452,42 @@ fn worker_report_text(name: &str, report: &str) -> String {
     )
 }
 
+fn report_meta(
+    worker: &str,
+    at: u64,
+    outcome: crate::bus::WorkerOutcome,
+    has_report: bool,
+) -> crate::bus::WorkerReportMeta {
+    crate::bus::WorkerReportMeta {
+        worker_session_id: worker.into(),
+        reported_at_ms: at,
+        outcome,
+        has_report,
+        lane_open: false,
+    }
+}
+
+fn ready_report(worker: &str, at: u64, text: &str) -> (crate::bus::WorkerReportMeta, String) {
+    (
+        report_meta(worker, at, crate::bus::WorkerOutcome::Ready, true),
+        worker_report_text(worker, text),
+    )
+}
+
+fn status_only_report(worker: &str, at: u64) -> (crate::bus::WorkerReportMeta, String) {
+    (
+        report_meta(worker, at, crate::bus::WorkerOutcome::Ready, false),
+        worker_report_text(worker, "No report captured."),
+    )
+}
+
+fn crashed_report(worker: &str, at: u64) -> (crate::bus::WorkerReportMeta, String) {
+    (
+        report_meta(worker, at, crate::bus::WorkerOutcome::Crashed, false),
+        format!("Agent {worker} crashed while working.\n\nFinal response:\nNo report captured."),
+    )
+}
+
 fn todo_with_status(status: &str) -> crate::todo::TodoItem {
     crate::todo::TodoItem {
         content: "Ship it".into(),
@@ -461,17 +498,22 @@ fn todo_with_status(status: &str) -> crate::todo::TodoItem {
     }
 }
 
-/// Replays queued worker-report wakes against an idle owner. Returns the
-/// owner's report rows and how many assistant replies they produced.
+struct ReplayedReports {
+    rows: Vec<String>,
+    replies: usize,
+}
+
+/// Replays queued worker-report wakes against an idle owner, then delivers
+/// the same reports again the way a retry or a restart would.
 async fn replay_queued_reports(
     todos: &[crate::todo::TodoItem],
-    reports: &[(&str, String)],
-) -> (Vec<String>, usize) {
+    reports: &[(crate::bus::WorkerReportMeta, String)],
+) -> ReplayedReports {
     let _env_lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().expect("create temporary JCODE_HOME");
     let _home_guard = ScopedEnvVar::set("JCODE_HOME", home.path());
     let provider = Arc::new(StreamingMockProvider::default());
-    for _ in 0..reports.len() {
+    for _ in 0..reports.len() * 2 {
         provider.queue_response(vec![
             StreamEvent::TextDelta("Integrated.".into()),
             StreamEvent::MessageEnd { stop_reason: None },
@@ -489,7 +531,10 @@ async fn replay_queued_reports(
         attached_swarm_member(&session_id, tx),
     )])));
     let (swarms, history, counter, events) = empty_swarm_status_state();
-    for (id, message) in reports {
+    let swarm = || {
+        super::live_turn::LiveTurnSwarmContext::new(&members, &swarms, &history, &counter, &events)
+    };
+    for (meta, message) in reports {
         crate::wake_store::DeferredWake {
             session_id: session_id.clone(),
             input: crate::wake_store::WakeInput {
@@ -500,33 +545,52 @@ async fn replay_queued_reports(
                     jcode_session_types::WakeKind::WorkerReported.into(),
                 )),
                 status_detail: None,
+                report: Some(meta.clone()),
             },
         }
-        .persist(id)
+        .persist(&meta.delivery_id())
         .unwrap();
     }
-    for (id, _) in reports {
-        super::live_turn::deferred_wake::resume_wake(
-            id,
+    for (meta, _) in reports {
+        super::live_turn::deferred_wake::resume_wake(&meta.delivery_id(), &sessions, swarm())
+            .unwrap();
+    }
+    let retired = || async {
+        timeout(Duration::from_secs(10), async {
+            while reports.iter().any(|(meta, _)| {
+                crate::wake_store::wake_path(&meta.delivery_id())
+                    .unwrap()
+                    .exists()
+            }) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("every queued worker report must be retired");
+        // A late duplicate turn would still be running; give it time to appear.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    };
+    retired().await;
+    let before = count_replies(&agent).await;
+    for (meta, message) in reports {
+        super::background_tasks::dispatch_swarm_worker_report(
+            &crate::bus::SwarmWorkerReported {
+                session_id: session_id.clone(),
+                worker_session_id: meta.worker_session_id.clone(),
+                notification: message.clone(),
+                meta: Some(meta.clone()),
+            },
             &sessions,
-            super::live_turn::LiveTurnSwarmContext::new(
-                &members, &swarms, &history, &counter, &events,
-            ),
+            swarm(),
         )
-        .unwrap();
+        .await;
     }
-    timeout(Duration::from_secs(10), async {
-        while reports
-            .iter()
-            .any(|(id, _)| crate::wake_store::wake_path(id).unwrap().exists())
-        {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .expect("every queued worker report must be retired");
-    // A late duplicate turn would still be running; give it time to appear.
     tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        count_replies(&agent).await,
+        before,
+        "a replayed report must not start another turn"
+    );
     let guard = agent.lock().await;
     let rows = guard
         .iter_messages()
@@ -537,50 +601,54 @@ async fn replay_queued_reports(
                 _ => None,
             })
         })
-        .filter(|text| text.contains("Final response:"))
+        .filter(|text| text.starts_with("Agent "))
         .collect();
-    let replies = guard
-        .iter_messages()
-        .filter(|message| message.role == Role::Assistant)
-        .count();
-    (rows, replies)
-}
-
-#[tokio::test]
-async fn queued_reports_for_open_plan_share_one_turn_and_drop_exact_repeats() {
-    let reports = [
-        ("wake_1_a", worker_report_text("fish", "first fix")),
-        ("wake_2_b", worker_report_text("fox", "second fix")),
-        // The same report replayed after restart carries no new information.
-        ("wake_3_c", worker_report_text("fish", "first fix")),
-        ("wake_4_d", worker_report_text("hamster", "third fix")),
-    ];
-    let (rows, replies) =
-        replay_queued_reports(&[todo_with_status("in_progress")], &reports).await;
-    assert_eq!(rows.len(), 1, "open work answers once: {rows:#?}");
-    assert_eq!(replies, 1);
-    for needle in ["first fix", "second fix", "third fix"] {
-        assert_eq!(rows[0].matches(needle).count(), 1, "{needle} kept once");
+    ReplayedReports {
+        rows,
+        replies: before,
     }
 }
 
+async fn count_replies(agent: &Arc<Mutex<Agent>>) -> usize {
+    agent
+        .lock()
+        .await
+        .iter_messages()
+        .filter(|message| message.role == Role::Assistant)
+        .count()
+}
+
 #[tokio::test]
-async fn queued_reports_after_closed_plan_are_recorded_without_a_turn() {
-    let mut reports = vec![
-        ("wake_1_a", worker_report_text("fish", "first fix")),
-        ("wake_2_b", worker_report_text("fox", "second fix")),
-        ("wake_3_c", worker_report_text("hamster", "third fix")),
+async fn queued_reports_for_open_plan_share_one_turn_and_each_keep_their_row() {
+    let markdown = "Findings\n\n---\n\nSecond section";
+    let reports = [
+        ready_report("fish", 1, "first fix"),
+        ready_report("fox", 2, markdown),
+        ready_report("hamster", 3, "third fix"),
     ];
-    let (rows, replies) = replay_queued_reports(&[todo_with_status("completed")], &reports).await;
-    assert_eq!(replies, 0, "closed work must not start a model turn");
-    assert_eq!(rows.len(), 3, "each report stays its own row: {rows:#?}");
-    // A failure is news even when the plan is closed, and stays its own turn.
-    reports.push((
-        "wake_4_d",
-        "Agent otter crashed while working.\n\nFinal response:\nout of memory".into(),
-    ));
-    let (rows, replies) = replay_queued_reports(&[todo_with_status("completed")], &reports).await;
-    assert_eq!((rows.len(), replies), (4, 1));
+    let replayed = replay_queued_reports(&[todo_with_status("in_progress")], &reports).await;
+    assert_eq!(replayed.replies, 1, "open work answers once");
+    assert_eq!(replayed.rows.len(), 3, "{:#?}", replayed.rows);
+    assert!(replayed.rows.iter().any(|row| row.ends_with(markdown)));
+}
+
+#[tokio::test]
+async fn closed_plan_still_answers_a_report_with_findings_but_not_a_status_ping() {
+    let todos = [todo_with_status("completed")];
+    let reports = [
+        status_only_report("fish", 1),
+        ready_report("shrimp", 2, "**ISSUES** one blocking defect"),
+        status_only_report("fox", 3),
+    ];
+    let replayed = replay_queued_reports(&todos, &reports).await;
+    assert_eq!(replayed.replies, 1, "the review with findings is read");
+    assert_eq!(replayed.rows.len(), 3);
+
+    let quiet = replay_queued_reports(&todos, &[status_only_report("fish", 4)]).await;
+    assert_eq!((quiet.replies, quiet.rows.len()), (0, 1));
+
+    let crashed = replay_queued_reports(&todos, &[crashed_report("otter", 5)]).await;
+    assert_eq!((crashed.replies, crashed.rows.len()), (1, 1));
 }
 
 #[tokio::test]
@@ -602,6 +670,7 @@ async fn swarm_worker_report_does_not_revive_cancelled_root() {
             session_id: session_id.clone(),
             worker_session_id: "worker".into(),
             notification: "done".into(),
+            meta: None,
         },
         &sessions,
         super::live_turn::LiveTurnSwarmContext::new(&members, &swarms, &history, &counter, &events),

@@ -171,6 +171,7 @@ async fn spawn_tracked_live_turn(
             system_reminder,
             display_role,
             status_detail,
+            report: None,
         },
         swarm,
     )
@@ -199,6 +200,7 @@ pub(super) async fn spawn_live_turn(
         system_reminder,
         display_role,
         status_detail,
+        report: _,
     } = input;
     let Ok(_admission) = crate::runtime_activity::global().try_enter_session(session_id) else {
         return false;
@@ -519,6 +521,27 @@ pub(super) async fn accept_automatic_wake(
     run_or_defer_wake(session_id, input, sessions, swarm, delivery_id).await
 }
 
+/// A worker's terminal report. The typed meta, when present, names the report
+/// so a retry or a restart replay settles against the same receipt.
+pub(super) async fn accept_worker_report(
+    session_id: &str,
+    report: &crate::bus::SwarmWorkerReported,
+    system_reminder: String,
+    sessions: &SessionAgents,
+    swarm: LiveTurnSwarmContext,
+) -> anyhow::Result<bool> {
+    let mut input = wake_input(&report.notification, Some(system_reminder));
+    input.display_role = Some(crate::session::StoredDisplayRole::AutomaticWake(
+        jcode_session_types::WakeKind::WorkerReported.into(),
+    ));
+    input.report = report.meta.clone();
+    let delivery_id = report
+        .meta
+        .as_ref()
+        .map(crate::bus::WorkerReportMeta::delivery_id);
+    run_or_defer_wake(session_id, input, sessions, swarm, delivery_id).await
+}
+
 pub(super) fn wake_input(message: &str, system_reminder: Option<String>) -> LiveTurnInput {
     LiveTurnInput {
         message: message.to_owned(),
@@ -526,6 +549,7 @@ pub(super) fn wake_input(message: &str, system_reminder: Option<String>) -> Live
         system_reminder,
         display_role: Some(crate::session::StoredDisplayRole::System),
         status_detail: Some(truncate_detail(message, 120)).filter(|detail| !detail.is_empty()),
+        report: None,
     }
 }
 

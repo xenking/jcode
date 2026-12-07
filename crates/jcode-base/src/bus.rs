@@ -320,12 +320,49 @@ pub struct SwarmAwaitCompleted {
     pub checkin: bool,
 }
 
+/// How a worker's terminal turn ended, as the runtime saw it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerOutcome {
+    Ready,
+    Failed,
+    Crashed,
+    Stopped,
+}
+
+/// Typed identity and outcome of one worker terminal turn. The owner decides
+/// from these fields, never from the free text a worker wrote.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerReportMeta {
+    pub worker_session_id: String,
+    /// When the terminal turn was reported. One worker turn, one value, so a
+    /// replay after retry or restart carries the same identity.
+    pub reported_at_ms: u64,
+    pub outcome: WorkerOutcome,
+    /// The worker produced a final response, not just a status change.
+    pub has_report: bool,
+    /// Tasks in the worker's own lane were still open when it reported.
+    pub lane_open: bool,
+}
+
+impl WorkerReportMeta {
+    /// Receipt identity shared by the wake file and the transcript row.
+    pub fn delivery_id(&self) -> String {
+        format!(
+            "worker-report_{}_{}",
+            self.worker_session_id, self.reported_at_ms
+        )
+    }
+}
+
 /// A worker report that must reach its owner's model, not just its UI.
 #[derive(Clone, Debug)]
 pub struct SwarmWorkerReported {
     pub session_id: String,
     pub worker_session_id: String,
     pub notification: String,
+    /// `None` for producers that cannot say how the worker ended.
+    pub meta: Option<WorkerReportMeta>,
 }
 
 /// A decision wake is already on disk. The live daemon can start delivering it
@@ -891,6 +928,7 @@ mod tests {
             session_id: "root".into(),
             worker_session_id: "worker".into(),
             notification: "ready for next chunk".into(),
+            meta: None,
         }));
         assert!(bus.runtime_delivery_checkpoint().is_none());
         let delivery = receiver.recv().await.unwrap();

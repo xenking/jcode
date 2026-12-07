@@ -21,21 +21,20 @@ pub(super) async fn run_or_defer_wake(
     }
     if !fenced() {
         if let Some(mut agent) = idle_live_agent(session_id, sessions, &swarm.members).await {
-            if worker_report::is_report(&input)
+            let delivered = match delivery_id.as_deref() {
+                Some(id) => has_receipt(agent.iter_messages(), id)?,
+                None => false,
+            };
+            let settled = !delivered
+                && worker_report::is_report(&input)
                 && worker_report::settle_live(
                     &mut agent,
                     session_id,
                     delivery_id.as_deref().unwrap_or(&crate::id::new_id("wake")),
                     &input,
-                )?
-            {
-                return Ok(true);
-            }
-            let delivered = match delivery_id.as_deref() {
-                Some(id) => has_receipt(agent.iter_messages(), id)?,
-                None => false,
-            };
+                )?;
             if delivered
+                || settled
                 || spawn_live_turn(
                     session_id,
                     agent,

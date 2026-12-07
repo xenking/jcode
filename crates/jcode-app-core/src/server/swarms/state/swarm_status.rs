@@ -674,6 +674,12 @@ pub(super) async fn update_member_status_with_report_tldr(
                             session_id: recipient_session_id.clone(),
                             worker_session_id: session_id.to_string(),
                             notification: msg.clone(),
+                            meta: worker_report_meta(
+                                session_id,
+                                status,
+                                completion_report.as_deref(),
+                                &todos,
+                            ),
                         },
                     ));
                 }
@@ -696,4 +702,36 @@ pub(super) async fn update_member_status_with_report_tldr(
         }
     }
     report_changed
+}
+
+/// Typed outcome of a worker's terminal turn for the owner's wake decision.
+fn worker_report_meta(
+    worker_session_id: &str,
+    status: &str,
+    report: Option<&str>,
+    worker_todos: &[crate::todo::TodoItem],
+) -> Option<crate::bus::WorkerReportMeta> {
+    use crate::bus::WorkerOutcome;
+    let outcome = match status {
+        "ready" | "completed" => WorkerOutcome::Ready,
+        "failed" => WorkerOutcome::Failed,
+        "crashed" => WorkerOutcome::Crashed,
+        "stopped" => WorkerOutcome::Stopped,
+        _ => return None,
+    };
+    let reported_at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_millis()
+        .try_into()
+        .ok()?;
+    Some(crate::bus::WorkerReportMeta {
+        worker_session_id: worker_session_id.to_owned(),
+        reported_at_ms,
+        outcome,
+        has_report: report.is_some_and(|report| !report.trim().is_empty()),
+        lane_open: worker_todos
+            .iter()
+            .any(|todo| !matches!(todo.status.as_str(), "completed" | "cancelled")),
+    })
 }
