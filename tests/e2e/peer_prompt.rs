@@ -43,7 +43,7 @@ async fn peer_prompts_reach_harness_live_and_history() -> Result<()> {
         "---\nname: poteto-mode\ndescription: test skill\n---\n\nskill instructions\n",
     )?;
     let provider = MockProvider::new();
-    for _ in 0..2 {
+    for _ in 0..3 {
         provider.queue_response(vec![
             StreamEvent::TextDelta("answer".into()),
             StreamEvent::MessageEnd {
@@ -86,6 +86,10 @@ async fn peer_prompts_reach_harness_live_and_history() -> Result<()> {
             until(&mut tui_events, "type", "done").await?;
             until(&mut desktop_events, "ev", "turn_done").await?;
         }
+        send(&mut desktop, json!({"v":1,"id":20,"req":"queue_prompt","session_id":session,"client_id":"hub:1","content":"review-hub automation prompt","mode":"after_yield","author":{"kind":"automation","source":"review-hub"}})).await?;
+        let delivery = until(&mut desktop_events, "ev", "soft_interrupt_injected").await?;
+        assert_eq!(delivery["author"], json!({"kind":"automation","source":"review-hub"}));
+        until(&mut desktop_events, "ev", "turn_done").await?;
         let saved = serde_json::to_value(Session::load(&session)?)?;
         let stored = saved["messages"].as_array().context("stored messages")?;
         let skill_index = stored.iter().position(|m| m["role"] == "user" && m["display_role"] == "system" && m.to_string().contains("skill instructions")).context("stored skill announcement")?;
@@ -93,6 +97,7 @@ async fn peer_prompts_reach_harness_live_and_history() -> Result<()> {
         send(&mut desktop, json!({"v":1,"id":4,"req":"get_history","session_id":session})).await?;
         let history = until(&mut desktop_events, "ev", "history").await?;
         let messages = history["messages"].as_array().context("history messages")?;
+        assert!(messages.iter().any(|m| m["author"] == json!({"kind":"automation","source":"review-hub"}) && m["content"].as_str().is_some_and(|s| s.contains("review-hub automation prompt"))));
         assert!(messages.iter().any(|m| m["role"] == "user" && m["content"].as_str().is_some_and(|s| s.contains("plain external prompt"))));
         assert!(messages.iter().any(|m| m["role"] == "user" && m["content"].as_str().is_some_and(|s| s.contains("begin the task"))));
         assert!(!messages.iter().any(|m| m["role"] == "user" && m["content"].as_str().is_some_and(|s| s.contains("skill instructions"))));

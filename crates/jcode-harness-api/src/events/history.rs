@@ -13,6 +13,8 @@ pub struct HistoryMessage {
     pub response_stats: Option<ResponseStats>,
     /// "user" | "assistant" | "tool", plus display-only rows: "compaction"
     /// and "memory" (daemon-formatted label and expandable detail).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<jcode_session_types::MessageAuthor>,
     pub role: String,
     pub content: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

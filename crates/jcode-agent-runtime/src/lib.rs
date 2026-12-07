@@ -34,6 +34,7 @@ pub struct SoftInterruptMessage {
     /// If true, can skip remaining tools when injected at point C.
     pub urgent: bool,
     pub source: SoftInterruptSource,
+    pub author: Option<jcode_session_types::MessageAuthor>,
     pub mode: QueuedMessageMode,
     /// Opaque caller-supplied id. Echoed in the injection event and used to
     /// cancel this one message while it is still queued.

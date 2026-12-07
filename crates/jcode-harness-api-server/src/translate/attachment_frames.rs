@@ -93,6 +93,7 @@ impl BridgeState {
                 attachments,
                 response_stats: None,
                 timestamp_ms: None,
+                author: serde_json::from_value(message["author"].clone()).unwrap_or(None),
                 role: role.to_owned(),
                 content,
                 tool: None,

@@ -51,6 +51,7 @@ pub(super) enum InputImageOrigin {
 pub(super) struct InjectedSoftInterrupt {
     pub(super) content: String,
     pub(super) source: SoftInterruptSource,
+    author: Option<jcode_session_types::MessageAuthor>,
     timestamp_ms: Option<i64>,
     image_ids_event: Option<ServerEvent>,
     /// Caller ids of the queued messages combined into this injection, in
@@ -225,6 +226,7 @@ impl Agent {
                 images,
                 urgent,
                 source,
+                author: None,
                 mode: jcode_agent_runtime::QueuedMessageMode::Steer,
                 client_id,
                 editing_by: None,
@@ -508,6 +510,7 @@ impl Agent {
 
         let mut injected = Vec::new();
         let mut current_source: Option<SoftInterruptSource> = None;
+        let mut current_author = None;
         let mut current_parts: Vec<String> = Vec::new();
         let mut current_images: Vec<(String, String)> = Vec::new();
         let mut current_ids: Vec<String> = Vec::new();
@@ -519,9 +522,11 @@ impl Agent {
              parts: &mut Vec<String>,
              images: &mut Vec<(String, String)>,
              ids: &mut Vec<String>,
+             author: &mut Option<jcode_session_types::MessageAuthor>,
              attachment_data: Option<jcode_session_types::MessageAttachments>| {
                 if parts.is_empty() && images.is_empty() {
                     ids.clear();
+                    *author = None;
                     return;
                 }
                 let content = parts.join("\n\n");
@@ -564,6 +569,8 @@ impl Agent {
                     blocks
                 });
                 agent.add_message_with_display_role(Role::User, blocks, role);
+                let author = author.take();
+                agent.session.set_last_message_author(author.clone());
                 if !ids.is_empty() {
                     agent.session.rename_last_message(format!(
                         "queued:{}",
@@ -586,6 +593,7 @@ impl Agent {
                 injected.push(InjectedSoftInterrupt {
                     content,
                     source,
+                    author,
                     timestamp_ms: agent
                         .session
                         .last_message()
@@ -610,6 +618,7 @@ impl Agent {
                         &mut current_parts,
                         &mut current_images,
                         &mut current_ids,
+                        &mut current_author,
                         None,
                     );
                 }
@@ -629,6 +638,7 @@ impl Agent {
                         &mut current_parts,
                         &mut current_images,
                         &mut current_ids,
+                        &mut current_author,
                         None,
                     );
                 }
@@ -647,6 +657,7 @@ impl Agent {
                     }
                 };
                 let display_content = message.content.clone();
+                current_author = message.author.clone();
                 let mut content = message.content;
                 prepared.apply_to(&mut content);
                 current_parts.push(content);
@@ -660,6 +671,7 @@ impl Agent {
                     &mut current_parts,
                     &mut current_images,
                     &mut current_ids,
+                    &mut current_author,
                     Some(jcode_session_types::MessageAttachments {
                         display_content,
                         items: prepared.items,
@@ -672,6 +684,7 @@ impl Agent {
             match current_source {
                 Some(source)
                     if source != message.source
+                        || current_author != message.author
                         || source != SoftInterruptSource::User
                         || !current_images.is_empty()
                         || ((has_markers || !message.images.is_empty())
@@ -684,6 +697,7 @@ impl Agent {
                         &mut current_parts,
                         &mut current_images,
                         &mut current_ids,
+                        &mut current_author,
                         None,
                     );
                     current_source = Some(message.source);
@@ -691,6 +705,7 @@ impl Agent {
                 None => current_source = Some(message.source),
                 _ => {}
             }
+            current_author = message.author.clone();
             current_parts.push(message.content);
             current_images.extend(message.images);
             current_ids.extend(message.client_id);
@@ -702,6 +717,7 @@ impl Agent {
                     &mut current_parts,
                     &mut current_images,
                     &mut current_ids,
+                    &mut current_author,
                     None,
                 );
                 current_source = None;
@@ -716,6 +732,7 @@ impl Agent {
                 &mut current_parts,
                 &mut current_images,
                 &mut current_ids,
+                &mut current_author,
                 None,
             );
         }
@@ -787,9 +804,10 @@ impl Agent {
             .enumerate()
             .flat_map(|(idx, interrupt)| {
                 let delivery = ServerEvent::SoftInterruptInjected {
+                    author: interrupt.author.clone(),
                     content: interrupt.content,
                     timestamp_ms: interrupt.timestamp_ms,
-                    display_role: soft_interrupt_protocol_display_role(interrupt.source),
+                    display_role: if interrupt.author.is_some() { Some("system".into()) } else { soft_interrupt_protocol_display_role(interrupt.source) },
                     point: point.to_string(),
                     tools_skipped: if idx == 0 { tools_skipped } else { None },
                     client_ids: interrupt.client_ids,

@@ -73,6 +73,13 @@ fn queued_skill_wire_is_optional_and_round_trips() {
 }
 
 #[test]
+fn review_hub_queue_author_wire_contract() {
+    let fixture = serde_json::json!({"req":"queue_prompt","session_id":"s","client_id":"p","content":"hello","mode":"after_yield","author":{"kind":"automation","source":"review-hub"}});
+    let request: ApiRequest = serde_json::from_value(fixture.clone()).unwrap();
+    assert_eq!(serde_json::to_value(request).unwrap(), fixture);
+}
+
+#[test]
 fn queued_attachment_wire_roundtrip() {
     for request in [
         serde_json::json!({"req":"queue_prompt", "session_id":"s", "client_id":"p", "content":"", "mode":"after_yield", "attachments":[{"type":"pasted_text","text":"one\ntwo"}]}),

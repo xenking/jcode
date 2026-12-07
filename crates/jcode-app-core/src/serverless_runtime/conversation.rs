@@ -165,6 +165,7 @@ pub(super) fn restore(
                 timestamp: message.timestamp,
                 tool_duration_ms: message.tool_duration_ms,
                 display_role: None,
+                author: None,
                 token_usage: None,
                 attachment_data: None,
                 codemode: None,

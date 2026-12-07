@@ -263,6 +263,7 @@ pub(super) fn connection_presence_pong(
             "queued_prompt_editing".into(),
             "queued_model_switch_v1".into(),
             "queued_prompt_active_skill".into(),
+            "queued_prompt_author_v1".into(),
             jcode_session_types::FILE_ATTACHMENTS_CAPABILITY.into(),
             "bounded_history_v1".into(),
             "ask_response_images".into(),

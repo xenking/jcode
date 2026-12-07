@@ -1336,6 +1336,7 @@ impl RemoteConnection {
             images: prompt.images,
             attachments: prompt.attachments,
             mode: prompt.mode,
+            author: None,
             system_reminder: None,
             active_skill: prompt.active_skill,
         })

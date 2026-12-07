@@ -1575,6 +1575,7 @@ impl Session {
             role,
             content: content.into(),
             display_role,
+            author: None,
             timestamp: Some(Utc::now()),
             tool_duration_ms,
             token_usage,
@@ -1597,6 +1598,14 @@ impl Session {
         self.adopt_prompt_title(&message);
         self.messages.push(message);
         self.mark_messages_append_dirty();
+    }
+
+    pub fn set_last_message_author(&mut self, author: Option<jcode_session_types::MessageAuthor>) {
+        if let Some(message) = self.messages.last_mut() {
+            message.author = author;
+            self.mark_memory_profile_dirty();
+            self.mark_messages_full_dirty();
+        }
     }
 
     pub fn set_last_message_attachments(

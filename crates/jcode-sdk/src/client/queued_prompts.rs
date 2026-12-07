@@ -43,6 +43,7 @@ impl JcodeClient {
             images: prompt.images,
             attachments: prompt.attachments,
             mode: prompt.mode,
+            author: None,
             system_reminder: system_reminder.map(str::to_owned),
             active_skill: prompt.active_skill,
         })

@@ -316,6 +316,9 @@ pub fn strip_reload_interruption_marker(text: &str) -> &str {
     text.strip_suffix(RELOAD_INTERRUPTED_MARKER).unwrap_or(text)
 }
 
+mod message_author;
+pub use message_author::MessageAuthor;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredMessage {
     pub id: String,
@@ -325,6 +328,8 @@ pub struct StoredMessage {
     pub attachment_data: Option<MessageAttachments>,
     #[serde(flatten, with = "stored_display_role_wire")]
     pub display_role: Option<StoredDisplayRole>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<MessageAuthor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timestamp: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -417,9 +422,25 @@ pub struct StoredCompactionState {
 
 impl StoredMessage {
     pub fn to_message(&self) -> Message {
+        let content = if self.role == Role::User {
+            match self.author.as_ref().and_then(MessageAuthor::label) {
+                Some(label) => {
+                    let mut blocks: Vec<ContentBlock> = self.content.iter().cloned().collect();
+                    if let Some(ContentBlock::Text { text, .. }) = blocks.iter_mut().find(|b| matches!(b, ContentBlock::Text { .. })) {
+                        *text = format!("[{label}, not human input]\n{text}");
+                    } else {
+                        blocks.insert(0, ContentBlock::Text { text: format!("[{label}, not human input]"), cache_control: None });
+                    }
+                    blocks.into()
+                }
+                None => self.content.clone(),
+            }
+        } else {
+            self.content.clone()
+        };
         Message {
             role: self.role.clone(),
-            content: self.content.clone(),
+            content,
             timestamp: self.timestamp,
             tool_duration_ms: self.tool_duration_ms,
         }

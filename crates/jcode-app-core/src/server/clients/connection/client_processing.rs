@@ -1275,6 +1275,7 @@ mod queued_claim_tests {
 
     fn message(id: &str, mode: Mode, source: SoftInterruptSource) -> SoftInterruptMessage {
         SoftInterruptMessage {
+            author: None,
             attachments: vec![],
             content: id.into(),
             system_reminder: None,

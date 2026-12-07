@@ -55,6 +55,7 @@ fn restored_active_swarm_image_wake_can_resume_without_a_human_prompt() {
 #[test]
 fn restored_active_pending_tool_counts_as_interrupted() {
     let message = crate::session::StoredMessage {
+        author: None,
         memory: None,
         codemode: None,
         ask: None,
@@ -80,6 +81,7 @@ fn restored_active_pending_tool_counts_as_interrupted() {
 #[test]
 fn restored_active_completed_assistant_does_not_count_as_interrupted() {
     let agent = test_agent(vec![crate::session::StoredMessage {
+        author: None,
         memory: None,
         codemode: None,
         ask: None,
@@ -102,6 +104,7 @@ fn restored_active_completed_assistant_does_not_count_as_interrupted() {
 #[test]
 fn detects_reload_interrupted_generation_text() {
     let agent = test_agent(vec![crate::session::StoredMessage {
+        author: None,
         memory: None,
         codemode: None,
         ask: None,
@@ -125,6 +128,7 @@ fn detects_reload_interrupted_generation_text() {
 #[test]
 fn detects_reload_interrupted_tool_result() {
     let agent = test_agent(vec![crate::session::StoredMessage {
+        author: None,
         memory: None,
         codemode: None,
         ask: None,
@@ -149,6 +153,7 @@ fn detects_reload_interrupted_tool_result() {
 #[test]
 fn detects_reload_skipped_tool_result() {
     let agent = test_agent(vec![crate::session::StoredMessage {
+        author: None,
         memory: None,
         codemode: None,
         ask: None,
@@ -173,6 +178,7 @@ fn detects_reload_skipped_tool_result() {
 #[test]
 fn detects_selfdev_reload_tool_result_even_when_not_marked_error() {
     let agent = test_agent(vec![crate::session::StoredMessage {
+        author: None,
         memory: None,
         codemode: None,
         ask: None,
@@ -197,6 +203,7 @@ fn detects_selfdev_reload_tool_result_even_when_not_marked_error() {
 #[test]
 fn ignores_normal_tool_errors() {
     let agent = test_agent(vec![crate::session::StoredMessage {
+        author: None,
         memory: None,
         codemode: None,
         ask: None,

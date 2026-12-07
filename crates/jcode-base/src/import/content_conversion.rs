@@ -72,6 +72,7 @@ pub(super) fn append_text_message(
         }]
         .into(),
         display_role: None,
+        author: None,
         timestamp,
         tool_duration_ms: None,
         token_usage: None,

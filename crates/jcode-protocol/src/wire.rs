@@ -220,6 +220,8 @@ pub enum Request {
         attachments: Vec<jcode_session_types::Attachment>,
         mode: QueuedPromptMode,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        author: Option<jcode_session_types::MessageAuthor>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         system_reminder: Option<String>,
         /// Requires the `queued_prompt_active_skill` capability. Unknown names are rejected.
         #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -877,6 +877,7 @@ impl BridgeState {
                             })
                             .unwrap_or(None),
                         timestamp_ms: m["timestamp_ms"].as_i64(),
+                        author: serde_json::from_value(m["author"].clone()).unwrap_or(None),
                         role: m["role"].as_str().unwrap_or("").to_string(),
                         content: m["content"].as_str().unwrap_or("").to_string(),
                         tool: Self::history_tool(m),
@@ -1110,7 +1111,8 @@ impl BridgeState {
                                 response_stats: serde_json::from_value(m["response_stats"].clone())
                                     .unwrap_or(None),
                                 timestamp_ms: m["timestamp_ms"].as_i64(),
-                                role: m["role"].as_str().unwrap_or("").to_string(),
+                                author: serde_json::from_value(m["author"].clone()).unwrap_or(None),
+                        role: m["role"].as_str().unwrap_or("").to_string(),
                                 content: m["content"].as_str().unwrap_or("").to_string(),
                                 tool: Self::history_tool(m),
                                 ask: Self::history_client_ask(m),
@@ -1785,6 +1787,7 @@ impl BridgeState {
                 self.observed_turn_active = true;
                 self.activity_version += 1;
                 frames.push(ServerFrame::event(ApiEvent::SoftInterruptInjected {
+                    author: serde_json::from_value(event["author"].clone()).unwrap_or(None),
                     session_id: session(self),
                     content: event["content"].as_str().map(str::to_string),
                     timestamp_ms: event["timestamp_ms"].as_i64(),

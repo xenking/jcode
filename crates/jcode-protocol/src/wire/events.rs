@@ -418,6 +418,8 @@ pub enum ServerEvent {
 
     /// A soft interrupt was delivered to the model.
     SoftInterruptInjected {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        author: Option<jcode_session_types::MessageAuthor>,
         content: String,
         /// UTC Unix milliseconds of the stored message, if available.
         #[serde(default, skip_serializing_if = "Option::is_none")]

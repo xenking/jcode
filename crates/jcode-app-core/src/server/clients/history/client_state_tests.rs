@@ -883,6 +883,7 @@ async fn assert_history_service_tier_and_pdf_capability(
         ..session.route()
     });
     session.append_stored_message(crate::session::StoredMessage {
+        author: None,
         memory: None,
         codemode: None,
         ask: None,

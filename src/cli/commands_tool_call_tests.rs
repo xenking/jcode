@@ -10,6 +10,7 @@ fn run_turn_tool_call_detection_only_looks_at_new_messages() {
         role: Role::Assistant,
         content: content.into(),
         display_role: None,
+        author: None,
         timestamp: None,
         tool_duration_ms: None,
         token_usage: None,

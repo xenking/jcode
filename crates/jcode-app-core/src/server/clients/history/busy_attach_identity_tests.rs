@@ -24,6 +24,7 @@ async fn assert_busy_attach_identity() {
         ..session.route()
     });
     session.append_stored_message(crate::session::StoredMessage {
+        author: None,
         memory: None,
         codemode: None,
         ask: None,
