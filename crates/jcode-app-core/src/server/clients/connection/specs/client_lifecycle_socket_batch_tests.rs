@@ -1,6 +1,33 @@
 use super::*;
 
 #[cfg(unix)]
+async fn send_request(writer: &mut crate::transport::WriteHalf, value: serde_json::Value) {
+    writer
+        .write_all(format!("{value}\n").as_bytes())
+        .await
+        .unwrap();
+}
+
+#[cfg(unix)]
+async fn until_socket_event(
+    reader: &mut BufReader<crate::transport::ReadHalf>,
+    mut predicate: impl FnMut(&ServerEvent) -> bool,
+) {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let mut line = String::new();
+            assert!(reader.read_line(&mut line).await.unwrap() > 0);
+            let event: ServerEvent = serde_json::from_str(&line).unwrap();
+            if predicate(&event) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("daemon event timeout");
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn fragmented_request_survives_a_bus_event_over_socket() {
     let _lock = crate::storage::lock_test_env();
@@ -298,6 +325,183 @@ async fn interrupt_batch(mode: &str, text_then_image: bool) {
     drop(reader);
     drop(peer_writer);
     drop(peer_reader);
+    runtime.shutdown().await;
+    handle.await.unwrap();
+}
+
+/// A Stop writes a session fence. A later queue drain must refuse admission
+/// before it claims a preserved user prompt, so the prompt survives until an
+/// explicit send and then runs exactly once.
+#[cfg(unix)]
+#[tokio::test]
+async fn stop_fence_keeps_a_queued_prompt_until_an_explicit_send() {
+    use serde_json::json;
+
+    let _lock = crate::storage::lock_test_env();
+    let home = IsolatedReloadRecoveryEnv::new();
+    let provider = TerminalSocketProvider::default();
+    let socket = home._runtime.path().join("stop-queue.sock");
+    let server = crate::server::Server::new_with_paths(
+        Arc::new(provider.clone()),
+        socket.clone(),
+        home._runtime.path().join("stop-queue-debug.sock"),
+    );
+    let runtime = server.runtime();
+    let handle = runtime.spawn_main_accept_loop(crate::transport::Listener::bind(&socket).unwrap());
+    let (reader, mut writer) = crate::transport::Stream::connect(&socket)
+        .await
+        .unwrap()
+        .into_split();
+    let mut reader = BufReader::new(reader);
+
+    send_request(
+        &mut writer,
+        json!({"type":"subscribe","id":1,"working_dir":home._home.path()}),
+    )
+    .await;
+    until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Done { id: 1 })).await;
+    let session_id = server
+        .handles
+        .sessions
+        .snapshot()
+        .await
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+
+    // A turn owns the agent, so the follow-up stays in the queue.
+    send_request(
+        &mut writer,
+        json!({"type":"message","id":2,"content":"busy"}),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(2), provider.first_started.notified())
+        .await
+        .unwrap();
+    send_request(
+        &mut writer,
+        json!({"type":"queue_prompt","id":3,"client_id":"q","content":"queued follow-up","mode":"queue"}),
+    )
+    .await;
+    until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Ack { id: 3 })).await;
+    // Keep the prompt out of the successful turn's completion drain.
+    send_request(
+        &mut writer,
+        json!({"type":"set_queued_prompt_editing","id":4,"client_id":"q","prompt_id":"q","editing":true}),
+    )
+    .await;
+    until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Ack { id: 4 })).await;
+    provider.finish_first.notify_one();
+    until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Done { id: 2 })).await;
+    // Let the finished turn publish its outcome and release its reservation;
+    // the next dispatch must read "yielded", not a cancellation race.
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while crate::turn_cancel_registry::has_active_turn(&session_id) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the completed turn must release its reservation");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        provider.calls.load(Ordering::SeqCst),
+        1,
+        "the held prompt must not run with the turn"
+    );
+
+    // Stop while idle: nothing to cancel now, but the next automatic dispatch is
+    // fenced before it can claim the preserved prompt.
+    send_request(&mut writer, json!({"type":"cancel","id":5})).await;
+    until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Interrupted)).await;
+    assert!(
+        crate::turn_activity::session_is_stopped(&session_id),
+        "Stop must fence the session"
+    );
+
+    // Releasing the edit makes the queue drain eligible. Admission must fail
+    // first, leaving the prompt untouched.
+    send_request(
+        &mut writer,
+        json!({"type":"set_queued_prompt_editing","id":6,"client_id":"q","prompt_id":"q","editing":false}),
+    )
+    .await;
+    until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Ack { id: 6 })).await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(600), async {
+            while provider.calls.load(Ordering::SeqCst) == 1 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .is_err(),
+        "a stopped session must not spend a provider call on a preserved queued prompt"
+    );
+
+    send_request(&mut writer, json!({"type":"get_queued_prompts","id":7})).await;
+    let mut prompts = Vec::new();
+    until_socket_event(&mut reader, |event| match event {
+        ServerEvent::QueuedPrompts {
+            id: 7,
+            prompts: queued,
+        } => {
+            prompts = queued.clone();
+            true
+        }
+        _ => false,
+    })
+    .await;
+    assert_eq!(
+        prompts.len(),
+        1,
+        "the queued prompt must survive the Stop: {prompts:?}"
+    );
+    assert_eq!(prompts[0].content, "queued follow-up");
+
+    // Explicit Send lifts the fence and runs first; only then may the preserved
+    // prompt follow in its own turn, exactly once.
+    send_request(
+        &mut writer,
+        json!({"type":"message","id":8,"content":"after stop"}),
+    )
+    .await;
+    until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Done { id: 8 })).await;
+    assert!(
+        !crate::turn_activity::session_is_stopped(&session_id),
+        "explicit Send must lift the fence"
+    );
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while provider.calls.load(Ordering::SeqCst) < 3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the preserved prompt must run after the explicit send");
+    let messages = provider.messages.lock().unwrap().clone();
+    assert_eq!(messages.len(), 3, "{messages:?}");
+    assert!(
+        messages[1].iter().any(|text| text.contains("after stop"))
+            && !messages[1]
+                .iter()
+                .any(|text| text.contains("queued follow-up")),
+        "the explicit send must own its own turn: {messages:?}"
+    );
+    assert!(
+        messages[2]
+            .iter()
+            .any(|text| text.contains("queued follow-up")),
+        "{messages:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(
+        provider.calls.load(Ordering::SeqCst),
+        3,
+        "the preserved prompt must not be retried after delivery"
+    );
+
+    drop(writer);
+    drop(reader);
     runtime.shutdown().await;
     handle.await.unwrap();
 }
