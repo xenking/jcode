@@ -229,6 +229,7 @@ impl Agent {
             upstream_provider: self.last_upstream_provider.clone(),
             account: self.kv_cache_account_identity(),
             reasoning_effort: self.provider.reasoning_effort(),
+            appended_effort_update: None,
         };
         let signature = crate::kv_cache_monitor::RequestSignature {
             system_static_hash: *system_static_hash,

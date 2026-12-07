@@ -158,6 +158,20 @@ pub(super) fn classify(
     if let Some(note) = shrink_note {
         detail.push_str(&note);
     }
+    // A provider that appends a configuration update can change the effort
+    // without changing the top-level value the cache is keyed on. That update
+    // is not the cause of this miss; record it so the two cases stay distinct.
+    if reason != MissReason::EffortChange
+        && new.reasoning_effort == old.reasoning_effort
+        && let Some(update) = new.appended_effort_update.as_ref()
+        && update.from != update.to
+    {
+        detail.push_str("; ");
+        detail.push_str(&cache_preserving_effort_note(
+            new.reasoning_effort.as_deref(),
+            update,
+        ));
+    }
     if reason == MissReason::PrefixChanged
         && let Some(CanonicalChange::Item(index)) = canonical_change
     {

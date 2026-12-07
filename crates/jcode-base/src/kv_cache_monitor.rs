@@ -248,9 +248,25 @@ pub struct RequestRoute {
     pub cache_ttl_secs: Option<u64>,
     /// Whether `cache_ttl_secs` is only an estimate (never treat as hard expiry).
     pub ttl_is_estimate: bool,
-    /// Reasoning effort the request was sent with, when the provider has one.
-    /// Some providers key their prompt cache on it.
+    /// Top-level reasoning effort the request was sent with. This is the value
+    /// a provider that keys its prompt cache on the effort sees, so it is the
+    /// only effort comparison that can explain a miss.
     pub reasoning_effort: Option<String>,
+    /// A reasoning-effort change the provider applied through an appended
+    /// configuration update, leaving the top-level effort unchanged. Providers
+    /// set this; the classifier only reports it and never treats it as the
+    /// cache-key difference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appended_effort_update: Option<EffortUpdate>,
+}
+
+/// A reasoning-effort change delivered as an appended configuration update.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct EffortUpdate {
+    /// Effort in force before the update.
+    pub from: String,
+    /// Effort the request runs at after the update.
+    pub to: String,
 }
 
 use crate::session::RequestCacheDomain;
@@ -341,7 +357,7 @@ impl MissReason {
             Self::AccountSwitch => "account changed; prompt caches are per account",
             Self::ModelSwitch => "model changed",
             Self::UpstreamSwitch => "upstream provider changed",
-            Self::EffortChange => "reasoning effort changed",
+            Self::EffortChange => "top-level reasoning effort changed",
             Self::Expired => "cache expired",
             Self::DailyRollover => {
                 "provider resets its prompt cache at 00:00 UTC; not avoidable by the harness"
@@ -494,6 +510,18 @@ fn or_unknown(value: Option<&str>) -> &str {
     value.filter(|v| !v.is_empty()).unwrap_or("default")
 }
 
+/// Explain an effort change that kept the top-level value: an appended
+/// configuration update changed the effort for the generation that follows it,
+/// so the cached prefix kept its cache key.
+pub fn cache_preserving_effort_note(top_level: Option<&str>, update: &EffortUpdate) -> String {
+    format!(
+        "reasoning effort changed {} -> {} through an appended configuration update; the top-level effort stayed {}, so the cached prefix kept its key",
+        or_unknown(Some(update.from.as_str())),
+        or_unknown(Some(update.to.as_str())),
+        or_unknown(top_level)
+    )
+}
+
 /// Inputs for a specific, human-readable explanation of one cache miss.
 #[derive(Debug, Clone, Copy)]
 pub struct MissContext<'a> {
@@ -567,7 +595,7 @@ pub fn describe_miss(reason: MissReason, ctx: &MissContext<'_>) -> String {
             or_unknown(ctx.new_upstream)
         ),
         MissReason::EffortChange => format!(
-            "reasoning effort changed {} -> {}; this provider keys its prompt cache on the effort",
+            "top-level reasoning effort changed {} -> {} between the previous request and this one",
             or_unknown(ctx.old_effort),
             or_unknown(ctx.new_effort)
         ),
@@ -991,6 +1019,7 @@ mod tests {
             cache_ttl_secs: Some(300),
             ttl_is_estimate: false,
             reasoning_effort: None,
+            appended_effort_update: None,
         }
     }
 
@@ -1097,7 +1126,17 @@ mod tests {
             "{}",
             miss.message()
         );
-        assert!(miss.detail.contains("medium -> high"), "{}", miss.detail);
+        assert!(
+            miss.detail
+                .contains("top-level reasoning effort changed medium -> high"),
+            "{}",
+            miss.detail
+        );
+        assert!(
+            !miss.detail.contains("keys its prompt cache"),
+            "the detail records the difference, not an unproven provider rule: {}",
+            miss.detail
+        );
 
         // An unchanged or unknown effort never claims to be the cause.
         let mut monitor = KvCacheMonitor::new();
@@ -1108,6 +1147,68 @@ mod tests {
         monitor.begin_request(route(), sig(&[10, 11, 12]));
         let miss = monitor.finish_request(112_000, Some(29_200)).expect("miss");
         assert_eq!(miss.reason, MissReason::LowRead);
+    }
+
+    /// A provider that changes the effort through an appended configuration
+    /// update keeps the top-level value the cache is keyed on. That update is
+    /// not the cause of a miss and must not be classified as one.
+    #[test]
+    fn cache_preserving_effort_update_is_not_an_effort_change() {
+        let mut monitor = KvCacheMonitor::new();
+        let mut xhigh = route();
+        xhigh.reasoning_effort = Some("xhigh".into());
+        monitor.begin_request(xhigh, sig(&[10, 11]));
+        monitor.finish_request(111_000, Some(110_000));
+        let mut updated = route();
+        updated.reasoning_effort = Some("xhigh".into());
+        updated.appended_effort_update = Some(EffortUpdate {
+            from: "xhigh".into(),
+            to: "high".into(),
+        });
+        monitor.begin_request(updated, sig(&[10, 11, 12]));
+        let miss = monitor.finish_request(112_000, Some(29_200)).expect("miss");
+        assert_eq!(miss.reason, MissReason::LowRead);
+        assert!(
+            miss.detail
+                .contains("through an appended configuration update"),
+            "{}",
+            miss.detail
+        );
+        assert!(
+            miss.detail.contains("top-level effort stayed xhigh"),
+            "{}",
+            miss.detail
+        );
+        assert!(
+            !miss.message().contains("effort_change"),
+            "{}",
+            miss.message()
+        );
+    }
+
+    /// A real top-level change still wins when the request also carried an
+    /// appended update; only the cache-key difference is actionable.
+    #[test]
+    fn top_level_effort_change_wins_over_an_appended_update() {
+        let mut monitor = KvCacheMonitor::new();
+        let mut xhigh = route();
+        xhigh.reasoning_effort = Some("xhigh".into());
+        monitor.begin_request(xhigh, sig(&[10, 11]));
+        monitor.finish_request(111_000, Some(110_000));
+        let mut high = route();
+        high.reasoning_effort = Some("high".into());
+        high.appended_effort_update = Some(EffortUpdate {
+            from: "xhigh".into(),
+            to: "high".into(),
+        });
+        monitor.begin_request(high, sig(&[10, 11, 12]));
+        let miss = monitor.finish_request(112_000, Some(29_200)).expect("miss");
+        assert_eq!(miss.reason, MissReason::EffortChange);
+        assert!(
+            !miss.detail.contains("cached prefix kept its key"),
+            "{}",
+            miss.detail
+        );
     }
 
     #[test]
@@ -1249,6 +1350,7 @@ mod tests {
             cache_ttl_secs: Some(1800),
             ttl_is_estimate: true,
             reasoning_effort: None,
+            appended_effort_update: None,
         }
     }
 
@@ -1307,6 +1409,7 @@ mod tests {
             account: None,
             cache_ttl_secs: None,
             ttl_is_estimate: true,
+            appended_effort_update: None,
         }
     }
 
