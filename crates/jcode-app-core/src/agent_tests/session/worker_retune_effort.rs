@@ -9,20 +9,22 @@ const OPENAI: &str = "openai:gpt-6.1-terra";
 
 /// One provider process. Selecting the OpenAI model starts its runtime, which
 /// reports its own configured default (`[provider] openai_reasoning_effort`)
-/// instead of the effort the worker carried on Claude. The fork shares the
-/// effort state, like Copilot's provider does.
+/// instead of the effort the worker carried on Claude. A fork owns its effort,
+/// like every provider's fork must.
 struct SwitchingProvider {
     name: Mutex<&'static str>,
     model: Mutex<String>,
-    effort: Arc<Mutex<Option<String>>>,
+    effort: Mutex<Option<String>>,
+    effort_changes_model: bool,
 }
 
 impl SwitchingProvider {
-    fn new() -> Self {
+    fn new(effort_changes_model: bool) -> Self {
         Self {
             name: Mutex::new("Anthropic"),
             model: Mutex::new(CLAUDE.into()),
-            effort: Arc::default(),
+            effort: Mutex::new(None),
+            effort_changes_model,
         }
     }
 
@@ -84,6 +86,10 @@ impl Provider for SwitchingProvider {
 
     fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
         *self.effort.lock().unwrap() = Some(effort.to_string());
+        if self.effort_changes_model && self.model().contains("gpt") {
+            let selected = format!("{}-{effort}", self.model());
+            *self.model.lock().unwrap() = selected;
+        }
         Ok(())
     }
 
@@ -95,7 +101,8 @@ impl Provider for SwitchingProvider {
         Arc::new(Self {
             name: Mutex::new(*self.name.lock().unwrap()),
             model: Mutex::new(self.model()),
-            effort: Arc::clone(&self.effort),
+            effort: Mutex::new(self.effort.lock().unwrap().clone()),
+            effort_changes_model: self.effort_changes_model,
         })
     }
 }
@@ -116,7 +123,7 @@ struct Fixture {
 
 /// A worker at `high` on Claude, with config that lets the owner retune it to
 /// the OpenAI model.
-fn worker_fixture() -> Fixture {
+fn worker_fixture(effort_changes_model: bool) -> Fixture {
     let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     std::fs::write(
         sandbox.root().join("config.toml"),
@@ -141,7 +148,10 @@ openai_reasoning_effort = "low"
     );
     assert!(crate::config::config().agents.swarm_model_selection);
 
-    let mut agent = Agent::new(Arc::new(SwitchingProvider::new()), Registry::empty());
+    let mut agent = Agent::new(
+        Arc::new(SwitchingProvider::new(effort_changes_model)),
+        Registry::empty(),
+    );
     agent.mark_swarm_worker().unwrap();
     agent.set_reasoning_effort("high").unwrap();
     Fixture {
@@ -156,7 +166,7 @@ openai_reasoning_effort = "low"
 /// worker effort policy.
 #[tokio::test]
 async fn silent_retune_keeps_worker_effort_across_providers() {
-    let mut fx = worker_fixture();
+    let mut fx = worker_fixture(false);
     assert_eq!(
         fx.agent.provider_reasoning_effort().as_deref(),
         Some("high")
@@ -177,7 +187,7 @@ async fn silent_retune_keeps_worker_effort_across_providers() {
 /// a silent retune must not change the worker before the switch is accepted.
 #[tokio::test]
 async fn silent_retune_preview_leaves_the_live_effort_alone() {
-    let fx = worker_fixture();
+    let fx = worker_fixture(false);
 
     let expected = fx.agent.preview_swarm_retune(OPENAI, None).unwrap();
 
@@ -187,4 +197,19 @@ async fn silent_retune_preview_leaves_the_live_effort_alone() {
         Some("high"),
         "preview must not mutate the live worker"
     );
+}
+
+/// Some providers change the model when their effort changes. Preview must
+/// validate the route that effort selects, not only the routed model name.
+#[tokio::test]
+async fn silent_retune_validates_the_model_the_effort_selects() {
+    let fx = worker_fixture(true);
+
+    let error = fx.agent.preview_swarm_retune(OPENAI, None).unwrap_err();
+
+    assert!(
+        error.to_string().contains("spawn_allowed_models"),
+        "{error}"
+    );
+    assert_eq!(fx.agent.provider_model(), CLAUDE);
 }

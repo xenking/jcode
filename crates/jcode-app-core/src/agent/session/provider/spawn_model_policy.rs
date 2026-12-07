@@ -117,9 +117,9 @@ impl Agent {
             }
             None => {
                 let kept = self.kept_retune_effort(candidate.as_ref(), provider_key.as_deref())?;
-                // Without an override the provider's own effort stays in force,
-                // so a grant cap must check that value.
-                let expected = kept.clone().or_else(|| candidate.reasoning_effort());
+                // The provider may normalize the effort and can even change
+                // models with it, so validate what the candidate now reports.
+                let expected = candidate.reasoning_effort();
                 (kept, expected)
             }
         };
@@ -155,9 +155,8 @@ impl Agent {
         Ok(applied)
     }
 
-    /// Effort a silent retune keeps. `None` when the target advertises no
-    /// effort ladder, leaving the provider's own state. Never mutates the
-    /// candidate: some providers' forks share effort state with the live one.
+    /// Effort a silent retune keeps, applied to the candidate. `None` when the
+    /// target advertises no effort ladder, leaving the provider's own state.
     fn kept_retune_effort(
         &self,
         candidate: &dyn crate::provider::Provider,
@@ -179,7 +178,9 @@ impl Agent {
             return Ok(None);
         };
         let capped = Self::worker_effort_for_provider(candidate, provider_key, &wanted)?;
-        Ok(Some(nearest_supported_effort(&available, &capped)))
+        let fitted = nearest_supported_effort(&available, &capped);
+        candidate.set_reasoning_effort(&fitted)?;
+        Ok(Some(fitted))
     }
 }
 

@@ -802,6 +802,16 @@ fn fork_preserves_reasoning_effort() {
 }
 
 #[test]
+fn fork_owns_its_reasoning_effort() {
+    let provider = sonnet5_provider();
+    Provider::set_reasoning_effort(&provider, "low").unwrap();
+    let forked = Provider::fork(&provider);
+    Provider::set_reasoning_effort(forked.as_ref(), "xhigh").unwrap();
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("low"));
+    assert_eq!(forked.reasoning_effort().as_deref(), Some("xhigh"));
+}
+
+#[test]
 fn catalog_reasoning_efforts_parse_from_models_payload() {
     let info: copilot_auth::CopilotModelInfo = serde_json::from_value(json!({
         "id": "gpt-6.1-sol",
