@@ -1458,8 +1458,10 @@ impl Tool for TodoTool {
                 // should render the fields that changed instead of repeating an
                 // otherwise identical todo plan.
                 let assessment_only = todos == previous;
-                let concise_goal_changes = (assessment_only && !stored_goals.is_empty())
-                    .then(|| goal_changes(&stored_goals, &goals));
+                let goal_changes = goal_changes(&stored_goals, &goals);
+                let concise_goal_changes = assessment_only.then(|| goal_changes.clone());
+                // Echo only the goal groups this call touched; the rest stay in the snapshot.
+                let goal_echo = receipt::goal_echo(&goal_changes, incoming_goals.as_deref());
                 let concise_plan_change = assessment_only
                     .then(|| plan_change(&stored_plan, &plan))
                     .flatten();
@@ -1502,18 +1504,15 @@ impl Tool for TodoTool {
                 if let Some(seen) = receipt_base.as_ref() {
                     // The write is already durable. If the full snapshot cannot
                     // be recorded, return the ordinary output, not a false error.
-                    let output_state = receipt::Snapshot {
-                        rows: &todos,
-                        plan: &plan,
-                        goals: &goals,
-                    };
-                    match receipt::render(
-                        &ctx.session_id,
-                        &seen.todos,
-                        &seen.plan,
-                        output_state,
-                        &output.output,
-                    ) {
+                    match receipt::render(receipt::Receipt {
+                        session: &ctx.session_id,
+                        seen: &seen.todos,
+                        before: &previous,
+                        seen_plan: &seen.plan,
+                        goal_groups: &goal_echo,
+                        after: receipt::Snapshot::new(&todos, &plan, &goals),
+                        full: &output.output,
+                    }) {
                         Ok(Some(text)) => output.output = text,
                         Ok(None) => {}
                         Err(error) => crate::logging::warn(&format!(

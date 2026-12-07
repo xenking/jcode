@@ -18,6 +18,8 @@ struct Receipt {
 struct Snapshot {
     todos: Vec<serde_json::Map<String, Value>>,
     plan: Box<RawValue>,
+    #[serde(default)]
+    goals: Option<Box<RawValue>>,
 }
 
 /// Expand a model-only todo receipt for clients, using the immutable snapshot
@@ -116,14 +118,47 @@ fn render(session: &str, digest: &str, updates: &str) -> Result<Option<String>> 
     if bytes.len() as u64 > MAX_SNAPSHOT_BYTES {
         return Ok(None);
     }
-    let Snapshot { todos, plan } = serde_json::from_slice(&bytes)?;
+    let Snapshot { todos, plan, goals } = serde_json::from_slice(&bytes)?;
     let todos = serde_json::to_string(&card_rows(todos)?)?;
     let plan = plan.get();
-    Ok(Some(if plan == "{}" {
-        format!("{todos}{updates}")
+    // The receipt sends the model only the goal groups it touched. The card
+    // still needs every assessment, and the snapshot kept them.
+    let goals = goals
+        .as_deref()
+        .map(RawValue::get)
+        .filter(|goals| *goals != "[]" && *goals != "null");
+    let updates = if goals.is_some() {
+        strip_goals_section(updates)
     } else {
-        format!("{todos}\n\nPlan:\n{plan}{updates}")
-    }))
+        Cow::Borrowed(updates)
+    };
+    let mut card = todos;
+    if plan != "{}" {
+        card.push_str("\n\nPlan:\n");
+        card.push_str(plan);
+    }
+    if let Some(goals) = goals {
+        card.push_str("\n\nGoals:\n");
+        card.push_str(goals);
+    }
+    card.push_str(&updates);
+    Ok(Some(card))
+}
+
+/// Drop the receipt's reduced `Goals:` section so the snapshot's full one is
+/// the only one the card parser reads.
+fn strip_goals_section(updates: &str) -> Cow<'_, str> {
+    let Some(start) = updates.find("\n\nGoals:\n") else {
+        return Cow::Borrowed(updates);
+    };
+    let body_start = start + "\n\nGoals:\n".len();
+    let body = &updates[body_start..];
+    let mut stream = serde_json::Deserializer::from_str(body).into_iter::<Vec<Value>>();
+    if !matches!(stream.next(), Some(Ok(_))) {
+        return Cow::Borrowed(updates);
+    }
+    let end = body_start + stream.byte_offset();
+    Cow::Owned(format!("{}{}", &updates[..start], &updates[end..]))
 }
 
 fn card_rows(rows: Vec<serde_json::Map<String, Value>>) -> serde_json::Result<Vec<TodoItem>> {
