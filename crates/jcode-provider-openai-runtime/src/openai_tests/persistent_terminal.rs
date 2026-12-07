@@ -152,6 +152,15 @@ async fn oauth_close_and_full_retry_keep_turn_affinity() {
 
 #[tokio::test]
 async fn oauth_effort_change_sends_new_effort_without_configuration_update() {
+    check_oauth_effort_change(false).await;
+}
+
+#[tokio::test]
+async fn oauth_effort_change_replays_the_same_prefix_after_socket_close() {
+    check_oauth_effort_change(true).await;
+}
+
+async fn check_oauth_effort_change(close_after_first: bool) {
     let _lock = jcode_base::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
     let _home = EnvVarGuard::set_path("JCODE_HOME", home.path());
@@ -174,7 +183,14 @@ async fn oauth_effort_change_sends_new_effort_without_configuration_update() {
         let original = prefix_test_request(&mut first).await;
         assert_eq!(original["reasoning"]["effort"], "low");
         prefix_test_response(&mut first, "first").await;
-        let frame = first.next().await;
+        if close_after_first {
+            first.close(None).await.unwrap();
+        }
+        let frame = if close_after_first {
+            None
+        } else {
+            first.next().await
+        };
         let (updated, mut socket) = match frame {
             Some(Ok(WsMessage::Text(text))) => {
                 (serde_json::from_str::<Value>(&text).unwrap(), first)
@@ -188,6 +204,14 @@ async fn oauth_effort_change_sends_new_effort_without_configuration_update() {
             other => panic!("unexpected WebSocket frame: {other:?}"),
         };
         assert_eq!(updated["reasoning"]["effort"], "high");
+        if close_after_first {
+            assert!(updated.get("previous_response_id").is_none());
+            let prefix = original["input"].as_array().unwrap();
+            let replay = updated["input"].as_array().unwrap();
+            assert!(!prefix.is_empty() && replay.starts_with(prefix));
+            assert_eq!(replay.last().unwrap()["role"], "user");
+            assert!(original["prompt_cache_key"].is_string());
+        }
         if let Some(previous) = updated.get("previous_response_id") {
             assert_eq!(previous, "first");
         }
@@ -357,15 +381,8 @@ async fn assert_delta_wire_excludes_saved_response_output(empty_completion: bool
                 request["prompt_cache_options"] = serde_json::json!({"mode":"implicit"});
             }
             assert!(matches!(
-                try_persistent_ws_continuation(
-                    &state,
-                    &credentials,
-                    &request,
-                    &input,
-                    &tx,
-                    None,
-                )
-                .await,
+                try_persistent_ws_continuation(&state, &credentials, &request, &input, &tx, None,)
+                    .await,
                 PersistentWsResult::Success
             ));
             if turn == 0 {
