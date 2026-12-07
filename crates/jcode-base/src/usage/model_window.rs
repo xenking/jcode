@@ -54,12 +54,8 @@ pub(crate) fn anthropic_model_window_reading(
         .model_scoped
         .iter()
         .find(|window| model_class(&window.model_name).as_deref() == Some(class.as_str()))?;
-    let ratio = anthropic_window_ratio_at(
-        usage,
-        window.utilization,
-        window.resets_at.as_deref(),
-        now,
-    )?;
+    let ratio =
+        anthropic_window_ratio_at(usage, window.utilization, window.resets_at.as_deref(), now)?;
     let carried = usage
         .carried_model_windows
         .iter()

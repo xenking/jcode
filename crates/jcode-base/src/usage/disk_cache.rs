@@ -298,8 +298,8 @@ fn carry_omitted_model_windows(snapshot: &mut Snapshot, previous: Option<&Snapsh
             .as_deref()
             .and_then(jcode_routing_meters::parse_rfc3339_unix)
             .is_some_and(|reset| reset.saturating_mul(1000) > now);
-        let recent = Duration::from_millis(now.saturating_sub(observed).max(0) as u64)
-            < LAST_GOOD_MAX_AGE;
+        let recent =
+            Duration::from_millis(now.saturating_sub(observed).max(0) as u64) < LAST_GOOD_MAX_AGE;
         if still_ahead && recent {
             snapshot
                 .model_scoped
@@ -1098,11 +1098,17 @@ mod tests {
             assert_eq!(kept.model_scoped.len(), 1);
             assert_eq!(kept.model_scoped[0].model_name, "Fable");
             assert_eq!(kept.model_scoped[0].utilization, 1.0);
-            assert_eq!(kept.carried_model_windows, [("Fable".to_string(), stated_at)]);
+            assert_eq!(
+                kept.carried_model_windows,
+                [("Fable".to_string(), stated_at)]
+            );
 
             // A third omission keeps the first sighting as its origin.
             let again = store_success(key, &general_only);
-            assert_eq!(again.carried_model_windows, [("Fable".to_string(), stated_at)]);
+            assert_eq!(
+                again.carried_model_windows,
+                [("Fable".to_string(), stated_at)]
+            );
 
             // The provider stating Fable again replaces the kept figure.
             let restated = store_success(key, &with_fable(sample(), 0.4, "2999-01-01T00:00:00Z"));
