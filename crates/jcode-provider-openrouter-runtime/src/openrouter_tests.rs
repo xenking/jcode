@@ -270,7 +270,7 @@ fn deepseek_image_input_explicit_model_inputs_take_precedence() {
                     ..Default::default()
                 },
                 jcode_base::config::NamedProviderModelConfig {
-                    id: "deepseek-v4-pro".to_string(),
+                    id: "deepseek-v4-flash".to_string(),
                     input: vec!["text".to_string(), "image".to_string()],
                     ..Default::default()
                 },
@@ -283,11 +283,21 @@ fn deepseek_image_input_explicit_model_inputs_take_precedence() {
             !provider.supports_image_input(),
             "{profile_id}: explicit text-only Flash"
         );
-        provider.set_model("deepseek-v4-pro").unwrap();
+        provider.set_model("deepseek-v4-flash").unwrap();
         assert!(
             provider.supports_image_input(),
-            "{profile_id}: explicit image-capable Pro"
+            "{profile_id}: explicit image-capable Flash"
         );
+    }
+}
+
+#[test]
+fn retired_deepseek_pro_cannot_replace_selected_flash() {
+    let provider = make_custom_compatible_provider();
+    provider.set_model("deepseek-v4-flash").unwrap();
+    for model in ["deepseek-v4-pro", "deepseek/deepseek-v4-pro"] {
+        assert!(provider.set_model(model).is_err(), "{model}");
+        assert_eq!(provider.model(), "deepseek-v4-flash");
     }
 }
 
