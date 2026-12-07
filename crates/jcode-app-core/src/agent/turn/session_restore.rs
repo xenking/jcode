@@ -82,7 +82,9 @@ impl Agent {
         let restore_cpu_start = crate::cpu_time::thread_cpu_ms();
         let load_start = Instant::now();
         let mut session = Session::load_for_resume(session_id)?;
-        if let Some(working_dir) = working_dir {
+        if let Some(working_dir) = working_dir
+            && session.working_dir() != Some(working_dir)
+        {
             session.apply_workspace(crate::session::Workspace {
                 working_dir: Some(working_dir.to_string()),
                 ..session.workspace()
