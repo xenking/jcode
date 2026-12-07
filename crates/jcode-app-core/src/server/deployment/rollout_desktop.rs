@@ -110,24 +110,34 @@ const PROFILE_ENV: &[&str] = &[
 
 #[cfg(target_os = "macos")]
 fn started_at(pid: u32) -> Result<std::time::SystemTime> {
+    Ok(bsd_start_time(&bsd_process_info(pid, false)?))
+}
+
+#[cfg(target_os = "macos")]
+fn bsd_process_info(pid: u32, include_zombies: bool) -> Result<libc::proc_bsdinfo> {
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
     // SAFETY: proc_pidinfo fills at most size bytes of the supplied buffer.
+    // XNU uses a nonzero PROC_PIDTBSDINFO arg to include zombies.
     let read = unsafe {
         libc::proc_pidinfo(
             pid as libc::c_int,
             libc::PROC_PIDTBSDINFO,
-            0,
+            u64::from(include_zombies),
             info.as_mut_ptr().cast(),
             size,
         )
     };
     anyhow::ensure!(read == size, "cannot determine PID {pid} start time");
     // SAFETY: proc_pidinfo filled all `size` bytes, checked above.
-    let info = unsafe { info.assume_init() };
-    Ok(std::time::UNIX_EPOCH
+    Ok(unsafe { info.assume_init() })
+}
+
+#[cfg(target_os = "macos")]
+fn bsd_start_time(info: &libc::proc_bsdinfo) -> std::time::SystemTime {
+    std::time::UNIX_EPOCH
         + Duration::from_secs(info.pbi_start_tvsec)
-        + Duration::from_micros(info.pbi_start_tvusec))
+        + Duration::from_micros(info.pbi_start_tvusec)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -423,6 +433,18 @@ impl BridgeProcess {
         self.is_live_with(
             || {
                 let Err(error) = jcode_sys::kill(self.pid as libc::pid_t, 0) else {
+                    // A zombie still answers kill(0), but cannot own sockets or
+                    // be retired. Never use this observation for a reused PID.
+                    if let Ok(info) = bsd_process_info(self.pid, true)
+                        && info.pbi_status == libc::SZOMB
+                    {
+                        anyhow::ensure!(
+                            bsd_start_time(&info) == self.start,
+                            "bridge process {} identity changed since discovery",
+                            self.pid
+                        );
+                        return Ok(false);
+                    }
                     return Ok(true);
                 };
                 if error.raw_os_error() == Some(libc::ESRCH) {
@@ -472,47 +494,13 @@ impl BridgeProcess {
     }
 }
 
-#[derive(Default)]
-struct UnixSockets {
-    paths: Vec<PathBuf>,
-    devices: Vec<String>,
-    peers: Vec<String>,
-    descriptors: usize,
-}
-
-fn parse_unix_sockets(listing: &str) -> UnixSockets {
-    let mut sockets = UnixSockets::default();
-    for line in listing.lines() {
-        if line.starts_with('f') {
-            sockets.descriptors += 1;
-        } else if let Some(device) = line.strip_prefix('d') {
-            sockets.devices.push(device.to_owned());
-        } else if let Some(name) = line.strip_prefix('n') {
-            if let Some(peer) = name.strip_prefix("->") {
-                sockets.peers.push(peer.to_owned());
-            } else if Path::new(name).is_absolute() {
-                sockets.paths.push(PathBuf::from(name));
-            }
-        }
-    }
-    sockets
-}
-
-fn unix_sockets(pid: u32) -> Result<UnixSockets> {
-    let listing =
-        output(Command::new("lsof").args(["-nP", "-a", "-p", &pid.to_string(), "-U", "-Ffdn"]))?;
-    Ok(parse_unix_sockets(&listing))
-}
-
+#[path = "rollout_desktop/bridge_sockets.rs"]
+mod bridge_sockets;
 #[cfg(target_os = "macos")]
-fn only_listener(sockets: &UnixSockets, socket: &Path) -> bool {
-    sockets.descriptors == 1
-        && sockets.peers.is_empty()
-        && sockets.paths.len() == 1
-        && same_path(&sockets.paths[0], socket)
-        && sockets.devices.len() == sockets.descriptors
-        && sockets.paths.len() + sockets.peers.len() == sockets.descriptors
-}
+use bridge_sockets::only_listener;
+use bridge_sockets::{UnixSockets, inspect_bridge_sockets, unix_sockets};
+#[cfg(all(test, target_os = "macos"))]
+use bridge_sockets::{inspect_bridge_sockets_with, parse_unix_sockets};
 
 fn desktop_bridge_process<'a>(
     peers: &[String],
@@ -949,31 +937,31 @@ fn user_bridge_processes_with_state(
             None if !process_exists(pid) => return Ok(None),
             None => bail!("cannot inspect bridge {pid} executable"),
         };
-        let observed = match unix_sockets(pid) {
-            Ok(observed) => observed,
-            Err(_) if !process_exists(pid) => return Ok(None),
-            Err(error) => {
-                return Err(error.context(format!(
-                    "cannot inspect bridge {pid} ({}); inspect clients with `lsof -nP -a -p {pid} -U`",
-                    executable.display()
-                )));
-            }
-        };
-        #[cfg(target_os = "macos")]
-        let complete = observed.devices.len() == observed.descriptors
-            && observed.paths.len() + observed.peers.len() == observed.descriptors;
-        let mut sockets = observed.paths;
-        sockets.sort();
-        sockets.dedup();
-        let bridge = BridgeProcess {
+        let mut bridge = BridgeProcess {
             pid,
             parent_pid,
             executable,
             #[cfg(target_os = "macos")]
             start,
-            sockets,
-            devices: observed.devices,
+            sockets: Vec::new(),
+            devices: Vec::new(),
         };
+        let Some(observed) = inspect_bridge_sockets(&bridge).with_context(|| {
+            format!(
+                "cannot inspect bridge {pid} ({}); inspect clients with `lsof -nP -a -p {pid} -U`",
+                bridge.executable.display()
+            )
+        })?
+        else {
+            return Ok(None);
+        };
+        #[cfg(target_os = "macos")]
+        let complete = observed.devices.len() == observed.descriptors
+            && observed.paths.len() + observed.peers.len() == observed.descriptors;
+        bridge.sockets = observed.paths;
+        bridge.sockets.sort();
+        bridge.sockets.dedup();
+        bridge.devices = observed.devices;
         #[cfg(target_os = "macos")]
         {
             let private_seat = complete && private_seat_bridge(&bridge, shared_state);

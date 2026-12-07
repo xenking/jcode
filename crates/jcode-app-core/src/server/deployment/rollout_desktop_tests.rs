@@ -259,6 +259,80 @@ fn bridge_identity_race_waits_for_exit_but_rejects_live_or_changed_pids() {
 }
 
 #[test]
+fn census_rechecks_an_inconclusive_socket_snapshot_before_skipping_an_exit() {
+    let live = std::cell::Cell::new(true);
+    let waits = std::cell::Cell::new(0);
+    let snapshot = inspect_bridge_sockets_with(
+        || bail!("lsof exited with exit status: 1"),
+        || Ok(live.get()),
+        |duration| {
+            assert_eq!(duration, Duration::from_millis(200));
+            waits.set(waits.get() + 1);
+            live.set(false);
+        },
+    )
+    .unwrap();
+    assert!(snapshot.is_none());
+    assert_eq!(waits.get(), 1);
+}
+
+#[test]
+fn census_never_skips_a_live_unreadable_or_changed_bridge() {
+    for changed in [false, true] {
+        let waits = std::cell::Cell::new(0);
+        let snapshots = std::cell::Cell::new(0);
+        let result = inspect_bridge_sockets_with(
+            || {
+                snapshots.set(snapshots.get() + 1);
+                bail!("lsof exited with exit status: 1")
+            },
+            || {
+                if changed {
+                    bail!("identity changed since discovery");
+                }
+                Ok(true)
+            },
+            |_| waits.set(waits.get() + 1),
+        );
+        let Err(error) = result else {
+            panic!("ambiguous inspection must block rollout");
+        };
+        if changed {
+            assert!(error.to_string().contains("identity changed"));
+            assert_eq!(snapshots.get(), 1);
+            assert_eq!(waits.get(), 0);
+        } else {
+            assert!(error.to_string().contains("lsof"));
+            assert_eq!(snapshots.get(), INSPECTION_ATTEMPTS);
+            assert_eq!(waits.get(), INSPECTION_ATTEMPTS - 1);
+        }
+    }
+}
+
+#[test]
+fn census_keeps_a_foreign_bridge_if_a_reinspection_succeeds() {
+    let attempts = std::cell::Cell::new(0);
+    let result = inspect_bridge_sockets_with(
+        || {
+            attempts.set(attempts.get() + 1);
+            if attempts.get() == 1 {
+                bail!("lsof exited with exit status: 1");
+            }
+            Ok(parse_unix_sockets(
+                "f3\nd0x777\nn/fixture/run/jcode-api.sock",
+            ))
+        },
+        || Ok(true),
+        |_| {},
+    )
+    .unwrap()
+    .expect("successful inspection must retain the foreign candidate");
+    assert_eq!(attempts.get(), 2);
+    assert_eq!(result.devices, ["0x777"]);
+    assert_eq!(result.paths, [PathBuf::from("/fixture/run/jcode-api.sock")]);
+}
+
+#[test]
 fn failed_identity_never_sends_retirement_or_signal() {
     struct Inconclusive<'a> {
         process: &'a BridgeProcess,
