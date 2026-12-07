@@ -35,6 +35,12 @@ struct Snapshot {
     seven_day_opus: Option<f32>,
     #[serde(default)]
     model_scoped: Vec<(String, f32, Option<String>)>,
+    /// Windows in `model_scoped` that this snapshot's response did not report
+    /// and that were kept from an earlier one: model name and the unix time
+    /// the provider last stated the figure. Every other window was stated by
+    /// the response itself, at `fetched_unix_ms`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    model_scoped_carried: Vec<(String, i64)>,
     extra_usage_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     credits: Option<jcode_usage_types::CreditsReport>,
@@ -265,6 +271,44 @@ fn is_rate_limit(error: &str) -> bool {
     error.contains("429") || error.contains("rate limit") || error.contains("Rate limited")
 }
 
+/// Keeps the model-scoped weekly windows an earlier response stated and this
+/// one left out. The usage endpoint and the response headers each report a
+/// different subset, so an omission is not a statement that the window is
+/// gone. A kept window speaks only until its own reset, and never past
+/// [`LAST_GOOD_MAX_AGE`] after the provider last stated it. After either, the
+/// figure is unconfirmed and drops out.
+fn carry_omitted_model_windows(snapshot: &mut Snapshot, previous: Option<&Snapshot>, now: i64) {
+    let Some(previous) = previous else {
+        return;
+    };
+    for (name, utilization, resets_at) in &previous.model_scoped {
+        if snapshot
+            .model_scoped
+            .iter()
+            .any(|(stated, ..)| stated.eq_ignore_ascii_case(name))
+        {
+            continue;
+        }
+        let observed = previous
+            .model_scoped_carried
+            .iter()
+            .find(|(carried, _)| carried == name)
+            .map_or(previous.fetched_unix_ms, |(_, observed)| *observed);
+        let still_ahead = resets_at
+            .as_deref()
+            .and_then(jcode_routing_meters::parse_rfc3339_unix)
+            .is_some_and(|reset| reset.saturating_mul(1000) > now);
+        let recent =
+            Duration::from_millis(now.saturating_sub(observed).max(0) as u64) < LAST_GOOD_MAX_AGE;
+        if still_ahead && recent {
+            snapshot
+                .model_scoped
+                .push((name.clone(), *utilization, resets_at.clone()));
+            snapshot.model_scoped_carried.push((name.clone(), observed));
+        }
+    }
+}
+
 fn to_usage(snapshot: &Snapshot, last_error: Option<String>) -> UsageData {
     UsageData {
         five_hour: snapshot.five_hour,
@@ -283,6 +327,7 @@ fn to_usage(snapshot: &Snapshot, last_error: Option<String>) -> UsageData {
                 },
             )
             .collect(),
+        carried_model_windows: snapshot.model_scoped_carried.clone(),
         extra_usage_enabled: snapshot.extra_usage_enabled,
         credits: snapshot.credits.clone(),
         fetched_at: Some(instant_for(snapshot.fetched_unix_ms)),
@@ -465,7 +510,12 @@ pub(super) fn store_response_limits(
                     .map(|reset| (good.seven_day, reset))
             })
         });
+        // Headers state no model-scoped window. The ones already known stay.
+        let mut carried = Snapshot::default();
+        carry_omitted_model_windows(&mut carried, previous, observed_at);
         let snapshot = Snapshot {
+            model_scoped: carried.model_scoped,
+            model_scoped_carried: carried.model_scoped_carried,
             fetched_unix_ms: observed_at,
             five_hour: five.as_ref().map_or(-1.0, |value| value.0),
             five_hour_resets_at: five.map(|value| value.1),
@@ -544,7 +594,7 @@ pub(super) fn store_success_with_reset_status(
     data: &UsageData,
     reset_status: Option<serde_json::Value>,
 ) -> UsageData {
-    let snapshot = Snapshot {
+    let mut snapshot = Snapshot {
         fetched_unix_ms: now_ms(),
         five_hour: data.five_hour,
         five_hour_resets_at: data.five_hour_resets_at.clone(),
@@ -558,6 +608,7 @@ pub(super) fn store_success_with_reset_status(
             .iter()
             .map(|w| (w.model_name.clone(), w.utilization, w.resets_at.clone()))
             .collect(),
+        model_scoped_carried: Vec::new(),
         extra_usage_enabled: data.extra_usage_enabled,
         credits: data.credits.clone(),
     };
@@ -566,6 +617,7 @@ pub(super) fn store_success_with_reset_status(
         if entry.adaptive_interval_secs == 0 && entry.error.as_deref().is_some_and(is_rate_limit) {
             entry.adaptive_interval_secs = RATE_LIMIT_BACKOFF.as_secs() * 2;
         }
+        carry_omitted_model_windows(&mut snapshot, entry.last_good.as_ref(), now_ms());
         entry.last_good = Some(snapshot);
         // A surface-gated placeholder carries no grant or session facts. It
         // must not erase a still-fresh evaluation or extend that evaluation's
@@ -1018,6 +1070,94 @@ mod tests {
             five_hour_resets_at: Some("2999-01-01T00:00:00Z".into()),
             ..Default::default()
         }
+    }
+
+    fn with_fable(mut usage: UsageData, utilization: f32, resets_at: &str) -> UsageData {
+        usage.model_scoped = vec![ModelScopedUsageWindow {
+            model_name: "Fable".into(),
+            utilization,
+            resets_at: Some(resets_at.into()),
+        }];
+        usage
+    }
+
+    /// The sequence the installed `jcode usage` produced: 94% general and a
+    /// full Fable week, then a response with only the general window at 93%.
+    #[test]
+    fn a_response_that_omits_fable_keeps_the_unexpired_window_with_its_origin() {
+        with_home(|| {
+            let key = "label:omits-fable";
+            let stated = store_success(key, &with_fable(sample(), 1.0, "2999-01-01T00:00:00Z"));
+            assert!(stated.carried_model_windows.is_empty());
+            let stated_at = load()[key].last_good.as_ref().unwrap().fetched_unix_ms;
+
+            let mut general_only = sample();
+            general_only.seven_day = 0.93;
+            let kept = store_success(key, &general_only);
+            assert_eq!(kept.seven_day, 0.93);
+            assert_eq!(kept.model_scoped.len(), 1);
+            assert_eq!(kept.model_scoped[0].model_name, "Fable");
+            assert_eq!(kept.model_scoped[0].utilization, 1.0);
+            assert_eq!(
+                kept.carried_model_windows,
+                [("Fable".to_string(), stated_at)]
+            );
+
+            // A third omission keeps the first sighting as its origin.
+            let again = store_success(key, &general_only);
+            assert_eq!(
+                again.carried_model_windows,
+                [("Fable".to_string(), stated_at)]
+            );
+
+            // The provider stating Fable again replaces the kept figure.
+            let restated = store_success(key, &with_fable(sample(), 0.4, "2999-01-01T00:00:00Z"));
+            assert_eq!(restated.model_scoped[0].utilization, 0.4);
+            assert!(restated.carried_model_windows.is_empty());
+        });
+    }
+
+    #[test]
+    fn an_omitted_fable_window_is_unconfirmed_after_its_reset() {
+        with_home(|| {
+            let key = "label:fable-rolled";
+            store_success(key, &with_fable(sample(), 1.0, "2999-01-01T00:00:00Z"));
+            update(key, |entry| {
+                let good = entry.last_good.as_mut().unwrap();
+                good.model_scoped[0].2 = Some("2020-01-01T00:00:00Z".into());
+            });
+            let after = store_success(key, &sample());
+            assert!(after.model_scoped.is_empty());
+            assert!(after.carried_model_windows.is_empty());
+        });
+    }
+
+    #[test]
+    fn a_redeemed_reset_does_not_bring_back_the_omitted_fable_window() {
+        with_home(|| {
+            let key = "label:fable-redeemed";
+            store_success(key, &with_fable(sample(), 1.0, "2999-01-01T00:00:00Z"));
+            invalidate(|candidate| candidate == key);
+            let after = store_success(key, &sample());
+            assert!(after.model_scoped.is_empty());
+            assert!(after.carried_model_windows.is_empty());
+        });
+    }
+
+    #[test]
+    fn response_headers_do_not_erase_the_known_fable_window() {
+        with_home(|| {
+            let key = "label:headers-fable";
+            store_success(key, &with_fable(sample(), 1.0, "2999-01-01T00:00:00Z"));
+            let after = store_response_limits(
+                key,
+                Some((0.5, "2999-01-01T00:00:00Z".into())),
+                Some((0.93, "2999-01-01T00:00:00Z".into())),
+            );
+            assert_eq!(after.model_scoped.len(), 1);
+            assert_eq!(after.model_scoped[0].utilization, 1.0);
+            assert_eq!(after.carried_model_windows.len(), 1);
+        });
     }
 
     #[test]

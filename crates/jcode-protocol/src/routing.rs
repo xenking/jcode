@@ -3,6 +3,7 @@
 
 pub use jcode_session_types::routing::{
     ROUTING_CAPABILITY, RoutingAccountView, RoutingApiKeyView, RoutingBudgetView,
-    RoutingGateChoice, RoutingGateLimit, RoutingGateOption, RoutingGateTarget, RoutingGateWait,
-    RoutingIntentAction, RoutingKeyView, RoutingView, RoutingWindowView,
+    RoutingGateChoice, RoutingGateLimit, RoutingGateModelChoice, RoutingGateOption,
+    RoutingGateTarget, RoutingGateWait, RoutingIntentAction, RoutingKeyView, RoutingView,
+    RoutingWindowView,
 };

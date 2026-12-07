@@ -31,7 +31,8 @@ use jcode_routing_policy::{
 pub use jcode_routing_policy::{CacheContext, CacheFactors, Seam};
 
 use crate::protocol::{
-    RoutingGateChoice, RoutingGateLimit, RoutingGateOption, RoutingGateTarget, ServerEvent,
+    RoutingGateChoice, RoutingGateLimit, RoutingGateModelChoice, RoutingGateOption,
+    RoutingGateTarget, ServerEvent,
 };
 use crate::usage::ResetMode;
 
@@ -441,12 +442,29 @@ impl RoutingService {
                 limit: account.as_ref().map(|account| {
                     let reading = limit_reading.as_ref();
                     let percent = reading.and_then(|reading| reading.percent);
+                    // A provider refusal (HTTP 429) names no window of its
+                    // own. Show what the meters last measured for this exact
+                    // account and model instead, never a guessed figure.
+                    let measured = reading.is_none().then(|| {
+                        measured_for_model(
+                            &evaluation.snapshot,
+                            account,
+                            jcode_routing_meters::model_class(&input.model).as_deref(),
+                            now,
+                        )
+                    });
+                    let measured = measured.flatten();
                     RoutingGateLimit {
                         account: account.to_string(),
                         model: input.model.clone(),
                         provider: account.provider().into(),
-                        window: reading.map(|reading| reading.window.to_string()),
-                        used_percent: percent.map(|(used, _)| used),
+                        window: reading
+                            .map(|reading| reading.window.to_string())
+                            .or_else(|| measured.as_ref().map(|(window, _)| window.clone())),
+                        used_percent: percent
+                            .map(|(used, _)| used)
+                            .or_else(|| measured.as_ref().map(|(_, used)| *used)),
+                        // The ceiling is the policy's; a measurement has none.
                         threshold_percent: percent.map(|(_, threshold)| threshold),
                     }
                 }),
@@ -854,6 +872,29 @@ impl RoutingService {
     }
 }
 
+/// The window and percent the meters last measured for `account` on a model of
+/// `class`: the fullest unexpired percent window that belongs to that class
+/// alone. A window of the whole account says nothing about this model, and no
+/// such measurement is no answer.
+fn measured_for_model(
+    snapshot: &Snapshot,
+    account: &AccountId,
+    class: Option<&str>,
+    now: i64,
+) -> Option<(String, f64)> {
+    let class = class?;
+    snapshot
+        .accounts
+        .get(account)?
+        .readings
+        .iter()
+        .filter(|reading| reading.unit == jcode_routing_policy::config::Unit::Percent)
+        .filter(|reading| reading.model_class.as_deref() == Some(class))
+        .filter(|reading| reading.resets_at.is_none_or(|reset| reset > now))
+        .max_by(|left, right| left.used.total_cmp(&right.used))
+        .map(|reading| (reading.window.to_string(), reading.used))
+}
+
 fn decide_with(
     policy: &Policy,
     snapshot: &Snapshot,
@@ -905,7 +946,7 @@ fn role_label(role: Role) -> &'static str {
 }
 
 fn wire_option(option: &GateOption, targets: &[OfferedRoute]) -> RoutingGateOption {
-    let target = |id: &AccountId| {
+    let target = |id: &AccountId, include_choices: bool| {
         targets
             .iter()
             .find(|offered| &offered.route.account == id)
@@ -913,18 +954,34 @@ fn wire_option(option: &GateOption, targets: &[OfferedRoute]) -> RoutingGateOpti
                 model: offered.route.selection.model.clone(),
                 provider: offered.route.selection.provider_label.clone(),
                 paid: offered.paid(),
+                model_choices: if include_choices {
+                    targets
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, offer)| &offer.route.account == id)
+                        .map(|(route_id, offer)| RoutingGateModelChoice {
+                            route_id,
+                            model: offer.route.selection.model.clone(),
+                            provider: offer.route.selection.provider_label.clone(),
+                            api_method: offer.route.selection.api_method.clone(),
+                            paid: offer.paid(),
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                },
             })
     };
     match option {
         GateOption::Switch { account, detail } => RoutingGateOption::Switch {
             account: account.to_string(),
             detail: detail.clone(),
-            target: target(account),
+            target: target(account, true),
         },
         GateOption::CompactSwitch { account, detail } => RoutingGateOption::CompactSwitch {
             account: account.to_string(),
             detail: detail.clone(),
-            target: target(account),
+            target: target(account, false),
         },
         GateOption::RedeemReset {
             account,

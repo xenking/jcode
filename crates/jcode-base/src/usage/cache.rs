@@ -877,6 +877,7 @@ pub(super) fn usage_data_from_provider_report(report: &ProviderUsage) -> UsageDa
         seven_day_resets_at: seven_day.and_then(|limit| limit.resets_at.clone()),
         seven_day_opus: seven_day_opus.map(|limit| usage_percent_to_ratio(limit.usage_percent)),
         model_scoped,
+        carried_model_windows: Vec::new(),
         extra_usage_enabled: extra_usage_enabled.unwrap_or(false),
         credits: report.credits.clone(),
         fetched_at: Some(Instant::now()),

@@ -241,6 +241,110 @@ fn catalog_route(id: &str, model: &str) -> GateRoute {
     }
 }
 
+fn gate_models(options: &[RoutingGateOption]) -> impl Iterator<Item = &RoutingGateModelChoice> {
+    options
+        .iter()
+        .filter_map(|option| match option {
+            RoutingGateOption::Switch {
+                target: Some(target),
+                ..
+            } => Some(&target.model_choices),
+            _ => None,
+        })
+        .flatten()
+}
+
+#[tokio::test]
+async fn gate_revalidates_fable_aliases_on_a_model_scoped_reset() {
+    let env = FakeEnv::new(
+        RoutingMode::Auto,
+        &[("openai:origin", 1), ("claude:team", 2)],
+    );
+    env.set_used("openai:origin", 100.0);
+    env.set_used("claude:team", 40.0);
+    let service = Arc::new(RoutingService::new(env.clone()));
+    let target = account("claude:team");
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let sink = CatalogSink {
+        events: Sink(tx),
+        routes: ["claude-fable-5", "claude-fable-5-2", "claude-sonnet-5"]
+            .into_iter()
+            .map(|model| GateRoute {
+                account: target.clone(),
+                selection: RouteSelection {
+                    model: model.into(),
+                    runtime_key: jcode_provider_core::RuntimeKey::ClaudeOAuth,
+                    api_method: "claude-oauth@team".into(),
+                    provider_label: "Anthropic".into(),
+                    detail: String::new(),
+                },
+            })
+            .collect(),
+    };
+    let request = TurnInput {
+        provider: "openai".into(),
+        model: "gpt-6.2-sol".into(),
+        ..input("openai:origin", Seam::Cold, Role::Interactive)
+    };
+    let turn = tokio::spawn({
+        let service = service.clone();
+        async move { service.route(&request, &sink).await }
+    });
+    let Some(ServerEvent::RoutingGate {
+        gate_id, options, ..
+    }) = events.recv().await
+    else {
+        panic!("the exhausted origin should raise a gate");
+    };
+    let candidate = gate_models(&options)
+        .find(|model| model.model == "claude-fable-5")
+        .unwrap();
+    assert!(gate_models(&options).any(|model| model.model == "claude-fable-5-2"));
+    lock(&env.readings).get_mut(&target).unwrap().push(Reading {
+        model_class: Some("fable".into()),
+        unit: Unit::Percent,
+        window: Window::days(7),
+        used: 100.0,
+        limit: None,
+        resets_at: Some(NOW + 3600),
+    });
+    assert!(service.answer_gate(
+        "session-1",
+        &gate_id,
+        RoutingGateChoice::SwitchModel {
+            route_id: candidate.route_id
+        }
+    ));
+    assert!(matches!(
+        events.recv().await,
+        Some(ServerEvent::RoutingGateClosed { .. })
+    ));
+    let Some(ServerEvent::RoutingGate {
+        gate_id, options, ..
+    }) = events.recv().await
+    else {
+        panic!("the selected model exhausted its own window before confirmation");
+    };
+    let models = gate_models(&options).collect::<Vec<_>>();
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].model, "claude-sonnet-5");
+    assert!(service.answer_gate(
+        "session-1",
+        &gate_id,
+        RoutingGateChoice::SwitchModel {
+            route_id: models[0].route_id
+        }
+    ));
+    let Plan::GateSwitch {
+        outcome, selection, ..
+    } = turn.await.unwrap().unwrap()
+    else {
+        panic!("the different model on the same account should still serve");
+    };
+    assert_eq!(outcome.account, target);
+    assert_eq!(selection.model, "claude-sonnet-5");
+}
+
 #[tokio::test]
 async fn gate_rechecks_a_catalog_target_and_switches_only_to_the_chosen_route() {
     let env = FakeEnv::new(
@@ -256,10 +360,11 @@ async fn gate_rechecks_a_catalog_target_and_switches_only_to_the_chosen_route() 
     let service = Arc::new(RoutingService::new(env.clone()));
     let stale = catalog_route("openai:stale", "model-second");
     let ready = catalog_route("openai:ready", "model-third");
+    let selected = catalog_route("openai:ready", "model-fourth");
     let (tx, mut events) = mpsc::unbounded_channel();
     let sink = CatalogSink {
         events: Sink(tx),
-        routes: vec![stale.clone(), ready.clone()],
+        routes: vec![stale.clone(), ready.clone(), selected.clone()],
     };
     let request = input("claude:a", Seam::Cold, Role::Interactive);
     let turn = tokio::spawn({
@@ -290,6 +395,22 @@ async fn gate_rechecks_a_catalog_target_and_switches_only_to_the_chosen_route() 
         ]
     );
     assert!(!turn.is_finished());
+    let route_id = |options: &[RoutingGateOption], model: &str| {
+        options
+            .iter()
+            .find_map(|option| match option {
+                RoutingGateOption::Switch {
+                    target: Some(target),
+                    ..
+                } => target
+                    .model_choices
+                    .iter()
+                    .find(|choice| choice.model == model)
+                    .map(|choice| choice.route_id),
+                _ => None,
+            })
+            .expect("the exact model should be offered")
+    };
 
     let (routing, egress) = env.routing();
     let policy = Policy::from_config(&routing, &egress).unwrap();
@@ -298,8 +419,8 @@ async fn gate_rechecks_a_catalog_target_and_switches_only_to_the_chosen_route() 
     assert!(service.answer_gate(
         "session-1",
         &gate_id,
-        RoutingGateChoice::Switch {
-            account: stale.account.to_string()
+        RoutingGateChoice::SwitchModel {
+            route_id: route_id(&options, &stale.selection.model)
         }
     ));
     assert!(matches!(
@@ -316,8 +437,8 @@ async fn gate_rechecks_a_catalog_target_and_switches_only_to_the_chosen_route() 
     assert!(service.answer_gate(
         "session-1",
         &gate_id,
-        RoutingGateChoice::Switch {
-            account: ready.account.to_string()
+        RoutingGateChoice::SwitchModel {
+            route_id: route_id(&options, &selected.selection.model)
         }
     ));
     let Plan::GateSwitch {
@@ -330,7 +451,7 @@ async fn gate_rechecks_a_catalog_target_and_switches_only_to_the_chosen_route() 
     };
     assert_eq!(
         (outcome.account, selection),
-        (ready.account, ready.selection)
+        (selected.account, selected.selection)
     );
     assert!(
         env.state().sessions.is_empty(),
@@ -692,6 +813,54 @@ async fn a_subagent_is_blocked_instead_of_gated() {
 
     assert!(result.unwrap_err().contains("claude:a"));
     assert!(events.try_recv().is_err(), "no gate event for a subagent");
+}
+
+/// A provider refusal names no window. The card shows what the meters last
+/// measured for this exact account and model, and no ceiling the policy never set.
+#[tokio::test]
+async fn a_refusal_gate_shows_the_last_measured_window_of_that_model() {
+    let env = FakeEnv::new(RoutingMode::Auto, &[("claude:a", 1)]);
+    env.on_limit("claude:a", OnLimit::Ask);
+    let a = account("claude:a");
+    let window = |class: Option<&str>, used: f64| Reading {
+        window: Window::days(7),
+        unit: Unit::Percent,
+        used,
+        limit: None,
+        resets_at: Some(NOW + 3_600),
+        model_class: class.map(str::to_owned),
+    };
+    lock(&env.readings).insert(
+        a.clone(),
+        vec![window(None, 6.0), window(Some("fable"), 61.0)],
+    );
+    let service = RoutingService::new(env.clone());
+    service.record_failure(&a, "usage limit reached");
+    let gate_limit = |model: &str| {
+        let service = &service;
+        let turn = TurnInput {
+            model: model.into(),
+            ..input("claude:a", Seam::Warm, Role::Interactive)
+        };
+        async move {
+            match service.plan(&turn).await {
+                Plan::Gate(request) => request.limit,
+                other => panic!("the refused only account should gate: {other:?}"),
+            }
+        }
+    };
+
+    let fable = gate_limit("claude-fable-5-2").await.unwrap();
+    assert_eq!(fable.window.as_deref(), Some("1w"));
+    assert_eq!(fable.used_percent, Some(61.0));
+    assert_eq!(fable.threshold_percent, None, "no ceiling is invented");
+
+    let opus = gate_limit("claude-opus-5-5").await.unwrap();
+    assert_eq!(
+        (opus.window, opus.used_percent),
+        (None, None),
+        "another model's refusal is not given Fable's window"
+    );
 }
 
 #[tokio::test]

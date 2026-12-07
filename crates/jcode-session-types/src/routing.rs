@@ -35,6 +35,18 @@ pub struct RoutingGateTarget {
     pub model: String,
     pub provider: String,
     pub paid: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_choices: Vec<RoutingGateModelChoice>,
+}
+
+/// A catalog route selectable by its position in this gate's immutable offer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoutingGateModelChoice {
+    pub route_id: usize,
+    pub model: String,
+    pub provider: String,
+    pub api_method: String,
+    pub paid: bool,
 }
 
 /// One way out of a routing gate.
@@ -72,6 +84,8 @@ pub enum RoutingGateOption {
 pub enum RoutingGateChoice {
     /// Move this session to `account` and run the turn there.
     Switch { account: String },
+    /// Run the waiting turn on this exact route from the gate's offer.
+    SwitchModel { route_id: usize },
     /// Compact on the current account, then move to `account`.
     CompactSwitch { account: String },
     /// Redeem the offered reset grant and run the turn where it is.

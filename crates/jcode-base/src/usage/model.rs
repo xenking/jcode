@@ -92,6 +92,10 @@ pub struct UsageData {
     pub seven_day_opus: Option<f32>,
     /// Model-specific weekly windows returned by newer OAuth usage responses.
     pub model_scoped: Vec<ModelScopedUsageWindow>,
+    /// Windows in `model_scoped` that the latest response left out and that
+    /// were kept from an earlier one: model name and the unix milliseconds
+    /// the provider last stated the figure.
+    pub carried_model_windows: Vec<(String, i64)>,
     /// Whether extra usage (long context, etc.) is enabled
     pub extra_usage_enabled: bool,
     /// Credit balance and spend, for accounts paid in credits or dollars.
