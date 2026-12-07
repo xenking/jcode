@@ -30,6 +30,7 @@ Hesitate for destructive or non-reversible actions. Examples: Completing a payme
 <!-- tools: bash -->Use `bash` for shell work when these tools do not fit.
 <!-- tools: codemode -->When available, use `codemode` for five or more tool calls, dependent chains, loops over results, or summarizing large intermediate outputs.
 <!-- tools: batch -->Use `batch` for a few independent calls whose full results are needed.
+<!-- tools: macos_computer_use -->For requested native macOS UI work, consider `macos_computer_use` when programmatic checks cannot prove the behavior. Use `discover` for its actions, respect consent, and prefer window-scoped background access. Orca-specific skills describe Orca, not a prerequisite for this tool.
 
 ## Dont
 
