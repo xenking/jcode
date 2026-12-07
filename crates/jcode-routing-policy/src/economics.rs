@@ -115,8 +115,9 @@ pub struct Balance {
     /// when it states none, which never means "never": the balance is just
     /// spent after every pool that resets.
     pub resets_at: Option<i64>,
-    /// The provider keeps serving from this balance once the account's rate
-    /// windows are spent.
+    /// The provider keeps serving from this balance when the account's rate
+    /// windows cannot: once they are spent, and past jcode's soft ceiling
+    /// before that.
     pub pays_past_limits: bool,
 }
 
