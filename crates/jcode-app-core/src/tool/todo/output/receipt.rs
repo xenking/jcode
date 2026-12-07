@@ -76,6 +76,11 @@ pub(super) fn render(input: Receipt<'_>) -> Result<Option<String>> {
         let Some(public) = before_public.get(row.id.as_str()) else {
             continue;
         };
+        // A row another writer added and this call dropped was never named to
+        // the model, so it is not a removal from the model's picture.
+        if !seen_public.contains_key(row.id.as_str()) {
+            continue;
+        }
         match after_map.get(row.id.as_str()).copied() {
             None => removed.push(name_of(public)),
             Some(new) if new.get("name") != public.get("name") => removed.push(name_of(public)),
@@ -86,12 +91,17 @@ pub(super) fn render(input: Receipt<'_>) -> Result<Option<String>> {
     // themselves stay one read_result away, and echoing all of them is what
     // made a long session's receipts grow with its plan.
     let mut other_lanes: BTreeMap<&str, usize> = BTreeMap::new();
+    let touched = |id: &str| {
+        own.contains(id) || (before_public.contains_key(id) && !after_map.contains_key(id))
+    };
     let mut ids: HashSet<&str> = seen_public.keys().copied().collect();
     ids.extend(before_public.keys().copied());
     for id in ids {
         let at_view = seen_public.get(id);
         let at_call = before_public.get(id);
-        if at_view == at_call || own.contains(id) {
+        // A row this call changed, renamed or deleted is this call's change,
+        // not another writer's, even when its old identity is gone.
+        if at_view == at_call || touched(id) {
             continue;
         }
         let lane = after_map
