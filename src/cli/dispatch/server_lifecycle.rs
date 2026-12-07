@@ -43,13 +43,12 @@ pub(super) async fn await_supervised_turn() {
     let mut last = None;
     loop {
         let listener_live = server::has_live_listener(&socket).await;
-        let turn =
-            server::owner_stop::supervised_turn(listener_live, &server::owner_stop::peek(&socket));
+        let turn = server::supervision::supervised_turn(&socket, listener_live);
         if last != Some(turn) {
             crate::logging::info(&format!("Supervised start: {turn:?}"));
             last = Some(turn);
         }
-        if turn == server::owner_stop::SupervisedTurn::Serve {
+        if turn == server::supervision::SupervisedTurn::Serve {
             return;
         }
         tokio::time::sleep(SUPERVISED_POLL).await;

@@ -924,7 +924,7 @@ impl Agent {
 mod turn_usage;
 use turn_usage::turn_token_usage_after;
 #[cfg(test)]
-#[path = "turn_token_usage_tests.rs"]
+#[path = "tests/turn_token_usage_tests.rs"]
 mod turn_token_usage_tests;
 
 impl Agent {

@@ -293,7 +293,7 @@ impl Agent {
 }
 
 #[cfg(test)]
-#[path = "turn_ownership_gateway_tests.rs"]
+#[path = "tests/turn_ownership_gateway_tests.rs"]
 mod gateway_tests;
 
 #[cfg(test)]

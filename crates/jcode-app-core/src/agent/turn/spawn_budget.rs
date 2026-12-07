@@ -328,5 +328,5 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "spawn_budget_runtime_tests.rs"]
+#[path = "tests/spawn_budget_runtime_tests.rs"]
 mod runtime_tests;

@@ -1729,5 +1729,5 @@ impl Agent {
 }
 
 #[cfg(test)]
-#[path = "turn_loops_tests.rs"]
+#[path = "tests/turn_loops_tests.rs"]
 mod tests;

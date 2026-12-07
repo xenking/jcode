@@ -46,26 +46,6 @@ fn path(socket: &Path) -> Result<PathBuf> {
     Ok(crate::storage::jcode_dir()?.join(format!("owner-stop-{:016x}.json", socket_key(socket))))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SupervisedTurn {
-    Serve,
-    WaitForDaemon,
-    WaitForClient,
-}
-
-pub fn supervised_turn(
-    listener_live: bool,
-    owner_stop: &Result<Option<OwnerStop>>,
-) -> SupervisedTurn {
-    if listener_live {
-        SupervisedTurn::WaitForDaemon
-    } else if !matches!(owner_stop, Ok(None)) {
-        SupervisedTurn::WaitForClient
-    } else {
-        SupervisedTurn::Serve
-    }
-}
-
 const SHUTDOWN_PREFIX: &str = "shutdown-";
 
 pub(in crate::server) fn shutdown_id(socket: &Path, pid: u32) -> String {
@@ -178,7 +158,7 @@ pub fn clear(socket: &Path) -> Result<()> {
     remove(&path(socket)?)
 }
 
-pub fn peek(socket: &Path) -> Result<Option<OwnerStop>> {
+pub(in crate::server) fn peek(socket: &Path) -> Result<Option<OwnerStop>> {
     read(&path(socket)?)
 }
 

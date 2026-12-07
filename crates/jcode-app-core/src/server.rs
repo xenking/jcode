@@ -136,6 +136,8 @@ mod reload_transcript;
 #[path = "server/execution/routing/routing_view_request.rs"]
 mod routing_view_request;
 pub use reload_recovery::owner_stop;
+#[path = "server/runtime_support/supervision.rs"]
+pub mod supervision;
 pub use reload_recovery::{ReloadRecoverySummary, recovery_summary as reload_recovery_summary};
 #[path = "server/coordination/workers/ask_chain.rs"]
 pub(crate) mod ask_chain;
