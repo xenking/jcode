@@ -1548,6 +1548,27 @@ fn turn_done_reports_interrupts_left_in_the_queue() {
 }
 
 #[test]
+fn only_explicit_turn_messages_forward_cache_pause_resume() {
+    for (req, no_reply, resume, expected) in [
+        ("send_message", false, true, Some(true)),
+        ("send_skill_message", false, true, Some(true)),
+        ("send_message", false, false, None),
+        ("send_message", true, true, None),
+    ] {
+        let mut state = state_with_session();
+        let out = state.api_request_to_legacy(&json!({
+            "req": req, "id": 27, "session_id": "s1", "content": "new prompt",
+            "no_reply": no_reply, "resume_cache_pause": resume
+        }));
+        assert_eq!(out.len(), 1, "resume must travel with the message");
+        let message = legacy_out(&out);
+        assert_eq!(message["type"], "message");
+        assert_eq!(message["content"], "new prompt");
+        assert_eq!(message["resume_cache_pause"].as_bool(), expected, "{req}");
+    }
+}
+
+#[test]
 fn context_only_message_waits_for_persistence_event_and_replies_ok() {
     let mut state = state_with_session();
     let out = state.api_request_to_legacy(&json!({
