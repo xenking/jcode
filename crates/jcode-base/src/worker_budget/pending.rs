@@ -198,7 +198,8 @@ pub(super) fn submit_in(
             phase: BudgetPhase::Requested,
             at: now,
         };
-        budget.paused_since = Some(now);
+        // Waiting for the decision does not count against the runtime.
+        budget.settle(now);
     }
     audit(&tx, &request, None, now)?;
     budget.pending = Some(request.clone());

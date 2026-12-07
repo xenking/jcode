@@ -75,7 +75,6 @@ impl Agent {
                 ToolRoundEnd::TurnOver
             )
         {
-            worker_budget.runtime_ended(&mut self.session)?;
             return Ok(());
         }
 
@@ -1916,12 +1915,10 @@ impl Agent {
                 self.run_streamed_tool_round(round).await?,
                 ToolRoundEnd::TurnOver
             ) {
-                worker_budget.runtime_ended(&mut self.session)?;
                 return Ok(());
             }
         }
 
-        worker_budget.runtime_ended(&mut self.session)?;
         Ok(())
     }
 }

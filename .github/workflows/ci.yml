@@ -169,6 +169,7 @@ jobs:
           python3 tests/test_justrust_ci_run.py
           python3 scripts/test_safety_budgets.py
           python3 tests/test_bash_platform_guards.py
+          python3 scripts/test_jcode_daemon_launchd.py
 
       - name: Enforce swarm registry lock order
         if: ${{ !cancelled() }}

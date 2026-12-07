@@ -885,10 +885,10 @@ impl Registry {
 
         let mut input = input;
         let reporting = !is_custom && budget_reporting_call(resolved_name, &input);
-        let native_budget = jcode_base::worker_budget::admit_tool(&ctx.session_id, reporting)?;
+        let tool_budget = jcode_base::worker_budget::admit_tool(&ctx.session_id, reporting)?;
         let mut gate_context: Vec<String> = Vec::new();
         if let Some(outcome) =
-            worker_write_guard::gate(resolved_name, &input, &ctx, native_budget).await?
+            worker_write_guard::gate(resolved_name, &input, &ctx, tool_budget).await?
         {
             gate_context = outcome.additional_context;
             if let Some(updated) = outcome.updated_input {
