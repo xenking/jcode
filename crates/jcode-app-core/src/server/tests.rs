@@ -780,6 +780,111 @@ async fn reports_finished_during_a_long_turn_join_that_turn_instead_of_following
     );
 }
 
+/// The real drain, not a simulation: a report already offered to the owner's
+/// queue is taken by the running turn at its own safe point, and the queued
+/// wake then retires on that receipt without opening a second turn.
+#[tokio::test]
+async fn running_turn_drains_an_offered_report_and_the_wake_does_not_follow_it() {
+    let _env_lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().expect("create temporary JCODE_HOME");
+    let _home_guard = ScopedEnvVar::set("JCODE_HOME", home.path());
+    let provider = Arc::new(StreamingMockProvider::default());
+    for _ in 0..4 {
+        provider.queue_response(vec![
+            StreamEvent::TextDelta("Answer.".into()),
+            StreamEvent::MessageEnd { stop_reason: None },
+        ]);
+    }
+    let agent = test_agent(provider).await;
+    let (session_id, queue) = {
+        let guard = agent.lock().await;
+        (guard.session_id().to_string(), guard.soft_interrupt_queue())
+    };
+    crate::todo::save_todos(&session_id, &[todo_with_status("in_progress")]).unwrap();
+    let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
+        HashMap::from([(session_id.clone(), agent.clone())]),
+    ));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let members = Arc::new(RwLock::new(HashMap::from([(
+        session_id.clone(),
+        attached_swarm_member(&session_id, tx),
+    )])));
+    let (swarms, history, counter, events) = empty_swarm_status_state();
+    let swarm = || {
+        super::live_turn::LiveTurnSwarmContext::new(&members, &swarms, &history, &counter, &events)
+    };
+    let (meta, message) = ready_report("fox", 7, "found a regression");
+    let id = meta.delivery_id();
+    crate::wake_store::DeferredWake {
+        session_id: session_id.clone(),
+        input: crate::wake_store::WakeInput {
+            message: message.clone(),
+            images: Vec::new(),
+            system_reminder: None,
+            display_role: Some(crate::session::StoredDisplayRole::AutomaticWake(
+                jcode_session_types::WakeKind::WorkerReported.into(),
+            )),
+            status_detail: None,
+            report: Some(meta.clone()),
+        },
+    }
+    .persist(&id)
+    .unwrap();
+    queue
+        .lock()
+        .unwrap()
+        .push(crate::server::session_control::steering_message(
+            message.clone(),
+            Vec::new(),
+            false,
+            jcode_agent_runtime::SoftInterruptSource::AutomaticWake(
+                jcode_session_types::WakeKind::WorkerReported,
+            ),
+            Some(id.clone()),
+        ));
+    crate::incoming_message::bind(&session_id, &queue);
+    let turn = agent.clone().lock_owned().await;
+    assert!(
+        super::live_turn::spawn_tracked_live_turn_with_images(
+            &session_id,
+            turn,
+            crate::wake_store::WakeInput {
+                message: "Carry on.".into(),
+                images: Vec::new(),
+                system_reminder: None,
+                display_role: None,
+                status_detail: None,
+                report: None,
+            },
+            swarm(),
+        )
+        .await
+    );
+    super::live_turn::deferred_wake::resume_wake(&id, &sessions, swarm()).unwrap();
+    timeout(Duration::from_secs(10), async {
+        while crate::wake_store::wake_path(&id).unwrap().exists() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the drained report must retire its wake");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let mut done = 0;
+    while let Ok(event) = rx.try_recv() {
+        if matches!(unwrap_test_turn_event(event), ServerEvent::Done { .. }) {
+            done += 1;
+        }
+    }
+    let guard = agent.lock().await;
+    let receipt = format!("queued:{}", serde_json::to_string(&[&id]).unwrap());
+    let rows = guard
+        .iter_messages()
+        .filter(|message| message.id == receipt)
+        .count();
+    assert_eq!(rows, 1, "the report is in the transcript exactly once");
+    assert_eq!(done, 1, "one turn, none opened for the report after it");
+}
+
 #[tokio::test]
 async fn swarm_worker_report_does_not_revive_cancelled_root() {
     let _env_lock = crate::storage::lock_test_env();
