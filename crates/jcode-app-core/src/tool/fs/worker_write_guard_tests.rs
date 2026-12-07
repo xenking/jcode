@@ -234,6 +234,7 @@ async fn worker_bash_is_judged_by_its_write_targets_not_its_text() {
         format!("bash -c 'echo > {root}/config.toml'"),
         format!("eval 'printf x > \"{root}/config.toml\"'"),
         format!("truncate -s 0 {root}/worker-budgets*"),
+        format!("rm {root}/push-freeze"),
     ] {
         refused(&tools, repo.path(), "bash", json!({"command": command})).await;
     }

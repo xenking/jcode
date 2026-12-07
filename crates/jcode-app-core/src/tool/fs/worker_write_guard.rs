@@ -70,6 +70,7 @@ fn block_protected_write(
     let ledger = home.join(jcode_base::worker_budget::LEDGER_FILENAME);
     let protected_files = [
         home.join("config.toml"),
+        home.join("push-freeze"),
         ledger.with_extension("sqlite3-wal"),
         ledger.with_extension("sqlite3-shm"),
         ledger.with_extension("sqlite3-journal"),
