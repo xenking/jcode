@@ -74,7 +74,10 @@ const CAPABILITIES: &[Capability] = &[
     cap("edit_queued_prompt_with_attachments", "editQueuedPrompt"),
     cap("get_history", "getHistory"),
     cap("get_history_page", "getHistoryPage"),
-    cap("get_history_page_compact_errors", "getHistoryPageCompactErrors"),
+    cap(
+        "get_history_page_compact_errors",
+        "getHistoryPageCompactErrors",
+    ),
     cap("get_history_image", "getHistoryImage"),
     cap("get_compacted_history", "getCompactedHistory"),
     cap("get_history_with_images", "getHistoryWithImages"),

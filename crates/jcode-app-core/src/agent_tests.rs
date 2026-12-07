@@ -1655,10 +1655,10 @@ fn transcript_texts(agent: &Agent) -> Vec<String> {
         .collect()
 }
 
-#[path = "agent_tests/mcp/deferred_tools.rs"]
-mod deferred_tools;
 #[path = "agent_tests/mcp/context_accounting.rs"]
 mod context_accounting;
+#[path = "agent_tests/mcp/deferred_tools.rs"]
+mod deferred_tools;
 
 #[test]
 fn skill_installed_mid_session_keeps_system_prompt_stable_and_is_announced_once() {
