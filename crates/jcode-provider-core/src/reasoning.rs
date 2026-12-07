@@ -172,17 +172,18 @@ pub fn openai_reasoning_efforts(
 
 /// Rungs of the canonical effort ladder, weakest first, as `(level, glyph)`.
 ///
-/// The glyph is a filling circle (the status-line ladder): the UI shows the
+/// `none` and `minimal` keep their circle marks; low through max use the
+/// Spark family (✧ ✦ ✶ ✷ ✹), each a single-cell glyph. The UI shows the
 /// symbol alone where hover text is available and prefixes list rows with it.
 /// Swarm modes are orchestration sentinels, not rungs, so they have no glyph.
 const EFFORT_GLYPHS: &[(&str, &str)] = &[
     ("none", "⦸"),
     ("minimal", "○"),
-    ("low", "◔"),
-    ("medium", "◑"),
-    ("high", "◒"),
-    ("xhigh", "◕"),
-    ("max", "◉"),
+    ("low", "✧"),
+    ("medium", "✦"),
+    ("high", "✶"),
+    ("xhigh", "✷"),
+    ("max", "✹"),
 ];
 
 /// Compact glyph for a reasoning level, or `None` for swarm modes and values
@@ -323,20 +324,20 @@ mod tests {
         );
     }
 
-    /// The compact glyph is the whole effort display now: one filling circle
-    /// per rung, exactly the ladder (○ ◔ ◑ ◒ ◕ ◉), so the status
-    /// line, the composer pill and the pickers cannot drift apart.
+    /// The compact glyph is the whole effort display now: one mark per rung
+    /// (⦸ ○, then the Spark family ✧ ✦ ✶ ✷ ✹), so the status line, the
+    /// composer pill and the pickers cannot drift apart.
     #[test]
-    fn effort_glyphs_fill_with_the_ladder() {
+    fn effort_glyphs_follow_the_spark_ladder() {
         assert_eq!(reasoning_effort_glyph("none"), Some("⦸"));
         assert_eq!(reasoning_effort_glyph("minimal"), Some("○"));
-        assert_eq!(reasoning_effort_glyph("low"), Some("◔"));
-        assert_eq!(reasoning_effort_glyph("medium"), Some("◑"));
-        assert_eq!(reasoning_effort_glyph("high"), Some("◒"));
-        assert_eq!(reasoning_effort_glyph("xhigh"), Some("◕"));
-        assert_eq!(reasoning_effort_glyph("max"), Some("◉"));
+        assert_eq!(reasoning_effort_glyph("low"), Some("✧"));
+        assert_eq!(reasoning_effort_glyph("medium"), Some("✦"));
+        assert_eq!(reasoning_effort_glyph("high"), Some("✶"));
+        assert_eq!(reasoning_effort_glyph("xhigh"), Some("✷"));
+        assert_eq!(reasoning_effort_glyph("max"), Some("✹"));
         // Case and stray whitespace come from provider echoes.
-        assert_eq!(reasoning_effort_glyph(" High "), Some("◒"));
+        assert_eq!(reasoning_effort_glyph(" High "), Some("✶"));
     }
 
     #[test]

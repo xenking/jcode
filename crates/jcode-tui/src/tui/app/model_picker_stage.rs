@@ -42,7 +42,7 @@ pub(super) fn opens_effort_step(entry: &PickerEntry) -> bool {
         .is_some_and(|route| !route_efforts(&entry.name, &route.api_method).is_empty())
 }
 
-/// The row title for a level, e.g. `Claude Opus 5.5 (◒ high)`.
+/// The row title for a level, e.g. `Claude Opus 5.5 (✶ high)`.
 ///
 /// The parent name is reused verbatim so the filtered text of step two still
 /// matches the model the user just chose; the ramp glyph leads the level so
@@ -213,14 +213,14 @@ mod tests {
     fn level_rows_read_as_glyph_and_level() {
         assert_eq!(
             effort_entry_name("gpt-5.6-sol", "medium"),
-            "gpt-5.6-sol (◑ med)"
+            "gpt-5.6-sol (✦ med)"
         );
         assert_eq!(
             effort_entry_name("gpt-5.6-sol", "xhigh"),
-            "gpt-5.6-sol (◕ xhigh)"
+            "gpt-5.6-sol (✷ xhigh)"
         );
         assert_eq!(
-            model_name_without_effort("gpt-5.6-sol (◑ med)"),
+            model_name_without_effort("gpt-5.6-sol (✦ med)"),
             "gpt-5.6-sol"
         );
         assert_eq!(model_name_without_effort("gpt-5.6-sol"), "gpt-5.6-sol");
