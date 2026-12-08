@@ -63,3 +63,21 @@ One entry per hypothesis. Keep rejected and inconclusive results. Each entry sta
 - **Change:** the stored-result notice shows the head and the tail, a line count, and the exact `read_result` selector for the first omitted part. The cap and elision are unchanged.
 - **Predicted, not observed:** 17% fewer preview bytes over 2,058 replayed artifacts. No visible change in follow-up calls.
 - **Cache misses:** of 336M uncached input tokens in 12 days, harness-caused reasons (`prefix_changed`, `compaction`, `tools_changed`) account for about 11M. 234M carry no miss reason and are the normal appended suffix. Nothing was changed here.
+
+## 8. Live recheck on the installed build, 2026-12-08
+
+- **Installed:** CLI, Desktop and the shared daemon at `a761ca831`. Two acceptance smokes passed (7 flows each) before the two rollouts.
+- **Method:** real workers spawned through `swarm` on `openai:gpt-6.1-terra`, same working directory and briefs as entry 1. One sample each.
+- **Observed first request:** no profile 23,417 to 20,300 prompt tokens. `scout` 17,163 to 16,897.
+- **Observed tool set:** `scout` now has 12 tools including `read_result`. `user_response` is absent from both workers. A worker's `swarm message` without a target succeeded.
+- **Observed outcome row:** the `scout` probe recorded `completed`, verdict PASS, 9 provider requests, 8 tool calls, 1 tool error, 162,701 input tokens of which 146,816 cached, and a first prefix of 15,215 system bytes plus 21,033 tool-definition bytes.
+- **Not improved:** the model sent one tool call per response in every request. It read the two files through one `batch` call, which costs one round trip either way.
+- **New finding:** reading two files took 9 requests and 162,701 input tokens. Four of the eight tool calls were `todo`, and one failed with `duplicate todo name` against the seeded lane item. The coordination ritual, not the task, set the cost of this worker.
+
+## Open after wave 2
+
+- Worker ceremony: `todo` round trips on trivial tasks, and the duplicate-name error against the seeded lane item.
+- Whether the grouping rule makes any model emit parallel calls. Count multi-call responses per family after a week.
+- Answer quality under the shorter prompt and the family deltas.
+- Four tests fail on the base commit too: two in `provider_catalog_tests`, `api_key_inference_uses_the_bare_provider_entry`, `same_account_zero_read_explains_what_was_ruled_out`.
+- The replay set of past tasks from the iteration protocol.
