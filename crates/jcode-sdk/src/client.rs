@@ -1191,6 +1191,12 @@ impl JcodeClient {
         from: usize,
         limit: usize,
     ) -> Result<(usize, Vec<crate::PromptPreview>)> {
+        if !self.supports("prompt_previews_v1") {
+            return Err(Error::new(
+                ErrorKind::UnsupportedCapability,
+                "This machine does not provide prompt previews.",
+            ));
+        }
         let frame = self.request(ApiRequest::GetPromptPreviews {
             session_id: session_id.into(),
             from,

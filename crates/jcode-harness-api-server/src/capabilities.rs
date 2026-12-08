@@ -34,6 +34,7 @@ pub struct DaemonCapabilities {
     queued_prompt_active_skill: bool,
     queued_prompt_author: bool,
     bounded_history: bool,
+    prompt_previews: bool,
     ask_response_images: bool,
     ask_live_cards: bool,
     client_asks: bool,
@@ -66,6 +67,7 @@ impl DaemonCapabilities {
             queued_prompt_active_skill: has("queued_prompt_active_skill"),
             queued_prompt_author: has("queued_prompt_author_v1"),
             bounded_history: has("bounded_history_v1"),
+            prompt_previews: has("prompt_previews_v1"),
             ask_response_images: has("ask_response_images"),
             ask_live_cards: has("ask_live_cards"),
             client_asks: has("client_asks"),
@@ -201,6 +203,7 @@ impl DaemonCapabilities {
             ),
             (self.queued_prompt_author, "queued_prompt_author_v1"),
             (self.bounded_history, "bounded_history_v1"),
+            (self.prompt_previews, "prompt_previews_v1"),
             (self.ask_response_images, "ask_response_images"),
             (self.ask_live_cards, "ask_live_cards"),
             (self.client_asks, "client_asks"),
@@ -255,6 +258,18 @@ const BRIDGE_CAPABILITIES: [&str; 22] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prompt_previews_require_a_capable_daemon() {
+        let named = |names: &[&str]| {
+            DaemonCapabilities::from_daemon(
+                &names.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            )
+            .hello_capabilities(None)
+        };
+        assert!(!named(&["bounded_history_v1"]).contains(&"prompt_previews_v1".into()));
+        assert!(named(&["prompt_previews_v1"]).contains(&"prompt_previews_v1".into()));
+    }
 
     #[test]
     fn hello_capabilities_follow_the_daemon_snapshot() {
