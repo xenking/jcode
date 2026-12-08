@@ -54,7 +54,7 @@ One entry per hypothesis. Keep rejected and inconclusive results. Each entry sta
 - **Check:** 12 tests including migration and all five terminal states. An isolated run recorded one completed worker with a PASS verdict and one stopped worker.
 - **Not recorded:** hidden provider retries, tokens without a usage report, the actual bill.
 - **Found after rollout:** the first live workers had outcome rows with a terminal state and verdict but zero requests and tokens. Cause: `b68fb38f6` (2026-12-08) stopped ledgering debug sessions, and every swarm worker is flagged debug. The last worker row in the ledger is from 2026-12-08 06:04 UTC. Swarm workers are ledgered again. Requests made by workers between that time and the fix are not recoverable from the ledger, only from session journals.
-- **Effect on the baseline:** entry 0 is unaffected. Its 12-day window ends where the gap begins, and workers were 83% of its rows.
+- **Effect on the baseline:** small. Entry 0 covers 2026-11-26 to 2026-12-08 12:13 UTC, so its last six hours hold no worker rows. Workers were 83% of its rows.
 
 ## 7. Stored-result previews, 2026-12-08
 
