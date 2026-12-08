@@ -48,7 +48,7 @@ pub(super) use ask::{mcp_decision, prepare_mcp_ask};
 
 #[path = "interactive/desktop.rs"]
 mod desktop;
-pub(crate) use desktop::{applet_homes, require_user_response};
+pub(crate) use desktop::{applet_homes, has_user_response_client};
 
 #[path = "interactive/reload.rs"]
 mod reload;

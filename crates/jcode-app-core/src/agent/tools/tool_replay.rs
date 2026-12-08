@@ -11,6 +11,8 @@ struct Scope {
     disabled: BTreeSet<String>,
     canary: bool,
     desktop_selfdev: bool,
+    #[serde(default)]
+    client_tool_surface_version: u8,
 }
 
 /// The provider-visible surface, not executable tool implementations. A saved
@@ -40,6 +42,7 @@ impl Agent {
             disabled: self.disabled_tools.iter().cloned().collect(),
             canary: self.session.is_canary(),
             desktop_selfdev: self.is_desktop_selfdev(),
+            client_tool_surface_version: 1,
         })
     }
 

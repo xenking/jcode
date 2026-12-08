@@ -323,6 +323,16 @@ impl Agent {
             self.apply_mcp_tool_exposure(&mut tools);
         }
         let mut tools = crate::tool::sdk::apply_definitions(self.session.id(), tools);
+        if !crate::tool::interactive::has_user_response_client(self.session.id())
+            && !crate::tool::sdk::custom(self.session.id(), "user_response")
+        {
+            // Eager definitions are frozen before the first request. A late
+            // attachment must not change that prefix; a detach falls back to text.
+            tools.retain(|tool| tool.name != "user_response");
+        }
+        if !cfg!(unix) && !crate::tool::sdk::custom(self.session.id(), "desktop") {
+            tools.retain(|tool| tool.name != "desktop");
+        }
         if self.session.spawn_grant().is_some() {
             tools.retain(|tool| self.allows_granted_tool(&tool.name));
         }

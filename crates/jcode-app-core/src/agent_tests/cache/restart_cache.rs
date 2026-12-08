@@ -356,15 +356,9 @@ async fn desktop_attach_after_restart_preserves_provider_tool_hash() {
         |wire: &Value| crate::agent::cache_request::stable_hash_str(&wire["tools"].to_string());
     assert_eq!(tool_hash(&before), tool_hash(&after_reload), "after reload");
 
-    for name in ["applet", "user_response"] {
-        assert!(
-            before["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|d| d["name"] == name)
-        );
-    }
+    let names = before["tools"].as_array().unwrap();
+    assert!(names.iter().any(|d| d["name"] == "applet"));
+    assert!(!names.iter().any(|d| d["name"] == "user_response"));
     for _ in 0..2 {
         let desktop = crate::tool::interactive::attach_desktop(&id);
         assert_eq!(
@@ -379,6 +373,27 @@ async fn desktop_attach_after_restart_preserves_provider_tool_hash() {
             "after detach"
         );
     }
+
+    let mut desktop_first = Agent::new_with_initial_working_dir(
+        Arc::new(dialect),
+        Registry::new(Arc::new(dialect)).await,
+        _home.1.path().to_str(),
+    );
+    let desktop = crate::tool::interactive::attach_desktop(desktop_first.session_id());
+    append_text(&mut desktop_first, Role::User, "With Desktop attached.");
+    let attached = request(&mut desktop_first, dialect).await;
+    assert!(
+        attached["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["name"] == "user_response")
+    );
+    drop(desktop);
+    assert_eq!(
+        tool_hash(&attached),
+        tool_hash(&request(&mut desktop_first, dialect).await)
+    );
 }
 
 #[tokio::test]

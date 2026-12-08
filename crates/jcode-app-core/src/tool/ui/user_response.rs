@@ -37,8 +37,8 @@ impl Tool for UserResponseTool {
             "type": "object",
             "additionalProperties": false,
             "properties": {
-                "content": {"type": "string", "description": "The complete user-visible response as Markdown."},
-                "title": {"type": "string", "description": "Optional response heading."},
+                "content": {"type": "string", "description": "Response Markdown."},
+                "title": {"type": "string"},
                 "intent": super::intent_schema_property()
             },
             "required": ["content"]
@@ -46,10 +46,12 @@ impl Tool for UserResponseTool {
     }
 
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
-        super::interactive::require_user_response(&ctx.session_id)?;
         let input: Input = serde_json::from_value(input)?;
         let mut output = ToolOutput::new(input.content);
         output.title = input.title;
+        if !super::interactive::has_user_response_client(&ctx.session_id) {
+            output.output.insert_str(0, "Desktop is disconnected. Send this Markdown as your normal assistant reply instead:\n\n");
+        }
         Ok(output)
     }
 }
@@ -96,6 +98,19 @@ mod tests {
             .unwrap();
         assert_eq!(result.output, "");
         assert!(result.title.is_none());
+    }
+
+    #[tokio::test]
+    async fn user_response_without_desktop_preserves_the_markdown_for_a_plain_reply() {
+        let mut ctx = context();
+        ctx.session_id.push_str("-disconnected");
+        let result = UserResponseTool
+            .execute(json!({"content": "# Reply", "title": "Summary"}), ctx)
+            .await
+            .unwrap();
+        assert!(result.output.contains("# Reply"));
+        assert!(result.output.contains("assistant"));
+        assert_eq!(result.title.as_deref(), Some("Summary"));
     }
 
     #[tokio::test]

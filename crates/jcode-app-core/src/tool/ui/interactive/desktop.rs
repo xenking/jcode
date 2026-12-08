@@ -14,12 +14,8 @@ fn desktop_attached(
     })
 }
 
-pub(crate) fn require_user_response(session_id: &str) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        desktop_attached(&state(), session_id, |desktop| desktop.user_response),
-        "no Desktop client attached with user_response support"
-    );
-    Ok(())
+pub(crate) fn has_user_response_client(session_id: &str) -> bool {
+    desktop_attached(&state(), session_id, |desktop| desktop.user_response)
 }
 
 /// Where an `applet` call from `session_id` shows its card.

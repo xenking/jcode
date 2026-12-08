@@ -3,7 +3,7 @@ use serde_json::json;
 use std::path::Path;
 
 #[tokio::test]
-async fn desktop_socket_capabilities_gate_execution_not_the_catalog() {
+async fn desktop_socket_capabilities_filter_live_catalog_without_rekeying_eager_tools() {
     sdk_socket_workflow(true, false, false).await;
 }
 
@@ -77,17 +77,25 @@ pub(super) async fn assert_desktop_capability_contract(
         else {
             panic!("expected tool list")
         };
-        for name in ["applet", "user_response"] {
-            assert!(tools.iter().any(|tool| tool.name == name), "missing {name}");
-        }
-        let catalog = serde_json::to_value(tools).unwrap();
+        assert!(tools.iter().any(|tool| tool.name == "applet"));
+        assert_eq!(
+            tools.iter().any(|tool| tool.name == "user_response"),
+            capability
+        );
+        let catalog = serde_json::to_value(
+            tools
+                .into_iter()
+                .filter(|tool| tool.name != "user_response")
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
         if let Some(previous) = previous.replace(catalog.clone()) {
             assert_eq!(previous, catalog);
         }
         let agent = sessions.snapshot().await.values().next().unwrap().clone();
         let agent = agent.lock().await;
         for (name, input, supported) in [
-            ("user_response", json!({"content":"# Hello"}), capability),
+            ("user_response", json!({"content":"# Hello"}), true),
             (
                 "applet",
                 json!({"action":"list"}),
@@ -97,6 +105,11 @@ pub(super) async fn assert_desktop_capability_contract(
             let result = agent.execute_tool(name, input).await;
             if supported {
                 assert!(result.is_ok(), "{name}: {result:?}");
+                if name == "user_response" {
+                    let output = result.unwrap().output;
+                    assert_eq!(output == "# Hello", capability);
+                    assert!(output.contains("# Hello"));
+                }
             } else {
                 assert!(
                     result
