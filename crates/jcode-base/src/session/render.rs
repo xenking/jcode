@@ -1144,12 +1144,17 @@ pub fn compaction_divider_content(
         let _ = writeln!(detail, "tokens: {post} after");
     }
     if let Some(count) = messages_compacted {
-        let action = if method == "snapcompact" {
-            "archived"
-        } else {
-            "summarized"
-        };
-        let _ = writeln!(detail, "messages {action}: {count}");
+        match method {
+            "shake" => {
+                let _ = writeln!(detail, "regions elided: {count}");
+            }
+            "snapcompact" => {
+                let _ = writeln!(detail, "messages archived: {count}");
+            }
+            _ => {
+                let _ = writeln!(detail, "messages summarized: {count}");
+            }
+        }
     }
     if let Some(count) = messages_dropped {
         let _ = writeln!(detail, "messages dropped: {count}");
@@ -1160,7 +1165,9 @@ pub fn compaction_divider_content(
     // Snapcompact's summary is a reading guide for the model, not a recap.
     if method == "snapcompact" {
         detail.push_str("\nScroll up to read earlier messages.");
-    } else if let Some(summary) = summary.map(str::trim).filter(|summary| !summary.is_empty()) {
+    } else if method != "shake"
+        && let Some(summary) = summary.map(str::trim).filter(|summary| !summary.is_empty())
+    {
         detail.push('\n');
         detail.push_str(summary);
     }
@@ -1199,6 +1206,25 @@ fn snapcompact_divider_explains_how_to_read_older_messages_without_model_instruc
         !detail.contains("Resume prior conversation") && !detail.contains("HISTORY"),
         "{detail}"
     );
+}
+
+#[test]
+fn shake_divider_reports_regions_without_an_old_summary() {
+    let content = compaction_divider_content(
+        Some("shake"),
+        Some("shake_cache_expiry"),
+        Some(194_793),
+        Some(138_332),
+        None,
+        Some(3),
+        None,
+        None,
+        Some("Old unrelated summary"),
+        false,
+    );
+    assert!(content.contains("regions elided: 3"), "{content}");
+    assert!(!content.contains("messages summarized"), "{content}");
+    assert!(!content.contains("Old unrelated summary"), "{content}");
 }
 
 #[test]
