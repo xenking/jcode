@@ -160,21 +160,27 @@ async fn prepare_background_dependencies(
                         awaits.push(id);
                     }
                 }
-                None if is_new => bail!("Unknown waiting_on await dependency: {id}"),
+                None if is_new => bail!(
+                    "Unknown waiting_on await dependency: {id}. Use the ID returned by this session's swarm await_members, or omit waiting_on."
+                ),
                 None => {}
             }
             continue;
         }
         let Some(task) = manager.status(id).await else {
             if is_new {
-                bail!("Unknown waiting_on background task: {id}");
+                bail!(
+                    "Unknown waiting_on background task: {id}. Use an ID from `bg` with `action: list` for this session, or omit `waiting_on`."
+                );
             }
             // Cleanup can remove historical task files. Retaining that same
             // todo's reference must not prevent unrelated or assessment writes.
             continue;
         };
         if task.task_id != id {
-            bail!("Unknown waiting_on background task: {id}");
+            bail!(
+                "Unknown waiting_on background task: {id}. Use an ID from `bg` with `action: list` for this session, or omit `waiting_on`."
+            );
         }
         if task.session_id != session_id {
             bail!("waiting_on background task does not belong to this session: {id}");
@@ -182,7 +188,7 @@ async fn prepare_background_dependencies(
         if active && task.status == crate::bus::BackgroundTaskStatus::Running {
             if is_new && task.tool_name == "bash" && task.execution_timeout_ms.is_none() {
                 bail!(
-                    "Cannot park on background task {id}: its Bash command has no execution timeout. Leave it running and report its status, or use `bg` with `action=\"wait\"` and a bounded `max_wait_seconds`."
+                    "Cannot park on background task {id}: its Bash command has no execution timeout. Omit `waiting_on` to keep working, or use `bg` with `action=\"wait\"`, `task_id={id:?}` and a bounded `max_wait_seconds`."
                 );
             }
             running.push(id);
@@ -408,8 +414,9 @@ fn prepare_todo_patch(
             .keys()
             .find(|key| !UPDATE_FIELDS.contains(&key.as_str()))
         {
+            let name = target.get("content").and_then(Value::as_str).unwrap_or(id);
             bail!(
-                "unknown update field {unknown:?} on {id:?}; update takes the same fields as add, plus rename_to"
+                "unknown update field {unknown:?} on {name:?}. Put evidence text in `description` and the completion grade in `completion_confidence`. Edit declared `add` fields except `after`; rename with `rename_to`."
             );
         }
         for (key, value) in fields {
@@ -467,7 +474,14 @@ fn prepare_todo_patch(
                 fields.insert(canonical.into(), value);
             }
         }
-        let template = anchor.or_else(|| todos.last());
+        let template = anchor.or_else(|| match (fields.get("stage"), fields.get("group")) {
+            (Some(stage), None) => todos.iter().rfind(|todo| todo.get("stage") == Some(stage)),
+            (None, Some(group)) => todos
+                .iter()
+                .rfind(|todo| todo.get("group") == Some(group))
+                .or_else(|| todos.last()),
+            _ => todos.last(),
+        });
         for (public, canonical, fallback) in [
             ("phase", "stage", json!(1)),
             ("lane", "group", json!("default")),
@@ -477,12 +491,7 @@ fn prepare_todo_patch(
                     .and_then(|todo| todo.get(canonical).or_else(|| todo.get(public)))
                     .filter(|value| !value.is_null())
                     .cloned()
-                    .or_else(|| after.is_none().then_some(fallback))
-                    .ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "added todo needs {public}, or an after todo with membership"
-                        )
-                    })?;
+                    .unwrap_or(fallback);
                 fields.insert(canonical.to_string(), value);
             }
         }
@@ -630,6 +639,8 @@ fn validate_membership(fields: &serde_json::Map<String, Value>) -> Result<()> {
     Ok(())
 }
 
+pub(super) const PHASE_ARGUMENT_EXAMPLE: &str = r#"{"phases":[{"phase":1,"lanes":[{"lane":"build","items":[{"name":"Build","status":"pending","priority":"high","confidence":"plausible"}]}]}],"intent":"Set plan"}"#;
+
 /// Only the public boundary is hierarchical. Storage and swarm retain stage/group.
 fn flatten_phases(input: &mut Value) -> Result<()> {
     let Some(obj) = input.as_object_mut() else {
@@ -653,17 +664,23 @@ fn flatten_phases(input: &mut Value) -> Result<()> {
         let phase = phase
             .as_object()
             .ok_or_else(|| anyhow::anyhow!("phase must be an object"))?;
-        if phase
+        if let Some(key) = phase
             .keys()
-            .any(|key| !["phase", "lanes"].contains(&key.as_str()))
+            .find(|key| !["phase", "lanes"].contains(&key.as_str()))
         {
-            bail!("unexpected phase field");
+            bail!(
+                "unexpected phase field {key:?}. Put `lane` and `items` inside `lanes`. To append instead of replacing the plan, use `add`. Example: {PHASE_ARGUMENT_EXAMPLE}"
+            );
         }
         let number = phase
             .get("phase")
             .and_then(Value::as_u64)
             .filter(|n| *n > 0 && *n <= u32::MAX as u64)
-            .ok_or_else(|| anyhow::anyhow!("phase must be a positive integer"))?;
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "phase must be a positive integer. Example: {PHASE_ARGUMENT_EXAMPLE}"
+                )
+            })?;
         if !phase_ids.insert(number) {
             bail!("duplicate phase {number}");
         }
@@ -671,7 +688,11 @@ fn flatten_phases(input: &mut Value) -> Result<()> {
             .get("lanes")
             .and_then(Value::as_array)
             .filter(|v| !v.is_empty())
-            .ok_or_else(|| anyhow::anyhow!("phase needs nonempty lanes"))?;
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "phase needs a nonempty `lanes` array. Example: {PHASE_ARGUMENT_EXAMPLE}"
+                )
+            })?;
         let mut lane_ids = std::collections::HashSet::new();
         for lane in lanes {
             let lane = lane
@@ -1085,8 +1106,7 @@ impl Tool for TodoTool {
         // deliberately handwritten. Never generate it from gate constants or
         // interpolate private thresholds, because that would teach the model
         // how to target the evaluator instead of reporting an honest assessment.
-        "Track this session's work as a phased todo plan with goal assessments; \
-         use it very frequently and keep status current."
+        "Keep this session's phased plan, statuses and goal assessments current."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -1096,7 +1116,7 @@ impl Tool for TodoTool {
                 "intent": super::intent_schema_property(),
                 "update": {
                     "type": "array",
-                    "description": "Fields as in add. On duplicates, lane/phase select rather than move.",
+                    "description": "Use exact names from todo. Fields as in add except after. For duplicates, lane/phase select, not move.",
                     "items": {
                         "type": "object",
                         "required": ["name"],
@@ -1113,7 +1133,7 @@ impl Tool for TodoTool {
                     }
                 },
                 "cancel": {
-                    "type": "array", "description": "Withdraw and archive why.",
+                    "type": "array", "description": "Withdraw with reason.",
                     "items": {"type": "object", "additionalProperties": false, "required": ["name", "reason"], "properties": {
                         "name": {"type": "string", "minLength": 1}, "reason": {"type": "string", "minLength": 1},
                         "lane": {"type": "string"}, "phase": {"type": "integer"}
@@ -1128,14 +1148,14 @@ impl Tool for TodoTool {
                             "name": {
                                 "type": "string",
                                 "minLength": 1,
-                                "description": "Unique name, ideally <40 chars."
+                                "description": "Unique in plan; ideally <40 chars."
                             },
                             "description": {
                                 "type": "string"
                             },
                             "waiting_on": {
                                 "type": ["object", "null"],
-                                "description": "Pause for own background/await_members tasks. Completion wakes. Null clears.",
+                                "description": "Own background/await_members IDs; completion wakes. Null clears.",
                                 "required": ["ids", "reason"],
                                 "additionalProperties": false,
                                 "properties": {
@@ -1145,7 +1165,7 @@ impl Tool for TodoTool {
                             },
                             "requires_user_auth": {
                                 "type": ["object", "null"],
-                                "description": "Pause only for user login, 2FA or credentials. Not for approvals, decisions, retries or worker waits. Without a pause, keep working. Null clears.",
+                                "description": "Pause only for user login, 2FA or credentials, not approvals, decisions, retries or worker waits. Null clears.",
                                 "required": ["reason"],
                                 "additionalProperties": false,
                                 "properties": {
@@ -1174,19 +1194,19 @@ impl Tool for TodoTool {
                             "completion_confidence": {
                                 "type": "string",
                                 "enum": ["speculative", "plausible", "validated", "verified"],
-                                "description": "Evidence of completion; completed items only."
+                                "description": "Evidence; completed only."
                             },
                         }
                     }
                 },
                 "plan": {
                     "type": "object",
-                    "description": "Send initially and when understanding changes.",
+                    "description": "Set initially and as intent changes.",
                     "required": ["user_intention", "understands_user_intent"],
                     "properties": {
                         "title": {
                             "type": "string",
-                            "description": "Session name, 2-5 specific words. Set when creating the plan."
+                            "description": "2-5 specific words at creation."
                         },
                         "user_intention": {
                             "type": "string"
@@ -1199,7 +1219,7 @@ impl Tool for TodoTool {
                 },
                 "goals": {
                     "type": "array",
-                    "description": "Assess honestly by group; omitted groups are retained.",
+                    "description": "Assess by group; retain omitted groups.",
                     "items": {
                         "type": "object",
                         "required": ["closed_feedback_loop", "feedback_loop", "feedback_loop_relevance", "feedback_loop_coverage", "feedback_loop_traceability", "delivery_state"],
@@ -1211,7 +1231,7 @@ impl Tool for TodoTool {
                             "closed_feedback_loop": {
                                 "type": "string",
                                 "enum": ["absent", "weak", "usable", "strong", "closed"],
-                                "description": "How much correctness the feedback loop can verify itself."
+                                "description": "How much the check proves unaided."
                             },
                             "feedback_loop": {
                                 "type": "string",
@@ -1220,7 +1240,7 @@ impl Tool for TodoTool {
                             "feedback_loop_relevance": {
                                 "type": "string",
                                 "enum": ["indirect", "synthetic", "representative", "acceptance_blocked", "acceptance_aligned"],
-                                "description": "indirect: inspection/proxy; synthetic: mocks/custom harness; representative: real interfaces, partial workflow; acceptance_blocked: real workflow attempted but externally blocked; acceptance_aligned: real build/test/user workflow passed, never substitutes only."
+                                "description": "indirect: proxy; synthetic: mocks/harness; representative: real interfaces, partial workflow; acceptance_blocked: external block after real attempt; acceptance_aligned: real workflow passed, no substitutes."
                             },
                             "feedback_loop_coverage": {
                                 "type": "string",
@@ -1229,12 +1249,12 @@ impl Tool for TodoTool {
                             "feedback_loop_traceability": {
                                 "type": "string",
                                 "enum": ["unmapped", "partial", "complete"],
-                                "description": "Requirements/outputs mapped to checks and observed results."
+                                "description": "Requirements mapped to checks/results."
                             },
                             "delivery_state": {
                                 "type": "string",
                                 "enum": ["undelivered", "partially_delivered", "delivered"],
-                                "description": "Requested outcome delivered to the user, not internal progress or tests."
+                                "description": "User outcome, not progress/tests."
                             },
                             "verification_state": {
                                 "type": "string",
@@ -1254,11 +1274,11 @@ impl Tool for TodoTool {
                             },
                             "stopping_evidence": {
                                 "type": "string",
-                                "description": "Observed evidence supporting iteration_maturity."
+                                "description": "Evidence for iteration_maturity."
                             },
                             "cannot_complete": {
                                 "type": "string",
-                                "description": "Why this goal is genuinely impossible; stops work on its todos. Not for failures you can retry or work around. Empty string clears."
+                                "description": "Stops goal todos only if genuinely impossible, not retriable or avoidable. Empty clears."
                             }
                         }
                     }
@@ -1271,24 +1291,24 @@ impl Tool for TodoTool {
         schema["properties"]["todos"]["items"]["properties"]["lane_dependencies"] = json!({
             "type": ["array", "null"], "minItems": 1, "uniqueItems": true,
             "items": {"type": "string", "minLength": 1},
-            "description": "Earlier-phase task names for whole lane. Null restores phase barrier."
+            "description": "Earlier-phase todo names; null restores barrier."
         });
         schema["properties"]["todos"]["items"]["properties"]["lane_owner"] = json!({
             "type": "string", "enum": ["self", "worker"],
-            "description": "Whole-lane owner. worker auto-spawns when ready."
+            "description": "worker auto-spawns when ready."
         });
         schema["properties"]["todos"]["items"]["properties"]["lane_speed"] = json!({
             "type": ["string", "null"], "enum": ["standard", "fast", "ultrafast", null],
-            "description": "Lane speed. Null inherits config. Faster modes require owner approval."
+            "description": "Null inherits config. Faster needs approval."
         });
         schema["properties"]["todos"]["items"]["properties"]["lane_profile"] = json!({
             "type": ["string", "null"],
-            "description": "Lane worker profile."
+            "description": "Worker profile."
         });
         let mut add_properties = schema["properties"]["todos"]["items"]["properties"].clone();
         add_properties["after"] = json!({
             "type": "string",
-            "description": "Preceding task name."
+            "description": "Preceding todo."
         });
         // update repeats no item fields: it takes the same ones as add, and
         // listing them a third time cost ~230 tokens on every request. The
@@ -1296,7 +1316,7 @@ impl Tool for TodoTool {
         // strict mode, so field names and types are checked here instead.
         schema["properties"]["update"]["items"]["properties"]["rename_to"] = json!({
             "type": "string",
-            "description": "New unique name; preserves identity and dependencies."
+            "description": "Rename without changing dependencies."
         });
         schema["properties"]["add"]["items"]["properties"] = add_properties;
         schema["properties"]["add"]["items"]["additionalProperties"] = json!(false);
@@ -1318,32 +1338,33 @@ impl Tool for TodoTool {
         }
         schema["properties"]["phases"] = json!({
             "type": "array",
-            "description": "Replace plan ([] clears). Sequential phases, parallel lanes, ordered items.",
+            "description": "Replace ([] clears): phase > lanes > items. Phases sequential, lanes parallel.",
             "items": {"type": "object", "required": ["phase", "lanes"], "additionalProperties": false,
                 "properties": {"phase": {"type": "integer", "minimum": 1}, "lanes": {
                     "type": "array", "minItems": 1, "items": {"type": "object", "required": ["lane", "items"], "additionalProperties": false,
-                        "properties": {"lane": {"type": "string", "minLength": 1, "description": "Workstream name."}, "dependencies": {
+                        "properties": {"lane": {"type": "string", "minLength": 1}, "dependencies": {
                             "type": ["array", "null"], "minItems": 1, "uniqueItems": true,
                             "items": {"type": "string", "minLength": 1},
-                            "description": "Earlier-phase task names. Omit/null for phase barrier."
+                            "description": "Earlier-phase names; omit/null for barrier."
                         }, "owner": {
                             "type": "string", "enum": ["self", "worker"],
-                            "description": "Default self. worker auto-spawns when ready."
+                            "description": "As lane_owner."
                         }, "speed": {
                             "type": ["string", "null"], "enum": ["standard", "fast", "ultrafast", null],
-                            "description": "As lane_speed in add."
+                            "description": "As lane_speed."
                         }, "profile": {"type": "string"}, "items": {"type": "array", "minItems": 1, "items": item}}
                     }
                 }}}
         });
-        schema["properties"]["add"]["description"] =
-            json!("Phase/lane: after, last todo, or 1/default.");
+        schema["properties"]["add"]["description"] = json!(
+            "Phase/lane inherit from after, matching lane/phase, or last todo; initial 1/default."
+        );
         // Item fields repeat across phases, add, and update, and every word is
         // paid on every request. Describe them once, on add (the superset),
         // and point the other two routes at it.
         let phase_items = &mut schema["properties"]["phases"]["items"]["properties"]["lanes"]["items"]
             ["properties"]["items"];
-        phase_items["description"] = json!("As in add except after/phase/lane.");
+        phase_items["description"] = json!("As in add without placement or lane_* fields.");
         schema
     }
 

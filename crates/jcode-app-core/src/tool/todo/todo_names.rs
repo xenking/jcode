@@ -122,13 +122,14 @@ pub(super) fn resolve_target<'a>(
     lane: Option<&str>,
     phase: Option<u64>,
 ) -> Result<&'a Value> {
-    find_target(todos, name, lane, phase)?.ok_or_else(|| match (lane, phase) {
-        (Some(lane), Some(phase)) => {
-            anyhow::anyhow!("unknown todo name {name:?} in lane {lane:?} (phase {phase})")
-        }
-        (Some(lane), None) => anyhow::anyhow!("unknown todo name {name:?} in lane {lane:?}"),
-        (None, Some(phase)) => anyhow::anyhow!("unknown todo name {name:?} in phase {phase}"),
-        (None, None) => anyhow::anyhow!("unknown todo name {name:?}"),
+    find_target(todos, name, lane, phase)?.ok_or_else(|| {
+        let place = match (lane, phase) {
+            (Some(lane), Some(phase)) => format!(" in lane {lane:?} (phase {phase})"),
+            (Some(lane), None) => format!(" in lane {lane:?}"),
+            (None, Some(phase)) => format!(" in phase {phase}"),
+            (None, None) => String::new(),
+        };
+        anyhow::anyhow!("unknown todo name {name:?}{place}. Call `todo` without edits, then copy the exact name and, if needed, lane and phase shown. For new work, use `add` instead.")
     })
 }
 
@@ -139,6 +140,11 @@ pub(super) fn task_id(todo: &Value) -> Result<&str> {
 }
 
 fn resolve_name<'a>(todos: &'a [Value], name: &str) -> Result<&'a str> {
+    let name = if matching_name(todos, name).next().is_some() {
+        name
+    } else {
+        name.trim()
+    };
     task_id(resolve_target(todos, name, None, None)?)
 }
 
@@ -391,7 +397,7 @@ pub(super) fn reject_new_duplicates(previous: &[Value], next: &[Value]) -> Resul
             && !(first_remained && remained && first["id"].as_str() != id)
         {
             bail!(
-                "duplicate todo name {name:?} in {} and {}; use a unique name or resolve the conflict with lane and update/rename_to or cancel",
+                "duplicate todo name {name:?} in {} and {}. Use a unique name for new work. To edit the existing todo, send `update: [{{\"name\":{name:?},\"status\":\"in_progress\"}}]` instead of `add`; include `lane` and `phase` if the name already occurs twice.",
                 lane_label(first),
                 lane_label(todo),
             );

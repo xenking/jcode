@@ -111,15 +111,18 @@ impl Validators {
             _ => Cow::Borrowed(input),
         };
         validator.validate(&input).map_err(|error| {
-            Rejection::from(error)
-                .with_bounds(schema)
-                .with_example(match name {
-                    "agentgrep" => Some(super::agentgrep::example_for_mode(
-                        input["mode"].as_str().unwrap_or_default(),
-                    )),
-                    "read" => Some(super::read::ARGUMENT_EXAMPLE),
-                    _ => None,
-                })
+            let rejection = Rejection::from(error).with_bounds(schema);
+            let example = match name {
+                "agentgrep" => Some(super::agentgrep::example_for_mode(
+                    input["mode"].as_str().unwrap_or_default(),
+                )),
+                "read" => Some(super::read::ARGUMENT_EXAMPLE),
+                "todo" if rejection.pointer.starts_with("/phases") => {
+                    Some(super::todo::PHASE_ARGUMENT_EXAMPLE)
+                }
+                _ => None,
+            };
+            rejection.with_example(example)
         })?;
         Ok(true)
     }
@@ -490,3 +493,21 @@ impl std::error::Error for Rejection {}
 #[cfg(test)]
 #[path = "tests/validation.rs"]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn journal_todo_phase_rejection_provides_an_accepted_example() {
+    let validators = Validators::default();
+    let tool = super::todo::TodoTool::new();
+    let malformed = serde_json::json!({"phases":[{"lanes":[]}],"intent":"Set plan"});
+    let error = validators
+        .check_builtin(&tool, "todo", &malformed)
+        .unwrap_err();
+    let text = error.to_string();
+    let example = text
+        .split_once("\nExample: ")
+        .expect("phase repair example")
+        .1;
+    let fixed: Value = serde_json::from_str(example).unwrap();
+    validators.check_builtin(&tool, "todo", &fixed).unwrap();
+}

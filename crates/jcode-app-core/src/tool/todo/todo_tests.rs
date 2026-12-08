@@ -288,6 +288,99 @@ fn harness_default_todo_add_creates_initial_membership() {
 use super::*;
 
 #[test]
+fn journal_add_with_only_phase_uses_its_lane_not_another_phases_lane() {
+    let stored = json!([
+        {"id":"a","content":"A","status":"pending","priority":"high","stage":1,"group":"build"},
+        {"id":"b","content":"B","status":"pending","priority":"high","stage":2,"group":"test"}
+    ]);
+    let patched = apply_todo_patch(
+        json!({"add":[{"name":"C","status":"pending",
+        "priority":"high","confidence":"plausible","phase":1}]}),
+        || stored,
+    )
+    .unwrap();
+    assert_eq!(patched["todos"][2]["stage"], 1);
+    assert_eq!(patched["todos"][2]["group"], "build");
+}
+
+#[test]
+fn journal_add_after_a_legacy_todo_uses_default_membership() {
+    let stored = json!([{"id":"a","content":"A","status":"pending","priority":"high"}]);
+    let patched = apply_todo_patch(
+        json!({"add":[{"name":"B","status":"pending",
+        "priority":"high","confidence":"plausible","after":"A"}]}),
+        || stored,
+    )
+    .unwrap();
+    assert_eq!(patched["todos"][1]["stage"], 1);
+    assert_eq!(patched["todos"][1]["group"], "default");
+}
+
+#[test]
+fn journal_unknown_name_explains_how_to_update_or_add() {
+    let error = apply_todo_patch(
+        json!({"update":[{"name":"Missing","status":"completed"}]}),
+        || json!([]),
+    )
+    .unwrap_err()
+    .to_string();
+    for hint in ["unknown todo name", "without edits", "exact name", "`add`"] {
+        assert!(error.contains(hint), "{error}");
+    }
+}
+
+#[test]
+fn journal_completion_evidence_unknown_field_says_where_to_put_it() {
+    let stored = json!([{"id":"a","content":"A","status":"pending","priority":"high"}]);
+    let error = apply_todo_patch(
+        json!({"update":[{"name":"A","status":"completed",
+        "completion_evidence":"Tests passed"}]}),
+        || stored,
+    )
+    .unwrap_err()
+    .to_string();
+    for hint in [
+        "completion_evidence",
+        "description",
+        "completion_confidence",
+    ] {
+        assert!(error.contains(hint), "{error}");
+    }
+}
+
+#[test]
+fn journal_flat_phase_error_shows_exact_hierarchy() {
+    let error = apply_todo_patch(
+        json!({"phases":[{"lane":"build","items":[{"name":"Build"}]}]}),
+        || json!([]),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains(r#"{"phase":1,"lanes":[{"lane":"build","items":["#),
+        "{error}"
+    );
+}
+
+#[test]
+#[ignore = "requires an anonymized coordination journal in JCODE_COORD_REPLAY"]
+fn replay_coordination_journal_todo_parser() {
+    let path = std::env::var_os("JCODE_COORD_REPLAY").unwrap();
+    let rows = std::fs::read_to_string(path).unwrap();
+    for (index, line) in rows.lines().enumerate() {
+        let row: Value = serde_json::from_str(line).unwrap();
+        if row["tool"] == "todo" {
+            let accepted = apply_todo_patch(row["args"].clone(), || {
+                row.get("stored").cloned().unwrap_or_else(|| json!([]))
+            })
+            .and_then(parse_todo_input)
+            .is_ok();
+            println!("COORD_REPLAY {index} {accepted}");
+        }
+    }
+}
+
+#[test]
 fn tool_is_named_todo() {
     assert_eq!(TodoTool::new().name(), "todo");
 }
@@ -578,10 +671,10 @@ fn schema_advertises_intent_and_todos() {
         .as_str()
         .expect("feedback-loop relevance should explain every state");
     for required_concept in [
-        "mocks/custom harness",
-        "real interfaces",
-        "externally blocked",
-        "never substitutes only",
+        "mocks/harness",
+        "real interfaces, partial workflow",
+        "external block after real attempt",
+        "no substitutes",
     ] {
         assert!(relevance_description.contains(required_concept));
     }

@@ -142,6 +142,12 @@ async fn background_unbounded_bash_cannot_be_a_durable_todo_blocker() {
         .unwrap_err();
     assert!(error.to_string().contains("no execution timeout"));
     assert!(error.to_string().contains("max_wait_seconds"));
+    assert!(error.to_string().contains("Omit `waiting_on`"));
+    assert!(
+        error
+            .to_string()
+            .contains(&format!("task_id={:?}", watcher.task_id))
+    );
     assert!(!manager.status(&watcher.task_id).await.unwrap().wake);
 
     manager
@@ -256,14 +262,15 @@ async fn invalid_background_dependencies_do_not_write_state() {
             "plan":{"user_intention":"must not be saved"},
             "goals":[{"feedback_loop":"must not be saved", "delivery_state":"not_started"}]
         }), test_ctx(&session)).await;
-        assert!(result.is_err());
-        if id.contains(['/', '\\', '.']) {
+        let error = result.expect_err("invalid dependency must not write");
+        if id == "missing-task" {
             assert!(
-                result
-                    .unwrap_err()
-                    .to_string()
-                    .contains("Invalid waiting_on")
+                error.to_string().contains("`bg` with `action: list`"),
+                "{error}"
             );
+        }
+        if id.contains(['/', '\\', '.']) {
+            assert!(error.to_string().contains("Invalid waiting_on"));
         }
         assert_eq!(
             std::fs::read_dir(dir.path()).unwrap().count(),
