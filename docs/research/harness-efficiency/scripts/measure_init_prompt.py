@@ -27,11 +27,6 @@ SECTIONS = {
 SECTION_RE = re.compile(r"^(?:" + "|".join(map(re.escape, SECTIONS)) + r")$", re.MULTILINE)
 NATIVE = "Emit independent tool calls in one response."
 OPENAI = ("Search code and outline files with `agentgrep`.", "Use Code Mode for 5+ calls", "Use `batch` for independent calls", "Prefer `apply_patch` for multi-hunk edits.")
-DESCRIPTION_ONLY = {
-    "agentgrep", "applet", "apply_patch", "bg", "browser", "calendar", "conversation_search",
-    "edit", "gmail", "jcode_docs", "load_tools", "macos_computer_use", "maintainer_feedback",
-    "mcp", "memory", "panel", "rollout_wait", "session_search", "webfetch", "write",
-}
 
 
 def size(text):
@@ -77,15 +72,6 @@ def static_system(request):
         return "".join(text_blocks(request["system"]))
     return "".join(text for message in request["messages"] if message["role"] == "system"
                    for text in text_blocks(message["content"]))
-
-
-def strip_annotations(value):
-    if isinstance(value, dict):
-        return {key: strip_annotations(child) for key, child in value.items()
-                if key != "description" or not isinstance(child, str)}
-    if isinstance(value, list):
-        return [strip_annotations(child) for child in value]
-    return value
 
 
 def snapshot(directory, route, role):
@@ -136,11 +122,10 @@ def skill_names(catalog):
 def verify(before, after, after_dir, before_dir):
     for (route, role), (request, sections, tools, _) in after.items():
         previous_request, previous_sections, previous_tools, _ = before[route, role]
-        assert tools.keys() == previous_tools.keys(), (route, role, tools.keys() ^ previous_tools.keys())
-        for name in tools.keys() & DESCRIPTION_ONLY:
-            assert strip_annotations(tools[name][1]) == strip_annotations(previous_tools[name][1]), (route, role, name)
-        for name in tools.keys() - DESCRIPTION_ONLY:
-            assert tools[name] == previous_tools[name], (route, role, name)
+        removed = previous_tools.keys() - tools.keys()
+        assert not tools.keys() - previous_tools.keys(), (route, role, tools.keys() - previous_tools.keys())
+        # The capture has no Desktop client, so `user_response` is not advertised.
+        assert removed <= {"user_response"}, (route, role, removed)
         assert sections["Project instructions"] == previous_sections["Project instructions"], (route, role)
         assert sections["Global instructions"] == previous_sections["Global instructions"], (route, role)
         assert "github.com/1jehuang/jcode" not in sections["Identity"], (route, role)
@@ -148,7 +133,7 @@ def verify(before, after, after_dir, before_dir):
         assert size(catalog) <= 6144, (route, role)
         assert skill_names(catalog) == skill_names(previous_sections["Skill catalog"]), (route, role)
         workflow = sections["Family tool workflow"]
-        assert (NATIVE in workflow) == (route != "openai-api"), (route, role)
+        assert NATIVE in workflow, (route, role)
         assert all((line in workflow) == (route == "openai-api") for line in OPENAI), (route, role)
         if role == "main":
             for directory, first in [(before_dir, previous_request), (after_dir, request)]:
@@ -175,7 +160,7 @@ def tables(before, after=None):
     table("Request and history (measured wire bytes)", next(iter(before.values()))[3], lambda row, key: row[3][key])
     table("Static sections (decoded measured wire bytes)", dict.fromkeys(SECTIONS.values()), lambda row, key: size(row[1].get(key, "")))
     names = set().union(*(row[2] for row in before.values()))
-    table("Owned individual schemas (raw measured wire bytes)", sorted(names & DESCRIPTION_ONLY), lambda row, key: row[2].get(key, (None,))[0])
+    table("Tool definitions (raw measured wire bytes)", sorted(names), lambda row, key: row[2].get(key, (None,))[0])
 
 
 def main():

@@ -87,8 +87,45 @@ Full sources are in literature.md (46 sources opened) and industry-harnesses.md 
 - **Bash-only rewrite: no.** OpenAI models here put 11% to 15% of calls through `exec` and `batch`. Removing them would cut against observed use.
 - **Automatic self-evolution: no.** Keep the owner gate. Automate the measurement, not the decision.
 
+## Status after wave 2, 2026-12-08
+
+Details, checks and limits for each row are in `log.md`.
+
+| Quick win | Status | Evidence |
+|---|---|---|
+| 1. Record outcomes | Shipped | New ledger tables. `measure_sessions.py` prints tokens and round trips per completed worker |
+| 2. Profile on every spawn | Shipped as mapping and config | pstack jcode mapping has a Profiles table. `research` profile added. Profiles now keep `read_result` |
+| 3. Tool failures | Shipped for `swarm`, `todo`, `user_response` and four auxiliary tools | Fixed parsers accept 931 of 1,016 sampled `swarm` errors and 208 of 564 `todo` errors |
+| 4. Skills catalog | Shipped | 16,721 to 6,053 wire bytes, 6,144-byte budget, all 109 names kept |
+| 5. Parallel tool calls on OpenAI | Shipped, effect unproven | Flag on, result order fixed, grouping rule in the prompt. One live run still showed one call per response |
+| 6. Cap `exec` and `batch` results | Already in place since 2026-12-04 | Previews improved instead. The cap is unchanged |
+| 7. Lean family delta | Shipped, quality unmeasured | Built-in family table under user rules |
+| 8. Shorter worker lives | Guidance only | One line in the pstack mapping. No mechanism |
+
+## Practices taken from other harnesses and papers
+
+Applied:
+
+- **Role-scoped tools and prompts** (Claude Code, oh-my-pi, Gemini CLI, Factory Droid). Profiles are the documented path for every spawn.
+- **Small model-family deltas over one shared core** (Codex, OpenCode, Cursor, Amp, Gemini CLI). One built-in table, user rules win, no per-brand prompt fork.
+- **Edit format by family** (OpenCode, Cursor, Factory Droid, Cline). OpenAI models are told to prefer `apply_patch` for multi-hunk edits. No tool is removed.
+- **Do not advertise what a session cannot use** (literature on tool menus). `user_response` is hidden without a capable client. The catalog lists only skills the model may load.
+- **Shape a tool result when it is inserted, never rewrite history later** (arXiv:2611.22238). Previews are built before the result enters the transcript.
+- **Context text has a price** (arXiv:2602.11988). The system prompt and catalog were cut. `AGENTS.md` files are the owner's and were left byte for byte.
+- **Measure on your own tasks and keep negative results** (literature, Q7). Outcome records and `log.md`.
+- **A human accepts each change** (arXiv:2611.29290, arXiv:2608.06301). The iteration protocol below.
+
+Not applied, with the reason:
+
+- **A bash-only tool set** (Pi). OpenAI models here send 11% to 15% of calls through `exec` and `batch`.
+- **Shorter tool definitions across the board.** Tried and reverted for 20 tools. It saved about 2.4 KB of a 46 KB array and removed wording that tests pin on purpose. Descriptions are already under an 83-byte cap.
+- **A cost router or cascade.** Models stay assigned per role in `pstack-models.md`. There is no outcome data yet to tune a router on.
+- **Fewer subagents.** HarnessTax reports subagents in Codex tripling cost on Terminal-Bench 2.0 with no gain in success. Workers make 83% of requests here. This needs the new outcome records before any change.
+- **A replay benchmark of past tasks.** Not built. It is step 4 of the protocol.
+
 ## Quick wins
 
+This is the baseline list from the first pass.
 Ordered by expected effect per unit of work. Effects are guesses until measured.
 
 1. **Record outcomes.** Persist each worker's terminal state, cost equivalent per request, and prefix size by component. Without this no later step can be judged.
@@ -127,6 +164,9 @@ Not checked: the other 38 literature sources beyond the worker's own pass, the p
 ## Files
 
 - `log.md`: the iteration log. Entry 0 is this baseline.
+- `init-prompt-audit.md`: section-by-section inventory of the first request, before and after wave 2.
+- `scripts/capture_init_prompt.py`, `scripts/measure_init_prompt.py`: loopback capture of first requests and the before/after comparison.
+- `scripts/worker-outcome-ledger.md`: the outcome record shapes.
 - `jcode-harness-audit.md`: prompt assembly, tool inventory, profiles, extension point. Measured on wire payloads.
 - `usage-measurement.md`: 30-day census of sessions and the request ledger.
 - `scripts/measure_sessions.py`: the rerunnable measurement.

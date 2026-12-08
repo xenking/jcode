@@ -1,5 +1,15 @@
 # First-request prompt audit
 
+> **Integration note, 2026-12-08.** The tables below were measured on the `prompt-lean` branch alone at `750528ca9`. The merged tree at `3974430ef` differs in three ways. The 20 tool-definition trims listed under "Owned tool definitions" were reverted, because they removed wording that tests pin on purpose. The rule to emit independent tool calls in one response is now shared by every family, so the OpenAI workflow section is 441 bytes, not 348. `user_response` is not advertised without a Desktop client. Measured wire bytes on the merged binary against base `f55686d29`, main session:
+>
+> | Route | Static system | Tool array | Raw HTTP body |
+> |---|---:|---:|---:|
+> | GPT-6.1-Sol | 32,679 → 20,978 | 36,875 → 34,952 | 71,011 → 57,258 |
+> | Claude Opus 5.5 | 32,679 → 20,648 | 45,656 → 43,627 | 79,761 → 65,571 |
+> | DeepSeek V4.1 Flash | 32,679 → 20,648 | 46,498 → 44,440 | 80,379 → 66,160 |
+>
+> `task` workers: body 64,336 → 50,704, 74,240 → 60,168 and 74,796 → 60,695. The remaining tool-array saving comes from `swarm`, `todo`, `ask`, `schedule`, `websearch`, `desktop`, `skill_manage` and the hidden `user_response`. On the same requests OpenAI carried `parallel_tool_calls: true`. One sample per route and role.
+
 The first request carries less instruction and schema text without dropping tools, repository instructions, or any of the 109 discovered model-invocable skill names. The system prefix fell by 11,739 to 12,031 measured wire bytes across the six requests. This is a request-size result, not a token, latency, cost, or task-success result.
 
 ## Capture method
