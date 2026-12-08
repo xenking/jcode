@@ -117,7 +117,7 @@ impl Validators {
                     input["mode"].as_str().unwrap_or_default(),
                 )),
                 "read" => Some(super::read::ARGUMENT_EXAMPLE),
-                "todo" if rejection.pointer.starts_with("/phases") => {
+                "todo" if rejection.at_argument("phases") => {
                     Some(super::todo::PHASE_ARGUMENT_EXAMPLE)
                 }
                 _ => None,
@@ -435,6 +435,13 @@ impl From<ValidationError<'_>> for Rejection {
 }
 
 impl Rejection {
+    fn at_argument(&self, name: &str) -> bool {
+        self.pointer
+            .strip_prefix('/')
+            .and_then(|path| path.split('/').next())
+            == Some(name)
+    }
+
     /// Name every numeric bound beside the violated one, so a caller can fix
     /// the value in one retry. Bounds come from the schema, never the input.
     fn with_bounds(mut self, schema: &Value) -> Self {
