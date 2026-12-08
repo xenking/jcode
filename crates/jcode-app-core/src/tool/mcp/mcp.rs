@@ -600,7 +600,7 @@ impl Tool for McpManagementTool {
     }
 
     fn description(&self) -> &str {
-        "Discover MCP tools and manage servers. For hits not directly callable, use action=call with the server, raw name and original arguments. Run `jcode mcp login <configured-server>` for interactive OAuth."
+        "Search and call MCP (Model Context Protocol) tools, or manage servers. If a search result isn't directly callable, use action=call with its server, raw tool name and original argument keys. Interactive OAuth login is CLI-only: `jcode mcp login <configured-server>`."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -610,15 +610,16 @@ impl Tool for McpManagementTool {
                 "intent": super::intent_schema_property(),
                 "action": {
                     "type": "string",
-                    "enum": ["search", "call", "list", "connect", "disconnect", "reload", "status", "logout"]
+                    "enum": ["search", "call", "list", "connect", "disconnect", "reload", "status", "logout"],
+                    "description": "Action."
                 },
                 "server": {
                     "type": "string",
-                    "description": "Exact name. Optional for search, required for call."
+                    "description": "Server name. Optional exact filter for search, required for call."
                 },
-                "query": {"type": "string", "description": "Search server names, tool names or descriptions."},
-                "tool": {"type": "string", "description": "Raw name from search for call."},
-                "arguments": {"type": "object", "additionalProperties": true, "description": "Match the discovered schema."},
+                "query": {"type": "string", "description": "Search: optional server name, tool name or description keywords."},
+                "tool": {"type": "string", "description": "Call: required raw tool name returned by search."},
+                "arguments": {"type": "object", "additionalProperties": true, "description": "Call: arguments matching the discovered input schema."},
                 "command": {
                     "type": "string",
                     "description": "Stdio server command. Mutually exclusive with url."
@@ -635,17 +636,17 @@ impl Tool for McpManagementTool {
                 },
                 "url": {
                     "type": "string",
-                    "description": "HTTP(S) endpoint for remote connect or OAuth status/logout. Omit command and url to use a configured server name."
+                    "description": "HTTP(S) MCP endpoint for an ad hoc remote connect, or OAuth status/logout. Omit command/url to connect a configured server by name."
                 },
                 "headers": {
                     "type": "object",
                     "additionalProperties": {"type": "string"},
-                    "description": "Headers for remote connect. Static Authorization overrides stored OAuth."
+                    "description": "HTTP headers for an ad hoc remote connect. A static Authorization header overrides stored OAuth credentials."
                 },
                 "transport": {
                     "type": "string",
                     "enum": ["stdio", "http", "sse"],
-                    "description": "Remote URLs default to Streamable HTTP with legacy SSE fallback."
+                    "description": "Ad hoc transport. Remote URLs default to Streamable HTTP with legacy SSE fallback."
                 }
             },
             "required": ["action"]

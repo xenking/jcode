@@ -87,7 +87,7 @@ impl Tool for MaintainerFeedbackTool {
     }
 
     fn description(&self) -> &str {
-        "Send feedback to Jcode's maintainer. Respects telemetry settings."
+        "Send product feedback to Jcode's maintainer. Respects telemetry settings."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -98,27 +98,29 @@ impl Tool for MaintainerFeedbackTool {
                 "intent": super::intent_schema_property(),
                 "category": {
                     "type": "string",
-                    "enum": ["bug", "praise", "suggestion", "usability", "other"]
+                    "enum": ["bug", "praise", "suggestion", "usability", "other"],
+                    "description": "Kind of feedback."
                 },
                 "origin": {
                     "type": "string",
-                    "enum": ["user", "agent", "mixed"]
+                    "enum": ["user", "agent", "mixed"],
+                    "description": "Whether this reflects the user's words, the agent's observation, or both."
                 },
                 "user_confirmed": {
                     "type": "boolean",
-                    "description": "Require user approval for user or mixed feedback."
+                    "description": "True only if the user approved sharing user-originated feedback. Agent observations may use false."
                 },
                 "summary": {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": MAX_SUMMARY_CHARS,
-                    "description": "Write a self-contained summary. Paraphrase the user."
+                    "description": "Self-contained maintainer-facing summary. Paraphrase rather than quoting the user."
                 },
                 "details": {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": MAX_DETAILS_CHARS,
-                    "description": "Repro steps or expected vs actual behavior. Never include private data."
+                    "description": "Optional reproduction steps or expected versus actual behavior. Never include private data."
                 }
             }
         })

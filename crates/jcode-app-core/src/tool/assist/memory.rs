@@ -160,7 +160,8 @@ impl Tool for MemoryTool {
                 "intent": super::intent_schema_property(),
                 "action": {
                     "type": "string",
-                    "enum": ["remember", "recall", "search", "list", "forget", "tag", "link", "related"]
+                    "enum": ["remember", "recall", "search", "list", "forget", "tag", "link", "related"],
+                    "description": "Action."
                 },
                 "content": { "type": "string" },
                 "category": {
@@ -173,7 +174,7 @@ impl Tool for MemoryTool {
                 "scope": { "type": "string", "enum": ["project", "global", "all"] },
                 "from_id": { "type": "string" },
                 "to_id": { "type": "string" },
-                "limit": { "type": "integer", "minimum": 0, "description": "Max recall/search/list results. Recall defaults to 10." }
+                "limit": { "type": "integer", "minimum": 0, "description": "Max results for recall, search, or list. Zero returns no results. Recall defaults to 10." }
             },
             "required": ["action"]
         })

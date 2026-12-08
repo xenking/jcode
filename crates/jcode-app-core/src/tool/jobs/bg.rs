@@ -716,7 +716,7 @@ impl Tool for BgTool {
     }
 
     fn description(&self) -> &str {
-        "Manage background tasks. Use wait instead of polling or sleeping."
+        "Manage background tasks. Prefer action='wait' over polling or sleeping."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -736,12 +736,12 @@ impl Tool for BgTool {
                 "action": {
                     "type": "string",
                     "enum": ["list", "status", "output", "tail", "cancel", "cleanup", "delivery", "wait"],
-                    "description": "Configure notify/wake with delivery."
+                    "description": "delivery sets notify/wake on a running task."
                 },
                 "task_id": { "type": "string", "description": "Omit with latest." },
                 "task_ids": { "type": "array", "items": {"type":"string"}, "description": "Multi-task wait/status." },
-                "latest": { "type": "boolean", "description": "Use latest matching task." },
-                "session_only": { "type": "boolean" },
+                "latest": { "type": "boolean", "description": "Use the latest matching task." },
+                "session_only": { "type": "boolean", "description": "Only this session's tasks." },
                 "status_filter": {
                     "type": "string",
                     "enum": ["running", "completed", "failed", "superseded", "terminal"]
@@ -751,10 +751,10 @@ impl Tool for BgTool {
                 "wake": { "type": "boolean", "description": "delivery: default true." },
                 "stall_wake_seconds": { "type": "integer", "description": "delivery: also wake after N seconds without output (min 30)." },
                 "max_wait_seconds": { "type": "integer", "description": "wait: default 60, cap 900, 0 checks without blocking." },
-                "return_on_progress": { "type": "boolean", "description": "wait: return on first progress. Default true." },
+                "return_on_progress": { "type": "boolean", "description": "wait: also return on first progress event. Default true." },
                 "wait_mode": { "type": "string", "enum": ["any", "all", "first_failure"], "description": "Multi-task wait. Default any." },
-                "tail_lines": { "type": "integer", "description": "For output/tail/wait preview." },
-                "include_output_preview": { "type": "boolean", "description": "For wait. Always true for failures." }
+                "tail_lines": { "type": "integer", "description": "Last N lines for output/tail/wait preview." },
+                "include_output_preview": { "type": "boolean", "description": "wait: include recent output. Failed tasks always do." }
             }
         })
     }

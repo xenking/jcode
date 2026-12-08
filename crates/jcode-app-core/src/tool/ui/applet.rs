@@ -336,7 +336,7 @@ impl Tool for AppletTool {
                 "lifetime": {"type":"string","enum":["ephemeral","session","persistent"]},
                 "ops": {"type":"array","items":{"type":"object"}},
                 "base_revision": {"type":"integer"},
-                "wait": {"type":"boolean","description":"Return owner action and state."},
+                "wait": {"type":"boolean","description":"Wait for the owner's action and state."},
                 "timeout_seconds": {"type":"integer"}
             }
         })

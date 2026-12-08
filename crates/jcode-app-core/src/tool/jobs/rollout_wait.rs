@@ -40,9 +40,9 @@ impl Tool for RolloutWait {
         json!({
             "type": "object",
             "properties": {
-                "rollout_id": {"type": "string", "description": "Transaction ID, not prep ID. Survives reload without blocking drain."},
-                "cli_sha": {"type": "string", "description": "Full CLI SHA."},
-                "desktop_sha": {"type": "string", "description": "Pinned Desktop SHA."}
+                "rollout_id": {"type": "string", "description": "Transaction ID, not prep ID. Wait survives reload without blocking drain."},
+                "cli_sha": {"type": "string", "description": "The transaction's full CLI SHA"},
+                "desktop_sha": {"type": "string", "description": "The transaction's pinned Desktop SHA"}
             },
             "required": ["rollout_id", "cli_sha", "desktop_sha"]
         })

@@ -95,21 +95,21 @@ impl Tool for JcodeDocsTool {
                 "action": {
                     "type": "string",
                     "enum": ["search", "read", "list"],
-                    "description": "Defaults to search."
+                    "description": "Search documentation (default), read one document, or list bundled documents."
                 },
                 "query": {
                     "type": "string",
-                    "description": "Required for search."
+                    "description": "Words or question to search for. Required for search."
                 },
                 "path": {
                     "type": "string",
-                    "description": "Use the exact search/list path for read."
+                    "description": "Exact bundled path returned by search/list. Required for read."
                 },
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": MAX_LIMIT,
-                    "description": "Defaults to 5 results."
+                    "description": "Maximum search results. Defaults to 5."
                 }
             }
         })

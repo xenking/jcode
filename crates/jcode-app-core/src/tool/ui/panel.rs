@@ -39,7 +39,7 @@ impl Tool for PanelTool {
         "panel"
     }
     fn description(&self) -> &str {
-        "Manage desktop panels for Markdown or PDF."
+        "Open and manage desktop panels from Markdown content or a Markdown/PDF file."
     }
     fn parameters_schema(&self) -> Value {
         json!({
@@ -47,11 +47,11 @@ impl Tool for PanelTool {
             "additionalProperties": false,
             "properties": {
                 "intent": super::intent_schema_property(),
-                "action": {"type":"string", "enum":["spawn","update","focus","close","list"], "default":"spawn", "description":"Spawn/update need either content or file_path."},
-                "panel_id": {"type":"string", "description":"Same-session ID required for update/focus/close. Omit for spawn."},
-                "title": {"type":"string"},
-                "content": {"type":"string", "description":"Markdown."},
-                "file_path": {"type":"string", "description":"Markdown/PDF path relative to cwd."},
+                "action": {"type":"string", "enum":["spawn","update","focus","close","list"], "default":"spawn", "description":"Default spawn. Spawn/update need content or file_path. Focus/close need panel_id."},
+                "panel_id": {"type":"string", "description":"Same-session panel ID for update/focus/close. Omit for spawn."},
+                "title": {"type":"string", "description":"Panel title for spawn/update."},
+                "content": {"type":"string", "description":"Markdown for spawn/update, mutually exclusive with file_path."},
+                "file_path": {"type":"string", "description":"Markdown/PDF path for spawn/update, relative to cwd. Exclusive with content."},
                 "focus": {"type":"boolean", "description":"Focus after spawn/update. Defaults true for spawn and false for update."}
             }
         })

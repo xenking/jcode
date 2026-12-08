@@ -63,17 +63,23 @@ impl Tool for ConversationSearchTool {
             "type": "object",
             "properties": {
                 "intent": super::intent_schema_property(),
-                "query": {"type": "string"},
+                "query": {
+                    "type": "string",
+                    "description": "Search query."
+                },
                 "turns": {
                     "type": "object",
                     "properties": {
-                        "start": {"type": "integer"},
-                        "end": {"type": "integer"}
+                        "start": {"type": "integer", "description": "Start turn."},
+                        "end": {"type": "integer", "description": "End turn."}
                     },
                     "required": ["start", "end"],
                     "description": "Turn range."
                 },
-                "stats": {"type": "boolean"}
+                "stats": {
+                    "type": "boolean",
+                    "description": "Return stats."
+                }
             }
         })
     }

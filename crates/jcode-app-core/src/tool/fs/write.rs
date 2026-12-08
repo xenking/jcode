@@ -37,7 +37,7 @@ impl Tool for WriteTool {
     }
 
     fn description(&self) -> &str {
-        "Create or overwrite a file."
+        "Write a file."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -46,8 +46,14 @@ impl Tool for WriteTool {
             "required": ["file_path", "content"],
             "properties": {
                 "intent": super::intent_schema_property(),
-                "file_path": {"type": "string"},
-                "content": {"type": "string"}
+                "file_path": {
+                    "type": "string",
+                    "description": "File path."
+                },
+                "content": {
+                    "type": "string",
+                    "description": "File content."
+                }
             }
         })
     }

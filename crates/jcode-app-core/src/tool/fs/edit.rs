@@ -169,7 +169,7 @@ impl Tool for EditTool {
     }
 
     fn description(&self) -> &str {
-        "Apply exact replacements atomically to one file."
+        "Atomically edit a file using a nonempty array of exact replacements."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -178,18 +178,21 @@ impl Tool for EditTool {
             "required": ["file_path", "edits"],
             "properties": {
                 "intent": super::intent_schema_property(),
-                "file_path": {"type": "string"},
+                "file_path": {
+                    "type": "string",
+                    "description": "File path."
+                },
                 "edits": {
                     "type": "array",
-                    "description": "Apply in order. Each old_string must match once unless replace_all is true.",
+                    "description": "Required replacements in order. Each old_string must match once unless replace_all is set.",
                     "minItems": 1,
                     "items": {
                         "type": "object",
                         "required": ["old_string", "new_string"],
                         "properties": {
-                            "old_string": {"type": "string"},
-                            "new_string": {"type": "string"},
-                            "replace_all": {"type": "boolean"}
+                            "old_string": {"type": "string", "description": "Exact text to replace."},
+                            "new_string": {"type": "string", "description": "Replacement text."},
+                            "replace_all": {"type": "boolean", "description": "Replace every match."}
                         }
                     }
                 }
