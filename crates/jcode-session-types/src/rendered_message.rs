@@ -59,6 +59,8 @@ pub struct RenderedMessage {
     /// user turn. Tool-only intermediate rounds contribute to these totals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_stats: Option<ResponseStats>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<crate::MessageAuthor>,
     pub role: String,
     pub content: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

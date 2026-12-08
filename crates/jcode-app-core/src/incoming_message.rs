@@ -135,6 +135,7 @@ mod tests {
 
     fn user_message() -> SoftInterruptMessage {
         SoftInterruptMessage {
+            author: None,
             attachments: Vec::new(),
             active_skill: None,
             system_reminder: None,

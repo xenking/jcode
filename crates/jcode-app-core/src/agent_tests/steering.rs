@@ -60,6 +60,7 @@ async fn steering_recovery_filters_committed_ids_after_crash_window() {
     ]
     .into_iter()
     .map(|(id, mode)| SoftInterruptMessage {
+        author: None,
         attachments: Vec::new(),
         active_skill: None,
         system_reminder: None,
@@ -107,6 +108,7 @@ async fn steering_injection_preserves_after_yield_messages_in_order() {
         ("later two", QueuedMessageMode::AfterYield),
     ] {
         queue.lock().unwrap().push(SoftInterruptMessage {
+            author: None,
             attachments: Vec::new(),
             active_skill: None,
             system_reminder: None,
@@ -218,6 +220,72 @@ async fn injected_soft_interrupts_report_client_ids_per_group_in_queue_order() {
             ("[Background Task Completed]".to_string(), vec![]),
             ("three".to_string(), vec!["f3".into()]),
         ]
+    );
+}
+
+#[tokio::test]
+async fn automation_steering_stays_separate_from_human_input() {
+    struct RestoreHome(Option<std::ffi::OsString>);
+    impl Drop for RestoreHome {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(home) => crate::env::set_var("JCODE_HOME", home),
+                None => crate::env::remove_var("JCODE_HOME"),
+            }
+        }
+    }
+    let _guard = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
+    crate::env::set_var("JCODE_HOME", home.path());
+    let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
+    let registry = Registry::new(provider.clone()).await;
+    let mut agent = Agent::new(provider, registry);
+    agent.queue_soft_interrupt("human".into(), vec![], false, SoftInterruptSource::User);
+    agent.queue_soft_interrupt(
+        "automation".into(),
+        vec![],
+        false,
+        SoftInterruptSource::User,
+    );
+    agent
+        .soft_interrupt_queue
+        .lock()
+        .unwrap()
+        .last_mut()
+        .unwrap()
+        .author = Some(jcode_session_types::MessageAuthor::Automation {
+        source: "review-hub".into(),
+    });
+    agent.queue_soft_interrupt("peer".into(), vec![], false, SoftInterruptSource::User);
+    agent
+        .soft_interrupt_queue
+        .lock()
+        .unwrap()
+        .last_mut()
+        .unwrap()
+        .author = Some(jcode_session_types::MessageAuthor::Agent {
+        session: "peer-session".into(),
+    });
+    let events = Agent::build_soft_interrupt_events(agent.inject_soft_interrupts(), "D", None);
+    assert_eq!(events.len(), 3);
+    let stored: Vec<_> = agent
+        .session
+        .iter_messages_from(agent.session.message_count() - 3)
+        .collect();
+    for (event, message) in events.iter().zip(&stored) {
+        assert!(
+            matches!(event, ServerEvent::SoftInterruptInjected { author, .. } if author == &message.author)
+        );
+    }
+    assert!(
+        matches!(&events[1], ServerEvent::SoftInterruptInjected { author: Some(jcode_session_types::MessageAuthor::Automation { source }), content, .. } if source == "review-hub" && content == "automation")
+    );
+    assert!(
+        matches!(&events[2], ServerEvent::SoftInterruptInjected { author: Some(jcode_session_types::MessageAuthor::Agent { session }), content, .. } if session == "peer-session" && content == "peer")
+    );
+    assert!(
+        matches!(&stored[1].to_provider_message().content[0], ContentBlock::Text { text, .. } if text.contains("not human input"))
     );
 }
 
@@ -457,6 +525,7 @@ async fn file_attachment_preserves_forwarded_steering_image_origin() {
         .lock()
         .unwrap()
         .push(SoftInterruptMessage {
+            author: None,
             attachments: vec![Attachment::File {
                 name: "notes.txt".into(),
                 mime: "text/plain".into(),

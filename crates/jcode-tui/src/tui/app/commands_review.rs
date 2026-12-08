@@ -83,6 +83,7 @@ fn judge_transcript_text_message(role: Role, text: String) -> StoredMessage {
         }]
         .into(),
         display_role: None,
+        author: None,
         timestamp: None,
         tool_duration_ms: None,
         token_usage: None,

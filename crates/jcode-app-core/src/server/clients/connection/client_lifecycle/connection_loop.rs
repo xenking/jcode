@@ -744,6 +744,7 @@ impl ClientConnection {
                         images,
                         attachments,
                         mode,
+                        author,
                         system_reminder,
                         active_skill,
                     } => {
@@ -816,6 +817,12 @@ impl ClientConnection {
                                 jcode_agent_runtime::QueuedMessageMode::Queue
                             }
                         };
+                        let author = match author {
+                            Some(jcode_session_types::MessageAuthor::Human) => Some(
+                                jcode_session_types::MessageAuthor::Automation { source: "unverified socket".into() },
+                            ),
+                            other => other,
+                        };
                         dispatch_if_idle = true;
                         let result = self
                             .session_control
@@ -827,6 +834,7 @@ impl ClientConnection {
                                 system_reminder,
                                 active_skill,
                                 attachments,
+                                author,
                             )
                             .map(|delivered| {
                                 if delivered {
@@ -982,6 +990,7 @@ impl ClientConnection {
                             send_client_event_best_effort(
                                 &self.client_event_tx,
                                 ServerEvent::SoftInterruptInjected {
+                                    author: None,
                                     timestamp_ms: None,
                                     content,
                                     display_role: None,

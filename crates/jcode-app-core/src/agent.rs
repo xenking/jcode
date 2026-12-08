@@ -1630,6 +1630,7 @@ impl Agent {
                     role: Role::User,
                     content: vec![tool_block].into(),
                     display_role: None,
+                    author: None,
                     timestamp: Some(chrono::Utc::now()),
                     tool_duration_ms: None,
                     token_usage: None,

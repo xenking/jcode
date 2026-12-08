@@ -6,6 +6,7 @@ fn message() -> StoredMessage {
         codemode: None,
         ask: None,
         attachment_data: None,
+        author: None,
         id: "id\n\"\\\0界🦀".repeat(16),
         role: Role::Assistant,
         content: vec![ContentBlock::Text {

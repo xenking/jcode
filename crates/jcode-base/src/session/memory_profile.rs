@@ -202,6 +202,7 @@ mod cached_size_tests {
             codemode: None,
             ask: None,
             attachment_data: None,
+            author: None,
             id: "escaped\"id".into(),
             role: crate::message::Role::User,
             content: vec![ContentBlock::Text {

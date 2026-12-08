@@ -101,6 +101,7 @@ pub(super) fn steering_message(
         images,
         urgent,
         source,
+        author: None,
         mode: jcode_agent_runtime::QueuedMessageMode::Steer,
         client_id,
         editing_by: None,
@@ -289,6 +290,7 @@ impl SessionControlHandle {
             system_reminder,
             None,
             Vec::new(),
+            None,
         )
     }
 
@@ -334,6 +336,7 @@ impl SessionControlHandle {
         system_reminder: Option<String>,
         active_skill: Option<String>,
         attachments: Vec<jcode_session_types::Attachment>,
+        author: Option<jcode_session_types::MessageAuthor>,
     ) -> anyhow::Result<bool> {
         anyhow::ensure!(
             self.queue_available,
@@ -367,6 +370,7 @@ impl SessionControlHandle {
                     && existing.attachments == attachments
                     && existing.active_skill == active_skill
                     && existing.system_reminder == system_reminder
+                    && existing.author == author
                     && (existing.mode == mode || existing.mode.is_in_flight()),
                 "client_id already belongs to another prompt"
             );
@@ -386,6 +390,7 @@ impl SessionControlHandle {
             images,
             urgent: false,
             source: SoftInterruptSource::User,
+            author,
             mode,
             client_id: Some(client_id),
             editing_by: None,

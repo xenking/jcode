@@ -13,6 +13,7 @@ fn swarm_dm_notification(sender: &str, body: &str, tldr: Option<&str>) -> Server
 
 fn soft_interrupt_injected(content: &str, display_role: Option<&str>) -> ServerEvent {
     ServerEvent::SoftInterruptInjected {
+        author: None,
         timestamp_ms: None,
         content: content.to_string(),
         display_role: display_role.map(str::to_string),
@@ -420,6 +421,83 @@ fn restored_display_snapshot_normalizes_only_raw_swarm_deliveries() {
 }
 
 #[test]
+fn reopened_automation_prompt_matches_live_system_context() {
+    use crate::message::{ContentBlock, Role};
+    use crate::tui::core::DisplayMessageRoleExt;
+    use jcode_session_types::MessageAuthor;
+
+    let mut live = create_test_app();
+    let mut reopened = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    remote.mark_history_loaded();
+    let content = "Run the review checks.";
+    let author = Some(MessageAuthor::Automation {
+        source: "review".into(),
+    });
+    handle_server_event(
+        &mut live,
+        ServerEvent::SoftInterruptInjected {
+            author: author.clone(),
+            content: content.into(),
+            display_role: Some("system".into()),
+            timestamp_ms: None,
+            point: "turn_start".into(),
+            tools_skipped: None,
+            client_ids: vec!["review:1".into()],
+        },
+        &mut remote,
+    );
+    let live_row = live.display_messages().last().unwrap();
+    assert_eq!(live_row.role, "system");
+
+    let mut session = crate::session::Session::create(None, None);
+    session.add_message(
+        Role::User,
+        vec![ContentBlock::Text {
+            text: content.into(),
+            cache_control: None,
+        }],
+    );
+    session.set_last_message_author(author);
+    let (rendered, _, _) =
+        crate::session::render_messages_and_images_with_compacted_history(&session, 0);
+    let stored = rendered.into_iter().next().unwrap();
+    let local_row = crate::tui::DisplayMessage::from_rendered_message(stored.clone());
+
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    let mut history = startup_history(session.id());
+    let ServerEvent::History { messages, .. } = &mut history else {
+        unreachable!();
+    };
+    let authored: crate::protocol::HistoryMessage = stored.into();
+    let mut legacy = authored.clone();
+    legacy.author = None;
+    messages.push(legacy);
+    let mut reconnect = history.clone();
+    let ServerEvent::History { messages, .. } = &mut reconnect else {
+        unreachable!();
+    };
+    messages[0] = authored;
+    handle_server_event(&mut reopened, history, &mut remote);
+    assert_eq!(reopened.display_messages().last().unwrap().role, "user");
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    handle_server_event(&mut reopened, reconnect, &mut remote);
+    let remote_row = reopened.display_messages().last().unwrap();
+
+    for (view, row) in [
+        ("local reopen", &local_row),
+        ("remote reconnect", remote_row),
+    ] {
+        assert_eq!(row.effective_role(), live_row.effective_role(), "{view}");
+        assert_eq!(row.title, live_row.title, "{view}");
+        assert_eq!(row.content, live_row.content, "{view}");
+        assert!(row.owns_prompt_image_anchor(), "{view}");
+    }
+}
+
+#[test]
 fn history_restore_renders_swarm_deliveries_as_one_row() {
     let mut app = create_test_app();
     let rt = tokio::runtime::Runtime::new().unwrap();
@@ -436,6 +514,7 @@ fn history_restore_renders_swarm_deliveries_as_one_row() {
             ("assistant", format!("DM from fox: {long}")),
         ] {
             messages.push(crate::protocol::HistoryMessage {
+                author: None,
                 memory: None,
                 codemode: None,
                 ask: None,

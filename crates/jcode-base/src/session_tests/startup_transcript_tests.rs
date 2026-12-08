@@ -20,6 +20,7 @@ fn load_for_remote_startup_preserves_messages_and_replay_but_skips_heavy_vectors
         codemode: None,
         ask: None,
         attachment_data: None,
+        author: None,
         id: "msg_remote_1".to_string(),
         role: Role::Assistant,
         content: vec![ContentBlock::Text {

@@ -7,10 +7,7 @@ impl App {
         let Some(ordinal) = self
             .display_messages
             .iter()
-            .filter(|message| {
-                message.effective_role() == "user"
-                    && !crate::session::is_attached_image_label_text(&message.content)
-            })
+            .filter(|message| message.owns_prompt_image_anchor())
             .count()
             .checked_sub(1)
         else {

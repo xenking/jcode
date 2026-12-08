@@ -3,6 +3,7 @@ use serde_json::json;
 
 pub(super) fn message(blocks: Vec<ContentBlock>) -> StoredMessage {
     StoredMessage {
+        author: None,
         memory: None,
         codemode: None,
         ask: None,

@@ -512,6 +512,7 @@ fn msg(role: Role, content: Vec<ContentBlock>) -> StoredMessage {
         codemode: None,
         ask: None,
         attachment_data: None,
+        author: None,
         id: "m".into(),
         role,
         content: content.into(),

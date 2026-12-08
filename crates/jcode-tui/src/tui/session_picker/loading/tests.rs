@@ -676,6 +676,7 @@ fn load_sessions_prefers_custom_title_over_generated_title() {
     );
     session.rename_title(Some("Custom release planning".to_string()));
     session.append_stored_message(crate::session::StoredMessage {
+        author: None,
         memory: None,
         codemode: None,
         ask: None,
@@ -718,6 +719,7 @@ fn load_sessions_prefers_generated_title_over_todo_lane_label() {
         Some("Generated first prompt".to_string()),
     );
     session.append_stored_message(crate::session::StoredMessage {
+        author: None,
         memory: None,
         codemode: None,
         ask: None,
@@ -836,6 +838,7 @@ fn load_sessions_keeps_custom_title_over_todo_group() {
     );
     session.rename_title(Some("Manual session title".to_string()));
     session.append_stored_message(crate::session::StoredMessage {
+        author: None,
         memory: None,
         codemode: None,
         ask: None,
@@ -903,6 +906,7 @@ fn load_sessions_preserves_snapshot_saved_when_journal_meta_omits_saved() {
     );
     session.mark_saved(Some("Legacy Saved".to_string()));
     session.append_stored_message(crate::session::StoredMessage {
+        author: None,
         memory: None,
         codemode: None,
         ask: None,
@@ -995,6 +999,7 @@ fn session_matches_query_searches_jcode_transcript_contents() {
         Some("Transcript Search".to_string()),
     );
     session.append_stored_message(crate::session::StoredMessage {
+        author: None,
         memory: None,
         codemode: None,
         ask: None,
@@ -1045,6 +1050,7 @@ fn jcode_search_index_keeps_late_turns_after_reaching_its_budget() {
             format!("turn-{index} {}", "x".repeat(7_500))
         };
         session.append_stored_message(crate::session::StoredMessage {
+            author: None,
             memory: None,
             codemode: None,
             ask: None,
@@ -1335,6 +1341,7 @@ fn benchmark_resume_loading_reports_timings() {
             Some(format!("Resume Bench {idx:03}")),
         );
         session.append_stored_message(crate::session::StoredMessage {
+            author: None,
             memory: None,
             codemode: None,
             ask: None,
@@ -1352,6 +1359,7 @@ fn benchmark_resume_loading_reports_timings() {
             token_usage: None,
         });
         session.append_stored_message(crate::session::StoredMessage {
+            author: None,
             memory: None,
             codemode: None,
             ask: None,

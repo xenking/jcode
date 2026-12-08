@@ -1,6 +1,51 @@
 use super::*;
 
 #[test]
+fn repeated_shakes_preserve_stored_provenance_text() -> Result<()> {
+    use jcode_compaction_core::shake::{ShakeConfig, ShakeOutcome};
+    use jcode_session_types::MessageAuthor;
+
+    let mut session = Session::create(None, None);
+    session.add_message(
+        Role::User,
+        vec![ContentBlock::Text {
+            text: "Run the checks.\n".into(),
+            cache_control: None,
+        }],
+    );
+    session.set_last_message_author(Some(MessageAuthor::Automation {
+        source: "review".into(),
+    }));
+
+    for _ in 0..2 {
+        let before = serde_json::to_vec(&session.messages)?;
+        session.add_message(
+            Role::Assistant,
+            vec![ContentBlock::Text {
+                text: format!("```text\n{}\n```", "large output line\n".repeat(500)),
+                cache_control: None,
+            }],
+        );
+
+        assert!(matches!(
+            session.shake_stored_messages(0, &ShakeConfig::rescue()),
+            ShakeOutcome::Shaken {
+                regions_elided: 1,
+                ..
+            }
+        ));
+        let (elided, unchanged) = session.messages.split_last().unwrap();
+        assert_eq!(serde_json::to_vec(unchanged)?, before);
+        assert!(matches!(&elided.content[0], ContentBlock::Text { text, .. }
+            if text.starts_with("```\n[elided code block ") && !text.contains("large output line")));
+        let projected = &session.provider_messages()[0].content[0];
+        assert!(matches!(projected, ContentBlock::Text { text, .. }
+            if text == "[Automation review, not human input]\nRun the checks.\n"));
+    }
+    Ok(())
+}
+
+#[test]
 fn test_session_exists_roundtrip() -> Result<()> {
     let tmp_dir = std::env::temp_dir().join(format!(
         "jcode-session-test-{}",

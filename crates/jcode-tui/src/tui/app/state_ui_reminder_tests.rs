@@ -9,6 +9,7 @@ fn stored_actionable_reminders_render_as_short_system_notices() {
         "\nLeave todos marked Completely blocked alone until the condition is cleared. Continue independent actionable work.",
     ] {
         let stored = crate::session::StoredMessage {
+            author: None,
             memory: None,
             codemode: None,
             ask: None,
@@ -35,6 +36,7 @@ fn stored_actionable_reminders_render_as_short_system_notices() {
 #[test]
 fn interruption_notices_never_display_as_user_prompts() {
     let stored = |display_role, text: String| crate::session::StoredMessage {
+        author: None,
         memory: None,
         codemode: None,
         ask: None,

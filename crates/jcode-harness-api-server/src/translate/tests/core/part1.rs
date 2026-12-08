@@ -1402,6 +1402,7 @@ fn soft_interrupt_injected_closes_open_text_and_carries_ids() {
     assert_eq!(
         frames[1].event,
         ApiEvent::SoftInterruptInjected {
+            author: None,
             timestamp_ms: None,
             session_id: "s1".into(),
             content: Some("first\n\nsecond".into()),

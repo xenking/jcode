@@ -102,6 +102,11 @@ pub(super) fn history_payload_fingerprint(messages: &[crate::protocol::HistoryMe
     messages.len().hash(&mut hasher);
     for message in messages {
         message.role.hash(&mut hasher);
+        message
+            .author
+            .as_ref()
+            .map(std::mem::discriminant)
+            .hash(&mut hasher);
         message.content.hash(&mut hasher);
         message.attachments.len().hash(&mut hasher);
         for attachment in &message.attachments {

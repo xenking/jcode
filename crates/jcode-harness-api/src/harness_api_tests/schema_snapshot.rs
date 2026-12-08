@@ -73,6 +73,13 @@ fn queued_skill_wire_is_optional_and_round_trips() {
 }
 
 #[test]
+fn review_hub_queue_author_wire_contract() {
+    let fixture = serde_json::json!({"req":"queue_prompt","session_id":"s","client_id":"p","content":"hello","mode":"after_yield","author":{"kind":"automation","source":"review-hub"}});
+    let request: ApiRequest = serde_json::from_value(fixture.clone()).unwrap();
+    assert_eq!(serde_json::to_value(request).unwrap(), fixture);
+}
+
+#[test]
 fn queued_attachment_wire_roundtrip() {
     for request in [
         serde_json::json!({"req":"queue_prompt", "session_id":"s", "client_id":"p", "content":"", "mode":"after_yield", "attachments":[{"type":"pasted_text","text":"one\ntwo"}]}),
@@ -407,6 +414,7 @@ fn soft_interrupt_ids_requests_and_events_wire_shape() {
         r#"{"v":1,"id":14,"req":"cancel_soft_interrupts","session_id":"s1","client_ids":["f1"]}"#
     );
     let injected = ServerFrame::event(ApiEvent::SoftInterruptInjected {
+        author: None,
         timestamp_ms: None,
         session_id: "s1".into(),
         content: None,

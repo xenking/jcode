@@ -16,6 +16,7 @@ fn test_new_for_remote_uses_startup_stub_without_loading_full_transcript() {
         ..session.route()
     });
     session.append_stored_message(crate::session::StoredMessage {
+        author: None,
         memory: None,
         codemode: None,
         ask: None,

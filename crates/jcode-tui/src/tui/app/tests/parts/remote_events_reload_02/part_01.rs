@@ -627,6 +627,7 @@ fn test_handle_server_event_soft_interrupt_injected_system_renders_system_messag
 
     app.handle_server_event(
         crate::protocol::ServerEvent::SoftInterruptInjected {
+            author: None,
             timestamp_ms: None,
             content: "[Background Task Completed]\nTask: abc123 (bash)".to_string(),
             display_role: Some("system".to_string()),
@@ -676,6 +677,7 @@ fn test_handle_server_event_soft_interrupt_injected_keeps_other_pending_previews
 
     app.handle_server_event(
         crate::protocol::ServerEvent::SoftInterruptInjected {
+            author: None,
             timestamp_ms: None,
             content: "first".to_string(),
             display_role: Some("user".to_string()),
@@ -701,6 +703,7 @@ fn test_handle_server_event_soft_interrupt_injected_duplicate_content_keeps_late
 
     app.handle_server_event(
         crate::protocol::ServerEvent::SoftInterruptInjected {
+            author: None,
             timestamp_ms: None,
             content: "same".to_string(),
             display_role: Some("user".to_string()),
@@ -731,6 +734,7 @@ fn test_handle_server_event_soft_interrupt_injected_combined_content_clears_comp
 
     app.handle_server_event(
         crate::protocol::ServerEvent::SoftInterruptInjected {
+            author: None,
             timestamp_ms: None,
             content: "first\n\nsecond".to_string(),
             display_role: Some("user".to_string()),
@@ -760,6 +764,7 @@ fn test_handle_server_event_soft_interrupt_injected_publishes_user_image_preview
 
     app.handle_server_event(
         crate::protocol::ServerEvent::SoftInterruptInjected {
+            author: None,
             timestamp_ms: None,
             content: "check this [image 1]".to_string(),
             display_role: Some("user".to_string()),
@@ -794,6 +799,7 @@ fn test_handle_server_event_soft_interrupt_injected_unrelated_content_keeps_pend
 
     app.handle_server_event(
         crate::protocol::ServerEvent::SoftInterruptInjected {
+            author: None,
             timestamp_ms: None,
             content: "background task notice".to_string(),
             display_role: Some("system".to_string()),
@@ -820,6 +826,7 @@ fn test_handle_server_event_soft_interrupt_injected_background_task_adds_transcr
 
     app.handle_server_event(
         crate::protocol::ServerEvent::SoftInterruptInjected {
+            author: None,
             timestamp_ms: None,
             content: "**Background task** `abc123` · `bash` · ✓ completed · 7.1s · exit 0\n\n```text\nhello\n```\n\n_Full output:_ `bg action=\"output\" task_id=\"abc123\"`".to_string(),
             display_role: Some("background_task".to_string()),

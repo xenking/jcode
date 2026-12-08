@@ -12,6 +12,7 @@ fn test_new_for_remote_fresh_spawn_restores_local_transcript() {
             ..session.route()
         });
         session.append_stored_message(crate::session::StoredMessage {
+            author: None,
             memory: None,
             codemode: None,
             ask: None,

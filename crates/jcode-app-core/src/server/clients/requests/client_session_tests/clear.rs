@@ -325,6 +325,7 @@ async fn exercise_clear_session(shared_source: bool) -> Result<()> {
         .lock()
         .map_err(|_| anyhow!("old queue lock"))?
         .push(jcode_agent_runtime::SoftInterruptMessage {
+            author: None,
             attachments: Vec::new(),
             active_skill: None,
             system_reminder: None,

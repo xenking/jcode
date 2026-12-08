@@ -216,10 +216,7 @@ pub(in super::super) fn prepare_body_incremental(
     } else {
         messages[..prev_msg_count]
             .iter()
-            .filter(|msg| {
-                msg.effective_role() == "user"
-                    && !crate::session::is_attached_image_label_text(&msg.content)
-            })
+            .filter(|msg| msg.owns_prompt_image_anchor())
             .count()
     };
 

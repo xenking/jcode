@@ -18,6 +18,7 @@ fn user_message(second: i64) -> StoredMessage {
         codemode: None,
         ask: None,
         attachment_data: None,
+        author: None,
         id: format!("user-{second}"),
         role: Role::User,
         content: vec![ContentBlock::Text {
@@ -38,6 +39,7 @@ fn assistant_message(second: i64, prompt_tokens: u64) -> StoredMessage {
         codemode: None,
         ask: None,
         attachment_data: None,
+        author: None,
         id: format!("assistant-{second}"),
         role: Role::Assistant,
         content: vec![ContentBlock::Text {

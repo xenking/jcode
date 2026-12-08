@@ -402,6 +402,7 @@ async fn env_snapshot_detail_is_minimal_for_empty_sessions_and_full_after_histor
     agent
         .session
         .append_stored_message(crate::session::StoredMessage {
+            author: None,
             memory: None,
             codemode: None,
             ask: None,

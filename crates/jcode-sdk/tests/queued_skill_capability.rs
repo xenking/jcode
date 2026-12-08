@@ -87,6 +87,7 @@ fn queued_skills_require_capability_before_any_socket_write() {
             assert_eq!(error.kind, ErrorKind::UnsupportedCapability);
             let error = client
                 .request(ApiRequest::QueuePrompt {
+                    author: None,
                     attachments: Vec::new(),
                     session_id: "s".into(),
                     client_id: "q".into(),

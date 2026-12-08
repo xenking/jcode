@@ -331,6 +331,8 @@ pub struct HistoryMessage {
     pub memory: Option<Box<jcode_session_types::MemoryDisplay>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_stats: Option<jcode_session_types::ResponseStats>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<jcode_session_types::MessageAuthor>,
     pub role: String,
     pub content: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -353,6 +355,7 @@ impl From<jcode_session_types::RenderedMessage> for HistoryMessage {
             ask: msg.ask,
             memory: msg.memory,
             response_stats: msg.response_stats,
+            author: msg.author,
             role: msg.role,
             content: msg.content,
             attachments: msg.attachments,

@@ -165,6 +165,7 @@ mod tests {
             codemode: None,
             ask: None,
             attachment_data: None,
+            author: None,
             id: format!("{id}_m1"),
             role: Role::User,
             content: vec![ContentBlock::Text {
@@ -227,6 +228,7 @@ mod tests {
             codemode: None,
             ask: None,
             attachment_data: None,
+            author: None,
             id: "session_prewarm_stale_m2".to_string(),
             role: Role::Assistant,
             content: vec![ContentBlock::Text {

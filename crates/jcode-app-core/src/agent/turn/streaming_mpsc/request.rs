@@ -59,7 +59,7 @@ impl Agent {
             .last()
             .filter(|message| message.role == Role::User);
         match latest {
-            Some(message) => vec![message.to_message()],
+            Some(message) => vec![message.to_provider_message()],
             None => Vec::new(),
         }
     }

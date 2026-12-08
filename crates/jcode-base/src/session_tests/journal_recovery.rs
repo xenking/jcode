@@ -9,6 +9,44 @@ fn text(value: &str) -> ContentBlock {
 }
 
 #[test]
+fn author_changes_on_unsaved_append_keep_the_journal_path() -> Result<()> {
+    use jcode_session_types::MessageAuthor;
+
+    let _lock = lock_env();
+    let home = tempfile::tempdir()?;
+    let _home = EnvVarGuard::set("JCODE_HOME", home.path());
+    let mut session = Session::create(None, None);
+    session.add_message(Role::User, vec![text("initial prompt")]);
+    session.save()?;
+    let snapshot_path = session_path(session.id())?;
+    let snapshot = std::fs::read(&snapshot_path)?;
+    assert_eq!(session.provider_messages().len(), 1);
+
+    session.add_message(Role::User, vec![text("run checks")]);
+    session.set_last_message_author(Some(MessageAuthor::Agent {
+        session: "peer".into(),
+    }));
+    assert_eq!(
+        session.debug_memory_profile()["provider_messages_cache"]["mode"],
+        "append"
+    );
+    assert!(matches!(&session.provider_messages()[1].content[0],
+        ContentBlock::Text { text, .. } if text == "[Agent peer, not human input]\nrun checks"));
+
+    let author = Some(MessageAuthor::Automation {
+        source: "review".into(),
+    });
+    session.set_last_message_author(author.clone());
+    assert!(matches!(&session.provider_messages()[1].content[0],
+        ContentBlock::Text { text, .. } if text == "[Automation review, not human input]\nrun checks"));
+    session.save()?;
+    assert!(session_journal_path(session.id())?.exists());
+    assert_eq!(std::fs::read(snapshot_path)?, snapshot);
+    assert_eq!(Session::load(session.id())?.messages[1].author, author);
+    Ok(())
+}
+
+#[test]
 fn journal_binary_corruption_keeps_valid_entries_and_heals() -> Result<()> {
     let _lock = lock_env();
     let home = tempfile::tempdir()?;

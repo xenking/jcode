@@ -316,6 +316,9 @@ pub fn strip_reload_interruption_marker(text: &str) -> &str {
     text.strip_suffix(RELOAD_INTERRUPTED_MARKER).unwrap_or(text)
 }
 
+mod message_author;
+pub use message_author::MessageAuthor;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredMessage {
     pub id: String,
@@ -325,6 +328,8 @@ pub struct StoredMessage {
     pub attachment_data: Option<MessageAttachments>,
     #[serde(flatten, with = "stored_display_role_wire")]
     pub display_role: Option<StoredDisplayRole>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<MessageAuthor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timestamp: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -423,6 +428,31 @@ impl StoredMessage {
             timestamp: self.timestamp,
             tool_duration_ms: self.tool_duration_ms,
         }
+    }
+
+    pub fn to_provider_message(&self) -> Message {
+        let mut message = self.to_message();
+        if self.role == Role::User
+            && let Some(label) = self.author.as_ref().and_then(MessageAuthor::label)
+        {
+            let prefix = format!("[{label}, not human input]");
+            if let Some(ContentBlock::Text { text, .. }) = message
+                .content
+                .iter_mut()
+                .find(|block| matches!(block, ContentBlock::Text { .. }))
+            {
+                *text = format!("{prefix}\n{text}");
+            } else {
+                message.content.insert(
+                    0,
+                    ContentBlock::Text {
+                        text: prefix,
+                        cache_control: None,
+                    },
+                );
+            }
+        }
+        message
     }
 
     /// Get a text preview of the message content

@@ -77,7 +77,7 @@ impl Agent {
         let messages: Vec<_> = self
             .session
             .iter_messages()
-            .map(|message| message.to_message())
+            .map(|message| message.to_provider_message())
             .collect();
         let session_id = self.session_id().to_string();
         let plan = advisor::plan_lines(&session_id);

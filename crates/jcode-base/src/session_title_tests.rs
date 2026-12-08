@@ -102,6 +102,7 @@ fn user(text: &str) -> StoredMessage {
         codemode: None,
         ask: None,
         attachment_data: None,
+        author: None,
         id: format!("m{}", text.len()),
         role: Role::User,
         content: vec![ContentBlock::Text {
@@ -122,6 +123,7 @@ fn assistant(text: &str) -> StoredMessage {
         codemode: None,
         ask: None,
         attachment_data: None,
+        author: None,
         id: format!("a{}", text.len()),
         role: Role::Assistant,
         content: vec![ContentBlock::Text {

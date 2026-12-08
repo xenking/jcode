@@ -1467,6 +1467,7 @@ async fn sdk_socket_cancel_workflow(
     });
     for index in 0..8 {
         other_session.append_stored_message(crate::session::StoredMessage {
+            author: None,
             memory: None,
             codemode: None,
             ask: None,

@@ -12,6 +12,8 @@ struct PersistedSoftInterrupt {
     images: Vec<(String, String)>,
     urgent: bool,
     source: PersistedSoftInterruptSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    author: Option<jcode_session_types::MessageAuthor>,
     /// A [`SoftInterruptSource::SwarmImages`] message is stored as `system`
     /// plus this flag, so a build without that source still reads it as the
     /// text-only peer notice it used to be.
@@ -85,6 +87,7 @@ impl From<SoftInterruptMessage> for PersistedSoftInterrupt {
             images: value.images,
             urgent: value.urgent,
             source: value.source.into(),
+            author: value.author,
             swarm_images: value.source == SoftInterruptSource::SwarmImages,
             wake_kind: match value.source {
                 SoftInterruptSource::AutomaticWake(kind) => Some(kind),
@@ -111,6 +114,7 @@ impl From<PersistedSoftInterrupt> for SoftInterruptMessage {
             images: value.images,
             urgent: value.urgent,
             source: value.source.restore(value.swarm_images, value.wake_kind),
+            author: value.author,
             mode: if value.fifo_queue {
                 jcode_agent_runtime::QueuedMessageMode::Queue
             } else if value.after_yield {

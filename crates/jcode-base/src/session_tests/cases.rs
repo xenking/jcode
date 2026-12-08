@@ -486,6 +486,7 @@ fn load_startup_stub_preserves_metadata_but_skips_heavy_vectors() -> Result<()> 
         codemode: None,
         ask: None,
         attachment_data: None,
+        author: None,
         id: "msg_1".to_string(),
         role: Role::User,
         content: vec![ContentBlock::Text {
@@ -2161,6 +2162,7 @@ fn reasoning_trace_survives_session_save_and_load() -> Result<()> {
         codemode: None,
         ask: None,
         attachment_data: None,
+        author: None,
         id: "msg_assistant".to_string(),
         role: Role::Assistant,
         content: vec![
@@ -2910,6 +2912,7 @@ fn env_snapshot_past_cap_appends_instead_of_rewriting_snapshot() -> Result<()> {
         codemode: None,
         ask: None,
         attachment_data: None,
+        author: None,
         id: "msg_env_1".to_string(),
         role: Role::User,
         content: vec![ContentBlock::Text {
@@ -2989,6 +2992,7 @@ fn metadata_change_on_large_session_is_journaled_not_rewritten() -> Result<()> {
             codemode: None,
             ask: None,
             attachment_data: None,
+            author: None,
             id: format!("msg_{i}"),
             role: Role::User,
             content: vec![ContentBlock::Text {
@@ -3059,6 +3063,7 @@ fn route_journal_roundtrip(large: bool) -> Result<()> {
         codemode: None,
         ask: None,
         attachment_data: None,
+        author: None,
         id: "message".into(),
         role: Role::User,
         content: vec![ContentBlock::Text {
@@ -3171,6 +3176,7 @@ fn journal_entries_elide_unchanged_compaction_but_loads_keep_it() -> Result<()> 
         codemode: None,
         ask: None,
         attachment_data: None,
+        author: None,
         id: format!("m{i}"),
         role: Role::User,
         content: vec![ContentBlock::Text {
@@ -3245,6 +3251,7 @@ fn legacy_journal_entries_with_inline_compaction_still_load() -> Result<()> {
         codemode: None,
         ask: None,
         attachment_data: None,
+        author: None,
         id: "m0".into(),
         role: Role::User,
         content: vec![ContentBlock::Text {
@@ -3297,6 +3304,7 @@ fn write_compaction_elision_compat_fixture() -> Result<()> {
             codemode: None,
             ask: None,
             attachment_data: None,
+            author: None,
             id: format!("m{i}"),
             role: Role::User,
             content: vec![ContentBlock::Text {

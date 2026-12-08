@@ -160,6 +160,7 @@ fn decision_card_is_a_numbered_user_turn_and_wraps_without_clicking() {
 fn reloaded_decision_keeps_questions_and_user_turn_count() {
     let mut app = create_test_app();
     let rendered = crate::session::RenderedMessage {
+        author: None,
         memory: None,
         codemode: None,
         ask: None,

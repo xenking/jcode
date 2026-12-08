@@ -242,6 +242,7 @@ mod tests {
         agent.pending_alerts.clear();
         let queue = agent.soft_interrupt_queue();
         queue.lock().unwrap().push(SoftInterruptMessage {
+            author: None,
             attachments: Vec::new(),
             active_skill: None,
             system_reminder: None,

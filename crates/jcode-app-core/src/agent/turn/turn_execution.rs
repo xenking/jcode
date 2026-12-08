@@ -207,6 +207,8 @@ impl Agent {
         self.emit_context_messages_since(announcement_start, &event_tx);
         let input_start = self.session.message_count();
         let mut image_events = Vec::new();
+        let mut queued_author = None;
+        let mut queued_live_items = Vec::new();
         if !resuming_ask {
             let queued_items = queued_client_id
                 .as_ref()
@@ -225,6 +227,20 @@ impl Agent {
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
+            if queued_items.len() == 1 {
+                queued_author = queued_items[0].author.clone();
+            } else if queued_items.len() > 1 {
+                queued_live_items = queued_items
+                    .iter()
+                    .map(|item| {
+                        (
+                            item.content.clone(),
+                            item.author.clone(),
+                            item.client_id.clone().into_iter().collect::<Vec<_>>(),
+                        )
+                    })
+                    .collect();
+            }
             let has_item_context = queued_items
                 .iter()
                 .any(|item| item.active_skill.is_some() || !item.attachments.is_empty());
@@ -276,6 +292,7 @@ impl Agent {
                                     continues_turn,
                                     Some(&ids),
                                     attachment_data,
+                                    item.author,
                                 )?);
                             }
                             self.session.save()
@@ -294,6 +311,7 @@ impl Agent {
                             continues_turn,
                             queued_client_id.as_deref(),
                             attachment_data,
+                            queued_items.first().and_then(|item| item.author.clone()),
                         )?);
                         Ok(())
                     }
@@ -320,21 +338,30 @@ impl Agent {
             });
             crate::soft_interrupt_store::overwrite(self.session_id(), &queue)?;
             drop(queue);
-            let _ = event_tx.send(ServerEvent::SoftInterruptInjected {
-                content: user_message.to_string(),
-                timestamp_ms: self
-                    .session
-                    .iter_messages_from(input_start)
-                    .next_back()
-                    .and_then(|message| message.timestamp)
-                    .map(|timestamp| timestamp.timestamp_millis()),
-                // System-role context (reload/swarm reminders) must stay a
-                // status line in clients, never a prompt attributed to the user.
-                display_role: display_role.map(crate::session::StoredDisplayRole::wire_name),
-                point: "turn_start".into(),
-                tools_skipped: None,
-                client_ids,
-            });
+            let timestamp_ms = self
+                .session
+                .iter_messages_from(input_start)
+                .next_back()
+                .and_then(|message| message.timestamp)
+                .map(|timestamp| timestamp.timestamp_millis());
+            if queued_live_items.is_empty() {
+                queued_live_items.push((user_message.to_string(), queued_author, client_ids));
+            }
+            for (content, author, client_ids) in queued_live_items {
+                let _ = event_tx.send(ServerEvent::SoftInterruptInjected {
+                    display_role: if author.is_some() {
+                        Some("system".into())
+                    } else {
+                        display_role.map(crate::session::StoredDisplayRole::wire_name)
+                    },
+                    author,
+                    content,
+                    timestamp_ms,
+                    point: "turn_start".into(),
+                    tools_skipped: None,
+                    client_ids,
+                });
+            }
         }
         for event in image_events {
             let _ = event_tx.send(event);
@@ -470,6 +497,7 @@ impl Agent {
                 .join("\n\n");
             if event_tx
                 .send(ServerEvent::SoftInterruptInjected {
+                    author: message.author.clone(),
                     content,
                     timestamp_ms: message
                         .timestamp
@@ -527,6 +555,7 @@ impl Agent {
             false,
             None,
             attachment_data,
+            None,
         )
         .map(|_| ())
     }
@@ -543,6 +572,7 @@ impl Agent {
             true,
             Some(&[delivery_id.to_owned()]),
             None,
+            None,
         )
         .map(|_| ())
     }
@@ -557,6 +587,7 @@ impl Agent {
         continues_turn: bool,
         queued_client_id: Option<&[String]>,
         attachment_data: Option<jcode_session_types::MessageAttachments>,
+        author: Option<jcode_session_types::MessageAuthor>,
     ) -> Result<Option<ServerEvent>> {
         let image_event = self.append_user_context_message_unpersisted(
             user_message,
@@ -565,6 +596,7 @@ impl Agent {
             continues_turn,
             queued_client_id,
             attachment_data,
+            author,
         )?;
         self.session.save()?;
         Ok(image_event)
@@ -578,6 +610,7 @@ impl Agent {
         continues_turn: bool,
         queued_client_id: Option<&[String]>,
         attachment_data: Option<jcode_session_types::MessageAttachments>,
+        author: Option<jcode_session_types::MessageAuthor>,
     ) -> Result<Option<ServerEvent>> {
         let text = if continues_turn {
             user_message.to_string()
@@ -623,6 +656,7 @@ impl Agent {
         let starts_turn = !continues_turn && (blocks.len() > 1 || !user_message.trim().is_empty());
         let input_index = self.session.message_count();
         let mut input_id = self.add_message_with_display_role(Role::User, blocks, display_role);
+        self.session.set_last_message_author(author);
         if let Some(attachment_data) = attachment_data {
             self.session.set_last_message_attachments(attachment_data);
         }

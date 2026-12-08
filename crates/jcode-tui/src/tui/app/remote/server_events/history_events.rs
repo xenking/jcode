@@ -631,6 +631,7 @@ pub(super) fn handle_history_event(
                             codemode: None,
                             ask: None,
                         }
+                        .with_history_author(msg.author.as_ref())
                     })
                     .collect();
                 super::super::super::remote_notifications::normalize_swarm_delivery_messages(

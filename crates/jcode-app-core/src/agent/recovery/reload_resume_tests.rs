@@ -772,6 +772,7 @@ async fn reload_preserves_queued_prompts() {
     session.save().unwrap();
     let session_id = session.id().to_owned();
     let queued = jcode_agent_runtime::SoftInterruptMessage {
+        author: None,
         content: "also run the tests".to_string(),
         system_reminder: None,
         active_skill: None,

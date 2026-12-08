@@ -520,6 +520,8 @@ pub enum ApiEvent {
     /// Soft interrupts delivered to the model, after the last `tool_done`
     /// and before the first output that sees them. Still-queued messages are not delivered.
     SoftInterruptInjected {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        author: Option<jcode_session_types::MessageAuthor>,
         session_id: String,
         /// Message delivered to the model. Older bridges may omit it.
         #[serde(default, skip_serializing_if = "Option::is_none")]

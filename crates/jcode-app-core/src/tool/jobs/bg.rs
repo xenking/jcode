@@ -1425,6 +1425,7 @@ mod tests {
             .lock()
             .unwrap()
             .push(jcode_agent_runtime::SoftInterruptMessage {
+                author: None,
                 attachments: Vec::new(),
                 active_skill: None,
                 system_reminder: None,

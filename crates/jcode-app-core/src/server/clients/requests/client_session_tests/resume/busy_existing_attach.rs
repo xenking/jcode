@@ -7,6 +7,7 @@ async fn handle_resume_session_allows_live_attach_when_existing_agent_is_busy() 
     let temp_session_id = "session_temp_connecting_busy";
 
     let persisted_message = crate::session::StoredMessage {
+        author: None,
         memory: None,
         codemode: None,
         ask: None,
