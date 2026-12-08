@@ -729,6 +729,20 @@ async fn tool_descriptions_stay_under_token_cap() {
     );
 }
 
+/// Code Mode lists tools from the session catalog at call time. A session with
+/// no Desktop client must not be offered `user_response` there either.
+#[tokio::test]
+async fn session_catalog_hides_user_response_without_a_desktop_client() {
+    let provider: Arc<dyn Provider> = Arc::new(MockProvider);
+    let registry = Registry::new(provider).await;
+    let registered = registry.definitions(None).await;
+    assert!(registered.iter().any(|def| def.name == "user_response"));
+    let catalog = registry
+        .definitions_for_session("session-without-desktop-client")
+        .await;
+    assert!(!catalog.iter().any(|def| def.name == "user_response"));
+}
+
 /// `macos_computer_use` is exempt from the 20-token description cap; it must
 /// still carry the safety restraint that earns the exemption. Without this, a
 /// later trim can strip it while the cap test stays green and the tool starts
