@@ -14,7 +14,7 @@ use crate::plan::PlanItem;
 use crate::protocol::{CommDeliveryMode, SwarmWorkerControl};
 use anyhow::Result;
 use jcode_message_types::SpeedMode;
-use jcode_session_types::WorkerIsolation;
+use jcode_session_types::{SpawnLimits, SpawnRights, WorkerIsolation};
 use jcode_swarm_core::validate_swarm_tldr;
 use serde::Deserialize;
 
@@ -96,13 +96,13 @@ pub(super) struct CommunicateInput {
     #[serde(default)]
     pub(super) profile: Option<String>,
     #[serde(default)]
-    pub(super) modes: Vec<String>,
+    modes: Option<Vec<String>>,
     #[serde(default)]
     pub(super) tools: Option<Vec<String>>,
     #[serde(default)]
-    pub(super) spawn: Option<jcode_session_types::SpawnRights>,
+    spawn: Option<SpawnRightsInput>,
     #[serde(default)]
-    pub(super) limits: jcode_session_types::SpawnLimits,
+    limits: Option<SpawnLimits>,
     /// One-line summary shown collapsed in the recipient's UI for long
     /// message/report bodies. Required when the body exceeds the collapse
     /// threshold.
@@ -121,6 +121,26 @@ pub(super) struct CommunicateInput {
     /// active phase.
     #[serde(default, alias = "stage")]
     pub(super) phase: Option<u32>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SpawnRightsInput {
+    depth: u8,
+    max_agents: u16,
+    models: Option<Vec<String>>,
+    profiles: Option<Vec<String>>,
+}
+
+impl From<SpawnRightsInput> for SpawnRights {
+    fn from(input: SpawnRightsInput) -> Self {
+        Self {
+            depth: input.depth,
+            max_agents: input.max_agents,
+            models: input.models.unwrap_or_default(),
+            profiles: input.profiles.unwrap_or_default(),
+        }
+    }
 }
 
 /// How a message is delivered, shared by every messaging action.
@@ -568,10 +588,10 @@ impl CommunicateInput {
                     )
                 })?;
                 let grant = jcode_session_types::SpawnGrant {
-                    modes: std::mem::take(&mut self.modes),
+                    modes: self.modes.take().unwrap_or_default(),
                     tools: self.tools.take(),
-                    spawn: self.spawn.take(),
-                    limits: self.limits,
+                    spawn: self.spawn.take().map(SpawnRights::from),
+                    limits: self.limits.unwrap_or_default(),
                     ..Default::default()
                 };
                 Command::Spawn(SpawnLane {
@@ -681,14 +701,23 @@ impl CommunicateInput {
             }
             "plan_status" => Command::PlanStatus,
             "summary" => {
-                if self.mode.is_some() || self.session_ids.is_some() || self.to_swarm.is_some() {
+                let trim_id = |id: String| non_blank(Some(id.trim().to_owned()));
+                let explicit = self.to_session.take().and_then(trim_id);
+                let mut targets = self.session_ids.take().unwrap_or_default().into_iter();
+                let listed = targets.next().and_then(trim_id);
+                if non_blank(self.to_swarm.take()).is_some()
+                    || targets.next().is_some()
+                    || explicit
+                        .as_ref()
+                        .zip(listed.as_ref())
+                        .is_some_and(|(one, other)| one != other)
+                {
                     anyhow::bail!(
-                        "`summary` does not aggregate. Use `list` for swarm members or `plan_status` for plan progress. For one agent, pass `to_session` with its exact ID from `list`, without `mode`, `session_ids`, or `to_swarm`."
+                        "`summary` does not aggregate. It does not cross swarms. Use `list` for members or `plan_status` for progress. For one agent, send its ID from `list` in `to_session` and omit `session_ids` and `to_swarm`."
                     );
                 }
-                let target = self.to_session.as_deref().map(str::trim).filter(|id| !id.is_empty())
-                    .ok_or_else(|| anyhow::anyhow!(r#"`summary` requires one `to_session` ID from `list`, e.g. {{"action":"summary","to_session":"session_123"}}. Use `list` or `plan_status` for the whole swarm."#))?
-                    .to_owned();
+                let target = explicit.or(listed)
+                    .ok_or_else(|| anyhow::anyhow!(r#"`summary` requires one `to_session` ID from `list`, e.g. {{"action":"summary","to_session":"session_123","intent":"Inspect worker"}}. Use `list` or `plan_status` for the whole swarm."#))?;
                 Command::Summary {
                     target,
                     limit: self.limit,

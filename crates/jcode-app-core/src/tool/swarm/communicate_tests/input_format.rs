@@ -200,17 +200,20 @@ fn format_tool_summary_includes_call_count() {
 
 #[tokio::test]
 async fn swarm_summary_rejects_missing_target_or_aggregate_scope_before_dispatch() {
+    let _env_lock = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir().unwrap();
+    let _socket = EnvGuard::set("JCODE_SOCKET", temp.path().join("unexpected.sock"));
     let tool = CommunicateTool::new();
     for input in [
         json!({"action":"summary"}),
         json!({"action":"summary", "to_session":"  "}),
         json!({"action":"summary", "mode":"all"}),
-        json!({"action":"summary", "mode":"all", "to_session":"session_1"}),
-        json!({"action":"summary", "session_ids":["session_1"]}),
+        json!({"action":"summary", "mode":"all", "session_ids":["session_1","session_2"]}),
+        json!({"action":"summary", "to_session":"session_1", "session_ids":["session_2"]}),
         json!({"action":"summary", "to_swarm":"another-swarm"}),
     ] {
         let error = tool
-            .execute(input, test_ctx("no-dispatch", Path::new(".")))
+            .execute(input, test_ctx("no-dispatch", temp.path()))
             .await
             .unwrap_err()
             .to_string();

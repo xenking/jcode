@@ -43,14 +43,20 @@ fn model_facing_swarm_definition_stays_compact() {
         .as_str()
         .expect("working directory override must explain inheritance");
     assert!(working_dir.contains("override"));
-    assert!(working_dir.contains("inherit the requesting session"));
+    assert!(working_dir.contains("caller's directory"));
     let isolation = &schema["properties"]["isolation"];
     assert_eq!(
         isolation["enum"],
         json!(["shared", "worktree", "read-only"])
     );
-    assert_eq!(isolation["description"], "Required for spawn.");
-    for field in ["action", "session_ids", "delivery"] {
+    assert_eq!(isolation["description"], "spawn requires this.");
+    assert!(
+        schema["properties"]["session_ids"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("stop")
+    );
+    for field in ["action", "delivery"] {
         assert!(
             schema["properties"][field].get("description").is_none(),
             "{field}"
@@ -233,8 +239,8 @@ fn schema_requires_a_nonblank_label_for_spawn() {
     let prompt_description = schema["properties"]["prompt"]["description"]
         .as_str()
         .expect("prompt description");
-    assert!(prompt_description.contains("Extra spawn context"));
-    assert!(prompt_description.contains("Forward session images"));
+    assert!(prompt_description.contains("Spawn brief"));
+    assert!(prompt_description.contains("forward session images"));
     assert!(prompt_description.contains("[#img_…]"));
 }
 
@@ -344,7 +350,7 @@ fn description_includes_swarm_prompt_guidance() {
         description.contains("Swarm prompt"),
         "description should embed the swarm prompt section"
     );
-    assert!(description.contains("ask their coordinator for extensions via request_budget"));
+    assert!(description.contains("Workers use request_budget"));
 }
 
 #[test]

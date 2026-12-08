@@ -758,3 +758,112 @@ async fn communicate_message_routes_as_dm_while_broadcast_targets_swarm() {
 
     server_task.abort();
 }
+#[cfg(unix)]
+#[tokio::test]
+async fn journal_worker_dm_recovers_only_a_missing_coordinator_target() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let _env_lock = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir().unwrap();
+    let socket = temp.path().join("jcode.sock");
+    let _socket = EnvGuard::set("JCODE_SOCKET", &socket);
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let cases = [
+        (
+            None,
+            None,
+            "message needs a target: pass to_session or channel",
+        ),
+        (
+            None,
+            Some("coordinator"),
+            "Cross-swarm DM failed: Unknown swarm 'coordinator'",
+        ),
+        (Some("coordinator"), None, "Unknown target 'coordinator'"),
+        (Some(""), None, "Unknown target ''"),
+    ];
+    let server = tokio::spawn(async move {
+        for (target, swarm, error) in cases {
+            for step in 0..3 {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut stream = BufReader::new(stream);
+                let mut line = String::new();
+                stream.read_line(&mut line).await.unwrap();
+                let request: Request = serde_json::from_str(&line).unwrap();
+                let id = request.id();
+                let response = match (step, request) {
+                    (
+                        0,
+                        Request::CommMessage {
+                            to_session,
+                            to_swarm,
+                            require_target: true,
+                            ..
+                        },
+                    ) => {
+                        assert_eq!(to_session.as_deref(), target);
+                        assert_eq!(to_swarm.as_deref(), swarm);
+                        ServerEvent::Error {
+                            id,
+                            message: error.into(),
+                            retry_after_secs: None,
+                        }
+                    }
+                    (1, Request::CommList { session_id, .. }) => {
+                        assert_eq!(session_id, "worker");
+                        ServerEvent::CommMembers {
+                            id,
+                            members: vec![AgentInfo {
+                                session_id: "worker".into(),
+                                report_back_to_session_id: Some("parent".into()),
+                                ..Default::default()
+                            }],
+                        }
+                    }
+                    (
+                        2,
+                        Request::CommMessage {
+                            to_session,
+                            to_swarm: None,
+                            channel: None,
+                            require_target: true,
+                            ..
+                        },
+                    ) => {
+                        assert_eq!(to_session.as_deref(), Some("parent"));
+                        ServerEvent::RuntimeCommandResult {
+                            id,
+                            command: "swarm_message".into(),
+                            message: String::new(),
+                            data: json!({}),
+                        }
+                    }
+                    _ => panic!("unexpected DM request at step {step}"),
+                };
+                let mut response = serde_json::to_vec(&response).unwrap();
+                response.push(b'\n');
+                stream.write_all(&response).await.unwrap();
+            }
+        }
+    });
+    let tool = CommunicateTool::new();
+    for (target, swarm, _) in cases {
+        let output = tokio::time::timeout(
+            Duration::from_secs(2),
+            tool.execute(
+                json!({"action":"message","message":"Ready","to_session":target,
+                "to_swarm":swarm,"channel":null,"delivery":"notify"}),
+                test_ctx("worker", temp.path()),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(
+            output.output.contains("Direct message sent to parent"),
+            "{}",
+            output.output
+        );
+    }
+    server.await.unwrap();
+}

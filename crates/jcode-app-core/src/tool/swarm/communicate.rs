@@ -51,9 +51,44 @@ fn check_error(response: &ServerEvent) -> Option<&str> {
 
 fn ensure_success(response: &ServerEvent) -> Result<()> {
     if let Some(message) = check_error(response) {
-        Err(anyhow::anyhow!(message.to_string()))
+        let hint = if message.starts_with("Unknown target ")
+            || message.contains("is not in the same swarm as requester")
+            || message.contains("is outside the swarm scope of requester")
+        {
+            "\nRun `swarm` with `action: list` and use a visible member's exact ID in `to_session`. For the worker's coordinator, omit `to_session`, `to_swarm` and `channel` from `message`."
+        } else {
+            ""
+        };
+        Err(anyhow::anyhow!("{message}{hint}"))
     } else {
         Ok(())
+    }
+}
+
+fn can_retry_to_parent(request: &Request, response: &ServerEvent) -> bool {
+    let Request::CommMessage {
+        to_session,
+        to_swarm,
+        channel: None,
+        ..
+    } = request
+    else {
+        return false;
+    };
+    let Some(error) = check_error(response) else {
+        return false;
+    };
+    let coordinator = |target: &str| target.trim().eq_ignore_ascii_case("coordinator");
+    match (to_session.as_deref(), to_swarm.as_deref()) {
+        (None, None) => error.starts_with("message needs a target:"),
+        (Some(target), None) => {
+            (target.trim().is_empty() || coordinator(target))
+                && error.starts_with("Unknown target ")
+        }
+        (None, Some(target)) => {
+            coordinator(target) && error.starts_with("Cross-swarm DM failed: Unknown swarm ")
+        }
+        (Some(_), Some(_)) => false,
     }
 }
 
@@ -632,7 +667,7 @@ impl CommunicateTool {
     }
 }
 
-const SWARM_DESCRIPTION: &str = "Coordinate todo-lane workers. set_model and compact preserve an owned running or idle worker's session, worktree, and conversation. For busy workers, they take effect at the next provider request, after the stream and its tools finish. Workers ask their coordinator for extensions via request_budget. Use a bounded grant_budget instead of replacing a worker that only needs more budget.";
+const SWARM_DESCRIPTION: &str = "Coordinate todo-lane workers. set_model/compact preserve owned workers' sessions, worktrees and chats; busy workers switch next request. Workers use request_budget; coordinators grant bounded extensions rather than replacing them.";
 const SWARM_PROMPT_SEPARATOR: &str = "\n\nSwarm prompt:\n";
 
 pub(crate) fn swarm_instruction_tokens(
@@ -754,7 +789,7 @@ impl Tool for CommunicateTool {
                 to_swarm,
                 delivery,
             } => {
-                let request = Request::CommMessage {
+                let mut request = Request::CommMessage {
                     id: REQUEST_ID,
                     from_session: ctx.session_id.clone(),
                     message: message.clone(),
@@ -767,8 +802,26 @@ impl Tool for CommunicateTool {
                     require_target: true,
                 };
 
-                match send_request(request).await {
-                    Ok(response) => {
+                match send_request(request.clone()).await {
+                    Ok(mut response) => {
+                        let mut to_session = to_session;
+                        if can_retry_to_parent(&request, &response)
+                            && let Ok(members) = fetch_swarm_members(&ctx.session_id).await
+                            && let Some(parent) = members
+                                .into_iter()
+                                .find(|member| member.session_id == ctx.session_id)
+                                .and_then(|member| member.report_back_to_session_id)
+                            && let Request::CommMessage {
+                                to_session: recipient,
+                                to_swarm,
+                                ..
+                            } = &mut request
+                        {
+                            *recipient = Some(parent.clone());
+                            *to_swarm = None;
+                            to_session = Some(parent);
+                            response = send_request(request).await?;
+                        }
                         ensure_success(&response)?;
                         if let Some(output) = external_dm_output(&response, &message) {
                             return Ok(output);

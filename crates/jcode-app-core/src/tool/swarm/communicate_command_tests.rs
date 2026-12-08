@@ -7,7 +7,7 @@ use super::command::{Command, CommunicateInput};
 use serde_json::{Value, json};
 
 fn parse(input: Value) -> anyhow::Result<Command> {
-    let input: CommunicateInput = serde_json::from_value(input).expect("wire input parses");
+    let input: CommunicateInput = serde_json::from_value(input)?;
     input.into_command("me")
 }
 
@@ -225,7 +225,7 @@ fn guidance_errors_keep_their_wording() {
         error(json!({"action": "summary"})).starts_with("`summary` requires one `to_session` ID")
     );
     assert!(
-        error(json!({"action": "summary", "to_session": "w", "mode": "all"}))
+        error(json!({"action": "summary", "mode": "all", "session_ids": ["a", "b"]}))
             .starts_with("`summary` does not aggregate.")
     );
     assert!(error(json!({"action": "launch"})).starts_with("'launch' was removed."));
@@ -233,6 +233,83 @@ fn guidance_errors_keep_their_wording() {
         "'task_id' is required for start action unless 'target_session' uniquely identifies"
     ));
     assert!(error(json!({"action": "zzz"})).starts_with("Unknown action 'zzz'. Valid actions:"));
+}
+
+#[test]
+fn journal_null_spawn_limits_do_not_block_a_worker_message() {
+    assert!(matches!(
+        parse(
+            json!({"action":"message", "message":"Ready", "delivery":"notify",
+            "to_session":null, "to_swarm":null, "channel":null, "limits":null, "modes":null})
+        ),
+        Ok(Command::Message {
+            to_session: None,
+            to_swarm: None,
+            channel: None,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn journal_null_skill_and_spawn_scope_lists_mean_omitted() {
+    let Ok(Command::Spawn(spawn)) = parse(json!({"action":"spawn", "label":"worker",
+        "isolation":"worktree", "limits":{"requests":null}, "modes":null,
+        "spawn":{"depth":1, "max_agents":2, "models":null, "profiles":null}}))
+    else {
+        panic!("nullable scopes should parse");
+    };
+    let grant = spawn.grant.unwrap();
+    let rights = grant.spawn.unwrap();
+    assert!(rights.models.is_empty() && rights.profiles.is_empty());
+    assert!(grant.modes.is_empty() && grant.limits.is_empty());
+}
+
+#[test]
+fn journal_summary_accepts_one_explicit_target_with_padding() {
+    for input in [
+        json!({"action":"summary", "to_session":"session_worker", "mode":"all", "session_ids":null}),
+        json!({"action":"summary", "limit":10, "session_ids":[" session_worker "]}),
+    ] {
+        assert!(
+            matches!(parse(input), Ok(Command::Summary { target, .. }) if target == "session_worker")
+        );
+    }
+}
+
+#[test]
+fn journal_unknown_and_out_of_scope_targets_offer_visible_ids() {
+    for message in [
+        "Unknown target 'stale' - use an exact session_id or a unique friendly name within the swarm.",
+        "Session 'foreign' is not in the same swarm as requester 'worker'",
+    ] {
+        let error = super::ensure_success(&crate::protocol::ServerEvent::Error {
+            id: 1,
+            message: message.into(),
+            retry_after_secs: None,
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(error.starts_with(message));
+        assert!(
+            error.contains("`action: list`") && error.contains("`to_session`"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires an anonymized coordination journal in JCODE_COORD_REPLAY"]
+fn replay_coordination_journal_swarm_parser() {
+    let path = std::env::var_os("JCODE_COORD_REPLAY").unwrap();
+    let rows = std::fs::read_to_string(path).unwrap();
+    for (index, line) in rows.lines().enumerate() {
+        let row: Value = serde_json::from_str(line).unwrap();
+        if row["tool"] == "swarm" {
+            let accepted = parse(row["args"].clone()).is_ok();
+            println!("COORD_REPLAY {index} {accepted}");
+        }
+    }
 }
 
 #[test]
