@@ -52,7 +52,19 @@ Reading. The prompt says to use `agentgrep`, `read`, `codemode` and `batch`. Ope
 
 ### Tools with high error rates
 
-Measured flagged errors, 30 days: `user_response` 88% of 86, `desktop_selfdev` 62% of 80, `desktop` 46% of 61, `websearch` 43% of 21, `schedule` 22% of 32, `skill_manage` 15% of 434, `ask` 8.5% of 272, `swarm` 6.5% of 14,560, `todo` 4.6% of 11,351. The causes are not diagnosed. Each failed call costs one more round trip at the full context size.
+Measured flagged errors, 30 days: `user_response` 88% of 86, `desktop_selfdev` 62% of 80, `desktop` 46% of 61, `websearch` 43% of 21, `schedule` 22% of 32, `skill_manage` 15% of 434, `ask` 8.5% of 272, `swarm` 6.5% of 14,560, `todo` 4.6% of 11,351. Each failed call costs one more round trip at the full context size.
+
+Causes, measured on a smaller sample (live journals only, error text with digits masked):
+
+- `user_response`: 24 of 24 errors read `no Desktop client attached with user_response support`. The tool is offered in sessions that cannot serve it.
+- `swarm`: 60 of 100 errors read `message needs a target: pass to_session ... or channel`. The schema text says the default target is the coordinator.
+- `swarm`: 8 of 100 read `invalid type: null, expected struct SpawnLimits`.
+- `todo`: 14 of 57 read `added todo needs phase, or an after todo with membership`.
+- `desktop`: 3 of 3 read `invalid desktop action`.
+
+### Parallel tool calls by family
+
+Measured on the same journal sample, assistant messages that call tools: OpenAI 0 of 15,908 carry more than one call, Claude 225 of 3,165 (7.1%), DeepSeek 203 of 3,885 (5.2%). The OpenAI zero matches the request flag in the source.
 
 ## What outside evidence says
 
@@ -62,10 +74,11 @@ Full sources are in literature.md (46 sources opened) and industry-harnesses.md 
 - Role-specific prompts and tool scopes are common practice: Claude Code, oh-my-pi, Gemini CLI, Factory Droid.
 - Model-specific treatment is common practice too. Codex keeps instructions in a per-model catalog, so "one prompt for all models" is false for Codex. OpenCode, Cursor, Amp and Gemini CLI vary the prompt by model. OpenCode, Cursor, Factory and Cline route GPT models to patch edits.
 - Nobody published a controlled Claude by OpenAI by DeepSeek matrix for one harness. Per-model prompts are a hypothesis to test here, not a result to copy.
-- Context files have a price. An AGENTS.md study (arXiv:2602.11988) measured about 20% higher cost with no solve-rate gain.
+- Context files have a price. An AGENTS.md study (arXiv:2602.11988) measured over 20% higher inference cost on average with no general gain in task success.
 - Rewriting history to shrink context can cost more under prefix caching (arXiv:2611.22238). Capping a tool result when it is inserted does not break the prefix.
 - Small task sets detect large cost gaps only. A 3-point success gap needs about 969 paired tasks (arXiv:2411.00640).
-- Automatic harness evolution overfits its eval and still needs a human seed (arXiv:2611.29290, arXiv:2608.06301). The evidence supports the owner's choice of a human gate as risk control, not as a proven win.
+- Automatic evolution has measured limits. Self-evolved skills rarely beat a short human-written one, can learn dataset shortcuts and break on another model (arXiv:2611.29290). In harness optimization the held-out score fell below the best validation score in 115 of 162 searches (arXiv:2608.06301). The evidence supports the owner's choice of a human gate as risk control, not as a proven win.
+- A small labeled pilot can pick a route. In arXiv:2611.29290 a 20-task pilot chose a model that beat always using the stronger one on both performance and cost.
 
 ## Position
 
@@ -79,8 +92,8 @@ Full sources are in literature.md (46 sources opened) and industry-harnesses.md 
 Ordered by expected effect per unit of work. Effects are guesses until measured.
 
 1. **Record outcomes.** Persist each worker's terminal state, cost equivalent per request, and prefix size by component. Without this no later step can be judged.
-2. **Pass a profile on every spawn.** Set it in the pstack jcode mapping and the swarm prompt: `scout` for read-only work, `sonic` for mechanical edits, `task` for implementation. Config and docs only.
-3. **Diagnose the failing tools.** Start with `user_response`, `desktop`, `websearch`, `skill_manage`.
+2. **Pass a profile on every spawn.** Set it in the pstack jcode mapping and the swarm prompt: `scout` for read-only work, `sonic` for mechanical edits, `task` for implementation. Config and docs only. Measured on the production path: 23,417 tokens without a profile against 17,163 with `scout`, one sample per arm (`log.md`, entry 1). That is 27% of a first request and about 3% of a median request.
+3. **Fix the diagnosed tool failures.** Hide `user_response` when no capable Desktop client is attached. Make `swarm` `message` default to the coordinator as its schema says, or change the schema. Accept a null `limits` on spawn.
 4. **Trim the skill catalog.** 17.3 KB rides in every main and `task` session. `skill_manage` ran 434 times in 30 days.
 5. **Test `parallel_tool_calls: true` on OpenAI for read-only tools.** Find out first why it is off.
 6. **Cap `exec` and `batch` results at insertion.** p90 is 25 KB and 21 KB.
@@ -96,8 +109,24 @@ Ordered by expected effect per unit of work. Effects are guesses until measured.
 5. The owner accepts or rejects. Append the result to `log.md` in this folder, negative results included.
 6. Rerun the script after a week of normal use and compare.
 
+## What was checked
+
+| Claim | Check | Result |
+|---|---|---|
+| Usage numbers are reproducible | Reran the committed script with the pinned end time | All 26 top-level counts and 267,885 tool calls identical |
+| Request size distribution | Recomputed from the request ledger with a separate query | p50 189k, p90 372k, n=125,056 |
+| One tool call per response is not a storage artifact | Counted `tool_use` blocks per assistant message in a session known to use parallel calls | Messages with 2, 3 and 5 calls are stored as such |
+| OpenAI parallel calls are off | Read the request builder at the pushed commit, then counted multi-call messages in live journals | `("parallel_tool_calls", Value::Bool(false))` at line 214. 0 of 15,908 OpenAI messages carry two calls |
+| Tool failures have a concrete cause | Grouped error text of flagged results in live journals | `user_response` 24 of 24 one cause, `swarm` 60 of 100 one cause |
+| Profiles shrink the prefix in production | Two real workers, with and without `scout` | 17,163 against 23,417 prompt tokens |
+| The pstack mapping omits profiles | Searched `~/.jcode/pstack/docs/harness/jcode.md` | No mention of `profile` |
+| Cited papers exist and say this | Fetched eight arXiv pages, read four abstracts and one PDF passage | Titles match. Two README sentences were corrected to the abstract wording |
+
+Not checked: the other 38 literature sources beyond the worker's own pass, the pinned commits in industry-harnesses.md, and any effect on task success.
+
 ## Files
 
+- `log.md`: the iteration log. Entry 0 is this baseline.
 - `jcode-harness-audit.md`: prompt assembly, tool inventory, profiles, extension point. Measured on wire payloads.
 - `usage-measurement.md`: 30-day census of sessions and the request ledger.
 - `scripts/measure_sessions.py`: the rerunnable measurement.
@@ -107,6 +136,7 @@ Ordered by expected effect per unit of work. Effects are guesses until measured.
 
 ## Gaps
 
+- No before and after comparison exists yet. This research sets the baseline and does not show the harness got better.
 - No task outcome data, so no tokens per solved task.
 - Dollar cost recorded for 0.84% of requests.
 - Zero-turn overhead of other harnesses was not counted.
