@@ -396,6 +396,7 @@ impl Agent {
                 .checked_sub(std::time::Duration::from_secs(10))
                 .unwrap_or_else(Instant::now);
             let mut tool_calls: Vec<ToolCall> = Vec::new();
+            let mut tool_start_order = HashMap::new();
             let mut refused_native_tool = false;
             let mut current_tool: Option<String> = None;
             let mut streaming_tools: HashMap<String, (ToolCall, String)> = HashMap::new();
@@ -865,6 +866,7 @@ impl Agent {
                             name: name.clone(),
                         });
                         tool_id_to_name.insert(id.clone(), name.clone());
+                        tool_start_order.insert(id.clone(), tool_start_order.len());
                         current_tool = Some(id.clone());
                         streaming_tools.entry(id.clone()).or_insert_with(|| {
                             (
@@ -1133,6 +1135,7 @@ impl Agent {
                         tool_calls.clear();
                         current_tool = None;
                         streaming_tools.clear();
+                        tool_start_order.clear();
                         tool_id_to_name.clear();
                         sdk_tool_results.clear();
                         generated_image_contexts.clear();
@@ -1613,6 +1616,8 @@ impl Agent {
                     reasoning_effort: self.provider.reasoning_effort(),
                 });
             }
+
+            tool_calls.sort_by_key(|call| tool_start_order[&call.id]);
 
             // Add assistant message to history
             let mut content_blocks = Vec::new();

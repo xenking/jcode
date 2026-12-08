@@ -31,7 +31,7 @@ fn original(
     }
     let mut request = json!({
         "model": model_id, "instructions": instructions, "input": input,
-        "tools": tools, "tool_choice":"auto", "parallel_tool_calls":false,
+        "tools": tools, "tool_choice":"auto", "parallel_tool_calls":true,
         "stream":true, "store":false, "include":["reasoning.encrypted_content"]
     });
     if !is_chatgpt_mode && let Some(max_output_tokens) = max_output_tokens {

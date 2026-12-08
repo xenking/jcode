@@ -15,6 +15,7 @@ fn test_build_response_request_includes_stream_for_http() {
     );
     assert_eq!(request["stream"], serde_json::json!(true));
     assert_eq!(request["store"], serde_json::json!(false));
+    assert_eq!(request["parallel_tool_calls"], true);
 }
 
 #[test]
@@ -109,35 +110,11 @@ fn test_websocket_continuation_request_excludes_transport_fields() {
         Some(160_000),
     );
 
-    let mut continuation = serde_json::json!({
-        "type": "response.create",
-        "previous_response_id": "resp_abc123",
-        "input": [{"role": "user", "content": "follow up"}],
-    });
-
-    if let Some(model) = base_request.get("model") {
-        continuation["model"] = model.clone();
-    }
-    if let Some(tools) = base_request.get("tools") {
-        continuation["tools"] = tools.clone();
-    }
-    if let Some(instructions) = base_request.get("instructions") {
-        continuation["instructions"] = instructions.clone();
-    }
-    if let Some(context_management) = base_request.get("context_management") {
-        continuation["context_management"] = context_management.clone();
-    }
-    if let Some(service_tier) = base_request.get("service_tier") {
-        continuation["service_tier"] = service_tier.clone();
-    }
-    if let Some(prompt_cache_key) = base_request.get("prompt_cache_key") {
-        continuation["prompt_cache_key"] = prompt_cache_key.clone();
-    }
-    if let Some(prompt_cache_retention) = base_request.get("prompt_cache_retention") {
-        continuation["prompt_cache_retention"] = prompt_cache_retention.clone();
-    }
-    continuation["store"] = serde_json::json!(false);
-    continuation["parallel_tool_calls"] = serde_json::json!(false);
+    let continuation = super::openai_stream_runtime::persistent_ws_delta_request(
+        &base_request,
+        &[serde_json::json!({"role": "user", "content": "follow up"})],
+        "resp_abc123",
+    );
 
     assert!(
         continuation.get("stream").is_none(),
@@ -150,6 +127,8 @@ fn test_websocket_continuation_request_excludes_transport_fields() {
     assert_eq!(continuation["type"], "response.create");
     assert_eq!(continuation["previous_response_id"], "resp_abc123");
     assert_eq!(continuation["model"], "gpt-5.4");
+    assert_eq!(continuation["parallel_tool_calls"], true);
+    assert_eq!(continuation["store"], false);
     assert_eq!(continuation["service_tier"], "flex");
     assert_eq!(continuation["prompt_cache_key"], "jcode-test-cache");
     assert_eq!(continuation["prompt_cache_retention"], "24h");
@@ -352,28 +331,16 @@ fn websocket_delta_preserves_modified_custom_tool_calls() {
 #[test]
 fn websocket_output_bookkeeping_uses_completed_output_without_duplicates() {
     let item = serde_json::json!({"type":"function_call", "call_id":"call_1", "name":"read", "arguments":"{}"});
-    let mut output = Vec::new();
-    observe_ws_response_output(
-        &serde_json::json!({"type":"response.output_item.done", "item":item}).to_string(),
-        &mut output,
-    );
-    assert_eq!(output, vec![item.clone()]);
-    observe_ws_response_output(
-        r#"{"type":"response.completed","response":{}}"#,
-        &mut output,
-    );
-    assert_eq!(output, vec![item.clone()]);
-    observe_ws_response_output(
-        &serde_json::json!({"type":"response.completed", "response":{"output":[item.clone()]}})
-            .to_string(),
-        &mut output,
-    );
-    assert_eq!(output, vec![item.clone()]);
-    observe_ws_response_output(
-        r#"{"type":"response.completed","response":{"output":[]}}"#,
-        &mut output,
-    );
-    assert_eq!(output, vec![item]);
+    for response in [
+        serde_json::json!({}),
+        serde_json::json!({"output":[item]}),
+        serde_json::json!({"output":[]}),
+    ] {
+        let mut output = WsResponseOutput::default();
+        output.observe(&serde_json::json!({"type":"response.output_item.done", "item":item}));
+        output.observe(&serde_json::json!({"type":"response.completed", "response":response}));
+        assert_eq!(output.into_items(), vec![item.clone()]);
+    }
 }
 
 #[test]
@@ -382,19 +349,14 @@ fn websocket_empty_terminal_output_preserves_calls_for_next_delta() {
         "type":"function_call", "id":"fc_1", "status":"completed",
         "call_id":"call_1", "name":"swarm", "arguments":"{\"action\":\"spawn\"}",
     });
-    let mut output = Vec::new();
-    observe_ws_response_output(
-        &serde_json::json!({"type":"response.output_item.done", "item":call.clone()}).to_string(),
-        &mut output,
-    );
-    observe_ws_response_output(
-        r#"{"type":"response.completed","response":{"output":[]}}"#,
-        &mut output,
-    );
+    let mut output = WsResponseOutput::default();
+    output.observe(&serde_json::json!({"type":"response.output_item.done", "item":call}));
+    output.observe(&serde_json::json!({"type":"response.completed","response":{"output":[]}}));
     let callback = serde_json::json!({
         "type":"function_call_output", "call_id":"call_1", "output":"spawned",
     });
     let input = [call, callback.clone()];
+    let output = output.into_items();
     let positions = persistent_ws_replay_positions(&input, 0, &output).unwrap();
     let (delta, skipped) = persistent_ws_incremental_items(&input, 0, positions);
     assert_eq!(
@@ -407,20 +369,17 @@ fn websocket_empty_terminal_output_preserves_calls_for_next_delta() {
 
 #[test]
 fn websocket_nonempty_terminal_output_remains_authoritative() {
-    let mut output = vec![serde_json::json!({"type":"message", "id":"old"})];
+    let mut output = WsResponseOutput::default();
+    output.observe(&serde_json::json!({"type":"response.output_item.done", "output_index":1, "item":{"type":"message", "id":"old"}}));
     let final_item = serde_json::json!({"type":"message", "id":"final"});
-    observe_ws_response_output(
-        &serde_json::json!({"type":"response.completed", "response":{"output":[final_item.clone()]}}).to_string(),
-        &mut output,
+    output.observe(
+        &serde_json::json!({"type":"response.completed", "response":{"output":[final_item]}}),
     );
-    assert_eq!(output, vec![final_item]);
-    output.clear();
-    observe_ws_response_output(
-        r#"{"type":"response.completed","response":{"output":[]}}"#,
-        &mut output,
-    );
+    assert_eq!(output.into_items(), vec![final_item]);
+    let mut output = WsResponseOutput::default();
+    output.observe(&serde_json::json!({"type":"response.completed","response":{"output":[]}}));
     assert!(
-        output.is_empty(),
+        output.into_items().is_empty(),
         "no output must not fabricate a prior response"
     );
 }

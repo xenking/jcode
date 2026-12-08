@@ -280,50 +280,48 @@ pub(super) fn log_ws_replayed_calls(items: &[Value], previous_output: &[Value]) 
 /// successful tool response. Erasing those items replays the assistant's calls
 /// on the next previous_response_id continuation and disrupts cache reuse.
 /// A nonempty final array remains authoritative.
-#[cfg(test)]
-pub(super) fn observe_ws_response_output(text: &str, output: &mut Vec<Value>) {
-    // Wire adapter for existing fixtures. Production passes the already parsed
-    // envelope to observe_ws_response_output_event instead of parsing again.
-    if !text.contains("response.output_item.done") && !text.contains("response.completed") {
-        return;
-    }
-    let Ok(event) = serde_json::from_str::<Value>(text) else {
-        return;
-    };
-    observe_ws_response_output_event(&event, output);
-}
+#[derive(Default)]
+pub(super) struct WsResponseOutput(Vec<(Option<u64>, Value)>);
 
-pub(super) fn observe_ws_response_output_event(event: &Value, output: &mut Vec<Value>) {
-    match event.get("type").and_then(Value::as_str) {
-        Some("response.output_item.done") => {
-            if let Some(item) = event.get("item") {
-                output.push(item.clone());
+impl WsResponseOutput {
+    pub(super) fn observe(&mut self, event: &Value) {
+        match event.get("type").and_then(Value::as_str) {
+            Some("response.output_item.done") => {
+                if let Some(item) = event.get("item") {
+                    self.0.push((event["output_index"].as_u64(), item.clone()));
+                }
             }
+            Some("response.completed") => {
+                let completed_output = event.pointer("/response/output").and_then(Value::as_array);
+                if let Some(items) = completed_output.filter(|items| !items.is_empty()) {
+                    self.0 = items.iter().cloned().map(|item| (None, item)).collect();
+                } else if !self.0.is_empty() {
+                    jcode_base::logging::debug_lazy(|| {
+                        format!(
+                            "WS_RESPONSE_OUTPUT: preserving streamed output; completed_output_present={} completed_output_items={} streamed_output_items={} streamed_tool_calls={}",
+                            completed_output.is_some(),
+                            completed_output.map_or(0, Vec::len),
+                            self.0.len(),
+                            self.0
+                                .iter()
+                                .filter(|(_, item)| matches!(
+                                    item.get("type").and_then(Value::as_str),
+                                    Some("function_call" | "custom_tool_call")
+                                ))
+                                .count(),
+                        )
+                    });
+                }
+            }
+            _ => {}
         }
-        Some("response.completed") => {
-            let completed_output = event.pointer("/response/output").and_then(Value::as_array);
-            if completed_output.is_none_or(|items| items.is_empty()) && !output.is_empty() {
-                jcode_base::logging::debug_lazy(|| {
-                    format!(
-                        "WS_RESPONSE_OUTPUT: preserving streamed output; completed_output_present={} completed_output_items={} streamed_output_items={} streamed_tool_calls={}",
-                        completed_output.is_some(),
-                        completed_output.map_or(0, Vec::len),
-                        output.len(),
-                        output
-                            .iter()
-                            .filter(|item| matches!(
-                                item.get("type").and_then(Value::as_str),
-                                Some("function_call" | "custom_tool_call")
-                            ))
-                            .count(),
-                    )
-                });
-            }
-            if let Some(items) = completed_output.filter(|items| !items.is_empty()) {
-                *output = items.clone();
-            }
+    }
+
+    pub(super) fn into_items(mut self) -> Vec<Value> {
+        if self.0.iter().all(|(index, _)| index.is_some()) {
+            self.0.sort_by_key(|(index, _)| *index);
         }
-        _ => {}
+        self.0.into_iter().map(|(_, item)| item).collect()
     }
 }
 

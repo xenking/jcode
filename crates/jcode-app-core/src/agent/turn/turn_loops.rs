@@ -363,6 +363,7 @@ impl Agent {
             let mut refused_native_tool = false;
             let mut current_tool: Option<String> = None;
             let mut streaming_tools: HashMap<String, (ToolCall, String)> = HashMap::new();
+            let mut tool_start_order = HashMap::new();
             let mut generated_image_contexts: Vec<Vec<ContentBlock>> = Vec::new();
             let mut usage_input: Option<u64> = None;
             let mut usage_output: Option<u64> = None;
@@ -541,6 +542,7 @@ impl Agent {
                             print!("\n[{}] ", name);
                             io::stdout().flush()?;
                         }
+                        tool_start_order.insert(id.clone(), tool_start_order.len());
                         current_tool = Some(id.clone());
                         streaming_tools.entry(id.clone()).or_insert_with(|| {
                             (
@@ -789,6 +791,7 @@ impl Agent {
                         tool_calls.clear();
                         current_tool = None;
                         streaming_tools.clear();
+                        tool_start_order.clear();
                         sdk_tool_results.clear();
                         generated_image_contexts.clear();
                         reasoning.clear();
@@ -1175,6 +1178,8 @@ impl Agent {
             };
 
             let visible_text_is_empty = text_content.trim().is_empty();
+
+            tool_calls.sort_by_key(|call| tool_start_order[&call.id]);
 
             // Add assistant message to history. Avoid persisting whitespace-only text as a
             // successful visible answer: some OpenRouter/Kimi tool continuations can finish

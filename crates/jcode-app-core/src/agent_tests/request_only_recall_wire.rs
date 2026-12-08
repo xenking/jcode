@@ -19,6 +19,9 @@ enum WireFixture {
         persist: bool,
     },
     CompactedPlan,
+    ParallelCalls {
+        terminal_output: bool,
+    },
 }
 
 fn save_plan(session_id: &str, status: &str) {
@@ -50,7 +53,10 @@ impl Tool for Lookup {
     fn parameters_schema(&self) -> Value {
         json!({"type": "object"})
     }
-    async fn execute(&self, _input: Value, context: ToolContext) -> Result<ToolOutput> {
+    async fn execute(&self, input: Value, context: ToolContext) -> Result<ToolOutput> {
+        if matches!(self.0, WireFixture::ParallelCalls { .. }) {
+            return Ok(ToolOutput::new(format!("record {}", input["record"])));
+        }
         if matches!(self.0, WireFixture::CompactedPlan) {
             save_plan(&context.session_id, "completed");
         }
@@ -114,18 +120,32 @@ async fn request(ws: &mut WebSocketStream<TcpStream>) -> Option<Request> {
     None
 }
 
-async fn reply(ws: &mut WebSocketStream<TcpStream>, id: &str, tool_call: bool) {
-    let call = json!({"type":"function_call","id":"fc_fixture","status":"completed",
-        "call_id":CALL,"name":TOOL,"arguments":"{}"});
+async fn reply(
+    ws: &mut WebSocketStream<TcpStream>,
+    id: &str,
+    calls: &[Value],
+    terminal_output: bool,
+) {
     let mut events = vec![json!({"type":"response.created","response":{"id":id}})];
-    if tool_call {
-        events.push(json!({"type":"response.output_item.done","item":call}));
-    } else {
+    if calls.is_empty() {
         events.push(json!({"type":"response.output_text.delta","delta":"fixture complete"}));
+    } else {
+        for (index, call) in calls.iter().enumerate() {
+            let mut start = call.clone();
+            start["status"] = json!("in_progress");
+            start["arguments"] = json!("");
+            events.push(
+                json!({"type":"response.output_item.added","output_index":index,"item":start}),
+            );
+        }
+        for (index, call) in calls.iter().enumerate().rev() {
+            events
+                .push(json!({"type":"response.output_item.done","output_index":index,"item":call}));
+        }
     }
     events.push(
         json!({"type":"response.completed","response":{"id":id,"status":"completed",
-        "output":if tool_call { vec![call] } else { vec![] }}}),
+        "output":if terminal_output { calls } else { &[] }}}),
     );
     for event in events {
         ws.send(Frame::Text(event.to_string())).await.unwrap();
@@ -184,7 +204,21 @@ async fn exercise_turn(
     let mut server = tokio::spawn(async move {
         let mut ws = accept(&listener).await;
         let first = request(&mut ws).await.expect("initial request");
-        reply(&mut ws, "resp_fixture_lookup", true).await;
+        let mut calls = vec![
+            json!({"type":"function_call","id":"fc_fixture","status":"completed",
+            "call_id":CALL,"name":TOOL,"arguments":"{\"record\":1}"}),
+        ];
+        let terminal_output = if let WireFixture::ParallelCalls { terminal_output } = fixture {
+            calls.push(
+                json!({"type":"function_call","id":"fc_fixture_2","status":"completed",
+                "call_id":"call_fixture_lookup_2","name":TOOL,"arguments":"{\"record\":2}"}),
+            );
+            terminal_output
+        } else {
+            calls[0]["arguments"] = json!("{}");
+            true
+        };
+        reply(&mut ws, "resp_fixture_lookup", &calls, terminal_output).await;
         let (second, reused_socket) = if let Some(delta) = request(&mut ws).await {
             (delta, true)
         } else {
@@ -194,7 +228,7 @@ async fn exercise_turn(
                 false,
             )
         };
-        reply(&mut ws, "resp_fixture_done", false).await;
+        reply(&mut ws, "resp_fixture_done", &[], true).await;
         ([first, second], reused_socket)
     });
 
@@ -244,6 +278,7 @@ async fn exercise_turn(
             }));
             save_plan(session.id(), "in_progress");
         }
+        WireFixture::ParallelCalls { .. } => {}
     }
     if role.is_some() && after_tool {
         // The 06:57 shape: a notice injected right after a tool result.
@@ -329,6 +364,47 @@ async fn exercise_turn(
         stored_recall_count: replay.iter().filter(|item| recall_item(item)).count(),
         injections,
         pending_left,
+    }
+}
+
+#[tokio::test]
+async fn parallel_responses_calls_send_both_outputs_in_order_on_the_same_socket() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    for terminal_output in [true, false] {
+        let Exchange {
+            frames: [first, callback],
+            reused_socket,
+            ..
+        } = exercise(WireFixture::ParallelCalls { terminal_output }).await;
+        let outputs: Vec<_> = callback
+            .input()
+            .iter()
+            .filter(|item| item["type"] == "function_call_output")
+            .map(|item| {
+                (
+                    item["call_id"].as_str().unwrap(),
+                    item["output"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            outputs.len(),
+            2,
+            "both calls must execute in the same round"
+        );
+        assert_eq!(outputs[0].0, CALL);
+        assert!(outputs[0].1.ends_with("record 1"));
+        assert_eq!(outputs[1].0, "call_fixture_lookup_2");
+        assert!(outputs[1].1.ends_with("record 2"));
+        assert!(reused_socket);
+        assert_eq!(callback.previous(), Some("resp_fixture_lookup"));
+        assert_eq!(
+            callback.input().len(),
+            2,
+            "don't replay either server-owned call"
+        );
+        assert_eq!(first.json["parallel_tool_calls"], true);
+        assert_eq!(callback.json["parallel_tool_calls"], true);
     }
 }
 

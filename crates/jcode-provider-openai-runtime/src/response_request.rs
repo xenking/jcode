@@ -211,7 +211,7 @@ impl OpenAIProvider {
                         "auto"
                     }),
                 ),
-                ("parallel_tool_calls", Value::Bool(false)),
+                ("parallel_tool_calls", Value::Bool(true)),
                 ("stream", Value::Bool(true)),
                 ("store", Value::Bool(false)),
                 (

@@ -458,7 +458,7 @@ pub(super) enum PersistentWsResult {
     Failed(String),
 }
 
-fn persistent_ws_delta_request(
+pub(super) fn persistent_ws_delta_request(
     request: &Value,
     incremental_items: &[Value],
     previous_response_id: &str,
@@ -467,6 +467,7 @@ fn persistent_ws_delta_request(
         "type": "response.create",
         "previous_response_id": previous_response_id,
         "input": incremental_items,
+        "store": false,
     });
     if let Some(model) = request.get("model") {
         continuation_request["model"] = model.clone();
@@ -476,6 +477,9 @@ fn persistent_ws_delta_request(
     }
     if let Some(tool_choice) = request.get("tool_choice") {
         continuation_request["tool_choice"] = tool_choice.clone();
+    }
+    if let Some(parallel_tool_calls) = request.get("parallel_tool_calls") {
+        continuation_request["parallel_tool_calls"] = parallel_tool_calls.clone();
     }
     if let Some(instructions) = request.get("instructions") {
         continuation_request["instructions"] = instructions.clone();
@@ -1032,9 +1036,6 @@ async fn continue_persistent_ws_locked(
                 &previous_response_id,
             );
         }
-        continuation_request["store"] = serde_json::json!(false);
-        continuation_request["parallel_tool_calls"] = serde_json::json!(false);
-
         continuation_request
     };
 
@@ -1227,7 +1228,7 @@ async fn continue_persistent_ws_locked(
     let mut consumer_dropped = false;
     let mut pending: VecDeque<StreamEvent> = VecDeque::new();
     let mut new_response_id: Option<String> = None;
-    let mut response_output = Vec::new();
+    let mut response_output = WsResponseOutput::default();
     let stream_started = Instant::now();
     let mut last_api_activity_at = stream_started;
     let mut saw_api_activity = false;
@@ -1328,7 +1329,7 @@ async fn continue_persistent_ws_locked(
                 };
 
                 if let Some(value) = classification.value() {
-                    observe_ws_response_output_event(value, &mut response_output);
+                    response_output.observe(value);
                     observe_turn_state(value, &state.turn_state);
                 }
 
@@ -1493,7 +1494,7 @@ async fn continue_persistent_ws_locked(
         state.last_input_item_count = input_item_count;
         state.last_input_item_hashes = input_item_hashes.to_vec();
         state.last_request_options = Some(request_options);
-        state.last_response_output = response_output;
+        state.last_response_output = response_output.into_items();
         state.message_count += 1;
         state.last_activity_at = Instant::now();
         state.last_response_completed_at = Instant::now();
@@ -1819,7 +1820,7 @@ async fn stream_response_websocket_authenticated(
     let mut last_api_activity_at = ws_started_at;
     let mut pending: VecDeque<StreamEvent> = VecDeque::new();
     let mut response_id: Option<String> = None;
-    let mut response_output = Vec::new();
+    let mut response_output = WsResponseOutput::default();
     let connected_at = Instant::now();
     let mut logged_first_server_event = false;
     let mut response_started = false;
@@ -1904,7 +1905,7 @@ async fn stream_response_websocket_authenticated(
                     }
 
                     if let Some(value) = classification.value() {
-                        observe_ws_response_output_event(value, &mut response_output);
+                        response_output.observe(value);
                         observe_turn_state(value, &turn_state);
                     }
 
@@ -2113,7 +2114,7 @@ async fn stream_response_websocket_authenticated(
             last_input_item_hashes: input_item_hashes.to_vec(),
             last_request_options: Some(request_options),
             turn_state,
-            last_response_output: response_output,
+            last_response_output: response_output.into_items(),
         });
         drop(guard);
         spawn_persistent_ws_keepalive(
