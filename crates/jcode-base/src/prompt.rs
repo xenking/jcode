@@ -37,6 +37,11 @@ fn load_base_system_prompt_override(working_dir: Option<&Path>) -> Option<String
 /// Prompt guidance for the optional Mermaid rendering capability.
 pub const MERMAID_PROMPT: &str = "# Mermaid\n\nRender fenced `mermaid` blocks inline.";
 
+/// Shared by every family. OpenAI Responses requests allow parallel calls,
+/// and a live gpt-6.1-sol check still sent one call per response without
+/// being told to group them.
+const PARALLEL_TOOL_CALLS: &str = "<!-- tools: read, agentgrep, bash, apply_patch, mcp -->Emit independent tool calls in one response. Wait for results before making dependent calls.";
+
 const STANDARD_TOOL_WORKFLOW: &str = "\
 <!-- tools: agentgrep -->Search code and outline files with `agentgrep`.
 <!-- tools: codemode -->Use Code Mode for 5+ calls, dependent chains, loops, or large output you only need summarized. Project needed fields. If a server refuses a page, request fewer rows or fields.
@@ -88,6 +93,7 @@ fn base_system_prompt_parts_composed(
     if stock {
         let family = composition.model_prompt.and_then(|model| model.family);
         let mut workflow = vec![];
+        push_tool_gated(&mut workflow, PARALLEL_TOOL_CALLS, &gate);
         if family.is_none_or(|delta| delta.use_standard_workflow) {
             push_tool_gated(&mut workflow, STANDARD_TOOL_WORKFLOW, &gate);
         }

@@ -104,7 +104,9 @@ fn model_families_get_only_their_effective_tool_workflow() {
     ] {
         assert!(openai.contains(line), "{line} missing from {openai}");
     }
-    assert!(!openai.contains("Emit independent tool calls"));
+    assert!(openai.contains("Emit independent tool calls in one response"));
+    let unknown = render("some-new-model", &all);
+    assert!(unknown.contains("Emit independent tool calls in one response"));
     for model in ["anthropic/claude-opus-5-5", "deepseek-v4.1-flash"] {
         let native = render(model, &all);
         assert!(native.contains("Emit independent tool calls in one response"));

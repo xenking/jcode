@@ -13,7 +13,6 @@ pub(crate) struct FamilyPrompt {
     pub(crate) use_standard_workflow: bool,
 }
 
-const NATIVE_PARALLEL: &str = "<!-- tools: read, agentgrep, bash, apply_patch, mcp -->Emit independent tool calls in one response. Wait for results before making dependent calls.";
 const BUILTIN_FAMILY_PROMPTS: [(TokenFamily, FamilyPrompt); 3] = [
     // GPT-6.2-Sol and GPT-6.1-Sol workers use exec for 11.0% and 13.7%
     // of calls. Across families apply_patch errors are 1.2% vs edit's 4.5%.
@@ -25,23 +24,23 @@ const BUILTIN_FAMILY_PROMPTS: [(TokenFamily, FamilyPrompt); 3] = [
             use_standard_workflow: true,
         },
     ),
-    // Claude workers use bash for 69–75% of calls and issue native parallel
-    // calls in 7.1% of tool responses in the measured journal sample.
+    // Claude workers use bash for 69–75% of calls and under 1% for agentgrep,
+    // exec and batch, so the standard workflow steering is left out.
     (
         TokenFamily::Anthropic,
         FamilyPrompt {
             key: "claude",
-            tools: NATIVE_PARALLEL,
+            tools: "",
             use_standard_workflow: false,
         },
     ),
-    // DeepSeek Flash uses bash for 68.3% of worker calls. Native parallel
-    // calls appear in 5.2% of tool responses in the same sample.
+    // DeepSeek Flash uses bash for 68.3% of worker calls and under 1% for
+    // agentgrep, exec and batch.
     (
         TokenFamily::DeepSeek,
         FamilyPrompt {
             key: "deepseek",
-            tools: NATIVE_PARALLEL,
+            tools: "",
             use_standard_workflow: false,
         },
     ),
