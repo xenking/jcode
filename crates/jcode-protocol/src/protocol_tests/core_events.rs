@@ -251,6 +251,7 @@ fn test_soft_interrupt_ids_wire_shape_and_legacy_defaults() -> Result<()> {
         timestamp_ms: None,
         content: "a".to_string(),
         display_role: None,
+        author: None,
         point: "D".to_string(),
         tools_skipped: None,
         client_ids: Vec::new(),
