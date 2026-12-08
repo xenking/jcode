@@ -384,6 +384,11 @@ pub enum ApiEvent {
         view: crate::RoutingView,
     },
 
+    /// Durable token and cache statistics from the runtime host.
+    UsageStats {
+        stats: crate::UsageStats,
+    },
+
     /// Credential-free OAuth usage reported by the runtime host.
     AccountUsage {
         anthropic: Vec<jcode_protocol::AccountUsageSnapshot>,

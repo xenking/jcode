@@ -220,6 +220,10 @@ pub use jcode_harness_api::{
     ModelUsage, RuntimeCommand, RuntimeCommandOutput, compare_model_usage,
 };
 pub use jcode_harness_api::{
+    ModelUsageStats, SessionUsageStats, USAGE_STATS_CAPABILITY, UsageStats, UsageStatsQuery,
+    UsageTotals,
+};
+pub use jcode_harness_api::{
     ROUTING_CAPABILITY, RoutingAccountView, RoutingApiKeyView, RoutingBudgetView,
     RoutingGateChoice, RoutingGateLimit, RoutingGateModelChoice, RoutingGateOption,
     RoutingGateTarget, RoutingGateWait, RoutingIntentAction, RoutingKeyView, RoutingView,

@@ -1,5 +1,7 @@
 #[path = "server/catalog/providers/account_usage.rs"]
 mod account_usage;
+
+mod usage_stats;
 pub(crate) use crate::attachment;
 #[path = "server/catalog/providers/available_models_cache.rs"]
 mod available_models_cache;

@@ -105,6 +105,31 @@ async fn request_usage_counts_completed_calls_not_stream_snapshots() {
     assert!(snapshots > 2, "legacy consumers still receive snapshots");
     assert_eq!(ids.len(), 2);
     assert_ne!(ids[0], ids[1], "equal counters are not duplicate requests");
+
+    let stats = jcode_base::request_usage::stats(&jcode_usage_types::UsageStatsQuery {
+        session_ids: vec![agent.session.id().into()],
+        group_by_session: true,
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(
+        stats.total.requests, 4,
+        "each retry is a distinct response; snapshots are not"
+    );
+    assert_eq!(stats.total.input_tokens, 390);
+    assert_eq!(stats.total.output_tokens, 14);
+    assert_eq!(stats.total.cache_read_tokens, 1600);
+    assert_eq!(stats.total.cache_write_tokens, 10);
+    assert_eq!(stats.total.cache_write_reported_requests, 2);
+    assert_eq!(stats.total.cache_hit_ratio, Some(1600.0 / 1990.0));
+    assert_eq!(stats.by_session[0].model, "served-model");
+    assert_eq!(stats.by_session[0].totals, stats.total);
+    assert!(
+        stats
+            .by_model
+            .iter()
+            .any(|row| row.model == "configured-model" && row.totals.cache_read_tokens == 1600)
+    );
 }
 
 #[async_trait]

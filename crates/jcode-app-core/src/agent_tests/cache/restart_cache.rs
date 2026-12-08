@@ -110,6 +110,41 @@ fn append_text(agent: &mut Agent, role: Role, text: &str) {
     agent.add_message(role, Message::user(text).content.to_vec());
 }
 
+#[tokio::test]
+async fn same_directory_restore_does_not_replace_the_initial_prompt_prefix() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let directory = project.path().to_str().unwrap();
+    let original = format!(
+        "<system-reminder>\n# Session Context\nDate: 2001-02-03\nTime: 04:05:06\nWorking directory: {directory}\n</system-reminder>"
+    );
+    let provider = Arc::new(Dialect::Anthropic);
+    let mut before =
+        Agent::new_with_initial_working_dir(provider.clone(), Registry::empty(), Some(directory));
+    assert!(before.session.has_session_context_message());
+    let mut fixture = crate::session::Session::create(None, None);
+    fixture.apply_workspace(crate::session::Workspace {
+        working_dir: Some(directory.to_string()),
+        ..fixture.workspace()
+    });
+    fixture.add_message_with_display_role(
+        Role::User,
+        Message::user(&original).content.to_vec(),
+        Some(crate::session::StoredDisplayRole::System),
+    );
+    fixture.save_prepared().unwrap();
+    before.restore_session(fixture.id()).unwrap();
+    let cached = request(&mut before, Dialect::Anthropic).await;
+    assert_eq!(cached["items"][0]["content"][0]["text"], original);
+
+    let mut after =
+        Agent::new_with_initial_working_dir(provider, Registry::empty(), Some(directory));
+    after
+        .restore_session_with_working_dir(fixture.id(), Some(directory))
+        .unwrap();
+    assert_eq!(request(&mut after, Dialect::Anthropic).await, cached);
+}
+
 async fn registry(deferred_online: bool) -> Registry {
     let registry = Registry::empty();
     for name in ["read", "mcp__fixture__inspect"]

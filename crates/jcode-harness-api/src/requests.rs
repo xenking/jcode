@@ -691,6 +691,11 @@ pub enum ApiRequest {
     /// Read the runtime host's credential-free OAuth account usage snapshot.
     GetAccountUsage,
 
+    /// Query the daemon's durable provider request statistics without attaching a session.
+    GetUsageStats {
+        query: crate::UsageStatsQuery,
+    },
+
     /// Read one Desktop state space. Needs a dedicated connection with no
     /// attached session and the `desktop_state_v1` capability. Replies with
     /// `DesktopState`.

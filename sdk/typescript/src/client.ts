@@ -59,6 +59,8 @@ import {
   type TodoEffects,
   type TodoSnapshot,
   type TurnStopReason,
+  type UsageStats,
+  type UsageStatsQuery,
 } from "./protocol.js";
 
 export interface RuntimeInfo {
@@ -1050,6 +1052,12 @@ export class JcodeClient extends EventEmitter {
     if (!this.supports("draft_model_catalog")) return { current: null, routes: [] };
     const frame = await this.expectReply({ req: "list_draft_models" }, "draft_models");
     return { current: frame.current, routes: frame.routes };
+  }
+
+  /** Read the connected daemon's provider usage ledger without attaching a session. */
+  async usageStats(query: UsageStatsQuery = {}): Promise<UsageStats> {
+    const frame = await this.expectReply({ req: "get_usage_stats", query }, "usage_stats");
+    return frame.stats;
   }
 
   /**

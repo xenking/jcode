@@ -93,6 +93,7 @@ const CAPABILITIES: &[Capability] = &[
     cap("transcribe_audio", "transcribeAudio"),
     cap("get_runtime_info", "getRuntimeInfo"),
     cap("runtime_command", "runtimeCommand"),
+    cap("usage_stats", "usageStats"),
     cap("set_api_key", "setApiKey"),
     cap("clear_api_key", "clearApiKey"),
     cap("notify_auth_changed", "notifyAuthChanged"),

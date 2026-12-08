@@ -794,6 +794,16 @@ impl RemoteConnection {
         Ok(id)
     }
 
+    pub async fn request_usage_stats(&mut self) -> Result<()> {
+        let id = self.next_request_id;
+        self.next_request_id += 1;
+        self.send_request(Request::GetUsageStats {
+            id,
+            query: Default::default(),
+        })
+        .await
+    }
+
     /// Record the capability list from a Pong. Stream keepalive Pongs carry
     /// none and must not clear what the server already advertised.
     pub fn note_server_capabilities(&mut self, capabilities: &[String]) {

@@ -344,6 +344,17 @@ impl ClientConnection {
             Request::AccountUsage { id } => {
                 super::super::account_usage::request(id, self.client_event_tx.clone());
             }
+            Request::GetUsageStats { id, query } => {
+                let tx = self.client_event_tx.clone();
+                tokio::spawn(async move {
+                    if tx
+                        .send(crate::server::usage_stats::reply(id, query).await)
+                        .is_err()
+                    {
+                        crate::logging::debug("Usage stats client disconnected before reply");
+                    }
+                });
+            }
             Request::ProviderUsage { id } => {
                 super::super::account_usage::request_providers(id, self.client_event_tx.clone());
             }

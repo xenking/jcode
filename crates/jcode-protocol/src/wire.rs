@@ -865,6 +865,12 @@ pub enum Request {
     #[serde(rename = "account_usage")]
     AccountUsage { id: u64 },
 
+    #[serde(rename = "get_usage_stats")]
+    GetUsageStats {
+        id: u64,
+        query: jcode_usage_types::UsageStatsQuery,
+    },
+
     /// Fetch credential-free provider usage without an attached session.
     #[serde(rename = "provider_usage")]
     ProviderUsage { id: u64 },

@@ -5,6 +5,9 @@ use rusqlite::{Connection, params};
 use serde::Serialize;
 use std::{path::Path, time::Duration};
 
+mod stats;
+pub use stats::stats;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestRecord {
     pub request_id: String,
@@ -16,7 +19,10 @@ pub struct RequestRecord {
     pub cached_input: u64,
     /// Prompt tokens the provider had to process, cache writes included.
     pub uncached_input: u64,
+    pub cache_write: Option<u64>,
     pub output: u64,
+    pub cost_micros: Option<u64>,
+    pub estimated_cost: bool,
     /// The kv-cache monitor's reason when this request missed, else `None`.
     pub miss_reason: Option<String>,
     pub missed_tokens: u64,
@@ -68,7 +74,11 @@ fn open(path: &Path) -> Result<Connection> {
         CREATE TABLE IF NOT EXISTS unknown_attempts (
           session_id TEXT NOT NULL, at TEXT NOT NULL,
           provider TEXT NOT NULL, model TEXT NOT NULL, api_method TEXT NOT NULL,
-          reason TEXT NOT NULL, estimated_input_tokens INTEGER NOT NULL);",
+          reason TEXT NOT NULL, estimated_input_tokens INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS requests_session ON requests(session_id);
+        CREATE TABLE IF NOT EXISTS request_stats (
+          request_id TEXT PRIMARY KEY REFERENCES requests(request_id),
+          cache_write INTEGER, cost_micros INTEGER, estimated_cost INTEGER NOT NULL);",
     )?;
     Ok(db)
 }
@@ -102,8 +112,14 @@ pub fn record_unknown(
 }
 
 fn record_at(path: &Path, request: &RequestRecord) -> Result<()> {
-    open(path)?.execute(
-        "INSERT OR IGNORE INTO requests VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+    let mut db = open(path)?;
+    let tx = db.transaction()?;
+    let inserted = tx.execute(
+        "INSERT INTO requests
+         (request_id, session_id, at, provider, model, api_method, cached_input, uncached_input,
+          output, miss_reason, missed_tokens)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+         ON CONFLICT(request_id) DO NOTHING",
         params![
             request.request_id,
             request.session_id,
@@ -118,7 +134,18 @@ fn record_at(path: &Path, request: &RequestRecord) -> Result<()> {
             request.missed_tokens,
         ],
     )?;
-    Ok(())
+    if inserted != 0 {
+        tx.execute(
+            "INSERT INTO request_stats VALUES (?1,?2,?3,?4)",
+            params![
+                request.request_id,
+                request.cache_write,
+                request.cost_micros,
+                request.estimated_cost
+            ],
+        )?;
+    }
+    Ok(tx.commit()?)
 }
 
 /// Totals per route, busiest first. Empty when nothing was recorded yet.
@@ -205,7 +232,10 @@ mod tests {
             api_method: "claude-oauth".into(),
             cached_input: cached,
             uncached_input: uncached,
+            cache_write: None,
             output: 5,
+            cost_micros: None,
+            estimated_cost: false,
             miss_reason: miss.map(str::to_owned),
             missed_tokens: if miss.is_some() { 900 } else { 0 },
         }

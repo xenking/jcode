@@ -8,7 +8,7 @@
  */
 
 export const API_VERSION_MAJOR = 1;
-export const API_VERSION_MINOR = 27;
+export const API_VERSION_MINOR = 28;
 /** The bridge can run the daemon's dictation backend on uploaded audio. */
 export const TRANSCRIBE_CAPABILITY = "transcribe_v1";
 /** Largest WAV (decoded) `transcribe_audio` accepts. */
@@ -16,6 +16,7 @@ export const MAX_TRANSCRIBE_WAV_BYTES = 10 * 1024 * 1024;
 export const SIDE_QUESTIONS_CAPABILITY = "side_questions_v1";
 /** Routing events, gate answers, intents and the routing view. */
 export const ROUTING_CAPABILITY = "routing_v1";
+export const USAGE_STATS_CAPABILITY = "usage_stats";
 
 /** The last time a keepalive request warmed a cached prefix. */
 export interface CacheKeepaliveHit {
@@ -194,6 +195,34 @@ export interface RemoteProviderUsage {
   error: boolean;
 }
 
+export interface UsageStatsQuery {
+  /** Inclusive UTC Unix milliseconds. */
+  since_ms?: number;
+  /** Exclusive UTC Unix milliseconds. */
+  until_ms?: number;
+  session_ids?: string[];
+  group_by_session?: boolean;
+}
+
+export interface UsageTotals {
+  requests: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  cache_write_reported_requests: number;
+  cost_micros: number | null;
+  priced_requests: number;
+  estimated_cost_requests: number;
+  cache_hit_ratio: number | null;
+}
+
+export interface UsageStats {
+  total: UsageTotals;
+  by_model: { provider: string; model: string; totals: UsageTotals }[];
+  by_session: { session_id: string; provider: string; model: string; totals: UsageTotals }[];
+}
+
 export interface AccountUsageSnapshot {
   label: string;
   email: string | null;
@@ -223,7 +252,7 @@ export interface RoutingView {
   api_keys?: RoutingApiKeyView[];
 }
 
-export type RuntimeCommand = "mode" | "skills" | "context" | "info" | "cache" | "memory" | "swarm" | "agents" | "subagent_model" | "autoreview" | "autojudge" | "transport" | "fast" | "telemetry" | "subscription" | "overnight" | "productivity" | "initiatives" | "premium" | "provider_test_coverage" | "refresh_model_list" | "continue" | "resume_all" | "remote" | "server_reload" | "review" | "judge" | "subagent" | "auth" | "logout" | "background_output";
+export type RuntimeCommand = "mode" | "skills" | "context" | "info" | "cache" | "memory" | "swarm" | "agents" | "subagent_model" | "autoreview" | "autojudge" | "transport" | "fast" | "telemetry" | "subscription" | "overnight" | "productivity" | "usage_stats" | "initiatives" | "premium" | "provider_test_coverage" | "refresh_model_list" | "continue" | "resume_all" | "remote" | "server_reload" | "review" | "judge" | "subagent" | "auth" | "logout" | "background_output";
 
 export type PermissionDecision = "allow" | "allow_always" | "deny";
 
@@ -344,6 +373,7 @@ export interface WorkerMeta {
   output_tokens?: number;
   cache_read_tokens?: number;
   cache_creation_tokens?: number;
+  usage_stats?: UsageTotals;
   phase?: "thinking" | "tool" | "waiting" | "idle";
   /** Tool the worker is running, when `phase` is "tool". */
   tool?: string;
@@ -798,6 +828,7 @@ export type ApiRequest =
   | { req: "routing_intent"; session_id: string; action: RoutingIntentAction }
   | { req: "get_routing_view" }
   | { req: "get_account_usage" }
+  | { req: "get_usage_stats"; query: UsageStatsQuery }
   /** `wav` is base64 mono PCM16, at most 10 MiB decoded; needs `transcribe_v1`. */
   | { req: "transcribe_audio"; wav: string; language?: string }
   /** Needs a dedicated connection with no attached session. */
@@ -1115,6 +1146,7 @@ export type ApiEvent =
   | { ev: "routing_status"; text: string }
   | { ev: "routing_view"; view: RoutingView }
   | { ev: "account_usage"; anthropic: AccountUsageSnapshot[]; openai: AccountUsageSnapshot[]; providers?: RemoteProviderUsage[] }
+  | { ev: "usage_stats"; stats: UsageStats }
   | { ev: "directory_entries"; session_id: string; entries: DirectoryEntry[]; truncated: boolean }
   | { ev: "file_references"; session_id: string; resolutions: FileReferenceResolution[] }
   | { ev: "file_reference_opened"; session_id: string; preview: FileReferencePreview }
@@ -1400,6 +1432,7 @@ export const KNOWN_EVENT_KINDS = [
   "routing_status",
   "routing_view",
   "account_usage",
+  "usage_stats",
   "directory_entries",
   "audio_transcript",
   "desktop_state",
@@ -1538,6 +1571,7 @@ export const KNOWN_REQUEST_KINDS = [
   "routing_intent",
   "get_routing_view",
   "get_account_usage",
+  "get_usage_stats",
   "transcribe_audio",
   "desktop_state_get",
   "desktop_state_subscribe",

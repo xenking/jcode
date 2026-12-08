@@ -475,10 +475,10 @@ fn usage_cost_micros(
 
 fn split_cache_accounting(source: &str, input: u64, reads: u64, writes: u64) -> bool {
     source.starts_with("claude")
-        || (!matches!(
-            source,
-            "openai:api-key" | "openai-compatible:opencode-go" | "openrouter"
-        ) && (writes > 0 || reads > input))
+        || (!source.starts_with("openai:")
+            && !source.starts_with("openai-compatible:")
+            && source != "openrouter"
+            && (writes > 0 || reads > input))
 }
 
 pub fn metered_prompt_tokens(source: &str, input: u64, reads: u64, writes: u64) -> u64 {
@@ -575,8 +575,10 @@ mod tests {
     }
 
     #[test]
-    fn openrouter_prompt_total_includes_cache_reads_and_writes() {
-        assert_eq!(metered_prompt_tokens("openrouter", 1_000, 800, 100), 1_000);
+    fn prompt_totals_include_cached_reads_and_writes_once() {
+        for source in ["openrouter", "openai:api-key", "openai-compatible:fixture"] {
+            assert_eq!(metered_prompt_tokens(source, 1_000, 800, 100), 1_000);
+        }
         assert_eq!(
             metered_prompt_tokens("claude:api-key", 100, 800, 100),
             1_000

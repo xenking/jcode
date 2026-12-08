@@ -278,6 +278,7 @@ pub(super) fn connection_presence_pong(
             crate::protocol::CLIENT_FOCUS_CAPABILITY.into(),
             jcode_session_types::routing::ROUTING_CAPABILITY.into(),
             crate::protocol::DESKTOP_STATE_CAPABILITY.into(),
+            jcode_usage_types::USAGE_STATS_CAPABILITY.into(),
         ],
         user_connected_session_ids,
         user_connected_session_dirs,

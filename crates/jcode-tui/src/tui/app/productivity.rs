@@ -10,11 +10,11 @@ use crate::bus::{Bus, BusEvent, ProductivityReportPayload, ProductivityReportRea
 use std::io::Write;
 use std::path::Path;
 
-/// Handle `/productivity` (aliases: `/wrapped`, `/stats`).
+/// Handle `/productivity` and its `/wrapped` alias.
 pub(super) fn handle_productivity_command(app: &mut App, trimmed: &str) -> bool {
     let is_match = matches!(
         trimmed,
-        "/productivity" | "/wrapped" | "/stats" | "/productivity report"
+        "/productivity" | "/wrapped" | "/productivity report"
     );
     if !is_match {
         return false;
