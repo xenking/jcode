@@ -3,7 +3,7 @@ fn preserves_prefix_evidence_tag_and_keeps_footer_width_bounded() {
     let body = "KV cache miss [low read] [prefix unchanged] turn 2 call 3: 4.35K cached / 20K expected tokens: ~15.6K tokens resent (cause unconfirmed).";
     assert_eq!(
         super::kv_cache_footer_summary(body).as_deref(),
-        Some("15.6K KV cache miss · low read · prefix unchanged · 22% hit")
+        Some("15.6K KV cache miss · low read · checked fingerprints match · 22% hit")
     );
     let message = super::DisplayMessage::system(format!("ℹ️ {body}"));
     for width in [0_u16, 1, 2, 3, 12, 30, 80, 120] {
@@ -11,7 +11,7 @@ fn preserves_prefix_evidence_tag_and_keeps_footer_width_bounded() {
         assert_eq!(lines.len(), 1);
         assert!(lines[0].width() <= usize::from(width));
         if width >= 80 {
-            assert!(lines[0].to_string().contains("prefix unchanged"));
+            assert!(lines[0].to_string().contains("checked fingerprints match"));
         }
     }
     let unrelated =
@@ -19,7 +19,7 @@ fn preserves_prefix_evidence_tag_and_keeps_footer_width_bounded() {
     assert!(
         !super::kv_cache_footer_summary(unrelated)
             .unwrap()
-            .contains("prefix unchanged")
+            .contains("checked fingerprints match")
     );
 }
 
@@ -51,7 +51,7 @@ fn cache_miss_footer_colors_only_the_label_by_absolute_token_loss() {
         assert_eq!(lines[0].spans[2].style.fg, Some(super::dim_color()));
         assert_eq!(
             lines[0].spans[2].content,
-            " · low read · prefix unchanged · 20% hit"
+            " · low read · checked fingerprints match · 20% hit"
         );
         for width in 0..=100 {
             let clipped = super::render_kv_cache_footer(&message, width).unwrap();

@@ -126,9 +126,19 @@ pub(super) fn kv_cache_footer_summary(body: &str) -> Option<String> {
         .split_once(']')
         .and_then(|(_, tail)| tail.trim_start().strip_prefix('['))
         .and_then(|tail| tail.split_once(']').map(|(tag, _)| tag))
-        && matches!(tag, "prefix unchanged" | "wire suffix changed")
+        && matches!(
+            tag,
+            "prefix unchanged" | "checked fingerprints match" | "wire suffix changed"
+        )
     {
-        parts.push(tag.to_string());
+        parts.push(
+            if tag == "prefix unchanged" {
+                "checked fingerprints match"
+            } else {
+                tag
+            }
+            .to_string(),
+        );
     }
     if let Some(hit) = hit {
         parts.push(format!("{hit:.0}% hit"));

@@ -1831,10 +1831,10 @@ mod tests {
     /// tokens, and the request one second later reported 447092 of its own.
     /// The second request was compared against the inflated 883823 baseline and
     /// alarmed "KV cache miss [low_read] [prefix unchanged]: ~446K resent".
-    /// The smaller input cannot justify a 446K loss estimate, but its uncached
-    /// portion remains visible because the common prefix length is unknown.
+    /// The usage still includes the uncached tail. A near-full read on the
+    /// smaller input does not warrant a cache-loss warning.
     #[test]
-    fn a_request_smaller_than_an_inflated_baseline_reports_only_current_uncached_input() {
+    fn a_request_smaller_than_an_inflated_baseline_is_not_a_cache_miss() {
         let mut monitor = KvCacheMonitor::new();
         monitor.begin_request(route(), sig(&[10, 11]));
         monitor.finish_request(433_676, Some(430_021));
@@ -1848,11 +1848,11 @@ mod tests {
 
         // The next request carries its real 447K prefix and reads 98% of it.
         monitor.begin_request(route(), sig(&[10, 11, 12, 13]));
-        let miss = monitor
-            .finish_request_with_prefix(446_774, Some(447_092), Some(437_406))
-            .expect("the current uncached input remains visible");
-        assert_eq!(miss.missed_tokens, 9_686);
-        assert!(miss.detail.contains("common prefix length is unknown"));
+        assert_eq!(
+            monitor.finish_request_with_prefix(446_774, Some(447_092), Some(437_406)),
+            None,
+            "do not turn a 98% read into a cache-loss alarm"
+        );
 
         // The baseline followed the real figure, so the next genuine loss is
         // still reported.

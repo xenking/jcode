@@ -84,7 +84,9 @@ pub(super) fn classify(
         && prefix_tokens.saturating_add(SHRINK_NOISE_TOKENS) < expected
     {
         let carried_missed = prefix_tokens.saturating_sub(read_tokens);
-        if carried_missed < min_missed_tokens_for_provider(&pending.route.provider) {
+        if carried_missed < min_missed_tokens_for_provider(&pending.route.provider)
+            || read_tokens.saturating_add(prefix_tokens / 20) >= prefix_tokens
+        {
             crate::logging::info(&format!(
                 "KV_CACHE_SHRINK expected={} prefix={} read={}; current input less cache read is below the reporting threshold",
                 expected, prefix_tokens, read_tokens,

@@ -431,7 +431,7 @@ impl App {
             KvCacheMissReason::LowRead | KvCacheMissReason::ZeroRead
         ) && Self::kv_cache_checked_prefix_unchanged(request)
         {
-            " [prefix unchanged]"
+            " [checked fingerprints match]"
         } else {
             ""
         };

@@ -35,7 +35,13 @@ pub(super) fn handle_kv_cache_miss(
                         && !entry.content.contains("] [wire suffix changed]")
                 }) {
                     let prior = &app.display_messages[idx].content;
-                    let updated = if prior.contains("] [prefix unchanged]") {
+                    let updated = if prior.contains("] [checked fingerprints match]") {
+                        prior.replacen(
+                            "] [checked fingerprints match]",
+                            "] [wire suffix changed]",
+                            1,
+                        )
+                    } else if prior.contains("] [prefix unchanged]") {
                         prior.replacen("] [prefix unchanged]", "] [wire suffix changed]", 1)
                     } else {
                         prior.replacen("] ", "] [wire suffix changed] ", 1)
@@ -52,18 +58,20 @@ pub(super) fn handle_kv_cache_miss(
                     sample.reason,
                     KvCacheMissReason::LowRead | KvCacheMissReason::ZeroRead
                 )
-                && message.contains("] [prefix unchanged]")
+                && (message.contains("] [checked fingerprints match]")
+                    || message.contains("] [prefix unchanged]"))
             {
                 let marker = format!("turn {turn_number} call {call_index}:");
                 if let Some(idx) = app.display_messages.iter().rposition(|entry| {
                     entry.role == "system"
                         && entry.content.contains("KV cache miss [")
                         && entry.content.contains(&marker)
+                        && !entry.content.contains("] [checked fingerprints match]")
                         && !entry.content.contains("] [prefix unchanged]")
                 }) {
                     let tagged = app.display_messages[idx].content.replacen(
                         "] ",
-                        "] [prefix unchanged] ",
+                        "] [checked fingerprints match] ",
                         1,
                     );
                     return app.replace_display_message_content(idx, tagged);

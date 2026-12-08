@@ -43,7 +43,10 @@ fn remote_prefix_tag_upgrades_provisional_notice_once_and_preserves_counters() {
         );
         assert_eq!(app.display_messages.len(), count);
         let notice = &app.display_messages[count - 1].content;
-        assert_eq!(notice.contains("[prefix unchanged]"), expected_upgrade);
+        assert_eq!(
+            notice.contains("[checked fingerprints match]"),
+            expected_upgrade
+        );
         assert!(notice.contains("turn 2 call 3: 4.35K cached / 20K expected tokens"));
         if !expected_upgrade {
             assert_eq!(notice, &content);
