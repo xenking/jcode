@@ -370,9 +370,13 @@ impl LedgerAttempt {
     }
 }
 
+/// Headless and swarm workers are flagged debug for their control socket, yet
+/// they make most provider requests. Only non-worker debug sessions are left
+/// out of the ledger.
 fn records_request_usage(session: &crate::session::Session) -> bool {
     !session.is_ephemeral()
         && (!session.is_debug()
+            || session.is_swarm_worker()
             || (jcode_env::var("JCODE_TEST_SESSION").as_deref() == Ok("1")
                 && crate::storage::running_with_sandboxed_home()))
 }
@@ -896,6 +900,18 @@ impl Agent {
 mod usage_capture_tests {
     use super::*;
     use jcode_session_types::SpawnAttemptCost;
+
+    #[test]
+    fn swarm_workers_are_ledgered_and_other_debug_sessions_are_not() {
+        let _env = jcode_base::storage::lock_test_env();
+        let _unset = jcode_env::EnvVarGuard::remove("JCODE_TEST_SESSION");
+        let mut session = crate::session::Session::create(None, None);
+        assert!(records_request_usage(&session), "a root session");
+        session.set_debug(true);
+        assert!(!records_request_usage(&session), "a debug session");
+        session.mark_swarm_worker();
+        assert!(records_request_usage(&session), "a debug swarm worker");
+    }
 
     #[test]
     fn openai_usage_is_priced_against_the_served_model_and_credential() {
