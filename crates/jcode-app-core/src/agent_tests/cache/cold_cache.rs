@@ -424,7 +424,7 @@ async fn text_only_manual_compaction_preview_leaves_provider_savings_unknown() {
 #[tokio::test]
 async fn idle_cache_expiry_shakes_at_ttl_before_the_next_user_turn() {
     let _guard = crate::storage::lock_test_env();
-    let (_home, mut agent, before) = fixture(300, 1_000, 20_000).await;
+    let (home, mut agent, before) = fixture(300, 1_000, 20_000).await;
     let originals = agent.session.provider_messages().to_vec();
     let response = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1000);
     let compaction = agent.registry.compaction();
@@ -501,6 +501,20 @@ async fn idle_cache_expiry_shakes_at_ttl_before_the_next_user_turn() {
         .unwrap(),
         *original
     );
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("process_restart_resolves_shake_original")
+        .arg("--nocapture")
+        .env("JCODE_HOME", home.1.path())
+        .env("JCODE_TEST_SESSION", "1")
+        .env("JCODE_RESTART_TEST_SESSION", agent.session_id())
+        .output()
+        .unwrap();
+    assert!(
+        child.status.success(),
+        "restart child failed: {}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+    assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
     let registry = Registry::new(Arc::new(ColdProvider)).await;
     let ctx = crate::tool::ToolContext {
         session_id: agent.session_id().into(),
@@ -542,6 +556,46 @@ async fn idle_cache_expiry_shakes_at_ttl_before_the_next_user_turn() {
         matches!(block, ContentBlock::Text { text, .. } if text == &large_prompt)
     }));
     assert_eq!(compaction_dividers(&agent), ["shake_cache_expiry"]);
+}
+
+#[tokio::test]
+async fn process_restart_resolves_shake_original() {
+    let Some(session_id) = std::env::var_os("JCODE_RESTART_TEST_SESSION") else {
+        return;
+    };
+    let session_id = session_id.to_string_lossy().into_owned();
+    let mut session = Session::load(&session_id).unwrap();
+    let handle = session
+        .provider_messages()
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .find_map(|block| {
+            if let ContentBlock::ToolResult { content, .. } = block {
+                Some(
+                    content
+                        .split("read_result ")
+                        .nth(1)?
+                        .split(']')
+                        .next()?
+                        .to_owned(),
+                )
+            } else {
+                None
+            }
+        })
+        .expect("persisted recovery handle");
+    let registry = Registry::new(Arc::new(ColdProvider)).await;
+    let ctx = crate::tool::ToolContext {
+        session_id,
+        message_id: "restart-child".into(),
+        tool_call_id: "read-result".into(),
+        working_dir: None,
+        stdin_request_tx: None,
+        graceful_shutdown_signal: None,
+        execution_mode: crate::tool::ToolExecutionMode::Direct,
+    };
+    let page = registry.execute("read_result", serde_json::json!({"intent":"Read after process restart", "handle":handle, "select":{"kind":"bytes", "limit":64}}), ctx).await.unwrap();
+    assert!(page.output.contains("base64"));
 }
 
 #[tokio::test]
