@@ -1,9 +1,17 @@
 use super::*;
 
+mod account_usage;
 mod mcp;
 mod request_debug;
 mod session_tools;
+pub use account_usage::{AccountUsageSnapshot, AccountUsageWindow};
 pub use mcp::{SessionMcpServer, SessionMcpSetting, SessionMcpTransport};
+
+#[cfg(test)]
+mod account_usage_tests;
+
+/// Self-reported process image and exec generation, never a channel selection.
+pub type DaemonIdentity = jcode_selfdev_types::ServingIdentity;
 
 /// Preserve unconditional behavior for older clients that omit a boolean.
 fn default_true() -> bool {
@@ -1300,7 +1308,7 @@ pub enum Request {
 }
 
 mod events;
-pub use events::{AccountUsageSnapshot, AccountUsageWindow, DaemonIdentity, ServerEvent};
+pub use events::ServerEvent;
 
 #[cfg(test)]
 mod session_env_tests;

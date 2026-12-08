@@ -3,7 +3,7 @@
 mod attempt_timing;
 pub use attempt_timing::{AttemptClock, AttemptTiming, output_tps_milli};
 use chrono::{DateTime, Utc};
-use jcode_message_types::{ContentBlock, Message, Role, SharedContent};
+use jcode_message_types::{ContentBlock, Role, SharedContent};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -421,40 +421,6 @@ pub struct StoredCompactionState {
 }
 
 impl StoredMessage {
-    pub fn to_message(&self) -> Message {
-        Message {
-            role: self.role.clone(),
-            content: self.content.clone(),
-            timestamp: self.timestamp,
-            tool_duration_ms: self.tool_duration_ms,
-        }
-    }
-
-    pub fn to_provider_message(&self) -> Message {
-        let mut message = self.to_message();
-        if self.role == Role::User
-            && let Some(label) = self.author.as_ref().and_then(MessageAuthor::label)
-        {
-            let prefix = format!("[{label}, not human input]");
-            if let Some(ContentBlock::Text { text, .. }) = message
-                .content
-                .iter_mut()
-                .find(|block| matches!(block, ContentBlock::Text { .. }))
-            {
-                *text = format!("{prefix}\n{text}");
-            } else {
-                message.content.insert(
-                    0,
-                    ContentBlock::Text {
-                        text: prefix,
-                        cache_control: None,
-                    },
-                );
-            }
-        }
-        message
-    }
-
     /// Get a text preview of the message content
     pub fn content_preview(&self) -> String {
         for block in &self.content {
