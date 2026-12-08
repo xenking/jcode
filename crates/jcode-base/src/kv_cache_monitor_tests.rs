@@ -78,7 +78,10 @@ fn changed_responses_suffix_does_not_turn_a_warm_tail_into_a_miss() {
         monitor.note_canonical_input(snapshot(stable.clone(), vec![500]));
         assert!(monitor.finish_request(295_912, Some(294_272)).is_none());
         monitor.begin_request(route.clone(), sig(&[10, 11]));
-        monitor.note_canonical_input(snapshot([stable.clone(), vec![501, 502]].concat(), vec![503]));
+        monitor.note_canonical_input(snapshot(
+            [stable.clone(), vec![501, 502]].concat(),
+            vec![503],
+        ));
         let miss = monitor.finish_request_with_prefix(296_212, Some(296_212), Some(read));
         assert_eq!(miss.is_some(), expected_miss);
         if let Some(notice) = miss {
@@ -228,7 +231,58 @@ fn a_smaller_replayed_prompt_that_reads_only_its_head_is_a_cache_miss() {
     assert_eq!(miss.missed_tokens, 148_124);
     assert!(
         miss.detail
-            .contains("carried 166684 of the previous 195025"),
+            .contains("current input 166684, previous reusable boundary 195025"),
+        "{}",
+        miss.detail
+    );
+}
+
+#[test]
+fn smaller_request_reports_counts_without_claiming_common_prefix() {
+    let route = RequestRoute {
+        provider: "openai".into(),
+        model: "fixture".into(),
+        ..RequestRoute::default()
+    };
+    let mut monitor = KvCacheMonitor::new();
+    monitor.begin_request(route.clone(), sig(&[10]));
+    assert!(monitor.finish_request(370_834, Some(370_048)).is_none());
+    monitor.begin_request(route, sig(&[10, 11]));
+    let miss = monitor
+        .finish_request_with_prefix(370_834, Some(367_934), Some(283_264))
+        .unwrap();
+    assert_eq!(miss.missed_tokens, 84_670);
+    assert!(
+        miss.detail.contains("common prefix length is unknown"),
+        "{}",
+        miss.detail
+    );
+    assert!(miss.detail.contains("agent signature"), "{}", miss.detail);
+    assert!(!miss.message().contains("[prefix unchanged]"));
+}
+
+#[test]
+fn restored_checkpoint_does_not_claim_wire_comparison_without_capture() {
+    let route = RequestRoute {
+        provider: "openai".into(),
+        model: "fixture".into(),
+        ..RequestRoute::default()
+    };
+    let mut monitor = KvCacheMonitor::new();
+    monitor.begin_request(route.clone(), sig(&[10]));
+    assert!(monitor.finish_request(370_834, Some(370_048)).is_none());
+    let checkpoint = serde_json::to_vec(monitor.baseline.as_ref().unwrap().as_ref()).unwrap();
+    let mut restored = KvCacheMonitor::new();
+    restored.baseline = Some(Arc::new(serde_json::from_slice(&checkpoint).unwrap()));
+    restored.begin_request(route, sig(&[10, 11]));
+    let miss = restored
+        .finish_request_with_prefix(370_834, Some(367_934), Some(283_264))
+        .unwrap();
+    assert_eq!(miss.missed_tokens, 84_670);
+    assert!(!miss.prefix_unchanged);
+    assert!(
+        miss.detail
+            .contains("provider-input comparison unavailable across restart"),
         "{}",
         miss.detail
     );

@@ -76,35 +76,27 @@ pub(super) fn classify(
     {
         return None;
     }
-    // A request cannot read back more cache than the content it carried. Known
-    // causes above stay actionable (a routing or system-prompt change is real
-    // even when the request also shrank). Only for an otherwise unexplained low
-    // read does the request's own size decide: tokens this request no longer
-    // carries were never part of it, so they cannot have been lost. The tokens
-    // it does carry still have to be read: a full replay of an unchanged
-    // history that reads back only its head is a real re-bill, however much
-    // smaller the frame became.
+    // Bound the shortfall by the current input count. Counts alone do not tell
+    // us how much of the earlier request is a common cacheable prefix.
     let mut shrink_note = None;
     let (expected, missed) = if low_read
         && let Some(prefix_tokens) = prefix_tokens
         && prefix_tokens.saturating_add(SHRINK_NOISE_TOKENS) < expected
     {
         let carried_missed = prefix_tokens.saturating_sub(read_tokens);
-        if carried_missed < min_missed_tokens_for_provider(&pending.route.provider)
-            || read_tokens.saturating_add(prefix_tokens / 20) >= prefix_tokens
-        {
+        if carried_missed < min_missed_tokens_for_provider(&pending.route.provider) {
             crate::logging::info(&format!(
-                "KV_CACHE_SHRINK expected={} prefix={} read={}; this request is smaller than the previous one (content dropped or the previous report overstated the prefix), and it read back the prefix it carried",
+                "KV_CACHE_SHRINK expected={} prefix={} read={}; current input less cache read is below the reporting threshold",
                 expected, prefix_tokens, read_tokens,
             ));
             return None;
         }
         crate::logging::info(&format!(
-            "KV_CACHE_SHRINK_PARTIAL expected={} prefix={} read={} missed={}; this request carried less than the previous one but did not read back the prefix it still carried",
+            "KV_CACHE_SHRINK_PARTIAL expected={} prefix={} read={} missed={}; current input less cache read, common prefix length unknown",
             expected, prefix_tokens, read_tokens, carried_missed,
         ));
         shrink_note = Some(format!(
-            "; this request carried {prefix_tokens} of the previous {expected} prompt tokens, and {carried_missed} of the carried prefix were not read"
+            "; current input {prefix_tokens}, previous reusable boundary {expected}, current input less cache read {carried_missed}; common prefix length is unknown"
         ));
         (prefix_tokens, carried_missed)
     } else {
@@ -187,7 +179,7 @@ pub(super) fn classify(
     };
     if let Some(index) = wire_suffix_change {
         detail.push_str(&format!(
-            "; Responses wire input changed at item {index} (zero-based) after stable history"
+            "; Responses provider-input suffix item fingerprint changed at item {index} (zero-based) after stable history; exact wire bytes not captured"
         ));
     }
     let prefix_unchanged = low_read
@@ -199,6 +191,15 @@ pub(super) fn classify(
         } else {
             comparable_input && canonical_change.is_none()
         };
+    if low_read {
+        if comparable_input {
+            detail.push_str("; provider-input item hashes compared (not exact wire bytes)");
+        } else if baseline.completed_in_process.is_some() {
+            detail.push_str("; agent signature compared, provider-wire evidence unavailable");
+        } else {
+            detail.push_str("; provider-input comparison unavailable across restart");
+        }
+    }
     if low_read && let Some(previous_read) = baseline.read_tokens {
         let read_drop = previous_read.saturating_sub(read_tokens);
         if (prefix_unchanged || (wire_suffix_change.is_some() && canonical_change.is_none()))

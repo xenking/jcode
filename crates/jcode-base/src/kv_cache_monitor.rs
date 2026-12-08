@@ -426,7 +426,7 @@ impl KvCacheMiss {
         let prefix_tag = if self.wire_suffix_change.is_some() {
             " [wire suffix changed]"
         } else if self.prefix_unchanged {
-            " [prefix unchanged]"
+            " [checked fingerprints match]"
         } else {
             ""
         };
@@ -645,7 +645,7 @@ pub fn describe_miss(reason: MissReason, ctx: &MissContext<'_>) -> String {
                 "provider, model"
             };
             format!(
-                "provider read {read} against a {prefix}-token prior cache baseline{timing}; no detected change to {same}, system prompt, tools or stable message history; cache-read cause unconfirmed"
+                "provider read {read} against a {prefix}-token comparison boundary{timing}; no detected change to {same} or available input fingerprints; cache-read cause unconfirmed"
             )
         }
     }
@@ -1251,7 +1251,7 @@ mod tests {
         assert_eq!(miss.reason, MissReason::ZeroRead);
         assert!(
             miss.detail
-                .contains("read 0 against a 50K-token prior cache baseline"),
+                .contains("read 0 against a 50K-token comparison boundary"),
             "{}",
             miss.detail
         );
@@ -1318,7 +1318,7 @@ mod tests {
             let miss = monitor.finish_request(52_000, Some(0)).expect("miss");
             assert_eq!(miss.prefix_unchanged, change == "none", "{change}");
             assert_eq!(
-                miss.message().contains("[prefix unchanged]"),
+                miss.message().contains("[checked fingerprints match]"),
                 change == "none",
                 "{change}"
             );
@@ -1831,9 +1831,10 @@ mod tests {
     /// tokens, and the request one second later reported 447092 of its own.
     /// The second request was compared against the inflated 883823 baseline and
     /// alarmed "KV cache miss [low_read] [prefix unchanged]: ~446K resent".
-    /// Nothing was evicted: the smaller request never carried those tokens.
+    /// The smaller input cannot justify a 446K loss estimate, but its uncached
+    /// portion remains visible because the common prefix length is unknown.
     #[test]
-    fn a_request_smaller_than_an_inflated_baseline_is_not_a_cache_miss() {
+    fn a_request_smaller_than_an_inflated_baseline_reports_only_current_uncached_input() {
         let mut monitor = KvCacheMonitor::new();
         monitor.begin_request(route(), sig(&[10, 11]));
         monitor.finish_request(433_676, Some(430_021));
@@ -1847,11 +1848,11 @@ mod tests {
 
         // The next request carries its real 447K prefix and reads 98% of it.
         monitor.begin_request(route(), sig(&[10, 11, 12, 13]));
-        assert_eq!(
-            monitor.finish_request_with_prefix(446_774, Some(447_092), Some(437_406)),
-            None,
-            "a request that carries less content cannot miss cache it never sent"
-        );
+        let miss = monitor
+            .finish_request_with_prefix(446_774, Some(447_092), Some(437_406))
+            .expect("the current uncached input remains visible");
+        assert_eq!(miss.missed_tokens, 9_686);
+        assert!(miss.detail.contains("common prefix length is unknown"));
 
         // The baseline followed the real figure, so the next genuine loss is
         // still reported.

@@ -125,7 +125,9 @@ async fn assert_codex_parity_verified_empty_delta(stale: bool) {
         }
     });
     let provider = prefix_test_provider().await;
-    provider.set_speed_mode(jcode_provider_core::SpeedMode::Fast).unwrap();
+    provider
+        .set_speed_mode(jcode_provider_core::SpeedMode::Fast)
+        .unwrap();
     let result = tokio::time::timeout(Duration::from_secs(5), async {
         prefix_test_complete(&provider, &[user], "resp_fixture").await;
         if stale {
@@ -431,7 +433,7 @@ async fn request_only_tail_replays_full_wire_input_and_reports_low_read() {
         }
     });
 
-    let provider = prefix_test_provider().await;
+    let mut provider = prefix_test_provider().await;
     let mut monitor = KvCacheMonitor::new();
     let route = RequestRoute {
         provider: "openai-api".into(),
@@ -440,6 +442,10 @@ async fn request_only_tail_replays_full_wire_input_and_reports_low_read() {
     };
     tokio::time::timeout(Duration::from_secs(5), async {
         for (index, (total, cached)) in usages.into_iter().enumerate() {
+            if index == 1 {
+                // Model a cold daemon's new provider instance, not a retained WS.
+                provider = prefix_test_provider().await;
+            }
             let mut messages = vec![ChatMessage::user("stable prior user")];
             if index == 0 {
                 messages.push(ChatMessage::user("one-shot nudge").into_request_only());
