@@ -84,11 +84,12 @@ pub(crate) use model::SESSION_CONTEXT_PREFIX;
 pub use model::{StoredReplayEvent, StoredReplayEventKind};
 pub use prompt_inputs::{PersistedPromptInputs, load_prompt_inputs, save_prompt_inputs};
 pub use render::{
-    CACHE_COLD_DIVIDER_METHOD, RenderedCompactedHistoryInfo, RenderedImage, RenderedImageAnchor,
-    RenderedImageSource, RenderedMessage, compaction_divider_content, has_rendered_images,
-    is_attached_image_label_text, render_images, render_messages, render_messages_and_images,
-    render_messages_and_images_with_compacted_history, render_messages_and_images_with_ids,
-    summarize_message_tool_calls, summarize_tool_calls, tool_result_for_display,
+    CACHE_COLD_DIVIDER_METHOD, OwnerPrompt, RenderedCompactedHistoryInfo, RenderedImage,
+    RenderedImageAnchor, RenderedImageSource, RenderedMessage, compaction_divider_content,
+    has_rendered_images, is_attached_image_label_text, is_owner_prompt_row, render_images,
+    render_messages, render_messages_and_images, render_messages_and_images_with_compacted_history,
+    render_messages_and_images_with_ids, summarize_message_tool_calls, summarize_tool_calls,
+    tool_result_for_display,
 };
 pub use storage_paths::session_journal_path_from_snapshot;
 pub(crate) mod resume_cache;
