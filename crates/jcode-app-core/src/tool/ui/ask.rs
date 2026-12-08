@@ -60,7 +60,9 @@ impl Body {
         let view = match (self.view, self.express) {
             (Some(view), None) => view,
             (None, Some(source)) => {
-                jcode_applet_types::compile_express(&source).map_err(|e| anyhow!(e))?
+                jcode_applet_types::compile_express(&source).map_err(|error| {
+                    anyhow!("Invalid body.express: {error}. Use `root = Input(\"name\", \"Your name\")` or check constructors with applet action=catalog.")
+                })?
             }
             _ => anyhow::bail!("ask body requires exactly one of view or express"),
         };
@@ -115,16 +117,9 @@ impl Tool for AskTool {
     }
 
     fn description(&self) -> &str {
-        "Ask the user to fill a native form or answer 1-4 multiple-choice questions, blocking until they submit or decline. For a genuine \
-         owner decision you cannot research, instead of a free-text question; never for facts you \
-         can look up. Batch pending decisions into one call and label your recommended option \
-         \"(Recommended)\". The user may skip questions; do not treat a skip as a selection. \
-         A swarm worker's question is shown to the user attached to its spawner or the swarm root; \
-         it waits, however long that takes, and is never answered for the user. Use action=open to \
-         show the card and continue work. A reply wakes you or arrives at the next turn boundary, and wait can still retrieve it using the request_id. \
-         Use update to replace questions or the native body, withdraw with a user-visible reason, \
-         or list to find your pending cards. Form controls return a JSON object keyed by bind ID; omit questions when using form controls. \
-         Approval identity, arguments and choices cannot be edited. After adding optional approval context fields, use wait to read the submitted values."
+        "Ask for owner decisions, not researchable facts. Batch 1-4 questions and mark the recommended option \"(Recommended)\". Never assume a skipped answer. \
+         Blocks by default; open continues work and a reply wakes you. Use wait with the returned request_id to retrieve it. Worker cards can reach the spawner or swarm root. \
+         Form answers use bind IDs. Update can add approval context fields but cannot change approval identity, arguments or choices; use wait to read submitted values."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -133,15 +128,15 @@ impl Tool for AskTool {
             "additionalProperties": false,
             "properties": {
                 "action": {"enum": ["ask", "open", "wait", "update", "withdraw", "list"], "default": "ask"},
-                "request_id": {"type": "string"},
+                "request_id": {"type": "string", "description": "For wait, update or withdraw. Copy from open or list."},
                 "reason": {"type": "string", "description": "User-visible reason for withdrawal."},
                 "clear_body": {"type": "boolean", "description": "Remove the native layout on update."},
                 "body": {
                     "type": "object", "additionalProperties": false,
-                    "description": "Native layout: choose view or express. Use alone for forms or beside questions for context.",
+                    "description": "Use view or express. Omit questions when the body has input fields.",
                     "properties": {
-                        "express": {"type": "string", "description": "Compact tree, e.g. root = Input(\"name\", \"Your name\"); applet action=catalog lists constructors."},
-                        "view": {"type": "object", "description": "Applet View tree without actions. Give each input, toggle or select a unique bind and a field."}
+                        "express": {"type": "string", "description": "Example: root = Input(\"name\", \"Your name\"). See applet action=catalog."},
+                        "view": {"type": "object", "description": "Applet View without actions, tabs or HTML. Controls need unique binds and fields."}
                     }
                 },
                 "questions": {
@@ -150,7 +145,7 @@ impl Tool for AskTool {
                         "type": "object",
                         "additionalProperties": false,
                         "properties": {
-                            "question": {"type": "string", "description": "Full question, ending with '?'."},
+                            "question": {"type": "string"},
                             "header": {"type": "string", "description": "Short label, max ~12 chars."},
                             "options": {
                                 "type": "array", "minItems": 2, "maxItems": 6,
@@ -189,7 +184,7 @@ impl Tool for AskTool {
                 .request_id
                 .as_deref()
                 .filter(|id| !id.is_empty())
-                .ok_or_else(|| anyhow!("request_id is required"))
+                .ok_or_else(|| anyhow!("Copy request_id from ask action=open or action=list"))
         };
         let body = input.body.map(Body::compile).transpose()?;
         match input.action {

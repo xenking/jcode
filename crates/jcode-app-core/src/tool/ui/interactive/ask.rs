@@ -400,18 +400,13 @@ pub(crate) async fn wait(
         {
             (entry, receiver, true)
         } else {
-            if state
-                .deferred
-                .get(&request_id)
-                .is_none_or(|ask| ask.requester != requester)
-            {
-                return Err(AskFailure::Invalid(
-                    "no open ask with that ID in this session".into(),
-                ));
-            }
-            let deferred = state.deferred.remove(&request_id).ok_or_else(|| {
-                AskFailure::Invalid("no open ask with that ID in this session".into())
-            })?;
+            let deferred = match state.deferred.entry(request_id.clone()) {
+                std::collections::hash_map::Entry::Occupied(entry)
+                    if entry.get().requester == requester => entry.remove(),
+                _ => return Err(AskFailure::Invalid(
+                    "No open ask with that ID in this session. Use ask action=list to find pending IDs; wait can only consume an answer once.".into(),
+                )),
+            };
             if !deferred.observes_approval && state.pending.contains_key(&request_id) {
                 state.parked.insert(
                     request_id.clone(),

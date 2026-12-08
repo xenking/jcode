@@ -731,7 +731,7 @@ struct ScheduleToolInput {
     #[serde(default)]
     priority: Option<String>,
     #[serde(default)]
-    relevant_files: Vec<String>,
+    relevant_files: Option<Vec<String>>,
     #[serde(default)]
     background_context: Option<String>,
     #[serde(default)]
@@ -762,18 +762,18 @@ impl Tool for ScheduleTool {
                 "action": {
                     "type": "string",
                     "enum": ["create", "list", "cancel"],
-                    "description": "Action to perform. Defaults to create for backwards compatibility."
+                    "default": "create"
                 },
                 "schedule_id": {
                     "type": "string",
-                    "description": "Scheduled task ID. Required for action=cancel."
+                    "description": "Required for cancel."
                 },
                 "task": {
                     "type": "string",
-                    "description": "Task. Required for action=create."
+                    "description": "Required for create, with wake_in_minutes or wake_at."
                 },
                 "wake_in_minutes": { "type": "integer" },
-                "wake_at": { "type": "string" },
+                "wake_at": { "type": "string", "format": "date-time" },
                 "priority": {
                     "type": "string",
                     "enum": ["low", "normal", "high"]
@@ -782,15 +782,12 @@ impl Tool for ScheduleTool {
                     "type": "array",
                     "items": { "type": "string" }
                 },
-                "background_context": {
-                    "type": "string",
-                    "description": "Optional background context for the scheduled task."
-                },
+                "background_context": { "type": "string" },
                 "success_criteria": { "type": "string" },
                 "target": {
                     "type": "string",
                     "enum": ["resume", "spawn", "ambient"],
-                    "description": "Delivery target. Defaults to resuming this session; 'spawn' runs one new child session."
+                    "description": "resume (default): this session. spawn: a new child."
                 }
             }
         })
@@ -823,20 +820,17 @@ impl ScheduleTool {
             .ok_or_else(|| anyhow::anyhow!("task is required for action=create"))?;
 
         if params.wake_in_minutes.is_none() && params.wake_at.is_none() {
-            anyhow::bail!(
-                "Either wake_in_minutes or wake_at is required. \
-                 This tool is for scheduling future tasks."
-            );
+            anyhow::bail!("Either wake_in_minutes or wake_at is required for create");
         }
 
-        let wake_at = if let Some(ref ts) = params.wake_at {
-            Some(
-                ts.parse::<chrono::DateTime<Utc>>()
-                    .map_err(|e| anyhow::anyhow!("Invalid wake_at timestamp: {}", e))?,
-            )
-        } else {
-            None
-        };
+        let wake_at =
+            if let Some(ref ts) = params.wake_at {
+                Some(ts.parse::<chrono::DateTime<Utc>>().map_err(|e| {
+                    anyhow::anyhow!("wake_at must be RFC 3339 with a timezone: {e}")
+                })?)
+            } else {
+                None
+            };
 
         let working_dir = ctx.working_dir.as_ref().map(|p| p.display().to_string());
 
@@ -862,7 +856,7 @@ impl ScheduleTool {
 
         let target = parse_schedule_target(params.target.as_deref(), &ctx.session_id)?;
         let target_summary = format_schedule_target(&target);
-        let relevant_files = &params.relevant_files;
+        let relevant_files = params.relevant_files.unwrap_or_default();
 
         let request = ScheduleRequest {
             wake_in_minutes: params.wake_in_minutes,

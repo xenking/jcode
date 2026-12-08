@@ -67,13 +67,10 @@ impl Tool for WebSearchTool {
             "required": ["query"],
             "properties": {
                 "intent": super::intent_schema_property(),
-                "query": {
-                    "type": "string",
-                    "description": "Search query."
-                },
+                "query": {"type": "string"},
                 "num_results": {
                     "type": "integer",
-                    "description": "Max results."
+                    "default": 8
                 }
             }
         })
@@ -108,7 +105,7 @@ impl Tool for WebSearchTool {
             .position(|p| *p == Profile::Kagi)
             .unwrap_or(0)];
         let market = &config.websearch.bing_market;
-        let mut last_error = None;
+        let mut failures = Vec::new();
         let mut results = Vec::new();
         for (index, engine) in engines.into_iter().enumerate() {
             let allow_bing_api = index == 0;
@@ -136,17 +133,12 @@ impl Tool for WebSearchTool {
                         break;
                     }
                 }
-                Err(err) => last_error = Some(err),
+                Err(err) => failures.push((engine, err)),
             }
         }
 
-        if results.is_empty()
-            && let Some(err) = last_error
-        {
-            return Err(err);
-        }
-
         if results.is_empty() {
+            ensure_no_failed_search(&failures)?;
             return Ok(ToolOutput::new(format!(
                 "No results found for: {}",
                 params.query
@@ -167,6 +159,20 @@ impl Tool for WebSearchTool {
 
         Ok(ToolOutput::new(output))
     }
+}
+
+fn ensure_no_failed_search(failures: &[(WebSearchEngine, anyhow::Error)]) -> Result<()> {
+    if failures.is_empty() {
+        return Ok(());
+    }
+    let summary = failures
+        .iter()
+        .map(|(engine, error)| format!("{}: {error}", engine.as_str()))
+        .collect::<Vec<_>>()
+        .join("; ");
+    anyhow::bail!(
+        "No configured search engine returned results. {summary}. For a blocked backend, use browser search or configure another engine instead of repeating the call."
+    );
 }
 
 impl WebSearchTool {
@@ -214,10 +220,8 @@ impl WebSearchTool {
         query: &str,
         num_results: usize,
     ) -> Result<Vec<SearchResult>> {
-        // DuckDuckGo's HTML endpoint now serves an anti-bot "anomaly" challenge
-        // (HTTP 202, no results) for plain GET requests. Submitting the query as
-        // a POST form, the same way the real HTML page does, still returns the
-        // standard results markup with a 200.
+        // Submit the HTML form as a POST. The endpoint can return an anti-bot
+        // challenge even with a successful HTTP status.
         let response = self
             .client
             .post("https://html.duckduckgo.com/html/")
@@ -251,11 +255,7 @@ impl WebSearchTool {
         if results.is_empty()
             && let Some(reason) = detect_anti_bot_page(&body)
         {
-            return Err(anyhow::anyhow!(
-                "DuckDuckGo served an anti-bot challenge page ({reason}) instead of \
-                 results. This is commonly caused by TLS fingerprinting or IP \
-                 reputation on Linux. Falling back to another engine if configured."
-            ));
+            return Err(anyhow::anyhow!("blocked by an anti-bot page ({reason})"));
         }
 
         Ok(results)

@@ -26,6 +26,22 @@ impl SkillTool {
         let global = self.registry.read().await;
         SkillRegistry::effective_for_working_dir(&global, working_dir)
     }
+
+    async fn registry_for_lookup(
+        &self,
+        name: &str,
+        working_dir: Option<&std::path::Path>,
+    ) -> SkillRegistry {
+        let registry = self.effective_registry(working_dir).await;
+        if registry.get(name).is_some() {
+            return registry;
+        }
+        // A skill installed since daemon startup need not wait for an explicit
+        // reload. Preserve the shared snapshot and its cached prompt prefix.
+        SkillRegistry::load_global()
+            .map(|global| SkillRegistry::effective_for_working_dir(&global, working_dir))
+            .unwrap_or(registry)
+    }
 }
 
 #[derive(Deserialize)]
@@ -80,7 +96,7 @@ impl Tool for SkillTool {
     }
 
     fn description(&self) -> &str {
-        "Manage skills."
+        "Manage installed, model-invocable skills."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -90,13 +106,9 @@ impl Tool for SkillTool {
                 "intent": super::intent_schema_property(),
                 "action": {
                     "type": "string",
-                    "enum": ["load", "list", "reload", "reload_all", "read"],
-                    "description": "Action."
+                    "enum": ["load", "list", "reload", "reload_all", "read"]
                 },
-                "name": {
-                    "type": "string",
-                    "description": "Skill name."
-                }
+                "name": {"type": "string"}
             }
         })
     }
@@ -145,7 +157,7 @@ impl SkillTool {
     ) -> Result<ToolOutput> {
         let name = normalize_skill_name(name, "load")?;
 
-        let registry = self.effective_registry(working_dir).await;
+        let registry = self.registry_for_lookup(&name, working_dir).await;
         let skill = registry.get(&name).ok_or_else(|| {
             // Endorsed skills are advertised in `list` but are not bundled;
             // a bare "not found" here reads like a bug (issue #445). Point at
@@ -168,7 +180,7 @@ impl SkillTool {
                     ),
                 }
             } else {
-                anyhow::anyhow!("Skill '{}' not found", name)
+                anyhow::anyhow!(r#"Skill '{name}' is not installed for this session. Use {{"action":"list"}} and load an installed name; do not retry the same name."#)
             }
         })?;
 
@@ -325,7 +337,7 @@ impl SkillTool {
     ) -> Result<ToolOutput> {
         let name = normalize_skill_name(name, "read")?;
 
-        let registry = self.effective_registry(working_dir).await;
+        let registry = self.registry_for_lookup(&name, working_dir).await;
 
         if let Some(skill) = registry.get(&name) {
             ensure_model_invocable(&name, Some(skill))?;
@@ -573,6 +585,39 @@ mod tests {
         let result = tool.execute(input, ctx).await;
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("name"));
+    }
+
+    #[tokio::test]
+    async fn load_finds_new_global_skill_without_mutating_shared_registry() {
+        let _lock = crate::storage::lock_test_env();
+        struct Restore(Option<std::ffi::OsString>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                if let Some(home) = self.0.take() {
+                    crate::env::set_var("JCODE_HOME", home);
+                } else {
+                    crate::env::remove_var("JCODE_HOME");
+                }
+            }
+        }
+        let home = tempfile::tempdir().unwrap();
+        let _restore = Restore(jcode_env::var_os("JCODE_HOME"));
+        crate::env::set_var("JCODE_HOME", home.path());
+        let tool = create_test_tool();
+        let skill = "fresh-skill-replay";
+        let directory = home.path().join("skills").join(skill);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(
+            directory.join("SKILL.md"),
+            "---\nname: fresh-skill-replay\ndescription: Test skill\n---\nInstructions",
+        )
+        .unwrap();
+        let result = tool
+            .execute(json!({"action":"load","name":skill}), create_test_context())
+            .await
+            .unwrap();
+        assert!(result.output.contains("Instructions"));
+        assert!(tool.registry.read().await.get(skill).is_none());
     }
 
     #[tokio::test]

@@ -20,6 +20,24 @@ fn input() -> Value {
     json!({"questions": [{"question": "Which?", "options": [{"label": "A (Recommended)"}, {"label": "B"}]}]})
 }
 
+#[tokio::test]
+async fn ask_reports_exact_recovery_for_invalid_body_and_stale_request_id() {
+    let context = ctx("ask-replay-invalid", None);
+    for (args, next) in [
+        (
+            json!({"action":"open","body":{"express":"root = UnknownWidget()"}}),
+            "Invalid body.express",
+        ),
+        (
+            json!({"action":"wait","request_id":"ask-expired"}),
+            "action=list",
+        ),
+    ] {
+        let error = AskTool.execute(args, context.clone()).await.unwrap_err();
+        assert!(error.to_string().contains(next), "{error:#}");
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_headless_ask_with_no_client_is_never_answered_for_the_user() {
     let task = tokio::spawn(AskTool.execute(input(), ctx("ask-tool-headless", None)));

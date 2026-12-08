@@ -22,28 +22,23 @@ impl Tool for DesktopTool {
         "desktop"
     }
     fn description(&self) -> &str {
-        "Control Jcode Desktop by window/session ID. Protect drafts and focus."
+        "Control local Desktop windows. Start with list."
     }
     fn parameters_schema(&self) -> Value {
         json!({"type":"object", "required":["action"], "properties":{
             "intent":super::intent_schema_property(),
-            "action":{"type":"string","description":"Focus only on user request. Open and reveal stay in background.","enum":["list","open_session","state","focus","reveal","click","set_composer","send","press_key","search","expand_tool","render","wait_for"]},
+            "action":{"type":"string","description":"Focus only when requested. Open and reveal stay in background.","enum":["list","open_session","state","focus","reveal","click","set_composer","send","press_key","search","expand_tool","render","wait_for"]},
             "target":{"type":"object","required":["window_id","session_id"],"properties":{"window_id":{"type":"string"},"session_id":{"type":"string"}},"additionalProperties":false},
-            "session_id":{"type":"string","description":"Session to open."},
+            "session_id":{"type":"string","description":"Required for open_session."},
             "row":{"description":"Unique case-sensitive text or zero-based inclusive range in state.panel.loaded_transcript_items.","oneOf":[{"type":"object","required":["kind","index"],"properties":{"kind":{"type":"string","enum":["index"]},"index":{"type":"integer","minimum":0},"end_index":{"type":"integer","minimum":0}},"additionalProperties":false},{"type":"object","required":["kind","text"],"properties":{"kind":{"type":"string","enum":["text"]},"text":{"type":"string","minLength":1}},"additionalProperties":false}]},
-            "destination":{"description":"Open in a background panel by default.","oneOf":[{"type":"string","enum":["new_window"]},{"type":"object","required":["background_panel"],"properties":{"background_panel":{"type":"object","required":["window_id"],"properties":{"window_id":{"type":"string"},"workspace":{"type":"integer","minimum":1,"description":"One-based workspace, opened without switching. Omit for the active one."}},"additionalProperties":false}},"additionalProperties":false}]},
-            "selector":{"type":"string", "description":"Click: tool:<id>, ask:<req>:<question>:<option>, composer.send. Render: row:<rev>:<index>."}, "text":{"type":"string"}, "key":{"type":"string", "description":"Enter/Return to send, Escape/Esc to close search."}, "query":{"type":"string"}, "path":{"type":"string"},
+            "destination":{"description":"Required for open_session.","oneOf":[{"type":"string","enum":["new_window"]},{"type":"object","required":["background_panel"],"properties":{"background_panel":{"type":"object","required":["window_id"],"properties":{"window_id":{"type":"string"},"workspace":{"type":"integer","minimum":1,"description":"One-based; defaults to active workspace."}},"additionalProperties":false}},"additionalProperties":false}]},
+            "selector":{"type":"string", "description":"Click: tool:<id>, ask:<req>:<question>:<option>, composer.send. Render: row:<rev>:<index>."}, "text":{"type":"string"}, "key":{"type":"string", "description":"Enter sends; Escape closes search."}, "query":{"type":"string"}, "path":{"type":"string","description":"Output file for render."},
             "allow_user_window":{"type":"boolean","description":"Required for focus or ask clicks. Allows changes to focused composers, drafts and search focus."},
-            "condition":{"type":"object", "required":["kind"], "properties":{"kind":{"type":"string", "enum":["selector_visible","text_contains","session_idle"]}, "selector":{"type":"string","description":"Visible tool:<call_id> or row:<revision>:<index> from state."}, "text":{"type":"string"}}, "additionalProperties":false},"timeout_ms":{"type":"integer","minimum":1,"maximum":120000}
+            "condition":{"type":"object", "required":["kind"], "properties":{"kind":{"type":"string", "enum":["selector_visible","text_contains","session_idle"]}, "selector":{"type":"string","description":"Visible selector from state."}, "text":{"type":"string"}}, "additionalProperties":false},"timeout_ms":{"type":"integer","minimum":1,"maximum":120000}
         }})
     }
-    async fn execute(&self, mut input: Value, ctx: ToolContext) -> Result<ToolOutput> {
-        let object = input.as_object_mut().context("expected an object")?;
-        object.remove("intent");
-        object.remove("accept_large_output");
-        object.retain(|_, value| !value.is_null());
-        let action: DesktopAction =
-            serde_json::from_value(input).context("invalid desktop action")?;
+    async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
+        let action = parse_action(input)?;
         if matches!(
             action,
             DesktopAction::ComputerTarget { .. } | DesktopAction::ComputerUse { .. }
@@ -83,6 +78,49 @@ impl Tool for DesktopTool {
         let result = tokio::task::spawn_blocking(move || execute_local(action)).await??;
         Ok(ToolOutput::new(serde_json::to_string_pretty(&result)?))
     }
+}
+
+fn parse_action(mut input: Value) -> Result<DesktopAction> {
+    let object = input
+        .as_object_mut()
+        .context("desktop expects an object with action; start with {\"action\":\"list\"}")?;
+    object.remove("intent");
+    object.remove("accept_large_output");
+    object.retain(|_, value| !value.is_null());
+    let action = object
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    if matches!(action.as_str(), "list" | "state" | "open_session") {
+        object.remove("allow_user_window");
+    }
+    match action.as_str() {
+        "list" => {
+            object.remove("timeout_ms");
+        }
+        "open_session" if !object.contains_key("destination") => {
+            bail!(
+                r#"open_session requires session_id and destination: "new_window" or {{"background_panel":{{"window_id":"<from list>"}}}}"#
+            );
+        }
+        "render" if !object.contains_key("path") => {
+            bail!(
+                r#"render requires target (window_id and session_id from list) and path (output filename); selector is optional"#
+            );
+        }
+        "state" | "focus" | "reveal" | "click" | "set_composer" | "send" | "press_key"
+        | "search" | "expand_tool" | "render" | "wait_for"
+            if !object.contains_key("target") =>
+        {
+            bail!(
+                "{action} requires target with window_id and session_id from desktop action=list"
+            );
+        }
+        _ => (),
+    }
+    serde_json::from_value(input)
+        .map_err(|error| anyhow::anyhow!("invalid desktop {action} arguments: {error}"))
 }
 
 fn submit_target(action: &DesktopAction) -> Option<&jcode_sdk::desktop_control::DesktopTarget> {
@@ -174,7 +212,7 @@ fn execute_with_paths(action: DesktopAction, paths: Vec<std::path::PathBuf>) -> 
     let mut matches = windows
         .iter()
         .filter(|(_, value)| value.get("window_id").and_then(Value::as_str) == Some(target_window));
-    let (path, _) = matches.next().context("window not found on this host")?;
+    let (path, _) = matches.next().context("window not found on this host; use desktop action=list for current window_id and session_id")?;
     if matches.next().is_some() {
         bail!("ambiguous window ID");
     }
@@ -211,6 +249,27 @@ mod tests {
     use jcode_sdk::desktop_control::{DesktopRequest, DesktopTarget, WaitCondition, condition_met};
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn desktop_wire_replay_accepts_list_options_and_explains_required_fields() {
+        assert_eq!(parse_action(json!({"action":"list", "allow_user_window":false, "timeout_ms":10,"session_id":null})).unwrap(), DesktopAction::List {});
+        for (args, next) in [
+            (
+                json!({"action":"state","session_id":"s","target":null}),
+                "target with window_id and session_id",
+            ),
+            (
+                json!({"action":"open_session","session_id":"s"}),
+                "background_panel",
+            ),
+            (
+                json!({"action":"render","target":{"session_id":"s","window_id":"w"}}),
+                "path (output filename)",
+            ),
+        ] {
+            assert!(parse_action(args).unwrap_err().to_string().contains(next));
+        }
+    }
 
     #[test]
     fn wait_conditions_match_transcript_not_metadata() {

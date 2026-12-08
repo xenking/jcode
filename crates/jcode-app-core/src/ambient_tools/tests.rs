@@ -328,7 +328,7 @@ fn test_schedule_tool_input_deserialization() {
     assert_eq!(parsed.wake_in_minutes, Some(120));
     assert!(parsed.wake_at.is_none());
     assert_eq!(parsed.priority.as_deref(), Some("high"));
-    assert_eq!(parsed.relevant_files.len(), 2);
+    assert_eq!(parsed.relevant_files.unwrap().len(), 2);
     assert_eq!(
         parsed.background_context.as_deref(),
         Some("We just merged PR #42 which changed the parser")
@@ -373,9 +373,29 @@ fn test_schedule_tool_input_minimal() {
     let parsed: ScheduleToolInput = serde_json::from_value(input).unwrap();
     assert_eq!(parsed.task.as_deref(), Some("Check CI"));
     assert_eq!(parsed.wake_in_minutes, Some(30));
-    assert!(parsed.relevant_files.is_empty());
+    assert!(parsed.relevant_files.is_none());
     assert!(parsed.background_context.is_none());
     assert!(parsed.success_criteria.is_none());
+}
+
+#[test]
+fn schedule_accepts_null_optional_file_list_for_each_action() {
+    for (action, extra) in [
+        ("list", json!({})),
+        ("cancel", json!({"schedule_id":"scheduled-task"})),
+        (
+            "create",
+            json!({"task":"Check results","wake_at":"2030-01-01T04:00:00Z"}),
+        ),
+    ] {
+        let mut arguments = extra;
+        arguments["action"] = json!(action);
+        arguments["relevant_files"] = Value::Null;
+        arguments["wake_in_minutes"] = Value::Null;
+        let parsed: ScheduleToolInput = serde_json::from_value(arguments).unwrap();
+        assert_eq!(parsed.action.as_deref(), Some(action));
+        assert!(parsed.relevant_files.is_none());
+    }
 }
 
 #[test]

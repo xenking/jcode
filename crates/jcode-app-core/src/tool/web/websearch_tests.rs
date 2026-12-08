@@ -344,6 +344,16 @@ fn native_engine_falls_back_to_local_engines() {
 use super::*;
 
 #[test]
+fn blocked_websearch_names_the_backend_and_suggests_another_route() {
+    let failure = anyhow::anyhow!("blocked by an anti-bot page (anomaly challenge)");
+    let error = ensure_no_failed_search(&[(WebSearchEngine::Duckduckgo, failure)]).unwrap_err();
+    let message = error.to_string();
+    assert!(message.contains("anomaly challenge"));
+    assert!(message.contains("browser search"));
+    assert!(ensure_no_failed_search(&[]).is_ok());
+}
+
+#[test]
 fn parses_bing_html_results() {
     let html = r#"
             <li class="b_algo">

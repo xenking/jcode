@@ -154,8 +154,8 @@ fn ambiguous_instances_and_foreign_executables_are_rejected() {
         choose_instance(vec![("main", "main.sock".into())]).unwrap(),
         Some("main.sock".into())
     );
-    assert!(select_instance(Some("../../arbitrary")).is_err());
-    assert!(select_instance(Some("single-panel-123")).is_err());
+    assert!(instance_candidates(Some("../../arbitrary")).is_err());
+    assert!(instance_candidates(Some("single-panel-123")).is_err());
     // The shared single-panel host is reachable by its fixed socket name.
     assert_eq!(
         instance_socket_name("single-panel"),
@@ -178,6 +178,52 @@ fn ambiguous_instances_and_foreign_executables_are_rejected() {
         "/desktop/target/../jcode-desktop",
     ] {
         assert!(host_profile(root, Path::new(exe)).is_err(), "{exe}");
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn status_reports_unverified_instances_without_choosing_a_reload_target() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = checkout();
+    let foreign_path = root.path().join("foreign.sock");
+    let stale_path = root.path().join("stale.sock");
+    let _foreign = std::os::unix::net::UnixListener::bind(&foreign_path).unwrap();
+    drop(std::os::unix::net::UnixListener::bind(&stale_path).unwrap());
+    for path in [&foreign_path, &stale_path] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let output = instance_status(
+        root.path(),
+        vec![("main", foreign_path), ("no-sidebar", stale_path)],
+    )
+    .await
+    .unwrap();
+    let status: Value = serde_json::from_str(&output.output).unwrap();
+    assert!(status["instance"].is_null());
+    for (entry, name) in status["instances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(["main", "no-sidebar"])
+    {
+        assert_eq!(entry["name"], name);
+        assert_eq!(entry["verified"], false);
+        assert!(entry["diagnostic"].is_string());
+    }
+}
+
+#[test]
+fn screenshot_accepts_split_fixture_values_but_not_binary_overrides() {
+    let mut params = input("screenshot");
+    params.screenshot_args = Some(vec!["--theme".into(), "dark".into(), "--accounts".into()]);
+    assert_eq!(
+        screenshot_flags(&params).unwrap(),
+        ["--theme=dark", "--accounts"]
+    );
+    for args in [vec!["--binary=/other"], vec!["--binary", "/other"]] {
+        params.screenshot_args = Some(args.into_iter().map(str::to_owned).collect());
+        assert!(screenshot_flags(&params).is_err());
     }
 }
 

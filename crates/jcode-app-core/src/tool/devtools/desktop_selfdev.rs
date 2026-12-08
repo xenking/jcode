@@ -54,21 +54,21 @@ impl Tool for DesktopSelfDevTool {
     }
 
     fn description(&self) -> &str {
-        "Build, reload, test, or screenshot Jcode Desktop from its checkout (not the CLI)."
+        "Develop Jcode Desktop from its source checkout."
     }
 
     fn parameters_schema(&self) -> Value {
         json!({"type":"object", "required":["action"], "properties": {
             "intent": super::intent_schema_property(),
-            "action": {"type":"string", "enum":["status","build","reload","reload-bridge","test","screenshot","before-after","inspect"], "description":"reload rebuilds/reloads Desktop. reload-bridge restarts the harness API bridge onto this checkout's newest build. Never restart the bridge by hand from bash: this session talks through it. For UI changes: screenshot a baseline before editing, then before-after composes a side-by-side diff PNG."},
-            "instance": {"type":"string", "enum":INSTANCES, "description":"Required if several Desktops run. single-panel hosts all --single-panel windows."},
-            "command": {"type":"string", "description":"Test command, run in the Desktop checkout. Default cargo test."},
-            "output": {"type":"string", "description":"PNG path under target/. Defaults to desktop-selfdev.png or desktop-before-after.png."},
-            "screenshot_args": {"type":"array", "items":{"type":"string"}, "description":"scripts/screenshot.py fixture flags (--flag or --flag=value). Reused for both captures."},
-            "before": {"type":"string", "description":"before-after: baseline PNG path under target/ from an earlier screenshot."},
-            "after": {"type":"string", "description":"before-after: after PNG under target/. Omit to capture a fresh offline screenshot now."},
-            "title": {"type":"string", "description":"before-after: header title, also the release attachment name."},
-            "auto_crop": {"type":"boolean", "description":"before-after: crop tightly around changed pixels."},
+            "action": {"type":"string", "enum":["status","build","reload","reload-bridge","test","screenshot","before-after","inspect"], "description":"reload rebuilds/reloads Desktop. Use reload-bridge, not bash, to restart this session's API bridge. Screenshot before editing; before-after generates a diff PNG."},
+            "instance": {"type":"string", "enum":INSTANCES, "description":"Use status to find verified instances. Required for reload/inspect if several run."},
+            "command": {"type":"string", "description":"For test (default cargo test)."},
+            "output": {"type":"string", "description":"PNG under target/."},
+            "screenshot_args": {"type":"array", "items":{"type":"string"}, "description":"screenshot/before-after fixture flags: --flag or --flag=value, one per item."},
+            "before": {"type":"string", "description":"before-after baseline PNG under target/."},
+            "after": {"type":"string", "description":"After PNG under target/; defaults to a fresh offline capture."},
+            "title": {"type":"string", "description":"before-after heading and release attachment name."},
+            "auto_crop": {"type":"boolean", "description":"Crop the diff to changed pixels."},
             "attach_to_release": {"type":"boolean", "description":"Save before-after to changelog/discord/desktop-<title>.png for the next Desktop release."},
             "timeout_seconds": {"type":"integer", "minimum":1, "maximum":600, "description":"Default 120. For longer jobs use bash."}
         }})
@@ -89,7 +89,10 @@ impl Tool for DesktopSelfDevTool {
         {
             bail!("output is supported only for screenshot and before-after");
         }
-        if input.screenshot_args.is_some()
+        if input
+            .screenshot_args
+            .as_ref()
+            .is_some_and(|args| !args.is_empty())
             && !matches!(input.action.as_str(), "screenshot" | "before-after")
         {
             bail!("screenshot_args is supported only for screenshot and before-after");
@@ -108,19 +111,19 @@ impl Tool for DesktopSelfDevTool {
             "before-after" | "before_after" => return before_after(&root, &input, timeout).await,
             other => bail!("Unknown desktop_selfdev action: {other}"),
         }
-        let endpoint = select_instance(input.instance.as_deref())?;
+        let paths = instance_candidates(input.instance.as_deref())?;
+        if input.action == "status" {
+            return instance_status(&root, paths).await;
+        }
+        let endpoint = if input.action == "build" && input.instance.is_none() && paths.len() > 1 {
+            None
+        } else {
+            choose_instance(paths)?
+        };
         let mut host = match endpoint {
             Some(path) => Some(connect_host(&root, &path).await?),
             None => None,
         };
-        if input.action == "status" {
-            return Ok(ToolOutput::new(serde_json::to_string_pretty(&json!({
-                "mode":"desktop", "repo":root,
-                "instance": host.as_ref().map(|h| json!({"socket":h.path,"pid":h.pid,"profile":h.profile})),
-                "default_build_profile":"debug", "reload_completion_verifiable":true,
-                "note":"Instance metadata only. Host C protocol acknowledges reload completion (falls back to R on older hosts). Inspect lists UI preview states, not full app state."
-            }))?));
-        }
         // Desktop's C protocol rebuilds, reloads, and replies with completion status
         // (falling back to legacy R on older hosts). Keep build-reload callable for
         // older transcripts without advertising a duplicate action.
@@ -244,8 +247,9 @@ fn target_path(root: &Path, relative: &Path) -> Result<PathBuf> {
 }
 
 fn screenshot_flags(input: &Input) -> Result<Vec<String>> {
-    let flags = input.screenshot_args.clone().unwrap_or_default();
-    for flag in &flags {
+    let mut args = input.screenshot_args.iter().flatten().peekable();
+    let mut flags = Vec::new();
+    while let Some(flag) = args.next() {
         let name = flag.split('=').next().unwrap_or("");
         if !name.starts_with("--")
             || name.len() < 3
@@ -255,8 +259,15 @@ fn screenshot_flags(input: &Input) -> Result<Vec<String>> {
             || name == "--binary"
         {
             bail!(
-                "Invalid screenshot flag {flag:?}. Use scripts/screenshot.py fixture flags like --accounts."
+                "Invalid screenshot flag {flag:?}. Use script fixture flags like --accounts or --flag=value; --binary is not allowed."
             );
+        }
+        if name == flag.as_str()
+            && let Some(value) = args.next_if(|value| !value.starts_with('-'))
+        {
+            flags.push(format!("{name}={value}"));
+        } else {
+            flags.push(flag.clone());
         }
     }
     Ok(flags)
@@ -410,7 +421,7 @@ fn instance_socket_name(name: &str) -> &'static str {
     }
 }
 
-fn select_instance(name: Option<&str>) -> Result<Option<PathBuf>> {
+fn instance_candidates(name: Option<&str>) -> Result<Vec<(&'static str, PathBuf)>> {
     let names: Vec<&'static str> = match name {
         None => INSTANCES.to_vec(),
         Some(name) => match INSTANCES.iter().find(|known| **known == name) {
@@ -445,7 +456,27 @@ fn select_instance(name: Option<&str>) -> Result<Option<PathBuf>> {
             Err(e) => return Err(e.into()),
         }
     }
-    choose_instance(paths)
+    Ok(paths)
+}
+
+async fn instance_status(root: &Path, paths: Vec<(&str, PathBuf)>) -> Result<ToolOutput> {
+    let mut instances = Vec::new();
+    for (name, path) in paths {
+        instances.push(match connect_host(root, &path).await {
+            Ok(host) => json!({"name":name,"socket":host.path,"pid":host.pid,"profile":host.profile,"verified":true}),
+            Err(error) => json!({"name":name,"socket":path,"verified":false,"diagnostic":format!("{error:#}")}),
+        });
+    }
+    let mut verified = instances
+        .iter()
+        .filter(|instance| instance["verified"] == true);
+    let instance = verified.next().filter(|_| verified.next().is_none());
+    Ok(ToolOutput::new(serde_json::to_string_pretty(&json!({
+        "mode":"desktop", "repo":root,
+        "instance":instance, "instances":instances,
+        "default_build_profile":"debug", "reload_completion_verifiable":true,
+        "note":"Reload/inspect require a verified instance. Start this checkout with --hot-reload if none is verified. Inspect lists UI preview states."
+    }))?))
 }
 
 fn choose_instance(mut paths: Vec<(&str, PathBuf)>) -> Result<Option<PathBuf>> {
