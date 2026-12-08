@@ -28,14 +28,26 @@ impl App {
         let compact_started = match compaction.try_write() {
             Ok(mut manager) => {
                 let mut provider_messages = self.materialized_provider_messages();
+                let before_recovery = provider_messages.clone();
                 if let Some(observed_tokens) = self.current_stream_context_tokens() {
                     manager.update_observed_input_tokens(observed_tokens);
                 }
                 let usage = manager.context_usage_with(&provider_messages);
                 if usage > 1.5 {
-                    let recovery = manager.recover_within_budget(&mut provider_messages);
+                    let recovery = match manager
+                        .recover_within_budget(&mut provider_messages, |text| {
+                            crate::agent::store_recovery_original(self.session.id(), text)
+                        }) {
+                        Ok(recovery) => recovery,
+                        Err(error) => {
+                            self.push_display_message(DisplayMessage::error(format!(
+                                "Recovery could not store originals: {error:#}"
+                            )));
+                            return false;
+                        }
+                    };
                     if recovery.did_anything() {
-                        self.messages = provider_messages;
+                        self.persist_recovery_messages(&before_recovery, &provider_messages);
                         self.sync_session_compaction_state_from_manager(&manager);
                         drop(manager);
                         self.reset_state_for_compaction_retry();

@@ -416,6 +416,19 @@ pub(super) async fn generate_compaction_artifact_indexed(
         usage,
     );
 
+    // The projection above is private, but a summarizer can echo its stubs.
+    // Reject such a response rather than persisting an unresolvable citation.
+    anyhow::ensure!(
+        !summary
+            .split(jcode_compaction_core::shake::SHAKE_PLACEHOLDER_PREFIX)
+            .skip(1)
+            .any(|part| {
+                let placeholder = part.split(']').next().unwrap_or(part);
+                placeholder.contains("hash:")
+            }),
+        "Compaction summary copied an unrecoverable shake placeholder"
+    );
+
     Ok(CompactionResult {
         completed_at: Instant::now(),
         decisions_job: None,

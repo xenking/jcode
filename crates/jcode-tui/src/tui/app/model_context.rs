@@ -925,12 +925,20 @@ impl App {
         let compaction = self.registry.compaction();
         let mut manager = compaction.try_write().ok()?;
         let mut provider_messages = self.materialized_provider_messages();
+        let before_recovery = provider_messages.clone();
 
         let usage = manager.context_usage_with(&provider_messages);
         if usage > 1.5 {
-            let recovery = manager.recover_within_budget(&mut provider_messages);
+            let recovery = manager
+                .recover_within_budget(&mut provider_messages, |text| {
+                    crate::agent::store_recovery_original(self.session.id(), text)
+                })
+                .map_err(|error| {
+                    crate::logging::warn(&format!("[recovery] cannot store original: {error:#}"))
+                })
+                .ok()?;
             if recovery.did_anything() {
-                self.messages = provider_messages.clone();
+                self.persist_recovery_messages(&before_recovery, &provider_messages);
                 self.sync_session_compaction_state_from_manager(&manager);
                 return Some(format!(
                     "{} You can continue.",
@@ -962,9 +970,11 @@ impl App {
                         ))
                     }
                     Err(_) => {
-                        let truncated = manager.emergency_truncate_with(&mut provider_messages);
+                        let truncated = manager.emergency_truncate_with(&mut provider_messages, |text| {
+                            crate::agent::store_recovery_original(self.session.id(), text)
+                        }).map_err(|error| crate::logging::warn(&format!("[recovery] cannot store original: {error:#}"))).ok()?;
                         if truncated > 0 {
-                            self.messages = provider_messages;
+                            self.persist_recovery_messages(&before_recovery, &provider_messages);
                             Some(format!(
                                 "⚡ Emergency truncation: shortened {} large tool result(s) to fit context. You can continue.",
                                 truncated
@@ -1392,12 +1402,24 @@ impl App {
             match compaction.try_write() {
                 Ok(mut manager) => {
                     let mut provider_messages = self.materialized_provider_messages();
+                    let before_recovery = provider_messages.clone();
                     if let Some(tokens) = observed_tokens {
                         manager.update_observed_input_tokens(tokens);
                     }
                     let usage = manager.context_usage_with(&provider_messages);
                     if usage > 1.5 {
-                        let recovery = manager.recover_within_budget(&mut provider_messages);
+                        let recovery = match manager
+                            .recover_within_budget(&mut provider_messages, |text| {
+                                crate::agent::store_recovery_original(self.session.id(), text)
+                            }) {
+                            Ok(recovery) => recovery,
+                            Err(error) => {
+                                self.push_display_message(DisplayMessage::error(format!(
+                                    "Recovery could not store originals: {error:#}"
+                                )));
+                                return;
+                            }
+                        };
                         match recovery.dropped {
                             Some(dropped) if dropped > 0 => {
                                 self.sync_session_compaction_state_from_manager(&manager);
@@ -1412,8 +1434,10 @@ impl App {
                                 notes.push("Hard compaction failed.".to_string());
                             }
                         }
+                        if recovery.shaken_tokens > 0 || recovery.truncated > 0 {
+                            self.persist_recovery_messages(&before_recovery, &provider_messages);
+                        }
                         if recovery.truncated > 0 {
-                            self.messages = provider_messages.clone();
                             actions.push(format!(
                                 "Emergency truncation: shortened {} large tool result(s) to fit context.",
                                 recovery.truncated
