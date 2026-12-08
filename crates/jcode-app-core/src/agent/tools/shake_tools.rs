@@ -86,8 +86,11 @@ impl Agent {
         let started = Instant::now();
         let pre = manager.measure_token_estimate_with(self.session.provider_messages()) as u64;
         let mut staged = self.session.clone();
+        let session_id = staged.id().to_owned();
         anyhow::ensure!(
-            staged.shake_stored_messages(start, &config) == outcome,
+            staged.shake_stored_messages_recoverable(start, &config, |text| {
+                crate::tool::result_artifact::save_shake_original(&session_id, text)
+            })? == outcome,
             "The Shake plan changed before it could be saved."
         );
         let post = manager.measure_token_estimate_with(staged.provider_messages()) as u64;

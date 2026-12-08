@@ -80,6 +80,14 @@ pub(super) fn save(session: &str, text: &str, shape: Option<&Value>) -> Result<V
     Ok(descriptor)
 }
 
+pub(crate) fn save_shake_original(session: &str, text: &str) -> Result<String> {
+    let descriptor = save(session, text, None)?;
+    Ok(descriptor["handle"]
+        .as_str()
+        .context("missing result handle")?
+        .to_owned())
+}
+
 pub(super) fn render(descriptor: &Value, bytes: usize) -> String {
     let notice = format!(
         "Result stored ({} bytes). Use read_result.\n",

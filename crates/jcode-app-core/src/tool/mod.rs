@@ -122,7 +122,7 @@ pub(crate) use read::set_test_read_gate;
 #[path = "jobs/remote_exec.rs"]
 pub mod remote_exec;
 #[path = "registry/result_artifact.rs"]
-mod result_artifact;
+pub(crate) mod result_artifact;
 #[path = "mcp/sdk.rs"]
 pub(crate) mod sdk;
 #[path = "devtools/selfdev/mod.rs"]

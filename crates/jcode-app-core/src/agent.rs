@@ -991,7 +991,20 @@ impl Agent {
                 .min_savings_tokens
                 .max(tokens_before * COLD_SHAKE_MIN_SAVINGS_PERCENT / 100);
         }
-        let outcome = self.session.shake_stored_messages(start, &cfg);
+        let session_id = self.session.id().to_owned();
+        let outcome = match self
+            .session
+            .shake_stored_messages_recoverable(start, &cfg, |text| {
+                crate::tool::result_artifact::save_shake_original(&session_id, text)
+            }) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                logging::warn(&format!(
+                    "[compaction] cannot store shake originals: {error:#}"
+                ));
+                return None;
+            }
+        };
         manager.record_shake(reason, outcome);
         let tokens_after = manager.effective_token_count_with(self.session.provider_messages());
         logging::info(&format!(
