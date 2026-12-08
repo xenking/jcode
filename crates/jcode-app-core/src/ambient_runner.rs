@@ -35,35 +35,8 @@ const MAX_IDLE_POLL_SECS: u64 = 30;
 const NUDGE_DEBOUNCE: Duration = Duration::from_millis(100);
 const SAFETY_SWEEP_INTERVAL: Duration = Duration::from_secs(300);
 
-fn cycle_should_notify(result: &AmbientCycleResult, pending_permissions: usize) -> bool {
-    !matches!(result.status, CycleStatus::Complete)
-        || result.memories_modified > 0
-        || result.compactions > 0
-        || pending_permissions > 0
-        || result
-            .proactive_work
-            .as_deref()
-            .is_some_and(|work| !work.trim().is_empty())
-}
-
-fn cycle_error_reason(error: &anyhow::Error) -> &'static str {
-    let text = format!("{error:#}").to_ascii_lowercase();
-    if text.contains("429") || text.contains("rate limit") {
-        "Provider rate limit reached"
-    } else if text.contains("401") || text.contains("403") || text.contains("authenticat") {
-        "Provider authentication failed"
-    } else if text.contains("model")
-        && (text.contains("not found")
-            || text.contains("unavailable")
-            || text.contains("unsupported"))
-    {
-        "Configured model is unavailable"
-    } else if text.contains("timeout") || text.contains("timed out") {
-        "Provider request timed out"
-    } else {
-        "Ambient agent failed; check logs for details"
-    }
-}
+mod cycle_outcome;
+use cycle_outcome::{cycle_error_reason, cycle_should_notify};
 
 /// Apply the configured route to an isolated provider fork, never to the daemon's provider.
 pub async fn configured_cycle_provider(

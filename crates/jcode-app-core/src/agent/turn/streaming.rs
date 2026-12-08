@@ -1057,3 +1057,12 @@ mod usage_capture_tests {
         );
     }
 }
+
+#[derive(Debug)]
+pub(crate) struct UncheckpointedNativeTool;
+
+impl std::fmt::Display for UncheckpointedNativeTool {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Cannot replay a request with an uncheckpointed native tool result")
+    }
+}

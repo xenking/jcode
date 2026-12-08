@@ -14,15 +14,6 @@ mod streamed_boundary;
 mod streamed_tools;
 use streamed_tools::{StreamedToolRound, ToolRoundEnd};
 
-#[derive(Debug)]
-pub(crate) struct UncheckpointedNativeTool;
-
-impl std::fmt::Display for UncheckpointedNativeTool {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Cannot replay a request with an uncheckpointed native tool result")
-    }
-}
-
 impl Agent {
     pub(super) async fn run_turn_streaming_from_boundary(
         &mut self,

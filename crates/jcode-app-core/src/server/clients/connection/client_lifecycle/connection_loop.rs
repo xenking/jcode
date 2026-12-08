@@ -2,6 +2,9 @@
 
 use super::{connection::read_request_line, *};
 
+#[path = "connection_loop/owner_attachment.rs"]
+mod owner_attachment;
+
 impl ClientConnection {
     /// Serve requests until the client goes away or the connection fails.
     pub(super) async fn run(
@@ -1158,31 +1161,8 @@ impl ClientConnection {
                 Outcome::Close => break,
             }
             if self.client_subscribed {
-                let newly_attached = self
-                    .stdin_attachment
-                    .as_ref()
-                    .is_none_or(|route| !route.session_is(&self.client_session_id));
+                let newly_attached = self.ensure_owner_attachment().await;
                 if newly_attached {
-                    let attachment = crate::tool::interactive::attach_connection(
-                        &self.client_session_id,
-                        self.stdin_req_tx.clone(),
-                        self.owner_ui(),
-                        crate::tool::interactive::client_label(
-                            self.connection_client_name.as_deref(),
-                        ),
-                        Some(self.client_event_tx.clone()),
-                    );
-                    self.stdin_attachment = Some(attachment);
-                }
-                if let Some(attachment) = self.stdin_attachment.as_mut() {
-                    attachment.set_desktop_capabilities(self.desktop);
-                }
-                if newly_attached {
-                    super::super::ask_chain::attached_owner_available(
-                        &self.env.swarm_members,
-                        &self.client_session_id,
-                    )
-                    .await;
                     // Messages parked behind an update outlive the daemon that took them.
                     // Other queued prompts stay queued until the user acts.
                     if !self.client_is_processing {

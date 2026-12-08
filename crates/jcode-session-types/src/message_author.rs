@@ -1,3 +1,4 @@
+use jcode_message_types::{ContentBlock, Message, Role};
 use serde::{Deserialize, Serialize};
 
 /// The delivery path that supplied a message. This is display metadata, not
@@ -17,6 +18,42 @@ impl MessageAuthor {
             Self::Agent { session } => Some(format!("Agent {session}")),
             Self::Automation { source } => Some(format!("Automation {source}")),
         }
+    }
+}
+
+impl crate::StoredMessage {
+    pub fn to_message(&self) -> Message {
+        Message {
+            role: self.role.clone(),
+            content: self.content.clone(),
+            timestamp: self.timestamp,
+            tool_duration_ms: self.tool_duration_ms,
+        }
+    }
+
+    pub fn to_provider_message(&self) -> Message {
+        let mut message = self.to_message();
+        if self.role == Role::User
+            && let Some(label) = self.author.as_ref().and_then(MessageAuthor::label)
+        {
+            let prefix = format!("[{label}, not human input]");
+            if let Some(ContentBlock::Text { text, .. }) = message
+                .content
+                .iter_mut()
+                .find(|block| matches!(block, ContentBlock::Text { .. }))
+            {
+                *text = format!("{prefix}\n{text}");
+            } else {
+                message.content.insert(
+                    0,
+                    ContentBlock::Text {
+                        text: prefix,
+                        cache_control: None,
+                    },
+                );
+            }
+        }
+        message
     }
 }
 

@@ -2,17 +2,6 @@
 
 use super::*;
 
-/// Self-reported process image and exec generation, never a channel selection.
-pub type DaemonIdentity = jcode_selfdev_types::ServingIdentity;
-
-#[path = "account_usage.rs"]
-mod account_usage;
-pub use account_usage::{AccountUsageSnapshot, AccountUsageWindow};
-
-#[cfg(test)]
-#[path = "account_usage_tests.rs"]
-mod account_usage_tests;
-
 /// Server event sent to client
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
