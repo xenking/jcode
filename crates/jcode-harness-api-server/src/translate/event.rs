@@ -1112,7 +1112,7 @@ impl BridgeState {
                                     .unwrap_or(None),
                                 timestamp_ms: m["timestamp_ms"].as_i64(),
                                 author: serde_json::from_value(m["author"].clone()).unwrap_or(None),
-                        role: m["role"].as_str().unwrap_or("").to_string(),
+                                role: m["role"].as_str().unwrap_or("").to_string(),
                                 content: m["content"].as_str().unwrap_or("").to_string(),
                                 tool: Self::history_tool(m),
                                 ask: Self::history_client_ask(m),

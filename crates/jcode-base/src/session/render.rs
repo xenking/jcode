@@ -163,7 +163,11 @@ const COMPACTED_HISTORY_MIN_TURNS_TO_TRUNCATE: usize = 5;
 
 fn stored_message_is_user_turn(msg: &super::StoredMessage) -> bool {
     if !matches!(msg.role, Role::User)
-        || msg.author.as_ref().and_then(jcode_session_types::MessageAuthor::label).is_some()
+        || msg
+            .author
+            .as_ref()
+            .and_then(jcode_session_types::MessageAuthor::label)
+            .is_some()
         || msg.has_context_display_role()
         || is_auto_poke_user_message(msg)
         || super::is_scheduled_task_message(msg)

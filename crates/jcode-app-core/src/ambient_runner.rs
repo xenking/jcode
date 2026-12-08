@@ -243,7 +243,9 @@ impl AmbientRunnerHandle {
                 images: Vec::new(),
                 urgent: false,
                 source: SoftInterruptSource::User,
-                author: Some(jcode_session_types::MessageAuthor::Automation { source: source.into() }),
+                author: Some(jcode_session_types::MessageAuthor::Automation {
+                    source: source.into(),
+                }),
                 mode: jcode_agent_runtime::QueuedMessageMode::Steer,
                 client_id: None,
                 editing_by: None,

@@ -807,7 +807,11 @@ impl Agent {
                     author: interrupt.author.clone(),
                     content: interrupt.content,
                     timestamp_ms: interrupt.timestamp_ms,
-                    display_role: if interrupt.author.is_some() { Some("system".into()) } else { soft_interrupt_protocol_display_role(interrupt.source) },
+                    display_role: if interrupt.author.is_some() {
+                        Some("system".into())
+                    } else {
+                        soft_interrupt_protocol_display_role(interrupt.source)
+                    },
                     point: point.to_string(),
                     tools_skipped: if idx == 0 { tools_skipped } else { None },
                     client_ids: interrupt.client_ids,

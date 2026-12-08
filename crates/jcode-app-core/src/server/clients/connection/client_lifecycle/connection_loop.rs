@@ -818,9 +818,11 @@ impl ClientConnection {
                             }
                         };
                         let author = match author {
-                            Some(jcode_session_types::MessageAuthor::Human) => Some(
-                                jcode_session_types::MessageAuthor::Automation { source: "unverified socket".into() },
-                            ),
+                            Some(jcode_session_types::MessageAuthor::Human) => {
+                                Some(jcode_session_types::MessageAuthor::Automation {
+                                    source: "unverified socket".into(),
+                                })
+                            }
                             other => other,
                         };
                         dispatch_if_idle = true;
