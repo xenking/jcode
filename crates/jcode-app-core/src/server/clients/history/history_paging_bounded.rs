@@ -111,24 +111,12 @@ pub(super) fn records(session: &crate::session::Session) -> Result<Vec<String>, 
 /// Desktop's numbered user turns, including completed ask decisions. The
 /// ordinal of a turn is the count of earlier rows passing this test.
 fn is_owner_prompt(message: &crate::session::RenderedMessage) -> bool {
-    let text = message.content.trim();
-    (message.role == "tool"
-        && message
-            .tool_data
-            .as_ref()
-            .is_some_and(|tool| jcode_session_types::is_ask_tool(&tool.name))
-        && jcode_session_types::AskRecord::resolve(message.ask.as_deref(), text).is_some())
-        || (message.role == "user"
-            && !text.is_empty()
-            && !crate::todo::is_auto_poke_message(text)
-            && ![
-                "**Background task** `",
-                "**Background task started** `",
-                "**Background task progress** `",
-                "**Background task stalled** `",
-            ]
-            .iter()
-            .any(|prefix| text.starts_with(prefix)))
+    crate::session::is_owner_prompt_row(
+        &message.role,
+        message.tool_data.as_ref().map(|t| t.name.as_str()),
+        message.ask.is_some(),
+        &message.content,
+    )
 }
 
 /// Total owner prompts and a text-only window of them starting at `from`.
@@ -138,28 +126,19 @@ pub(super) fn prompt_previews(
     from: usize,
     limit: usize,
 ) -> (usize, Vec<crate::protocol::PromptPreview>) {
-    // Same rendering as `records`, so ordinals equal paged `prompt_offset`s.
-    let (messages, _, _, _) =
-        crate::session::render_messages_and_images_with_ids(session, usize::MAX);
     let limit = limit.clamp(1, crate::protocol::MAX_PROMPT_PREVIEWS);
     let mut previews = Vec::new();
-    let mut total = 0usize;
-    for message in &messages {
-        if !is_owner_prompt(message) {
-            continue;
-        }
-        if total >= from && previews.len() < limit {
-            let ask = message.role == "tool";
-            let (text, truncated) = preview_text(&message.content);
+    let total = session.visit_owner_prompts(|p| {
+        if p.ordinal >= from && previews.len() < limit {
+            let (text, truncated) = preview_text(p.text);
             previews.push(crate::protocol::PromptPreview {
-                ordinal: total,
+                ordinal: p.ordinal,
                 text,
                 truncated,
-                ask,
+                ask: p.ask,
             });
         }
-        total += 1;
-    }
+    });
     (total, previews)
 }
 
