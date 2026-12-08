@@ -866,7 +866,8 @@ impl Agent {
                             name: name.clone(),
                         });
                         tool_id_to_name.insert(id.clone(), name.clone());
-                        tool_start_order.insert(id.clone(), tool_start_order.len());
+                        let next_order = tool_start_order.len();
+                        tool_start_order.entry(id.clone()).or_insert(next_order);
                         current_tool = Some(id.clone());
                         streaming_tools.entry(id.clone()).or_insert_with(|| {
                             (
@@ -1617,7 +1618,12 @@ impl Agent {
                 });
             }
 
-            tool_calls.sort_by_key(|call| tool_start_order[&call.id]);
+            tool_calls.sort_by_key(|call| {
+                tool_start_order
+                    .get(&call.id)
+                    .copied()
+                    .unwrap_or(usize::MAX)
+            });
 
             // Add assistant message to history
             let mut content_blocks = Vec::new();

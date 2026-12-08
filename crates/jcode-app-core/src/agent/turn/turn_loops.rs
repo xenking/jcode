@@ -542,7 +542,8 @@ impl Agent {
                             print!("\n[{}] ", name);
                             io::stdout().flush()?;
                         }
-                        tool_start_order.insert(id.clone(), tool_start_order.len());
+                        let next_order = tool_start_order.len();
+                        tool_start_order.entry(id.clone()).or_insert(next_order);
                         current_tool = Some(id.clone());
                         streaming_tools.entry(id.clone()).or_insert_with(|| {
                             (
@@ -1179,7 +1180,12 @@ impl Agent {
 
             let visible_text_is_empty = text_content.trim().is_empty();
 
-            tool_calls.sort_by_key(|call| tool_start_order[&call.id]);
+            tool_calls.sort_by_key(|call| {
+                tool_start_order
+                    .get(&call.id)
+                    .copied()
+                    .unwrap_or(usize::MAX)
+            });
 
             // Add assistant message to history. Avoid persisting whitespace-only text as a
             // successful visible answer: some OpenRouter/Kimi tool continuations can finish
