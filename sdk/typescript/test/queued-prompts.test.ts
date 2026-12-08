@@ -5,9 +5,9 @@ import { startMockHarness } from "./mock-harness.ts";
 
 test("queue methods retain modes, images, reminder and correlated replies", async (t) => {
   const requests: any[] = [];
-  const prompt = { client_id: "q1", content: "look", images: [["image/png", "YWJj"]] as [string, string][], mode: "after_yield" as const, active_skill: "verification" };
+  const prompt = { client_id: "q1", content: "look", author: { kind: "automation" as const, source: "review-hub" }, images: [["image/png", "YWJj"]] as [string, string][], mode: "after_yield" as const, active_skill: "verification" };
   const server = await startMockHarness({
-    capabilities: ["sessions", "streaming", "queued_prompt_active_skill"],
+    capabilities: ["sessions", "streaming", "queued_prompt_active_skill", "queued_prompt_author_v1"],
     onRequest(request, send) {
       requests.push(request);
       if (request.req === "get_queued_prompts") {
@@ -64,6 +64,7 @@ test("queued skills are never sent without the capability", async (t) => {
   const prompt = { client_id: "q", content: "hello", mode: "steer" as const, active_skill: "verification" };
   await assert.rejects(() => client.queuePrompt("s", prompt), (error: unknown) => error instanceof HarnessError && error.code === "unsupported");
   await assert.rejects(() => client.request({ req: "queue_prompt", session_id: "s", ...prompt }), (error: unknown) => error instanceof HarnessError && error.code === "unsupported");
+  await assert.rejects(() => client.queuePrompt("s", { client_id: "auto", content: "status", mode: "steer", author: { kind: "automation", source: "review-hub" } }), (error: unknown) => error instanceof HarnessError && error.code === "unsupported");
   await client.queuePromptWithSkill("s", prompt);
   assert.equal(requests.length, 1);
   assert.equal(requests[0].active_skill, undefined);

@@ -487,6 +487,8 @@ export interface RewindAnchor {
 }
 
 export interface HistoryMessage {
+  /** Delivery metadata, not evidence of authenticated approval. */
+  author?: MessageAuthor;
   /** Only on the final assistant row. Preview/old-server history may omit it. */
   response_stats?: ResponseStats;
   /** "user" | "assistant" | "tool" */
@@ -650,7 +652,10 @@ export interface RolloutAdmissionHold {
 }
 export type QueuedPromptRemovalOutcome = "removed" | "in_flight" | "already_delivered" | "not_found";
 export type QueuedPromptEditOutcome = "edited" | "in_flight" | "already_delivered" | "not_found";
+export type MessageAuthor = { kind: "human" } | { kind: "agent"; session: string } | { kind: "automation"; source: string };
+
 export interface QueuedPrompt {
+  author?: MessageAuthor;
   client_id: string;
   content: string;
   images?: ImageAttachment[];
@@ -751,7 +756,7 @@ export type ApiRequest =
       /** Opaque id echoed in `soft_interrupt_injected` and accepted by a filtered cancel. */
       client_id?: string;
     }
-  | { req: "queue_prompt"; session_id: string; client_id: string; content: string; images?: ImageAttachment[]; attachments?: Attachment[]; mode: QueuedPromptMode; system_reminder?: string; active_skill?: string }
+  | { req: "queue_prompt"; session_id: string; client_id: string; content: string; images?: ImageAttachment[]; attachments?: Attachment[]; mode: QueuedPromptMode; author?: MessageAuthor; system_reminder?: string; active_skill?: string }
   | { req: "edit_queued_prompt"; session_id: string; client_id: string; prompt_id: string; content: string; images?: ImageAttachment[]; attachments?: Attachment[] }
   | { req: "set_queued_prompt_editing"; session_id: string; client_id: string; prompt_id: string; editing: boolean }
   | { req: "set_queued_prompt_mode"; session_id: string; client_id: string; mode: QueuedPromptMode }
@@ -1187,6 +1192,7 @@ export type ApiEvent =
    */
   | {
       ev: "soft_interrupt_injected";
+      author?: MessageAuthor;
       session_id: string;
       content?: string;
       /** UTC Unix milliseconds of the stored message. Older daemons omit it. */

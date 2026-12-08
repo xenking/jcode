@@ -445,6 +445,9 @@ export class JcodeClient extends EventEmitter {
         "This server cannot receive images in ask answers. Update the jcode runtime and API bridge before sending; your answer has not been sent.",
       ));
     }
+    if (request.req === "queue_prompt" && request.author != null && !this.supports("queued_prompt_author_v1")) {
+      return Promise.reject(new HarnessError("unsupported", "This server cannot preserve queued message authors. Your prompt has not been sent."));
+    }
     if (request.req === "queue_prompt" && request.active_skill != null && !this.supports("queued_prompt_active_skill")) {
       return Promise.reject(new HarnessError(
         "unsupported",
@@ -865,7 +868,7 @@ export class JcodeClient extends EventEmitter {
       req: "queue_prompt", session_id: sessionId, client_id: prompt.client_id,
       content: prompt.content, images: prompt.images?.length ? prompt.images : undefined,
       attachments: prompt.attachments?.length ? prompt.attachments : undefined,
-      mode: prompt.mode, system_reminder: systemReminder, active_skill: prompt.active_skill,
+      mode: prompt.mode, author: prompt.author, system_reminder: systemReminder, active_skill: prompt.active_skill,
     });
   }
 
