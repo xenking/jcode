@@ -1069,7 +1069,9 @@ fn test_emergency_truncate_large_tool_results() {
         manager.notify_message_added();
     }
 
-    let truncated = manager.emergency_truncate_with(&mut messages);
+    let truncated = manager
+        .emergency_truncate_with(&mut messages, |_| Ok::<_, ()>("result:test".into()))
+        .unwrap();
     assert_eq!(truncated, 1, "should truncate exactly 1 tool result");
 
     // Check the truncated content
@@ -1103,7 +1105,9 @@ fn test_emergency_truncate_skips_small_results() {
     }];
     manager.notify_message_added();
 
-    let truncated = manager.emergency_truncate_with(&mut messages);
+    let truncated = manager
+        .emergency_truncate_with(&mut messages, |_| Ok::<_, ()>("result:test".into()))
+        .unwrap();
     assert_eq!(truncated, 0, "should not truncate small results");
 }
 
@@ -1551,7 +1555,9 @@ fn test_recover_within_budget_drops_messages_without_truncation() {
     // Push well over budget so recovery triggers.
     manager.update_observed_input_tokens(2_000);
 
-    let recovery = manager.recover_within_budget(&mut messages);
+    let recovery = manager
+        .recover_within_budget(&mut messages, |_| Ok::<_, ()>("result:test".into()))
+        .unwrap();
     assert!(
         recovery.dropped.unwrap_or(0) > 0,
         "should drop old messages"
@@ -1607,7 +1613,9 @@ fn test_recover_within_budget_truncates_when_tail_still_too_large() {
     }
     manager.update_observed_input_tokens(50_000);
 
-    let recovery = manager.recover_within_budget(&mut messages);
+    let recovery = manager
+        .recover_within_budget(&mut messages, |_| Ok::<_, ()>("result:test".into()))
+        .unwrap();
     assert!(recovery.did_anything());
     assert!(
         recovery.truncated > 0,
@@ -2189,7 +2197,11 @@ fn shake_runs_before_llm_compaction_and_reduces_tokens() {
         .plan_shake(&msgs, SystemTime::now(), None)
         .expect("pre-compact");
     assert_eq!(reason, ShakeReason::PreCompact);
-    let out = m.shake_with(&mut msgs, reason, &cfg);
+    let out = m
+        .shake_with(&mut msgs, reason, &cfg, |_| {
+            Ok::<_, ()>("result:test".into())
+        })
+        .unwrap();
     assert!(out.tokens_saved() > 50_000, "{out:?}");
     let after = m.token_estimate_with(&msgs);
     assert!(after * 2 < before, "before={before} after={after}");
@@ -2198,7 +2210,10 @@ fn shake_runs_before_llm_compaction_and_reduces_tokens() {
         "shake postponed LLM compaction"
     );
     assert_eq!(
-        m.shake_with(&mut msgs, reason, &cfg),
+        m.shake_with(&mut msgs, reason, &cfg, |_| Ok::<_, ()>(
+            "result:test".into()
+        ))
+        .unwrap(),
         ShakeOutcome::NoChange
     );
 }
@@ -2209,13 +2224,137 @@ fn emergency_recovery_shakes_before_dropping_turns() {
     let mut m = shake_manager();
     m.set_budget(60_000);
     let n = msgs.len();
-    let r = m.recover_within_budget(&mut msgs);
+    let r = m
+        .recover_within_budget(&mut msgs, |_| Ok::<_, ()>("result:test".into()))
+        .unwrap();
     assert!(r.shaken_tokens > 50_000, "{r:?}");
     assert_eq!(r.dropped, None);
     assert_eq!(msgs.len(), n);
     assert!(r.did_anything());
 }
+
+#[test]
+fn emergency_recovery_store_failure_leaves_history_and_manager_unchanged() {
+    let mut messages = shake_session(40, 2000);
+    let before = serde_json::to_value(&messages).unwrap();
+    let mut manager = shake_manager();
+    manager.set_budget(60_000);
+    let count = manager.compacted_count();
+    let mut writes = 0;
+    let result = manager.recover_within_budget(&mut messages, |_| {
+        writes += 1;
+        if writes == 2 {
+            Err("store failed")
+        } else {
+            Ok("result:test".into())
+        }
+    });
+    assert!(result.is_err());
+    assert!(writes >= 2);
+    assert_eq!(serde_json::to_value(&messages).unwrap(), before);
+    assert_eq!(manager.compacted_count(), count);
+}
+
+#[test]
+fn emergency_truncation_store_failure_does_not_partially_replace_payloads() {
+    let mut messages = shake_session(4, 20_000);
+    let before = serde_json::to_value(&messages).unwrap();
+    let mut manager = shake_manager();
+    let mut writes = 0;
+    let result = manager.emergency_truncate_with(&mut messages, |_| {
+        writes += 1;
+        if writes == 2 {
+            Err("store failed")
+        } else {
+            Ok("result:test".into())
+        }
+    });
+    assert!(result.is_err());
+    assert_eq!(serde_json::to_value(&messages).unwrap(), before);
+}
+
+#[test]
+fn emergency_truncation_stores_original_image_before_replacement() {
+    let original = "a".repeat(EMERGENCY_IMAGE_MAX_CHARS + 1);
+    let mut messages = vec![Message {
+        role: Role::User,
+        content: vec![ContentBlock::Image {
+            media_type: "image/png".into(),
+            data: original.clone(),
+        }]
+        .into(),
+        timestamp: None,
+        tool_duration_ms: None,
+    }];
+    let mut manager = CompactionManager::new();
+    let mut saved = String::new();
+    let count = manager
+        .emergency_truncate_with(&mut messages, |text| {
+            saved = text.to_owned();
+            Ok::<_, ()>("result:image".into())
+        })
+        .unwrap();
+    assert_eq!(count, 1);
+    assert_eq!(saved, original);
+    assert!(
+        matches!(&messages[0].content[0], ContentBlock::Text { text, .. } if text.contains("read_result result:image"))
+    );
+}
 struct VisionSummaryProvider;
+
+struct EchoElisionProvider;
+
+#[async_trait::async_trait]
+impl Provider for EchoElisionProvider {
+    async fn complete(
+        &self,
+        _: &[Message],
+        _: &[crate::message::ToolDefinition],
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<EventStream> {
+        Ok(Box::pin(futures::stream::empty()))
+    }
+    fn name(&self) -> &str {
+        "echo-elision-test"
+    }
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(Self)
+    }
+    async fn complete_simple_with_usage(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> Result<(String, jcode_provider_core::SimpleCompletionUsage)> {
+        Ok((
+            "Summary [elided tool_result read ~1000 tokens, hash:abcdef; re-run tool to view]"
+                .into(),
+            Default::default(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn summarizer_fallback_rejects_hash_only_projection_echo() {
+    let result = generate_compaction_artifact(
+        Arc::new(EchoElisionProvider),
+        shake_session(4, 2000),
+        None,
+        false,
+        None,
+        Some(ShakeConfig::rescue()),
+    )
+    .await;
+    let error = match result {
+        Ok(_) => panic!("hash-only placeholder was accepted"),
+        Err(error) => error,
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("unrecoverable shake placeholder")
+    );
+}
 
 #[async_trait::async_trait]
 impl Provider for VisionSummaryProvider {

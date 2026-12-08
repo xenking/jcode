@@ -1,5 +1,10 @@
 #![cfg_attr(test, allow(clippy::await_holding_lock))]
 
+/// Store an elided recovery payload in the session's read_result namespace.
+pub fn store_recovery_original(session_id: &str, text: &str) -> anyhow::Result<String> {
+    crate::tool::result_artifact::save_shake_original(session_id, text)
+}
+
 #[path = "agent/session/advisor_review.rs"]
 mod advisor_review;
 #[path = "agent/recovery/ask_recovery.rs"]

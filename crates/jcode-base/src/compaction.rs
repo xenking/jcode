@@ -1515,16 +1515,21 @@ impl CompactionManager {
     }
 
     /// Shake the active window of `all_messages` in place.
-    pub fn shake_with(
+    pub fn shake_with<E>(
         &mut self,
         all_messages: &mut [Message],
         reason: ShakeReason,
         cfg: &ShakeConfig,
-    ) -> ShakeOutcome {
+        store: impl FnMut(&str) -> Result<String, E>,
+    ) -> Result<ShakeOutcome, E> {
         let start = self.active_start(all_messages);
-        let outcome = jcode_compaction_core::shake::shake(&mut all_messages[start..], cfg);
+        let outcome = jcode_compaction_core::shake::shake_recoverable(
+            &mut all_messages[start..],
+            cfg,
+            store,
+        )?;
         self.record_shake(reason, outcome);
-        outcome
+        Ok(outcome)
     }
 
     /// Store provider-reported input token usage, without a plausibility check.
@@ -3091,21 +3096,44 @@ impl CompactionManager {
     /// conversation can fit within the token budget.
     ///
     /// Returns the number of tool results that were truncated.
-    pub fn emergency_truncate_with(&mut self, all_messages: &mut [Message]) -> usize {
+    pub fn emergency_truncate_with<E>(
+        &mut self,
+        all_messages: &mut [Message],
+        mut store: impl FnMut(&str) -> Result<String, E>,
+    ) -> Result<usize, E> {
         let start = self.compacted_count.min(all_messages.len());
-        let active = &mut all_messages[start..];
+        let mut projected = all_messages[start..].to_vec();
         let truncated = emergency_truncate_large_payloads(
-            active,
+            &mut projected,
             EMERGENCY_TOOL_RESULT_MAX_CHARS,
             EMERGENCY_IMAGE_MAX_CHARS,
         );
 
         if truncated > 0 {
+            for (original, replacement) in all_messages[start..].iter().zip(&mut projected) {
+                for (before, after) in original.content.iter().zip(replacement.content.iter_mut()) {
+                    match (before, after) {
+                        (
+                            ContentBlock::ToolResult { content: old, .. },
+                            ContentBlock::ToolResult { content: new, .. },
+                        ) if old != new => {
+                            let handle = store(old)?;
+                            new.push_str(&format!("\n[Original: use read_result {handle}]"));
+                        }
+                        (ContentBlock::Image { data, .. }, ContentBlock::Text { text, .. }) => {
+                            let handle = store(data)?;
+                            text.push_str(&format!(" [Original base64: use read_result {handle}]"));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            all_messages[start..].clone_from_slice(&projected);
             self.observed_input_tokens = None;
             self.observed_estimate_tokens = None;
             self.active_tokens.invalidate();
         }
-        truncated
+        Ok(truncated)
     }
 
     /// Synchronously force the context back under budget without waiting for a
@@ -3122,21 +3150,52 @@ impl CompactionManager {
     /// Returns a structured outcome so callers can render their own
     /// user-facing message. `pre_usage` is the context usage fraction observed
     /// before recovery (captured here so the report matches what triggered it).
-    pub fn recover_within_budget(&mut self, all_messages: &mut [Message]) -> EmergencyRecovery {
+    pub fn recover_within_budget<E>(
+        &mut self,
+        all_messages: &mut [Message],
+        mut store: impl FnMut(&str) -> Result<String, E>,
+    ) -> Result<EmergencyRecovery, E> {
         let pre_usage = self.context_usage_with(all_messages);
 
+        // The hard-compaction step mutates manager state. Preflight every
+        // possible truncation before that step, so a failed store cannot leave
+        // either the manager or the transcript partially recovered.
+        let mut originals = std::collections::HashMap::new();
+        for message in &all_messages[self.compacted_count.min(all_messages.len())..] {
+            for block in &message.content {
+                let original = match block {
+                    ContentBlock::ToolResult { content, .. }
+                        if content.len() > EMERGENCY_TOOL_RESULT_MAX_CHARS =>
+                    {
+                        Some(content)
+                    }
+                    ContentBlock::Image { data, .. } if data.len() > EMERGENCY_IMAGE_MAX_CHARS => {
+                        Some(data)
+                    }
+                    _ => None,
+                };
+                if let Some(original) = original
+                    && !originals.contains_key(original)
+                {
+                    originals.insert(original.clone(), store(original)?);
+                }
+            }
+        }
+
         // Mechanical elision first: cheaper than dropping turns.
-        let shaken = self
-            .shake_config()
-            .map(|cfg| self.shake_with(all_messages, ShakeReason::Emergency, &cfg))
-            .map_or(0, |o| o.tokens_saved());
+        let shaken = if let Some(cfg) = self.shake_config() {
+            self.shake_with(all_messages, ShakeReason::Emergency, &cfg, &mut store)?
+                .tokens_saved()
+        } else {
+            0
+        };
         if shaken > 0 && self.context_usage_with(all_messages) <= 1.0 {
-            return EmergencyRecovery {
+            return Ok(EmergencyRecovery {
                 pre_usage,
                 dropped: None,
                 truncated: 0,
                 shaken_tokens: shaken,
-            };
+            });
         }
 
         let dropped = match self.hard_compact_with(all_messages) {
@@ -3153,17 +3212,20 @@ impl CompactionManager {
         // budget (or could not run at all).
         let still_over_budget = self.context_usage_with(all_messages) > 1.0 || dropped.is_none();
         let truncated = if still_over_budget {
-            self.emergency_truncate_with(all_messages)
+            self.emergency_truncate_with(all_messages, |original| {
+                // Any surviving oversized payload was preflighted above.
+                Ok::<_, E>(originals[original].clone())
+            })?
         } else {
             0
         };
 
-        EmergencyRecovery {
+        Ok(EmergencyRecovery {
             pre_usage,
             dropped,
             truncated,
             shaken_tokens: shaken,
-        }
+        })
     }
 }
 

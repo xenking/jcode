@@ -33,6 +33,51 @@ impl App {
         }
     }
 
+    /// Persist only changed blocks when the provider view still corresponds to
+    /// the stored transcript. Never overwrite metadata or a divergent history.
+    pub(super) fn persist_recovery_messages(&mut self, before: &[Message], after: &[Message]) {
+        let stored_view = self.session.messages_for_provider_uncached();
+        if before.len() != after.len()
+            || serde_json::to_value(&stored_view).ok() != serde_json::to_value(before).ok()
+        {
+            crate::logging::warn(
+                "[recovery] provider view differs from session; keeping recovery in memory",
+            );
+            self.messages = after.to_vec();
+            return;
+        }
+        let mut stored = self.session.cloned_messages();
+        if stored.len() != before.len() {
+            self.messages = after.to_vec();
+            return;
+        }
+        for ((stored, prior), recovered) in stored.iter().zip(before).zip(after) {
+            if stored.content.len() != prior.content.len()
+                || prior.content.len() != recovered.content.len()
+            {
+                self.messages = after.to_vec();
+                return;
+            }
+        }
+        for ((stored, before), after) in stored.iter_mut().zip(before).zip(after) {
+            for ((stored, before), after) in stored
+                .content
+                .iter_mut()
+                .zip(&before.content)
+                .zip(&after.content)
+            {
+                if serde_json::to_value(before).ok() != serde_json::to_value(after).ok() {
+                    *stored = after.clone();
+                }
+            }
+        }
+        self.session.replace_messages(stored);
+        if let Err(error) = self.session.save() {
+            crate::logging::error(&format!("[recovery] cannot persist session: {error}"));
+        }
+        self.messages = after.to_vec();
+    }
+
     pub(super) fn local_transcript_message_count(&self) -> usize {
         if self.is_remote {
             self.messages.len()

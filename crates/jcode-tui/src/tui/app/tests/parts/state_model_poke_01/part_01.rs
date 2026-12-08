@@ -26,6 +26,110 @@ fn test_request_payload_too_large_error_detection() {
 }
 
 #[test]
+fn recovery_projection_survives_session_reload_with_resolvable_original() {
+    with_temp_jcode_home(|| {
+        struct RecoveryProvider;
+        #[async_trait::async_trait]
+        impl Provider for RecoveryProvider {
+            async fn complete(
+                &self,
+                _: &[Message],
+                _: &[crate::message::ToolDefinition],
+                _: &str,
+                _: Option<&str>,
+            ) -> Result<crate::provider::EventStream> {
+                unreachable!()
+            }
+            fn name(&self) -> &str {
+                "recovery-test"
+            }
+            fn fork(&self) -> Arc<dyn Provider> {
+                Arc::new(Self)
+            }
+            fn supports_compaction(&self) -> bool {
+                true
+            }
+        }
+        let mut app = create_test_app();
+        app.provider = Arc::new(RecoveryProvider);
+        app.session.replace_messages(Vec::new());
+        let original = "recovery-original ".repeat(1000);
+        app.session.add_message(
+            Role::Assistant,
+            vec![ContentBlock::ToolUse {
+                id: "large-result".into(),
+                name: "read".into(),
+                input: serde_json::json!({}),
+                thought_signature: None,
+            }],
+        );
+        app.session.add_message(
+            Role::User,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: "large-result".into(),
+                content: original.clone(),
+                is_error: None,
+            }],
+        );
+        app.session.save().unwrap();
+        app.context_limit = 50_000;
+        app.last_stream_error = Some("maximum context length exceeded".into());
+        app.registry
+            .compaction()
+            .try_write()
+            .unwrap()
+            .set_budget(1_000);
+        app.run_fix_command();
+        let restored = crate::session::Session::load(app.session.id()).unwrap();
+        let view = restored.messages_for_provider_uncached();
+        let ContentBlock::ToolResult { content, .. } = &view[1].content[0] else {
+            panic!("missing result")
+        };
+        let handle = content
+            .split("read_result result:")
+            .nth(1)
+            .unwrap()
+            .split(']')
+            .next()
+            .unwrap();
+        let path = crate::session::tool_result_dir(app.session.id())
+            .unwrap()
+            .join(handle);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), original);
+    });
+}
+
+#[test]
+fn recovery_store_failure_keeps_saved_session_unchanged() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        app.session.replace_messages(Vec::new());
+        app.session.add_message(
+            Role::User,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: "large-result".into(),
+                content: "original ".repeat(2000),
+                is_error: None,
+            }],
+        );
+        app.session.save().unwrap();
+        let before = app.materialized_provider_messages();
+        let mut after = before.clone();
+        let mut manager = crate::compaction::CompactionManager::new();
+        assert!(
+            manager
+                .emergency_truncate_with(&mut after, |_| Err::<String, _>("store failure"))
+                .is_err()
+        );
+        let restored = crate::session::Session::load(app.session.id()).unwrap();
+        assert_eq!(
+            serde_json::to_value(restored.messages_for_provider_uncached()).unwrap(),
+            serde_json::to_value(before).unwrap()
+        );
+    });
+}
+
+#[test]
 fn test_strip_oversized_images_drops_oldest_first() {
     with_temp_jcode_home(|| {
         use crate::message::ContentBlock;

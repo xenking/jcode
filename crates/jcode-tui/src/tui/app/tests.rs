@@ -83,6 +83,7 @@ include!("tests/parts/commands_accounts_01/part_01.rs");
 include!("tests/parts/commands_accounts_01/part_02.rs");
 include!("tests/parts/commands_accounts_02/part_01.rs");
 include!("tests/parts/commands_accounts_02/part_02.rs");
+// Includes the recovery persistence and fail-closed regressions.
 include!("tests/parts/state_model_poke_01/part_01.rs");
 include!("tests/parts/state_model_poke_01/part_02.rs");
 include!("tests/parts/state_model_poke_02/part_01.rs");
