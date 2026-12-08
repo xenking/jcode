@@ -37,7 +37,7 @@ pub const SHAKE_PLACEHOLDER_PREFIX: &str = "[elided ";
 /// Tools whose results an agent re-reads to do its job. They are never elided.
 /// Jcode's skill tool is `skill_manage`, and a `read` of a skill file is
 /// covered by [`is_protected`].
-pub const PROTECTED_TOOLS_DEFAULT: &[&str] = &["skill", "skill_manage"];
+pub const PROTECTED_TOOLS_DEFAULT: &[&str] = &["skill", "skill_manage", "read_result"];
 
 /// Rough token cost of a placeholder line; used only for the savings gate.
 pub const PLACEHOLDER_TOKEN_ESTIMATE: usize = 16;

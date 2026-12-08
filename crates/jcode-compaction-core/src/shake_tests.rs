@@ -94,6 +94,17 @@ fn recoverable_shake_keeps_all_originals_on_store_failure() {
 }
 
 #[test]
+fn recovery_reads_are_not_elided_again() {
+    let mut messages = tool_pair("recovery", "read_result", &filler(900)).to_vec();
+    let before = json(&messages);
+    assert_eq!(
+        shake(&mut messages, &ShakeConfig::rescue()),
+        ShakeOutcome::NoChange
+    );
+    assert_eq!(json(&messages), before);
+}
+
+#[test]
 fn recoverable_shake_stores_exact_regions_before_replacing_them() {
     let output = filler(900);
     let fence = format!("```rust\n{}\n```", filler(900));

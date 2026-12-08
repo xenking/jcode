@@ -36,18 +36,82 @@ fn keys(value: &Value) -> Option<Vec<&str>> {
 }
 
 fn publish(path: &Path, text: &str) -> Result<()> {
-    if path.try_exists()? {
-        return Ok(());
-    }
     let dir = path.parent().context("missing result directory")?;
-    std::fs::create_dir_all(dir)?;
+    private_dir(dir)?;
     let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
     temporary.write_all(text.as_bytes())?;
-    match temporary.persist_noclobber(path) {
-        Ok(_) => Ok(()),
-        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-        Err(error) => Err(error.error.into()),
+    publish_file(temporary, path)
+}
+
+fn private_dir(dir: &Path) -> Result<()> {
+    let parent = dir.parent().context("missing result directory parent")?;
+    std::fs::create_dir_all(parent)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        if let Some(grandparent) = parent.parent() {
+            std::fs::File::open(grandparent)?.sync_all()?;
+        }
+        let mut builder = std::fs::DirBuilder::new();
+        builder.mode(0o700);
+        match builder.create(dir) {
+            Ok(()) => std::fs::File::open(parent)?.sync_all()?,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+        ensure!(
+            std::fs::symlink_metadata(dir)?.file_type().is_dir(),
+            "result directory is not a directory"
+        );
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)?;
+        ensure!(
+            std::fs::symlink_metadata(dir)?.file_type().is_dir(),
+            "result directory is not a directory"
+        );
+    }
+    Ok(())
+}
+
+fn publish_file(mut temporary: tempfile::NamedTempFile, path: &Path) -> Result<()> {
+    temporary.as_file().sync_all()?;
+    match temporary.persist_noclobber(path) {
+        Ok(_) => {}
+        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+            ensure!(
+                std::fs::symlink_metadata(path)?.file_type().is_file(),
+                "existing result is not a regular file"
+            );
+            let mut existing = std::fs::File::open(path)?;
+            temporary = error.file;
+            temporary.seek(SeekFrom::Start(0))?;
+            let mut left = [0; 8192];
+            let mut right = [0; 8192];
+            loop {
+                let count = temporary.read(&mut left)?;
+                existing.read_exact(&mut right[..count])?;
+                ensure!(
+                    left[..count] == right[..count],
+                    "existing result differs from content"
+                );
+                if count == 0 {
+                    ensure!(
+                        existing.read(&mut right[..1])? == 0,
+                        "existing result differs from content"
+                    );
+                    break;
+                }
+            }
+            existing.sync_all()?;
+        }
+        Err(error) => return Err(error.error.into()),
+    }
+    #[cfg(unix)]
+    std::fs::File::open(path.parent().context("missing result directory")?)?.sync_all()?;
+    Ok(())
 }
 
 pub(super) fn save(session: &str, text: &str, shape: Option<&Value>) -> Result<Value> {
@@ -118,7 +182,7 @@ pub(super) fn render(descriptor: &Value, bytes: usize) -> String {
 
 pub(super) fn spool(session: &str) -> Result<tempfile::NamedTempFile> {
     let dir = crate::session::tool_result_dir(session)?;
-    std::fs::create_dir_all(&dir)?;
+    private_dir(&dir)?;
     Ok(tempfile::NamedTempFile::new_in(&dir)?)
 }
 
@@ -138,11 +202,7 @@ pub(super) fn save_spool(session: &str, mut spool: tempfile::NamedTempFile) -> R
         preview.extend_from_slice(&buffer[..take]);
     }
     let digest = format!("{:x}", hash.finalize());
-    match spool.persist_noclobber(path(session, &digest)?) {
-        Ok(_) => {}
-        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error.error.into()),
-    }
+    publish_file(spool, &path(session, &digest)?)?;
     let preview = match std::str::from_utf8(&preview) {
         Ok(text) => text,
         Err(error) => std::str::from_utf8(&preview[..error.valid_up_to()])?,
@@ -396,6 +456,58 @@ impl Tool for ReadResultTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_result_can_be_read_back() {
+        let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let session = format!("artifact-{}", uuid::Uuid::new_v4());
+        let original = "recovered bytes 🚀";
+        let descriptor = save(&session, original, None).unwrap();
+        let result = read(
+            &session,
+            Request {
+                handle: descriptor["handle"].as_str().unwrap().to_owned(),
+                select: Selection::Bytes {
+                    offset: None,
+                    limit: None,
+                },
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            STANDARD.decode(result["data"].as_str().unwrap()).unwrap(),
+            original.as_bytes()
+        );
+    }
+
+    #[test]
+    fn publication_preserves_existing_bytes_and_reports_failures() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("session");
+        let path = dir.join("digest");
+        publish(&path, "original").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        publish(&path, "original").unwrap();
+        assert!(publish(&path, "different").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        assert!(publish(&root.path().join("missing").join("child").join("x"), "x").is_ok());
+        std::fs::write(root.path().join("blocked"), b"file").unwrap();
+        assert!(publish(&root.path().join("blocked").join("x"), "x").is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+            assert_eq!(
+                std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            let link = dir.join("link");
+            symlink(&path, &link).unwrap();
+            assert!(publish(&link, "original").is_err());
+            let linked_dir = root.path().join("linked-dir");
+            symlink(&dir, &linked_dir).unwrap();
+            assert!(publish(&linked_dir.join("other"), "x").is_err());
+        }
+    }
 
     struct PrefixOnly(&'static [u8]);
 
