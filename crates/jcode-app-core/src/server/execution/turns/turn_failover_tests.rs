@@ -1523,4 +1523,4 @@ fn swarm_worker_never_sends_a_request_outside_the_spawn_allowlist() {
         });
 }
 
-include!("worker_wake_failover_tests.rs");
+include!("../routing/worker_wake_failover_tests.rs");

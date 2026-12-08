@@ -9,8 +9,6 @@ mod batch_tests;
 #[path = "client_idle_unload_tests.rs"]
 mod idle_unload_tests;
 
-include!("socket_provider_tests.rs");
-
 #[path = "client_lifecycle_socket_tests/desktop_capabilities.rs"]
 mod desktop_capabilities;
 #[path = "client_lifecycle_socket_tests/rollout.rs"]
