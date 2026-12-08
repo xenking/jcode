@@ -1182,6 +1182,36 @@ impl JcodeClient {
         crate::bounded_history::page(self, session_id, before, true)
     }
 
+    /// Text-only owner prompt previews from ordinal `from`, at most `limit`
+    /// (server caps at 256). Returns the session's total owner prompts too.
+    /// Never pulls transcript pages, images or tool payloads.
+    pub fn get_prompt_previews(
+        &self,
+        session_id: &str,
+        from: usize,
+        limit: usize,
+    ) -> Result<(usize, Vec<crate::PromptPreview>)> {
+        let frame = self.request(ApiRequest::GetPromptPreviews {
+            session_id: session_id.into(),
+            from,
+            limit,
+        })?;
+        match frame.event {
+            ApiEvent::PromptPreviews {
+                session_id: got,
+                total,
+                previews,
+            } if got == session_id => Ok((total, previews)),
+            ApiEvent::Error { code, message } => {
+                Err(crate::Error::new(crate::ErrorKind::Harness(code), message))
+            }
+            other => Err(crate::Error::new(
+                crate::ErrorKind::Protocol,
+                format!("unexpected prompt_previews reply: {other:?}"),
+            )),
+        }
+    }
+
     /// Fetch a lazy history image in bounded chunks.
     pub fn get_history_image(&self, session_id: &str, key: &str) -> Result<String> {
         crate::bounded_history::image(self, session_id, key)

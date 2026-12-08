@@ -61,6 +61,7 @@ fn route_of(request: &Request) -> Route {
         | Request::GetHistory { .. }
         | Request::GetHistoryImageChunk { .. }
         | Request::GetHistoryPage { .. }
+        | Request::GetPromptPreviews { .. }
         | Request::GetModelCatalog { .. }
         | Request::GetSessionImage { .. }
         | Request::ListSessionImages { .. }

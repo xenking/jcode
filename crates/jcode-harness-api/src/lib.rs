@@ -31,6 +31,7 @@ pub use memory_activity::{
 };
 mod requests;
 mod runtime_commands;
+pub use jcode_protocol::{MAX_PROMPT_PREVIEWS, PromptPreview};
 pub use runtime_commands::{RuntimeCommand, RuntimeCommandOutput};
 mod search;
 pub use search::{

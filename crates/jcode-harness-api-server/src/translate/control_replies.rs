@@ -17,6 +17,7 @@ pub(super) enum SimpleKind {
     HistoryPage,
     HistoryImageChunk,
     SessionImages,
+    PromptPreviews,
     SessionImage,
     ContextBreakdown,
     ShakeTools,
@@ -85,6 +86,7 @@ impl BridgeState {
                             | SimpleKind::HistoryPage
                             | SimpleKind::HistoryImageChunk
                             | SimpleKind::SessionImages
+                            | SimpleKind::PromptPreviews
                             | SimpleKind::SessionImage
                             | SimpleKind::ContextBreakdown
                             | SimpleKind::ShakeTools

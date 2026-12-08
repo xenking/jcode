@@ -184,6 +184,7 @@ pub use jcode_harness_api::{
     forbid_blocking_local_io, local_worker_meta, pending_awaits_for_session, pending_awaits_in,
     worker_ids, worker_meta, worker_meta_for,
 };
+pub use jcode_harness_api::{MAX_PROMPT_PREVIEWS, PromptPreview};
 /// Auto-poke and todo quality-gate policy, identical to the TUI's. Fetch a
 /// snapshot with [`JcodeClient::todo_state`], run
 /// [`todo::FollowUpPolicy::decide`] at turn end, send the follow-up, and apply
