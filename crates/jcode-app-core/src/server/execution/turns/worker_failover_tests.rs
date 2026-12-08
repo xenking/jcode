@@ -1,5 +1,6 @@
 use super::*;
-use crate::message::{Message, StreamEvent, ToolDefinition};
+use crate::message::{ContentBlock, Message, StreamEvent, ToolDefinition};
+use crate::network_retry::test_hooks::{TestNetworkHooks, with_test_network_hooks};
 use crate::provider::{EventStream, Provider};
 use async_trait::async_trait;
 use std::sync::Mutex as StdMutex;
@@ -12,6 +13,11 @@ const SIBLING: &str = "deepseek-v4-pro";
 const HEALTHY: &str = "claude-sonnet-5-5";
 const GO_ACCOUNT: &str = "opencode-go:worker-failover-spent";
 const BRIEF: &str = "Act on the worker failover test brief.";
+const NEXT_BRIEF: &str = "Continue on the selected model.";
+const SESSION: &str = "session_worker_failover_regression";
+const CURSOR: &str = "gemini-4-neon";
+const STREAM_RESET: &str = "stream error received: unexpected internal error encountered";
+const RESET_AFTER_TOOL: &str = "reset after native tool";
 
 type RecordedCall = (String, Vec<Message>);
 
@@ -19,6 +25,7 @@ struct WorkerProvider {
     model: StdMutex<String>,
     calls: Arc<StdMutex<Vec<RecordedCall>>>,
     errors: &'static [(&'static str, &'static str)],
+    saved_routes: Arc<StdMutex<Vec<crate::session::Route>>>,
 }
 
 #[async_trait]
@@ -35,8 +42,33 @@ impl Provider for WorkerProvider {
             .lock()
             .unwrap()
             .push((model.clone(), messages.to_vec()));
+        if self.errors.iter().any(|(name, _)| *name == CURSOR) {
+            let saved = crate::session::Session::load(SESSION).unwrap();
+            self.saved_routes.lock().unwrap().push(saved.route());
+        }
         if let Some((_, error)) = self.errors.iter().find(|(name, _)| *name == model) {
-            anyhow::bail!("{error}");
+            if *error == RESET_AFTER_TOOL {
+                return Ok(Box::pin(futures::stream::iter([
+                    Ok(StreamEvent::ToolResult {
+                        tool_use_id: "already-executed".into(),
+                        content: "provider ran the tool".into(),
+                        is_error: false,
+                    }),
+                    Err(anyhow::anyhow!(STREAM_RESET)),
+                ])));
+            }
+            if *error == STREAM_RESET {
+                let next_turn = messages.iter().flat_map(|message| &message.content).any(|block| {
+                    matches!(block, ContentBlock::Text { text, .. } if text.contains(NEXT_BRIEF))
+                });
+                if !next_turn {
+                    return Ok(Box::pin(futures::stream::iter([Err(anyhow::anyhow!(
+                        STREAM_RESET
+                    ))])));
+                }
+            } else {
+                anyhow::bail!("{error}");
+            }
         }
         Ok(Box::pin(futures::stream::iter([
             Ok(StreamEvent::TextDelta("Acted on the brief".into())),
@@ -48,6 +80,7 @@ impl Provider for WorkerProvider {
         match self.model().as_str() {
             SPENT | SIBLING => "OpenCode Go",
             PRIMARY => "OpenAI",
+            CURSOR => "Cursor",
             _ => "Claude",
         }
     }
@@ -78,6 +111,7 @@ impl Provider for WorkerProvider {
             model: StdMutex::new(self.model()),
             calls: self.calls.clone(),
             errors: self.errors,
+            saved_routes: self.saved_routes.clone(),
         })
     }
 }
@@ -127,6 +161,8 @@ struct WorkerOutcome {
     result: anyhow::Result<()>,
     model: String,
     calls: Vec<(String, Vec<Message>)>,
+    saved_routes: Vec<crate::session::Route>,
+    events: Vec<ServerEvent>,
 }
 
 impl WorkerOutcome {
@@ -149,17 +185,15 @@ fn worker_turn(
         .unwrap()
         .block_on(async {
             let calls = Arc::new(StdMutex::new(Vec::new()));
+            let saved_routes = Arc::new(StdMutex::new(Vec::new()));
             let provider: Arc<dyn Provider> = Arc::new(WorkerProvider {
                 model: StdMutex::new(primary.into()),
                 calls: calls.clone(),
                 errors,
+                saved_routes: saved_routes.clone(),
             });
             let registry = crate::tool::Registry::new(provider.clone()).await;
-            let mut session = crate::session::Session::create_with_id(
-                "session_worker_failover_regression".into(),
-                None,
-                None,
-            );
+            let mut session = crate::session::Session::create_with_id(SESSION.into(), None, None);
             if primary == SPENT {
                 session.apply_route(crate::session::Route {
                     provider_key: Some("opencode-go".into()),
@@ -168,29 +202,107 @@ fn worker_turn(
                 });
             }
             let mut agent = Agent::new_with_session(provider, registry, session, None);
+            if primary == CURSOR {
+                agent.set_model("cursor:gemini-4-neon").unwrap();
+                agent.mark_swarm_worker().unwrap();
+            }
             let lease = agent.claim_server_turn().unwrap();
-            let (tx, _events) = mpsc::unbounded_channel();
-            let result = process_reserved_locked_message_with_swarm_fallbacks(
-                &mut agent,
-                &lease,
-                BRIEF,
-                Vec::new(),
-                None,
-                tx,
-                &fallbacks
-                    .iter()
-                    .map(|fallback| (*fallback).into())
-                    .collect::<Vec<_>>(),
-                &[],
+            let (tx, mut events) = mpsc::unbounded_channel();
+            let result = with_test_network_hooks(
+                TestNetworkHooks::from_probe_sequence(vec![true]),
+                process_reserved_locked_message_with_swarm_fallbacks(
+                    &mut agent,
+                    &lease,
+                    BRIEF,
+                    Vec::new(),
+                    None,
+                    tx.clone(),
+                    &fallbacks
+                        .iter()
+                        .map(|fallback| (*fallback).into())
+                        .collect::<Vec<_>>(),
+                    &[],
+                ),
             )
             .await;
+            drop(lease);
+            let model = agent.provider_model();
+            if primary == CURSOR && result.is_ok() {
+                let lease = agent.claim_server_turn().unwrap();
+                process_reserved_locked_message_with_server_failover(
+                    &mut agent,
+                    &lease,
+                    NEXT_BRIEF,
+                    Vec::new(),
+                    None,
+                    tx,
+                )
+                .await
+                .unwrap();
+            }
             let calls = calls.lock().unwrap().clone();
+            let saved_routes = saved_routes.lock().unwrap().clone();
             WorkerOutcome {
                 result,
-                model: agent.provider_model(),
+                model,
                 calls,
+                saved_routes,
+                events: std::iter::from_fn(|| events.try_recv().ok()).collect(),
             }
         })
+}
+
+#[test]
+fn a_cursor_stream_reset_never_replaces_the_chosen_worker_model() {
+    let outcome = worker_turn(
+        CURSOR,
+        &["openai:gpt-6.2-sol"],
+        &[(CURSOR, STREAM_RESET)],
+        false,
+    );
+    assert!(outcome.result.is_ok(), "{:?}", outcome.result);
+    assert_eq!(outcome.model, CURSOR, "live selection after failover");
+    for route in &outcome.saved_routes {
+        assert_eq!(
+            route.model.as_deref(),
+            Some(CURSOR),
+            "persisted route: {route:?}"
+        );
+    }
+    let models = outcome.requested_models();
+    assert!(models.len() >= 4, "expected a same-model retry: {models:?}");
+    assert_eq!(models[0..2], [CURSOR, CURSOR]);
+    assert_eq!(models[models.len() - 2..], [PRIMARY, CURSOR]);
+    assert!(outcome.events.iter().any(|event| matches!(event,
+        ServerEvent::ConnectionPhase { phase } if phase.contains("for this turn")
+    )));
+    let model_changes: Vec<_> = outcome
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            ServerEvent::ModelChanged { model, .. } => Some(model.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(model_changes, [PRIMARY, CURSOR]);
+}
+
+#[test]
+fn a_cursor_reset_does_not_replay_an_uncheckpointed_native_tool_result() {
+    let outcome = worker_turn(
+        CURSOR,
+        &["openai:gpt-6.2-sol"],
+        &[(CURSOR, RESET_AFTER_TOOL)],
+        false,
+    );
+    assert_eq!(outcome.requested_models(), [CURSOR]);
+    assert_eq!(outcome.model, CURSOR);
+    assert!(
+        outcome
+            .result
+            .unwrap_err()
+            .is::<crate::agent::UncheckpointedNativeTool>()
+    );
 }
 
 #[test]

@@ -171,8 +171,9 @@ impl Agent {
 
     pub(crate) fn apply_worker_model(&mut self, model: &str, effort: Option<&str>) -> Result<bool> {
         validate_model(model)?;
+        let restored = self.finish_turn_failover();
         if effort.is_none() && current_model(self.provider.as_ref(), model) {
-            return Ok(false);
+            return Ok(restored);
         }
         self.mark_swarm_worker()?;
         let effort = self.preview_swarm_retune(model, effort)?;

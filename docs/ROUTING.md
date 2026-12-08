@@ -399,10 +399,12 @@ Several mechanisms exist; the first that applies owns a failed turn.
      not change the default without a new decision.
    - `exhausted_usage_immediate_failover` (default `true`): a *definitive*
      exhaustion skips the countdown; ambiguous failures keep it. `manual` always wins.
-   - Desktop and SDK clients that opt in (`supports_server_failover`) get the same
-     switch performed by the server, with the same pool rules (at most 3 switches,
-     source and target must be pool members, `countdown` mode required). Server-run
-     turns (spawned workers, wake, reload resume) always apply it.
+   - Desktop and SDK clients that opt in (`supports_server_failover`) get the
+     switch performed by the server, with the same pool rules (at most 3
+     switches, source and target must be pool members, `countdown` mode
+     required). Server-run turns (spawned workers, wake, reload resume) always
+     apply it. The fallback serves only the failed turn. The next turn uses
+     the selected model, and the transcript records both transitions.
    - While routing owns the session's provider the client never runs its own
      rotation; the user only gets the manual suggestion.
    - Nothing enrolls accounts, enables API billing, buys credits or bypasses the pool.
@@ -414,7 +416,10 @@ Several mechanisms exist; the first that applies owns a failed turn.
    eligible remains the original turn fails. `[]` disables the exclusion.
    An auth failure may rotate credentials but never silently picks a different model.
 6. **Worker model fallbacks** (`[agents] swarm_model_fallbacks`) run after the
-   account router and respect the worker allowlist; see [MODEL_ROUTING.md](MODEL_ROUTING.md).
+   account router, respect the worker allowlist, and serve only the failed
+   turn. See [MODEL_ROUTING.md](MODEL_ROUTING.md). Transient transport failures
+   retry the current model first when they can be replayed safely. A failure
+   after an uncheckpointed native tool result is surfaced instead of replayed.
 
 Earned resets are separate from routing: `openai_auto_banked_reset` (default
 `true`), `anthropic_auto_fable_reset` (`false`), `auto_reset_only_when_no_routes`

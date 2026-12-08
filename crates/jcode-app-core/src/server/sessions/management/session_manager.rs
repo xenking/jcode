@@ -36,6 +36,19 @@ pub(super) fn register_session_provider(session_id: &str, provider: &Arc<dyn Pro
     }
 }
 
+pub(crate) fn replace_session_provider_if_current(
+    session_id: &str,
+    previous: &Arc<dyn Provider>,
+    replacement: &Arc<dyn Provider>,
+) {
+    if let Ok(mut map) = SESSION_PROVIDERS.lock()
+        && let Some(live) = map.get_mut(session_id)
+        && live.ptr_eq(&Arc::downgrade(previous))
+    {
+        *live = Arc::downgrade(replacement);
+    }
+}
+
 pub(super) fn rename_session_provider(old_id: &str, new_id: &str) {
     if let Ok(mut map) = SESSION_PROVIDERS.lock()
         && let Some(provider) = map.remove(old_id)

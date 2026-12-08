@@ -257,9 +257,8 @@ impl Agent {
             );
         }
         let account_route = self
-            .session
-            .route_api_method()
-            .or(self.session.provider_key());
+            .serving_route_api_method()
+            .or(self.serving_provider_key());
         if let Some(expected) = account_route.and_then(jcode_provider_core::oauth_account_label)
             && crate::session_policy::saved_account_mismatch(
                 Some(expected),

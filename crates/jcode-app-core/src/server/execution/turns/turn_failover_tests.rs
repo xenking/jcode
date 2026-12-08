@@ -258,7 +258,10 @@ impl Provider for TwoAccountProvider {
     }
 
     fn fork(&self) -> Arc<dyn Provider> {
-        Arc::new(self.clone())
+        Arc::new(Self {
+            on_openai: Arc::new(StdMutex::new(*self.on_openai.lock().unwrap())),
+            ..self.clone()
+        })
     }
 }
 
@@ -454,6 +457,8 @@ fn usage_limit_switches_pool_account_and_retries_same_turn() {
                 events.push(event);
             }
             let calls = provider.calls.lock().unwrap().clone();
+            let restored = agent.lock().await.provider_model();
+            assert_eq!(restored, "claude-sonnet-4-6");
             let user_messages = agent
                 .lock()
                 .await
@@ -722,7 +727,16 @@ impl Provider for RejectingPrimaryProvider {
     }
 
     fn fork(&self) -> Arc<dyn Provider> {
-        Arc::new(self.clone())
+        Arc::new(self.forked())
+    }
+}
+
+impl RejectingPrimaryProvider {
+    fn forked(&self) -> Self {
+        Self {
+            model: Arc::new(StdMutex::new(self.model())),
+            ..self.clone()
+        }
     }
 }
 
@@ -777,7 +791,11 @@ impl Provider for CappedFallbackProvider {
         self.inner.complete_simple_with_usage(prompt, system).await
     }
     fn fork(&self) -> Arc<dyn Provider> {
-        Arc::new(self.clone())
+        Arc::new(Self {
+            inner: self.inner.forked(),
+            effort: Arc::new(StdMutex::new(self.reasoning_effort().unwrap())),
+            observed: self.observed.clone(),
+        })
     }
 }
 
@@ -1203,7 +1221,11 @@ impl Provider for RouteSwitchingProvider {
     }
 
     fn fork(&self) -> Arc<dyn Provider> {
-        Arc::new(self.clone())
+        Arc::new(Self {
+            route: Arc::new(StdMutex::new(self.route.lock().unwrap().clone())),
+            model: Arc::new(StdMutex::new(self.model())),
+            ..self.clone()
+        })
     }
 }
 

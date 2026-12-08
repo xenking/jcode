@@ -278,7 +278,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, OnceCell, RwLock, broadcast, mpsc};
 
 #[path = "server/sessions/management/session_manager.rs"]
-mod session_manager;
+pub(crate) mod session_manager;
 pub(super) use session_manager::SessionManager;
 pub(super) type SessionAgents = Arc<SessionManager>;
 

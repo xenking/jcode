@@ -12,7 +12,7 @@ impl Agent {
         if !self.session.is_swarm_worker() {
             return Ok(());
         }
-        let provider_key = self.session.provider_key().unwrap_or(self.provider.name());
+        let provider_key = self.serving_provider_key().unwrap_or(self.provider.name());
         self.validate_granted_worker_route(provider_key, &self.provider_model())
     }
 

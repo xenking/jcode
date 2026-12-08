@@ -1668,7 +1668,7 @@ pub(super) fn bind_oauth_account(
     }
     let current = agent.provider_model();
     let selection = account_switch_selection(agent, provider_kind, account_label)?;
-    agent.set_route_selection(&selection)?;
+    agent.bind_routed_account_selection(&selection)?;
     agent.reset_provider_session();
     let summary = (
         agent.provider_model(),
@@ -1719,7 +1719,7 @@ pub(super) fn bind_api_key_route(
         provider_label: provider_label.to_string(),
         detail: String::new(),
     };
-    agent.set_route_selection(&selection)?;
+    agent.bind_routed_account_selection(&selection)?;
     agent.reset_provider_session();
     let summary = (
         agent.provider_model(),
