@@ -59,6 +59,125 @@ async fn registry() -> Registry {
 }
 
 #[tokio::test]
+async fn inline_boundary_and_spilled_preview_recover_full_text() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let registry = Registry::empty();
+    registry
+        .register(
+            "read_result".into(),
+            Arc::new(result_artifact::ReadResultTool),
+        )
+        .await;
+    let session = "result-preview-boundary";
+    let cap = result_artifact::INLINE_BYTES;
+    let mut original = "begin\n".repeat(20);
+    original.push_str(&"middle\n".repeat(2000));
+    original.push_str(&"x".repeat(cap - original.len() - "\nerror: ошибка".len()));
+    original.push_str("\nerror: ошибка");
+    assert_eq!(original.len(), cap);
+
+    let inline = registry
+        .guard_context_overflow(session, ToolOutput::new(original.clone()), false)
+        .await
+        .unwrap();
+    assert_eq!(inline.output, original);
+    original.push('\n');
+
+    let capped = registry
+        .guard_context_overflow(session, ToolOutput::new(original.clone()), false)
+        .await
+        .unwrap();
+    let handle = capped.structured.as_ref().unwrap()["handle"]
+        .as_str()
+        .unwrap();
+    let (_, visible) = capped.output.split_once('\n').unwrap();
+    let (selection, fragments) = visible.split_once('\n').unwrap();
+    let (head, tail) = fragments.split_once("\n[…]\n").unwrap();
+    let omitted = original.len() - head.len() - tail.len();
+    assert!(selection.contains(&format!(
+        "{} lines, {omitted} bytes omitted",
+        original.lines().count()
+    )));
+    assert!(capped.output.len() < 600);
+    assert!(tail.ends_with("error: ошибка\n"));
+    let select = selection
+        .split_once("select=")
+        .unwrap()
+        .1
+        .trim_end_matches('.');
+    let page = registry
+        .execute(
+            "read_result",
+            json!({"handle":handle,"select":serde_json::from_str::<Value>(select).unwrap()}),
+            ctx(session),
+        )
+        .await
+        .unwrap()
+        .structured
+        .unwrap();
+    assert_eq!(
+        page["items"][0],
+        original
+            .lines()
+            .nth(head.lines().count())
+            .unwrap()
+            .to_owned()
+            + "\n"
+    );
+
+    let mut bytes = Vec::new();
+    loop {
+        let part = registry
+            .execute(
+                "read_result",
+                json!({"handle":handle,"select":{"kind":"bytes","offset":bytes.len()}}),
+                ctx(session),
+            )
+            .await
+            .unwrap()
+            .structured
+            .unwrap();
+        bytes.extend(STANDARD.decode(part["data"].as_str().unwrap()).unwrap());
+        if part["next_offset"].is_null() {
+            break;
+        }
+        assert_eq!(part["next_offset"], bytes.len());
+    }
+    assert_eq!(bytes, original.as_bytes());
+}
+
+#[test]
+fn spooled_preview_matches_in_memory_preview_even_with_control_bytes() {
+    use std::io::Write as _;
+
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let session = "result-preview-spool";
+    let original = format!("start\r\n{}\n\x1b[31mошибка\x1b[0m\n", "🚀".repeat(4096));
+    let mut spool = result_artifact::spool(session).unwrap();
+    spool.write_all(original.as_bytes()).unwrap();
+    let spooled = result_artifact::save_spool(session, spool).unwrap();
+    let saved = result_artifact::save(session, &original, None).unwrap();
+    let preview = result_artifact::render(&spooled, 600);
+    assert_eq!(spooled, saved);
+    assert!(preview.contains("3 lines"));
+    assert!(preview.contains(r"start\r"));
+    assert!(preview.contains("ошибка"));
+    assert!(!preview.contains('\x1b'));
+
+    let compact = result_artifact::render(&spooled, 128);
+    assert!(compact.contains(spooled["handle"].as_str().unwrap()));
+    assert!(compact.contains("read_result"));
+    assert!(compact.len() <= 128);
+    assert!(!compact.contains("start"));
+
+    let one_line = format!("x{}", "💡a".repeat(200));
+    let single = result_artifact::save(session, &one_line, None).unwrap();
+    let preview = result_artifact::render(&single, 600);
+    assert!(preview.contains(r#"select={"kind":"bytes","offset":381}"#));
+    assert!(preview.ends_with(&one_line[..381]));
+}
+
+#[tokio::test]
 async fn large_result_roundtrip_via_mcp_and_codemode() {
     let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let registry = registry().await;

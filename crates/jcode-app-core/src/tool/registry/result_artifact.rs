@@ -5,12 +5,15 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 pub(super) const INLINE_BYTES: usize = 16 * 1024;
 const PAGE_BYTES: usize = 8 * 1024;
 const MAX_ROWS: usize = 256;
+const PREVIEW_BYTES: usize = 384;
+const TAIL_WINDOW: usize = PREVIEW_BYTES / 2 + 1;
 
 fn path(session: &str, digest: &str) -> Result<PathBuf> {
     ensure!(
@@ -115,10 +118,8 @@ fn publish_file(mut temporary: tempfile::NamedTempFile, path: &Path) -> Result<(
 }
 
 pub(super) fn save(session: &str, text: &str, shape: Option<&Value>) -> Result<Value> {
-    let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
-    publish(&path(session, &digest)?, text).context("cannot store tool result")?;
     let mut descriptor = json!({
-        "handle": format!("result:{digest}"),
+        "handle": store_text(session, text)?,
         "bytes": text.len(),
         "type": match shape {
             Some(Value::Object(_)) => "object",
@@ -128,8 +129,13 @@ pub(super) fn save(session: &str, text: &str, shape: Option<&Value>) -> Result<V
             Some(Value::Bool(_)) => "boolean",
             Some(Value::Null) => "null",
         },
-        "preview": prefix(text, 384),
+        "preview": prefix(text, PREVIEW_BYTES),
     });
+    if descriptor["type"] == "text" {
+        let raw = text.as_bytes();
+        let newlines = raw.iter().filter(|&&byte| byte == b'\n').count();
+        add_text_preview(&mut descriptor, newlines, raw);
+    }
     if let Some(value) = shape {
         if let Some(known) = keys(value) {
             descriptor["keys"] = json!(known);
@@ -145,14 +151,19 @@ pub(super) fn save(session: &str, text: &str, shape: Option<&Value>) -> Result<V
 }
 
 pub(crate) fn save_shake_original(session: &str, text: &str) -> Result<String> {
-    let descriptor = save(session, text, None)?;
-    Ok(descriptor["handle"]
-        .as_str()
-        .context("missing result handle")?
-        .to_owned())
+    store_text(session, text)
+}
+
+fn store_text(session: &str, text: &str) -> Result<String> {
+    let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
+    publish(&path(session, &digest)?, text).context("cannot store tool result")?;
+    Ok(format!("result:{digest}"))
 }
 
 pub(super) fn render(descriptor: &Value, bytes: usize) -> String {
+    if let Some(text) = render_text(descriptor, bytes) {
+        return text;
+    }
     let notice = format!(
         "Result stored ({} bytes). Use read_result.\n",
         descriptor["bytes"]
@@ -163,7 +174,7 @@ pub(super) fn render(descriptor: &Value, bytes: usize) -> String {
     }
     let mut compact = descriptor.clone();
     if let Some(fields) = compact.as_object_mut() {
-        for field in ["preview", "keys", "element_keys"] {
+        for field in ["preview", "keys", "element_keys", "lines", "tail"] {
             fields.remove(field);
         }
     }
@@ -180,6 +191,77 @@ pub(super) fn render(descriptor: &Value, bytes: usize) -> String {
     )
 }
 
+fn add_text_preview(descriptor: &mut Value, newlines: usize, end: &[u8]) {
+    descriptor["lines"] = json!(newlines + usize::from(end.last().is_some_and(|&b| b != b'\n')));
+    if end.len() >= TAIL_WINDOW {
+        let window = &end[end.len() - TAIL_WINDOW..];
+        if let Some(newline) = window[..window.len() - 1].iter().position(|&b| b == b'\n')
+            && let Ok(tail) = std::str::from_utf8(&window[newline + 1..])
+        {
+            descriptor["tail"] = json!(tail);
+        }
+    }
+}
+
+fn display_fragment(text: &str) -> Cow<'_, str> {
+    fn needs_escape(c: char) -> bool {
+        c.is_control() && !matches!(c, '\n' | '\t')
+    }
+    if !text.contains(needs_escape) {
+        return Cow::Borrowed(text);
+    }
+    let mut shown = String::with_capacity(text.len());
+    for c in text.chars() {
+        if needs_escape(c) {
+            shown.extend(c.escape_default());
+        } else {
+            shown.push(c);
+        }
+    }
+    Cow::Owned(shown)
+}
+
+fn render_text(descriptor: &Value, budget: usize) -> Option<String> {
+    let head = descriptor["preview"].as_str()?;
+    let handle = descriptor["handle"].as_str()?;
+    let lines = descriptor["lines"].as_u64()?;
+    let size = descriptor["bytes"].as_u64()?;
+    let tail = descriptor["tail"].as_str().unwrap_or_default();
+    let (head, tail) = if size > PREVIEW_BYTES as u64 && !tail.is_empty() {
+        (prefix(head, PREVIEW_BYTES / 2), tail)
+    } else {
+        (head, "")
+    };
+    let head = if (head.len() as u64) < size {
+        head.rfind('\n').map_or(head, |newline| &head[..=newline])
+    } else {
+        head
+    };
+    let notice = format!("Result stored ({size} bytes): {handle}");
+    let omitted = size - (head.len() + tail.len()) as u64;
+    let text = if omitted == 0 {
+        format!("{notice}\n{}", display_fragment(head))
+    } else {
+        let (kind, offset) = if head.ends_with('\n') {
+            ("lines", head.bytes().filter(|&b| b == b'\n').count())
+        } else {
+            ("bytes", head.len())
+        };
+        let gap = if tail.is_empty() { "" } else { "\n[…]\n" };
+        format!(
+            "{notice}\n{lines} lines, {omitted} bytes omitted. read_result select={{\"kind\":\"{kind}\",\"offset\":{offset}}}.\n{}{gap}{}",
+            display_fragment(head),
+            display_fragment(tail)
+        )
+    };
+    if text.len() <= budget {
+        Some(text)
+    } else {
+        let hint = format!("{notice}. Use read_result.");
+        Some(if hint.len() <= budget { hint } else { notice })
+    }
+}
+
 pub(super) fn spool(session: &str) -> Result<tempfile::NamedTempFile> {
     let dir = crate::session::tool_result_dir(session)?;
     private_dir(&dir)?;
@@ -192,22 +274,34 @@ pub(super) fn save_spool(session: &str, mut spool: tempfile::NamedTempFile) -> R
     spool.seek(SeekFrom::Start(0))?;
     let mut hash = Sha256::new();
     let mut preview = Vec::new();
+    let mut newlines = 0;
     loop {
         let count = spool.read(&mut buffer)?;
         if count == 0 {
             break;
         }
         hash.update(&buffer[..count]);
-        let take = count.min(384usize.saturating_sub(preview.len()));
+        newlines += buffer[..count]
+            .iter()
+            .filter(|&&byte| byte == b'\n')
+            .count();
+        let take = count.min(PREVIEW_BYTES.saturating_sub(preview.len()));
         preview.extend_from_slice(&buffer[..take]);
     }
+    let mut end = [0; TAIL_WINDOW];
+    let take = bytes.min(TAIL_WINDOW as u64) as usize;
+    spool.seek(SeekFrom::End(-(take as i64)))?;
+    spool.read_exact(&mut end[..take])?;
     let digest = format!("{:x}", hash.finalize());
     publish_file(spool, &path(session, &digest)?)?;
     let preview = match std::str::from_utf8(&preview) {
         Ok(text) => text,
         Err(error) => std::str::from_utf8(&preview[..error.valid_up_to()])?,
     };
-    Ok(json!({"handle":format!("result:{digest}"),"bytes":bytes,"type":"text","preview":preview}))
+    let mut descriptor =
+        json!({"handle":format!("result:{digest}"),"bytes":bytes,"type":"text","preview":preview});
+    add_text_preview(&mut descriptor, newlines, &end[..take]);
+    Ok(descriptor)
 }
 
 #[derive(Deserialize)]
