@@ -1660,8 +1660,8 @@ mod context_accounting;
 #[path = "agent_tests/mcp/deferred_tools.rs"]
 mod deferred_tools;
 
-#[test]
-fn skill_installed_mid_session_keeps_system_prompt_stable_and_is_announced_once() {
+#[tokio::test]
+async fn skill_installed_mid_session_keeps_system_prompt_stable_and_is_announced_once() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
     struct RestoreHome(Option<std::ffi::OsString>);
@@ -1689,13 +1689,11 @@ fn skill_installed_mid_session_keeps_system_prompt_stable_and_is_announced_once(
     write_skill("early-skill", "Present when the session starts");
 
     let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
-    let mut agent = Agent::new_with_initial_working_dir(
-        provider,
-        Registry::empty(),
-        Some(project.path().to_str().unwrap()),
-    );
+    let registry = Registry::new(provider.clone()).await;
+    let mut agent =
+        Agent::new_with_initial_working_dir(provider, registry, project.path().to_str());
     let before = agent.build_system_prompt_split(None).static_part;
-    assert!(before.contains("/early-skill "), "{before}");
+    assert!(before.contains("\n- early-skill: "), "{before}");
 
     write_skill("late-skill", "Installed after the prompt was cached");
 

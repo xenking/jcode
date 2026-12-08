@@ -91,15 +91,16 @@ async fn restored_session_keeps_the_system_prompt_it_was_sending() {
 
     let capture = SystemCapture::default();
     let provider: Arc<dyn Provider> = Arc::new(capture.clone());
+    let registry = Registry::new(provider.clone()).await;
     let mut first =
-        Agent::new_with_initial_working_dir(provider.clone(), Registry::empty(), project.to_str());
+        Agent::new_with_initial_working_dir(provider.clone(), registry.clone(), project.to_str());
     first.run_once_capture("first turn").await.unwrap();
     first.session.save().unwrap();
     let session_id = first.session_id().to_string();
     drop(first);
     let before = capture.0.lock().unwrap().last().cloned().unwrap();
     assert!(before.contains("Original project rule."), "{before}");
-    assert!(before.contains("/original-skill "), "{before}");
+    assert!(before.contains("\n- original-skill: "), "{before}");
 
     // The rollout edits AGENTS.md and installs a skill, then the daemon execs.
     std::fs::write(
@@ -109,7 +110,7 @@ async fn restored_session_keeps_the_system_prompt_it_was_sending() {
     .unwrap();
     write_project_skill(&project, "rollout-skill");
 
-    let mut restored = Agent::new(provider.clone(), Registry::empty());
+    let mut restored = Agent::new(provider.clone(), Registry::new(provider.clone()).await);
     restored
         .restore_session_with_working_dir(&session_id, project.to_str())
         .unwrap();
@@ -129,12 +130,11 @@ async fn restored_session_keeps_the_system_prompt_it_was_sending() {
     }));
 
     // A brand-new session in the same directory reads the current files.
-    let mut fresh =
-        Agent::new_with_initial_working_dir(provider, Registry::empty(), project.to_str());
+    let mut fresh = Agent::new_with_initial_working_dir(provider, registry, project.to_str());
     fresh.run_once_capture("new session").await.unwrap();
     let fresh_prompt = capture.0.lock().unwrap().last().cloned().unwrap();
     assert!(fresh_prompt.contains("A rule added by the rollout."));
-    assert!(fresh_prompt.contains("/rollout-skill "));
+    assert!(fresh_prompt.contains("\n- rollout-skill: "));
 }
 
 /// Moving a restored session to another directory must not keep the old
