@@ -77,6 +77,52 @@ fn cfg() -> ShakeConfig {
 }
 
 #[test]
+fn recoverable_shake_keeps_all_originals_on_store_failure() {
+    let mut messages = session(10, 1000, 1200);
+    let before = json(&messages);
+    let mut calls = 0;
+    let result = shake_recoverable(&mut messages, &cfg(), |_| {
+        calls += 1;
+        if calls == 2 {
+            Err("disk failure")
+        } else {
+            Ok("result:first".to_string())
+        }
+    });
+    assert_eq!(result, Err("disk failure"));
+    assert_eq!(json(&messages), before);
+}
+
+#[test]
+fn recoverable_shake_stores_exact_regions_before_replacing_them() {
+    let output = filler(900);
+    let fence = format!("```rust\n{}\n```", filler(900));
+    let xml = format!("<data>\n{}\n</data>", filler(900));
+    let mut messages = tool_pair("a", "read", &output).to_vec();
+    messages.push(text(Role::User, &format!("before\n{fence}\n{xml}\nafter")));
+    let config = ShakeConfig::rescue();
+    let mut originals = Vec::new();
+    let outcome = shake_recoverable(&mut messages, &config, |original| {
+        originals.push(original.to_string());
+        Ok::<_, ()>(format!("result:{}", originals.len()))
+    })
+    .unwrap();
+    assert!(matches!(
+        outcome,
+        ShakeOutcome::Shaken {
+            regions_elided: 3,
+            ..
+        }
+    ));
+    assert_eq!(originals, [output, fence, xml]);
+    let rendered = json(&messages);
+    assert!(rendered.contains("read_result result:1"));
+    assert!(rendered.contains("read_result result:2"));
+    assert!(rendered.contains("read_result result:3"));
+    assert!(!rendered.contains("re-run tool"));
+}
+
+#[test]
 fn elides_old_tool_results_and_keeps_tail() {
     let mut m = session(10, 1000, 1200);
     let out = shake(&mut m, &cfg());

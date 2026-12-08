@@ -439,6 +439,55 @@ pub fn preview(messages: &[Message], config: &ShakeConfig) -> ShakeOutcome {
 /// Elide stale large regions. See module docs.
 pub fn shake(messages: &mut [Message], config: &ShakeConfig) -> ShakeOutcome {
     let (candidates, outcome) = plan(messages, config);
+    apply_candidates(messages, candidates);
+    outcome
+}
+
+/// Store every original before modifying any message. A storage failure leaves
+/// the entire input unchanged, even if earlier stores succeeded.
+pub fn shake_recoverable<E>(
+    messages: &mut [Message],
+    config: &ShakeConfig,
+    mut store: impl FnMut(&str) -> Result<String, E>,
+) -> Result<ShakeOutcome, E> {
+    let (mut candidates, outcome) = plan(messages, config);
+    for candidate in &mut candidates {
+        let (original, placeholder) = match candidate {
+            Candidate::ToolResult {
+                msg,
+                block,
+                placeholder,
+            } => {
+                let ContentBlock::ToolResult { content, .. } = &messages[*msg].content[*block]
+                else {
+                    unreachable!()
+                };
+                (content.as_str(), placeholder)
+            }
+            Candidate::TextRange {
+                msg,
+                block,
+                start,
+                end,
+                placeholder,
+            } => {
+                let ContentBlock::Text { text, .. } = &messages[*msg].content[*block] else {
+                    unreachable!()
+                };
+                (&text[*start..*end], placeholder)
+            }
+        };
+        let handle = store(original)?;
+        *placeholder = placeholder.replace("; re-run tool to view", "");
+        if let Some(end) = placeholder.rfind(']') {
+            placeholder.insert_str(end, &format!("; use read_result {handle}"));
+        }
+    }
+    apply_candidates(messages, candidates);
+    Ok(outcome)
+}
+
+fn apply_candidates(messages: &mut [Message], candidates: Vec<Candidate>) {
     // Apply back to front so code-block byte offsets within a block stay valid.
     for c in candidates.into_iter().rev() {
         match c {
@@ -467,7 +516,6 @@ pub fn shake(messages: &mut [Message], config: &ShakeConfig) -> ShakeOutcome {
             }
         }
     }
-    outcome
 }
 
 #[cfg(test)]
