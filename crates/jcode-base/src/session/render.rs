@@ -5,11 +5,13 @@ mod context_messages;
 mod image_context_tests;
 #[cfg(test)]
 mod interruption_notice_tests;
+mod owner_prompts;
 #[cfg(test)]
 mod prompt_count_tests;
 mod response_stats;
 #[cfg(test)]
 mod setting_rows_tests;
+pub use owner_prompts::{OwnerPrompt, is_owner_prompt_row};
 pub(super) mod todo_receipt;
 
 use super::{Session, StoredDisplayRole, StoredMemoryInjection};
