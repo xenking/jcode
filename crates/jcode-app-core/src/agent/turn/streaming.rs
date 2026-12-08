@@ -373,7 +373,7 @@ impl LedgerAttempt {
 fn records_request_usage(session: &crate::session::Session) -> bool {
     !session.is_ephemeral()
         && (!session.is_debug()
-            || (std::env::var("JCODE_TEST_SESSION").as_deref() == Ok("1")
+            || (jcode_env::var("JCODE_TEST_SESSION").as_deref() == Ok("1")
                 && crate::storage::running_with_sandboxed_home()))
 }
 
