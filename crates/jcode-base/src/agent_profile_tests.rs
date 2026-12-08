@@ -78,7 +78,11 @@ fn custom_profile_and_unknown_name() {
     );
     let researcher = resolve_profile("researcher", &agents).unwrap();
     assert!(researcher.include_skills);
-    assert_eq!(researcher.tools.unwrap().len(), 2);
+    let tools = researcher.tools.unwrap();
+    for kept in ["read", "websearch"] {
+        assert!(tools.contains(kept), "{kept} stays allowed");
+    }
+    assert!(!tools.contains("bash"), "an unlisted tool stays out");
 
     let error = resolve_profile("nope", &agents).unwrap_err();
     assert!(
@@ -143,4 +147,28 @@ fn narrowing_only_removes_tools() {
     task.narrow_selection(&mut allowed, &mut disabled);
     assert!(allowed.is_none());
     assert!(disabled.contains("macos_computer_use"));
+}
+
+#[test]
+fn every_allowlist_keeps_read_result() {
+    let custom = agents_with(
+        "narrow",
+        AgentProfileConfig {
+            tools: Some(vec!["read".to_string()]),
+            ..AgentProfileConfig::default()
+        },
+    );
+    for (name, agents) in BUILTIN_PROFILE_NAMES
+        .iter()
+        .map(|name| (*name, AgentsConfig::default()))
+        .chain([("narrow", custom)])
+    {
+        let Some(tools) = resolve_profile(name, &agents).unwrap().tools else {
+            continue;
+        };
+        assert!(
+            tools.contains("read_result"),
+            "{name} gets stored-result handles and must be able to open them"
+        );
+    }
 }

@@ -61,6 +61,10 @@ const ORCHESTRATOR_TOOLS: &[&str] = &[
 /// UI-driving tools a delegated implementer has no use for.
 const TASK_EXCLUDED_TOOLS: &[&str] = &["macos_computer_use", "desktop", "rollout_wait"];
 
+/// Any tool result over the inline limit is replaced by a handle, for every
+/// session. An allowlist without this tool leaves the agent unable to open it.
+const STORED_RESULT_READER: &str = "read_result";
+
 pub const BUILTIN_PROFILE_NAMES: &[&str] = &["orchestrator", "task", "sonic", "scout", "reviewer"];
 
 fn names(list: &[&str]) -> Option<Vec<String>> {
@@ -184,9 +188,13 @@ pub fn resolve_profile(name: &str, agents: &AgentsConfig) -> Result<ResolvedAgen
         instructions: instructions
             .map(|text| text.trim().to_string())
             .filter(|text| !text.is_empty()),
-        tools: merged
-            .tools
-            .map(|tools| tools.iter().map(|tool| normalize(tool)).collect()),
+        tools: merged.tools.map(|tools| {
+            tools
+                .iter()
+                .map(|tool| normalize(tool))
+                .chain([STORED_RESULT_READER.to_string()])
+                .collect()
+        }),
         exclude_tools: merged
             .exclude_tools
             .unwrap_or_default()
