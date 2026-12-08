@@ -508,7 +508,7 @@ mod tests {
             .unwrap();
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn stalled_upgrade_has_bounded_startup_and_cancels_connection() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let gateway = format!("http://{}", listener.local_addr().unwrap());
@@ -519,6 +519,8 @@ mod tests {
         let (stream, _) = listener.accept().await.unwrap();
         let mut stream = BufReader::new(stream);
         headers(&mut stream).await;
+        // Finish the real TCP handshake before accelerating the stalled reply.
+        tokio::time::pause();
         tokio::time::advance(std::time::Duration::from_secs(16)).await;
         assert!(
             attempt

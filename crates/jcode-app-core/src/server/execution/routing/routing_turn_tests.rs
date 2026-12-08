@@ -115,7 +115,7 @@ fn account(raw: &str) -> AccountId {
 fn a_routing_gate_choice_replaces_a_temporary_fallback() {
     let _home = Home::new();
     let provider = Probe::new("OpenCode Go");
-    let mut agent = Agent::new(provider, Registry::empty());
+    let mut agent = with_history(Agent::new(provider, Registry::empty()));
     let (events, _rx) = mpsc::unbounded_channel();
     let control = crate::server::SessionControlHandle::new(
         agent.session_id(),
