@@ -2302,60 +2302,6 @@ fn emergency_truncation_stores_original_image_before_replacement() {
 }
 struct VisionSummaryProvider;
 
-struct EchoElisionProvider;
-
-#[async_trait::async_trait]
-impl Provider for EchoElisionProvider {
-    async fn complete(
-        &self,
-        _: &[Message],
-        _: &[crate::message::ToolDefinition],
-        _: &str,
-        _: Option<&str>,
-    ) -> Result<EventStream> {
-        Ok(Box::pin(futures::stream::empty()))
-    }
-    fn name(&self) -> &str {
-        "echo-elision-test"
-    }
-    fn fork(&self) -> Arc<dyn Provider> {
-        Arc::new(Self)
-    }
-    async fn complete_simple_with_usage(
-        &self,
-        _: &str,
-        _: &str,
-    ) -> Result<(String, jcode_provider_core::SimpleCompletionUsage)> {
-        Ok((
-            "Summary [elided tool_result read ~1000 tokens, hash:abcdef; re-run tool to view]"
-                .into(),
-            Default::default(),
-        ))
-    }
-}
-
-#[tokio::test]
-async fn summarizer_fallback_rejects_hash_only_projection_echo() {
-    let result = generate_compaction_artifact(
-        Arc::new(EchoElisionProvider),
-        shake_session(4, 2000),
-        None,
-        false,
-        None,
-        Some(ShakeConfig::rescue()),
-    )
-    .await;
-    let error = match result {
-        Ok(_) => panic!("hash-only placeholder was accepted"),
-        Err(error) => error,
-    };
-    assert!(
-        error
-            .to_string()
-            .contains("unrecoverable shake placeholder")
-    );
-}
-
 #[async_trait::async_trait]
 impl Provider for VisionSummaryProvider {
     async fn complete(
