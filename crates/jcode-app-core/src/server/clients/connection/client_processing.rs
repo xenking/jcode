@@ -1235,24 +1235,8 @@ pub(super) fn move_tool_to_background(
 }
 
 #[cfg(test)]
-mod delivered_replay_tests {
-    use super::delivered_replay_is_reminder_only;
-
-    #[test]
-    fn reminder_only_replay_is_suppressed() {
-        assert!(delivered_replay_is_reminder_only("", 0));
-        assert!(delivered_replay_is_reminder_only("  \n", 0));
-    }
-
-    #[test]
-    fn queued_followup_with_delivered_reminder_is_not_suppressed() {
-        assert!(!delivered_replay_is_reminder_only(
-            "please also fix the tests",
-            0
-        ));
-        assert!(!delivered_replay_is_reminder_only("", 1));
-    }
-}
+#[path = "client_processing_delivered_replay_tests.rs"]
+mod delivered_replay_tests;
 
 #[cfg(test)]
 mod queued_claim_tests {

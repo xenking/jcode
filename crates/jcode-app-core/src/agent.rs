@@ -99,7 +99,7 @@ pub(crate) use turn_ownership::{
 };
 #[path = "agent/turn/turn_streaming_mpsc.rs"]
 mod turn_streaming_mpsc;
-pub(crate) use turn_streaming_mpsc::UncheckpointedNativeTool;
+pub(crate) use streaming::UncheckpointedNativeTool;
 #[path = "agent/session/utils.rs"]
 mod utils;
 

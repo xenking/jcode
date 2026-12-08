@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod runtime_command;
+
 impl BridgeState {
     pub(super) fn translate_event(&mut self, event: &Value, legacy_text: bool) -> Vec<ServerFrame> {
         let history_activity = if self.turn_fence.scoped() {
@@ -11,30 +13,7 @@ impl BridgeState {
         };
         let kind = event["type"].as_str().unwrap_or("");
         if kind == "runtime_command_result" {
-            let Some(api_id) = self.take_simple(
-                event["id"].as_u64().unwrap_or(0),
-                SimpleKind::RuntimeCommand,
-            ) else {
-                return vec![];
-            };
-            let Ok(command) = serde_json::from_value(event["command"].clone()) else {
-                return vec![ServerFrame::reply(
-                    api_id,
-                    ApiEvent::Error {
-                        code: ErrorCode::Internal,
-                        message: "Invalid runtime command response".into(),
-                    },
-                )];
-            };
-            return vec![ServerFrame::reply(
-                api_id,
-                ApiEvent::RuntimeCommandResult {
-                    session_id: self.session_id.clone().unwrap_or_default(),
-                    command,
-                    data: event["data"].clone(),
-                    message: event["message"].as_str().unwrap_or("").into(),
-                },
-            )];
+            return self.translate_runtime_command_result(event);
         }
         // Filter stale owner callbacks before updating any turn/text state.
         if kind == "tool_call"

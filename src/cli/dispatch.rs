@@ -26,26 +26,10 @@ use provider_init::ProviderChoice;
 mod debug_parent;
 mod run;
 use debug_parent::*;
-/// Optional configuration may be absent, but invalid Unicode is diagnostic.
-fn optional_env(key: &str) -> Option<String> {
-    match jcode_env::var(key) {
-        Ok(value) => Some(value),
-        Err(std::env::VarError::NotPresent) => None,
-        Err(error) => {
-            crate::logging::warn(&format!("Cannot read {key}: {error}"));
-            None
-        }
-    }
-}
-
+mod environment;
+use environment::optional_env;
 #[cfg(unix)]
-fn validate_serverless_context_guard(required: bool, serverless: bool) -> Result<()> {
-    anyhow::ensure!(
-        !required || serverless,
-        "--require-serverless-context requires --serverless and cannot use local inference"
-    );
-    Ok(())
-}
+use environment::validate_serverless_context_guard;
 
 pub(crate) async fn run_main(mut args: Args) -> Result<()> {
     args.validate_run_options()?;

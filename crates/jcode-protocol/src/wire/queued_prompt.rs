@@ -110,4 +110,3 @@ impl From<QueuedPromptWire> for QueuedPrompt {
         }
     }
 }
-
