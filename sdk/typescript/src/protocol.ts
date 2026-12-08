@@ -18,6 +18,13 @@ export const SIDE_QUESTIONS_CAPABILITY = "side_questions_v1";
 export const ROUTING_CAPABILITY = "routing_v1";
 export const USAGE_STATS_CAPABILITY = "usage_stats";
 
+export interface PromptPreview {
+  ordinal: number;
+  text: string;
+  truncated?: boolean;
+  ask?: boolean;
+}
+
 /** The last time a keepalive request warmed a cached prefix. */
 export interface CacheKeepaliveHit {
   at_ms: number;
@@ -770,6 +777,7 @@ export type ApiRequest =
   | { req: "get_compacted_history"; session_id: string; visible_messages: number }
   | { req: "get_history_page"; session_id: string; before: string | null; limit: number; compact_error_runs?: boolean }
   | { req: "get_history_image_chunk"; session_id: string; key: string; offset: number }
+  | { req: "get_prompt_previews"; session_id: string; from: number; limit: number }
   | { req: "list_session_images"; session_id: string }
   | { req: "get_session_image"; session_id: string; image_id: string; offset: number }
   | { req: "session_context_breakdown"; session_id?: string | null; model?: string | null; cwd?: string | null; summary_only?: boolean; include_snapcompact?: boolean }
@@ -1066,6 +1074,7 @@ export type ApiEvent =
   | { ev: "rollout_admission"; session_id: string; hold: RolloutAdmissionHold | null }
   | { ev: "queued_prompt_removed"; session_id: string; prompt_id: string; outcome: QueuedPromptRemovalOutcome }
   | { ev: "queued_prompt_edited"; session_id: string; prompt_id: string; outcome: QueuedPromptEditOutcome }
+  | { ev: "prompt_previews"; session_id: string; total: number; previews: PromptPreview[] }
   | { ev: "session_images"; session_id: string; images: unknown[] }
   | { ev: "session_image"; session_id: string; image_id: string; media_type: string; offset: number; total: number; data: string }
   | {
@@ -1405,6 +1414,7 @@ export const KNOWN_EVENT_KINDS = [
   "rollout_admission",
   "queued_prompt_removed",
   "queued_prompt_edited",
+  "prompt_previews",
   "session_images",
   "session_image",
   "context_breakdown",
@@ -1536,6 +1546,7 @@ export const KNOWN_REQUEST_KINDS = [
   "get_queued_prompts",
   "remove_queued_prompt",
   "reorder_queued_prompts",
+  "get_prompt_previews",
   "list_session_images",
   "get_session_image",
   "session_context_breakdown",

@@ -369,6 +369,27 @@ impl ClientConnection {
                     return Ok(Outcome::Close);
                 }
             }
+            Request::GetPromptPreviews {
+                id,
+                session_id,
+                from,
+                limit,
+            } => {
+                if handle_prompt_previews(
+                    id,
+                    &session_id,
+                    &self.client_session_id,
+                    &self.agent,
+                    &self.writer,
+                    from,
+                    limit,
+                )
+                .await
+                .is_err()
+                {
+                    return Ok(Outcome::Close);
+                }
+            }
             Request::ListSessionImages { id, session_id } => {
                 if handle_session_images(
                     id,

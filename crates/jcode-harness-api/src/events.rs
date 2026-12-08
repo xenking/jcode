@@ -106,6 +106,12 @@ pub enum ApiEvent {
         before: Option<String>,
     },
 
+    PromptPreviews {
+        session_id: String,
+        total: usize,
+        previews: Vec<jcode_protocol::PromptPreview>,
+    },
+
     HistoryImageChunk {
         session_id: String,
         key: String,

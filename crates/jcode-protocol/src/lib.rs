@@ -43,6 +43,8 @@ impl std::fmt::Debug for ProviderOAuthEmail {
 
 mod routing;
 pub use routing::*;
+mod prompt_preview;
+pub use prompt_preview::*;
 mod screen;
 pub use screen::*;
 mod notifications;
@@ -879,6 +881,7 @@ impl Request {
             Request::GetModelCatalog { id, .. } => *id,
             Request::GetCompactedHistory { id, .. } => *id,
             Request::GetHistoryPage { id, .. } => *id,
+            Request::GetPromptPreviews { id, .. } => *id,
             Request::GetHistoryImageChunk { id, .. } => *id,
             Request::ListSessionImages { id, .. } | Request::GetSessionImage { id, .. } => *id,
             Request::SessionContextBreakdown { id, .. } | Request::SessionShakeTools { id, .. } => {

@@ -409,6 +409,13 @@ pub enum ApiRequest {
         compact_error_runs: bool,
     },
 
+    /// Text-only owner prompt previews by session-wide ordinal.
+    GetPromptPreviews {
+        session_id: String,
+        from: usize,
+        limit: usize,
+    },
+
     GetHistoryImageChunk {
         session_id: String,
         key: String,

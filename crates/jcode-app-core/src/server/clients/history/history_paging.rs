@@ -307,3 +307,42 @@ pub(in crate::server) async fn handle_get_compacted_history(
     timing.result(&result);
     result.map_err(Into::into)
 }
+
+pub(in crate::server) async fn handle_prompt_previews(
+    id: u64,
+    requested_session_id: &str,
+    session_id: &str,
+    agent: &Arc<Mutex<Agent>>,
+    writer: &Arc<Mutex<WriteHalf>>,
+    from: usize,
+    limit: usize,
+) -> Result<()> {
+    // Only the attached session: a client never reads another session's prompts.
+    let result = if requested_session_id != session_id {
+        Err("session is not attached".to_owned())
+    } else if let Ok(guard) = agent.try_lock() {
+        // Live session: includes the turn in flight.
+        Ok(Agent::read_session(&guard, |session| {
+            bounded::prompt_previews(session, from, limit)
+        }))
+    } else {
+        crate::session::Session::load_for_remote_startup(session_id)
+            .or_else(|_| crate::session::Session::load_startup_stub(session_id))
+            .map_err(|e| e.to_string())
+            .map(|session| bounded::prompt_previews(&session, from, limit))
+    };
+    let event = match result {
+        Ok((total, previews)) => ServerEvent::PromptPreviews {
+            id,
+            session_id: session_id.to_owned(),
+            total,
+            previews,
+        },
+        Err(message) => ServerEvent::Error {
+            id,
+            message,
+            retry_after_secs: None,
+        },
+    };
+    super::super::client_writer::write_direct_event(writer, &event).await
+}

@@ -806,6 +806,15 @@ pub enum ServerEvent {
         before: Option<String>,
     },
 
+    #[serde(rename = "prompt_previews")]
+    PromptPreviews {
+        id: u64,
+        session_id: String,
+        /// Owner prompts in the session, so the client can size its rail.
+        total: usize,
+        previews: Vec<crate::PromptPreview>,
+    },
+
     #[serde(rename = "history_image_chunk")]
     HistoryImageChunk {
         id: u64,

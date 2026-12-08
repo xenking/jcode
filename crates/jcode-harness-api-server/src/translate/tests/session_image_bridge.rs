@@ -69,3 +69,39 @@ fn session_image_requests_require_the_matching_attachment() {
         );
     }
 }
+
+#[test]
+fn prompt_preview_requests_are_correlated_and_session_scoped() {
+    let mut state = BridgeState {
+        session_id: Some("s1".into()),
+        ..Default::default()
+    };
+    let out = state.api_request_to_legacy(
+        &json!({"req":"get_prompt_previews", "id":81, "session_id":"s1", "from":128, "limit":128}),
+    );
+    let [Outbound::Legacy(wire)] = out.as_slice() else {
+        panic!("unexpected response: {out:?}")
+    };
+    assert_eq!(wire["type"], "get_prompt_previews");
+    assert_eq!(wire["session_id"], "s1");
+    assert_eq!(
+        (wire["from"].as_u64(), wire["limit"].as_u64()),
+        (Some(128), Some(128))
+    );
+    let frames = state.legacy_event_to_api(&json!({
+        "type":"prompt_previews", "id":wire["id"], "session_id":"s1", "total":300,
+        "previews":[{"ordinal":128, "text":"old request", "truncated":true}]
+    }));
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].reply_to, Some(81));
+    assert!(matches!(&frames[0].event,
+        ApiEvent::PromptPreviews { session_id, total: 300, previews }
+        if session_id == "s1" && previews[0].ordinal == 128 && previews[0].truncated && !previews[0].ask
+    ));
+    let out = state.api_request_to_legacy(
+        &json!({"req":"get_prompt_previews", "id":82, "session_id":"other", "from":0, "limit":1}),
+    );
+    assert!(
+        matches!(&out[..], [Outbound::Reply(frame)] if matches!(frame.event, ApiEvent::Error { code: ErrorCode::UnknownSession, .. }))
+    );
+}

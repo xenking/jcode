@@ -50,25 +50,7 @@ pub(super) fn records(session: &crate::session::Session) -> Result<Vec<String>, 
     let mut records = Vec::with_capacity(image_rows.len());
     let mut prompt_offset = 0usize;
     for (index, message) in messages.into_iter().enumerate() {
-        let text = message.content.trim();
-        // Match Desktop's numbered user turns, including completed ask decisions.
-        let is_prompt = (message.role == "tool"
-            && message
-                .tool_data
-                .as_ref()
-                .is_some_and(|tool| jcode_session_types::is_ask_tool(&tool.name))
-            && jcode_session_types::AskRecord::resolve(message.ask.as_deref(), text).is_some())
-            || (message.role == "user"
-                && !text.is_empty()
-                && !crate::todo::is_auto_poke_message(text)
-                && ![
-                    "**Background task** `",
-                    "**Background task started** `",
-                    "**Background task progress** `",
-                    "**Background task stalled** `",
-                ]
-                .iter()
-                .any(|prefix| text.starts_with(prefix)));
+        let is_prompt = is_owner_prompt(&message);
         #[derive(Serialize)]
         struct PagedTool {
             id: String,
@@ -124,6 +106,91 @@ pub(super) fn records(session: &crate::session::Session) -> Result<Vec<String>, 
         records.push(serde_json::json!({"message":{"role":"system","content":""}, "images":image_rows.remove(0)}).to_string());
     }
     Ok(records)
+}
+
+/// Desktop's numbered user turns, including completed ask decisions. The
+/// ordinal of a turn is the count of earlier rows passing this test.
+fn is_owner_prompt(message: &crate::session::RenderedMessage) -> bool {
+    let text = message.content.trim();
+    (message.role == "tool"
+        && message
+            .tool_data
+            .as_ref()
+            .is_some_and(|tool| jcode_session_types::is_ask_tool(&tool.name))
+        && jcode_session_types::AskRecord::resolve(message.ask.as_deref(), text).is_some())
+        || (message.role == "user"
+            && !text.is_empty()
+            && !crate::todo::is_auto_poke_message(text)
+            && ![
+                "**Background task** `",
+                "**Background task started** `",
+                "**Background task progress** `",
+                "**Background task stalled** `",
+            ]
+            .iter()
+            .any(|prefix| text.starts_with(prefix)))
+}
+
+/// Total owner prompts and a text-only window of them starting at `from`.
+/// Only text is returned: no images, tool payloads or service rows.
+pub(super) fn prompt_previews(
+    session: &crate::session::Session,
+    from: usize,
+    limit: usize,
+) -> (usize, Vec<crate::protocol::PromptPreview>) {
+    // Same rendering as `records`, so ordinals equal paged `prompt_offset`s.
+    let (messages, _, _, _) =
+        crate::session::render_messages_and_images_with_ids(session, usize::MAX);
+    let limit = limit.clamp(1, crate::protocol::MAX_PROMPT_PREVIEWS);
+    let mut previews = Vec::new();
+    let mut total = 0usize;
+    for message in &messages {
+        if !is_owner_prompt(message) {
+            continue;
+        }
+        if total >= from && previews.len() < limit {
+            let ask = message.role == "tool";
+            let (text, truncated) = preview_text(&message.content);
+            previews.push(crate::protocol::PromptPreview {
+                ordinal: total,
+                text,
+                truncated,
+                ask,
+            });
+        }
+        total += 1;
+    }
+    (total, previews)
+}
+
+/// Visible prompt text with service blocks and encoded payloads removed,
+/// capped at [`crate::protocol::PROMPT_PREVIEW_CHARS`].
+pub(super) fn preview_text(raw: &str) -> (String, bool) {
+    let mut text = String::with_capacity(raw.len().min(4096));
+    let mut rest = raw;
+    while let Some(start) = rest.find("<system-reminder>") {
+        text.push_str(&rest[..start]);
+        rest = match rest[start..].find("</system-reminder>") {
+            Some(end) => &rest[start + end + "</system-reminder>".len()..],
+            None => "",
+        };
+    }
+    text.push_str(rest);
+    let mut words: Vec<&str> = Vec::new();
+    for word in text.split_whitespace() {
+        let encoded = word.contains(";base64,")
+            || (word.len() > 120
+                && word.bytes().all(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_')
+                }));
+        words.push(if encoded { "[attachment]" } else { word });
+    }
+    let joined = words.join(" ");
+    let limit = crate::protocol::PROMPT_PREVIEW_CHARS;
+    match joined.char_indices().nth(limit) {
+        Some((cut, _)) => (format!("{}…", joined[..cut].trim_end()), true),
+        None => (joined, false),
+    }
 }
 
 // JSON can expand each byte to six bytes when escaped. This keeps the entire

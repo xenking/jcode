@@ -38,6 +38,7 @@ const REQUIRES_ATTACH: &[&str] = &[
     "get_history_page",
     "get_history_image_chunk",
     "list_session_images",
+    "get_prompt_previews",
     "get_session_image",
     "get_compacted_history",
     "list_models",
@@ -607,6 +608,14 @@ impl BridgeState {
                     .push((id, api_id, SimpleKind::HistoryImageChunk));
                 vec![Outbound::Legacy(
                     json!({"type":"get_history_image_chunk", "id":id, "key":request["key"], "offset":request["offset"]}),
+                )]
+            }
+            "get_prompt_previews" => {
+                let id = self.legacy_id();
+                self.pending_simple
+                    .push((id, api_id, SimpleKind::PromptPreviews));
+                vec![Outbound::Legacy(
+                    json!({"type":"get_prompt_previews", "id":id, "session_id":request["session_id"], "from":request["from"], "limit":request["limit"]}),
                 )]
             }
             "list_session_images" => {

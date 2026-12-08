@@ -79,6 +79,7 @@ const CAPABILITIES: &[Capability] = &[
         "getHistoryPageCompactErrors",
     ),
     cap("get_history_image", "getHistoryImage"),
+    cap("get_prompt_previews", "getPromptPreviews"),
     cap("get_compacted_history", "getCompactedHistory"),
     cap("get_history_with_images", "getHistoryWithImages"),
     cap("peek_session", "peekSession"),

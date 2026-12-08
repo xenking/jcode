@@ -932,6 +932,26 @@ impl BridgeState {
                     },
                 )]
             }
+            "prompt_previews" => {
+                let Some(api_id) = self.take_simple(
+                    event["id"].as_u64().unwrap_or(0),
+                    SimpleKind::PromptPreviews,
+                ) else {
+                    return vec![];
+                };
+                let previews = match Self::daemon_list(event, "previews") {
+                    Ok(previews) => previews,
+                    Err(error) => return Self::invalid_daemon_event(Some(api_id), error),
+                };
+                vec![ServerFrame::reply(
+                    api_id,
+                    ApiEvent::PromptPreviews {
+                        session_id: event["session_id"].as_str().unwrap_or("").to_owned(),
+                        total: event["total"].as_u64().unwrap_or(0) as usize,
+                        previews,
+                    },
+                )]
+            }
             "session_images" => {
                 let Some(api_id) =
                     self.take_simple(event["id"].as_u64().unwrap_or(0), SimpleKind::SessionImages)

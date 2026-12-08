@@ -22,7 +22,7 @@ use super::client_session::{
 };
 use super::client_state::{
     handle_get_compacted_history, handle_get_history, handle_get_model_catalog, handle_get_state,
-    handle_history_image_chunk, handle_history_page, handle_session_images,
+    handle_history_image_chunk, handle_history_page, handle_prompt_previews, handle_session_images,
 };
 use super::client_writer::{
     event_for_transport, send_client_event_best_effort, write_direct_event,

@@ -974,6 +974,13 @@ export class JcodeClient extends EventEmitter {
     }
   }
 
+  /** Text-only owner prompt previews from ordinal `from` (server caps `limit` at 256). */
+  async getPromptPreviews(sessionId: string, from: number, limit: number) {
+    const frame = await this.expectReply({ req: "get_prompt_previews", session_id: sessionId, from, limit }, "prompt_previews");
+    if (frame.session_id !== sessionId) throw new HarnessError("protocol", "Prompt previews for another session");
+    return { total: frame.total, previews: frame.previews };
+  }
+
   async getCompactedHistory(sessionId: string, visibleMessages: number) {
     return this.expectReply(
       { req: "get_compacted_history", session_id: sessionId, visible_messages: visibleMessages },

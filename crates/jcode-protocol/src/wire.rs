@@ -374,6 +374,16 @@ pub enum Request {
         compact_error_runs: bool,
     },
 
+    /// Text-only previews of owner prompts by session-wide ordinal, so a
+    /// client can label history it has not paged in yet.
+    #[serde(rename = "get_prompt_previews")]
+    GetPromptPreviews {
+        id: u64,
+        session_id: String,
+        from: usize,
+        limit: usize,
+    },
+
     /// A bounded slice of a lazily loaded history image (base64 bytes).
     #[serde(rename = "get_history_image_chunk")]
     GetHistoryImageChunk { id: u64, key: String, offset: usize },
