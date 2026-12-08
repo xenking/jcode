@@ -85,4 +85,3 @@ fn external_previews_index_tool_blocks_at_their_own_weight() {
         "{index:?}"
     );
 }
-

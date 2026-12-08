@@ -99,4 +99,3 @@ fn test_recover_session_without_tools_clears_streaming_preview_diagram() {
     );
     crate::tui::mermaid::clear_active_diagrams();
 }
-
