@@ -918,6 +918,7 @@ mod tests {
         let overlay = UsageOverlay::from_provider_reports(
             &[jcode_usage_types::ProviderUsage {
                 provider_name: "Claude".to_string(),
+                models: None,
                 limits: vec![jcode_usage_types::UsageLimit {
                     name: "5h".to_string(),
                     usage_percent: 92.0,

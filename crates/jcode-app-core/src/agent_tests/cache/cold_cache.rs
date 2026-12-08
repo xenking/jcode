@@ -848,7 +848,7 @@ async fn compaction_wire_preserves_user_text_plan_environment_and_native_fallbac
     }
     for expected in [
         "# Session Context",
-        "[x] Set up fixtures",
+        "1 completed (not listed)",
         "[>] Verify exact recovery",
     ] {
         assert!(
@@ -856,6 +856,11 @@ async fn compaction_wire_preserves_user_text_plan_environment_and_native_fallbac
             "missing {expected}"
         );
     }
+    assert!(
+        !texts
+            .iter()
+            .any(|text| text.contains("[x] Set up fixtures"))
+    );
     assert!(!texts.contains(&oversized.as_str()));
     assert!(!texts.contains(&"Not user-authored: background-only note"));
     assert!(!wire.to_string().contains("opaque-checkpoint"));

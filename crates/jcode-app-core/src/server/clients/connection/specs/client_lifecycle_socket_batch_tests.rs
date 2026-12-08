@@ -234,7 +234,31 @@ async fn interrupt_batch(mode: &str, text_then_image: bool) {
         json!({"type":"interrupt_queued_prompts","id":5,"ids":["a","b"]}),
     )
     .await;
-    until(&mut peer_reader, |e| matches!(e, ServerEvent::SoftInterruptInjected { client_ids, .. } if client_ids == &["a", "b"])).await;
+    for (expected_id, expected_content) in [
+        ("a", "first queued"),
+        ("b", if text_then_image { "" } else { "second queued" }),
+    ] {
+        until(&mut peer_reader, |event| match event {
+            ServerEvent::SoftInterruptInjected {
+                client_ids,
+                content,
+                author,
+                display_role,
+                point,
+                ..
+            } if point == "turn_start" && client_ids == &[expected_id] => {
+                assert_eq!(content, expected_content);
+                assert_eq!(
+                    author, &None,
+                    "legacy user input must not be attributed to automation"
+                );
+                assert_ne!(display_role.as_deref(), Some("system"));
+                true
+            }
+            _ => false,
+        })
+        .await;
+    }
     tokio::time::timeout(Duration::from_secs(2), async {
         while provider.calls.load(Ordering::SeqCst) < 2 {
             tokio::task::yield_now().await;
@@ -244,6 +268,17 @@ async fn interrupt_batch(mode: &str, text_then_image: bool) {
     .expect("batch turn was not started promptly");
     let messages = provider.messages.lock().unwrap().clone();
     assert_eq!(messages.len(), 2, "{messages:?}");
+    assert!(
+        messages[1]
+            .iter()
+            .any(|message| message.contains("first queued"))
+    );
+    assert!(
+        !messages[1]
+            .iter()
+            .any(|message| message.contains("Automation") && message.contains("first queued")),
+        "legacy human text was decorated as automation: {messages:?}"
+    );
     let journal = crate::session::Session::load(&session_id).unwrap();
     if text_then_image {
         let items: Vec<_> = journal
