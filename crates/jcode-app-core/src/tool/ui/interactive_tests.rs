@@ -513,7 +513,10 @@ async fn checkpointed_wait_receives_the_original_answer_once() {
 }
 
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn a_saved_grant_does_not_create_a_checkpointed_owner_wait() {
+    let _env = crate::storage::lock_test_env();
+    let _home = StopHome::new();
     let session = crate::id::new_id("session");
     let call = "granted-mcp-call";
     let approval = jcode_tool_core::McpApprovalRequest {
@@ -553,11 +556,10 @@ async fn a_saved_grant_does_not_create_a_checkpointed_owner_wait() {
     checkpoint_cards(&[(session.clone(), call.into())], true).unwrap();
     drop(waiting);
 
-    let answer = MCP_CHECKPOINTABLE
-        .scope((), prepare())
+    let prepared = MCP_CHECKPOINTABLE.scope((), prepare()).await.unwrap();
+    let answer = tokio::time::timeout(Duration::from_secs(3), prepared)
         .await
-        .unwrap()
-        .await
+        .expect("a saved grant must resolve without waiting for a client")
         .unwrap();
     assert_eq!(mcp_decision(&answer.response), ApprovalChoice::AllowOnce);
     assert!(owned_pending(&session).is_empty());
