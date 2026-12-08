@@ -52,9 +52,7 @@ impl Tool for ComputerTool {
     }
 
     fn description(&self) -> &str {
-        "Control macOS through the open local Jcode Desktop session with user consent: screenshot, ocr, ui tree, click, type, keys, background \
-         Accessibility actions, apps, windows, clipboard, AppleScript. Coordinates are in points. \
-         Prefer background AX over moving the cursor, and act only on the requested task."
+        "Control macOS through Jcode Desktop with user consent. Prefer background Accessibility actions over moving the cursor. Act only on the requested task."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -73,19 +71,19 @@ impl Tool for ComputerTool {
                 "category": {
                     "type": "string",
                     "enum": ["mouse","keyboard","observe","ax","windows","apps","clipboard","scripting","system","setup","all"],
-                    "description": "For action='discover': which group to return full action specs for."
+                    "description": "Action group for discover."
                 },
-                "x": { "type": "number", "description": "Screen X in points (top-left origin)." },
-                "y": { "type": "number", "description": "Screen Y in points." },
+                "x": { "type": "number", "description": "X and Y use screen points from the top left." },
+                "y": { "type": "number" },
                 "text": { "type": "string", "description": "Text for type / set_clipboard / notify." },
-                "keys": { "type": "string", "description": "Key chord, e.g. cmd+space, return, esc, ctrl+shift+t." },
+                "keys": { "type": "string", "description": "Key chord, e.g. cmd+space." },
                 "app": { "type": "string", "description": "Target app/process name (AX, windows, scripting scope)." },
                 "role": { "type": "string", "description": "AX role filter for find_element, e.g. AXButton." },
-                "title": { "type": "string", "description": "AX title/label substring for find_element." },
+                "title": { "type": "string", "description": "AX title or label substring." },
                 "value": { "type": "string", "description": "Value to match (find_element) or set (set_value)." },
                 "element": {
                     "type": "object",
-                    "description": "{app, path:[child indices]} from find_element/ui.",
+                    "description": "Child index path from find_element/ui.",
                     "properties": {
                         "app": { "type": "string" },
                         "path": { "type": "array", "items": { "type": "integer" } }
@@ -99,7 +97,7 @@ impl Tool for ComputerTool {
                 "dy": { "type": "integer" },
                 "w": { "type": "number" },
                 "h": { "type": "number" },
-                "window_id": { "type": "integer", "description": "Window id (from list_windows)." },
+                "window_id": { "type": "integer", "description": "From list_windows." },
                 "view": { "type": "string", "enum": ["ax","image","ax_image"] },
                 "query": { "type": "string" },
                 "budget": { "type": "integer" },
@@ -113,7 +111,7 @@ impl Tool for ComputerTool {
                 "timeout_ms": { "type": "integer" },
                 "region": { "type": "array", "items": { "type": "number" }, "description": "ocr region [x,y,w,h]; omit for full screen." },
                 "level": { "type": "number", "description": "set_brightness 0..1." },
-                "dry_run": { "type": "boolean", "description": "Mutating actions: report intended action without doing it." }
+                "dry_run": { "type": "boolean", "description": "Preview mutations without running them." }
             }
         })
     }

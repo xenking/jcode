@@ -228,7 +228,7 @@ impl Agent {
                     .prompt
                     .bootstrap_sources()
                     .expect("unfrozen prompt has bootstrap sources");
-                let (text, skills_chars) = self.render_static_prompt(sources);
+                let (text, skills_chars) = self.render_static_prompt(sources, &self.model_prompt());
                 (
                     text,
                     self.session.system_prompt().is_some(),
@@ -252,6 +252,7 @@ impl Agent {
     fn render_static_prompt(
         &self,
         sources: &crate::prompt::StaticPromptSources,
+        model_prompt: &crate::model_prompt::ModelPrompt,
     ) -> (String, usize) {
         if let Some(override_prompt) = self.session.system_prompt() {
             return (
@@ -269,11 +270,10 @@ impl Agent {
                 && registry.try_has_tool(name).unwrap_or(true)
         };
         let profile = self.profile_prompt();
-        let model_prompt = self.model_prompt();
         let composition = crate::prompt::PromptComposition {
             tool_gate: Some(&tool_gate),
             profile: profile.as_ref(),
-            model_prompt: Some(&model_prompt),
+            model_prompt: Some(model_prompt),
         };
         let (text, skills_chars) =
             self.prompt
@@ -281,7 +281,7 @@ impl Agent {
         (self.append_session_system_prompt(text), skills_chars)
     }
 
-    /// `[[agents.model_prompts]]` for the model this session runs on now.
+    /// Family guidance and user model prompt rules for the current model.
     pub(super) fn model_prompt(&self) -> crate::model_prompt::ModelPrompt {
         crate::model_prompt::resolve(
             &crate::config::config().agents,
@@ -296,7 +296,8 @@ impl Agent {
     pub(super) fn freeze_static_prompt(&mut self) {
         self.rerender_after_model_prompt_change();
         if let Some(sources) = self.prompt.bootstrap_sources() {
-            let (text, skills_chars) = self.render_static_prompt(sources);
+            let model_prompt = self.model_prompt();
+            let (text, skills_chars) = self.render_static_prompt(sources, &model_prompt);
             let snapshot = crate::prompt::StaticPromptSnapshot {
                 text,
                 file_versions: self
@@ -305,7 +306,7 @@ impl Agent {
                     .is_none()
                     .then(|| sources.files.versions()),
                 skills_chars: Some(skills_chars),
-                model_prompt_key: self.model_prompt().key,
+                model_prompt_key: model_prompt.key,
                 rendered_for_model: self.provider.model(),
             };
             self.prompt.freeze(snapshot);

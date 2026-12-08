@@ -54,14 +54,10 @@ impl Tool for WebFetchTool {
             "required": ["url"],
             "properties": {
                 "intent": super::intent_schema_property(),
-                "url": {
-                    "type": "string",
-                    "description": "URL."
-                },
+                "url": {"type": "string"},
                 "format": {
                     "type": "string",
-                    "enum": ["text", "markdown", "html"],
-                    "description": "Output format."
+                    "enum": ["text", "markdown", "html"]
                 },
                 "timeout": {
                     "type": "integer",

@@ -129,7 +129,7 @@ impl Tool for GmailTool {
                 "action": {
                     "type": "string",
                     "enum": ["connect", "search", "read", "draft", "update_draft", "list_drafts", "delete_draft", "send", "send_draft", "threads", "thread", "labels", "trash", "modify_labels"],
-                    "description": "Action. 'connect' runs browser OAuth. Revise drafts with 'update_draft' + draft_id, not a new draft."
+                    "description": "connect runs browser OAuth. Revise drafts with update_draft and draft_id."
                 },
                 "query": { "type": "string" },
                 "message_id": { "type": "string" },
@@ -138,11 +138,11 @@ impl Tool for GmailTool {
                 "to": { "type": "string" },
                 "cc": {
                     "type": "string",
-                    "description": "Comma-separated Cc addresses (draft/send/update_draft)."
+                    "description": "Comma-separated addresses for draft/send/update_draft."
                 },
                 "bcc": {
                     "type": "string",
-                    "description": "Comma-separated Bcc addresses. On update_draft, omit to keep, \"\" to clear."
+                    "description": "Comma-separated addresses. On update_draft, omit to keep or send \"\" to clear."
                 },
                 "subject": { "type": "string" },
                 "body": { "type": "string" },
@@ -158,7 +158,7 @@ impl Tool for GmailTool {
                 "attachments": {
                     "type": "array",
                     "items": { "type": "string" },
-                    "description": "Absolute file paths to attach (for draft/send actions)."
+                    "description": "Absolute file paths for draft/send."
                 }
             }
         })

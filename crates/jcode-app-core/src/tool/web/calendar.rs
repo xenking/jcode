@@ -260,7 +260,7 @@ impl Tool for CalendarTool {
     }
 
     fn description(&self) -> &str {
-        "Use Google Calendar: list calendars, view, create, update, and delete events."
+        "Manage Google Calendar events."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -272,7 +272,7 @@ impl Tool for CalendarTool {
                 "action": {
                     "type": "string",
                     "enum": ["calendars", "list", "get", "create", "quick_add", "update", "delete"],
-                    "description": "list covers the next 7 days by default. quick_add parses text like 'Lunch tomorrow 1pm'."
+                    "description": "quick_add parses text like 'Lunch tomorrow 1pm'."
                 },
                 "calendar_id": {
                     "type": "string",
@@ -288,7 +288,7 @@ impl Tool for CalendarTool {
                 },
                 "end": {
                     "type": "string",
-                    "description": "Same formats. Default 30 minutes after start, or next day for all-day."
+                    "description": "Same as start. Defaults to +30 minutes or the next all-day date."
                 },
                 "time_zone": {
                     "type": "string",
@@ -297,17 +297,17 @@ impl Tool for CalendarTool {
                 "attendees": {
                     "type": "array",
                     "items": { "type": "string" },
-                    "description": "Guest emails. Replaces the guest list on update."
+                    "description": "Guest emails. Update replaces the list."
                 },
                 "reminder_minutes": {
                     "type": "array",
                     "items": { "type": "integer" },
-                    "description": "Popup reminders, minutes before start. [] for none; omit for calendar defaults."
+                    "description": "Popup minutes before start. [] disables; omit for calendar defaults."
                 },
                 "send_updates": {
                     "type": "string",
                     "enum": ["none", "all", "externalOnly"],
-                    "description": "Email guests. Default none; anything else needs confirmed."
+                    "description": "Email guests. Defaults to none."
                 },
                 "time_min": { "type": "string", "description": "List start. Default now." },
                 "time_max": { "type": "string", "description": "List end. Default 7 days later." },

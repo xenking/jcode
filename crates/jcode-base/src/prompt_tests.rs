@@ -59,7 +59,7 @@ fn codemode_prompt_module_follows_capability() {
             ..Default::default()
         },
     );
-    assert!(enabled.static_part.contains(CODEMODE_PROMPT));
+    assert!(enabled.static_part.contains("Use Code Mode for 5+ calls"));
 
     let (disabled, _) = build_system_prompt_split_with_capabilities(
         None,
@@ -72,35 +72,50 @@ fn codemode_prompt_module_follows_capability() {
             ..Default::default()
         },
     );
-    assert!(!disabled.static_part.contains("# Tool calls"));
-    assert!(
-        !disabled
-            .static_part
-            .contains("`codemode` runs one JavaScript")
-    );
+    assert!(!disabled.static_part.contains("Use Code Mode"));
 }
 
 #[test]
-fn codemode_prompt_names_the_conditions_where_it_beats_other_tools() {
-    for clause in [
-        "5+ calls, chains, loops over results",
-        "large output you only need summarized",
-        "Call `swarm` directly for short coordination",
-        "`batch` for 1-10 independent calls",
-        "`bash` for shell work",
-        "`listTools('mcp__')` and `types(name)`",
-        "use smaller pages and its `fields` option",
-        "`result:` handles with `read_result`",
+fn model_families_get_only_their_effective_tool_workflow() {
+    let agents = crate::config::AgentsConfig::default();
+    let render = |model: &str, gate: &dyn Fn(&str) -> bool| {
+        let resolved = crate::model_prompt::resolve(&agents, "gateway", model);
+        base_system_prompt_parts_composed(
+            PromptCapabilities {
+                codemode: true,
+                ..Default::default()
+            },
+            DEFAULT_SYSTEM_PROMPT.into(),
+            &PromptComposition {
+                tool_gate: Some(gate),
+                model_prompt: Some(&resolved),
+                ..Default::default()
+            },
+        )
+        .join("\n\n")
+    };
+    let all = |_: &str| true;
+    let openai = render("gpt-6.1-sol", &all);
+    for line in [
+        "`agentgrep`",
+        "`batch`",
+        "5+ calls, dependent chains, loops",
+        "`apply_patch` for multi-hunk edits",
     ] {
-        assert!(
-            CODEMODE_PROMPT.contains(clause),
-            "CODEMODE_PROMPT must steer with: {clause}"
-        );
+        assert!(openai.contains(line), "{line} missing from {openai}");
     }
-    assert!(
-        CODEMODE_PROMPT.len() <= 920,
-        "prompt module must stay cheap"
-    );
+    assert!(!openai.contains("Emit independent tool calls"));
+    for model in ["anthropic/claude-opus-5-5", "deepseek-v4.1-flash"] {
+        let native = render(model, &all);
+        assert!(native.contains("Emit independent tool calls in one response"));
+        for line in ["`agentgrep`", "`batch`", "Use Code Mode", "multi-hunk"] {
+            assert!(!native.contains(line), "{line} leaked into {model}");
+        }
+    }
+    let none = |_: &str| false;
+    let gated = render("gpt-6.1-sol", &none);
+    assert!(!gated.contains("# Tool workflow"));
+    assert!(!gated.contains("## Tool selection"));
 }
 
 /// Verify skill prompts don't accidentally introduce "Claude Code" identity
@@ -112,7 +127,7 @@ fn test_skill_prompt_integration() {
 
     // The prompt should contain our default system prompt
     // Identity line reworded in 24838926e ("docs: refine base agent guidance").
-    assert!(prompt.contains("You are Jcode."));
+    assert!(prompt.contains("You are Jcode,"));
 
     // The prompt should contain the skill prompt
     assert!(prompt.contains(skill_prompt));
@@ -130,39 +145,31 @@ fn test_skill_prompt_integration() {
 #[test]
 fn skill_description_collapses_whitespace_without_clipping_short_text() {
     assert_eq!(
-        clip_skill_description("  Build\n\tand   test the project.  "),
+        clip_skill_description("  Build\n\tand   test the project.  ", SKILL_DESC_MAX_BYTES),
         "Build and test the project."
     );
 }
 
 #[test]
-fn skill_description_clips_to_the_character_limit_with_ellipsis() {
-    let clipped = clip_skill_description(&"a".repeat(SKILL_DESC_MAX_CHARS + 20));
+fn skill_description_clips_to_the_byte_limit_with_ellipsis() {
+    let clipped =
+        clip_skill_description(&"a".repeat(SKILL_DESC_MAX_BYTES + 20), SKILL_DESC_MAX_BYTES);
 
-    assert_eq!(clipped.chars().count(), SKILL_DESC_MAX_CHARS);
+    assert_eq!(clipped.len(), SKILL_DESC_MAX_BYTES);
     assert!(clipped.ends_with('…'));
 }
 
 #[test]
 fn skill_description_clipping_is_utf8_safe() {
-    let clipped = clip_skill_description(&"ж".repeat(SKILL_DESC_MAX_CHARS + 20));
-
-    assert_eq!(clipped.chars().count(), SKILL_DESC_MAX_CHARS);
-    assert_eq!(
-        clipped
-            .chars()
-            .filter(|character| *character == 'ж')
-            .count(),
-        SKILL_DESC_MAX_CHARS - 1
-    );
-    assert!(clipped.ends_with('…'));
+    assert_eq!(clip_skill_description(&"ж".repeat(10), 8), "жж…");
+    assert_eq!(clip_skill_description("abc def ghi", 8), "abc d…");
 }
 
 #[test]
 fn full_and_split_prompt_builders_use_the_same_one_line_skill_descriptions() {
     let skills = vec![SkillInfo {
         name: "example".to_string(),
-        description: format!("First line\n\t{}", "д".repeat(SKILL_DESC_MAX_CHARS + 20)),
+        description: format!("First line\n\t{}", "д".repeat(SKILL_DESC_MAX_BYTES + 20)),
     }];
     let expected = build_available_skills_section(&skills).expect("skills section");
 
@@ -177,9 +184,45 @@ fn full_and_split_prompt_builders_use_the_same_one_line_skill_descriptions() {
     assert!(!expected.contains("First line\n"));
     let entry = expected
         .lines()
-        .find(|line| line.starts_with("- `/example `"))
+        .find(|line| line.starts_with("- example: "))
         .expect("example skill entry");
     assert!(entry.ends_with('…'));
+}
+
+#[test]
+fn skill_catalog_shares_byte_budget_and_keeps_the_complete_index_discoverable() {
+    let make = |count| {
+        (0..count)
+            .map(|index| SkillInfo {
+                name: format!("skill-{index:04}"),
+                description: "описание ".repeat(30),
+            })
+            .collect::<Vec<_>>()
+    };
+    let small = build_available_skills_section(&make(10)).unwrap();
+    let large = build_available_skills_section(&make(150)).unwrap();
+    assert!(large.len() <= SKILL_CATALOG_BUDGET);
+    let longest = |section: &str| {
+        section
+            .lines()
+            .filter(|line| line.starts_with("- "))
+            .map(str::len)
+            .max()
+            .unwrap()
+    };
+    assert!(longest(&small) > longest(&large));
+    assert_eq!(
+        large
+            .lines()
+            .filter(|line| line.starts_with("- skill-"))
+            .count(),
+        150
+    );
+    assert!(large.contains("\n- skill-0149"));
+
+    let overflow = build_available_skills_section(&make(1000)).unwrap();
+    assert!(overflow.len() <= SKILL_CATALOG_BUDGET);
+    assert!(overflow.contains("`action: list` for the complete index"));
 }
 
 #[test]
@@ -937,7 +980,7 @@ fn prompt_guidance_missing_or_unreadable_project_keeps_global_content() {
 #[test]
 fn default_prompt_points_owner_decisions_at_the_ask_tool() {
     assert!(
-        DEFAULT_SYSTEM_PROMPT.contains("`ask` tool"),
+        DEFAULT_SYSTEM_PROMPT.contains("`ask` for blocking owner decisions"),
         "the model never reaches for ask unless the base prompt names it"
     );
 }
@@ -949,6 +992,32 @@ fn native_ui_guidance_follows_the_session_tool_surface() {
     let hidden = render_tool_gated(DEFAULT_SYSTEM_PROMPT, &|name| name != native);
     assert!(shown.contains("`macos_computer_use`"));
     assert!(!hidden.contains("`macos_computer_use`"));
+}
+
+#[test]
+fn disabled_nested_sections_and_catalog_leave_no_skeleton() {
+    let gated = "# Empty parent\n\n## Empty child\n\n<!-- tools: skill_manage -->Load skills.\n\n# Keep\n\nBody.";
+    assert_eq!(render_tool_gated(gated, &|_| false), "# Keep\n\nBody.");
+    let composition = PromptComposition {
+        tool_gate: Some(&|name| name != "skill_manage"),
+        ..Default::default()
+    };
+    let skills = [SkillInfo {
+        name: "probe".into(),
+        description: "probe skill".into(),
+    }];
+    let (prompt, info) = build_system_prompt_split_composed(
+        None,
+        &skills,
+        false,
+        None,
+        None,
+        &StaticPromptSources::load(None),
+        (None, ContextInfo::default()),
+        &composition,
+    );
+    assert!(!prompt.static_part.contains("# Available Skills"));
+    assert_eq!(info.skills_chars, 0);
 }
 
 #[test]
@@ -981,12 +1050,21 @@ fn model_prompt_replaces_base_and_appends_with_tool_gating() {
     assert!(default.contains("You are Jcode"));
 
     let appended = build(Some(&crate::model_prompt::ModelPrompt {
-        replace: None,
+        family: crate::model_prompt::resolve(
+            &crate::config::AgentsConfig::default(),
+            "OpenAI",
+            "gpt-6.1-sol",
+        )
+        .family,
         append: vec!["Family note.\n<!-- tools: codemode -->Codemode-only note.".into()],
         key: "0".into(),
+        ..Default::default()
     }));
     assert!(appended.starts_with(default.split("\n\n").next().unwrap()));
     assert!(appended.contains("Family note."));
+    assert!(
+        appended.find("for multi-hunk edits").unwrap() < appended.find("Family note.").unwrap()
+    );
     assert!(!appended.contains("Codemode-only note."), "gated by tools");
     assert!(!appended.contains("<!-- tools"));
 
@@ -994,6 +1072,7 @@ fn model_prompt_replaces_base_and_appends_with_tool_gating() {
         replace: Some("You are a terse model-specific agent.".into()),
         append: vec!["Appended after the replacement.".into()],
         key: "1,2".into(),
+        ..Default::default()
     }));
     assert!(replaced.starts_with("You are a terse model-specific agent."));
     assert!(!replaced.contains("You are Jcode"));

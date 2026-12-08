@@ -70,10 +70,7 @@ pub(crate) fn apply_deferral(
     }
     deferred.sort();
     let mut loader = LoadToolsTool::new().to_definition();
-    loader.description = format!(
-        "Load these tools before first use: {}.",
-        deferred.join(", ")
-    );
+    loader.description = format!("Load before first use: {}.", deferred.join(", "));
     tools.push(loader);
     // Deterministic order keeps the cached prefix stable.
     tools.sort_by(|a, b| a.name.cmp(&b.name));
@@ -191,10 +188,7 @@ mod tests {
         assert_eq!(names(&tools, true), ["browser", "gmail"]);
         assert_eq!(names(&tools, false), ["bash", LOAD_TOOLS_NAME]);
         let loader = tools.iter().find(|t| t.name == LOAD_TOOLS_NAME).unwrap();
-        assert_eq!(
-            loader.description,
-            "Load these tools before first use: browser, gmail."
-        );
+        assert_eq!(loader.description, "Load before first use: browser, gmail.");
         assert_eq!(loader.input_schema["required"], json!(["names", "intent"]));
     }
 

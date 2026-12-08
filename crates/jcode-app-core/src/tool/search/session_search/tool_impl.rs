@@ -11,7 +11,7 @@ impl Tool for SessionSearchTool {
     }
 
     fn description(&self) -> &str {
-        "Search past chat sessions by query, or read one current-session message by index."
+        "Search session history or read one current message by index."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -21,30 +21,29 @@ impl Tool for SessionSearchTool {
                 "intent": crate::tool::intent_schema_property(),
                 "query": {
                     "type": "string",
-                    "description": "Distinctive keywords; stop-word-only queries are rejected."
+                    "description": "Use distinctive keywords, not only stop words."
                 },
                 "mode": {
                     "type": "string",
                     "enum": ["text", "images"],
-                    "description": "List image metadata. Load an image with read using session-image://<image_id>."
+                    "description": "List image metadata. Load via read: session-image://<image_id>."
                 },
                 "session_id": {
                     "type": "string",
-                    "description": "In images mode, restrict to this exact Jcode session ID."
+                    "description": "Exact Jcode session ID for images mode."
                 },
                 "message_index": {
                     "type": "integer",
-                    "description": "Read this zero-based message from the current session, including tool content. Alternative to query."
+                    "description": "Zero-based current-session index, including tool content. Use instead of query."
                 },
                 "working_dir": {
                     "type": "string",
-                    "description": "Working directory path prefix, case-insensitive."
+                    "description": "Case-insensitive path prefix."
                 },
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
-                    "maximum": MAX_LIMIT,
-                    "description": "Max results."
+                    "maximum": MAX_LIMIT
                 },
                 "include_current": {
                     "type": "boolean",
@@ -52,7 +51,7 @@ impl Tool for SessionSearchTool {
                 },
                 "include_tools": {
                     "type": "boolean",
-                    "description": "Include raw tool calls/results. Default false; tool intents and todo names are always searched."
+                    "description": "Include raw calls/results. Defaults to false. Always search intents and todo names."
                 },
                 "include_system": {
                     "type": "boolean",
@@ -79,11 +78,11 @@ impl Tool for SessionSearchTool {
                 },
                 "after": {
                     "type": "string",
-                    "description": "At or after this RFC3339 time or YYYY-MM-DD date."
+                    "description": "Inclusive RFC3339 time or YYYY-MM-DD date."
                 },
                 "before": {
                     "type": "string",
-                    "description": "At or before; same formats as after."
+                    "description": "Inclusive. Same formats as after."
                 },
                 "saved": {
                     "type": "boolean",
@@ -91,12 +90,9 @@ impl Tool for SessionSearchTool {
                 },
                 "debug": {
                     "type": "boolean",
-                    "description": "Filter by debug/test flag."
+                    "description": "Include true or false for debug/test sessions."
                 },
-                "canary": {
-                    "type": "boolean",
-                    "description": "Filter by canary flag."
-                },
+                "canary": {"type": "boolean"},
                 "source": {
                     "type": "string",
                     "enum": ["all", "jcode", "claude", "codex", "pi", "opencode", "cursor"],
@@ -126,7 +122,7 @@ impl Tool for SessionSearchTool {
                 },
                 "exhaustive": {
                     "type": "boolean",
-                    "description": "Search every session, not just the recent indexed subset. Slower."
+                    "description": "Search all sessions beyond the recent index. Slower."
                 }
             },
             "required": []

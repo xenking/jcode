@@ -10,10 +10,9 @@ use serde_json::{Value, json};
 
 const MAX_SOURCE_BYTES: usize = 64 * 1024;
 
-pub const TOOL_HINT: &str = "Use a native Jcode Desktop widget instead of text when the owner will act on it: \
-a choice, a form, a table or progress to watch. express is compact: \
-root = Card(\"Deploy\", [Text(\"Ready?\"), Button(\"Ship\", \"ship\")]); wait=true returns the click. \
-Also Stack, Input, Select, Toggle, Table, Progress, List; action=catalog lists all.";
+pub const TOOL_HINT: &str = "Use native widgets for a choice, form, table or progress, not text. \
+express: `root = Card(\"Deploy\", [Text(\"Ready?\"), Button(\"Ship\", \"ship\")])`. \
+wait=true returns the click. Use action=catalog for constructors.";
 
 // The catalog advertises exactly the calls this dispatcher accepts.
 macro_rules! catalog {

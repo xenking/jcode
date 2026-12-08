@@ -37,17 +37,10 @@ fn load_base_system_prompt_override(working_dir: Option<&Path>) -> Option<String
 /// Prompt guidance for the optional Mermaid rendering capability.
 pub const MERMAID_PROMPT: &str = "# Mermaid\n\nRender fenced `mermaid` blocks inline.";
 
-/// Prompt guidance for the Codemode capability.
-///
-/// This is the only place the model is told *when* one script beats many
-/// single tool calls. Without it the model only ever sees the tool's own
-/// description, and measured history shows it then reaches for `bash` and
-/// `batch` instead (codemode was 0.14% of 7,884 tool calls).
-pub const CODEMODE_PROMPT: &str = "# Tool calls
-
-`codemode` runs one JavaScript or TypeScript program. Where the runner is named `exec`, send raw source and use `text(...)` or `return`. Use Code Mode for 5+ calls, chains, loops over results, or large output you only need summarized. Find MCP tools with `listTools('mcp__')` and `types(name)`. Project only needed fields and return a small summary. If a server refuses a large page, use smaller pages and its `fields` option. Page `result:` handles with `read_result`.
-
-Call `swarm` directly for short coordination. Use `batch` for 1-10 independent calls whose results you want verbatim. Use `bash` for shell work, not to fan out tools.";
+const STANDARD_TOOL_WORKFLOW: &str = "\
+<!-- tools: agentgrep -->Search code and outline files with `agentgrep`.
+<!-- tools: codemode -->Use Code Mode for 5+ calls, dependent chains, loops, or large output you only need summarized. Project needed fields. If a server refuses a page, request fewer rows or fields.
+<!-- tools: batch -->Use `batch` for independent calls whose full results you need.";
 
 /// Harness capabilities that conditionally contribute prompt modules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,21 +79,32 @@ fn base_system_prompt_parts_composed(
 ) -> Vec<String> {
     // Without a session policy every gated line stays, but the markers never
     // reach the model.
-    let base = render_tool_gated(&base, composition.tool_gate.unwrap_or(&|_| true));
-    let mut parts = vec![base];
+    let gate = |name: &str| {
+        composition.tool_allowed(name) && (name != "codemode" || capabilities.codemode)
+    };
+    let stock = base == DEFAULT_SYSTEM_PROMPT;
+    let mut parts = vec![];
+    push_tool_gated(&mut parts, &base, &gate);
+    if stock {
+        let family = composition.model_prompt.and_then(|model| model.family);
+        let mut workflow = vec![];
+        if family.is_none_or(|delta| delta.use_standard_workflow) {
+            push_tool_gated(&mut workflow, STANDARD_TOOL_WORKFLOW, &gate);
+        }
+        if let Some(delta) = family {
+            push_tool_gated(&mut workflow, delta.tools, &gate);
+        }
+        if !workflow.is_empty() {
+            parts.push(format!("# Tool workflow\n\n{}", workflow.join("\n")));
+        }
+    }
     if let Some(model_prompt) = composition.model_prompt {
         for text in &model_prompt.append {
-            parts.push(render_tool_gated(
-                text,
-                composition.tool_gate.unwrap_or(&|_| true),
-            ));
+            push_tool_gated(&mut parts, text, &gate);
         }
     }
     if capabilities.mermaid {
         parts.push(MERMAID_PROMPT.to_string());
-    }
-    if capabilities.codemode && composition.tool_allowed("codemode") {
-        parts.push(CODEMODE_PROMPT.to_string());
     }
     if let Some(profile) = composition.profile
         && let Some(section) = profile.section()
@@ -108,6 +112,13 @@ fn base_system_prompt_parts_composed(
         parts.push(section);
     }
     parts
+}
+
+fn push_tool_gated(parts: &mut Vec<String>, text: &str, gate: &dyn Fn(&str) -> bool) {
+    let rendered = render_tool_gated(text, gate);
+    if !rendered.trim().is_empty() {
+        parts.push(rendered);
+    }
 }
 
 /// The prompt-visible part of an agent profile.
@@ -145,7 +156,8 @@ impl PromptComposition<'_> {
     }
 
     fn include_skills(&self) -> bool {
-        self.profile.is_none_or(|profile| profile.include_skills)
+        self.tool_allowed("skill_manage")
+            && self.profile.is_none_or(|profile| profile.include_skills)
     }
 }
 
@@ -185,15 +197,15 @@ pub fn render_tool_gated(text: &str, gate: &dyn Fn(&str) -> bool) -> String {
         .collect();
 
     let mut out: Vec<&str> = Vec::with_capacity(kept.len());
-    for (index, line) in kept.iter().enumerate() {
-        if let Some(level) = heading_level(line) {
-            let has_content = kept[index + 1..]
+    for line in kept.into_iter().rev() {
+        if let Some(level) = heading_level(line)
+            && !out
                 .iter()
+                .rev()
                 .find(|next| !next.trim().is_empty())
-                .is_some_and(|next| heading_level(next).is_none_or(|next| next > level));
-            if !has_content {
-                continue;
-            }
+                .is_some_and(|next| heading_level(next).is_none_or(|next| next > level))
+        {
+            continue;
         }
         // Removed lines must not leave stacked blank lines behind.
         if line.trim().is_empty() && out.last().is_none_or(|last| last.trim().is_empty()) {
@@ -204,6 +216,7 @@ pub fn render_tool_gated(text: &str, gate: &dyn Fn(&str) -> bool) -> String {
     while out.last().is_some_and(|line| line.trim().is_empty()) {
         out.pop();
     }
+    out.reverse();
     out.join("\n")
 }
 
@@ -219,7 +232,7 @@ pub struct StaticPromptSnapshot {
     pub file_versions: Option<PromptFileVersions>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skills_chars: Option<usize>,
-    /// Matched `[[agents.model_prompts]]` rules when the text was rendered.
+    /// Family delta and matched `[[agents.model_prompts]]` rules at render time.
     /// A model switch that changes this re-renders the prefix.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model_prompt_key: String,
@@ -436,20 +449,23 @@ pub struct SkillInfo {
     pub description: String,
 }
 
-const SKILL_DESC_MAX_CHARS: usize = 120;
+// Cap decoded UTF-8 prompt text, not provider-specific JSON escaping.
+const SKILL_CATALOG_BUDGET: usize = 6 * 1024;
+const SKILL_DESC_MAX_BYTES: usize = 120;
+const SKILL_CATALOG_HEADER: &str = "# Available Skills\n\nLoad model-invocable skills with `skill_manage`. Mention relevant skills when asked about capabilities.\n";
 
-fn clip_skill_description(description: &str) -> String {
-    let one_line = description.split_whitespace().collect::<Vec<_>>().join(" ");
-    if one_line.chars().count() <= SKILL_DESC_MAX_CHARS {
-        return one_line;
+fn clip_skill_description(description: &str, budget: usize) -> String {
+    const ELLIPSIS: char = '…';
+    let mut one_line = description.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one_line.len() > budget {
+        let Some(prefix_budget) = budget.checked_sub(ELLIPSIS.len_utf8()) else {
+            return String::new();
+        };
+        one_line.truncate(one_line.floor_char_boundary(prefix_budget));
+        one_line.truncate(one_line.trim_end().len());
+        one_line.push(ELLIPSIS);
     }
-
-    let mut clipped: String = one_line
-        .chars()
-        .take(SKILL_DESC_MAX_CHARS.saturating_sub(1))
-        .collect();
-    clipped.push('…');
-    clipped
+    one_line
 }
 
 fn build_available_skills_section(available_skills: &[SkillInfo]) -> Option<String> {
@@ -457,17 +473,32 @@ fn build_available_skills_section(available_skills: &[SkillInfo]) -> Option<Stri
         return None;
     }
 
-    let mut section = "# Available Skills\n\nYou have access to the following skills that the user can invoke with `/skillname`:\n".to_string();
+    let mut section = String::from(SKILL_CATALOG_HEADER);
+    let names_bytes = available_skills.iter().fold(0usize, |total, skill| {
+        total.saturating_add(3 + skill.name.len())
+    });
+    let Some(description_bytes) =
+        SKILL_CATALOG_BUDGET.checked_sub(section.len().saturating_add(names_bytes))
+    else {
+        // Arbitrarily many names cannot all fit in a hard byte cap. Keep the
+        // complete index discoverable without bloating the cached prefix.
+        section.push_str("\nCall `skill_manage` with `action: list` for the complete index.");
+        return Some(section);
+    };
+    let description_budget = (description_bytes / available_skills.len())
+        .saturating_sub(2)
+        .min(SKILL_DESC_MAX_BYTES);
     for skill in available_skills {
-        section.push_str(&format!(
-            "\n- `/{} ` - {}",
-            skill.name,
-            clip_skill_description(&skill.description)
-        ));
+        section.push_str("\n- ");
+        section.push_str(&skill.name);
+        if description_budget > '…'.len_utf8() {
+            let description = clip_skill_description(&skill.description, description_budget);
+            if !description.is_empty() {
+                section.push_str(": ");
+                section.push_str(&description);
+            }
+        }
     }
-    section.push_str(
-        "\n\nWhen a user asks about available skills or capabilities, mention these skills.",
-    );
     Some(section)
 }
 
@@ -797,7 +828,7 @@ pub fn build_system_prompt_split_with_sources(
 
 /// Build a split prompt for one session's tool policy and agent profile.
 ///
-/// Order: base or model replacement (tool-gated), model appends, capability
+/// Order: base or model replacement, family delta, model appends, capability
 /// modules, agent profile, self-dev,
 /// AGENTS.md, overlay, preferred tools, skills. Everything here is static for
 /// the session and freezes with the provider-cache prefix.
@@ -969,11 +1000,7 @@ pub fn build_session_context(working_dir: Option<&Path>) -> String {
     lines.extend(session_datetime_lines());
     lines.push(format!("OS: {}", std::env::consts::OS));
     lines.push(format!("Architecture: {}", std::env::consts::ARCH));
-    lines.push(format!(
-        "Jcode version: {} ({})",
-        jcode_build_meta::version(),
-        jcode_build_meta::git_hash()
-    ));
+    lines.push(format!("Jcode version: {}", jcode_build_meta::version()));
 
     if let Some(hardware) = hardware_context() {
         lines.push(hardware);

@@ -142,7 +142,8 @@ pub struct AgentsConfig {
     #[serde(default)]
     pub profiles: std::collections::BTreeMap<String, AgentProfileConfig>,
     /// System prompt text per model family or exact model, matched by glob
-    /// against the model ID. Every matching rule applies in config order.
+    /// against the model ID. Rules apply in config order after the built-in
+    /// family guidance. A `replace` rule also suppresses that guidance.
     #[serde(default)]
     pub model_prompts: Vec<ModelPromptConfig>,
     /// A stronger model the agent consults through the `advisor` tool. It
@@ -158,8 +159,8 @@ pub enum ModelPromptMode {
     /// Added after the default instructions.
     #[default]
     Append,
-    /// Replaces the default instructions (`system_prompt.md`). Project
-    /// AGENTS.md, profiles, self-dev and skills still follow it.
+    /// Replaces the default instructions and built-in family guidance.
+    /// Project AGENTS.md, profiles, self-dev and skills still follow it.
     Replace,
 }
 

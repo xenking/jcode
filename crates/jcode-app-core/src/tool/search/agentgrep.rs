@@ -250,7 +250,7 @@ impl Tool for AgentGrepTool {
     }
 
     fn description(&self) -> &str {
-        "Search code/files: grep, find, outline, trace. Use read for contents."
+        "Find files, search code, outline symbols or trace relations."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -261,11 +261,11 @@ impl Tool for AgentGrepTool {
                 "mode": {
                     "type": "string",
                     "enum": ["grep", "find", "outline", "trace"],
-                    "description": "grep (default), find (file names), outline (one file), trace (relationship DSL)."
+                    "description": "Defaults to grep."
                 },
                 "query": {
                     "type": "string",
-                    "description": "Required for grep (literal unless regex=true); optional ranking terms for find."
+                    "description": "grep requires a query (literal unless regex). For find, rank with optional terms."
                 },
                 "file": {
                     "type": "string",
@@ -274,7 +274,7 @@ impl Tool for AgentGrepTool {
                 "terms": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Trace DSL terms, e.g. [\"subject:auth_status\", \"relation:rendered\"]. Not for grep/find; use query."
+                    "description": "Trace only. Example: [\"subject:auth_status\", \"relation:rendered\"]."
                 },
                 "regex": {
                     "type": "boolean",
@@ -282,11 +282,11 @@ impl Tool for AgentGrepTool {
                 },
                 "path": {
                     "type": "string",
-                    "description": "Directory or file, relative to the workspace. Default: whole workspace."
+                    "description": "Search root relative to the workspace. Default: whole workspace."
                 },
                 "glob": {
                     "type": "string",
-                    "description": "File glob filter, e.g. **/*.rs."
+                    "description": "Filter, e.g. **/*.rs."
                 },
                 "type": {
                     "type": "string",
@@ -298,16 +298,13 @@ impl Tool for AgentGrepTool {
                 },
                 "no_ignore": {
                     "type": "boolean",
-                    "description": "Include files normally excluded by ignore rules."
+                    "description": "Ignore exclusion files."
                 },
                 "max_files": {
                     "type": "integer",
                     "description": "Max files for find/trace."
                 },
-                "max_regions": {
-                    "type": "integer",
-                    "description": "Max matching regions."
-                },
+                "max_regions": {"type": "integer"},
                 "paths_only": {
                     "type": "boolean",
                     "description": "Return paths, not excerpts."

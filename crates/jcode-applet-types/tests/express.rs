@@ -135,8 +135,8 @@ fn the_tool_description_teaches_when_and_how() {
         assert!(hint.contains(trigger), "{trigger} missing from {hint}");
     }
     let example = hint
-        .split_once("root = ")
-        .and_then(|(_, rest)| rest.split_once("; "))
+        .split_once("`root = ")
+        .and_then(|(_, rest)| rest.split_once('`'))
         .map(|(call, _)| format!("root = {call}"))
         .expect("an Express example");
     jcode_applet_types::compile_express(&example).expect("the advertised example compiles");

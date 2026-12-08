@@ -37,7 +37,10 @@ fn rules_stack_in_order_and_last_replace_wins() {
     let sonnet = resolve(&agents(rules.clone()), "Claude", "claude-sonnet-5-5");
     assert_eq!(sonnet.append, vec!["family"]);
     assert_eq!(sonnet.replace.as_deref(), Some("first replace"));
-    assert!(resolve(&agents(rules.clone()), "OpenAI", "deepseek-v4-pro").is_empty());
+    assert_eq!(
+        resolve(&agents(rules.clone()), "OpenAI", "deepseek-v4-pro").key,
+        "deepseek"
+    );
 }
 
 #[test]
@@ -56,7 +59,36 @@ fn provider_patterns_match_the_route() {
         .append,
         vec!["via router"]
     );
-    assert!(resolve(&agents(rules.clone()), "Claude", "claude-opus").is_empty());
+    let claude = resolve(&agents(rules.clone()), "Claude", "claude-opus");
+    assert!(claude.append.is_empty());
+    assert_eq!(claude.key, "claude");
+}
+
+#[test]
+fn default_family_matching_follows_model_and_shares_prefix_key() {
+    let agents = agents(vec![rule(
+        &["gpt-*"],
+        ModelPromptMode::Append,
+        "owner note",
+    )]);
+    let sol = resolve(&agents, "OpenAI", "gpt-6.1-sol");
+    let terra = resolve(&agents, "OpenAI", "gpt-6.1-terra");
+    assert_eq!(sol.key, "openai,0");
+    assert_eq!(sol, terra);
+    assert_eq!(sol.append, ["owner note"]);
+    assert_eq!(
+        resolve(&agents, "OpenAI", "openai-api:gpt-6.2-sol").key,
+        "openai"
+    );
+    assert_eq!(
+        resolve(&agents, "OpenRouter", "anthropic/claude-opus-5-5").key,
+        "claude"
+    );
+    assert_eq!(
+        resolve(&agents, "opencode-go", "deepseek-v4.1-flash").key,
+        "deepseek"
+    );
+    assert!(resolve(&agents, "openai-compatible", "gemini-3-pro").is_empty());
 }
 
 #[test]
