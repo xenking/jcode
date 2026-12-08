@@ -152,8 +152,12 @@ def read_object(path, audit, counter):
 
 
 def session_files(directory, audit):
-    with os.scandir(directory) as files:
-        ids = set()
+    ids = set()
+    try:
+        source = os.scandir(directory)
+    except FileNotFoundError:
+        return ids
+    with source as files:
         for f in files:
             for suffix, label in (('.journal.jsonl', 'journals'), ('.json', 'snapshots')):
                 if f.name.startswith('session_') and f.name.endswith(suffix) and f.is_file():
@@ -298,12 +302,15 @@ def journal(source, cutoff, size, audit=None):
             audit['unreadable_journals'] += 1
 
 
-def ledger(db, sid, window):
+def ledger(db, sid, window, has_stats):
     clause = 'WHERE r.session_id = ?' if sid is not None else ''
     params = (sid,) if sid is not None else ()
-    query = '''SELECT r.session_id,r.at,r.model,r.cached_input,r.uncached_input,r.output,
-                      s.cache_write,s.cost_micros,s.estimated_cost
-                 FROM requests r LEFT JOIN request_stats s ON r.request_id=s.request_id '''
+    query = 'SELECT r.session_id,r.at,r.model,r.cached_input,r.uncached_input,r.output, '
+    if has_stats:
+        query += '''s.cache_write,s.cost_micros,s.estimated_cost
+                    FROM requests r LEFT JOIN request_stats s ON r.request_id=s.request_id '''
+    else:
+        query += 'NULL,NULL,NULL FROM requests r '
     for sid, at, model, cached, uncached, output, write, cost, estimated in db.execute(query + clause, params):
         ts = timestamp(at)
         if ts is not None and window[0] <= ts < window[1]:
@@ -326,6 +333,56 @@ def worker_statuses(home, window, audit):
             elif not end:
                 audit['terminal_registry_without_timestamp'] += 1
     return outcomes
+
+
+def ledger_window(window):
+    return tuple(datetime.fromtimestamp(t, timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%f000Z')
+                 for t in window)
+
+
+def worker_efficiency(db, window):
+    grouped = defaultdict(Counter)
+    for model, profile, state, verdict, requests, reported, tokens in db.execute('''
+        SELECT model,profile,terminal_state,verdict,provider_requests,requests_with_usage,
+               input_tokens+output_tokens FROM worker_outcomes WHERE ended_at>=? AND ended_at<?
+    ''', ledger_window(window)):
+        counts = grouped[model, profile]
+        counts.update(terminal=1, requests=requests, reported=reported, tokens=tokens)
+        counts[state] += 1
+        if verdict:
+            counts[verdict] += 1
+        if state == 'completed':
+            counts.update(completed_requests=requests, completed_tokens=tokens)
+    result = []
+    for (model, profile), counts in sorted(grouped.items(), key=lambda row: (row[0][0], row[0][1] or '')):
+        completed = counts['completed']
+        result.append({
+            'model': model, 'profile': profile,
+            'terminal_workers': counts['terminal'], 'completed_workers': completed,
+            'terminal_states': {state: counts[state] for state in
+                                ('completed', 'failed', 'stopped', 'timed_out', 'budget_exhausted')},
+            'verdicts': {verdict: counts[verdict] for verdict in ('PASS', 'ISSUES', 'BLOCKED')},
+            'completion_rate': completed / counts['terminal'],
+            'tokens_per_completed_worker': counts['completed_tokens'] / completed if completed else None,
+            'round_trips_per_completed_worker': counts['completed_requests'] / completed if completed else None,
+            'all_worker_tokens_per_completion': counts['tokens'] / completed if completed else None,
+            'all_worker_round_trips_per_completion': counts['requests'] / completed if completed else None,
+            'provider_requests': counts['requests'], 'requests_with_usage': counts['reported'],
+        })
+    return result
+
+
+def first_request_prefixes(db, window):
+    grouped = defaultdict(list)
+    for role, profile, *prefix in db.execute('''
+        SELECT role,profile,system_bytes,tool_definition_bytes,eager_tool_count,deferred_tool_count
+        FROM session_first_prefix p JOIN request_context c ON c.request_id=p.request_id
+        WHERE c.at>=? AND c.at<?
+    ''', ledger_window(window)):
+        grouped[role, profile].append(prefix)
+    fields = ('system_bytes', 'tool_definition_bytes', 'eager_tool_count', 'deferred_tool_count')
+    return [{'role': role, 'profile': profile, **dict(zip(fields, map(ranges, zip(*prefixes))))}
+            for (role, profile), prefixes in sorted(grouped.items(), key=lambda row: (row[0][0], row[0][1] or ''))]
 
 
 class Group:
@@ -386,19 +443,19 @@ def open_optional(path, audit, counter, encoding=None):
         return None
 
 
-def process_session(home, sid, db, window, groups, outcomes, audit):
+def process_session(home, sid, db, window, groups, outcomes, audit, has_stats):
     directory = home / 'sessions'
     snap = open_optional(directory / (sid + '.json'), audit, 'unreadable_snapshots', encoding='utf-8')
     log = open_optional(directory / (sid + '.journal.jsonl'), audit, 'unreadable_journals')
     try:
-        process_messages(home, sid, db, window, groups, outcomes, audit, snap, log)
+        process_messages(home, sid, db, window, groups, outcomes, audit, snap, log, has_stats)
     finally:
         for src in (snap, log):
             if src is not None:
                 src.close()
 
 
-def process_messages(home, sid, db, window, groups, outcomes, audit, snap, log):
+def process_messages(home, sid, db, window, groups, outcomes, audit, snap, log, has_stats):
     start, end = window
     directory = home / 'sessions'
     had_transcript = snap is not None or log is not None
@@ -419,7 +476,7 @@ def process_messages(home, sid, db, window, groups, outcomes, audit, snap, log):
         created = int(match[1]) / 1000
     tails = (m for _, tail in journal(log, end, log_size, audit) for m in tail)
     messages = chain(snapshot_messages(snap, audit), tails)
-    rows = sorted(ledger(db, sid, window)) if db is not None else []
+    rows = sorted(ledger(db, sid, window, has_stats)) if db is not None else []
     row_times = [row[0] for row in rows]
     role = 'worker' if session_meta.get('is_swarm_worker') or sid in outcomes else 'main' if had_transcript else 'unknown'
     per_model = add_ledger(rows, groups, role, audit)
@@ -629,23 +686,32 @@ def main():
     outcomes = worker_statuses(home, window, audit)
     ids.update(outcomes)
     db = None
+    schema = set()
+    efficiency, prefixes = [], []
     path = home / 'request-usage-v1.sqlite3'
     if path.exists():
-        db = sqlite3.connect(path.as_uri() + '?mode=ro')
+        db = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)
         db.execute('BEGIN')
         # The first read pins a consistent WAL snapshot for every subsequent query.
+        schema = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type IN ('table','view')")}
         oldest, newest = db.execute('SELECT min(at),max(at) FROM requests').fetchone()
         audit['ledger_source_first'] = oldest
         audit['ledger_source_last'] = newest
-        for (at,) in db.execute('SELECT at FROM unknown_attempts'):
-            when = timestamp(at)
-            if when is not None and window[0] <= when < window[1]:
-                audit['ledger_attempts_without_usage'] += 1
+        if 'unknown_attempts' in schema:
+            for (at,) in db.execute('SELECT at FROM unknown_attempts'):
+                when = timestamp(at)
+                if when is not None and window[0] <= when < window[1]:
+                    audit['ledger_attempts_without_usage'] += 1
+        if 'worker_outcomes' in schema:
+            efficiency = worker_efficiency(db, window)
+        if {'session_first_prefix', 'request_context'} <= schema:
+            prefixes = first_request_prefixes(db, window)
+    has_stats = 'request_stats' in schema
     for sid in sorted(ids):
-        process_session(home, sid, db, window, groups, outcomes, audit)
+        process_session(home, sid, db, window, groups, outcomes, audit, has_stats)
     if db is not None:
         orphans = defaultdict(list)
-        for row in ledger(db, None, window):
+        for row in ledger(db, None, window, has_stats):
             if row[1] not in ids:
                 orphans[row[1]].append(row)
         audit['ledger_sessions_without_transcript'] = len(orphans)
@@ -658,6 +724,7 @@ def main():
                      if total_calls and totals.tools.get(name, {}).get('calls', 0) / total_calls < 0.005}
     rare_eager = {name: n for name, n in rare_registry.items() if totals.surface_eager[name]}
     print(json.dumps({'window_utc': [iso(t) for t in window], 'audit': audit,
+                      'worker_efficiency': efficiency, 'first_request_prefixes': prefixes,
                       'rare_registry': rare_registry, 'rare_observed_eager': rare_eager,
                       'native_deferred_builtins': sorted(DEFERRED),
                       'tool_mix_distance_from_other_models_in_role': tool_mix_distance(groups),

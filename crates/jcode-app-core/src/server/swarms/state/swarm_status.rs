@@ -440,6 +440,19 @@ pub(super) async fn update_member_status_with_report_tldr(
     } else {
         None
     };
+    let terminal = if detail.as_deref() == Some("server reload in progress") {
+        None
+    } else {
+        let limit = reason.or_else(|| {
+            let suffix = detail.as_deref()?.strip_prefix("limit: requests")?;
+            (status == "failed" && suffix.starts_with([' ', ':']))
+                .then_some(jcode_session_types::SpawnLimitKind::Requests)
+        });
+        jcode_base::request_usage::TerminalState::from_swarm_status(status, limit)
+    };
+    let ledger_verdict = completion_report
+        .as_deref()
+        .and_then(jcode_base::request_usage::report_verdict);
     let (status, detail, completion_report) = match reason {
         Some(reason) => (
             "completed",
@@ -504,6 +517,17 @@ pub(super) async fn update_member_status_with_report_tldr(
             // The live gallery buffer mixes tool activity and partial prose.
             // Never promote it to the worker's final response on interruption.
             let previous_status = member.status.clone();
+            if let Some(terminal) = terminal
+                && member.report_back_to_session_id.is_some()
+                && (status != "ready"
+                    || completion_report.is_some()
+                    || matches!(
+                        previous_status.as_str(),
+                        "running" | "streaming" | "thinking"
+                    ))
+            {
+                jcode_base::request_usage::finish_worker(session_id, terminal, ledger_verdict);
+            }
             let status_changed = member.status != status;
             let detail_changed = member.detail != detail;
             if status_changed

@@ -24,7 +24,17 @@ fn assistant_output_tail_after<'a>(
                 })
                 .collect::<Vec<_>>()
                 .join("\n\n");
-            jcode_swarm_core::normalize_completion_report(Some(text))
+            let verdict = jcode_base::request_usage::report_verdict(&text);
+            let report = jcode_swarm_core::normalize_completion_report(Some(text))?;
+            if let Some(verdict) = verdict
+                && jcode_base::request_usage::report_verdict(&report).is_none()
+                && let Some((notice, tail)) = report.split_once("\n\n")
+            {
+                let verdict = verdict.as_str();
+                let tail: String = tail.chars().skip(verdict.len() + 1).collect();
+                return Some(format!("{verdict}\n{notice}\n\n{tail}"));
+            }
+            Some(report)
         })
 }
 
@@ -496,6 +506,22 @@ mod output_tail_tests {
             jcode_swarm_core::MAX_SWARM_COMPLETION_REPORT_CHARS
         );
         assert!(tail.starts_with("[Earlier response text truncated by jcode.]"));
+        assert!(tail.ends_with("LATEST RESULT"));
+    }
+
+    #[test]
+    fn automatic_output_tail_preserves_leading_verdict() {
+        let long = format!("**PASS**\n{}\nLATEST RESULT", "界🦀".repeat(3000));
+        let messages = [message(
+            "assistant",
+            serde_json::json!([{"type":"text", "text":long}]),
+        )];
+        let tail = assistant_output_tail_after(&messages, 0).unwrap();
+        assert_eq!(
+            tail.chars().count(),
+            jcode_swarm_core::MAX_SWARM_COMPLETION_REPORT_CHARS
+        );
+        assert!(tail.starts_with("PASS\n[Earlier response text truncated by jcode.]"));
         assert!(tail.ends_with("LATEST RESULT"));
     }
 }

@@ -7,6 +7,7 @@ use crate::protocol::ServerEvent;
 use crate::stream_batching::UnbatchedSender;
 use crate::turn_cancel_registry::ActiveTurnGuard;
 use jcode_base::egress::RequiredProxyUnavailable;
+use jcode_base::request_usage::{self, RequestContext, RequestPrefix, RequestRole};
 use jcode_session_types::{AttemptClock, AttemptTiming, UnknownSpendReason};
 use std::time::{Duration, Instant};
 use tokio::time::{self, MissedTickBehavior};
@@ -53,10 +54,24 @@ impl Agent {
             tools,
             system,
         );
-        let admitted = budget
+        if !budget
             .reserve_request(&mut self.session, recorder.estimated_prompt_tokens())
-            .await?;
-        Ok(admitted.then_some(recorder))
+            .await?
+        {
+            return Ok(None);
+        }
+        if recorder.request_id().is_some() {
+            let session_id = self.session.id();
+            let prefix = (self.last_prefix_session.as_deref() != Some(session_id)).then(|| {
+                self.last_prefix_session = Some(session_id.to_owned());
+                RequestPrefix {
+                    system_bytes: system.static_part.len() + system.dynamic_part.len(),
+                    tools: tools.to_vec(),
+                }
+            });
+            recorder.record_context(&self.session, prefix);
+        }
+        Ok(Some(recorder))
     }
 
     pub(super) async fn wait_for_egress_mpsc(
@@ -355,6 +370,13 @@ impl LedgerAttempt {
     }
 }
 
+fn records_request_usage(session: &crate::session::Session) -> bool {
+    !session.is_ephemeral()
+        && (!session.is_debug()
+            || (std::env::var("JCODE_TEST_SESSION").as_deref() == Ok("1")
+                && crate::storage::running_with_sandboxed_home()))
+}
+
 impl StreamUsageRecorder {
     pub(super) fn new(
         session: &crate::session::Session,
@@ -399,8 +421,7 @@ impl StreamUsageRecorder {
             resolved_model: None,
             rate: AttemptRateDetails::default(),
             emit: record_partial_stream_usage,
-            ledger: (!session.is_debug() && !session.is_ephemeral())
-                .then(|| Box::new(LedgerAttempt::new())),
+            ledger: records_request_usage(session).then(|| Box::new(LedgerAttempt::new())),
             attempt: Some(AttemptAccounting {
                 provider: provider.name().to_owned(),
                 model,
@@ -441,6 +462,12 @@ impl StreamUsageRecorder {
     /// Closes the attempt. Returns the spend to book when it ended without usage.
     pub(super) fn end_attempt(&mut self, end: AttemptEnd) -> Option<UnknownSpend> {
         let reported = self.observed.is_some();
+        if !reported
+            && matches!(end, AttemptEnd::NotSent)
+            && let Some(id) = self.request_id()
+        {
+            request_usage::mark_request_unsent(id);
+        }
         let resolved_model = self.resolved_model.clone();
         self.finish();
         let attempt = self.attempt.take()?;
@@ -475,9 +502,25 @@ impl StreamUsageRecorder {
         unknown
     }
 
-    pub(super) fn set_request_id(&mut self, id: &str) {
-        if let Some(ledger) = &mut self.ledger {
-            id.clone_into(&mut ledger.request_id);
+    pub(super) fn request_id(&self) -> Option<&str> {
+        self.ledger
+            .as_ref()
+            .map(|ledger| ledger.request_id.as_str())
+    }
+
+    fn record_context(&self, session: &crate::session::Session, prefix: Option<RequestPrefix>) {
+        if let Some(id) = self.request_id() {
+            request_usage::record_request_context(RequestContext {
+                request_id: id.to_owned(),
+                session_id: self.session_id.clone(),
+                role: if session.is_swarm_worker() {
+                    RequestRole::Worker
+                } else {
+                    RequestRole::Root
+                },
+                profile: session.agent_profile().map(str::to_owned),
+                prefix,
+            });
         }
     }
 
@@ -773,6 +816,9 @@ impl Agent {
         recorder: &mut StreamUsageRecorder,
         end: AttemptEnd,
     ) {
+        if matches!(end, AttemptEnd::NotSent) {
+            self.last_prefix_session = None;
+        }
         recorder.book_spawn_attempt(&mut self.session, end);
         let unknown = recorder.end_attempt(end);
         self.book_unknown_spend(unknown);
@@ -803,7 +849,9 @@ impl Agent {
         self.book_unknown_spend(unknown);
         budget
             .admit_replay(&mut self.session, recorder.estimated_prompt_tokens())
-            .await
+            .await?;
+        recorder.record_context(&self.session, None);
+        Ok(())
     }
 
     fn book_unknown_spend(&mut self, unknown: Option<UnknownSpend>) {
@@ -813,7 +861,7 @@ impl Agent {
         self.session
             .record_unknown_spend(unknown.reason(), unknown.estimated_input_tokens());
         self.persist_session_best_effort("unknown provider spend");
-        if !self.session.is_debug() && !self.session.is_ephemeral() {
+        if records_request_usage(&self.session) {
             unknown.write_ledger(self.session.id());
         }
     }

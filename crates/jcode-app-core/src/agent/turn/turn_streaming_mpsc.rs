@@ -222,8 +222,10 @@ impl Agent {
                 crate::provider_identity::provider_oauth_email(provider.as_ref());
             let resume_session_id = self.provider_session_id.clone();
             self.last_status_detail = None;
-            let request_id = uuid::Uuid::new_v4().to_string();
-            usage_recorder.set_request_id(&request_id);
+            let request_id = usage_recorder
+                .request_id()
+                .map(str::to_owned)
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
             let kv_request = self.stream_cache_request_event(
                 send_messages,
                 durable_message_count,

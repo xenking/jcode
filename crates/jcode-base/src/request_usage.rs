@@ -5,7 +5,13 @@ use rusqlite::{Connection, params};
 use serde::Serialize;
 use std::{path::Path, time::Duration};
 
+mod outcomes;
 mod stats;
+pub use outcomes::{
+    ReportVerdict, RequestContext, RequestPrefix, RequestRole, TerminalState, WorkerSpawn,
+    finish_worker, mark_request_unsent, record_request_context, record_tool_call,
+    record_tool_error, register_daemon, register_worker, report_verdict,
+};
 pub use stats::stats;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

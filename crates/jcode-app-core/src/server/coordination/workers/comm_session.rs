@@ -679,6 +679,11 @@ pub(super) async fn spawn_swarm_agent(
         .grant
         .as_ref()
         .and_then(SpawnGrant::persisted_policy);
+    let (model, effort, profile) = (
+        prepared.model.clone(),
+        prepared.effort.clone(),
+        prepared.profile.clone(),
+    );
     let visible_spawn = match resolved_spawn_mode {
         // Inline workers run in-process like headless ones; the difference is
         // purely how the coordinator renders them (a live inline gallery).
@@ -765,6 +770,17 @@ pub(super) async fn spawn_swarm_agent(
             })
         }
     }?;
+
+    jcode_base::request_usage::register_worker(jcode_base::request_usage::WorkerSpawn {
+        session_id: new_session_id.clone(),
+        coordinator_session_id: req_session_id.to_owned(),
+        model,
+        effort,
+        profile,
+        isolation,
+        daemon_socket: super::socket_path(),
+    })
+    .await;
 
     if is_headless_fallback && let Some(lane_id) = lane_id.as_deref() {
         startup_message = Some(super::swarm_todo_link::seed_spawn_lane_message(
@@ -864,6 +880,7 @@ pub(super) async fn spawn_swarm_agent(
             let event_counter2 = Arc::clone(event_counter);
             let swarm_event_tx2 = swarm_event_tx.clone();
             crate::runtime_activity::spawn_session(&new_session_id, async move {
+                let _panic_outcome = WorkerTurnPanic(&sid_clone);
                 crate::turn_activity::global()
                     .wait_new_turns_open(&sid_clone)
                     .await;
@@ -935,6 +952,20 @@ pub(super) async fn spawn_swarm_agent(
     }
 
     Ok(new_session_id)
+}
+
+struct WorkerTurnPanic<'a>(&'a str);
+
+impl Drop for WorkerTurnPanic<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            jcode_base::request_usage::finish_worker(
+                self.0,
+                jcode_base::request_usage::TerminalState::Failed,
+                None,
+            );
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1216,6 +1247,7 @@ pub(super) async fn handle_comm_stop(
         return;
     }
 
+    let mut durable_stops = Vec::new();
     let stop = async {
         anyhow::ensure!(
             target_session != req_session_id,
@@ -1236,6 +1268,7 @@ pub(super) async fn handle_comm_stop(
             let guard = {
                 let _parent_guard = parent_lock.lock().await;
                 let guard = activity.stop(&session)?;
+                durable_stops.push(session.clone());
                 pending.extend(
                     swarm_members
                         .read()
@@ -1358,7 +1391,16 @@ pub(super) async fn handle_comm_stop(
         Ok(()) => ServerEvent::Done { id },
         Err(error) => ServerEvent::Error {
             id,
-            message: format!("Cannot stop swarm session: {error:#}"),
+            message: {
+                for session in durable_stops {
+                    jcode_base::request_usage::finish_worker(
+                        &session,
+                        jcode_base::request_usage::TerminalState::Stopped,
+                        None,
+                    );
+                }
+                format!("Cannot stop swarm session: {error:#}")
+            },
             retry_after_secs: None,
         },
     };

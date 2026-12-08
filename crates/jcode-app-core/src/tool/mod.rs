@@ -748,6 +748,30 @@ impl Registry {
         dispatch: Dispatch<'_>,
         codemode: Option<(&codemode_ledger::CallLedger, usize)>,
     ) -> Result<ToolOutput> {
+        let session_id =
+            (ctx.execution_mode == ToolExecutionMode::AgentTurn).then(|| ctx.session_id.clone());
+        if let Some(session_id) = session_id.as_deref() {
+            jcode_base::request_usage::record_tool_call(session_id);
+        }
+        let result = self
+            .dispatch_tool(name, input, ctx, dispatch, codemode)
+            .await;
+        if result.is_err()
+            && let Some(session_id) = session_id.as_deref()
+        {
+            jcode_base::request_usage::record_tool_error(session_id);
+        }
+        result
+    }
+
+    async fn dispatch_tool(
+        &self,
+        name: &str,
+        input: Value,
+        ctx: ToolContext,
+        dispatch: Dispatch<'_>,
+        codemode: Option<(&codemode_ledger::CallLedger, usize)>,
+    ) -> Result<ToolOutput> {
         let _runtime_activity =
             crate::runtime_activity::global().try_enter_session(&ctx.session_id)?;
         // Mark this call in-flight for the whole execution so the missing

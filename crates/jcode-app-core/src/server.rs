@@ -1228,6 +1228,7 @@ impl Server {
         socket::clear_stale_serve_sockets(&self.socket_path, &self.debug_socket_path).await?;
         let main_listener = Listener::bind(&self.socket_path)?;
         let debug_listener = Listener::bind(&self.debug_socket_path)?;
+        jcode_base::request_usage::register_daemon(self.socket_path.clone());
         drop(replacement_gate);
         let _claude_refresh = crate::auth::oauth::claim_claude_daemon_refresh();
 
