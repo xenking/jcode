@@ -319,6 +319,24 @@ struct PersistentWsState {
 
 type PersistentWsSlot = Mutex<Option<PersistentWsState>>;
 
+static RESPONSE_TRANSPORT_ADMISSION: LazyLock<Arc<RwLock<()>>> =
+    LazyLock::new(|| Arc::new(RwLock::new(())));
+
+/// Holds Responses transport admission closed until dropped.
+pub struct ResponseTransportFreeze {
+    _guard: tokio::sync::OwnedRwLockWriteGuard<()>,
+}
+
+/// Freeze new Responses work only if no completion or prewarm is in flight.
+/// Hold the returned guard through the final live-socket probe and cutover.
+/// `None` means work is active or another cutover already holds the freeze.
+pub fn try_freeze_response_transports() -> Option<ResponseTransportFreeze> {
+    Arc::clone(&RESPONSE_TRANSPORT_ADMISSION)
+        .try_write_owned()
+        .ok()
+        .map(|guard| ResponseTransportFreeze { _guard: guard })
+}
+
 static LIVE_RESPONSE_SOCKETS: LazyLock<StdMutex<Vec<Weak<PersistentWsSlot>>>> =
     LazyLock::new(|| StdMutex::new(Vec::new()));
 

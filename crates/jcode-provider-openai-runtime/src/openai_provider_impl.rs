@@ -179,6 +179,7 @@ impl Provider for OpenAIProvider {
                 .await;
         }
 
+        let transport_permit = Arc::clone(&RESPONSE_TRANSPORT_ADMISSION).read_owned().await;
         let mut input = build_responses_input(messages);
         if self.supports_deferred_tools() {
             insert_additional_tools(&mut input, messages, tools);
@@ -398,6 +399,7 @@ impl Provider for OpenAIProvider {
         let fail_fast_limits = jcode_provider_core::account_limit_fail_fast();
 
         tokio::spawn(jcode_provider_core::RequestScope::capture().run(async move {
+            let _transport_permit = transport_permit;
             if let Some(session) = log_context.session.as_deref() {
                 jcode_base::logging::set_session(session);
             }
