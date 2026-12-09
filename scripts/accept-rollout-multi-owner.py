@@ -108,7 +108,7 @@ chmod +x "$path"
                 command = request.get("command", "")
                 if command == "server:rollout_status":
                     result = host.journal
-                elif command == "server:rollout_preparation_v1":
+                elif command in ("server:rollout_preparation_v1", "server:rollout_preserves_hot_transport_v1"):
                     result = True
                 elif command == "server:turn_activity":
                     result = {"drain_sessions": []}

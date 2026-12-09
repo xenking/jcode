@@ -41,6 +41,7 @@ pub(crate) fn run_cli(args: super::args::RolloutArgs) -> Result<()> {
     }
     let options = super::rollout::RolloutOptions {
         dry_run: args.dry_run,
+        prepare_only: args.prepare_only,
         reviewed: args.apply_reviewed,
         now: args.now,
         drain_timeout: Duration::from_secs(args.drain_timeout),
@@ -71,6 +72,28 @@ pub(crate) fn run_cli(args: super::args::RolloutArgs) -> Result<()> {
         Ok::<_, anyhow::Error>(())
     })?;
     Ok(())
+}
+
+fn require_transport_aware_daemon(reply: Result<serde_json::Value>) -> Result<()> {
+    if matches!(reply, Ok(serde_json::Value::Bool(true))) {
+        return Ok(());
+    }
+    bail!(
+        "the running daemon cannot protect active provider connections during rollout; use --prepare-only to build without restarting it, then migrate at a planned cold start"
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn a_legacy_or_unreachable_daemon_never_authorizes_cache_safe_cutover() {
+    for reply in [
+        Ok(serde_json::Value::Null),
+        Ok(false.into()),
+        Err(anyhow::anyhow!("offline")),
+    ] {
+        assert!(require_transport_aware_daemon(reply).is_err());
+    }
+    assert!(require_transport_aware_daemon(Ok(true.into())).is_ok());
 }
 
 fn control_socket(socket: &Path) -> Result<PathBuf> {
@@ -467,6 +490,12 @@ impl Host for MacHost {
                     .context("daemon lacks rollout preparation ownership; update it before running rollout")? != true
                 {
                     bail!("daemon lacks rollout preparation ownership; update it before running rollout");
+                }
+                if !options.prepare_only {
+                    require_transport_aware_daemon(daemon_control(
+                        &self.control_socket()?,
+                        "server:rollout_preserves_hot_transport_v1",
+                    ))?;
                 }
                 if options.reviewed {
                     if self.own_session.is_some() {

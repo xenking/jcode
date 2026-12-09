@@ -25,6 +25,7 @@ pub const PHASES: [&str; 8] = [
 #[derive(Debug, Clone)]
 pub struct RolloutOptions {
     pub dry_run: bool,
+    pub prepare_only: bool,
     pub reviewed: bool,
     pub now: bool,
     pub drain_timeout: Duration,
@@ -38,6 +39,7 @@ impl Default for RolloutOptions {
     fn default() -> Self {
         Self {
             dry_run: false,
+            prepare_only: false,
             reviewed: false,
             now: false,
             drain_timeout: Duration::from_secs(900),
@@ -168,6 +170,7 @@ pub trait Host {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     Planned,
+    Prepared,
     Submitted(String),
     Joined(String),
 }
@@ -407,6 +410,18 @@ pub fn run<H: Host, W: Write>(host: &mut H, opts: &RolloutOptions, out: &mut W) 
         )?;
         Some(app)
     };
+    if opts.prepare_only {
+        run.host.release_preparation();
+        run.say(
+            "stage",
+            "skip",
+            format!(
+                "prepared, not installed: {}; daemon left running",
+                app.as_deref().unwrap_or(&binary).display()
+            ),
+        )?;
+        return Ok(Outcome::Prepared);
+    }
     let id = run.host.submit(&pair, &binary, app.as_deref(), opts)?;
     run.say(
         "stage",
@@ -474,7 +489,7 @@ fn dry_run_plan<H: Host, W: Write>(
         format!("none: daemon already runs {label}, no reload")
     } else if run.opts.now {
         format!(
-            "--now: reload with {} mid-turn, reload recovery resumes them",
+            "--now: expedite eligible turns; preserve active provider connections ({} mid-turn)",
             busy.len()
         )
     } else {

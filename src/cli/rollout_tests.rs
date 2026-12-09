@@ -157,6 +157,20 @@ impl Host for Fake {
 }
 
 #[test]
+fn prepare_only_builds_both_artifacts_without_submitting_a_reload() {
+    let mut host = Fake::new();
+    let opts = RolloutOptions {
+        prepare_only: true,
+        ..Default::default()
+    };
+    let mut out = Vec::new();
+    assert_eq!(run(&mut host, &opts, &mut out).unwrap(), Outcome::Prepared);
+    assert!(host.built && host.packaged && host.submitted.is_none());
+    assert_eq!(host.preparations_released, 1);
+    assert!(String::from_utf8(out).unwrap().contains("not installed"));
+}
+
+#[test]
 fn paired_rollout_refuses_missing_blocked_and_wrong_pair_receipts_before_build() {
     let mut host = Fake::new();
     let dir = host.layout.acceptance_dir.clone();

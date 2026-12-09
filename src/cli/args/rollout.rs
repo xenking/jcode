@@ -9,6 +9,9 @@ pub(crate) struct RolloutArgs {
     /// Cancel the active daemon-owned rollout before the runtime commits
     #[arg(long, conflicts_with_all = ["status", "dry_run", "check_update", "apply_reviewed", "now", "no_desktop", "skip_acceptance_smoke"])]
     pub cancel: bool,
+    /// Build the pinned artifacts without installing them or restarting the daemon
+    #[arg(long, conflicts_with_all = ["status", "cancel", "dry_run", "check_update", "apply_reviewed", "now"])]
+    pub prepare_only: bool,
     /// Print the plan for this machine and change nothing
     #[arg(long)]
     pub dry_run: bool,
@@ -18,7 +21,7 @@ pub(crate) struct RolloutArgs {
     /// Apply only the explicitly reviewed full CLI and Desktop commits
     #[arg(long, conflicts_with_all = ["dry_run", "status", "no_desktop"])]
     pub apply_reviewed: bool,
-    /// Reload without waiting for mid-turn sessions; reload recovery resumes them
+    /// Expedite eligible turns. Never discard a live provider transport for an update.
     #[arg(long)]
     pub now: bool,
     /// Seconds to wait for mid-turn sessions before refusing to reload
