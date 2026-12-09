@@ -18,7 +18,9 @@ impl Drop for VaultFile {
     fn drop(&mut self) {
         // Explicitly release the lifetime lock even if a concurrently spawned
         // child briefly inherited the open file description before exec.
-        let _ = self._lock.unlock();
+        if let Err(err) = self._lock.unlock() {
+            eprintln!("auth proxy vault unlock failed: {err}");
+        }
     }
 }
 

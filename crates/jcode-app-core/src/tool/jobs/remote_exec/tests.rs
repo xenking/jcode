@@ -2,6 +2,48 @@ use super::worker::execute_worker_hook;
 use super::*;
 
 #[tokio::test]
+async fn execution_env_tracks_selected_dispatch_client_not_latest_attachment() {
+    async fn attach(key: &str, name: Option<&str>, id: Option<&str>) -> tokio::io::DuplexStream {
+        let (client, peer) = tokio::io::duplex(256);
+        let (r, w) = tokio::io::split(client);
+        let _disconnect = attach_named_session_worker_stream(
+            key,
+            name.map(str::to_owned),
+            id.map(str::to_owned),
+            r,
+            w,
+            None,
+        )
+        .await;
+        peer
+    }
+    let a = "telemetry-a::shared";
+    let b = "telemetry-b::shared";
+    assert_eq!(selected_worker_usage(a, Some("a")).await, (None, None));
+    let _first = attach(a, Some("first"), Some("a")).await;
+    let _second = attach(a, Some("second"), Some("b")).await;
+    let _anonymous = attach(b, None, None).await;
+    assert_eq!(
+        selected_worker_usage(a, Some("a")).await,
+        (Some("first".into()), Some(true))
+    );
+    for missing in [None, Some("")] {
+        assert_eq!(
+            selected_worker_usage(a, missing).await,
+            (Some("first".into()), None)
+        );
+    }
+    switch_env(a, "second").await.unwrap();
+    assert_eq!(
+        selected_worker_usage(a, Some("a")).await,
+        (Some("second".into()), Some(false))
+    );
+    assert_eq!(selected_worker_usage(b, Some("a")).await, (None, None));
+    unregister_session_worker(a).await;
+    unregister_session_worker(b).await;
+}
+
+#[tokio::test]
 async fn hook_input_failure_is_reported_instead_of_running_with_partial_input() {
     let input = "x".repeat(1024 * 1024);
     let outcome = execute_worker_hook("exec 0<&-; sleep 0.01", &input, None, 5_000).await;
@@ -18,6 +60,56 @@ async fn hook_receives_complete_input_and_eof() {
     assert_eq!(outcome.stdout, input);
     assert!(outcome.stderr.is_empty());
     assert!(!outcome.timed_out);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn hook_abort_stops_descendant_but_preserves_concurrent_peer() {
+    let dir = tempfile::tempdir().unwrap();
+    let start = |script: &'static str| {
+        tokio::spawn(execute_worker_hook(
+            script,
+            "",
+            Some(dir.path().into()),
+            10_000,
+        ))
+    };
+    let target = start(
+        "echo $$ > leader; (echo ready > target; while ! test -f release; do sleep .01; done; touch leaked) & wait",
+    );
+    let peer =
+        start("echo ready > peer; while ! test -f release; do sleep .01; done; echo survived");
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !(dir.path().join("target").exists() && dir.path().join("peer").exists()) {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("both hook groups started");
+    target.abort();
+    assert!(target.await.unwrap_err().is_cancelled());
+    let leader = std::fs::read_to_string(dir.path().join("leader")).unwrap();
+    let pid: i32 = leader.trim().parse().unwrap();
+    assert!(pid > 1);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            match jcode_sys::kill(pid, 0) {
+                Ok(()) => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+                Err(error) => {
+                    assert_eq!(error.raw_os_error(), Some(libc::ESRCH));
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .expect("cancelled shell reaped before peer release");
+    std::fs::write(dir.path().join("release"), "").unwrap();
+    let result = peer.await.unwrap();
+    assert_eq!(result.exit_code, 0);
+    assert_eq!(result.stdout, "survived\n");
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(!dir.path().join("leaked").exists());
 }
 
 async fn call(

@@ -48,6 +48,7 @@ fn snapshot_child_session(
     })?;
 
     let mut child = Session::create(Some(parent_session_id.to_string()), None);
+    child.tool_allowlist.clone_from(&parent.tool_allowlist);
     child.inherit_messages(&parent)?;
     child.inherit_from(
         &parent,
@@ -163,6 +164,7 @@ pub(super) fn create_transfer_child_session(
         todo.waiting_reason = None;
     }
     let mut child = Session::create(Some(parent_session_id.to_string()), None);
+    child.tool_allowlist.clone_from(&parent.tool_allowlist);
     child.inherit_from(
         parent,
         Inherit::SYSTEM_PROMPT

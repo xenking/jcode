@@ -129,21 +129,38 @@ impl BridgeState {
         tail.into_iter().collect()
     }
 
-    pub(super) fn tool_done(event: &Value, session_id: String) -> Vec<ServerFrame> {
-        vec![ServerFrame::event(ApiEvent::ToolDone {
+    pub(super) fn tool_done(&self, event: &Value, session_id: String) -> Vec<ServerFrame> {
+        // The final frame retains the full output's structured metadata.
+        let full_output = event["output"].as_str().unwrap_or("");
+        let mut output = full_output;
+        let call_id = event["id"].as_str().unwrap_or("");
+        let mut frames = Vec::new();
+        // 8 KiB remains below 48 KiB even with worst-case JSON escaping.
+        const LIMIT: usize = 8192;
+        while self.supports_tool_output_delta && output.len() > LIMIT {
+            let (prefix, rest) = output.split_at(output.floor_char_boundary(LIMIT));
+            frames.push(ServerFrame::event(ApiEvent::ToolOutputDelta {
+                session_id: session_id.clone(),
+                call_id: call_id.into(),
+                delta: prefix.into(),
+            }));
+            output = rest;
+        }
+        frames.push(ServerFrame::event(ApiEvent::ToolDone {
             codemode: Self::codemode_summary(event),
             ask: Self::ask_record(
                 event,
                 event["name"].as_str().unwrap_or(""),
-                event["output"].as_str().unwrap_or(""),
+                full_output,
             ),
             session_id,
-            call_id: event["id"].as_str().unwrap_or("").to_string(),
+            call_id: call_id.into(),
             name: event["name"].as_str().unwrap_or("").to_string(),
-            output: event["output"].as_str().unwrap_or("").to_string(),
+            output: output.into(),
             error: event["error"].as_str().map(str::to_string),
             memory: Self::memory_display(event),
-        })]
+        }));
+        frames
     }
 
     pub(super) fn tool_token_usage(event: &Value, session_id: String) -> Vec<ServerFrame> {

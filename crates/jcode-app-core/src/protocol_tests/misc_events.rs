@@ -199,6 +199,7 @@ fn test_set_feature_roundtrip() -> Result<()> {
 fn test_subscribe_request_roundtrip_preserves_session_takeover_flags() -> Result<()> {
     let req = Request::Subscribe {
         system_prompt: None,
+        tool_allowlist: None,
         supports_pdf_panels: false,
         supports_user_response: false,
         supports_applets: None,
@@ -220,6 +221,7 @@ fn test_subscribe_request_roundtrip_preserves_session_takeover_flags() -> Result
     let decoded = parse_request_json(&json)?;
     let Request::Subscribe {
         system_prompt: _,
+        tool_allowlist: _,
         supports_pdf_panels: _,
         supports_user_response: _,
         supports_applets: _,
@@ -261,6 +263,7 @@ fn test_subscribe_request_defaults_optional_flags() -> Result<()> {
     let decoded = parse_request_json(json)?;
     let Request::Subscribe {
         system_prompt: _,
+        tool_allowlist: _,
         supports_pdf_panels: _,
         supports_user_response: _,
         supports_applets: _,

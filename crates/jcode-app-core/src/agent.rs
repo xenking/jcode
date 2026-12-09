@@ -360,7 +360,6 @@ pub(crate) fn compaction_context_usage_event(
         effective_budget,
     })
 }
-
 /// Token usage from the last API request
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct TokenUsage {
@@ -571,6 +570,7 @@ impl Agent {
         let base_tool_selection = (allowed_tools, disabled_tools);
         let ((allowed_tools, disabled_tools), tool_policy_registration) =
             profile::register_session_selection(&base_tool_selection, &session);
+        crate::tool::install_creation_ceiling(session.id(), session.tool_allowlist.as_deref());
         let mut agent = Self {
             turn_ownership: Default::default(),
             provider,

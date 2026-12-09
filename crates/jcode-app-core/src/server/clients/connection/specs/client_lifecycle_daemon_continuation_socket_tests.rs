@@ -336,7 +336,7 @@ async fn continuation_socket_workflow(disable_from_observer: bool) {
         }
     }
     assert_eq!(wake_rows, 1);
-    let expected = 2;
+    let expected = 1 + usize::from(crate::todo::followup::INCOMPLETE_TODO_MAX_ATTEMPTS);
     assert_eq!(provider.calls.load(Ordering::SeqCst), expected);
     if disable_from_observer {
         assert_eq!(reminders::deadline(&session_id), None);

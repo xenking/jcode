@@ -192,6 +192,36 @@ fn test_remote_error_with_retryable_pending_schedules_retry() {
     assert!(retry_notice.content.contains("Remote request failed"));
 }
 
+#[test]
+fn hosted_turn_uncertainty_does_not_replay_pending_input() {
+    for message in [
+        "hosted turn outcome unknown: lost submission response",
+        "turn failed (409 Conflict): session already has an active turn",
+    ] {
+        let mut app = create_test_app();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        app.rate_limit_pending_message =
+            Some(test_pending_remote_message("original", true, true, 0));
+        app.handle_server_event(
+            crate::protocol::ServerEvent::Error {
+                id: 11,
+                message: message.to_string(),
+                retry_after_secs: None,
+            },
+            &mut remote,
+        );
+        assert!(app.rate_limit_pending_message.is_none());
+        assert!(app.rate_limit_reset.is_none());
+        assert!(
+            app.display_messages()
+                .iter()
+                .any(|m| m.content.contains("Check the session"))
+        );
+    }
+}
+
 fn gateway_byok_rate_limit_error(status: &str) -> String {
     format!(
         "turn failed ({status}): turn execution or persistence failed: Anthropic BYOK error (429 Too Many Requests): This request would exceed your account's rate limit. Please try again later."

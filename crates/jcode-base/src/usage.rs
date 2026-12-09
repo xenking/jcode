@@ -15,6 +15,7 @@ pub(crate) use anthropic_fable_reset::{auto_reset_fable_usage, auto_reset_fable_
 mod anthropic_response;
 pub(crate) use anthropic_response::invalidate_auth_failure as invalidate_anthropic_usage_auth_failure;
 pub use anthropic_response::record_anthropic_response_limits;
+mod antigravity;
 mod api_keys;
 mod banked;
 pub use banked::{
@@ -653,6 +654,8 @@ fn enqueue_provider_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<Provider
             })
         });
         total += 1;
+    } else if auth::antigravity::uses_official_cli() {
+        total += antigravity::enqueue(tasks);
     }
 
     if auth::gemini::has_api_key() {

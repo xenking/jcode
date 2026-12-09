@@ -20,6 +20,8 @@ pub(super) struct SessionJournalMeta {
     pub(super) pinned_skills: Vec<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(super) pinned_skill_arguments: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) tool_allowlist: Option<Vec<String>>,
     pub(super) updated_at: DateTime<Utc>,
     pub(super) compaction: Option<std::sync::Arc<StoredCompactionState>>,
     /// Compaction state can be several MB (OpenAI encrypted context). When it
@@ -162,6 +164,7 @@ impl Session {
             pinned_skill: self.pinned_skill.clone(),
             pinned_skills: self.pinned_skills.clone(),
             pinned_skill_arguments: self.pinned_skill_arguments.clone(),
+            tool_allowlist: self.tool_allowlist.clone(),
             updated_at: self.updated_at,
             compaction: self.compaction.clone(),
             compaction_unchanged: false,
@@ -232,6 +235,7 @@ impl Session {
         self.pinned_skill = meta.pinned_skill;
         self.pinned_skills = meta.pinned_skills;
         self.pinned_skill_arguments = meta.pinned_skill_arguments;
+        self.tool_allowlist = meta.tool_allowlist;
         self.updated_at = meta.updated_at;
         if !meta.compaction_unchanged {
             self.compaction = meta.compaction;
@@ -302,6 +306,7 @@ pub(super) fn metadata_requires_snapshot(
         || prev.pinned_skill != current.pinned_skill
         || prev.pinned_skills != current.pinned_skills
         || prev.pinned_skill_arguments != current.pinned_skill_arguments
+        || prev.tool_allowlist != current.tool_allowlist
         || prev.provider_key != current.provider_key
         || prev.route_api_method != current.route_api_method
         || prev.reasoning_effort != current.reasoning_effort

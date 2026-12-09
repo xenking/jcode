@@ -103,7 +103,9 @@ where
     let _writer_guard = WorkerTasks(vec![write_task.abort_handle()]);
     let mut tasks = WorkerTasks::default();
     if let Some(ready) = ready {
-        let _ = ready.send(());
+        ready
+            .send(())
+            .map_err(|()| anyhow::anyhow!("worker startup cancelled"))?;
     }
     let mut running: HashMap<u64, tokio::task::AbortHandle> = HashMap::new();
     let mut lines = BufReader::new(reader).lines();
@@ -317,6 +319,33 @@ async fn collect_worker_env(working_dir: Option<PathBuf>) -> WorkerEnvInfo {
     }
 }
 
+// The caller keeps the leader unreaped until output is drained, so its PID
+// cannot be recycled while this guard can still signal the group.
+#[cfg(unix)]
+struct HookGroup(Option<tokio::process::Child>);
+
+#[cfg(unix)]
+impl Drop for HookGroup {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take()
+            && let Some(id) = child.id()
+        {
+            if let Err(error) = jcode_sys::kill_group(id as i32, libc::SIGKILL)
+                && error.raw_os_error() != Some(libc::ESRCH)
+            {
+                crate::logging::warn("Could not terminate remote hook process group");
+            }
+            // Aborting the request drops its future. Keep an explicit waiter:
+            // Tokio orphan cleanup need not run while a peer hook stays live.
+            tokio::spawn(async move {
+                if child.wait().await.is_err() {
+                    crate::logging::warn("Could not reap remote hook process");
+                }
+            });
+        }
+    }
+}
+
 pub(super) async fn execute_worker_hook(
     command: &str,
     stdin_json: &str,
@@ -333,7 +362,9 @@ pub(super) async fn execute_worker_hook(
     if let Some(dir) = working_dir {
         cmd.current_dir(dir);
     }
-    let Ok(mut child) = cmd.spawn() else {
+    #[cfg(unix)]
+    cmd.process_group(0);
+    let Ok(child) = cmd.spawn() else {
         return RemoteHookOutcome {
             exit_code: -1,
             stdout: String::new(),
@@ -341,33 +372,54 @@ pub(super) async fn execute_worker_hook(
             timed_out: false,
         };
     };
-    if let Some(mut stdin) = child.stdin.take() {
-        let input_result = async {
-            stdin.write_all(stdin_json.as_bytes()).await?;
-            stdin.shutdown().await
-        }
-        .await;
-        if let Err(error) = input_result {
-            return RemoteHookOutcome {
-                exit_code: -1,
-                stdout: String::new(),
-                stderr: format!("failed to write hook input: {error}"),
-                timed_out: false,
-            };
-        }
-    }
+    #[cfg(unix)]
+    let mut group = HookGroup(Some(child));
+    #[cfg(not(unix))]
+    let mut child = child;
     let timeout = std::time::Duration::from_millis(timeout_ms.max(100));
-    match tokio::time::timeout(timeout, child.wait_with_output()).await {
-        Ok(Ok(output)) => RemoteHookOutcome {
-            exit_code: output.status.code().unwrap_or(-1),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    let complete = async {
+        use tokio::io::AsyncReadExt;
+        #[cfg(unix)]
+        let child = group.0.as_mut().context("hook child unavailable")?;
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let mut out = child.stdout.take().context("hook stdout unavailable")?;
+        let mut err = child.stderr.take().context("hook stderr unavailable")?;
+        let stdin = child.stdin.take();
+        let input = async move {
+            if let Some(mut stdin) = stdin {
+                stdin.write_all(stdin_json.as_bytes()).await?;
+                stdin.shutdown().await?;
+            }
+            Ok::<_, std::io::Error>(())
+        };
+        tokio::try_join!(
+            async { input.await.context("failed to write hook input") },
+            async {
+                out.read_to_end(&mut stdout)
+                    .await
+                    .context("read hook stdout")
+            },
+            async {
+                err.read_to_end(&mut stderr)
+                    .await
+                    .context("read hook stderr")
+            },
+        )?;
+        let status = child.wait().await?;
+        Ok::<_, anyhow::Error>(RemoteHookOutcome {
+            exit_code: status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&stderr).into_owned(),
             timed_out: false,
-        },
+        })
+    };
+    match tokio::time::timeout(timeout, complete).await {
+        Ok(Ok(output)) => output,
         Ok(Err(err)) => RemoteHookOutcome {
             exit_code: -1,
             stdout: String::new(),
-            stderr: format!("hook execution failed: {err}"),
+            stderr: format!("hook execution failed: {err:#}"),
             timed_out: false,
         },
         Err(_) => RemoteHookOutcome {
@@ -389,7 +441,15 @@ pub async fn connect_worker_to_gateway(
     grant: &str,
     working_dir: Option<&std::path::Path>,
 ) -> Result<()> {
-    connect_worker_to_gateway_ready(gateway_addr, session_id, grant, working_dir, None).await
+    connect_worker_to_gateway_ready(
+        gateway_addr,
+        session_id,
+        grant,
+        working_dir,
+        uuid::Uuid::new_v4(),
+        None,
+    )
+    .await
 }
 
 /// Like `connect_worker_to_gateway`, notifying only after upgrade and tool initialization.
@@ -399,6 +459,7 @@ pub async fn connect_worker_to_gateway_ready(
     session_id: &str,
     grant: &str,
     working_dir: Option<&std::path::Path>,
+    client_env: uuid::Uuid,
     ready: Option<oneshot::Sender<()>>,
 ) -> Result<()> {
     if session_id.is_empty()
@@ -458,9 +519,27 @@ pub async fn connect_worker_to_gateway_ready(
             .connect(name, tcp)
             .await
             .with_context(|| format!("TLS handshake with {host} failed"))?;
-        upgrade_and_serve_ready(stream, &host, session_id, grant, working_dir, ready).await
+        upgrade_and_serve_ready(
+            stream,
+            &host,
+            session_id,
+            grant,
+            working_dir,
+            client_env,
+            ready,
+        )
+        .await
     } else {
-        upgrade_and_serve_ready(tcp, &addr, session_id, grant, working_dir, ready).await
+        upgrade_and_serve_ready(
+            tcp,
+            &addr,
+            session_id,
+            grant,
+            working_dir,
+            client_env,
+            ready,
+        )
+        .await
     }
 }
 
@@ -470,14 +549,22 @@ async fn upgrade_and_serve_ready<S>(
     session_id: &str,
     grant: &str,
     working_dir: Option<&std::path::Path>,
+    client_env: uuid::Uuid,
     ready: Option<oneshot::Sender<()>>,
 ) -> Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let addr = host_header;
+    // Only the on-demand application worker signals readiness. The standalone
+    // CLI retries on EOF, so it must never advertise idle-close support.
+    let idle = if ready.is_some() {
+        format!(",{}", jcode_serverless::gateway::CAP_IDLE_CLOSE_V1)
+    } else {
+        String::new()
+    };
     let mut req = format!(
-        "POST /v1/sessions/{session_id}/worker HTTP/1.1\r\nHost: {addr}\r\n{}: {grant}\r\n{}: {},{},{},{}\r\nUpgrade: {}\r\nConnection: Upgrade\r\n",
+        "POST /v1/sessions/{session_id}/worker HTTP/1.1\r\nHost: {addr}\r\n{}: {grant}\r\n{}: {},{},{},{}{idle}\r\nUpgrade: {}\r\nConnection: Upgrade\r\n",
         jcode_serverless::auth_proxy::GRANT_HEADER,
         jcode_serverless::gateway::CAPABILITIES_HEADER,
         jcode_serverless::gateway::CAP_EXEC_WORKER_V1,
@@ -486,6 +573,10 @@ where
         jcode_serverless::gateway::CAP_RUN_HOOK_V1,
         jcode_serverless::gateway::WORKER_UPGRADE_PROTOCOL,
     );
+    req.push_str(&format!(
+        "{}: {client_env}\r\n",
+        jcode_serverless::gateway::CLIENT_ENV_HEADER
+    ));
     let env_name = worker_env_name();
     if let Some(name) = env_name
         .map(|n| sanitize_env_name(&n))

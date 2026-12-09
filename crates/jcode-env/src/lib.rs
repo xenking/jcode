@@ -98,14 +98,12 @@ pub fn vars_os() -> std::vec::IntoIter<(OsString, OsString)> {
     out.into_iter()
 }
 
-/// Overlay-aware `std::env::vars`. Like std, panics on non-unicode entries.
+/// Overlay-visible Unicode environment. Use [`vars_os`] to include non-Unicode entries.
 pub fn vars() -> std::vec::IntoIter<(String, String)> {
     vars_os()
-        .map(|(k, v)| {
-            (
-                k.into_string().expect("non-unicode env key"),
-                v.into_string().expect("non-unicode env value"),
-            )
+        .filter_map(|(k, v)| match (k.into_string(), v.into_string()) {
+            (Ok(k), Ok(v)) => Some((k, v)),
+            _ => None,
         })
         .collect::<Vec<_>>()
         .into_iter()
@@ -188,6 +186,47 @@ impl Drop for EnvVarGuard {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn unicode_iteration_skips_unrepresentable_values() {
+        use std::os::unix::ffi::OsStrExt;
+        let key = "JCODE_ENV_TEST_NON_UNICODE";
+        let raw = OsStr::from_bytes(b"\xff");
+        let _guard = EnvVarGuard::set(key, raw);
+        assert!(vars_os().any(|(k, v)| k == key && v == raw));
+        assert!(!vars().any(|(k, _)| k == key));
+    }
+
+    #[test]
+    fn overlay_set_remove_and_children() {
+        let key = "JCODE_ENV_OVERLAY_TEST_KEY";
+        assert!(var(key).is_err());
+        {
+            let _g = EnvVarGuard::set(key, "v1");
+            assert_eq!(var(key).unwrap(), "v1");
+            assert!(std::env::var_os(key).is_none(), "real env untouched");
+            assert!(vars().any(|(k, v)| k == key && v == "v1"));
+            #[cfg(unix)]
+            {
+                let out = command("sh")
+                    .args(["-c", "printf %s \"$JCODE_ENV_OVERLAY_TEST_KEY\""])
+                    .output()
+                    .unwrap();
+                assert_eq!(out.stdout, b"v1");
+            }
+        }
+        assert!(var(key).is_err());
+        // removal masks real env
+        let _g = EnvVarGuard::remove("PATH");
+        assert!(var_os("PATH").is_none());
+        assert!(!vars_os().any(|(k, _)| k == "PATH"));
+    }
+}
+
 fn overlay_path(key: &str) -> Option<Option<std::path::PathBuf>> {
     read()
         .get(&norm(OsStr::new(key)))
@@ -265,34 +304,4 @@ pub fn data_dir() -> Option<std::path::PathBuf> {
         "Library/Application Support",
         dirs::data_dir,
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn overlay_set_remove_and_children() {
-        let key = "JCODE_ENV_OVERLAY_TEST_KEY";
-        assert!(var(key).is_err());
-        {
-            let _g = EnvVarGuard::set(key, "v1");
-            assert_eq!(var(key).unwrap(), "v1");
-            assert!(std::env::var_os(key).is_none(), "real env untouched");
-            assert!(vars().any(|(k, v)| k == key && v == "v1"));
-            #[cfg(unix)]
-            {
-                let out = command("sh")
-                    .args(["-c", "printf %s \"$JCODE_ENV_OVERLAY_TEST_KEY\""])
-                    .output()
-                    .unwrap();
-                assert_eq!(out.stdout, b"v1");
-            }
-        }
-        assert!(var(key).is_err());
-        // removal masks real env
-        let _g = EnvVarGuard::remove("PATH");
-        assert!(var_os("PATH").is_none());
-        assert!(!vars_os().any(|(k, _)| k == "PATH"));
-    }
 }

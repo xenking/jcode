@@ -625,6 +625,8 @@ anthropic_retry_recoverable_rate_limits = true
 # away. "exhausted" spends one as soon as a window hits 100%.
 # auto_reset_trigger = "blocked_wait_over"
 # auto_reset_min_wait_minutes = 10
+# Optional: try routes below this priority first, then an earned reset, then remaining routes.
+# auto_reset_before_priority = 4
 cross_provider_failover = "countdown"
 # Copilot premium mode: "normal" (default), "one" (first msg only), "zero" (all free)
 # Set to "zero" if you have premium Copilot and want free requests

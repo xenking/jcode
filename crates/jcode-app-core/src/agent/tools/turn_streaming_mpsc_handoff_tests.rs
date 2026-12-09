@@ -1,5 +1,26 @@
 use super::*;
 
+#[test]
+fn reload_wait_fallback_explains_underlying_work() {
+    for (name, action, expected) in [
+        ("bg", "wait", "reload grace period"),
+        ("swarm", "await_members", "agents may still be running"),
+    ] {
+        let call = ToolCall {
+            id: "reload-wait".into(),
+            name: name.into(),
+            input: serde_json::json!({ "action": action }),
+            intent: None,
+            thought_signature: None,
+        };
+        let (message, is_error) = reload_interrupted_tool_result(&call, 1.2);
+        assert!(!is_error);
+        assert!(message.contains(expected), "{message}");
+        assert!(message.contains(action), "{message}");
+        assert!(message.contains("Rerun the same tool call"), "{message}");
+    }
+}
+
 #[tokio::test]
 async fn backgrounded_codemode_receipts_survive_session_reload() {
     use crate::bus::{Bus, BusEvent};

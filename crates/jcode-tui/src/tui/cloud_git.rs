@@ -231,6 +231,7 @@ pub(crate) async fn bounded_output_for(
                     jcode_sys::set_parent_death_signal(libc::SIGKILL)?;
                     if jcode_sys::getppid() as u32 != parent {
                         jcode_sys::raise(libc::SIGKILL);
+                        return Err(std::io::Error::from_raw_os_error(libc::ECHILD));
                     }
                     Ok(())
                 });
@@ -282,7 +283,13 @@ pub(crate) async fn bounded_output_for(
             #[cfg(unix)]
             if let Some(pid) = child.id() {
                 // Own process group only, including ProxyCommand descendants.
-                let _ = jcode_sys::kill(-(pid as i32), libc::SIGKILL);
+                if let Err(error) = jcode_sys::kill(-(pid as i32), libc::SIGKILL)
+                    && error.raw_os_error() != Some(libc::ESRCH)
+                {
+                    crate::logging::warn(&format!(
+                        "Failed to stop cloud git process group: {error}"
+                    ));
+                }
             }
             if let Err(error) = child.kill().await {
                 crate::logging::debug(&format!("Failed to stop cloud git child: {error}"));

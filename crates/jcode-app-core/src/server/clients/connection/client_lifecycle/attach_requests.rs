@@ -13,6 +13,7 @@ impl ClientConnection {
             Request::Subscribe {
                 id,
                 system_prompt,
+                tool_allowlist,
                 supports_pdf_panels: requested_pdf_panels,
                 supports_user_response: requested_user_response,
                 supports_applets: requested_applets,
@@ -45,14 +46,25 @@ impl ClientConnection {
                     );
                     return Ok(Outcome::SkipEpilogue);
                 }
-                // Overrides are creation-only. In particular, never apply one to
-                // a target attachment or a repeated Subscribe on this connection.
-                if let Some(prompt) = new_session_system_prompt(
+                if let Err(error) = apply_creation_overrides(
+                    &self.agent,
                     self.provisional_session,
                     target_session_id.as_deref(),
+                    tool_allowlist,
                     system_prompt.as_deref(),
-                ) {
-                    self.agent.lock().await.set_system_prompt(prompt);
+                )
+                .await
+                {
+                    send_client_event_best_effort(
+                        &self.client_event_tx,
+                        ServerEvent::Error {
+                            id,
+                            message: error.to_string(),
+                            retry_after_secs: None,
+                        },
+                        "rejecting creation policy",
+                    );
+                    return Ok(Outcome::SkipEpilogue);
                 }
                 // Every Subscribe carries an authoritative snapshot. An empty
                 // snapshot must clear terminal vars inherited by the daemon

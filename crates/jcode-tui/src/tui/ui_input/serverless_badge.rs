@@ -4,6 +4,12 @@ use super::overscroll_truncate_label;
 use crate::tui::color_support::rgb;
 use ratatui::{prelude::*, widgets::Paragraph};
 
+pub(super) fn is_machine_label(label: &str) -> bool {
+    label
+        .get(.."serverless".len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("serverless"))
+}
+
 /// Draw the badge at the left edge of `area` and return the remaining area.
 pub(super) fn render(frame: &mut Frame, label: &str, area: Rect) -> Rect {
     let badge = overscroll_serverless_badge(label, area.width as usize / 3);

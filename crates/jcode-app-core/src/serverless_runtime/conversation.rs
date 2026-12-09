@@ -197,7 +197,7 @@ pub(super) async fn execute(agent: &mut Agent) -> Result<TurnResult> {
         .iter_messages()
         .rev()
         .find(|message| message.role == Role::Assistant && !prior_message_ids.contains(&message.id))
-        .map(|message| {
+        .map_or_else(String::new, |message| {
             message
                 .content
                 .iter()
@@ -207,11 +207,13 @@ pub(super) async fn execute(agent: &mut Agent) -> Result<TurnResult> {
                 })
                 .collect::<Vec<_>>()
                 .join("\n")
-        })
-        .unwrap_or_default();
+        });
     Ok(TurnResult {
+        usage: None,
+        served_account: None,
         response,
         context: Some(TurnContext {
+            submitting_client_env: None,
             route: None,
             allow_account_failover: false,
             reasoning_effort: session.reasoning_effort().map(str::to_owned),
@@ -339,6 +341,7 @@ mod tests {
             .post(&url)
             .header(GRANT_HEADER, grant_a.expose())
             .json(&TurnRequest {
+                plan_title: None,
                 prompt,
                 provider: "anthropic".into(),
                 context: Some(context),
@@ -383,6 +386,7 @@ mod tests {
             .post(&url)
             .header(GRANT_HEADER, grant_a.expose())
             .json(&TurnRequest {
+                plan_title: None,
                 prompt,
                 provider: "anthropic".into(),
                 context: Some(context),
@@ -491,6 +495,7 @@ mod tests {
             .unwrap();
         let mut session = Session::create(None, None);
         let mut req = TurnRequest {
+            plan_title: None,
             prompt: "new prompt".into(),
             provider: "anthropic".into(),
             context: None,
@@ -498,6 +503,7 @@ mod tests {
         restore(&ctx, "shared", &req, &mut session).unwrap();
         assert_eq!(session.message_count(), 3);
         req.context = Some(TurnContext {
+            submitting_client_env: None,
             route: None,
             allow_account_failover: false,
             reasoning_effort: None,
@@ -536,6 +542,7 @@ mod tests {
             )
             .unwrap();
         req.context = Some(TurnContext {
+            submitting_client_env: None,
             route: None,
             allow_account_failover: false,
             reasoning_effort: None,

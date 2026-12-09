@@ -637,8 +637,11 @@ fn disk_available_gb(path: &Path) -> Option<f64> {
     {
         use std::os::unix::ffi::OsStrExt;
         let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
-        let bytes = jcode_sys::statvfs_available_bytes(&c_path).ok()? as f64;
-        Some(bytes / 1024.0 / 1024.0 / 1024.0)
+        let Ok(bytes) = jcode_sys::statvfs_available_bytes(&c_path) else {
+            crate::logging::debug("Overnight disk-space probe unavailable");
+            return None;
+        };
+        Some(bytes as f64 / 1024.0_f64.powi(3))
     }
     #[cfg(not(unix))]
     {

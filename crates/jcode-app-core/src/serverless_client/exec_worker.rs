@@ -20,6 +20,7 @@ struct State {
 }
 
 pub(super) struct ExecutionWorker {
+    pub(super) client_env: uuid::Uuid,
     state: Mutex<State>,
     startup: tokio::sync::Mutex<()>,
 }
@@ -27,6 +28,7 @@ pub(super) struct ExecutionWorker {
 impl ExecutionWorker {
     pub(super) fn new(working_dir: PathBuf) -> Self {
         Self {
+            client_env: uuid::Uuid::new_v4(),
             state: Mutex::new(State {
                 session_id: format!("sess_{}", uuid::Uuid::new_v4()),
                 working_dir,
@@ -121,12 +123,14 @@ impl ExecutionWorker {
         let attachment = (gateway.clone(), grant.clone());
         let sid = session_id.clone();
         let dir = working_dir.clone();
+        let client_env = self.client_env;
         let mut worker = Worker(tokio::spawn(async move {
             crate::tool::remote_exec::connect_worker_to_gateway_ready(
                 &gateway,
                 &sid,
                 &grant,
                 Some(&dir),
+                client_env,
                 Some(ready_tx),
             )
             .await
@@ -174,6 +178,23 @@ mod tests {
                 return headers;
             }
         }
+    }
+
+    #[tokio::test]
+    async fn standalone_retrying_worker_does_not_offer_idle_close() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let task = tokio::spawn(async move {
+            crate::tool::remote_exec::connect_worker_to_gateway(&addr, "session", "grant", None)
+                .await
+        });
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut socket = BufReader::new(socket);
+        let request = headers(&mut socket).await;
+        assert!(request.contains(jcode_serverless::gateway::CAP_EXEC_WORKER_V1));
+        assert!(!request.contains(jcode_serverless::gateway::CAP_IDLE_CLOSE_V1));
+        drop(socket);
+        assert!(task.await.unwrap().is_err());
     }
 
     #[tokio::test]
@@ -304,6 +325,7 @@ mod tests {
                     jcode_serverless::gateway::WORKDIR_HEADER,
                     expected_dir.display()
                 )));
+                assert!(request.contains(jcode_serverless::gateway::CAP_IDLE_CLOSE_V1));
                 // Coalescing a frame with upgrade headers must not lose it.
                 stream.get_mut().write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: jcode-exec-worker\r\nConnection: Upgrade\r\n\r\n{\"type\":\"probe_env\",\"id\":42,\"working_dir\":\"/wrong-directory\"}\n").await.unwrap();
                 let mut line = String::new();
@@ -484,6 +506,7 @@ mod tests {
             selection: std::sync::Mutex::new(super::super::exact_route::Selection::new(
                 "anthropic".into(),
             )),
+            served_account: Default::default(),
             execution: ExecutionWorker::new(std::env::current_dir().unwrap()),
         };
         provider.set_session_id("mobile_session");

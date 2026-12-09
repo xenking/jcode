@@ -778,6 +778,27 @@ impl Agent {
         }
     }
 
+    /// A delegated provider would execute tools outside the session ceiling.
+    pub(in crate::agent) fn ensure_creation_policy_provider(&self) -> Result<()> {
+        anyhow::ensure!(
+            self.session.tool_allowlist.is_none()
+                || !(self.provider.owns_agent_loop() || self.provider.handles_tools_internally()),
+            "Restricted sessions require a provider that executes tools through Jcode"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn set_creation_tool_allowlist(&mut self, names: Vec<String>) -> Result<()> {
+        self.invalidate_session_tools();
+        self.session.tool_allowlist = Some(names);
+        crate::tool::install_creation_ceiling(
+            self.session.id(),
+            self.session.tool_allowlist.as_deref(),
+        );
+        self.session.save()?;
+        Ok(())
+    }
+
     /// Set a persisted custom system prompt override (also used by ambient mode).
     /// When set, this replaces the normal system prompt entirely.
     pub fn set_system_prompt(&mut self, prompt: &str) {

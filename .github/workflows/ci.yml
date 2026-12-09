@@ -771,6 +771,16 @@ jobs:
           & ./scripts/test_windows_launcher_install.ps1
           & ./scripts/test_windows_setup_evaluation.ps1
 
+      - name: Check offline install, upgrade, and rejected reinstall
+        shell: pwsh
+        run: |
+          foreach ($shell in @('powershell', 'pwsh')) {
+            & $shell -NoProfile -NonInteractive -File scripts/test_windows_offline_install.ps1
+            if ($LASTEXITCODE -ne 0) {
+              throw "Offline installer checks failed in $shell"
+            }
+          }
+
       - name: Verify installer using local artifact
         shell: pwsh
         run: |

@@ -53,11 +53,23 @@ pub const SERVERLESS_VAULT_KEYS_ENV: &str = "JCODE_SERVERLESS_VAULT_KEYS";
 /// *creates* the session — the daemon, not the client that asked for it.
 pub const SERVERLESS_RUNTIME_ENV: &str = "JCODE_SERVERLESS_RUNTIME";
 
+// Missing optional configuration is normal. Never log malformed environment values.
+fn optional_serverless_env(key: &str) -> Option<String> {
+    match jcode_env::var(key) {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            crate::logging::warn(&format!("Ignoring non-Unicode {key}"));
+            None
+        }
+    }
+}
+
 /// Pin a replacement client to the current runtime instead of reapplying the
 /// user's startup default. In particular, `--no-serverless` is not persisted
 /// in the environment, so merely inheriting it loses the opt-out on reload.
 pub fn reexec_runtime_arg() -> &'static str {
-    runtime_arg_for(jcode_env::var(SERVERLESS_RUNTIME_ENV).ok().as_deref())
+    runtime_arg_for(optional_serverless_env(SERVERLESS_RUNTIME_ENV).as_deref())
 }
 
 fn runtime_arg_for(runtime: Option<&str>) -> &'static str {
@@ -115,7 +127,7 @@ pub async fn bootstrap_serverless_tui_env(
     };
     let routing = routing_manifest::collect(&creds, &vault_keys, &api_slots);
     let fingerprint =
-        routing_manifest::fingerprint(gateway_url, &account_token, provider, &creds, &routing);
+        routing_manifest::fingerprint(gateway_url, &account_token, provider, &creds, &routing)?;
     let ex = match load_cached_grant(&fingerprint, now_unix_s()) {
         Some(ex) => {
             // A downgrade or load-balanced legacy gateway must not revive an
@@ -171,9 +183,13 @@ fn now_unix_s() -> u64 {
 }
 
 fn grant_cache_path() -> Option<std::path::PathBuf> {
-    crate::storage::jcode_dir()
-        .ok()
-        .map(|d| d.join("cloud").join("serverless-grant.json"))
+    match crate::storage::jcode_dir() {
+        Ok(dir) => Some(dir.join("cloud").join("serverless-grant.json")),
+        Err(_) => {
+            crate::logging::warn("Serverless grant cache directory unavailable");
+            None
+        }
+    }
 }
 
 /// Hash of everything the exchange depends on. Any change (other gateway,
@@ -213,8 +229,18 @@ fn cached_grant_if_fresh(
 }
 
 fn load_cached_grant(fingerprint: &str, now: u64) -> Option<GrantExchange> {
-    let bytes = std::fs::read(grant_cache_path()?).ok()?;
-    let cached: CachedGrant = serde_json::from_slice(&bytes).ok()?;
+    let bytes = match std::fs::read(grant_cache_path()?) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => {
+            crate::logging::warn("Could not read serverless grant cache");
+            return None;
+        }
+    };
+    let Ok(cached) = serde_json::from_slice(&bytes) else {
+        crate::logging::warn("Invalid serverless grant cache; requesting a fresh grant");
+        return None;
+    };
     cached_grant_if_fresh(cached, fingerprint, now)
 }
 
@@ -222,9 +248,6 @@ fn store_cached_grant(fingerprint: &str, ex: &GrantExchange, now: u64) {
     let Some(path) = grant_cache_path() else {
         return;
     };
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
     let cached = CachedGrant {
         fingerprint: fingerprint.to_string(),
         expires_at: now.saturating_add(ex.expires_in),
@@ -236,62 +259,8 @@ fn store_cached_grant(fingerprint: &str, ex: &GrantExchange, now: u64) {
 }
 
 #[cfg(test)]
-mod grant_cache_tests {
-    use super::*;
-
-    fn ex(expires_in: u64) -> GrantExchange {
-        GrantExchange {
-            tenant_id: "t".into(),
-            provider: "anthropic".into(),
-            grant: "g".into(),
-            expires_in,
-            imported_providers: 0,
-            stored_providers: vec![],
-        }
-    }
-
-    #[test]
-    fn fresh_matching_grant_is_reused() {
-        let c = CachedGrant {
-            fingerprint: "f".into(),
-            expires_at: 1000 + 3600,
-            exchange: ex(3600),
-        };
-        assert!(cached_grant_if_fresh(c, "f", 1000).is_some());
-    }
-
-    #[test]
-    fn nearly_expired_or_mismatched_grant_is_refetched() {
-        let near = CachedGrant {
-            fingerprint: "f".into(),
-            expires_at: 1000 + 60,
-            exchange: ex(3600),
-        };
-        assert!(cached_grant_if_fresh(near, "f", 1000).is_none());
-        let other = CachedGrant {
-            fingerprint: "f".into(),
-            expires_at: 1000 + 3600,
-            exchange: ex(3600),
-        };
-        assert!(cached_grant_if_fresh(other, "g", 1000).is_none());
-    }
-
-    #[test]
-    fn fingerprint_changes_when_a_credential_rotates() {
-        let mut creds = HashMap::new();
-        creds.insert("anthropic".to_string(), "a".to_string());
-        let before = grant_cache_fingerprint("https://x", "tok", "anthropic", &creds);
-        creds.insert("anthropic".to_string(), "b".to_string());
-        assert_ne!(
-            before,
-            grant_cache_fingerprint("https://x", "tok", "anthropic", &creds)
-        );
-        assert_eq!(
-            grant_cache_fingerprint("https://x/", "tok", "anthropic", &creds),
-            grant_cache_fingerprint("https://x", "tok", "anthropic", &creds)
-        );
-    }
-}
+#[path = "grant_cache_tests.rs"]
+mod grant_cache_tests;
 
 mod exec_worker;
 
@@ -304,6 +273,8 @@ pub struct ServerlessGatewayProvider {
     /// The upstream model and credential route are one atomic session-local selection.
     selection: std::sync::Mutex<exact_route::Selection>,
     execution: exec_worker::ExecutionWorker,
+    /// Vault account key the gateway reported for the latest turn.
+    served_account: std::sync::Mutex<Option<String>>,
 }
 
 impl ServerlessGatewayProvider {
@@ -330,6 +301,7 @@ impl ServerlessGatewayProvider {
                 &provider_name,
                 &Self::vault_provider_keys(),
             )),
+            served_account: Default::default(),
             execution: exec_worker::ExecutionWorker::new(
                 std::env::current_dir().context("cannot determine execution workspace")?,
             ),
@@ -340,8 +312,9 @@ impl ServerlessGatewayProvider {
     /// Each entry is a pool key like `claude`, `claude:label`, `openai`,
     /// `openai:label`, `anthropic-api`, `openai-api`, `openrouter`, `gemini`.
     fn vault_provider_keys() -> Vec<String> {
-        jcode_env::var(SERVERLESS_VAULT_KEYS_ENV)
-            .unwrap_or_default()
+        optional_serverless_env(SERVERLESS_VAULT_KEYS_ENV)
+            .as_deref()
+            .unwrap_or("")
             .split(',')
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -414,6 +387,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let (prompt, mut context) = conversation::prepare_turn(messages, _system)?;
+        context.submitting_client_env = Some(self.execution.client_env.to_string());
         context.route = selection.route;
         context.allow_account_failover = selection.allow_account_failover;
         context.reasoning_effort = selection.reasoning_effort;
@@ -427,7 +401,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             .execution
             .ensure_ready_for_turn(&self.gateway_url, &grant)
             .await?;
-        let reply = send_turn_with_context(
+        let (reply, served_account) = send_turn_detailed(
             &self.gateway_url,
             &sid,
             &grant,
@@ -436,6 +410,10 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             Some(context),
         )
         .await?;
+        *self
+            .served_account
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = served_account;
         let events: Vec<Result<StreamEvent>> = vec![
             Ok(StreamEvent::TextDelta(reply)),
             Ok(StreamEvent::MessageEnd {
@@ -477,7 +455,17 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
 
     fn set_model(&self, model: &str) -> anyhow::Result<()> {
         let mut selection = self.selection.lock().unwrap_or_else(|e| e.into_inner());
-        *selection = selection.select(model, &self.gateway_url)?;
+        let next = selection.select(model, &self.gateway_url)?;
+        if selection.provider != next.provider
+            || selection.route != next.route
+            || selection.allow_account_failover != next.allow_account_failover
+        {
+            *self
+                .served_account
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        *selection = next;
         Ok(())
     }
 
@@ -486,6 +474,24 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .account_label()
+    }
+
+    fn serving_account_key(&self) -> Option<String> {
+        self.served_account
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// The cloud may fail over to another vault account, so report the one
+    /// that actually served the last turn rather than the local active login.
+    fn serving_oauth_account_label(&self) -> Option<String> {
+        let served = self.serving_account_key();
+        match served.as_deref().and_then(served_oauth_label) {
+            Some(label) => Some(label),
+            None if served.is_some() => None,
+            None => self.oauth_account_label(),
+        }
     }
 
     fn active_route_api_method(&self) -> Option<String> {
@@ -536,9 +542,15 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 
     fn active_resolved_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
-        // Only an explicit session pin is authoritative here. An unqualified
-        // gateway default must not be resolved from credentials on this client.
-        self.active_explicit_credential()
+        use jcode_provider_core::ResolvedCredential;
+        match self.serving_account_key().as_deref() {
+            Some("anthropic-api" | "openai-api") => Some(ResolvedCredential::ApiKey),
+            Some(key) if matches!(key.split(':').next(), Some("claude" | "openai")) => {
+                Some(ResolvedCredential::Oauth)
+            }
+            Some(_) => None,
+            None => self.active_explicit_credential(),
+        }
     }
 
     fn available_models_display(&self) -> Vec<String> {
@@ -581,6 +593,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                     .unwrap_or_else(|e| e.into_inner())
                     .clone(),
             ),
+            served_account: Default::default(),
             execution: self.execution.fork(),
         })
     }
@@ -596,7 +609,14 @@ fn is_raw_ip_https(url: &str) -> bool {
 }
 
 fn build_http_client(gateway_url: &str) -> Result<reqwest::Client> {
-    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(120));
+    build_client(gateway_url, Some(Duration::from_secs(120)))
+}
+
+fn build_client(gateway_url: &str, deadline: Option<Duration>) -> Result<reqwest::Client> {
+    let mut builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(30));
+    if let Some(deadline) = deadline {
+        builder = builder.timeout(deadline);
+    }
     if is_raw_ip_https(gateway_url) {
         builder = builder.danger_accept_invalid_certs(true);
     }
@@ -907,111 +927,8 @@ fn insert_account_slots(
 }
 
 #[cfg(test)]
-mod account_slot_tests {
-    use super::*;
-
-    #[test]
-    fn saved_api_keys_are_imported_and_environment_keeps_precedence() {
-        let _lock = crate::storage::lock_test_env();
-        struct Restore(Vec<(&'static str, Option<std::ffi::OsString>)>);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                for (name, value) in &self.0 {
-                    match value {
-                        Some(value) => crate::env::set_var(name, value),
-                        None => crate::env::remove_var(name),
-                    }
-                }
-            }
-        }
-        let _restore = Restore(
-            ["JCODE_HOME", "ANTHROPIC_API_KEY"]
-                .into_iter()
-                .map(|name| (name, jcode_env::var_os(name)))
-                .collect(),
-        );
-        let home = tempfile::tempdir().unwrap();
-        crate::env::set_var("JCODE_HOME", home.path());
-        crate::env::remove_var("ANTHROPIC_API_KEY");
-        let config = crate::storage::app_config_dir().unwrap();
-        std::fs::create_dir_all(&config).unwrap();
-        std::fs::write(
-            config.join("anthropic.env"),
-            "ANTHROPIC_API_KEY=saved-key\n",
-        )
-        .unwrap();
-        let anthropic = || {
-            local_byok_api_keys()
-                .into_iter()
-                .find(|(provider, _)| provider == "anthropic")
-                .map(|(_, key)| key)
-        };
-        assert_eq!(anthropic().as_deref(), Some("saved-key"));
-        crate::env::set_var("ANTHROPIC_API_KEY", "environment-key");
-        assert_eq!(anthropic().as_deref(), Some("environment-key"));
-    }
-
-    #[test]
-    fn exhausted_active_account_is_not_primary() {
-        let mut creds = HashMap::new();
-        let mut keys = HashMap::new();
-        insert_account_slots(
-            &mut creds,
-            &mut keys,
-            "anthropic",
-            "claude",
-            Some("main".into()),
-            vec![
-                ("main".into(), "A".into()),
-                ("spare".into(), "B".into()),
-                ("other".into(), "C".into()),
-            ],
-            |label| label == "main",
-        );
-        assert_eq!(creds["anthropic"], "B");
-        assert_eq!(creds["anthropic#2"], "C");
-        assert_eq!(creds["anthropic#3"], "A");
-        assert_eq!(keys["anthropic"], "claude:spare");
-        assert_eq!(keys["anthropic#3"], "claude:main");
-    }
-
-    #[test]
-    fn healthy_active_account_stays_primary_and_hidden_filtered() {
-        let mut creds = HashMap::new();
-        let mut keys = HashMap::new();
-        insert_account_slots(
-            &mut creds,
-            &mut keys,
-            "anthropic",
-            "claude",
-            Some("main".into()),
-            vec![("spare".into(), "B".into()), ("main".into(), "A".into())],
-            |_| false,
-        );
-        assert_eq!(creds["anthropic"], "A");
-        assert_eq!(creds["anthropic#2"], "B");
-        assert!(provider_hidden("anthropic#2", &[" Claude ".into()]));
-        assert!(!provider_hidden("openai", &["cursor".into()]));
-        append_slot(
-            &mut creds,
-            &mut keys,
-            "anthropic",
-            "KEY".into(),
-            "anthropic-api".into(),
-        );
-        assert_eq!(creds["anthropic#3"], "KEY");
-        assert_eq!(keys["anthropic#3"], "anthropic-api");
-        append_slot(
-            &mut creds,
-            &mut keys,
-            "openai",
-            "OKEY".into(),
-            "openai-api".into(),
-        );
-        assert_eq!(creds["openai"], "OKEY");
-        assert!(slot_order("anthropic#10") > slot_order("anthropic#3"));
-    }
-}
+#[path = "account_slot_tests.rs"]
+mod account_slot_tests;
 
 /// Exchange a Jcode account token (+ optional BYOK credentials) for a signed
 /// `X-Jcode-Tenant-Grant` from `POST /v1/auth/exchange`.
@@ -1134,6 +1051,52 @@ pub async fn send_turn_with_context(
     prompt: &str,
     context: Option<jcode_serverless::gateway::TurnContext>,
 ) -> Result<String> {
+    send_turn_detailed(gateway_url, session_id, grant, provider, prompt, context)
+        .await
+        .map(|(reply, _)| reply)
+}
+
+/// OAuth label inside a vault account key (`claude:work` -> `work`). API-key
+/// and unlabeled slots carry no saved OAuth account.
+fn served_oauth_label(account_key: &str) -> Option<String> {
+    let (prefix, label) = account_key.split_once(':')?;
+    matches!(prefix, "claude" | "openai")
+        .then(|| label.trim())
+        .filter(|label| !label.is_empty())
+        .map(str::to_string)
+}
+
+// Only explicit plan titles belong in turn metadata. Picker titles can fall
+// back to a lane name or other session content.
+fn turn_plan_title(session_id: &str) -> Option<String> {
+    // Session IDs can be supplied by the CLI and the todo store uses them as
+    // filenames. Only look up IDs accepted by the gateway.
+    if session_id.is_empty()
+        || session_id.len() > 128
+        || !session_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return None;
+    }
+    bounded_plan_title(crate::todo::load_plan(session_id).ok()?.title.as_deref())
+}
+
+fn bounded_plan_title(title: Option<&str>) -> Option<String> {
+    let title = title?.trim();
+    (!title.is_empty()).then(|| title[..title.floor_char_boundary(256)].to_owned())
+}
+
+/// Like [`send_turn_with_context`], also returning the vault account key the
+/// gateway reports as having served the turn.
+async fn send_turn_detailed(
+    gateway_url: &str,
+    session_id: &str,
+    grant: &str,
+    provider: &str,
+    prompt: &str,
+    context: Option<jcode_serverless::gateway::TurnContext>,
+) -> Result<(String, Option<String>)> {
     if context.is_some() {
         conversation::require_context_support(
             gateway_url,
@@ -1146,7 +1109,8 @@ pub async fn send_turn_with_context(
         )
         .await?;
     }
-    let client = build_http_client(gateway_url)?;
+    // The gateway replies only after the agent finishes, including local tools.
+    let client = build_client(gateway_url, None)?;
     let url = format!(
         "{}/v1/sessions/{session_id}/turn",
         gateway_url.trim_end_matches('/')
@@ -1162,15 +1126,25 @@ pub async fn send_turn_with_context(
     let resp = client
         .post(&url)
         .header(jcode_serverless::gateway::TURN_ID_HEADER, &turn_id)
+        .header("x-jcode-client-os", std::env::consts::OS)
+        .header("x-jcode-client-version", jcode_build_meta::semver())
         .header(GRANT_HEADER, grant)
         .json(&jcode_serverless::gateway::TurnRequest {
             prompt: prompt.to_string(),
+            plan_title: turn_plan_title(session_id),
             provider: provider.to_string(),
             context,
         })
         .send()
         .await
-        .with_context(|| format!("failed to send turn to {url}"))?;
+        .map_err(|error| {
+            if error.is_connect() {
+                anyhow::Error::new(error).context(format!("failed to connect to {url}"))
+            } else {
+                anyhow::Error::new(error)
+                    .context("hosted turn outcome unknown: lost submission response")
+            }
+        })?;
     if !resp.status().is_success() {
         let status = resp.status();
         let body = resp
@@ -1180,10 +1154,19 @@ pub async fn send_turn_with_context(
         if let Some(prompt) = routing_consent::from_response(&body) {
             anyhow::bail!("{}", prompt.to_error_message());
         }
+        if body.trim().starts_with("turn execution or persistence failed: exact route account unavailable") {
+            anyhow::bail!(
+                "The selected serverless account is unavailable. Check its quota and vault connection in /account, or select another uploaded account in /model."
+            );
+        }
         let status = effective_turn_failure_status(status, &body);
-        if let Some(notice) = usage_notice::from_response(status, &body) {
-            // The next launch must reverify account entitlements after an
-            // upgrade instead of reusing a still-fresh free-tier grant.
+        let missing_account = status == reqwest::StatusCode::CONFLICT
+            && body.trim()
+                == "turn execution or persistence failed: selected serverless account is not in the uploaded vault";
+        let notice = usage_notice::from_response(status, &body);
+        if missing_account || notice.is_some() {
+            // A valid grant does not guarantee the tenant still has the same
+            // vault inventory or entitlements. Force the next launch to exchange them.
             if let Some(path) = grant_cache_path()
                 && let Err(error) = std::fs::remove_file(path)
                 && error.kind() != std::io::ErrorKind::NotFound
@@ -1192,6 +1175,13 @@ pub async fn send_turn_with_context(
                     "could not invalidate serverless grant cache: {error}"
                 ));
             }
+        }
+        if missing_account {
+            anyhow::bail!(
+                "The selected account is missing from the cloud vault. Check that the intended account is signed in locally, then restart `jcode --serverless` to upload its credentials again. Switching models does not refresh the vault."
+            );
+        }
+        if let Some(notice) = notice {
             anyhow::bail!("{notice}");
         }
         anyhow::bail!("turn failed ({status}): {}", body.trim());
@@ -1199,8 +1189,11 @@ pub async fn send_turn_with_context(
     let val: serde_json::Value = resp
         .json()
         .await
-        .context("invalid JSON from /v1/sessions/:id/turn")?;
-    Ok(val["response"].as_str().unwrap_or("").to_string())
+        .context("hosted turn outcome unknown: unreadable turn response")?;
+    Ok((
+        val["response"].as_str().unwrap_or("").to_string(),
+        val["served_account"].as_str().map(str::to_string),
+    ))
 }
 
 /// Older gateways wrapped every execution failure in HTTP 502. Recover the
@@ -1223,332 +1216,25 @@ fn effective_turn_failure_status(status: reqwest::StatusCode, body: &str) -> req
     let Some((upstream, _)) = upstream.split_once(')') else {
         return status;
     };
-    upstream
-        .split_whitespace()
-        .next()
-        .and_then(|code| code.parse::<u16>().ok())
-        .and_then(|code| reqwest::StatusCode::from_u16(code).ok())
-        .filter(|code| code.is_client_error())
-        .unwrap_or(status)
+    if let Some(raw) = upstream.split_whitespace().next()
+        && let Ok(number) = raw.parse::<u16>()
+        && let Ok(code) = reqwest::StatusCode::from_u16(number)
+        && code.is_client_error()
+    {
+        code
+    } else {
+        status
+    }
 }
 
-/// Run an interactive SSH-free serverless session for any signed-in Jcode
-/// account user.
-pub async fn run_interactive_session(
-    gateway_url: &str,
-    provider: &str,
-    session_id: Option<String>,
-) -> Result<()> {
-    let account_token = crate::subscription_catalog::configured_api_key().ok_or_else(|| {
-        anyhow::anyhow!(
-            "No Jcode account token found. Run `jcode account login` first (free accounts supported)."
-        )
-    })?;
-    refresh_local_oauth_accounts().await;
-    let (creds, vault_keys, api_slots) = collect_local_byok_upload();
-    let routing = routing_manifest::collect(&creds, &vault_keys, &api_slots);
-    let provider = if provider.eq_ignore_ascii_case("auto") || provider.trim().is_empty() {
-        "anthropic"
-    } else {
-        provider
-    };
-
-    let exch =
-        exchange_grant_with_routing(gateway_url, &account_token, provider, creds, Some(routing))
-            .await?;
-    let session_id = session_id.unwrap_or_else(|| {
-        let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        format!("sess_{ts}")
-    });
-
-    // Attach a reverse exec-worker so workspace tools execute on this machine.
-    // It registers as a named execution environment (hostname, or
-    // JCODE_EXEC_ENV_NAME), next to any others such as jcode-cloud.
-    let worker_task = if gateway_url.starts_with("http://") || gateway_url.starts_with("https://") {
-        let addr = gateway_url.to_string();
-        let sid = session_id.clone();
-        let grant = exch.grant.clone();
-        let cwd =
-            std::env::current_dir().context("could not determine reverse-worker workspace")?;
-        Some(tokio::spawn(async move {
-            if let Err(error) =
-                crate::tool::remote_exec::connect_worker_to_gateway(&addr, &sid, &grant, Some(&cwd))
-                    .await
-            {
-                crate::logging::warn(&format!("Reverse execution worker disconnected: {error}"));
-            }
-        }))
-    } else {
-        None
-    };
-
-    eprintln!(
-        "Connected to Jcode Serverless Runtime ({gateway_url}) as tenant `{}` · session `{session_id}` · provider `{}` (imported {} BYOK key(s))",
-        exch.tenant_id, exch.provider, exch.imported_providers
-    );
-    eprintln!("Type a prompt and press Enter (Ctrl-D or `/quit` to exit).");
-
-    let stdin = io::stdin();
-    let mut stdout = io::stdout();
-    loop {
-        print!("\n> ");
-        stdout.flush()?;
-        let mut line = String::new();
-        if stdin.read_line(&mut line)? == 0 {
-            break;
-        }
-        let prompt = line.trim();
-        if prompt.is_empty() {
-            continue;
-        }
-        if prompt == "/quit" || prompt == "/exit" {
-            break;
-        }
-        match send_turn(
-            gateway_url,
-            &session_id,
-            &exch.grant,
-            &exch.provider,
-            prompt,
-        )
-        .await
-        {
-            Ok(reply) => println!("\n{reply}"),
-            Err(err) => eprintln!("\nerror: {err}"),
-        }
-    }
-
-    if let Some(task) = worker_task {
-        task.abort();
-    }
-    Ok(())
-}
+#[path = "serverless_client/interactive.rs"]
+mod interactive;
+pub use interactive::run_interactive_session;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use jcode_serverless::auth_proxy::TenantGrantSigner;
-    use jcode_serverless::gateway::{
-        AccountVerifier, GatewayHandlers, ServerlessGateway, TurnExecutor, TurnResult,
-    };
-    use jcode_serverless::{SecretString, TenantId};
-    use std::sync::Arc;
+#[path = "serverless_client_tests.rs"]
+mod tests;
 
-    #[test]
-    fn claude_bootstrap_refresh_selects_expired_and_near_expiry_accounts() {
-        let now = 1_000_000;
-        for expires in [0, now - 1, now, now + 299_999, now + 300_000] {
-            assert!(claude_bootstrap_refresh_needed(expires, "refresh", now));
-        }
-        assert!(!claude_bootstrap_refresh_needed(
-            now + 300_001,
-            "refresh",
-            now
-        ));
-        for refresh in ["", " \t"] {
-            assert!(!claude_bootstrap_refresh_needed(now - 1, refresh, now));
-        }
-    }
-
-    #[tokio::test]
-    async fn claude_bootstrap_refresh_isolates_failure_and_bounds_wait() {
-        let completed = std::sync::atomic::AtomicUsize::new(0);
-        refresh_bootstrap_accounts([0, 1, 2], Duration::from_millis(10), |account| {
-            let completed = &completed;
-            async move {
-                match account {
-                    0 => anyhow::bail!("mock rejection"),
-                    1 => std::future::pending::<Result<()>>().await,
-                    _ => {
-                        completed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        Ok(())
-                    }
-                }
-            }
-        })
-        .await;
-        assert_eq!(completed.load(std::sync::atomic::Ordering::SeqCst), 1);
-    }
-
-    #[test]
-    fn expired_oauth_is_not_uploaded_after_refresh_failure() {
-        assert!(oauth_upload_is_live(None, 1000));
-        assert!(oauth_upload_is_live(Some(1001), 1000));
-        assert!(!oauth_upload_is_live(Some(1000), 1000));
-        assert!(!oauth_upload_is_live(Some(999), 1000));
-    }
-
-    #[tokio::test]
-    async fn oauth_bootstrap_refresh_bounds_parallel_network_work() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let active = AtomicUsize::new(0);
-        let peak = AtomicUsize::new(0);
-        let completed = AtomicUsize::new(0);
-        refresh_bootstrap_accounts(0..8, Duration::from_secs(1), |_| {
-            let (active, peak, completed) = (&active, &peak, &completed);
-            async move {
-                let count = active.fetch_add(1, Ordering::SeqCst) + 1;
-                peak.fetch_max(count, Ordering::SeqCst);
-                tokio::task::yield_now().await;
-                active.fetch_sub(1, Ordering::SeqCst);
-                completed.fetch_add(1, Ordering::SeqCst);
-                Ok(())
-            }
-        })
-        .await;
-        assert_eq!(completed.load(Ordering::SeqCst), 8);
-        assert_eq!(peak.load(Ordering::SeqCst), 2);
-    }
-
-    #[test]
-    fn reexec_runtime_mode_is_explicit_even_when_local() {
-        for runtime in [None, Some(""), Some(" \t")] {
-            assert_eq!(runtime_arg_for(runtime), "--no-serverless");
-        }
-        for runtime in [Some("serverless"), Some("gateway.example.invalid")] {
-            assert_eq!(runtime_arg_for(runtime), "--serverless");
-        }
-    }
-
-    #[test]
-    fn legacy_gateway_recovers_only_explicit_upstream_client_status() {
-        use reqwest::StatusCode;
-        for code in [400, 401, 402, 403, 404, 429] {
-            let body = format!(
-                "turn execution or persistence failed: Anthropic BYOK error ({code} upstream): rejected"
-            );
-            assert_eq!(
-                effective_turn_failure_status(StatusCode::BAD_GATEWAY, &body).as_u16(),
-                code
-            );
-            // The actual gateway status wins when it is not the legacy 502.
-            assert_eq!(
-                effective_turn_failure_status(StatusCode::UNAUTHORIZED, &body),
-                StatusCode::UNAUTHORIZED
-            );
-        }
-        for body in [
-            "turn execution or persistence failed: connection reset at 14290ms",
-            "turn execution or persistence failed: Anthropic BYOK error (529 overloaded): retry later",
-            "turn execution or persistence failed: Anthropic BYOK error (429 incomplete",
-            "turn execution or persistence failed: Anthropic BYOK error (not a status): rejected",
-            "unrelated gateway page mentions Anthropic BYOK error (429 throttled)",
-        ] {
-            assert_eq!(
-                effective_turn_failure_status(StatusCode::BAD_GATEWAY, body),
-                StatusCode::BAD_GATEWAY,
-                "{body}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn legacy_gateway_rate_limit_is_not_reported_as_connection_failure() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = Vec::new();
-            let mut buffer = [0; 4096];
-            loop {
-                let n = socket.read(&mut buffer).await.unwrap();
-                assert!(n > 0);
-                request.extend_from_slice(&buffer[..n]);
-                if let Some(header_end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
-                    let headers = String::from_utf8_lossy(&request[..header_end]);
-                    let length = headers
-                        .lines()
-                        .find_map(|line| {
-                            let (name, value) = line.split_once(':')?;
-                            name.eq_ignore_ascii_case("content-length")
-                                .then(|| value.trim().parse::<usize>().unwrap())
-                        })
-                        .unwrap();
-                    if request.len() >= header_end + 4 + length {
-                        break;
-                    }
-                }
-            }
-            let body = "turn execution or persistence failed: Anthropic BYOK error (429 Too Many Requests): This request would exceed your account's rate limit. Please try again later.";
-            socket.write_all(format!(
-                "HTTP/1.1 502 Bad Gateway\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            ).as_bytes()).await.unwrap();
-        });
-        let error = send_turn(&url, "s-legacy", "test-grant", "anthropic", "hello")
-            .await
-            .unwrap_err()
-            .to_string();
-        server.await.unwrap();
-        assert!(
-            error.starts_with("turn failed (429 Too Many Requests):"),
-            "{error}"
-        );
-        assert!(!error.contains("502 Bad Gateway"), "{error}");
-        assert!(error.contains("account's rate limit"));
-        assert!(jcode_provider_core::classify_failover_error_message(&error).should_failover());
-    }
-
-    #[tokio::test]
-    async fn ssh_free_client_exchanges_grant_and_runs_turn() {
-        let dir = tempfile::tempdir().unwrap();
-        let signer = TenantGrantSigner::new(SecretString::new("client-test-key"));
-        let verifier: AccountVerifier = Arc::new(|tok| {
-            Box::pin(async move {
-                if tok == "jcode-free-user-token" {
-                    TenantId::remote("free-user-42")
-                } else {
-                    anyhow::bail!("unauthorized")
-                }
-            })
-        });
-        let exec: TurnExecutor = Arc::new(|ctx, sid, req| {
-            Box::pin(async move {
-                Ok(TurnResult {
-                    context: None,
-                    response: format!(
-                        "tenant={} session={} echo={}",
-                        ctx.tenant_id.as_key(),
-                        sid,
-                        req.prompt
-                    ),
-                })
-            })
-        });
-
-        let gw = ServerlessGateway::start_with_handlers(
-            "127.0.0.1:0".parse().unwrap(),
-            dir.path().to_path_buf(),
-            "http://127.0.0.1:8787".to_string(),
-            signer,
-            GatewayHandlers {
-                turn_executor: Some(exec),
-                worker_attach: None,
-                account_verifier: Some(verifier),
-                reload_handler: None,
-                admin_token: None,
-                max_turns_per_minute: None,
-            },
-        )
-        .await
-        .unwrap();
-
-        let url = format!("http://{}", gw.addr());
-        let exch = exchange_grant(&url, "jcode-free-user-token", "anthropic", HashMap::new())
-            .await
-            .unwrap();
-        assert_eq!(exch.tenant_id, "free-user-42");
-
-        let reply = send_turn(&url, "s-public", &exch.grant, "anthropic", "hello world")
-            .await
-            .unwrap();
-        assert_eq!(
-            reply,
-            "tenant=free-user-42 session=s-public echo=hello world"
-        );
-    }
-}
+#[cfg(test)]
+#[path = "served_account_tests.rs"]
+mod served_account_tests;

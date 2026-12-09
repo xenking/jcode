@@ -370,6 +370,25 @@ pub(super) fn reload_interrupted_tool_result(tc: &ToolCall, elapsed_secs: f64) -
         return ("Reload initiated. Process restarting...".to_string(), false);
     }
 
+    let action = tc.input.get("action").and_then(serde_json::Value::as_str);
+    let fate = match (tc.name.as_str(), action) {
+        ("bg", Some("wait")) => Some(
+            "Bash commands keep running across reloads, but other in-process tasks that did not finish within the reload grace period were stopped.",
+        ),
+        ("swarm", Some("await_members")) => Some("The awaited agents may still be running."),
+        _ => None,
+    };
+    // Replay-safe waits return to the recovery path before reaching this fallback.
+    if let Some(fate) = fate {
+        return (
+            format!(
+                "[Tool '{}' wait interrupted by server reload after {:.1}s. {} Rerun the same tool call to resume the wait and see the final status. Input: {}]",
+                tc.name, elapsed_secs, fate, tc.input
+            ),
+            false,
+        );
+    }
+
     (
         format!(
             "[Tool '{}' interrupted by server reload after {:.1}s]",

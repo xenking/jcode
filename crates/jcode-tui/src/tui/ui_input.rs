@@ -731,6 +731,13 @@ pub(super) fn live_processing_status_line(
         )),
     };
     let mut spans = match status.phase.as_str() {
+        "serverless_wait" => vec![
+            Span::styled(spinner, Style::default().fg(ai_color())),
+            Span::styled(
+                format!(" waiting for serverless reply… {elapsed} · no live token counts"),
+                Style::default().fg(dim_color()),
+            ),
+        ],
         "running" => {
             let mut spans = vec![
                 Span::styled(spinner, Style::default().fg(ai_color())),
@@ -1471,46 +1478,9 @@ fn wrap_input_text_with_ghost<'a>(
 mod voice_preview;
 use voice_preview::{truncate_cells, voice_ghost, voice_waveform_line};
 
-fn send_mode_indicator(app: &dyn TuiState) -> (&'static str, Color) {
-    let mode = composer_mode(app.input(), app.is_remote_mode());
-    if mode.is_shell() {
-        ("$", shell_mode_color())
-    } else if app.next_prompt_new_session_armed() {
-        ("↗", rgb(120, 200, 255))
-    } else if app.queue_mode() {
-        ("⏳", queued_color())
-    } else if let Some(ref conn) = app.connection_type() {
-        let lower = conn.to_lowercase();
-        if lower.contains("websocket") {
-            ("󰌘", rgb(100, 200, 180))
-        } else if lower.contains("subprocess") || lower.contains("cli") {
-            ("󰆍", rgb(180, 160, 220))
-        } else {
-            ("󰖟", rgb(140, 180, 255))
-        }
-    } else {
-        ("", asap_color())
-    }
-}
-
-fn draw_send_mode_indicator(frame: &mut Frame, app: &dyn TuiState, area: Rect) {
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
-    let indicator_area = Rect {
-        x: area.x,
-        y: area.y + area.height.saturating_sub(1),
-        width: area.width,
-        height: 1,
-    };
-
-    let (icon, color) = send_mode_indicator(app);
-    if !icon.is_empty() {
-        let line = Line::from(Span::styled(icon, Style::default().fg(color)));
-        let paragraph = Paragraph::new(line).alignment(Alignment::Right);
-        frame.render_widget(paragraph, indicator_area);
-    }
-}
+#[path = "send_mode_indicator.rs"]
+mod send_mode_indicator;
+use send_mode_indicator::{draw_send_mode_indicator, send_mode_indicator};
 
 #[derive(Clone, Copy)]
 enum QueuedMsgType {

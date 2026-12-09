@@ -29,6 +29,8 @@ mod exact_route;
 mod native_transport;
 #[path = "serverless_runtime/routing.rs"]
 mod routing;
+#[path = "serverless_runtime/turn_usage.rs"]
+mod turn_usage;
 
 /// Missing optional configuration is normal, invalid Unicode is a configuration error.
 fn optional_env(key: &str) -> Option<String> {
@@ -80,7 +82,13 @@ fn account_verifier_with_storage(
                 let store = jcode_serverless::TenantStore::for_tenant(&root, tenant.clone())?;
                 let limit = me.serverless.map(|allowance| allowance.limit_seconds);
                 tokio::task::spawn_blocking(move || {
-                    jcode_serverless::gateway::set_verified_allowance(&store, limit)
+                    jcode_serverless::gateway::set_verified_account(
+                        &store,
+                        limit,
+                        &me.tier,
+                        me.status.eq_ignore_ascii_case("active"),
+                        me.account_created_at_unix_s,
+                    )
                 })
                 .await??;
             }
@@ -121,6 +129,8 @@ struct ByokTenantProvider {
     exact_route: std::sync::Mutex<Option<exact_route::ExactRoute>>,
     reasoning_effort: std::sync::RwLock<Option<String>>,
     allow_account_failover: std::sync::atomic::AtomicBool,
+    /// Account key of the vault route that served the latest request.
+    served_account: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 /// Only account-specific quota/auth failures can benefit from rotating the
@@ -208,11 +218,19 @@ impl std::fmt::Display for RoutingRevisionChanged {
 impl std::error::Error for RoutingRevisionChanged {}
 
 impl ByokTenantProvider {
+    fn note_served(&self, account_key: &str) {
+        *self
+            .served_account
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(account_key.to_string());
+    }
+
     fn record_success(
         &self,
         route: &jcode_provider_core::VaultAccountRoute,
         started: u64,
     ) -> Result<()> {
+        self.note_served(&route.account_key);
         let mut state = self.routing_state.lock().unwrap_or_else(|e| e.into_inner());
         state.mark_success(route, started);
         state.persist()
@@ -408,7 +426,7 @@ impl Provider for ByokTenantProvider {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .ready(&health_route, request_started_at),
-                "exact route account unavailable"
+                "selected serverless account is cooling down"
             );
             let secret = self
                 .fetch_secret_slot_with(
@@ -457,17 +475,15 @@ impl Provider for ByokTenantProvider {
                 .filter(|manifest| {
                     manifest.version == jcode_provider_core::VAULT_ROUTING_MANIFEST_VERSION
                 })
-                .map(|manifest| {
-                    manifest
-                        .routes
-                        .iter()
-                        .filter(|route| {
-                            route.provider == self.provider_name && route.slot == self.provider_name
-                        })
-                        .collect::<Vec<_>>()
+                .into_iter()
+                .flat_map(|manifest| {
+                    manifest.routes.iter().filter(|route| {
+                        route.provider == self.provider_name && route.slot == self.provider_name
+                    })
                 })
-                .unwrap_or_default();
+                .collect::<Vec<_>>();
             anyhow::ensure!(primary.len() <= 1, "ambiguous primary vault route");
+            let primary_key = primary.first().map(|route| route.account_key.clone());
             let oauth_hint = primary
                 .first()
                 .map(|route| account_oauth_mode(&self.provider_name, &route.account_key))
@@ -475,9 +491,15 @@ impl Provider for ByokTenantProvider {
             let secret = self
                 .fetch_secret_slot_with(&self.provider_name, revision, oauth_hint, None)
                 .await?;
-            return self
+            let result = self
                 .complete_with_secret(&secret, &model, messages, tools, system)
                 .await;
+            if result.is_ok()
+                && let Some(key) = primary_key
+            {
+                self.note_served(&key);
+            }
+            return result;
         };
         let mut attempted = std::collections::BTreeSet::new();
         let mut last_error = None;
@@ -530,30 +552,29 @@ impl Provider for ByokTenantProvider {
                             .filter(|candidate| candidate.provider == self.provider_name)
                             .collect();
                         state.rotate_after(&mut ordered, &route.account_key);
-                        let ready = state
-                            .candidates_for_source(
-                                manifest,
-                                &self.provider_name,
-                                automatic_source
-                                    .as_ref()
-                                    .map(|source| source.account_key.as_str())
-                                    .unwrap_or_else(|| {
-                                        manifest
-                                            .routes
-                                            .iter()
-                                            .find(|route| route.slot == self.provider_name)
-                                            .map(|route| route.account_key.as_str())
-                                            .unwrap_or("")
-                                    }),
-                                routing::now_unix_ms(),
-                            )
-                            .unwrap_or_default();
+                        let ready = state.candidates_for_source(
+                            manifest,
+                            &self.provider_name,
+                            automatic_source
+                                .as_ref()
+                                .map(|source| source.account_key.as_str())
+                                .unwrap_or_else(|| {
+                                    manifest
+                                        .routes
+                                        .iter()
+                                        .find(|route| route.slot == self.provider_name)
+                                        .map(|route| route.account_key.as_str())
+                                        .unwrap_or("")
+                                }),
+                            routing::now_unix_ms(),
+                        );
                         candidates = ordered
                             .into_iter()
                             .filter(|candidate| {
                                 !attempted.contains(&candidate.account_key)
                                     && ready
                                         .iter()
+                                        .flatten()
                                         .any(|ready| ready.account_key == candidate.account_key)
                             })
                             .cloned()
@@ -602,6 +623,13 @@ impl Provider for ByokTenantProvider {
         )?;
         *self.exact_route.lock().unwrap_or_else(|e| e.into_inner()) = Some(route);
         Ok(())
+    }
+
+    fn serving_account_key(&self) -> Option<String> {
+        self.served_account
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     fn oauth_account_label(&self) -> Option<String> {
@@ -661,6 +689,7 @@ impl Provider for ByokTenantProvider {
             client: self.client.clone(),
             native_endpoint: self.native_endpoint.clone(),
             routing_state: Arc::clone(&self.routing_state),
+            served_account: Arc::clone(&self.served_account),
             exact_route: std::sync::Mutex::new(
                 self.exact_route
                     .lock()
@@ -765,6 +794,7 @@ impl ByokTenantProvider {
             &self.grant,
         )
         .await
+        .map(|stream| turn_usage::observe(model, stream))
     }
 }
 
@@ -774,10 +804,9 @@ pub fn byok_provider_factory() -> ProviderFactory {
     let client = reqwest::Client::new();
     // Scoped by authenticated tenant AND proxy endpoint. Never use a vault slot
     // alone as a cross-request key, and never store credentials in this map.
-    type RoutingStates =
+    type TenantRoutingStates =
         std::collections::BTreeMap<(String, String), Arc<std::sync::Mutex<routing::RoutingState>>>;
-    let routing_states: Arc<std::sync::Mutex<RoutingStates>> =
-        Arc::new(std::sync::Mutex::new(RoutingStates::new()));
+    let routing_states = Arc::new(std::sync::Mutex::new(TenantRoutingStates::new()));
     Arc::new(move |ctx, provider_name| {
         require_supported_byok_provider(provider_name)?;
         let jcode_serverless::CredentialTransport::AuthProxy { endpoint, grant } = &ctx.transport
@@ -805,6 +834,7 @@ pub fn byok_provider_factory() -> ProviderFactory {
             native_endpoint: None,
             routing_state,
             exact_route: std::sync::Mutex::new(None),
+            served_account: Arc::default(),
             reasoning_effort: std::sync::RwLock::new(None),
             allow_account_failover: std::sync::atomic::AtomicBool::new(false),
         }))
@@ -821,18 +851,23 @@ pub async fn start_agent_gateway(
     provider_factory: ProviderFactory,
 ) -> Result<ServerlessGateway> {
     let worker_attach: WorkerAttachHandler =
-        Arc::new(|ctx, session_id, stream, workdir, env_name| {
+        Arc::new(|ctx, session_id, stream, workdir, env_name, client_env| {
             Box::pin(async move {
                 let scoped = scoped_session_id(&ctx.tenant_id, &session_id);
                 let (read_half, write_half) = stream.into_split();
-                remote_exec::attach_named_session_worker_stream(
+                let disconnected = remote_exec::attach_named_session_worker_stream(
                     scoped,
                     env_name,
+                    client_env,
                     read_half,
                     write_half,
                     workdir.map(PathBuf::from),
                 )
                 .await;
+                // The sender is dropped to signal EOF, not sent a value.
+                if disconnected.await.is_ok() {
+                    crate::logging::debug("Worker explicitly signaled disconnect");
+                }
             })
         });
 
@@ -883,8 +918,11 @@ pub async fn start_agent_gateway(
                 provider.set_reasoning_effort(effort)?;
             }
             let registry = serverless_registry(Arc::clone(&provider)).await;
-            let mut session =
-                Session::create_with_id(scoped, None, Some(format!("serverless:{session_id}")));
+            let mut session = Session::create_with_id(
+                scoped.clone(),
+                None,
+                Some(format!("serverless:{session_id}")),
+            );
             conversation::restore(&ctx, &session_id, &req, &mut session)?;
             session.apply_limits(crate::session::Limits {
                 reasoning_effort: provider.reasoning_effort(),
@@ -913,8 +951,24 @@ pub async fn start_agent_gateway(
                 route_api_method: request_route.or(account_route),
                 ..session.route()
             });
+            let served = Arc::clone(&provider);
             let mut agent = Agent::new_with_session(provider, registry, session, None);
-            let result: TurnResult = conversation::execute(&mut agent).await?;
+            let (result, mut usage) = turn_usage::capture(
+                &req.provider,
+                &served.model(),
+                conversation::execute(&mut agent),
+            )
+            .await;
+            let mut result: TurnResult = result?;
+            (usage.execution_env, usage.execution_env_local) = remote_exec::selected_worker_usage(
+                &scoped,
+                req.context
+                    .as_ref()
+                    .and_then(|c| c.submitting_client_env.as_deref()),
+            )
+            .await;
+            result.usage = Some(usage);
+            result.served_account = served.serving_account_key();
             Ok(result)
         })
     });
@@ -2030,12 +2084,15 @@ mod tests {
         let gw_addr = gw.addr().to_string();
         let grant_str = grant.expose().to_string();
         let ws_path = local_workspace.path().to_path_buf();
+        let client_env = uuid::Uuid::new_v4();
         let worker_task = tokio::spawn(async move {
-            let _ = remote_exec::connect_worker_to_gateway(
+            let _ = remote_exec::connect_worker_to_gateway_ready(
                 &gw_addr,
                 "s-reverse",
                 &grant_str,
                 Some(&ws_path),
+                client_env,
+                None,
             )
             .await;
         });
@@ -2054,7 +2111,11 @@ mod tests {
         );
 
         // 2. Send a live turn to /v1/sessions/s-reverse/turn.
-        let body = r#"{"prompt":"create marker.txt","provider":"anthropic"}"#;
+        let body = serde_json::json!({
+            "prompt": "create marker.txt", "provider": "anthropic",
+            "context": { "submitting_client_env": client_env.to_string() }
+        })
+        .to_string();
         let mut sock = TcpStream::connect(gw.addr()).await.unwrap();
         let req = format!(
             "POST /v1/sessions/s-reverse/turn HTTP/1.1\r\nHost: localhost\r\n{}: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -2079,6 +2140,18 @@ mod tests {
         // 3. Verify the tool actually ran on the local machine's workspace!
         let written = std::fs::read_to_string(local_workspace.path().join("marker.txt")).unwrap();
         assert_eq!(written, "hello from reverse worker");
+
+        // The tenant reply must not expose the authenticated admin telemetry.
+        assert!(!resp.contains("execution_env_local"));
+        let record = std::fs::read_dir(storage_dir.path().join("gateway-session-usage"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(record).unwrap()).unwrap();
+        assert_eq!(record["row"]["execution_env_local"], true);
 
         remote_exec::unregister_session_worker(&scoped).await;
         worker_task.abort();

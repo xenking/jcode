@@ -459,10 +459,8 @@ impl MultiProvider {
         tools: &[ToolDefinition],
         mode: CompletionMode<'_>,
     ) -> Option<ProviderFailoverPrompt> {
-        if !crate::config::Config::load()
-            .provider
-            .auto_reset_only_when_no_routes
-        {
+        let config = crate::config::Config::load().provider;
+        if config.auto_reset_before_priority.is_none() && !config.auto_reset_only_when_no_routes {
             return None;
         }
         let (chars, tokens) = Self::estimate_request_input(
@@ -471,7 +469,13 @@ impl MultiProvider {
             tools,
             mode,
         );
-        self.cross_provider_pool_prompt(provider, provider, reason.to_owned(), chars, tokens)
+        self.pool_prompt_before_priority(
+            provider,
+            reason.to_owned(),
+            chars,
+            tokens,
+            config.auto_reset_before_priority,
+        )
     }
 
     /// Retry only before the stream is accepted, never replay partial output.
@@ -610,7 +614,7 @@ impl MultiProvider {
             if !exists {
                 anyhow::bail!(
                     "Saved account '{}' no longer exists. Select an account with /model.",
-                    bound_label
+                    crate::auth::account_store::account_display_name(&bound_label)
                 );
             }
             if let Some(reason) =
@@ -635,7 +639,7 @@ impl MultiProvider {
                 anyhow::bail!(
                     "{} ({}) is unavailable: {}",
                     Self::provider_label(active),
-                    bound_label,
+                    crate::auth::account_store::account_display_name(&bound_label),
                     reason
                 );
             }

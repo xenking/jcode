@@ -1,6 +1,7 @@
 use super::{
     Args, Command, SERVERLESS_SERVER_PENDING, ServerlessTarget, await_serverless_startup,
-    ensure_serverless_runtime_tunnel, optional_env, spawn_owned_server,
+    ensure_serverless_runtime_tunnel, optional_env,
+    server_lifecycle::spawn_owned_server_with_announce,
 };
 use crate::server;
 use anyhow::{Context, Result};
@@ -56,6 +57,7 @@ pub(super) async fn prepare_serverless_transport(
                 );
             }
             let headless = matches!(args.command, Some(Command::Run { .. }));
+            let announce = args.command.is_some();
             let provider = args.provider;
             let model = args.model.clone();
             let profile = args.provider_profile.clone();
@@ -68,9 +70,14 @@ pub(super) async fn prepare_serverless_transport(
                 .await
                 .context("serverless grant exchange failed")?;
                 if !headless {
-                    spawn_owned_server(&provider, model.as_deref(), profile.as_deref())
-                        .await
-                        .context("serverless server failed to start")?;
+                    spawn_owned_server_with_announce(
+                        &provider,
+                        model.as_deref(),
+                        profile.as_deref(),
+                        announce,
+                    )
+                    .await
+                    .context("serverless server failed to start")?;
                 }
                 Ok(())
             };

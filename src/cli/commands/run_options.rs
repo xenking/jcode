@@ -18,6 +18,7 @@ pub(in crate::cli) async fn run_single_message_command(
     choice: &crate::cli::provider_init::ProviderChoice,
     model: Option<&str>,
     persistence: RunPersistence<'_>,
+    effort: Option<&str>,
     message: &str,
     output: RunOutput<'_>,
 ) -> Result<()> {
@@ -69,6 +70,12 @@ pub(in crate::cli) async fn run_single_message_command(
             agent.mark_closed();
             return Err(error);
         }
+    }
+    if let Some(effort) = effort
+        && let Err(error) = agent.set_reasoning_effort(effort)
+    {
+        agent.mark_closed();
+        return Err(error.context(format!("Could not set reasoning effort to {effort:?}")));
     }
 
     run_single_message_with_agent(&mut agent, provider, message, output).await

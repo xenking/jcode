@@ -131,10 +131,11 @@ pub fn provider_unavailable_until_unix_ms_for_pool_key(pool_key: &str) -> Option
     let deadline = entry
         .observed_at
         .checked_add(PROVIDER_RUNTIME_UNAVAILABLE_TTL)?;
-    let millis = deadline
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .ok()?
-        .as_millis();
+    // A pre-epoch clock reading cannot be advertised as an unsigned deadline.
+    let Ok(elapsed) = deadline.duration_since(SystemTime::UNIX_EPOCH) else {
+        return None;
+    };
+    let millis = elapsed.as_millis();
     Some(millis.min(u128::from(u64::MAX)) as u64)
 }
 
@@ -402,6 +403,14 @@ mod quota_recovery_tests {
             provider_unavailable_until_unix_ms_for_pool_key("claude:routing-cooldown-other-test"),
             None
         );
+        ACCOUNT_RUNTIME_UNAVAILABLE_PROVIDERS
+            .write()
+            .unwrap()
+            .get_mut(&scope)
+            .unwrap()
+            .observed_at =
+            SystemTime::UNIX_EPOCH - PROVIDER_RUNTIME_UNAVAILABLE_TTL - Duration::from_secs(1);
+        assert_eq!(provider_unavailable_until_unix_ms_for_pool_key(&key), None);
         ACCOUNT_RUNTIME_UNAVAILABLE_PROVIDERS
             .write()
             .unwrap()

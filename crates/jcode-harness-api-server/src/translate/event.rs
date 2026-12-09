@@ -158,6 +158,7 @@ impl BridgeState {
                         .is_none_or(|requested| requested == session_id)
                 {
                     let api_id = *api_id;
+                    self.owns_attachment &= !session_id.is_empty();
                     self.pending_attach_id = None;
                     self.pending_attach_subscribe_id = None;
                     // `state` snapshots can also be broadcast for other live
@@ -181,6 +182,7 @@ impl BridgeState {
                             self.model_catalog_loaded = false;
                         }
                         if self.session_id.as_deref() != Some(&session_id) {
+                            self.turn_stop_reason = None;
                             self.text_message_id = None;
                             self.text_attempt.clear();
                         }
@@ -253,6 +255,10 @@ impl BridgeState {
                             },
                         },
                     )];
+                    if let Some(frame) = self.pending_mcp_ready.remove(&session_id) {
+                        frames.push(frame);
+                    }
+                    self.pending_mcp_ready.clear();
                     if let Some(snapshot) = event.get("side_panel") {
                         frames.extend(Self::side_panel_frame(&session_id, snapshot));
                     }
@@ -570,7 +576,27 @@ impl BridgeState {
                 })
                 .into_iter()
                 .collect(),
-            "tool_done" => Self::tool_done(event, session(self)),
+            "mcp_ready" => {
+                let Some(session_id) = event["session_id"].as_str() else {
+                    return vec![];
+                };
+                let Ok(ready) = serde_json::from_value::<ApiEvent>(json!({
+                    "ev": "mcp_ready",
+                    "session_id": session_id,
+                    "tool_count": event["tool_count"],
+                    "failed_servers": event["failed_servers"]
+                })) else {
+                    return vec![];
+                };
+                let frame = ServerFrame::event(ready);
+                if self.pending_attach_id.is_some() {
+                    self.pending_mcp_ready.insert(session_id.to_owned(), frame);
+                    vec![]
+                } else {
+                    vec![frame]
+                }
+            }
+            "tool_done" => self.tool_done(event, session(self)),
             "tool_token_usage" => Self::tool_token_usage(event, session(self)),
             "side_panel_state" => {
                 let session_id = event["session_id"].as_str().or(self.session_id.as_deref());
@@ -694,7 +720,7 @@ impl BridgeState {
                 if let Some(api_id) = self.take_simple(id, SimpleKind::Detach) {
                     self.pending_control_done_ids.remove(&id);
                     self.session_id = None;
-                    self.turn_stop_reported = false;
+                    self.turn_stop_reason = None;
                     self.observed_turn_active = false;
                     self.text_message_id = None;
                     self.text_attempt.clear();
@@ -710,7 +736,7 @@ impl BridgeState {
                     self.observed_turn_active && !control_done && self.session_id.is_some();
                 if completed_message || completed_idle_interrupt || observed_done {
                     self.observed_turn_active = false;
-                    self.turn_stop_reported = false;
+                    let stop_reason = self.turn_stop_reason.take();
                     self.activity_version += 1;
                     self.pending_message_id = None;
                     // Any other retained soft interrupts were queued into the
@@ -720,6 +746,8 @@ impl BridgeState {
                     self.text_attempt.clear();
                     frames.push(ServerFrame::event(ApiEvent::TurnDone {
                         session_id: session(self),
+                        success: Some(stop_reason.is_none()),
+                        stop_reason,
                         pending_soft_interrupts: self.pending_soft_interrupts_at_done.take(),
                     }));
                     frames
@@ -753,10 +781,9 @@ impl BridgeState {
                 })]
             }
             "turn_stopped" | "provider_guardrail" => {
-                if self.session_id.is_none() || self.turn_stop_reported {
+                if self.session_id.is_none() || self.turn_stop_reason.is_some() {
                     return vec![];
                 }
-                self.turn_stop_reported = true;
                 self.observed_turn_active = true;
                 let reason = if kind == "provider_guardrail" {
                     jcode_harness_api::TurnStopReason::ProviderGuardrail
@@ -764,6 +791,7 @@ impl BridgeState {
                     serde_json::from_value(event["reason"].clone())
                         .unwrap_or(jcode_harness_api::TurnStopReason::Unknown)
                 };
+                self.turn_stop_reason = Some(reason);
                 vec![ServerFrame::event(ApiEvent::TurnStopped {
                     session_id: session(self),
                     reason,
@@ -783,10 +811,10 @@ impl BridgeState {
                 // Older runtimes may only emit Interrupted. An idle cancel is
                 // not an abnormal turn, and a late notice after Done is not a
                 // second stop. Keep observed activity until Done for observers.
-                if !self.turn_stop_reported
+                if self.turn_stop_reason.is_none()
                     && (self.observed_turn_active || self.pending_message_id.is_some())
                 {
-                    self.turn_stop_reported = true;
+                    self.turn_stop_reason = Some(jcode_harness_api::TurnStopReason::Interrupted);
                     frames.push(ServerFrame::event(ApiEvent::TurnStopped {
                         session_id: session(self),
                         reason: jcode_harness_api::TurnStopReason::Interrupted,
@@ -1696,6 +1724,8 @@ impl BridgeState {
                     };
                     self.pending_attach_id = None;
                     self.pending_attach_subscribe_id = None;
+                    self.owns_attachment = false;
+                    self.pending_mcp_ready.clear();
                     self.pending_model_probe = None;
                     self.pending_recovery_history = None;
                     return vec![ServerFrame::reply(
@@ -1713,7 +1743,8 @@ impl BridgeState {
                 // the turn is over: forget the pending message, or a later
                 // unrelated `done` carrying the same id would be reported as
                 // this turn finishing.
-                if self.pending_message_id == Some(id) {
+                let failed_message = self.pending_message_id == Some(id);
+                if failed_message {
                     self.pending_message_id = None;
                 }
                 let no_reply_api_id = self
@@ -1752,14 +1783,16 @@ impl BridgeState {
                     Some(api_id) => ServerFrame::reply(api_id, frame_event),
                     None => ServerFrame::event(frame_event),
                 }];
-                if reply_to.is_none() && self.turn_stop_reported {
-                    self.turn_stop_reported = false;
+                if reply_to.is_none() && (self.turn_stop_reason.is_some() || failed_message) {
+                    let stop_reason = self.turn_stop_reason.take().or(Some(jcode_harness_api::TurnStopReason::Failure));
                     self.pending_message_id = None;
                     self.pending_soft_interrupt_ids.clear();
                     frames.extend(self.finish_text());
                     self.text_attempt.clear();
                     frames.push(ServerFrame::event(ApiEvent::TurnDone {
                         session_id: session(self),
+                        success: Some(stop_reason.is_none()),
+                        stop_reason,
                         pending_soft_interrupts: self.pending_soft_interrupts_at_done.take(),
                     }));
                 }

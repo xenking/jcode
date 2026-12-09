@@ -61,6 +61,8 @@ fn run_collects_one_turn() {
             push(
                 ApiEvent::TurnDone {
                     session_id: s,
+                    success: None,
+                    stop_reason: None,
                     pending_soft_interrupts: None,
                 },
                 writer,

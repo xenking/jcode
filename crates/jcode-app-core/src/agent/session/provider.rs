@@ -903,7 +903,9 @@ impl Agent {
             provider.name(),
             previous.provider_key.as_deref(),
         );
-        let route_api_method = if let Some(method) = provider.active_route_api_method() {
+        let route_api_method = if provider.name().eq_ignore_ascii_case("antigravity") {
+            Some("acp".to_owned())
+        } else if let Some(method) = provider.active_route_api_method() {
             Some(method)
         } else if let Some(label) = provider.oauth_account_label() {
             let method = if provider.name().eq_ignore_ascii_case("openai") {
@@ -1327,6 +1329,9 @@ impl Agent {
     /// swarm agents inherit this so they reconstruct the coordinator's exact
     /// auth route instead of falling back to the config default.
     pub fn session_route_api_method(&self) -> Option<String> {
+        if self.provider.name().eq_ignore_ascii_case("antigravity") {
+            return Some("acp".to_owned());
+        }
         if let Some(method) = self.provider.active_route_api_method() {
             return Some(method);
         }

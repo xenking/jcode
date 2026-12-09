@@ -25,29 +25,35 @@ pub(super) fn collect(
         crate::config::config()
             .provider
             .same_provider_account_failover,
-        |key| {
-            let cooldown =
-                crate::routing_availability::provider_unavailable_until_unix_ms_for_pool_key(key);
-            let Some((provider, label)) = key.split_once(':') else {
-                return (None, false, cooldown);
-            };
-            let kind = match provider {
-                "claude" => crate::usage::MultiAccountProviderKind::Anthropic,
-                "openai" => crate::usage::MultiAccountProviderKind::OpenAI,
-                _ => return (None, false, cooldown),
-            };
-            let exhausted_until = crate::usage::account_exhaustion_deadline(kind, label);
-            let available = exhausted_until.is_none()
-                && crate::usage::cached_account_usage_snapshot(kind, label).is_some_and(|usage| {
-                    !usage.exhausted
-                        && [usage.five_hour_ratio, usage.seven_day_ratio]
-                            .into_iter()
-                            .flatten()
-                            .any(|ratio| ratio.is_finite() && ratio < 0.99)
-                });
-            (exhausted_until, available, cooldown)
-        },
+        account_status_with_deadline,
     )
+}
+
+pub(super) fn account_status(key: &str) -> (bool, bool, Option<u64>) {
+    let (exhausted, available, cooldown) = account_status_with_deadline(key);
+    (exhausted.is_some(), available, cooldown)
+}
+
+fn account_status_with_deadline(key: &str) -> (Option<u64>, bool, Option<u64>) {
+    let cooldown = crate::routing_availability::provider_unavailable_until_unix_ms_for_pool_key(key);
+    let Some((provider, label)) = key.split_once(':') else {
+        return (None, false, cooldown);
+    };
+    let kind = match provider {
+        "claude" => crate::usage::MultiAccountProviderKind::Anthropic,
+        "openai" => crate::usage::MultiAccountProviderKind::OpenAI,
+        _ => return (None, false, cooldown),
+    };
+    let exhausted = crate::usage::account_exhaustion_deadline(kind, label);
+    let available = exhausted.is_none()
+        && crate::usage::cached_account_usage_snapshot(kind, label).is_some_and(|usage| {
+            !usage.exhausted
+                && [usage.five_hour_ratio, usage.seven_day_ratio]
+                    .into_iter()
+                    .flatten()
+                    .any(|ratio| ratio.is_finite() && ratio < 0.99)
+        });
+    (exhausted, available, cooldown)
 }
 
 fn build(
@@ -101,7 +107,7 @@ pub(super) fn fingerprint(
     provider: &str,
     credentials: &HashMap<String, String>,
     routing: &VaultRoutingManifest,
-) -> String {
+) -> serde_json::Result<String> {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
     // Separate namespace guarantees grants cached before policy support miss.
@@ -112,8 +118,8 @@ pub(super) fn fingerprint(
         provider,
         credentials,
     ));
-    hash.update(serde_json::to_vec(routing).expect("routing manifest serializes"));
-    format!("{:x}", hash.finalize())
+    hash.update(serde_json::to_vec(routing)?);
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 #[cfg(test)]
@@ -301,7 +307,7 @@ mod tests {
         });
         let credentials = HashMap::from([("anthropic".into(), "unchanged-secret".into())]);
         let fingerprint = |routing: &VaultRoutingManifest| {
-            super::fingerprint("https://x", "account", "anthropic", &credentials, routing)
+            super::fingerprint("https://x", "account", "anthropic", &credentials, routing).unwrap()
         };
         let before = fingerprint(&manifest);
         assert_ne!(

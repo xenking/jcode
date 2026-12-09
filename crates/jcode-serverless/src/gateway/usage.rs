@@ -21,8 +21,42 @@ struct Ledger {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct VerifiedAllowance {
-    limit_seconds: u64,
+    #[serde(default)]
+    pub account_created_at_unix_s: Option<u64>,
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+    limit_seconds: Option<u64>,
+    #[serde(default)]
+    plan: Option<String>,
+    #[serde(default)]
+    active: Option<bool>,
 }
+
+fn known_plan(plan: &str) -> Option<&str> {
+    match plan {
+        "none" | "plus" | "pro" | "max" | "ultra" | "flagship" => Some(plan),
+        _ => None,
+    }
+}
+
+fn effective_limit(tenant: &str, record: Option<&VerifiedAllowance>) -> u64 {
+    record.and_then(|r| r.limit_seconds).map_or_else(
+        || operator_limit(tenant),
+        |s| s.max(DEFAULT_LIMIT_MS / 1000).saturating_mul(1000),
+    )
+}
+
+fn current_used(ledger: &Ledger, month: u64) -> u64 {
+    if ledger.month_start == month {
+        ledger.used_ms
+    } else {
+        0
+    }
+}
+
+#[path = "usage_snapshot.rs"]
+mod snapshot;
+pub(super) use snapshot::EntitlementCache;
+pub use snapshot::TenantEntitlementSnapshot;
 
 /// Persist an allowance from a trusted, server-verified billing/account source.
 /// `limit_seconds` is calendar-month session time in seconds. Values below 50 hours are
@@ -36,6 +70,33 @@ pub fn set_verified_allowance(
     store: &crate::TenantStore,
     limit_seconds: Option<u64>,
 ) -> Result<()> {
+    write_verified(store, limit_seconds, None, None, None)
+}
+
+/// Only call after verifying the account with the Jcode account service.
+pub fn set_verified_account(
+    store: &crate::TenantStore,
+    limit_seconds: Option<u64>,
+    tier: &str,
+    active: bool,
+    account_created_at_unix_s: Option<u64>,
+) -> Result<()> {
+    write_verified(
+        store,
+        limit_seconds,
+        known_plan(tier),
+        Some(active),
+        account_created_at_unix_s,
+    )
+}
+
+fn write_verified(
+    store: &crate::TenantStore,
+    limit_seconds: Option<u64>,
+    plan: Option<&str>,
+    active: Option<bool>,
+    account_created_at_unix_s: Option<u64>,
+) -> Result<()> {
     anyhow::ensure!(
         !store.tenant_id().is_local(),
         "local usage has no serverless allowance"
@@ -45,10 +106,13 @@ pub fn set_verified_allowance(
     };
     let _lock = store.lock()?;
     let path = store.root.join("verified_allowance.json");
-    match limit_seconds {
-        Some(limit_seconds) => {
+    match (limit_seconds, active) {
+        (Some(_), _) | (_, Some(_)) => {
             let allowance = VerifiedAllowance {
-                limit_seconds: limit_seconds.max(DEFAULT_LIMIT_MS / 1000),
+                limit_seconds: limit_seconds.map(|v| v.max(DEFAULT_LIMIT_MS / 1000)),
+                plan: plan.map(str::to_owned),
+                active,
+                account_created_at_unix_s,
             };
             let tmp = store.root.join("verified_allowance.json.pending");
             let mut file = File::create(&tmp)?;
@@ -56,7 +120,7 @@ pub fn set_verified_allowance(
             file.sync_all()?;
             std::fs::rename(tmp, path)?;
         }
-        None => match std::fs::remove_file(path) {
+        (None, None) => match std::fs::remove_file(path) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
@@ -81,11 +145,34 @@ impl std::fmt::Display for Exhausted {
 }
 impl std::error::Error for Exhausted {}
 
-fn now_ms() -> u64 {
-    SystemTime::now()
+fn operator_limit(tenant: &str) -> u64 {
+    // Never trust task overlays for quota increases. Do not log config or tenant IDs.
+    #[allow(clippy::disallowed_methods)]
+    let Some(config) = std::env::var_os("JCODE_SERVERLESS_TENANT_HOURS") else {
+        return DEFAULT_LIMIT_MS;
+    };
+    if let Some(config) = config.to_str()
+        && let Ok(limits) = serde_json::from_str::<std::collections::HashMap<String, f64>>(config)
+    {
+        match limits.get(tenant) {
+            None => return DEFAULT_LIMIT_MS,
+            Some(n) if n.is_finite() && *n >= 50.0 => return (n * 3_600_000.0) as u64,
+            _ => (),
+        }
+    }
+    // Reservations run every second: report a bad configuration once, not per slice.
+    static WARNING: std::sync::Once = std::sync::Once::new();
+    WARNING.call_once(|| {
+        eprintln!("Invalid JCODE_SERVERLESS_TENANT_HOURS override, using default allowance")
+    });
+    DEFAULT_LIMIT_MS
+}
+
+fn now_ms() -> Result<u64> {
+    Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
+        .context("usage clock precedes Unix epoch")?
+        .as_millis() as u64)
 }
 
 // UTC Gregorian month, without a timezone or platform date dependency.
@@ -150,12 +237,8 @@ impl Store {
             Err(e) => return Err(e.into()),
         };
         let (month, end) = month_bounds(now);
-        if state.month_start != month {
-            state = Ledger {
-                month_start: month,
-                used_ms: 0,
-            };
-        }
+        state.used_ms = current_used(&state, month);
+        state.month_start = month;
         // Operator-only environment configuration, never request or transcript data.
         // Per-tenant overrides are a JSON object mapping tenant IDs to hour limits.
         let tenant = self
@@ -164,28 +247,17 @@ impl Store {
             .and_then(|p| p.file_name())
             .and_then(|s| s.to_str())
             .unwrap_or("");
-        // Deliberately bypass task/session overlays: allowance increases are operator-only.
-        #[allow(clippy::disallowed_methods)]
-        let override_hours = std::env::var("JCODE_SERVERLESS_TENANT_HOURS")
-            .ok()
-            .and_then(|s| serde_json::from_str::<std::collections::HashMap<String, f64>>(&s).ok())
-            .and_then(|m| m.get(tenant).copied())
-            .filter(|n| n.is_finite() && *n >= 50.0);
-        let operator_limit = override_hours
-            .map(|n| (n * 3_600_000.0) as u64)
-            .unwrap_or(DEFAULT_LIMIT_MS);
         // A verified downgrade must replace a prior paid allowance, not keep
         // the historical maximum. Usage itself is never reset by tier changes.
         let limit = match std::fs::read(self.root.join("verified_allowance.json")) {
             Ok(bytes) => {
                 let allowance: VerifiedAllowance =
                     serde_json::from_slice(&bytes).context("decode trusted verified allowance")?;
-                allowance
-                    .limit_seconds
-                    .max(DEFAULT_LIMIT_MS / 1000)
-                    .saturating_mul(1000)
+                effective_limit(tenant, Some(&allowance))
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => operator_limit,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                effective_limit(tenant, None)
+            }
             Err(error) => return Err(error.into()),
         };
         let result = op(&mut state, limit, end);
@@ -228,7 +300,7 @@ impl Reservation {
             root: ctx.store.root().join("serverless-usage"),
         };
         // Include tenant key in the override lookup without trusting client input.
-        let (amount, month) = store.reserve(now_ms())?;
+        let (amount, month) = store.reserve(now_ms()?)?;
         Ok(Self {
             store,
             amount,
@@ -245,11 +317,13 @@ impl Drop for Reservation {
         if unused == 0 {
             return;
         }
-        if let Err(error) = self.store.transaction(now_ms(), |s, _, _| {
-            if s.month_start == self.month {
-                s.used_ms = s.used_ms.saturating_sub(unused);
-            }
-            Ok(())
+        if let Err(error) = now_ms().and_then(|now| {
+            self.store.transaction(now, |s, _, _| {
+                if s.month_start == self.month {
+                    s.used_ms = s.used_ms.saturating_sub(unused);
+                }
+                Ok(())
+            })
         }) {
             eprintln!("usage reservation refund failed (prepaid usage retained): {error:#}");
         }

@@ -48,6 +48,9 @@ mod session_presence_tests;
 #[path = "tests/stdio_tests.rs"]
 mod stdio_tests;
 #[cfg(all(test, unix))]
+#[path = "stdio_tests.rs"]
+mod stdio_usage_fixture_tests;
+#[cfg(all(test, unix))]
 #[path = "tests/transcribe_tests.rs"]
 mod transcribe_tests;
 
@@ -421,6 +424,14 @@ async fn handle_api_client(
 /// while SSH still holds stdin open. This entrypoint is for a CLI process only.
 #[cfg(unix)]
 pub async fn run_bridge_stdio(legacy_socket: PathBuf) -> Result<()> {
+    run_bridge_stdio_with_cleanup(legacy_socket, false).await
+}
+
+#[cfg(unix)]
+pub async fn run_bridge_stdio_with_cleanup(
+    legacy_socket: PathBuf,
+    cleanup_on_eof: bool,
+) -> Result<()> {
     capture_bridge_identity().context("capture stdio bridge generation before accepting input")?;
     drop(search_index::warm_on_start());
     let (input, mut writer) = std::os::unix::net::UnixStream::pair()?;
@@ -432,7 +443,15 @@ pub async fn run_bridge_stdio(legacy_socket: PathBuf) -> Result<()> {
             let _ = std::io::copy(&mut std::io::stdin().lock(), &mut writer);
             let _ = writer.shutdown(std::net::Shutdown::Write);
         })?;
-    run_bridge_stream(input, tokio::io::stdout(), legacy_socket).await
+    run_bridge_stream_with_cleanup(
+        input,
+        tokio::io::stdout(),
+        legacy_socket,
+        None,
+        transcribe::installed(),
+        cleanup_on_eof,
+    )
+    .await
 }
 
 /// Serve one stable API connection over a duplex byte stream, including SSH
@@ -458,10 +477,33 @@ where
 
 async fn run_bridge_stream_inner<R, W>(
     read_half: R,
+    write_half: W,
+    legacy_socket: PathBuf,
+    retiring: Option<Arc<AtomicBool>>,
+    transcriber: Option<Arc<dyn AudioTranscriber>>,
+) -> Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    run_bridge_stream_with_cleanup(
+        read_half,
+        write_half,
+        legacy_socket,
+        retiring,
+        transcriber,
+        false,
+    )
+    .await
+}
+
+async fn run_bridge_stream_with_cleanup<R, W>(
+    read_half: R,
     mut write_half: W,
     legacy_socket: PathBuf,
     retiring: Option<Arc<AtomicBool>>,
     transcriber: Option<Arc<dyn AudioTranscriber>>,
+    cleanup_on_eof: bool,
 ) -> Result<()>
 where
     R: tokio::io::AsyncRead + Unpin,
@@ -509,6 +551,7 @@ where
         .await?;
         return Ok(());
     }
+    let named_usage = hello["named_token_usage"].as_bool().unwrap_or(false);
     let client_name = hello["client"].as_str().unwrap_or_default();
     let compatible = hello["req"] == "hello"
         && hello["min_version"].as_u64().unwrap_or(0) <= u64::from(API_VERSION_MAJOR)
@@ -600,13 +643,27 @@ where
     ));
     let daemon = DaemonCapabilities::from_daemon(&daemon_caps)
         .with_transcription(transcriber.as_ref().is_some_and(|t| t.available()));
+    let mut capabilities = daemon.hello_capabilities(openrig_host_cap);
+    for cap in ["tool_output_delta", "turn_outcome", "named_token_usage"]
+        .into_iter()
+        .chain(
+            daemon_caps
+                .iter()
+                .map(String::as_str)
+                .filter(|cap| matches!(*cap, "mcp_ready" | "session_tool_policy")),
+        )
+    {
+        if !capabilities.iter().any(|existing| existing == cap) {
+            capabilities.push(cap.to_owned());
+        }
+    }
     let hello_ok = ServerFrame::reply(
         reply_to,
         ApiEvent::HelloOk {
             runtime_identity: Some(runtime_identity),
             version: API_VERSION_MAJOR,
             server: format!("jcode-harness-api-bridge/{}", env!("CARGO_PKG_VERSION")),
-            capabilities: daemon.hello_capabilities(openrig_host_cap),
+            capabilities,
         },
     );
     write_json_line(&mut write_half, &hello_ok).await?;
@@ -616,6 +673,7 @@ where
     let mut legacy_reader = BufReader::new(legacy_read);
 
     let mut state = translate::BridgeState::open(&daemon, &hello, client_name);
+    state.session_tool_policy_supported = daemon_caps.iter().any(|cap| cap == "session_tool_policy");
 
     // 3. Pump both directions in one select loop so translation state stays
     //    single-threaded.
@@ -646,7 +704,15 @@ where
                         return Ok(());
                     }
                 };
-                if n == 0 { return Ok(()); }
+                if n == 0 {
+                    if cleanup_on_eof && let Some((session, cancel)) = state.eof_cleanup() {
+                        if let Some(cancel) = cancel {
+                            tokio::time::timeout(std::time::Duration::from_secs(2), write_json_line(&mut legacy_write, &cancel)).await.context("EOF cancellation timed out")??;
+                        }
+                        tokio::task::block_in_place(|| translate::BridgeState::archive_owned_session(&session)).map_err(anyhow::Error::msg)?;
+                    }
+                    return Ok(());
+                }
                 if api_frame.iter().all(u8::is_ascii_whitespace) {
                     api_frame.clear();
                     continue;
@@ -831,7 +897,7 @@ where
                             write_json_line(&mut legacy_write, &value).await?;
                         }
                         translate::Outbound::Reply(frame) => {
-                            write_frame_timed(&mut write_half, &frame, &mut pending, "bridge").await?;
+                            write_frame_timed(&mut write_half, &frame, &mut pending, "bridge", named_usage).await?;
                         }
                     }
                 }
@@ -863,7 +929,7 @@ where
             }
             frame = async { transcription.as_mut().expect("pending transcription").await }, if transcription.is_some() => {
                 transcription = None;
-                write_frame_timed(&mut write_half, &frame, &mut pending, "bridge").await?;
+                write_frame_timed(&mut write_half, &frame, &mut pending, "bridge", named_usage).await?;
             }
             n = read_frame_bytes(&mut legacy_reader, &mut legacy_frame) => {
                 if n? == 0 {
@@ -909,7 +975,7 @@ where
                 }
                 drop(event);
                 for frame in frames {
-                    write_frame_timed(&mut write_half, &frame, &mut pending, "daemon").await?;
+                    write_frame_timed(&mut write_half, &frame, &mut pending, "daemon", named_usage).await?;
                 }
                 if large {
                     release_large_frame(&mut legacy_frame);
@@ -925,11 +991,24 @@ async fn write_frame_timed<W>(
     frame: &ServerFrame,
     pending: &mut timing::Pending,
     source: &str,
+    named_usage: bool,
 ) -> Result<()>
 where
     W: AsyncWriteExt + Unpin,
 {
-    let mut line = serde_json::to_string(frame)?;
+    let mut line = if named_usage && matches!(frame.event, ApiEvent::TokenUsage { .. }) {
+        let mut wire = serde_json::to_value(frame)?;
+        if let Some(fields) = wire.as_object_mut() {
+            for (old, new) in [("input", "input_tokens"), ("output", "output_tokens")] {
+                if let Some(count) = fields.remove(old) {
+                    fields.insert(new.into(), count);
+                }
+            }
+        }
+        serde_json::to_string(&wire)?
+    } else {
+        serde_json::to_string(frame)?
+    };
     line.push('\n');
     writer.write_all(line.as_bytes()).await?;
     writer.flush().await?;

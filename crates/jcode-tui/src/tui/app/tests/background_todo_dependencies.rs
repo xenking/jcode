@@ -23,6 +23,7 @@ fn complete_blocker_pauses_auto_pokes_until_cleared_but_not_independent_work() {
             assert!(app.queued_messages.is_empty());
             assert_eq!(app.auto_poke_attempts, 0);
         }
+        assert_poke_skip_mentions(&app, "Only the user can authorize the license");
         let mut reloaded = waiting_dependency_test_app();
         reloaded
             .session
@@ -83,6 +84,7 @@ fn goal_that_cannot_complete_pauses_its_pokes_survives_reload_and_resumes_when_c
         assert!(app.queued_messages.is_empty());
         let mut reloaded = waiting_dependency_test_app();
         reloaded.remote_session_id = Some(app.session.id().to_owned());
+        assert_poke_skip_mentions(&app, "Source data was deleted upstream");
         assert!(reloaded.todo_is_paused_for_auto_followup(&todo));
         let mut independent = dependency_todo("independent", "unused");
         independent.waiting_on.clear();
@@ -120,6 +122,7 @@ fn delegated_work_suppresses_pokes_until_the_owner_reclaims_it() {
         for _ in 0..4 {
             assert!(!app.schedule_auto_poke_followup_if_needed());
         }
+        assert_poke_skip_mentions(&app, "worker");
         app.remote_swarm_members[0].status = "failed".into();
         assert!(!app.schedule_auto_poke_followup_if_needed());
         item.assigned_to = None;
@@ -262,6 +265,7 @@ fn background_dependency_waiting_preserves_poke_fingerprint_and_suppresses_revie
         );
         assert_eq!(app.last_auto_poke_fingerprint.as_deref(), Some("old state"));
         assert_eq!(app.todo_completion_gate_attempts, 2);
+        assert_poke_skip_mentions(&app, &task);
         // The due timed review is still available after the dependency resolves.
         assert!(crate::todo::take_long_session_review_if_due(app.session.id()).unwrap());
     });
@@ -541,5 +545,47 @@ fn poke_turn_with_tool_calls_keeps_the_normal_budget() {
             app.turn_tool_call_seen = true;
         }
         assert!(!app.schedule_turn_end_followups());
+    });
+}
+
+#[test]
+fn assert_poke_skip_mentions(app: &App, reason: &str) {
+    assert!(
+        app.display_messages()
+            .iter()
+            .any(|entry| entry.role == "system"
+                && entry.content.starts_with("Auto-poke skipped:")
+                && entry.content.contains(reason)),
+        "expected a visible auto-poke skip containing {reason:?}"
+    );
+}
+
+#[test]
+fn auto_poke_explains_local_skips_without_echoing_daemon_or_replay_notices() {
+    with_temp_jcode_home(|| {
+        let mut app = waiting_dependency_test_app();
+        let mut todo = dependency_todo("work", "unused");
+        todo.waiting_on.clear();
+        crate::todo::save_todos(app.session.id(), &[todo]).unwrap();
+        app.auto_poke_default_on = false;
+        app.auto_poke_incomplete_todos = false;
+        assert!(!app.schedule_turn_end_followups());
+        assert_poke_skip_mentions(&app, "off");
+        app.auto_poke_incomplete_todos = true;
+        app.pending_turn = true;
+        assert!(!app.schedule_turn_end_followups());
+        assert_poke_skip_mentions(&app, "pending");
+        app.pending_turn = false;
+        app.queued_messages.push("user redirect".into());
+        assert!(!app.schedule_turn_end_followups());
+        assert_poke_skip_mentions(&app, "queued message");
+        let before = app.display_messages().len();
+        for (remote, replay) in [(true, false), (false, true)] {
+            app.is_remote = remote;
+            app.is_replay = replay;
+            assert!(!app.schedule_turn_end_followups());
+            assert_eq!(app.display_messages().len(), before);
+            assert_eq!(app.queued_messages, ["user redirect"]);
+        }
     });
 }

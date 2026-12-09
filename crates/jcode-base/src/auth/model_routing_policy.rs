@@ -8,18 +8,25 @@ pub(super) fn parse_gpt_frontier_version(model: &str) -> Option<Vec<u64>> {
     let remainder = model.strip_prefix("gpt-")?;
     let mut parts = remainder.split('-');
     let release = parts.next()?;
-    let mut version = release
+    // Non-numeric or overflowing versions are not frontier candidates. A catalogue
+    // may freely contain such model IDs: failing this predicate is not an error.
+    let Ok(mut version) = release
         .split('.')
         .map(str::parse::<u64>)
         .collect::<Result<Vec<_>, _>>()
-        .ok()?;
+    else {
+        return None;
+    };
     let mut named_profile = false;
     for part in parts {
         if part.is_empty() {
             return None;
         }
         if !named_profile && part.bytes().all(|byte| byte.is_ascii_digit()) {
-            version.push(part.parse().ok()?);
+            let Ok(number) = part.parse() else {
+                return None;
+            };
+            version.push(number);
             continue;
         }
         // One alphabetic codename is allowed without a release-specific list.

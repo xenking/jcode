@@ -204,6 +204,11 @@ fn auto_poke_once_until_incomplete_todos_change() {
         reloaded.apply_restored_reload_input(restored);
         assert_eq!(reloaded.auto_poke_attempts, 1);
         assert!(!reloaded.schedule_auto_poke_followup_if_needed());
+        let notice = &reloaded.display_messages().last().unwrap().content;
+        assert!(
+            notice.starts_with("Auto-poke skipped:") && notice.contains("1 automatic retry"),
+            "{notice}"
+        );
         app = reloaded;
 
         crate::todo::save_todos(app.session.id(), &[pending("Review worker result")])
@@ -213,6 +218,11 @@ fn auto_poke_once_until_incomplete_todos_change() {
             "changing the todo list must re-arm the automatic nudge"
         );
         assert_eq!(app.auto_poke_attempts, 1);
+        let notice = &app.display_messages().last().unwrap().content;
+        assert!(
+            notice.contains("1/1") && notice.contains("0 left"),
+            "{notice}"
+        );
 
         app.queued_messages.clear();
         app.pending_queued_dispatch = false;

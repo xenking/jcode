@@ -126,6 +126,8 @@ pub struct ProviderConfig {
     /// Preserve earned resets while the account pool router has another ready route.
     /// Applies to both OpenAI and Anthropic automatic resets. Default: true.
     pub auto_reset_only_when_no_routes: bool,
+    /// Routes below this priority are tried before spending an earned reset.
+    pub auto_reset_before_priority: Option<u32>,
     /// When automatic resets may fire: "exhausted" (any window at 100%) or
     /// "blocked_wait_over" (blocked and the reset is more than
     /// `auto_reset_min_wait_minutes` away). Default: blocked_wait_over.
@@ -193,6 +195,7 @@ impl Default for ProviderConfig {
             anthropic_auto_fable_reset: false,
             banked_reset_import_path: None,
             auto_reset_only_when_no_routes: true,
+            auto_reset_before_priority: None,
             auto_reset_trigger: AutoResetTrigger::default(),
             auto_reset_min_wait_minutes: 10,
             copilot_premium: None,

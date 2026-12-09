@@ -153,7 +153,22 @@ pub(in super::super) fn draw_status(
             }
             ProcessingStatus::Streaming => {
                 let mut snapshot = live_status_snapshot(app, elapsed);
-                snapshot.phase = "streaming".into();
+                let serverless = provider_name.eq_ignore_ascii_case("serverless")
+                    || app
+                        .remote_machine()
+                        .as_deref()
+                        .is_some_and(serverless_badge::is_machine_label);
+                snapshot.phase = if serverless
+                    && !app.stream_message_ended()
+                    && !app.stream_reveal_pending()
+                    && snapshot.output_tokens.is_none()
+                    && snapshot.output_tps_milli.is_none()
+                {
+                    "serverless_wait"
+                } else {
+                    "streaming"
+                }
+                .into();
                 if app.stream_reveal_pending() {
                     snapshot.stream_message_ended = false;
                 }

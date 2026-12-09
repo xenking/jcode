@@ -9,6 +9,7 @@ impl Agent {
         self.persist_session_best_effort("pre-clear session close state");
 
         let mut new_session = Session::create(None, None);
+        new_session.tool_allowlist = self.session.tool_allowlist.clone();
         // begin_concurrency_tracking below writes the presence markers.
         new_session.mark_active_unregistered();
         new_session.apply_route(crate::session::Route {
@@ -34,6 +35,10 @@ impl Agent {
         self.provider.set_session_id(self.session.id());
         self.begin_concurrency_tracking();
         self.refresh_profile_tool_policy();
+        crate::tool::install_creation_ceiling(
+            self.session.id(),
+            self.session.tool_allowlist.as_deref(),
+        );
         self.refresh_agents_md_snapshot();
         self.reconcile_explicit_provider_pin_route();
         self.reset_runtime_state_for_session_change();

@@ -317,6 +317,7 @@ fn pinned_resume_test_home() -> (
 #[test]
 fn build_resume_command_uses_imported_jcode_session_for_claude_code() {
     let _pinned = pinned_resume_test_home();
+    let _runtime = EnvVarGuard::set_value("JCODE_SERVERLESS_RUNTIME", "");
     let (program, args, title) = build_resume_command(
         &ResumeTarget::ClaudeCodeSession {
             session_id: "claude-session-123".to_string(),
@@ -345,6 +346,7 @@ fn build_resume_command_uses_imported_jcode_session_for_claude_code() {
 #[test]
 fn build_resume_command_uses_imported_jcode_session_for_codex() {
     let _pinned = pinned_resume_test_home();
+    let _runtime = EnvVarGuard::set_value("JCODE_SERVERLESS_RUNTIME", "1");
     let (program, args, title) = build_resume_command(
         &ResumeTarget::CodexSession {
             session_id: "codex-session-123".to_string(),

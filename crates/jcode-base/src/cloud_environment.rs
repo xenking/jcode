@@ -311,7 +311,11 @@ pub fn publish_private(base: &Path, relative: &Path, bytes: &[u8]) -> Result<boo
                 Err(error) => Err(error.into()),
             }
         })();
-        let _ = jcode_sys::unlinkat(&dir, &tmp, 0);
+        if let Err(error) = jcode_sys::unlinkat(&dir, &tmp, 0)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            crate::logging::warn("Could not remove staged cloud metadata");
+        }
         result
     }
     #[cfg(not(unix))]
@@ -441,7 +445,11 @@ fn replace_private(base: &Path, relative: &Path, bytes: &[u8]) -> Result<()> {
             dir.sync_all()?;
             Ok(())
         })();
-        let _ = jcode_sys::unlinkat(&dir, &tmp, 0);
+        if let Err(error) = jcode_sys::unlinkat(&dir, &tmp, 0)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            crate::logging::warn("Could not remove staged cloud metadata");
+        }
         result
     }
     #[cfg(not(unix))]

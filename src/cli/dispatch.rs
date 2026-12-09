@@ -208,6 +208,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         Some(Command::ApiBridge {
             api_socket,
             stdio,
+            cleanup_on_eof,
             require_serverless_context,
         }) => {
             validate_serverless_context_guard(require_serverless_context, explicit_serverless)?;
@@ -229,8 +230,9 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 .await?;
             }
             if stdio {
-                jcode_harness_api_server::run_bridge_stdio(
+                jcode_harness_api_server::run_bridge_stdio_with_cleanup(
                     jcode_harness_api_server::legacy_socket_path(),
+                    cleanup_on_eof,
                 )
                 .await?;
                 return Ok(());
@@ -422,6 +424,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             }
         },
         Some(Command::Run {
+            effort,
             message,
             json,
             ndjson,
@@ -432,9 +435,9 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 args.provider,
                 args.model.as_deref(),
                 args.provider_profile.as_deref(),
-                args.resume.as_deref(),
+                commands::RunPersistence::from_args(args.resume.as_deref(), ephemeral),
+                effort.as_deref(),
                 message,
-                ephemeral,
                 commands::RunOutput {
                     format: if json {
                         commands::RunFormat::Json
@@ -756,9 +759,19 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             .await?;
         }
         Some(Command::Model(subcmd)) => match subcmd {
-            ModelCommand::List { json, verbose } => {
-                commands::run_model_command(&args.provider, args.model.as_deref(), json, verbose)
-                    .await?;
+            ModelCommand::List {
+                json,
+                verbose,
+                efforts,
+            } => {
+                commands::run_model_command(
+                    &args.provider,
+                    args.model.as_deref(),
+                    json,
+                    verbose,
+                    efforts,
+                )
+                .await?;
             }
         },
         Some(Command::ProviderTestCoverage {

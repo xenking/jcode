@@ -426,9 +426,7 @@ pub(super) async fn execute(
             let decision = state.policy.decide(&snapshot);
             apply_effects(&session_id, &decision.effects)?;
             let next_prompt = decision.follow_up.as_ref().map(|f| f.message.clone());
-            if let Some(followup) = decision.follow_up {
-                state.last_notice = Some(followup.notice);
-            }
+            state.last_notice = decision.follow_up.map(|f| f.notice).or(decision.notice);
             let mut data = status_data(&session_id, state)?;
             if let Some(prompt) = next_prompt {
                 data["next_prompt"] = json!(prompt);
@@ -554,14 +552,39 @@ fn next_followup(
     if state.user_stopped {
         return Default::default();
     }
-    if let Some(workflow) = &state.workflow {
-        if !workflow.active || workflow.plan_only {
-            return Default::default();
+    let suppression = if state.rearm_on_user_turn && !state.poke_enabled {
+        Some("auto-poke is paused. Use /poke to resume now.".into())
+    } else if let Some(workflow) = &state.workflow {
+        if !workflow.active {
+            Some(format!(
+                "/{} is stopped. Use /{} resume to continue.",
+                workflow.kind, workflow.kind
+            ))
+        } else if workflow.plan_only {
+            Some(format!("/{} is in plan-only mode.", workflow.kind))
+        } else {
+            None
         }
     } else if !state.poke_enabled {
-        return Default::default();
-    }
-    let decision = state.policy.decide_after_turn(snapshot, true);
+        Some("auto-poke is off. Use /poke on to enable it.".into())
+    } else {
+        None
+    };
+    let decision = if let Some(reason) = suppression {
+        if !snapshot
+            .todos
+            .iter()
+            .any(todo::followup::is_incomplete_todo)
+        {
+            return Default::default();
+        }
+        todo::followup::Decision {
+            notice: Some(format!("Auto-poke skipped: {reason}")),
+            ..Default::default()
+        }
+    } else {
+        state.policy.decide_after_turn(snapshot, true)
+    };
     state.turns += u64::from(decision.follow_up.is_some());
     state.last_notice = decision
         .follow_up

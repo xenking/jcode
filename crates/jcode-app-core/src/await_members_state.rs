@@ -13,6 +13,7 @@ const STOPPED_MEMBERS_DIR: &str = "jcode-await-stopped-members";
 const FINAL_STATE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 const PENDING_STATE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 static STATE_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static STOPPED_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static COMPLETIONS: std::sync::LazyLock<watch::Sender<()>> =
     std::sync::LazyLock::new(|| watch::channel(()).0);
 
@@ -90,6 +91,9 @@ fn save_stopped_member(swarm_id: &str, identifier: &str, stopped: &StoppedMember
 
 pub(super) fn remember_terminal_swarm_departure(swarm_id: &str, session_id: &str) {
     use crate::session::{Session, SessionStatus};
+    let _write = STOPPED_WRITE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     if stopped_member(swarm_id, session_id).is_none()
         && Session::load_startup_stub(session_id).is_ok_and(|session| {
             matches!(
@@ -126,8 +130,13 @@ pub(super) fn record_stopped_member(
     {
         identifiers.push(name);
     }
-    for identifier in identifiers {
-        save_stopped_member(swarm_id, identifier, &stopped);
+    {
+        let _write = STOPPED_WRITE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        for identifier in identifiers {
+            save_stopped_member(swarm_id, identifier, &stopped);
+        }
     }
 
     // Swarm-wide waits track live membership (including late joiners).
@@ -154,6 +163,27 @@ pub(super) fn stopped_member(swarm_id: &str, identifier: &str) -> Option<(String
     let key = hashed_request_key(identifier, "stopped-member", &[swarm_id.to_owned()]);
     let stopped: StoppedMember = load_json_state(STOPPED_MEMBERS_DIR, &key, |_| false)?;
     Some((stopped.session_id, stopped.friendly_name))
+}
+
+/// A live member joining again invalidates its old lookup tombstones.
+pub(super) fn forget_stopped_member(swarm_id: &str, session_id: &str) {
+    let _write = STOPPED_WRITE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let Some((_, name)) = stopped_member(swarm_id, session_id) else {
+        return;
+    };
+    for identifier in std::iter::once(session_id).chain(name.as_deref()) {
+        if stopped_member(swarm_id, identifier).is_some_and(|(id, _)| id == session_id) {
+            let key = hashed_request_key(identifier, "stopped-member", &[swarm_id.to_owned()]);
+            let path = crate::durable_state::state_path(STOPPED_MEMBERS_DIR, &key);
+            if let Err(error) = std::fs::remove_file(path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                crate::logging::warn(&format!("Could not clear stopped swarm member: {error}"));
+            }
+        }
+    }
 }
 
 #[test]

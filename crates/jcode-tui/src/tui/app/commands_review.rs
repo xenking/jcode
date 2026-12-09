@@ -739,6 +739,7 @@ fn clone_session_for_prompt(app: &App) -> anyhow::Result<(String, String)> {
             | Inherit::SUBAGENT_MODEL
             | Inherit::REVIEW_TOGGLES,
     );
+    child.tool_allowlist = app.session.tool_allowlist.clone();
     child.mark_closed_unregistered();
     // The parent agent keeps ownership of any in-flight request; tell the
     // forked agent so it treats the next prompt as fresh work instead of

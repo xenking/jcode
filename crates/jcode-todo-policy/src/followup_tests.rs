@@ -31,6 +31,14 @@ fn kind(decision: &Decision) -> Option<FollowUpKind> {
     decision.follow_up.as_ref().map(|f| f.kind)
 }
 
+fn assert_skipped(decision: Decision, reason: &str) {
+    assert!(decision.follow_up.is_none());
+    assert!(
+        decision.notice.as_deref().unwrap().contains(reason),
+        "{decision:?}"
+    );
+}
+
 #[test]
 fn completely_blocked_pauses_retries_but_not_independent_work() {
     let mut blocked = todo("no-way-forward", "pending");
@@ -42,7 +50,7 @@ fn completely_blocked_pauses_retries_but_not_independent_work() {
     state.long_session_review_due = true;
     let mut policy = FollowUpPolicy::new(true);
     for _ in 0..10 {
-        assert_eq!(policy.decide(&state), Decision::default());
+        assert_skipped(policy.decide(&state), "permanently unavailable");
     }
     state.long_session_review_due = false;
     state.todos.push(todo("independent", "pending"));
@@ -139,7 +147,7 @@ fn goal_that_cannot_complete_stops_only_its_own_todos_without_spending_budget() 
     state.long_session_review_due = true;
     let mut policy = FollowUpPolicy::new(true);
     for _ in 0..10 {
-        assert_eq!(policy.decide(&state), Decision::default());
+        assert_skipped(policy.decide(&state), "deleted upstream");
     }
     assert!(is_incomplete_todo(&abandoned));
     assert!(todo_goal_cannot_complete(&abandoned, &state.goals));
@@ -198,15 +206,15 @@ fn running_dependencies_pause_without_consuming_budget_or_reviews() {
         kind(&policy.decide(&state)),
         Some(FollowUpKind::IncompleteTodos)
     );
-    assert_eq!(policy.decide(&state), Decision::default());
+    assert_skipped(policy.decide(&state), "open todos are unchanged");
     state.running_background_tasks = vec!["build".into()];
     state.long_session_review_due = true;
     for _ in 0..10 {
-        assert_eq!(policy.decide(&state), Decision::default());
+        assert_skipped(policy.decide(&state), "running task build");
     }
     state.running_background_tasks.clear();
     state.long_session_review_due = false;
-    assert_eq!(policy.decide(&state), Decision::default());
+    assert_skipped(policy.decide(&state), "open todos are unchanged");
 }
 
 #[test]
@@ -247,7 +255,7 @@ fn dependency_finishing_reminds_once_about_newly_actionable_todos() {
     let message = policy.decide(&state).follow_up.unwrap().message;
     assert!(message.contains("independent"));
     assert!(!message.contains("waiting"));
-    assert_eq!(policy.decide(&state), Decision::default());
+    assert_skipped(policy.decide(&state), "open todos are unchanged");
     state.running_background_tasks.clear();
     let message = policy
         .decide(&state)
@@ -256,9 +264,9 @@ fn dependency_finishing_reminds_once_about_newly_actionable_todos() {
         .message;
     assert!(message.contains(r#""waiting" (waiting_on: await-1, no longer running)"#));
     // Later turns over the same actionable work stay quiet, in any order.
-    assert_eq!(policy.decide(&state), Decision::default());
+    assert_skipped(policy.decide(&state), "open todos are unchanged");
     state.todos.reverse();
-    assert_eq!(policy.decide(&state), Decision::default());
+    assert_skipped(policy.decide(&state), "open todos are unchanged");
     state.todos[0].content.push_str(" updated");
     assert!(policy.decide(&state).follow_up.is_some());
 }
@@ -284,9 +292,9 @@ fn dependencies_only_block_when_runtime_confirms_running() {
 #[test]
 fn disabled_policy_never_follows_up() {
     let mut policy = FollowUpPolicy::new(false);
-    assert_eq!(
+    assert_skipped(
         policy.decide(&snapshot(vec![todo("a", "pending")])),
-        Decision::default()
+        "auto-poke is off",
     );
     policy.enable();
     assert_eq!(
@@ -304,15 +312,20 @@ fn pokes_open_work_once_per_distinct_state() {
     assert_eq!(follow_up.kind, FollowUpKind::IncompleteTodos);
     assert!(is_auto_poke_message(&follow_up.message));
     assert!(follow_up.notice.contains("2 incomplete todos"));
+    assert!(follow_up.notice.contains("1/1: 0 left"));
     // One attempt exhausts the budget without disabling it.
-    assert_eq!(policy.decide(&open), Decision::default());
-    assert_eq!(policy.decide(&open), Decision::default());
+    assert_skipped(policy.decide(&open), "open todos are unchanged");
+    assert_skipped(policy.decide(&open), "open todos are unchanged");
     assert!(policy.is_enabled());
     // Progress re-arms the poke.
     let progressed = snapshot(vec![todo("a", "completed"), todo("b", "in_progress")]);
-    assert_eq!(
-        kind(&policy.decide(&progressed)),
-        Some(FollowUpKind::IncompleteTodos)
+    assert!(
+        policy
+            .decide(&progressed)
+            .follow_up
+            .unwrap()
+            .notice
+            .contains("1/1: 0 left")
     );
 }
 
@@ -330,7 +343,7 @@ fn incomplete_budget_resets_after_clear_and_explicit_cycle_reset() {
                 Some(FollowUpKind::IncompleteTodos)
             );
         }
-        assert_eq!(policy.decide(&open), Decision::default());
+        assert_skipped(policy.decide(&open), "open todos are unchanged");
         policy.decide(&clear);
     }
     for _ in 0..INCOMPLETE_TODO_MAX_ATTEMPTS {
@@ -339,7 +352,7 @@ fn incomplete_budget_resets_after_clear_and_explicit_cycle_reset() {
             Some(FollowUpKind::IncompleteTodos)
         );
     }
-    assert_eq!(policy.decide(&open), Decision::default());
+    assert_skipped(policy.decide(&open), "open todos are unchanged");
     policy.reset_cycle();
     assert_eq!(
         kind(&policy.decide(&open)),
@@ -347,9 +360,9 @@ fn incomplete_budget_resets_after_clear_and_explicit_cycle_reset() {
     );
     policy.disable();
     policy.reset_cycle();
-    assert_eq!(policy.decide(&open), Decision::default());
+    assert_skipped(policy.decide(&open), "auto-poke is off");
     let changed = snapshot(vec![todo("changed", "pending")]);
-    assert_eq!(policy.decide(&changed), Decision::default());
+    assert_skipped(policy.decide(&changed), "auto-poke is off");
 }
 
 #[test]
@@ -778,9 +791,9 @@ fn disable_sticks_until_enabled() {
     let mut policy = FollowUpPolicy::new(true);
     policy.disable();
     assert!(!policy.is_enabled());
-    assert_eq!(
+    assert_skipped(
         policy.decide(&snapshot(vec![todo("a", "pending")])),
-        Decision::default()
+        "auto-poke is off",
     );
 }
 
@@ -971,7 +984,7 @@ fn running_swarm_members_suppress_poke_without_spending_budget() {
             Some(FollowUpKind::IncompleteTodos)
         );
     }
-    assert_eq!(policy.decide(&state), Decision::default());
+    assert_skipped(policy.decide(&state), "open todos are unchanged");
 }
 
 #[test]
@@ -1025,7 +1038,7 @@ fn poke_turn_without_tool_calls_blocks_repeat_until_todos_change() {
     );
     policy.record_turn(false);
     for _ in 0..5 {
-        assert_eq!(policy.decide(&state), Decision::default());
+        assert_skipped(policy.decide(&state), "open todos are unchanged");
     }
     // A changed todo set is a new situation.
     let changed = snapshot(vec![todo("stuck", "in_progress")]);
@@ -1043,7 +1056,7 @@ fn poke_turn_with_tool_calls_keeps_normal_budget() {
         assert!(policy.decide(&state).follow_up.is_some());
         policy.record_turn(true);
     }
-    assert_eq!(policy.decide(&state), Decision::default());
+    assert_skipped(policy.decide(&state), "open todos are unchanged");
 }
 
 #[test]

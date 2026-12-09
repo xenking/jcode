@@ -287,31 +287,12 @@ pub(super) fn inventory_lines(
             .or_else(|| host.strip_prefix("http://"))
             .unwrap_or(&host)
             .to_string();
-        let stored = jcode_env::var(crate::serverless_client::SERVERLESS_STORED_PROVIDERS_ENV)
-            .unwrap_or_else(|error| {
-                if matches!(error, std::env::VarError::NotUnicode(_)) {
-                    crate::logging::debug("Stored serverless provider list is not Unicode");
-                }
-                String::new()
-            });
-        let vault_text = if stored.trim().is_empty() {
-            "none".to_string()
-        } else {
-            stored.replace(',', ", ")
-        };
         lines.insert(
             0,
-            Line::from(vec![
-                Span::styled("● ", Style::default().fg(rgb(100, 200, 100))),
-                Span::styled(
-                    format!("serverless {host}"),
-                    Style::default().fg(rgb(186, 139, 255)),
-                ),
-                Span::styled(
-                    format!(" · vault: {vault_text} · ⇅ synced ⌂ local only ☁ serverless only"),
-                    Style::default().fg(dim_color()),
-                ),
-            ]),
+            Line::from(Span::styled(
+                format!("serverless {host}"),
+                Style::default().fg(dim_color()),
+            )),
         );
     }
     lines
@@ -670,7 +651,7 @@ impl Location {
     }
 }
 
-/// Uploaded vault keys, or `None` when no serverless runtime is attached.
+/// Uploaded vault keys, or `None` when detached or inventory is unreadable.
 fn serverless_vault_keys() -> Option<Vec<String>> {
     let attached = jcode_env::var(crate::serverless_client::SERVERLESS_GRANT_ENV)
         .map(|v| !v.trim().is_empty())
@@ -678,8 +659,16 @@ fn serverless_vault_keys() -> Option<Vec<String>> {
     if !attached {
         return None;
     }
-    let raw = jcode_env::var(SERVERLESS_VAULT_KEYS_ENV).unwrap_or_default();
-    Some(parse_vault_keys(&raw))
+    decode_vault_inventory(jcode_env::var(SERVERLESS_VAULT_KEYS_ENV))
+}
+
+fn decode_vault_inventory(raw: Result<String, std::env::VarError>) -> Option<Vec<String>> {
+    match raw {
+        Ok(raw) => Some(parse_vault_keys(&raw)),
+        Err(std::env::VarError::NotPresent) => Some(Vec::new()),
+        // Unknown inventory: do not label every local credential as local-only.
+        Err(std::env::VarError::NotUnicode(_)) => None,
+    }
 }
 
 pub(super) fn parse_vault_keys(raw: &str) -> Vec<String> {
@@ -727,6 +716,19 @@ pub(super) fn insert_location_glyph(line: &mut Line<'static>, location: Location
 #[cfg(test)]
 mod location_tests {
     use super::*;
+
+    #[test]
+    fn unknown_vault_inventory_is_not_an_empty_vault() {
+        use std::env::VarError;
+        assert_eq!(
+            decode_vault_inventory(Err(VarError::NotPresent)),
+            Some(vec![])
+        );
+        assert_eq!(
+            decode_vault_inventory(Err(VarError::NotUnicode("invalid".into()))),
+            None
+        );
+    }
 
     #[test]
     fn vault_keys_parse_dedup_and_trim() {

@@ -79,6 +79,7 @@ impl Agent {
         }
 
         'turn_loop: loop {
+            self.ensure_creation_policy_provider()?;
             // Retries and continuations must also honor cancellation (#732).
             if turn_cancel_guard.stop_intent() == StopIntent::Abort {
                 logging::info("Cancel observed at turn-loop head - not starting another request");
@@ -1525,16 +1526,18 @@ impl Agent {
             // The compaction rewrite is expected: cache protection must not count it.
             let mut expected_rewrite = false;
             if has_usage {
-                let _ = event_tx.send(ServerEvent::TokenUsage {
-                    input: usage_input.unwrap_or(0),
-                    output: usage_output.unwrap_or(0),
-                    output_tps_milli: usage_output.and_then(|output| {
-                        jcode_session_types::output_tps_milli(output, timing.active_stream_ms)
-                    }),
-                    cache_read_input: usage_cache_read,
-                    cache_creation_input: usage_cache_creation,
-                    effective_budget: Some(self.effective_context_budget().await),
-                });
+                if usage_input.is_none() || usage_output.is_none() {
+                    let _ = event_tx.send(ServerEvent::TokenUsage {
+                        input: usage_input.unwrap_or(0),
+                        output: usage_output.unwrap_or(0),
+                        output_tps_milli: usage_output.and_then(|output| {
+                            jcode_session_types::output_tps_milli(output, timing.active_stream_ms)
+                        }),
+                        cache_read_input: usage_cache_read,
+                        cache_creation_input: usage_cache_creation,
+                        effective_budget: Some(self.effective_context_budget().await),
+                    });
+                }
                 expected_rewrite = matches!(miss.as_deref(), Some(ServerEvent::KvCacheMiss { reason, .. })
                     if crate::kv_cache_monitor::MissReason::id_is_expected_rewrite(reason));
                 if let Some(miss) = miss {

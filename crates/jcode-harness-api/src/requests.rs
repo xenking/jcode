@@ -161,6 +161,9 @@ pub enum ApiRequest {
         /// Explicit applet renderer capability. Absent retains legacy behavior.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         supports_applets: Option<bool>,
+        /// Accept tool_output_delta prefixes before a final tool_done.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        supports_tool_output_delta: bool,
     },
 
     /// List sessions visible to this client.
@@ -198,6 +201,10 @@ pub enum ApiRequest {
         /// An empty string is an explicit empty override.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         system_prompt: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_allowlist: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        read_only: bool,
     },
 
     /// Attach to an existing session and subscribe to its event stream.

@@ -120,7 +120,10 @@ impl TenantSecretVault {
         tenant: &str,
         slot: &str,
     ) -> Option<serde_json::Value> {
-        self.flush_pending().ok()?;
+        if let Err(err) = self.flush_pending() {
+            eprintln!("auth proxy vault flush failed: {err}");
+            return None;
+        }
         let state = self.state.read().unwrap_or_else(|e| e.into_inner());
         if !self.persistence_ready() {
             return None;

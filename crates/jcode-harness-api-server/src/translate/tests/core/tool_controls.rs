@@ -323,7 +323,7 @@ fn abnormal_stop_precedes_error_and_done_and_preserves_specific_reason() {
         assert!(matches!(&end[0].event, ApiEvent::Error { .. }));
         assert!(matches!(
             &end.last().unwrap().event,
-            ApiEvent::TurnDone { .. }
+            ApiEvent::TurnDone { success: Some(false), stop_reason: Some(reason), .. } if *reason == expected
         ));
         assert!(
             state
@@ -332,6 +332,14 @@ fn abnormal_stop_precedes_error_and_done_and_preserves_specific_reason() {
         );
         state.legacy_event_to_api(&json!({"type":"text_delta","text":"next turn"}));
         let natural = state.legacy_event_to_api(&json!({"type":"done","id":0}));
+        assert!(matches!(
+            natural.last().map(|f| &f.event),
+            Some(ApiEvent::TurnDone {
+                success: Some(true),
+                stop_reason: None,
+                ..
+            })
+        ));
         assert!(
             natural
                 .iter()

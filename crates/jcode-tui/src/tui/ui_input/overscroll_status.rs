@@ -241,7 +241,7 @@ pub(super) fn overscroll_fact_spans(
         let Some(machine) = &facts.machine else {
             return Vec::new();
         };
-        let is_serverless = machine.to_ascii_lowercase().starts_with("serverless");
+        let is_serverless = super::serverless_badge::is_machine_label(machine);
         if is_serverless {
             let icon = Style::default().fg(rgb(142, 134, 178));
             let label = Style::default().fg(rgb(162, 154, 194));

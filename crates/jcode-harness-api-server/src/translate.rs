@@ -3,6 +3,7 @@
 
 mod assistant_text;
 mod control_replies;
+mod creation_policy;
 mod credentials;
 mod desktop_state;
 mod event;
@@ -12,6 +13,7 @@ mod request;
 mod search_hooks;
 mod session_catalog;
 mod swarm_status;
+mod text_frames;
 mod turn_identity;
 #[cfg(test)]
 #[path = "translate/tests/turn_identity.rs"]
@@ -101,6 +103,8 @@ static NEXT_TEXT_ID: AtomicU64 = AtomicU64::new(1);
 #[derive(Debug, Default)]
 pub struct BridgeState {
     turn_fence: turn_identity::TurnFence,
+    /// Cleared before every redirect so EOF can never target a borrowed session.
+    owns_attachment: bool,
     /// Refreshed from an authoritative source-daemon Ping before each list.
     pub(crate) user_connected_sessions: std::collections::HashSet<String>,
     pub(crate) user_connected_session_dirs: std::collections::BTreeMap<String, String>,
@@ -108,6 +112,7 @@ pub struct BridgeState {
     /// Set only after a safe legacy ping capability probe succeeds.
     pub(crate) session_tools_supported: bool,
     pub(crate) force_stop_turn_supported: bool,
+    pub(crate) session_tool_policy_supported: bool,
     /// The daemon accepts soft interrupt ids and per-id cancellation, and
     /// replies to `background_tool` with a result.
     pub(crate) queued_prompts_supported: bool,
@@ -126,6 +131,7 @@ pub struct BridgeState {
     /// Client-side inline response renderer, negotiated in Hello.
     pub(crate) supports_user_response: bool,
     pub(crate) supports_applets: Option<bool>,
+    pub(crate) supports_tool_output_delta: bool,
     /// Client name from Hello, forwarded on subscribe (e.g. `jcode-ios/0.3.0`).
     pub(crate) client_name: Option<String>,
     /// Session id assigned by the daemon for this connection.
@@ -143,7 +149,7 @@ pub struct BridgeState {
     /// A turn can belong to another attachment or a server-initiated wake.
     observed_turn_active: bool,
     /// Deduplicate specific limit/cancel notices from the subsequent failure.
-    turn_stop_reported: bool,
+    turn_stop_reason: Option<jcode_harness_api::TurnStopReason>,
     activity_version: u64,
     pending_activity_snapshots: std::collections::HashMap<u64, u64>,
     /// Control requests also emit done, sometimes after their richer reply.
@@ -159,6 +165,8 @@ pub struct BridgeState {
     pending_no_reply_message_id: Option<(u64, u64)>,
     /// Legacy id of an in-flight `create/attach` subscribe.
     pending_attach_id: Option<(u64, u64, Option<String>)>,
+    /// Live discovery can finish before the attach-state reply, notably for empty configs.
+    pending_mcp_ready: BTreeMap<String, ServerFrame>,
     /// Subscribe errors can arrive before the correlated state response.
     pending_attach_subscribe_id: Option<u64>,
     /// Subscribe history may arrive before or after the correlated state reply.
@@ -252,6 +260,9 @@ impl BridgeState {
             force_stop_turn_supported: daemon.force_stop_turn(),
             supports_user_response: hello["supports_user_response"].as_bool().unwrap_or(false),
             supports_applets: hello["supports_applets"].as_bool(),
+            supports_tool_output_delta: hello["supports_tool_output_delta"]
+                .as_bool()
+                .unwrap_or(false),
             client_name: Some(client_name.to_string()).filter(|n| !n.is_empty()),
             runtime_commands_supported: daemon.runtime_commands(),
             soft_interrupt_ids_supported: daemon.soft_interrupt_ids(),
@@ -404,6 +415,27 @@ pub fn legacy_event_may_block(event: &Value) -> bool {
 }
 
 impl BridgeState {
+    pub(super) fn eof_cleanup(&mut self) -> Option<(String, Option<Value>)> {
+        if !self.owns_attachment || self.pending_attach_id.is_some() {
+            return None;
+        }
+        let session = self.session_id.clone()?;
+        let cancel = (self.observed_turn_active
+            || self.pending_message_id.is_some()
+            || !self.pending_soft_interrupt_ids.is_empty())
+        .then(|| json!({"type": "cancel", "id": self.legacy_id()}));
+        Some((session, cancel))
+    }
+
+    pub(super) fn archive_owned_session(session: &str) -> Result<(), String> {
+        // A new session may not have a transcript yet. The confirmed daemon ID
+        // is sufficient for this reversible archive marker.
+        let _guard = Self::state_write_guard();
+        let mut archive = Self::load_archive_state();
+        archive.sessions.insert(session.to_owned(), Self::now_ms());
+        Self::save_archive_state(&archive)
+    }
+
     fn legacy_id(&mut self) -> u64 {
         NEXT_LEGACY_ID.fetch_add(1, Ordering::Relaxed)
     }
@@ -446,113 +478,6 @@ impl BridgeState {
 mod attachment_frames;
 
 impl BridgeState {
-    fn text_message_id(&mut self) -> String {
-        if let Some(id) = &self.text_message_id {
-            return id.clone();
-        }
-        let id = format!("text-{}", NEXT_TEXT_ID.fetch_add(1, Ordering::Relaxed));
-        self.text_message_id = Some(id.clone());
-        self.text_attempt.push((id.clone(), String::new(), false));
-        id
-    }
-
-    fn finish_text(&mut self) -> Vec<ServerFrame> {
-        let Some(id) = self.text_message_id.take() else {
-            return vec![];
-        };
-        let Some((_, text, done)) = self.text_attempt.iter_mut().find(|(key, _, _)| key == &id)
-        else {
-            return vec![];
-        };
-        if text.is_empty() || *done {
-            return vec![];
-        }
-        *done = true;
-        vec![ServerFrame::event(ApiEvent::TextDone {
-            session_id: self.session_id.clone().unwrap_or_default(),
-            message_id: Some(id),
-        })]
-    }
-
-    fn replace_text_suffix(&mut self, old_text: &str, new_text: &str) -> Vec<ServerFrame> {
-        if old_text.is_empty() {
-            return vec![];
-        }
-        // Citation annotations arrive at output_item.done, immediately before
-        // TextDone. Correct only the active message, never redistribute text
-        // across earlier messages using their pre-correction byte lengths.
-        let Some(id) = self.text_message_id.as_ref() else {
-            return vec![];
-        };
-        let Some((_, text, _)) = self.text_attempt.iter_mut().find(|(key, _, _)| key == id) else {
-            return vec![];
-        };
-        let Some(prefix) = text.strip_suffix(old_text) else {
-            return vec![];
-        };
-        if old_text == new_text {
-            return vec![];
-        }
-        let prefix_len = prefix.len();
-        text.truncate(prefix_len);
-        text.push_str(new_text);
-        vec![ServerFrame::event(ApiEvent::TextReplace {
-            session_id: self.session_id.clone().unwrap_or_default(),
-            message_id: Some(id.clone()),
-            text: text.clone(),
-        })]
-    }
-
-    fn replace_text(&mut self, replacement: &str) -> Vec<ServerFrame> {
-        // Legacy replacements cover the entire provider response, including
-        // text messages already closed by output_item.done. Distribute the
-        // replacement over those boundaries, retracting truncated messages.
-        if self.text_attempt.is_empty() && !replacement.is_empty() {
-            self.text_message_id();
-        }
-        let count = self.text_attempt.len();
-        let mut remaining = replacement;
-        let mut frames = Vec::new();
-        for (index, (id, text, done)) in self.text_attempt.iter_mut().enumerate() {
-            let mut len = if index + 1 == count {
-                remaining.len()
-            } else {
-                text.len().min(remaining.len())
-            };
-            while !remaining.is_char_boundary(len) {
-                len -= 1;
-            }
-            let next = &remaining[..len];
-            remaining = &remaining[len..];
-            if text != next {
-                *text = next.to_string();
-                frames.push(ServerFrame::event(ApiEvent::TextReplace {
-                    session_id: self.session_id.clone().unwrap_or_default(),
-                    message_id: Some(id.clone()),
-                    text: text.clone(),
-                }));
-            }
-            // Wrapped-tool recovery can restore a suffix after MessageEnd,
-            // including text that was empty (and therefore never framed) at
-            // its original boundary. Complete it without duplicating markers
-            // for previously completed messages corrected in place.
-            if !text.is_empty()
-                && !*done
-                && (self.text_response_ended || self.text_message_id.as_ref() != Some(id))
-            {
-                *done = true;
-                frames.push(ServerFrame::event(ApiEvent::TextDone {
-                    session_id: self.session_id.clone().unwrap_or_default(),
-                    message_id: Some(id.clone()),
-                }));
-            }
-        }
-        if self.text_response_ended {
-            self.text_message_id = None;
-        }
-        frames
-    }
-
     /// Translate one legacy server event (raw JSON) into API frames.
     pub fn legacy_event_to_api(&mut self, event: &Value) -> Vec<ServerFrame> {
         if let Some(frames) = self.desktop_state_event(event) {
@@ -1623,6 +1548,14 @@ impl BridgeState {
 #[cfg(test)]
 #[path = "translate/tests/core.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "translate_tests.rs"]
+mod mcp_ready_tests;
+
+#[cfg(test)]
+#[path = "translate/tests/core/context_cap.rs"]
+mod context_cap_tests;
 
 #[cfg(test)]
 pub(crate) use tests::ScopedJcodeHome;

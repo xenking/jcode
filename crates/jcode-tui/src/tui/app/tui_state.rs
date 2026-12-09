@@ -1450,7 +1450,7 @@ impl crate::tui::TuiState for App {
             if crate::tui::is_ssh_remote() {
                 return None;
             }
-            return self.provider.oauth_account_label();
+            return self.provider.serving_oauth_account_label();
         }
         // SSH must avoid host-local credentials, not daemon-reported identity.
         remote_oauth_account_label(

@@ -261,6 +261,7 @@ impl Provider for PanicOnForkProvider {
 fn subscribe_request(working_dir: Option<&str>) -> Request {
     Request::Subscribe {
         system_prompt: None,
+        tool_allowlist: None,
         supports_pdf_panels: false,
         supports_user_response: false,
         supports_applets: None,
@@ -304,6 +305,9 @@ mod owner_approval_socket_tests;
 
 #[path = "client_lifecycle_tests/system_prompt.rs"]
 mod system_prompt;
+
+#[path = "client_lifecycle_tests/soft_interrupt_dispatch.rs"]
+mod soft_interrupt_dispatch;
 
 #[path = "client_lifecycle_tests/stream_coalescing.rs"]
 mod stream_coalescing;

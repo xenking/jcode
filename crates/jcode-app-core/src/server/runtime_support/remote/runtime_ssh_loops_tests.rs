@@ -20,6 +20,8 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+const RETRY_LIMIT: usize = todo::followup::INCOMPLETE_TODO_MAX_ATTEMPTS as usize;
+
 fn open_snapshot() -> todo::followup::TodoSnapshot {
     todo::followup::TodoSnapshot {
         todos: vec![todo::TodoItem {
@@ -98,7 +100,15 @@ fn paused_plan_and_unregistered_sessions_never_continue() {
             plan_only,
             focus: None,
         });
-        assert!(next_followup(&mut state, &snapshot).follow_up.is_none());
+        let decision = next_followup(&mut state, &snapshot);
+        assert!(decision.follow_up.is_none());
+        let reason = if active { "plan-only" } else { "stopped" };
+        assert!(decision.notice.unwrap().contains(reason));
+        assert!(
+            next_followup(&mut state, &Default::default())
+                .notice
+                .is_none()
+        );
     }
 }
 
@@ -662,7 +672,9 @@ async fn ordinary_session_respects_host_default_off_and_explicit_on() {
             .unwrap()
             .poke_enabled
     );
-    assert!(rx.try_recv().is_err(), "disabled continuation is silent");
+    assert!(
+        matches!(rx.try_recv(), Ok(ServerEvent::Notification { message, .. }) if message.contains("Auto-poke skipped: auto-poke is off"))
+    );
     assert_eq!(crate::server::reminders::deadline(&session_id), None);
 
     control(&session_id, "poke", &["on".into()])
@@ -699,9 +711,9 @@ async fn cancelled_session_does_not_restart_for_unfinished_todos() {
         0
     );
     assert!(
-        rx.try_recv().is_err(),
-        "cancel must not announce another poke"
+        matches!(rx.try_recv(), Ok(ServerEvent::Notification { message, .. }) if message.contains("turn was interrupted"))
     );
+    assert!(rx.try_recv().is_err());
 }
 
 #[tokio::test]

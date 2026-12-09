@@ -8,7 +8,7 @@
  */
 
 export const API_VERSION_MAJOR = 1;
-export const API_VERSION_MINOR = 28;
+export const API_VERSION_MINOR = 29;
 /** The bridge can run the daemon's dictation backend on uploaded audio. */
 export const TRANSCRIBE_CAPABILITY = "transcribe_v1";
 /** Largest WAV (decoded) `transcribe_audio` accepts. */
@@ -259,7 +259,7 @@ export interface RoutingView {
   api_keys?: RoutingApiKeyView[];
 }
 
-export type RuntimeCommand = "mode" | "skills" | "context" | "info" | "cache" | "memory" | "swarm" | "agents" | "subagent_model" | "autoreview" | "autojudge" | "transport" | "fast" | "telemetry" | "subscription" | "overnight" | "productivity" | "usage_stats" | "initiatives" | "premium" | "provider_test_coverage" | "refresh_model_list" | "continue" | "resume_all" | "remote" | "server_reload" | "review" | "judge" | "subagent" | "auth" | "logout" | "background_output";
+export type RuntimeCommand = "mode" | "skills" | "context" | "info" | "cache" | "memory" | "swarm" | "agents" | "subagent_model" | "autoreview" | "autojudge" | "transport" | "fast" | "telemetry" | "subscription" | "overnight" | "productivity" | "usage" | "usage_stats" | "initiatives" | "premium" | "provider_test_coverage" | "refresh_model_list" | "continue" | "resume_all" | "remote" | "server_reload" | "review" | "judge" | "subagent" | "auth" | "logout" | "background_output";
 
 export type PermissionDecision = "allow" | "allow_always" | "deny";
 
@@ -724,13 +724,13 @@ export type ApiRequest =
   | { req: "list_draft_models" }
   | { req: "watch_background_tasks"; session_id: string; task_id?: string }
   | { req: "cancel_background_task"; session_id: string; task_id: string }
-  | { req: "hello"; min_version: number; max_version: number; client: string; supports_user_response?: boolean; supports_applets?: boolean }
+  | { req: "hello"; min_version: number; max_version: number; client: string; supports_user_response?: boolean; supports_applets?: boolean; supports_tool_output_delta?: boolean }
   | { req: "list_project_directories"; directory: string }
   | { req: "list_sessions"; include_archived?: boolean; limit?: number }
   | { req: "archive_session"; session_id: string }
   | { req: "restore_session"; session_id: string }
   | { req: "set_retention_policy"; archive_after_days?: number }
-  | { req: "create_session"; working_dir?: string; system_prompt?: string }
+  | { req: "create_session"; working_dir?: string; system_prompt?: string; read_only?: boolean; tool_allowlist?: string[] }
   | { req: "attach_session"; session_id: string }
   | { req: "fork_session"; session_id: string }
   | { req: "fork_side_question"; session_id: string }
@@ -1099,6 +1099,7 @@ export type ApiEvent =
   | { ev: "shake_tools"; session_id: string; result: ShakeToolsResult }
   | { ev: "user_image_ids"; session_id: string; original_content: string; content: string; image_ids: string[]; image_ordinals?: number[] }
   | { ev: "usage_limit"; session_id: string; provider: string; model: string; account: string | null; window: string; reset: string; action: string; target: string | null; message: string }
+  | { ev: "tool_output_delta"; session_id: string; call_id: string; delta: string }
   | { ev: "tools"; session_id: string; tools: SessionToolDefinition[] }
   | { ev: "tool_call"; session_id: string; call_id: string; name: string; input: unknown }
   | {
@@ -1194,7 +1195,7 @@ export type ApiEvent =
   /** A swarm worker posted a notice for the coordinator's session. */
   | { ev: "swarm_worker_notice"; session_id: string; message: string }
   /** `pending_soft_interrupts`: queued messages this turn never saw (only when nonzero). */
-  | { ev: "turn_done"; session_id: string; pending_soft_interrupts?: number }
+  | { ev: "turn_done"; session_id: string; success?: boolean; stop_reason?: TurnStopReason; pending_soft_interrupts?: number }
   /**
    * Queued soft interrupts reached the model. Output after this event was written
    * having seen them. Several queued messages arrive as one user message, so
@@ -1273,6 +1274,7 @@ export type ApiEvent =
   /** Attachment recovery intent. Can precede attached. Never auto-sent by the bridge. */
   | { ev: "session_recovery"; session_id: string; continuation_message: string; reconnect_notice?: string }
   | { ev: "session_status"; session_id: string; status: string; pending_soft_interrupts?: number }
+  | { ev: "mcp_ready"; session_id: string; tool_count: number; failed_servers: string[] }
   | { ev: "connection_phase"; session_id: string; phase: string }
   | {
       ev: "model_info";
@@ -1440,6 +1442,7 @@ export const KNOWN_EVENT_KINDS = [
   "tool_receipts",
   "tool_done",
   "tool_token_usage",
+  "tool_output_delta",
   "token_usage",
   "request_usage",
   "context_cap_changed",
@@ -1486,6 +1489,7 @@ export const KNOWN_EVENT_KINDS = [
   "permission_request",
   "session_status",
   "session_recovery",
+  "mcp_ready",
   "connection_phase",
   "model_info",
   "model_switch",

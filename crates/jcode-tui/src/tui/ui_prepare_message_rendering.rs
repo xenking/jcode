@@ -473,6 +473,14 @@ pub(in super::super) fn render_message_into(
             }
         }
     }
+    if matches!(role, "error" | "system")
+        && msg.title.as_deref() == Some("Account router")
+        && let Some(app) = ctx.app
+    {
+        for row in header::inline_account_router_lines(app, width) {
+            acc.push_auto(row);
+        }
+    }
 
     acc.segments.push((
         msg.stable_cache_hash(),

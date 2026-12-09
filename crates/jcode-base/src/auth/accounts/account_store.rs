@@ -241,6 +241,47 @@ fn account_ordinal(prefix: &str, label: &str) -> Option<usize> {
 }
 
 // User-chosen labels and out-of-range suffixes are not numbered accounts.
+pub use crate::usage::mask_email;
+
+/// User-facing identity for a saved OAuth account: its masked email when
+/// known, otherwise the internal label.
+pub fn account_display_name(label: &str) -> String {
+    fn lookup<T>(accounts: anyhow::Result<T>) -> Option<T> {
+        match accounts {
+            Ok(accounts) => Some(accounts),
+            Err(_) => {
+                crate::logging::debug("Account display name lookup unavailable");
+                None
+            }
+        }
+    }
+    let claude = lookup(crate::auth::claude::list_accounts()).and_then(|accounts| {
+        accounts
+            .into_iter()
+            .find(|account| account.label == label)
+            .and_then(|account| account.email)
+    });
+    let email = claude.or_else(|| {
+        lookup(crate::auth::codex::list_accounts()).and_then(|accounts| {
+            accounts
+                .into_iter()
+                .find(|account| account.label == label)
+                .and_then(|account| {
+                    account.email.or_else(|| {
+                        account
+                            .id_token
+                            .as_deref()
+                            .and_then(crate::auth::codex::extract_email)
+                    })
+                })
+        })
+    });
+    email
+        .filter(|email| !email.trim().is_empty())
+        .map(|email| mask_email(&email))
+        .unwrap_or_else(|| label.to_string())
+}
+
 fn parse_account_ordinal(suffix: &str) -> Option<usize> {
     match suffix.parse() {
         Ok(index) => Some(index),
@@ -693,6 +734,12 @@ mod tests {
         assert_eq!(canonical_account_label("claude", 2), "claude-fox");
         assert_eq!(canonical_account_label("openai", 32), "openai-penguin");
         assert_eq!(canonical_account_label("openai", 33), "openai-animal-33");
+    }
+
+    #[test]
+    fn mask_email_hides_local_part() {
+        assert_eq!(mask_email("jeremy@example.com"), "j***y@example.com");
+        assert_eq!(mask_email("jo@x.dev"), "j*@x.dev");
     }
 
     #[test]

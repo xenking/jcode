@@ -160,6 +160,23 @@ fn include_stopped_swarm_members(
     statuses.sort_unstable_by(|a, b| a.session_id.cmp(&b.session_id));
 }
 
+async fn current_peer_ids(
+    requester: &str,
+    swarm: &str,
+    swarms: &RwLock<HashMap<String, HashSet<String>>>,
+) -> Vec<String> {
+    let swarms = swarms.read().await;
+    let mut peers: Vec<_> = swarms
+        .get(swarm)
+        .into_iter()
+        .flatten()
+        .filter(|id| id.as_str() != requester)
+        .cloned()
+        .collect();
+    peers.sort();
+    peers
+}
+
 fn short_member_name(member: &AwaitedMemberStatus) -> String {
     member.friendly_name.clone().unwrap_or_else(|| {
         member
@@ -378,6 +395,7 @@ pub(super) async fn stop_session_awaits(runtime: &AwaitMembersRuntime, session_i
 pub(super) async fn spawn_or_resume_await_members(
     state: PersistedAwaitMembersState,
     req_session_id: String,
+    initial_members: &[AwaitedMemberStatus],
     swarm_members: Arc<RwLock<HashMap<String, SwarmMember>>>,
     swarms_by_id: Arc<RwLock<HashMap<String, HashSet<String>>>>,
     swarm_event_tx: broadcast::Sender<SwarmEvent>,
@@ -385,7 +403,15 @@ pub(super) async fn spawn_or_resume_await_members(
 ) {
     let key = state.dependency_id();
     let swarm_id = state.swarm_id.clone();
-    let requested_ids = state.requested_ids.clone();
+    let dynamic_roster = state.requested_ids.is_empty();
+    let mut requested_ids = if dynamic_roster {
+        initial_members
+            .iter()
+            .map(|m| m.session_id.clone())
+            .collect()
+    } else {
+        state.requested_ids.clone()
+    };
     let target_status = state.target_status.clone();
     let mode = state.mode.clone();
 
@@ -399,6 +425,14 @@ pub(super) async fn spawn_or_resume_await_members(
         let mut last_reminder = None;
 
         loop {
+            // Keep members already under watch when they leave the registry,
+            // without freezing out late joiners in a whole-swarm await.
+            if dynamic_roster {
+                requested_ids
+                    .extend(current_peer_ids(&req_session_id, &swarm_id, &swarms_by_id).await);
+                requested_ids.sort();
+                requested_ids.dedup();
+            }
             let mut snapshot = awaited_member_snapshot(
                 &req_session_id,
                 &swarm_id,
@@ -594,7 +628,7 @@ pub(super) async fn handle_comm_await_members(
                     final_response
                         .members
                         .iter()
-                        .any(|previous| previous.session_id == current.session_id)
+                        .any(|previous| previous.session_id == current.session_id && previous.status == current.status)
                 });
             let current_still_satisfies = initial_statuses.is_empty()
                 || (same_members && mode_satisfied(&initial_statuses, mode.as_deref()));
@@ -724,6 +758,7 @@ pub(super) async fn handle_comm_await_members(
                 spawn_or_resume_await_members(
                     state,
                     req_session_id,
+                    &initial_statuses,
                     ctx.swarm_members.clone(),
                     ctx.swarms_by_id.clone(),
                     ctx.swarm_event_tx.clone(),
@@ -776,6 +811,7 @@ pub(super) async fn handle_comm_await_members(
             spawn_or_resume_await_members(
                 state,
                 req_session_id,
+                &initial_statuses,
                 ctx.swarm_members.clone(),
                 ctx.swarms_by_id.clone(),
                 ctx.swarm_event_tx.clone(),
@@ -945,6 +981,7 @@ pub(super) async fn resume_background_awaits(
             spawn_or_resume_await_members(
                 state,
                 req_session_id,
+                &[],
                 swarm_members.clone(),
                 swarms_by_id.clone(),
                 swarm_event_tx.clone(),

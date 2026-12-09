@@ -2,16 +2,19 @@ use super::*;
 
 #[test]
 fn run_json_subcommand_parses() {
-    let args = Args::try_parse_from(["jcode", "run", "--json", "hello"]).unwrap();
+    let args =
+        Args::try_parse_from(["jcode", "run", "--json", "--effort", "high", "hello"]).unwrap();
     match args.command {
         Some(Command::Run {
             json,
             ndjson,
             message,
+            effort,
             ..
         }) => {
             assert!(json);
             assert!(!ndjson);
+            assert_eq!(effort.as_deref(), Some("high"));
             assert_eq!(message.as_deref(), Some("hello"));
         }
         other => panic!("unexpected command: {:?}", other),

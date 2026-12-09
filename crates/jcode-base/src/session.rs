@@ -146,6 +146,8 @@ pub struct Session {
     pub pinned_skills: Vec<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pinned_skill_arguments: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_allowlist: Option<Vec<String>>,
     /// Durable logical input turn identity for per-route usage deduplication.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model_usage_turn_id: Option<String>,
@@ -329,6 +331,7 @@ struct SessionStartupStub {
     pinned_skills: Vec<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pinned_skill_arguments: std::collections::BTreeMap<String, String>,
+    tool_allowlist: Option<Vec<String>>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     #[serde(default)]
@@ -448,7 +451,14 @@ struct MessageMeta {
 
 /// Runtime label for new sessions, from the environment `--serverless` sets.
 fn current_runtime_label() -> Option<String> {
-    let value = jcode_env::var("JCODE_SERVERLESS_RUNTIME").ok()?;
+    let value = match jcode_env::var("JCODE_SERVERLESS_RUNTIME") {
+        Ok(value) => value,
+        Err(std::env::VarError::NotPresent) => return None,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            crate::logging::debug("Ignoring non-Unicode JCODE_SERVERLESS_RUNTIME label");
+            return None;
+        }
+    };
     let value = value.trim();
     (!value.is_empty()).then(|| {
         if value.to_ascii_lowercase().contains("serverless") {
@@ -503,6 +513,7 @@ impl Session {
         session.pinned_skill = stub.pinned_skill;
         session.pinned_skills = stub.pinned_skills;
         session.pinned_skill_arguments = stub.pinned_skill_arguments;
+        session.tool_allowlist = stub.tool_allowlist;
         session.created_at = stub.created_at;
         session.updated_at = stub.updated_at;
         session.compaction = stub.compaction;
@@ -560,6 +571,7 @@ impl Session {
         session.pinned_skill = snapshot.pinned_skill;
         session.pinned_skills = snapshot.pinned_skills;
         session.pinned_skill_arguments = snapshot.pinned_skill_arguments;
+        session.tool_allowlist = snapshot.tool_allowlist;
         session.created_at = snapshot.created_at;
         session.updated_at = snapshot.updated_at;
         session.messages = snapshot.messages;
@@ -986,6 +998,7 @@ impl Session {
             pinned_skill: None,
             pinned_skills: Vec::new(),
             pinned_skill_arguments: Default::default(),
+            tool_allowlist: None,
             model_usage_turn_id: None,
             unknown_spend: Default::default(),
             compaction: None,

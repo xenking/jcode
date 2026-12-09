@@ -4,9 +4,9 @@ pub(super) async fn run_one_shot(
     provider: ProviderChoice,
     model: Option<&str>,
     provider_profile: Option<&str>,
-    resume: Option<&str>,
+    persistence: commands::RunPersistence<'_>,
+    effort: Option<&str>,
     input: Option<String>,
-    persistence: bool,
     output: commands::RunOutput<'_>,
 ) -> Result<()> {
     let message = commands::RunInput::from(input).read()?;
@@ -15,14 +15,8 @@ pub(super) async fn run_one_shot(
         model.map(str::to_owned),
         provider_profile.map(str::to_owned),
     );
-    commands::run_single_message_command(
-        &provider,
-        model,
-        commands::RunPersistence::from_args(resume, persistence),
-        &message,
-        output,
-    )
-    .await
+    commands::run_single_message_command(&provider, model, persistence, effort, &message, output)
+        .await
 }
 
 /// Let a headless one-shot `jcode run` start a server on demand.

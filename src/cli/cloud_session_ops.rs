@@ -58,6 +58,7 @@ pub(super) fn fork(
             | Inherit::ROUTE
             | Inherit::LIMITS,
     );
+    child.tool_allowlist.clone_from(&parent.tool_allowlist);
     child.mark_closed_unregistered();
     child.append_fork_notice(&parent_id, parent.display_name());
     child.save()?;

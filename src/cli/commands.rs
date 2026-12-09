@@ -1821,22 +1821,6 @@ pub async fn run_browser(action: &str, requested: Option<&str>) -> Result<()> {
 }
 
 #[derive(Debug, Serialize)]
-struct ModelListReport {
-    provider: String,
-    selected_model: String,
-    models: Vec<String>,
-    routes: Vec<ModelListRouteReport>,
-}
-
-#[derive(Debug, Serialize)]
-struct ModelListRouteReport {
-    provider: String,
-    model: String,
-    method: String,
-    available: bool,
-}
-
-#[derive(Debug, Serialize)]
 struct RunCommandReport {
     session_id: String,
     provider: String,
@@ -2567,10 +2551,13 @@ async fn run_single_message_command_plain_with_auto_poke(
             agent.iter_messages_since(messages_before),
         ));
         turns_completed += 1;
+        let todos = run_todos(agent.session_id());
         if !run_command_auto_poke_enabled() {
+            if todos.iter().any(crate::todo::is_incomplete_todo) {
+                eprintln!("Auto-poke skipped: auto-poke is off.");
+            }
             break;
         }
-        let todos = run_todos(agent.session_id());
         let (actionable_todos, dependency_resume) = prepare_run_todo_follow_up(
             crate::background::global(),
             agent.session_id(),
@@ -2700,8 +2687,8 @@ async fn run_single_message_command_plain_with_auto_poke(
                 }
                 next_message = message;
                 eprintln!(
-                    "{} incomplete todo(s). We poked the agent for you. Set JCODE_RUN_AUTO_POKE=0 to disable.",
-                    count
+                    "{count} incomplete todo(s). {}",
+                    incomplete_budget.countdown()
                 );
             }
             None => break,
@@ -2729,10 +2716,13 @@ async fn run_single_message_command_capture_with_auto_poke(
             agent.iter_messages_since(messages_before),
         ));
         turns_completed += 1;
+        let todos = run_todos(agent.session_id());
         if !run_command_auto_poke_enabled() {
+            if todos.iter().any(crate::todo::is_incomplete_todo) {
+                eprintln!("Auto-poke skipped: auto-poke is off.");
+            }
             break;
         }
-        let todos = run_todos(agent.session_id());
         let (actionable_todos, dependency_resume) = prepare_run_todo_follow_up(
             crate::background::global(),
             agent.session_id(),
@@ -2858,6 +2848,10 @@ async fn run_single_message_command_capture_with_auto_poke(
                     break;
                 }
                 next_message = message;
+                eprintln!(
+                    "{count} incomplete todo(s). {}",
+                    incomplete_budget.countdown()
+                );
             }
             None => break,
         }
@@ -2937,10 +2931,16 @@ async fn run_single_message_command_ndjson(
             agent.iter_messages_since(messages_before),
         ));
         turns_completed += 1;
+        let todos = run_todos(&session_id);
         if !run_command_auto_poke_enabled() {
+            if todos.iter().any(crate::todo::is_incomplete_todo) {
+                write_json_line(
+                    &mut stdout,
+                    &serde_json::json!({"type":"auto_poke_stopped", "session_id":session_id, "reason":"disabled"}),
+                )?;
+            }
             break;
         }
-        let todos = run_todos(&session_id);
         let (actionable_todos, dependency_resume) = prepare_run_todo_follow_up(
             crate::background::global(),
             &session_id,
@@ -3138,6 +3138,8 @@ async fn run_single_message_command_ndjson(
                     &mut stdout,
                     &serde_json::json!({
                         "type": "auto_poke",
+                        "attempt": incomplete_budget.attempts_used(),
+                        "attempts_remaining": crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS.saturating_sub(incomplete_budget.attempts_used()),
                         "session_id": session_id,
                         "incomplete_todos": count,
                         "message": next_message,

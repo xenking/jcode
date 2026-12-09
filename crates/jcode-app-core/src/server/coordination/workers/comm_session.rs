@@ -40,7 +40,7 @@ use super::SessionAgents;
 type ChannelSubscriptions = Arc<RwLock<HashMap<String, HashMap<String, HashSet<String>>>>>;
 type ClientConnections = Arc<RwLock<HashMap<String, ClientConnectionInfo>>>;
 
-/// Serialize admission and registration so nested spawns cannot claim the same slot.
+/// Serialize admission through registration so nested spawns cannot claim the same slot.
 /// Weak entries avoid retaining locks for swarms that are no longer active.
 pub(super) fn spawn_admission_lock(swarm_id: &str) -> Arc<Mutex<()>> {
     static LOCKS: OnceLock<StdMutex<HashMap<String, Weak<Mutex<()>>>>> = OnceLock::new();

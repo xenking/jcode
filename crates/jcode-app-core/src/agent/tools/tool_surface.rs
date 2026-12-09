@@ -340,6 +340,7 @@ impl Agent {
             let disabled = config.disabled.iter().cloned().collect();
             tools.retain(|tool| !self.registry.tool_is_disabled(&disabled, &tool.name));
         }
+        tools.retain(|tool| crate::tool::creation_allows(self.session.id(), &tool.name));
         // Rarely used built-ins ride the same native deferred path as MCP
         // tools, so the snapshot rebuild on a provider change covers them too.
         // An SDK tool that reuses a built-in name is the caller's own and stays.
@@ -349,6 +350,7 @@ impl Agent {
             .flat_map(|config| config.disabled.iter().cloned())
             .collect();
         let loader_allowed = allowed.is_none_or(|set| self.registry.tool_is_allowed(set, loader))
+            && crate::tool::creation_allows(self.session.id(), loader)
             && !self.registry.tool_is_disabled(&self.disabled_tools, loader)
             && !self.registry.tool_is_disabled(&sdk_disabled, loader);
         crate::tool::load_tools::apply_deferral(
@@ -444,6 +446,7 @@ impl Agent {
         let allowed = self.allowed_tools.as_ref();
         registry_names.iter().any(|name| {
             name.starts_with("mcp__")
+                && crate::tool::creation_allows(self.session.id(), name)
                 && allowed
                     .map(|set| self.registry.tool_is_allowed(set, name))
                     .unwrap_or(true)
@@ -643,6 +646,10 @@ impl Agent {
         } else {
             Registry::resolve_tool_name(unqualified_name)
         };
+        anyhow::ensure!(
+            crate::tool::creation_allows(self.session.id(), name),
+            "Tool '{name}' is not allowed by session creation policy"
+        );
         if self.session.spawn_grant().is_some() {
             anyhow::ensure!(
                 self.allows_granted_tool(name),
@@ -730,6 +737,7 @@ impl Agent {
             .await
             .into_iter()
             .filter(|name| name.starts_with("mcp__"))
+            .filter(|name| crate::tool::creation_allows(self.session.id(), name))
             .filter(|name| self.session.spawn_grant().is_none() || self.allows_granted_tool(name))
             .filter(|name| allowed.is_none_or(|set| self.registry.tool_is_allowed(set, name)))
             .filter(|name| {

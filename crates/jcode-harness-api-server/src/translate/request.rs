@@ -365,6 +365,14 @@ impl BridgeState {
                 }
             }
             "create_session" | "attach_session" => {
+                let ceiling = match self.creation_ceiling(req, request) {
+                    Ok(ceiling) => ceiling,
+                    Err(message) => return Self::error_reply(api_id, ErrorCode::InvalidRequest, message),
+                };
+                self.owns_attachment = req == "create_session"
+                    && self.session_id.is_none()
+                    && self.pending_attach_id.is_none();
+                self.pending_mcp_ready.clear();
                 let id = self.legacy_id();
                 let state_id = self.legacy_id();
                 let catalog_id = self.legacy_id();
@@ -417,6 +425,9 @@ impl BridgeState {
                 // the repo without saying so gets an agent that cannot build
                 // the very app it is running in.
                 if req == "create_session" {
+                    if let Some(names) = ceiling {
+                        subscribe["tool_allowlist"] = json!(names);
+                    }
                     if let Some(prompt) = request["system_prompt"].as_str() {
                         subscribe["system_prompt"] = json!(prompt);
                     }
@@ -504,6 +515,9 @@ impl BridgeState {
                 vec![Outbound::Legacy(message)]
             }
             "fork_session" | "fork_side_question" | "transfer_session" => {
+                if req != "fork_side_question" {
+                    self.owns_attachment = false;
+                }
                 self.translate_fork_request(req, api_id, request)
             }
             "cancel" | "retry_egress" => {
@@ -1242,6 +1256,7 @@ impl BridgeState {
                 )]
             }
             "detach_session" => {
+                self.owns_attachment = false;
                 let id = self.legacy_id();
                 // Done is the release barrier. The daemon's initial Ack is
                 // sent before it releases SDK callback ownership.

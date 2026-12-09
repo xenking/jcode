@@ -122,6 +122,10 @@ impl Agent {
         let lap = Instant::now();
         // The restored session carries its own agent profile.
         self.refresh_profile_tool_policy();
+        crate::tool::install_creation_ceiling(
+            self.session.id(),
+            self.session.tool_allowlist.as_deref(),
+        );
         let policy_ms = lap.elapsed().as_millis();
         let assign_ms = assign_start.elapsed().as_millis();
         if assign_ms >= 50 {

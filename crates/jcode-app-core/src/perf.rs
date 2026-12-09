@@ -207,7 +207,10 @@ pub fn tui_policy_for(
     let mut enable_decorative_animations = !matches!(profile.tier, PerformanceTier::Minimal);
     let mut enable_focus_change = true;
     let enable_mouse_capture = display.mouse_capture;
-    let mut enable_keyboard_enhancement = true;
+    // The native Windows input backend reads console key records, not Kitty
+    // CSI-u reports. Asking the terminal to encode keys can insert literal
+    // sequences such as `[115:83;2:3u` into the prompt on key release.
+    let mut enable_keyboard_enhancement = !cfg!(windows);
     let mut simplified_model_picker = false;
     let mut linked_side_panel_refresh_interval = std::time::Duration::from_millis(250);
 
@@ -573,9 +576,13 @@ fn detect_memory() -> (Option<u64>, Option<u64>) {
 
 #[cfg(target_os = "macos")]
 fn detect_memory() -> (Option<u64>, Option<u64>) {
-    let total = jcode_sys::sysctl_u64(c"hw.memsize")
-        .ok()
-        .map(|size| size / (1024 * 1024));
+    let total = match jcode_sys::sysctl_u64(c"hw.memsize") {
+        Ok(size) => Some(size / (1024 * 1024)),
+        Err(error) => {
+            crate::logging::debug(&format!("Memory-size probe unavailable: {error}"));
+            None
+        }
+    };
 
     // macOS doesn't have a simple "available" metric like Linux's MemAvailable.
     // vm_stat gives pages free + inactive but parsing it adds complexity.
@@ -781,7 +788,7 @@ mod tests {
         assert_eq!(policy.animation_fps, 50);
         assert!(policy.enable_decorative_animations);
         assert!(policy.enable_focus_change);
-        assert!(policy.enable_keyboard_enhancement);
+        assert_eq!(policy.enable_keyboard_enhancement, !cfg!(windows));
         assert!(!policy.simplified_model_picker);
         assert!(policy.enable_mouse_capture);
         assert_eq!(
@@ -802,7 +809,7 @@ mod tests {
         assert_eq!(policy.animation_fps, 1);
         assert!(!policy.enable_decorative_animations);
         assert!(policy.enable_focus_change);
-        assert!(policy.enable_keyboard_enhancement);
+        assert_eq!(policy.enable_keyboard_enhancement, !cfg!(windows));
         assert!(!policy.simplified_model_picker);
         assert!(!policy.enable_mouse_capture);
         assert_eq!(
@@ -869,7 +876,7 @@ mod tests {
         assert_eq!(policy.redraw_fps, 30);
         // Interactive features stay on; this is purely a rendering mitigation.
         assert!(policy.enable_focus_change);
-        assert!(policy.enable_keyboard_enhancement);
+        assert_eq!(policy.enable_keyboard_enhancement, !cfg!(windows));
     }
 
     #[test]
