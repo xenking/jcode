@@ -130,11 +130,13 @@ impl App {
         // makes its dispatch safety check see new unsent work and cancel the
         // transfer, even though the user did not submit anything else.
         if self.cloud_handoff_blocks_work() {
+            self.show_local_poke_skip("a cloud handoff is in progress");
             return false;
         }
         // The user's own next prompt goes first. A poke queued now would be
         // merged into it (or sent ahead of it) after an Esc redirect.
         if self.has_pending_user_followup() {
+            self.show_local_poke_skip("your queued message goes first");
             return false;
         }
         if self.is_remote {
@@ -146,6 +148,18 @@ impl App {
         self.schedule_auto_poke_followup_after_response(final_response_delivered)
             || (!self.all_open_todos_are_paused()
                 && self.schedule_overnight_poke_followup_if_needed())
+    }
+
+    fn show_local_poke_skip(&mut self, reason: &str) {
+        if !self.is_remote
+            && !self.is_replay
+            && !crate::tui::is_ssh_remote()
+            && !super::super::commands::incomplete_poke_todos(self).is_empty()
+        {
+            self.push_display_message(DisplayMessage::system(format!(
+                "Auto-poke skipped: {reason}."
+            )));
+        }
     }
 
     #[cfg(test)]
@@ -188,11 +202,17 @@ impl App {
                 self.auto_poke_incomplete_todos = true;
             }
         }
-        if !self.auto_poke_incomplete_todos
-            || self.pending_queued_dispatch
-            || self.pending_turn
-            || self.has_queued_followups()
-        {
+        let skip = if !self.auto_poke_incomplete_todos {
+            Some("auto-poke is off. Use /poke on to enable it")
+        } else if self.pending_turn {
+            Some("another turn is pending")
+        } else if self.pending_queued_dispatch || self.has_queued_followups() {
+            Some("a follow-up is already queued")
+        } else {
+            None
+        };
+        if let Some(reason) = skip {
+            self.show_local_poke_skip(reason);
             return false;
         }
 
@@ -234,6 +254,7 @@ impl App {
                 self.auto_poke_attempts = 0;
             }
             self.auto_poke_outcome_pending = false;
+            self.show_local_poke_skip("all open todos are paused or waiting");
             return false;
         }
         let todo_session_id = todo_session_id.to_owned();
@@ -446,14 +467,21 @@ impl App {
                 "AUTO_POKE_DECISION action=idle reason=unchanged_todos incomplete={}",
                 incomplete.len()
             ));
+            let attempts = self.auto_poke_attempts;
+            let noun = if attempts == 1 { "retry" } else { "retries" };
+            self.show_local_poke_skip(&format!(
+                "open todos are unchanged after {attempts} automatic {noun}"
+            ));
             return false;
         }
 
-        self.push_display_message(DisplayMessage::system(format!(
-            "👉 {} incomplete todo{}. We poked it for you. /poke off to stop.",
-            incomplete.len(),
-            if incomplete.len() == 1 { "" } else { "s" },
-        )));
+        self.auto_poke_attempts += 1;
+        self.push_display_message(DisplayMessage::system(
+            crate::todo::followup::incomplete_poke_notice(
+                incomplete.len(),
+                self.auto_poke_attempts,
+            ),
+        ));
         // Auto-poke previously had no log trail, so a continuation that was
         // queued but never dispatched looked identical in the logs to a silent
         // model. Emit a decision line on every arm so the queue -> send handoff
@@ -469,7 +497,6 @@ impl App {
         // exhaustion should only trip when the gate itself stops moving.
         self.todo_completion_gate_attempts = 0;
         self.last_auto_poke_fingerprint = Some(fingerprint);
-        self.auto_poke_attempts += 1;
         self.auto_poke_outcome_pending = true;
         self.turn_tool_call_seen = false;
         self.queued_messages.push(poke_message);

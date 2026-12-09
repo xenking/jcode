@@ -297,7 +297,10 @@ fn take_owner_socket() -> Option<tokio::net::UnixStream> {
     // pass it to tools. An exec-based reload falls back to owner_pid instead.
     // SAFETY: the inherited fd is open (checked above) and nothing else owns it.
     let socket = unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd) };
-    super::socket::mark_close_on_exec(&socket);
+    if let Err(error) = super::socket::mark_close_on_exec(&socket) {
+        crate::logging::warn(&format!("Cannot protect inherited owner socket: {error}"));
+        return None;
+    }
     socket.set_nonblocking(true).ok()?;
     tokio::net::UnixStream::from_std(socket).ok()
 }
