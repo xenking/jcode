@@ -564,6 +564,8 @@ export interface CodemodeCall {
 }
 
 export interface HistoryTool {
+  /** This wait is a receipt for an answer already represented by its opener. */
+  ask_receipt?: boolean;
   id: string;
   name: string;
   input?: unknown;
