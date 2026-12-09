@@ -102,7 +102,8 @@ resumes the same journal, rather than submitting another rollout.
    user prompt. Checkpoint preparation has a 30-second cap within the overall
    drain deadline. The initiating session, matching rollout waiters and pending
    asks retain their specialized recovery. Old targets and Desktop-only updates
-   do not use boundary parking. `--now` retains the interrupting path.
+   do not use boundary parking. `--now` requests an immediate attempt but does
+   not authorize interruption of an active turn.
 6. Once the replacement accept loops are live, startup records `serving` and
    resumes Desktop swap and verification.
 
