@@ -1253,6 +1253,7 @@ mod tests {
                 exact_route: std::sync::Mutex::new(None),
                 reasoning_effort: std::sync::RwLock::new(None),
                 allow_account_failover: std::sync::atomic::AtomicBool::new(false),
+                served_account: Arc::default(),
             },
             task,
         )

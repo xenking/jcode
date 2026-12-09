@@ -21,6 +21,7 @@ async fn pending_background_await_registers_once_and_completion_clears_it() {
     crate::server::comm_await::spawn_or_resume_await_members(
         state.clone(),
         requester.to_string(),
+        &[],
         members,
         swarms,
         events,

@@ -92,7 +92,7 @@ async fn resume_honors_explicit_route_and_keeps_the_saved_one_otherwise() {
         "old-model".to_string().into(),
     )))
     .await;
-    for (requested, expected) in [(None, "old-model"), (Some("new-model"), "new-model")] {
+    for (requested, expected) in [(None, "claude:old-model"), (Some("new-model"), "new-model")] {
         // The CLI builds its provider from -p/-m, so it starts on the requested model.
         let provider: Arc<dyn Provider> =
             Arc::new(SwitchableTestProvider("new-model".to_string().into()));

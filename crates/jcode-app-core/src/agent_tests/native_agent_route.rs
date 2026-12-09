@@ -260,8 +260,9 @@ async fn antigravity_handoff_only_on_first_turn_after_a_provider_switch() {
         ..Default::default()
     });
     let mut agent = Agent::new(provider, Registry::empty());
-    agent.log_env_snapshot("old-provider");
-    agent.session.env_snapshots.last_mut().unwrap().provider = "Gemini".into();
+    let mut snapshot = agent.build_env_snapshot("old-provider", agent.env_snapshot_detail());
+    snapshot.provider = "Gemini".into();
+    agent.session.record_env_snapshot(snapshot);
     agent.add_message(Role::Assistant, user_text("previous decision"));
     agent.add_message_with_display_role(
         Role::User,

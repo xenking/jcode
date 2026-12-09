@@ -96,8 +96,10 @@ async fn await_members_pending_all_observes_explicit_stop_by_resolved_id() {
     assert!(custom.iter().all(|m| !m.done));
     // A rejoin starts a new lifetime. A subsequent ordinary departure
     // must not resurrect the previous lifetime's explicit stop.
+    members.write().await.remove(peer);
+    swarms.write().await.get_mut(swarm).unwrap().remove(peer);
     for action in ["joined", "left"] {
-        crate::server::swarm::record_swarm_event(
+        crate::server::record_swarm_event(
             &Default::default(),
             &Default::default(),
             &events,
