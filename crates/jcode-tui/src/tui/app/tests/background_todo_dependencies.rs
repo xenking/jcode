@@ -548,7 +548,6 @@ fn poke_turn_with_tool_calls_keeps_the_normal_budget() {
     });
 }
 
-#[test]
 fn assert_poke_skip_mentions(app: &App, reason: &str) {
     assert!(
         app.display_messages()
