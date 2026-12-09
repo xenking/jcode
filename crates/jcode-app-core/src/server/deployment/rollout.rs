@@ -832,7 +832,9 @@ async fn execute(
                 RolloutReload {
                     id: journal.id.clone(),
                     deadline,
-                    force: journal.intent.now,
+                    // `now` selects when to attempt a rollout, not permission
+                    // to interrupt an in-flight turn or destroy its transport.
+                    force: false,
                     cancellation: Some(cancellation.clone()),
                 },
             )?;
@@ -923,8 +925,7 @@ fn drain_blockers<'a>(
     journal: &Journal,
     serving: &str,
 ) -> Vec<&'a SessionActivity> {
-    if journal.intent.now || (!journal.intent.reviewed && same_commit(serving, &journal.intent.cli))
-    {
+    if !journal.intent.reviewed && same_commit(serving, &journal.intent.cli) {
         return Vec::new();
     }
     snapshot.drain_blockers(exemption(journal)).collect()
@@ -1089,7 +1090,7 @@ async fn rollback(store: &Store, journal: &mut Journal) -> Result<()> {
                 id: journal.id.clone(),
                 deadline: tokio::time::Instant::now()
                     + Duration::from_secs(journal.intent.drain_timeout_secs),
-                force: journal.intent.now,
+                force: false,
                 cancellation: None,
             },
         )?;

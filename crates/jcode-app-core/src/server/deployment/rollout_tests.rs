@@ -517,7 +517,13 @@ fn drain_skips_unchanged_daemon_and_never_waits_on_initiator() {
         "executing tool bash"
     );
     journal.intent.now = true;
-    assert!(drain_blockers(&snapshot, &journal, "0000000").is_empty());
+    assert_eq!(
+        drain_blockers(&snapshot, &journal, "0000000")
+            .iter()
+            .map(|session| session.session_id.as_str())
+            .collect::<Vec<_>>(),
+        ["wait-1", "wait-other", "worker"]
+    );
 
     // A reviewed rollout waits for computation, but never for the session that
     // started it or for sessions only parked on it (wait-1 also runs a tool).
