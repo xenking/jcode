@@ -57,8 +57,10 @@ async fn websocket_v2_prewarm_is_adopted_by_complete_without_losing_request_stat
     let _transport = EnvVarGuard::set("JCODE_OPENAI_TRANSPORT", "websocket");
     let _prewarm = EnvVarGuard::set("JCODE_OPENAI_PREWARM", "1");
 
+    let (accepted_tx, mut accepted_rx) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("accept prewarm connection");
+        let _ = accepted_tx.send(());
         let mut socket = tokio_tungstenite::accept_hdr_async(
             stream,
             |request: &tokio_tungstenite::tungstenite::handshake::server::Request,
@@ -177,10 +179,47 @@ async fn websocket_v2_prewarm_is_adopted_by_complete_without_losing_request_stat
         .set_reasoning_effort("high")
         .expect("set reasoning effort");
     let tools = vec![prewarm_test_tool()];
+    let freeze = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(freeze) = try_freeze_response_transports() {
+                break freeze;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("transport admission becomes idle");
+    provider
+        .prewarm(&tools, "preserve this system prompt")
+        .await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut accepted_rx)
+            .await
+            .is_err()
+    );
+    let frozen_messages = [prewarm_user_message("synthetic frozen request")];
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(50),
+            provider.complete(
+                &frozen_messages,
+                &tools,
+                "preserve this system prompt",
+                None
+            ),
+        )
+        .await
+        .is_err()
+    );
+    drop(freeze);
     provider
         .prewarm(&tools, "preserve this system prompt")
         .await;
     wait_for_prewarm(&provider.prewarm).await;
+    assert!(
+        try_freeze_response_transports().is_none(),
+        "ready prewarm owns a socket"
+    );
 
     let messages = vec![
         prewarm_user_message("first user turn"),

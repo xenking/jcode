@@ -24,6 +24,10 @@ async fn replacement_provider_does_not_inherit_live_websocket_chain() {
         let (tcp, _) = listener.accept().await.unwrap();
         let mut old = tokio_tungstenite::accept_async(tcp).await.unwrap();
         let first = prefix_test_request(&mut old).await;
+        assert!(
+            try_freeze_response_transports().is_none(),
+            "active stream must block cutover"
+        );
         assert!(first.get("previous_response_id").is_none());
         let mut output = expected_input[1].clone();
         output["id"] = json!("msg_fixture");

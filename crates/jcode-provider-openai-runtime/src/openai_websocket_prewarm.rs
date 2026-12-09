@@ -102,6 +102,7 @@ struct PrewarmJob {
     started_at: Instant,
     ready: oneshot::Receiver<PersistentWsState>,
     task: tokio::task::JoinHandle<()>,
+    _transport_permit: Arc<tokio::sync::OwnedRwLockReadGuard<()>>,
 }
 
 /// Only public API Ultrafast has a service-tier header. Other tiers omit it.
@@ -180,6 +181,13 @@ impl PrewarmSlot {
         turn_state: Arc<StdMutex<Option<String>>>,
         premium_route: Option<String>,
     ) {
+        // Speculation never waits for a rollout freeze. Keep the permit while
+        // the job owns a ready socket, including after its network task ends.
+        let Ok(transport_permit) = Arc::clone(&RESPONSE_TRANSPORT_ADMISSION).try_read_owned()
+        else {
+            return;
+        };
+        let transport_permit = Arc::new(transport_permit);
         let request = prewarm_request(request);
         let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if guard.as_ref().is_some_and(|job| {
@@ -192,7 +200,9 @@ impl PrewarmSlot {
         let started_at = Instant::now();
         let weak = Arc::downgrade(self);
         let payload = Arc::clone(&request);
+        let task_permit = Arc::clone(&transport_permit);
         let task = tokio::spawn(async move {
+            let _transport_permit = task_permit;
             let model = openai_request_model(&payload);
             let result = tokio::time::timeout(PREWARM_TIMEOUT, async {
                 let creds = credentials.read().await;
@@ -293,6 +303,7 @@ impl PrewarmSlot {
             started_at,
             ready,
             task,
+            _transport_permit: transport_permit,
         });
     }
 
@@ -479,6 +490,7 @@ mod tests {
                 started_at: Instant::now(),
                 ready,
                 task: tokio::spawn(std::future::pending()),
+                _transport_permit: Arc::new(Arc::new(RwLock::new(())).try_read_owned().unwrap()),
             });
             assert_eq!(
                 slot.take_ready(&request, &credentials()).is_some(),
@@ -534,6 +546,7 @@ mod tests {
             started_at: Instant::now(),
             ready,
             task,
+            _transport_permit: Arc::new(Arc::new(RwLock::new(())).try_read_owned().unwrap()),
         });
         assert!(slot.take_ready(&request, &credentials()).is_none());
         tokio::task::yield_now().await;
@@ -653,6 +666,7 @@ mod tests {
             started_at: Instant::now() - PREWARM_TTL,
             ready,
             task: tokio::spawn(std::future::pending()),
+            _transport_permit: Arc::new(Arc::new(RwLock::new(())).try_read_owned().unwrap()),
         });
         assert!(slot.take_ready(&request, &credentials()).is_none());
         tokio::time::timeout(Duration::from_secs(1), server)
