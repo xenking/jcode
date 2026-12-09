@@ -1429,7 +1429,7 @@ impl Provider for OpenAIProvider {
             transport_mode: Arc::clone(&self.transport_mode),
             websocket_cooldowns: Arc::clone(&self.websocket_cooldowns),
             websocket_failure_streaks: Arc::clone(&self.websocket_failure_streaks),
-            persistent_ws: Arc::new(Mutex::new(None)),
+            persistent_ws: registered_persistent_ws(),
             canonical_input_cache: Default::default(),
             responses_effort_timeline: StdMutex::new(Default::default()),
             prewarm: Arc::new(openai_websocket_prewarm::PrewarmSlot::default()),
