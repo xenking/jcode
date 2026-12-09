@@ -114,6 +114,7 @@ flate2 = "1"
 tar = "0.4"
 tempfile = "3"
 jcode-serverless = { path = "../jcode-serverless" }
+jcode-provider-openai-runtime = { path = "../jcode-provider-openai-runtime" }
 agentgrep = { git = "https://github.com/1jehuang/agentgrep.git", rev = "ff7ba82913f4c3a1d69062767d7661de7de80e4b" }
 
 [features]
@@ -140,7 +141,6 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 jcode-harness-api-server = { path = "../jcode-harness-api-server" }
 jcode-provider-anthropic-runtime = { path = "../jcode-provider-anthropic-runtime", default-features = false, features = ["test-support"] }
 jcode-provider-anthropic = { path = "../jcode-provider-anthropic" }
-jcode-provider-openai-runtime = { path = "../jcode-provider-openai-runtime" }
 jcode-provider-openrouter-runtime = { path = "../jcode-provider-openrouter-runtime" }
 jcode-alloc-counter = { path = "../jcode-alloc-counter" }
 # The application consumes a corpus registered by the executable. Only its

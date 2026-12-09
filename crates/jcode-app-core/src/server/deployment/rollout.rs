@@ -467,7 +467,10 @@ impl Store {
 fn is_capability_probe(command: &str) -> bool {
     matches!(
         command,
-        "rollout_preparation_v1" | "rollout_reviewed_v1" | "rollout_reviewed_now_v1"
+        "rollout_preparation_v1"
+            | "rollout_reviewed_v1"
+            | "rollout_reviewed_now_v1"
+            | "rollout_preserves_hot_transport_v1"
     )
 }
 
@@ -535,6 +538,9 @@ fn status_value(
                     .rollout_hold()
                     .filter(|hold| hold.rollout_id == journal.id),
             )?;
+            value["hot_provider_transport"] = serde_json::json!(
+                jcode_provider_openai_runtime::live_response_socket_retry_after().is_some()
+            );
         } else if journal.phase.terminal() && !journal.blockers.is_empty() {
             value["retry_blockers"] =
                 serde_json::to_value(snapshot.checkpoint_blockers().collect::<Vec<_>>())?;
@@ -808,6 +814,21 @@ async fn execute(
             store.log(journal, &format!("draining: {detail}"))?;
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
+        if !same_commit(jcode_build_meta::git_hash(), &journal.intent.cli)
+            || (journal.intent.reviewed && journal.intent.now)
+        {
+            if jcode_provider_openai_runtime::live_response_socket_retry_after().is_some() {
+                store.log(
+                    journal,
+                    "waiting: live provider transport owns cached state",
+                )?;
+            }
+            wait_for_cold_transport(
+                deadline,
+                jcode_provider_openai_runtime::live_response_socket_retry_after,
+            )
+            .await?;
+        }
         preflight(&journal.staged_binary, &journal.intent.cli).await?;
         if journal.intent.bundle.is_some() {
             // A Desktop may have started while the rollout drained.
@@ -912,6 +933,22 @@ async fn execute(
     }
     if journal.phase == Phase::RollingBack {
         rollback(store, journal).await?;
+    }
+    Ok(())
+}
+
+async fn wait_for_cold_transport(
+    deadline: tokio::time::Instant,
+    mut retry_after: impl FnMut() -> Option<Duration>,
+) -> Result<()> {
+    while let Some(delay) = retry_after() {
+        if tokio::time::Instant::now() >= deadline {
+            bail!(
+                "rollout deferred: a live provider transport still owns cached state; retry after active sessions finish or their cache expires"
+            );
+        }
+        let delay = delay.clamp(Duration::from_millis(100), Duration::from_secs(1));
+        tokio::time::sleep_until(deadline.min(tokio::time::Instant::now() + delay)).await;
     }
     Ok(())
 }
