@@ -454,6 +454,7 @@ pub(super) fn recent_history_window(
         .iter()
         .filter(|message| {
             message.role == "tool"
+                && !message.ask_receipt
                 && message
                     .tool_data
                     .as_ref()

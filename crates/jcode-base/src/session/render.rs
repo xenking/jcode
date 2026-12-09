@@ -478,6 +478,7 @@ fn render_messages_and_images_internal(
     let mut images: Vec<RenderedImage> = Vec::new();
     let mut tool_map: HashMap<String, ToolCall> = HashMap::new();
     let mut open_ask_history = None;
+    let mut settled_opens = owner_prompts::SettledOpens::default();
     // 0-based ordinal of the next rendered user prompt, used to anchor pasted
     // user images to their prompt in the transcript.
     let mut user_prompt_count = 0usize;
@@ -809,6 +810,30 @@ fn render_messages_and_images_internal(
                         continue;
                     }
 
+                    let open_record = (jcode_session_types::is_ask_tool(&tool.name)
+                        && tool.input["action"] == "open")
+                        .then_some(&tool)
+                        .and_then(|tool| {
+                            open_ask_history
+                                .get_or_insert_with(|| {
+                                    super::open_ask_history::load(&session.id).unwrap_or_else(
+                                        |error| {
+                                            crate::logging::warn(&format!(
+                                                "Could not load open decisions: {error}"
+                                            ));
+                                            Default::default()
+                                        },
+                                    )
+                                })
+                                .get(&tool.id)
+                                .cloned()
+                        });
+                    let ask_receipt = settled_opens.classify(
+                        &tool.name,
+                        &tool.input,
+                        content,
+                        open_record.is_some(),
+                    );
                     rendered.push(RenderedMessage {
                         codemode: msg.codemode.clone().or_else(|| {
                             if !jcode_session_types::is_receipted_wrapper(&tool.name) {
@@ -822,25 +847,8 @@ fn render_messages_and_images_internal(
                                     None
                                 })
                         }),
-                        ask: (jcode_session_types::is_ask_tool(&tool.name)
-                            && tool.input["action"] == "open")
-                            .then_some(&tool)
-                            .and_then(|tool| {
-                                open_ask_history
-                                    .get_or_insert_with(|| {
-                                        super::open_ask_history::load(&session.id).unwrap_or_else(
-                                            |error| {
-                                                crate::logging::warn(&format!(
-                                                    "Could not load open decisions: {error}"
-                                                ));
-                                                Default::default()
-                                            },
-                                        )
-                                    })
-                                    .get(&tool.id)
-                                    .cloned()
-                            })
-                            .or_else(|| msg.ask.clone()),
+                        ask: open_record.or_else(|| msg.ask.clone()),
+                        ask_receipt,
                         memory: msg.memory.clone(),
                         tool_duration_ms: msg.tool_duration_ms,
                         is_error: is_error.unwrap_or(false),

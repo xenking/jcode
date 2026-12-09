@@ -63,6 +63,8 @@ pub(super) fn records(session: &crate::session::Session) -> Result<Vec<String>, 
             codemode: Option<Box<jcode_session_types::CodemodeSummary>>,
             #[serde(skip_serializing_if = "Option::is_none")]
             ask: Option<Box<jcode_session_types::AskRecord>>,
+            #[serde(skip_serializing_if = "std::ops::Not::not")]
+            ask_receipt: bool,
         }
         let (tool_ask, client_ask) = if message.role == "tool" {
             (message.ask, None)
@@ -83,6 +85,7 @@ pub(super) fn records(session: &crate::session::Session) -> Result<Vec<String>, 
                 is_error: message.is_error,
                 codemode: message.codemode,
                 ask: tool_ask,
+                ask_receipt: message.ask_receipt,
             });
         let mut row = serde_json::json!({ "role": message.role, "content": message.content,
             "timestamp_ms": message.timestamp_ms, "response_stats": message.response_stats, "tool": tool });
@@ -111,12 +114,13 @@ pub(super) fn records(session: &crate::session::Session) -> Result<Vec<String>, 
 /// Desktop's numbered user turns, including completed ask decisions. The
 /// ordinal of a turn is the count of earlier rows passing this test.
 fn is_owner_prompt(message: &crate::session::RenderedMessage) -> bool {
-    crate::session::is_owner_prompt_row(
-        &message.role,
-        message.tool_data.as_ref().map(|t| t.name.as_str()),
-        message.ask.is_some(),
-        &message.content,
-    )
+    !message.ask_receipt
+        && crate::session::is_owner_prompt_row(
+            &message.role,
+            message.tool_data.as_ref().map(|t| t.name.as_str()),
+            message.ask.is_some(),
+            &message.content,
+        )
 }
 
 /// Total owner prompts and a text-only window of them starting at `from`.

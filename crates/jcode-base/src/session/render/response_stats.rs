@@ -141,6 +141,7 @@ mod tests {
             memory: None,
             codemode: None,
             ask: None,
+            ask_receipt: false,
             attachments: Vec::new(),
             author: None,
             role: "assistant".into(),
