@@ -505,6 +505,44 @@ fn bounded_history_images_use_stable_session_ids_even_for_duplicate_payloads() {
 }
 
 #[test]
+fn paging_restores_the_original_paste_for_each_message_not_the_model_excerpt() {
+    use crate::message::{ContentBlock, Role};
+    use jcode_session_types::{MessageAttachments, StoredAttachment};
+    let mut session = crate::session::Session::create_with_id("paged-paste".into(), None, None);
+    let bodies = ["first\n\nстрока\r\n", "second\n\n最後\n"];
+    for body in bodies {
+        session.add_message(
+            Role::User,
+            vec![ContentBlock::Text {
+                text: "a shortened model excerpt".into(),
+                cache_control: None,
+            }],
+        );
+        session.set_last_message_attachments(MessageAttachments {
+            display_content: "inspect [#paste 1]".into(),
+            items: vec![StoredAttachment::PastedText {
+                text: body.into(),
+                anchor: Some(1),
+            }],
+        });
+    }
+    let records = super::bounded::records(&session).unwrap();
+    let mut cursor = None;
+    for expected in bodies.iter().rev() {
+        let page = page_records(&records, cursor.as_deref(), 1).unwrap();
+        let row: serde_json::Value = serde_json::from_str(&page.fragments[0].text).unwrap();
+        assert_eq!(row["message"]["content"], "inspect [#paste 1]");
+        assert_eq!(
+            row["message"]["attachments"][0]["text"].as_str(),
+            Some(*expected)
+        );
+        assert_eq!(row["message"]["attachments"][0]["anchor"], 1);
+        cursor = page.before;
+    }
+    assert!(cursor.is_none());
+}
+
+#[test]
 fn prompt_offsets_count_answered_ask_results() {
     use crate::message::{ContentBlock, Role};
     let mut session = crate::session::Session::create_with_id("offset-test".into(), None, None);

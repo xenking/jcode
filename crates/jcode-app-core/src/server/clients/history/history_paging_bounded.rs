@@ -89,6 +89,9 @@ pub(super) fn records(session: &crate::session::Session) -> Result<Vec<String>, 
             });
         let mut row = serde_json::json!({ "role": message.role, "content": message.content,
             "timestamp_ms": message.timestamp_ms, "response_stats": message.response_stats, "tool": tool });
+        if !message.attachments.is_empty() {
+            row["attachments"] = serde_json::json!(message.attachments);
+        }
         if let Some(record) = client_ask {
             row["ask"] = serde_json::json!(record);
         }
