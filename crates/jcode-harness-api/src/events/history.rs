@@ -50,4 +50,6 @@ pub struct HistoryTool {
     /// The typed answer when this row is a completed `ask`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<Box<jcode_session_types::AskRecord>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ask_receipt: bool,
 }

@@ -742,6 +742,7 @@ mod truncation_tests {
             memory: None,
             codemode: None,
             ask: None,
+            ask_receipt: false,
             tool_duration_ms: None,
             is_error: false,
             attachments: Vec::new(),

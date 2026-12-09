@@ -40,6 +40,7 @@ fn codemode_live_and_history_metadata_round_trip_without_touching_output() {
         is_error: false,
         codemode: Some(codemode),
         ask: None,
+        ask_receipt: false,
     };
     let history = serde_json::to_value(&history_tool).unwrap();
     assert_eq!(history["codemode_calls"], live["codemode_calls"]);

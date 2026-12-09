@@ -11,7 +11,38 @@ use super::{format_reasoning_markup, stored_message_renders_visible_message};
 use crate::message::{ContentBlock, Role};
 use crate::session::Session;
 use jcode_session_types::AskRecord;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+#[derive(Default)]
+pub(super) struct SettledOpens(HashSet<String>);
+
+impl SettledOpens {
+    pub(super) fn classify(
+        &mut self,
+        name: &str,
+        input: &serde_json::Value,
+        content: &str,
+        settled_open: bool,
+    ) -> bool {
+        if !jcode_session_types::is_ask_tool(name) {
+            return false;
+        }
+        match input["action"].as_str() {
+            Some("open") if settled_open => {
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(content)
+                    && let Some(id) = value["request_id"].as_str()
+                {
+                    self.0.insert(id.to_owned());
+                }
+                false
+            }
+            Some("wait") => input["request_id"]
+                .as_str()
+                .is_some_and(|id| self.0.contains(id)),
+            _ => false,
+        }
+    }
+}
 
 /// One numbered owner turn. `text` is the rendered row content and is only
 /// valid during the callback.
@@ -65,6 +96,7 @@ impl Session {
             tools: HashMap::new(),
             image_index: None,
             open_asks: None,
+            settled_opens: SettledOpens::default(),
         };
         walk.run();
         walk.total
@@ -90,11 +122,11 @@ struct Walk<'s, 'v, F: FnMut(OwnerPrompt<'_>)> {
     session: &'s Session,
     visit: &'v mut F,
     total: usize,
-    /// Call id to (tool name, opened by the client), borrowed from the
-    /// transcript and filled in block order like the renderer's tool map.
-    tools: HashMap<&'s str, (&'s str, bool)>,
+    /// Call id to tool name and input, borrowed in transcript order.
+    tools: HashMap<&'s str, (&'s str, &'s serde_json::Value)>,
     image_index: Option<super::super::images::SessionImageIndex>,
     open_asks: Option<HashMap<String, Box<AskRecord>>>,
+    settled_opens: SettledOpens,
 }
 
 impl<'s, F: FnMut(OwnerPrompt<'_>)> Walk<'s, '_, F> {
@@ -164,8 +196,8 @@ impl<'s, F: FnMut(OwnerPrompt<'_>)> Walk<'s, '_, F> {
         }
     }
 
-    fn tool_use(&mut self, id: &'s str, name: &'s str, input: &serde_json::Value) {
-        self.tools.insert(id, (name, input["action"] == "open"));
+    fn tool_use(&mut self, id: &'s str, name: &'s str, input: &'s serde_json::Value) {
+        self.tools.insert(id, (name, input));
     }
 
     fn tool_result(
@@ -175,7 +207,7 @@ impl<'s, F: FnMut(OwnerPrompt<'_>)> Walk<'s, '_, F> {
         content: &str,
         is_error: Option<bool>,
     ) {
-        let Some(&(name, open)) = self.tools.get(id) else {
+        let Some(&(name, input)) = self.tools.get(id) else {
             return;
         };
         if !jcode_session_types::is_ask_tool(name)
@@ -185,16 +217,19 @@ impl<'s, F: FnMut(OwnerPrompt<'_>)> Walk<'s, '_, F> {
             return;
         }
         let session_id = &self.session.id;
-        let has_record = msg.ask.is_some()
-            || (open
-                && self
-                    .open_asks
-                    .get_or_insert_with(|| {
-                        super::super::open_ask_history::load(session_id).unwrap_or_default()
-                    })
-                    .contains_key(id));
+        let settled_open = input["action"] == "open"
+            && self
+                .open_asks
+                .get_or_insert_with(|| {
+                    super::super::open_ask_history::load(session_id).unwrap_or_default()
+                })
+                .contains_key(id);
+        let receipt = self
+            .settled_opens
+            .classify(name, input, content, settled_open);
+        let has_record = msg.ask.is_some() || settled_open;
         // `ask` results are displayed verbatim (only todo receipts expand).
-        if is_owner_prompt_row("tool", Some(name), has_record, content) {
+        if !receipt && is_owner_prompt_row("tool", Some(name), has_record, content) {
             self.emit(true, content);
         }
     }

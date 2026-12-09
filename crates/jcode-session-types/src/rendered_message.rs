@@ -52,6 +52,9 @@ pub struct RenderedMessage {
     /// The typed answer of an `ask` result; the result text is derived from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<Box<AskRecord>>,
+    /// A wait result for a decision already represented by its settled opener.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ask_receipt: bool,
     /// Display-only memory entries of a memory call or injection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<Box<MemoryDisplay>>,

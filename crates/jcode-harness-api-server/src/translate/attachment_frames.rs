@@ -9,6 +9,14 @@ fn history_tool_preserves_duration() {
     assert_eq!(encoded["duration_ms"], 7000);
 }
 
+#[test]
+fn history_tool_preserves_ask_receipt() {
+    let row = serde_json::json!({"role":"tool", "ask_receipt":true,
+        "tool_data":{"id":"wait", "name":"ask", "input":{"action":"wait"}}});
+    let tool = BridgeState::history_tool(&row).unwrap();
+    assert_eq!(serde_json::to_value(tool).unwrap()["ask_receipt"], true);
+}
+
 impl BridgeState {
     pub(super) fn memory_injected_frame(session_id: String, event: &Value) -> Vec<ServerFrame> {
         // Same contract as the compaction divider: the label and the
@@ -234,6 +242,7 @@ impl BridgeState {
         let id = data["id"].as_str().filter(|id| !id.is_empty())?;
         (message["role"] == "tool").then(|| jcode_harness_api::HistoryTool {
             codemode: Self::codemode_summary(message),
+            ask_receipt: message["ask_receipt"].as_bool().unwrap_or(false),
             ask: Self::ask_record(
                 message,
                 data["name"].as_str().unwrap_or(""),

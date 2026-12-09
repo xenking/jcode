@@ -39,12 +39,13 @@ fn rendered_prompts(session: &Session) -> Vec<Row> {
     let (rows, _, _, _) = super::super::render_messages_and_images_with_ids(session, usize::MAX);
     rows.iter()
         .filter(|row| {
-            is_owner_prompt_row(
-                &row.role,
-                row.tool_data.as_ref().map(|tool| tool.name.as_str()),
-                row.ask.is_some(),
-                &row.content,
-            )
+            !row.ask_receipt
+                && is_owner_prompt_row(
+                    &row.role,
+                    row.tool_data.as_ref().map(|tool| tool.name.as_str()),
+                    row.ask.is_some(),
+                    &row.content,
+                )
         })
         .enumerate()
         .map(|(ordinal, row)| (ordinal, row.role == "tool", row.content.clone()))
@@ -176,4 +177,123 @@ fn compacted_prefix_prompts_keep_their_ordinals() {
     session.add_message(Role::User, vec![text("after compaction")]);
     let expected = rendered_prompts(&session);
     assert_eq!(visited(&session), (expected.len(), expected));
+}
+
+#[test]
+fn settled_open_and_wait_are_one_owner_decision() {
+    let mut session = Session::create_with_id("owner-prompts-open-wait".into(), None, None);
+    let answer = "User answers:\n{\"pick\":\"yes\"}";
+    let mut record = AskRecord::from_legacy(answer).expect("legacy answer fixture");
+    record.response.fields = Some(
+        [(
+            "approval_note".into(),
+            serde_json::json!("retain this note"),
+        )]
+        .into(),
+    );
+    record.questions = vec![
+        serde_json::from_value(serde_json::json!({
+            "question": "Approve?", "options": [], "approval": {
+                "server": "fixture", "tool": "read", "arguments": {}, "choices": ["allow_once"]
+            }
+        }))
+        .unwrap(),
+    ];
+    let call = |id: &str, input: serde_json::Value| ContentBlock::ToolUse {
+        id: id.into(),
+        name: "ask".into(),
+        input,
+        thought_signature: None,
+    };
+    session.add_message(
+        Role::Assistant,
+        vec![call("open-call", serde_json::json!({"action":"open"}))],
+    );
+    session.add_message(
+        Role::User,
+        vec![tool_result(
+            "open-call",
+            r#"{"request_id":"ask-1","revision":0}"#,
+            None,
+        )],
+    );
+    crate::session::store_open_ask(&session.id, "open-call", &record).unwrap();
+    session.add_message(
+        Role::Assistant,
+        vec![call(
+            "wait-call",
+            serde_json::json!({"action":"wait","request_id":"ask-1"}),
+        )],
+    );
+    session.add_message(Role::User, vec![tool_result("wait-call", answer, None)]);
+    session.messages.last_mut().unwrap().ask = Some(Box::new(record.clone()));
+    assert_eq!(visited(&session).0, 1);
+    let (rows, _, _, _) = super::super::render_messages_and_images_with_ids(&session, usize::MAX);
+    let waiter = rows
+        .iter()
+        .find(|row| {
+            row.tool_data
+                .as_ref()
+                .is_some_and(|tool| tool.id == "wait-call")
+        })
+        .unwrap();
+    assert!(waiter.ask_receipt);
+    assert_eq!(waiter.ask.as_deref(), Some(&record));
+    assert_eq!(waiter.content, answer);
+    assert_eq!(visited(&session).1, rendered_prompts(&session));
+
+    // An unrelated wait with identical text remains an owner decision.
+    session.add_message(
+        Role::Assistant,
+        vec![call(
+            "orphan-wait",
+            serde_json::json!({"action":"wait","request_id":"ask-other"}),
+        )],
+    );
+    session.add_message(Role::User, vec![tool_result("orphan-wait", answer, None)]);
+    session.messages.last_mut().unwrap().ask = Some(Box::new(record.clone()));
+    assert_eq!(visited(&session).0, 2);
+    assert_eq!(visited(&session).1, rendered_prompts(&session));
+
+    // A second distinct open and answer is not merged by content.
+    session.add_message(
+        Role::Assistant,
+        vec![call("open-2", serde_json::json!({"action":"open"}))],
+    );
+    session.add_message(
+        Role::User,
+        vec![tool_result(
+            "open-2",
+            r#"{"request_id":"ask-2","revision":0}"#,
+            None,
+        )],
+    );
+    crate::session::store_open_ask(&session.id, "open-2", &record).unwrap();
+    session.add_message(
+        Role::Assistant,
+        vec![call(
+            "wait-2",
+            serde_json::json!({"action":"wait","request_id":"ask-2"}),
+        )],
+    );
+    session.add_message(Role::User, vec![tool_result("wait-2", answer, None)]);
+    session.messages.last_mut().unwrap().ask = Some(Box::new(record));
+    assert_eq!(visited(&session).0, 3);
+    assert_eq!(visited(&session).1, rendered_prompts(&session));
+    session.save().unwrap();
+    let restored = Session::load(&session.id).unwrap();
+    assert_eq!(visited(&restored).0, 3);
+    assert_eq!(visited(&restored).1, rendered_prompts(&restored));
+    let (rows, _, _, _) = super::super::render_messages_and_images_with_ids(&restored, usize::MAX);
+    let receipt = rows
+        .iter()
+        .find(|row| {
+            row.tool_data
+                .as_ref()
+                .is_some_and(|tool| tool.id == "wait-call")
+        })
+        .unwrap();
+    let record = receipt.ask.as_ref().unwrap();
+    assert!(record.questions[0].approval.is_some());
+    assert_eq!(record.response.approval_note(), Some("retain this note"));
 }

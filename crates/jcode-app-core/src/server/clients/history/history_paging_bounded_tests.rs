@@ -1,6 +1,75 @@
 use super::bounded::page_records;
 
 #[test]
+fn settled_open_wait_has_one_paged_ordinal() {
+    use crate::message::{ContentBlock, Role};
+    let mut session =
+        crate::session::Session::create_with_id("paged-ask-receipt-test".into(), None, None);
+    let call = |id: &str, input| ContentBlock::ToolUse {
+        id: id.into(),
+        name: "ask".into(),
+        input,
+        thought_signature: None,
+    };
+    let result = |id: &str, content: &str| ContentBlock::ToolResult {
+        tool_use_id: id.into(),
+        content: content.into(),
+        is_error: None,
+    };
+    let answer = "User answers:\n{\"pick\":\"yes\"}";
+    let record = jcode_session_types::AskRecord::from_legacy(answer).unwrap();
+    session.add_message(
+        Role::Assistant,
+        vec![call("open", serde_json::json!({"action":"open"}))],
+    );
+    session.add_message(
+        Role::User,
+        vec![result("open", r#"{"request_id":"one","revision":0}"#)],
+    );
+    crate::session::store_open_ask(session.id(), "open", &record).unwrap();
+    session.add_message(
+        Role::Assistant,
+        vec![call(
+            "wait",
+            serde_json::json!({"action":"wait","request_id":"one"}),
+        )],
+    );
+    session.add_tool_result(
+        vec![result("wait", answer)],
+        0,
+        None,
+        Some(Box::new(record)),
+        None,
+    );
+    session.add_message(
+        Role::User,
+        vec![ContentBlock::Text {
+            text: "next".into(),
+            cache_control: None,
+        }],
+    );
+    let rows: Vec<serde_json::Value> = super::bounded::records(&session)
+        .unwrap()
+        .iter()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    let wait = rows
+        .iter()
+        .find(|row| row["message"]["tool"]["id"] == "wait")
+        .unwrap();
+    assert_eq!(wait["message"]["tool"]["ask_receipt"], true);
+    assert!(wait["message"]["tool"]["ask"].is_object());
+    let next = rows
+        .iter()
+        .find(|row| row["message"]["content"] == "next")
+        .unwrap();
+    assert_eq!(next["prompt_offset"], 1);
+    let (total, previews) = super::bounded::prompt_previews(&session, 0, 10);
+    assert_eq!(total, 2);
+    assert_eq!(previews.len(), 2);
+}
+
+#[test]
 fn compact_error_runs_keep_raw_history_and_separate_cursors() {
     let row = |role: &str, content: &str| {
         serde_json::json!({"message": {"role": role, "content": content}, "images": [], "prompt_offset": 0}).to_string()
