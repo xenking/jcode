@@ -2,6 +2,80 @@
 // No persistent state is fabricated: every cursor/hash is learned from a response.
 type PrefixTestSocket = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
 
+#[tokio::test]
+async fn replacement_provider_does_not_inherit_live_websocket_chain() {
+    use serde_json::json;
+
+    let _lock = jcode_base::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set_path("JCODE_HOME", home.path());
+    let _test_session = EnvVarGuard::set("JCODE_TEST_SESSION", "1");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _base = EnvVarGuard::set("JCODE_OPENAI_API_BASE", &format!("http://{addr}/v1"));
+    let _transport = EnvVarGuard::set("JCODE_OPENAI_TRANSPORT", "websocket");
+    let _prewarm = EnvVarGuard::set("JCODE_OPENAI_PREWARM", "0");
+    let _key = EnvVarGuard::set("JCODE_OPENAI_PROMPT_CACHE_KEY", "replacement-fixture");
+
+    let user = ChatMessage::user(&"synthetic history ".repeat(128));
+    let replay = [user.clone(), ChatMessage::assistant_text("resp_fixture")];
+    let expected_input = build_responses_input(&replay);
+    let mut server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut old = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let first = prefix_test_request(&mut old).await;
+        assert!(first.get("previous_response_id").is_none());
+        let mut output = expected_input[1].clone();
+        output["id"] = json!("msg_fixture");
+        output["status"] = json!("completed");
+        for event in [
+            json!({"type":"response.created","response":{"id":"resp_fixture"}}),
+            json!({"type":"response.output_text.delta","delta":"resp_fixture"}),
+            json!({"type":"response.completed","response":{"id":"resp_fixture","status":"completed","output":[output]}}),
+        ] {
+            old.send(WsMessage::Text(event.to_string())).await.unwrap();
+        }
+        prefix_test_expect_disconnect(&mut old).await;
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut replacement = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let request = prefix_test_request(&mut replacement).await;
+        assert!(request.get("previous_response_id").is_none());
+        assert_eq!(request["prompt_cache_key"], first["prompt_cache_key"]);
+        assert_eq!(request["input"], json!(expected_input));
+        prefix_test_response(&mut replacement, "resp_replacement").await;
+    });
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
+        let old = prefix_test_provider().await;
+        let mut slots = vec![Arc::downgrade(&old.persistent_ws)];
+        assert_eq!(response_socket_retry_after(&mut slots), None);
+        prefix_test_complete(&old, &[user], "resp_fixture").await;
+        assert!(response_socket_retry_after(&mut slots).is_some());
+        assert!(live_response_socket_retry_after().is_some());
+        let mut guard = old.persistent_ws.lock().await;
+        assert_eq!(
+            response_socket_retry_after(&mut slots),
+            Some(Duration::from_secs(1))
+        );
+        guard.as_mut().unwrap().connected_at =
+            Instant::now() - Duration::from_secs(WEBSOCKET_PERSISTENT_MAX_AGE_SECS);
+        drop(guard);
+        assert_eq!(
+            response_socket_retry_after(&mut slots),
+            Some(Duration::from_secs(1))
+        );
+        drop(old);
+        assert_eq!(response_socket_retry_after(&mut slots), None);
+        let replacement = prefix_test_provider().await;
+        prefix_test_complete(&replacement, &replay, "resp_replacement").await;
+    })
+    .await;
+    if result.is_err() {
+        server.abort();
+    }
+    (&mut server).await.expect("replacement wire assertions");
+    result.expect("loopback completions");
+}
+
 async fn prefix_test_request(socket: &mut PrefixTestSocket) -> Value {
     serde_json::from_str(&prefix_test_frame(socket).await).expect("request JSON")
 }

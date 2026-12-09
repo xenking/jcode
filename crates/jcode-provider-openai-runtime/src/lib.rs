@@ -317,6 +317,60 @@ struct PersistentWsState {
     last_response_output: Vec<Value>,
 }
 
+type PersistentWsSlot = Mutex<Option<PersistentWsState>>;
+
+static LIVE_RESPONSE_SOCKETS: LazyLock<StdMutex<Vec<Weak<PersistentWsSlot>>>> =
+    LazyLock::new(|| StdMutex::new(Vec::new()));
+
+fn registered_persistent_ws() -> Arc<PersistentWsSlot> {
+    let slot = Arc::new(Mutex::new(None));
+    let mut slots = LIVE_RESPONSE_SOCKETS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    slots.retain(|slot| slot.strong_count() > 0);
+    slots.push(Arc::downgrade(&slot));
+    slot
+}
+
+/// Returns a retry hint while a Responses socket may still be in use.
+///
+/// This is a process-local observation, not an admission lock. Callers must
+/// prevent new requests from starting before using a clear result for cutover.
+/// A busy slot is conservatively treated as live. The duration is only a hint:
+/// activity, keepalive scheduling, and connection failures can change it.
+pub fn live_response_socket_retry_after() -> Option<Duration> {
+    let mut slots = LIVE_RESPONSE_SOCKETS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    response_socket_retry_after(&mut slots)
+}
+
+fn response_socket_retry_after(slots: &mut Vec<Weak<PersistentWsSlot>>) -> Option<Duration> {
+    let mut retry = None::<Duration>;
+    slots.retain(|weak| {
+        let Some(slot) = weak.upgrade() else {
+            return false;
+        };
+        let delay = match slot.try_lock() {
+            Err(_) => Some(Duration::from_secs(1)),
+            Ok(guard) => guard.as_ref().map(|state| {
+                let age = Duration::from_secs(WEBSOCKET_PERSISTENT_MAX_AGE_SECS)
+                    .saturating_sub(state.connected_at.elapsed());
+                let idle = WEBSOCKET_PERSISTENT_IDLE_RECONNECT_SECS.map(|seconds| {
+                    Duration::from_secs(seconds)
+                        .saturating_sub(state.last_response_completed_at.elapsed())
+                });
+                age.min(idle.unwrap_or(age)).max(Duration::from_secs(1))
+            }),
+        };
+        if let Some(delay) = delay {
+            retry = Some(retry.map_or(delay, |current| current.min(delay)));
+        }
+        true
+    });
+    retry
+}
+
 fn persistent_request_options(request: &Value) -> Value {
     Value::Object(
         request
@@ -979,7 +1033,7 @@ impl OpenAIProvider {
             transport_mode: Arc::new(RwLock::new(transport_mode)),
             websocket_cooldowns: Arc::clone(&WEBSOCKET_COOLDOWNS),
             websocket_failure_streaks: Arc::clone(&WEBSOCKET_FAILURE_STREAKS),
-            persistent_ws: Arc::new(Mutex::new(None)),
+            persistent_ws: registered_persistent_ws(),
             canonical_input_cache: Default::default(),
             responses_effort_timeline: StdMutex::new(Default::default()),
             prewarm: Arc::new(openai_websocket_prewarm::PrewarmSlot::default()),
