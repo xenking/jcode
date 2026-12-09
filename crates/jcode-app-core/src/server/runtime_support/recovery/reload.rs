@@ -408,6 +408,20 @@ pub(super) async fn await_reload_signal(
                 }
             }
         };
+        // A parked turn can own a separate paid cache ping. It is not a turn
+        // blocker, so fence pings independently and retain the fence until exec.
+        let _keepalive_fence = if signal.rollout.is_some() {
+            let Some(fence) = crate::cache_keepalive::try_reload_fence() else {
+                reload_deferred(
+                    &signal,
+                    "a paid cache keepalive is in flight; retry after it completes",
+                );
+                continue;
+            };
+            Some(fence)
+        } else {
+            None
+        };
         let prepare = async {
             let mut snapshot = activity.snapshot();
             if signal

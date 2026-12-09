@@ -17,6 +17,12 @@ use tokio::sync::watch;
 pub(crate) use ledger::load_usage;
 
 static HUBS: LazyLock<Mutex<HashMap<String, Weak<Hub>>>> = LazyLock::new(Mutex::default);
+static RELOAD_FENCE: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
+/// Fence paid background pings during the final reload admission window.
+pub(crate) fn try_reload_fence() -> Option<tokio::sync::RwLockWriteGuard<'static, ()>> {
+    RELOAD_FENCE.try_write().ok()
+}
 
 /// Swarm membership says who a session's live workers are.
 #[async_trait::async_trait]
@@ -336,6 +342,7 @@ async fn run_pause(hub: Arc<Hub>) {
                 _ = tokio::time::sleep(delay.min(RECHECK)) => {},
             },
             Next::Ping(mut armed, reserve_micros) => {
+                let _reload_lease = RELOAD_FENCE.read().await;
                 if changed.has_changed().unwrap_or(true) {
                     return;
                 }

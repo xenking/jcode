@@ -50,8 +50,12 @@ async fn cache_keepalive_for_detached_wait_starts_only_after_parking() {
         0,
         "active turn is not parked"
     );
+    let reload_fence = crate::cache_keepalive::try_reload_fence().unwrap();
     turn.park_on_drop();
     drop(turn);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(pings.load(Ordering::Relaxed), 0, "reload fences pings");
+    drop(reload_fence);
     let usage = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let delivery = events.recv().await.expect("runtime bus closed");
