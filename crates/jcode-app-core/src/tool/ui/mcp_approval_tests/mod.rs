@@ -17,6 +17,7 @@ use tokio::sync::RwLock;
 
 const DENY: &str = ApprovalChoice::Deny.label();
 const ALWAYS_SERVER: &str = ApprovalChoice::AlwaysAllowServer.label();
+const ALLOW_SESSION: &str = ApprovalChoice::AllowForSession.label();
 
 const SERVER: &str = r#"
 import json, os, sys
@@ -552,7 +553,7 @@ async fn server_approval_asks_the_server_per_call_and_no_grant_skips_it() {
         .into_iter()
         .map(ApprovalChoice::label)
         .collect();
-    assert_eq!(labels, [DENY, ALLOW]);
+    assert_eq!(labels, [DENY, ALLOW, ALLOW_SESSION]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -999,6 +1000,64 @@ async fn allow_once_saves_nothing() {
     f.call("once", "write-item", json!({})).await.unwrap();
     f.call("once", "write-item", json!({})).await.unwrap();
     assert_eq!(ui.prompts.lock().unwrap().len(), 2);
+    assert_eq!(on_disk_config(&f), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_gated_tool_allowed_for_the_session_stops_asking_in_that_session_only() {
+    let Some(f) = Fixture::on_disk(json!("server"), &[]).await else {
+        return;
+    };
+    let before = on_disk_config(&f);
+    let ui = attach_ui("gated-session", ALLOW_SESSION);
+    f.call("gated-session", "write-item", json!({"to": "#channel"}))
+        .await
+        .unwrap();
+    let offered = ui.approvals.lock().unwrap()[0]
+        .as_ref()
+        .map(|approval: &ToolApproval| approval.choices.clone());
+    assert_eq!(
+        offered,
+        Some(vec![
+            ApprovalChoice::Deny,
+            ApprovalChoice::AllowOnce,
+            ApprovalChoice::AllowForSession,
+        ])
+    );
+    // The server still says "ask", but this session's grant answers for it.
+    f.call("gated-session", "write-item", json!({"to": "#other"}))
+        .await
+        .unwrap();
+    assert_eq!(ui.prompts.lock().unwrap().len(), 1);
+    assert_eq!(f.writes().len(), 2);
+    // Another tool of the same server still asks in this session.
+    f.call("gated-session", "bare", json!({"to": "#channel"}))
+        .await
+        .unwrap();
+    assert_eq!(ui.prompts.lock().unwrap().len(), 2);
+    // Another session is not covered, and nothing reached the config file.
+    assert!(
+        f.call("gated-headless", "write-item", json!({"to": "#channel"}))
+            .await
+            .is_err()
+    );
+    assert_eq!(f.writes().len(), 3);
+    assert_eq!(on_disk_config(&f), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forged_always_answer_on_a_server_gated_card_saves_and_runs_nothing() {
+    let Some(f) = Fixture::on_disk(json!("server"), &[]).await else {
+        return;
+    };
+    let before = on_disk_config(&f);
+    let _ui = attach_ui("gated-forged", ALWAYS_TOOL);
+    assert!(
+        f.call("gated-forged", "write-item", json!({"to": "#channel"}))
+            .await
+            .is_err()
+    );
+    assert!(f.writes().is_empty());
     assert_eq!(on_disk_config(&f), before);
 }
 

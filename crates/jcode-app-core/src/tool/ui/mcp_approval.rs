@@ -109,11 +109,15 @@ tokio::task_local! {
 
 /// The answers, in the order the card shows them. Each fits one line of an
 /// 80-column terminal next to the picker's `› 4. ` prefix, so none is cut.
-/// A call the server gates (`approval = "server"`) offers no "always allow".
+/// A call the server gates (`approval = "server"`) offers no "always allow",
+/// only a grant that lasts for this session.
 fn card_choices(every_time: bool) -> Vec<ApprovalChoice> {
-    let mut choices = vec![ApprovalChoice::Deny, ApprovalChoice::AllowOnce];
+    let mut choices = vec![
+        ApprovalChoice::Deny,
+        ApprovalChoice::AllowOnce,
+        ApprovalChoice::AllowForSession,
+    ];
     if !every_time {
-        choices.push(ApprovalChoice::AllowForSession);
         choices.push(ApprovalChoice::AlwaysAllowTool);
         choices.push(ApprovalChoice::AlwaysAllowServer);
     }
@@ -322,8 +326,9 @@ fn process_reply(
                     "Needs a human yes",
                     format!(
                         "MCP server '{server}' requires a human yes for this call to '{tool}' \
-                         (`approval = \"server\"`): it runs only after a person answers \"{ALLOW}\", \
-                         and {nobody}, so the call was refused. No grant can change that."
+                         (`approval = \"server\"`): it runs only after a person answers \"{ALLOW}\" \
+                         or allows the tool for this session, and {nobody}, so the call was refused. \
+                         No saved grant can change that."
                     ),
                 ));
             }

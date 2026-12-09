@@ -49,7 +49,7 @@ pub(in crate::tool) async fn prepare_mcp_ask(
                 "server_fingerprint": approval.server_fingerprint,
         }),
     });
-    let scope = (!approval.every_time).then(|| Scope::from(approval));
+    let scope = Some(Scope::from(approval));
     prepare(request, Some(body), scope, call, waiter).await
 }
 
@@ -608,6 +608,11 @@ pub(super) struct Scope {
     pub project_dir: Option<PathBuf>,
     pub server: String,
     pub tool: String,
+    /// The server decides per call (`approval = "server"`). Such a scope takes
+    /// only a session grant, never a saved "always allow", and a grant for it
+    /// never covers the same tool under another policy.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub server_gated: bool,
 }
 
 impl From<&McpApprovalRequest> for Scope {
@@ -616,6 +621,7 @@ impl From<&McpApprovalRequest> for Scope {
             project_dir: request.project_dir.clone(),
             server: request.server.clone(),
             tool: request.tool.clone(),
+            server_gated: request.every_time,
         }
     }
 }
@@ -665,6 +671,10 @@ impl Scope {
                     crate::storage::write_bytes(&path, &serde_json::to_vec(&grants)?)?;
                 }
             }
+            // A server-gated call is never freed for good: the server keeps the
+            // last word in every later session.
+            ApprovalChoice::AlwaysAllowTool | ApprovalChoice::AlwaysAllowServer
+                if self.server_gated => {}
             ApprovalChoice::AlwaysAllowTool | ApprovalChoice::AlwaysAllowServer => {
                 let grant = if choice == ApprovalChoice::AlwaysAllowTool {
                     Grant::Tool(&self.tool)
@@ -715,6 +725,11 @@ pub(super) fn apply_saved_grant(
         return (response, None);
     };
     let choice = grant.choice();
+    // A server-gated card offers no "always allow": such an answer saves
+    // nothing and covers no other card (the call itself is denied later).
+    if scope.server_gated && choice != ApprovalChoice::AllowForSession {
+        return (response, None);
+    }
     if let Err(error) = scope.save(&pending.requester, choice) {
         let mut message = format!(
             "MCP tool '{}' on server '{}' was not run: the grant could not be saved ({error:#}). Answer \"Allow once\" to run it once.",
@@ -727,6 +742,7 @@ pub(super) fn apply_saved_grant(
         other.mcp_scope.as_ref().is_some_and(|candidate| {
             candidate.project_dir == scope.project_dir
                 && candidate.server == scope.server
+                && candidate.server_gated == scope.server_gated
                 && (choice == ApprovalChoice::AlwaysAllowServer || candidate.tool == scope.tool)
                 && (choice != ApprovalChoice::AllowForSession
                     || other.requester == pending.requester)
