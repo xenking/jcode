@@ -569,6 +569,8 @@ export interface HistoryTool {
   input?: unknown;
   duration_ms?: number;
   is_error?: boolean;
+  /** This wait result is a receipt for an earlier settled ask. */
+  ask_receipt?: boolean;
   codemode_status?: CodemodeStatus;
   codemode_calls?: CodemodeCall[];
   codemode_calls_omitted?: number;
